@@ -16,7 +16,9 @@ from openinference.instrumentation.langchain import get_current_span as get_lang
 from opentelemetry import trace
 
 from app.core.config import get_settings
-from app.services import assistant_task_operations
+from app.services import assistant_proposal_policy, assistant_task_operations, assistant_tracking_v2
+from app.services.assistant_gaps import PROMPT as GAPS_PROMPT
+from app.services.assistant_gaps import read_untracked_gaps_tool
 from app.services.assistant_limits import (
     MAX_CARDS,
     MAX_MODEL_CALLS,
@@ -69,7 +71,7 @@ Earlier-today completion needs an explicit time; past date-only completion is al
 Completed Tasks need explicit reopen before edits; checking children never completes the parent.
 At most five parents/twenty operations per set. Never silently split a requested atomic set.
 Description edits use a separate full review. Tool summaries exclude private text; do not claim full text was read.
-A response may propose task changes OR tracking, never both. Direct tracking remains its existing client path.
+A response may include one task change proposal and one Tracking Proposal, each confirmed separately. Direct tracking remains its existing client path.
 Use read_activity to read stored Planned Blocks, Actual Blocks or both (default Today).
 Use group_by blocks for a single date; task_type for totals over a date or inclusive range.
 when accepts YYYY-MM-DD, today, yesterday, this_week, last_week, this_month, last_month,
@@ -117,7 +119,7 @@ one when clear, two to four candidates when genuinely ambiguous. Never invent a 
 tool; say none of their Task Types fits and ask which existing one to use. Set block_name only when the user names something more specific.
 Times: omit them for now; use minutes_ago for relative times ("10 minutes ago", "for 10 min"); use hour and minute
 for clock times, adding meridiem only when the user said am or pm. Stop takes no task_type_paths. Never propose a future time: say tracking can only
-start or stop now or earlier, and do not call the tool. At most one proposal per response.
+start or stop now or earlier, and do not call the tool. At most one Tracking Proposal per response.
 Examples: "switch to work" -> action track, the work path, no time. "I've been eating for 10 min" -> track, meals path,
 minutes_ago 10. "reading since 3" -> track, reading path, hour 3. "stop" -> action stop. "I stopped working 5 minutes
 ago" -> stop, minutes_ago 5. "done for today at 5:30pm" -> stop, hour 5, minute 30, meridiem pm.
@@ -262,18 +264,21 @@ propose_task_changes_tool.handle_validation_error = lambda error: json.dumps(
 
 def build_agent(model=None, tracking=None, *, presentation_prompt=None):
     model = model or create_model()
-    tools = {t.name: t for t in (read_activity_tool, read_tasks_tool, read_task_choices_tool, propose_task_changes_tool)}
-    prompt = PROMPT + (PRESENTATION_PROMPT if presentation_prompt is None else presentation_prompt) + "\n" + PROMPT_SUFFIX
+    tools = {t.name: t for t in (read_activity_tool, read_tasks_tool, read_task_choices_tool, propose_task_changes_tool,
+                                 read_untracked_gaps_tool())}
+    prompt = PROMPT + GAPS_PROMPT + (PRESENTATION_PROMPT if presentation_prompt is None else presentation_prompt) + "\n" + PROMPT_SUFFIX
     if tracking:
-        proposal_tool = propose_tracking_tool(tracking["sent_at"], tracking["context"])
-        tools[proposal_tool.name] = proposal_tool
-        prompt += TRACKING_PROMPT
-    prompt += (f"\nMake at most {MAX_READ_ROUNDS} read rounds, then at most {MAX_PROPOSALS} proposal, "
+        proposal_tools = (assistant_tracking_v2.tools(tracking["sent_at"], tracking["context"]) if tracking.get("v2")
+                          else [propose_tracking_tool(tracking["sent_at"], tracking["context"])])
+        tools.update({t.name: t for t in proposal_tools})
+        prompt += TRACKING_PROMPT + (assistant_tracking_v2.PROMPT if tracking.get("v2") else "")
+    prompt += (f"\nMake at most {MAX_READ_ROUNDS} read rounds, then at most one proposal of each kind "
+               f"({MAX_PROPOSALS} in all), "
                f"then a tool-free answer. Select at most {MAX_CARDS} cards, at most one per read. "
                "A read round may request any number of independent read calls, mixing read tools as needed. "
                "Calls execute sequentially in request order; each result carries its original call ID. "
                "Wait for the next round for calls that depend on earlier results. Rejected batches consume a round. "
-               "Request a proposal alone, never together with reads or another proposal; no reads after a proposal. "
+               "Request proposals without reads, at most one per kind; no reads after a proposal. "
                "Read failures do not invalidate other results. Retry only when useful and rounds remain; "
                "explain incomplete coverage and never invent missing evidence.")
     tool_model = model.bind_tools(list(tools.values()))
@@ -281,19 +286,19 @@ def build_agent(model=None, tracking=None, *, presentation_prompt=None):
     class ResponseState(MessagesState):
         read_rounds: int
         proposals: int
+        proposal_kinds: list
         model_calls: int
 
     def available(state):
-        if state.get("proposals", 0) >= MAX_PROPOSALS:
-            return {}
-        return {name: value for name, value in tools.items()
-                if name in {"propose_tracking", "propose_task_changes"} or state.get("read_rounds", 0) < MAX_READ_ROUNDS}
+        return assistant_proposal_policy.available(tools, state)
 
     async def respond(state):
         allowed = available(state)
         target = tool_model if len(allowed) == len(tools) else model.bind_tools(list(allowed.values())) if allowed else model
         remaining = MAX_READ_ROUNDS - state.get("read_rounds", 0)
-        result = await call_model(target, [SystemMessage(prompt + f"\nRead rounds remaining: {remaining}."), *state["messages"]])
+        status = (f"\nRead rounds remaining: {remaining}." if not state.get("proposals") else
+                  "\nReads are closed. Call the remaining proposal tool only if the user also requested that change; otherwise answer.")
+        result = await call_model(target, [SystemMessage(prompt + status), *state["messages"]])
         if result.tool_calls and not allowed:
             raise RuntimeError("The model did not finish its response.")
         return {"messages": [result], "model_calls": state.get("model_calls", 0) + 1}
@@ -305,16 +310,13 @@ def build_agent(model=None, tracking=None, *, presentation_prompt=None):
 
     async def use_tool(state):
         calls = state["messages"][-1].tool_calls
-        proposals = {"propose_tracking", "propose_task_changes"}
         allowed = available(state)
-        rejected = any(call["name"] not in allowed for call in calls) or (
-            len(calls) > 1 and any(call["name"] in proposals for call in calls))
-        if rejected:
+        if assistant_proposal_policy.rejected(calls, allowed):
             results = [await read_error(call, "Batch not executed. Use only available read tools together, "
-                "or request one proposal alone. Respect the remaining read rounds.") for call in calls]
-        elif calls[0]["name"] in proposals:
-            result = await allowed[calls[0]["name"]].ainvoke(calls[0])
-            return {"messages": [result], "proposals": state.get("proposals", 0) + 1}
+                "or request proposals alone, at most one per kind. Respect the remaining read rounds.") for call in calls]
+        elif assistant_proposal_policy.is_proposal(calls[0]["name"]):
+            results = [await allowed[call["name"]].ainvoke(call) for call in calls]
+            return {"messages": results, **assistant_proposal_policy.record(state, calls)}
         else:
             results = []
             for call in calls:
@@ -410,7 +412,7 @@ async def translate_events(events, snapshots=None):
                 if isinstance(value, dict) and "proposal_id" in value:
                     yield "task_proposal", value
                     parser.allow_empty = True
-            elif event.get("name") == "propose_tracking":
+            elif event.get("name") in ("propose_tracking", "propose_actual_block_change"):
                 value = getattr(result, "artifact", None)
                 # An invalid request reaches only the model, which explains it; no card.
                 if isinstance(value, dict) and "proposal" in value:
