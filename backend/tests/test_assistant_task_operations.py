@@ -508,7 +508,8 @@ def test_admission_timeout_is_checking_and_never_submits(client, monkeypatch):
     monkeypatch.setattr(ops, "TASK_ADMISSION_SECONDS", 0.03)
     admitted, release = Event(), Event()
     def writer():
-        with admission(get_engine()):
+        # Claims need shared admission (ADR 0023); only an exclusive holder blocks them.
+        with admission(get_engine(), exclusive=True):
             admitted.set(); assert release.wait(5)
     with ThreadPoolExecutor(1) as pool:
         future = pool.submit(writer); assert admitted.wait(5)
