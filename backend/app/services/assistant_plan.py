@@ -16,9 +16,11 @@ from app.core.time import as_utc, today_in_tz, utc_now
 from app.db.session import get_engine
 from app.models.battle_plan import Task
 from app.models.day import Day
+from app.models.google_calendar import GoogleCalendarOccurrence
 from app.models.task_type import TaskType
 from app.models.time_block import BlockLane, TimeBlock
 from app.services.activity_service import reporting_settings
+from app.services.assistant_calendar import connection_facts, provenance
 
 TEXT_LIMIT = 2000
 
@@ -102,10 +104,11 @@ def read_activity(args: ReadActivityArgs) -> dict:
             return read_task_types(db, args, date, last, weekdays, path, zone, now, today)
         start = dt.datetime.combine(date, dt.time(), ZoneInfo(zone)).astimezone(dt.UTC)
         end = dt.datetime.combine(date + dt.timedelta(days=1), dt.time(), ZoneInfo(zone)).astimezone(dt.UTC)
-        rows = (select(TimeBlock, TaskType.name, Task).select_from(TimeBlock)
+        rows = (select(TimeBlock, TaskType.name, Task, GoogleCalendarOccurrence).select_from(TimeBlock)
                 .join(TaskType, TaskType.id == TimeBlock.task_type_id)
                 .outerjoin(Task, Task.id == TimeBlock.task_id)
-                .outerjoin(Day, Day.id == TimeBlock.day_id))
+                .outerjoin(Day, Day.id == TimeBlock.day_id)
+                .outerjoin(GoogleCalendarOccurrence, GoogleCalendarOccurrence.block_id == TimeBlock.id))
         planned = (TimeBlock.lane == BlockLane.planned) & or_(
             (TimeBlock.start_at.is_(None)) & (Day.date == date),
             (TimeBlock.start_at < end) & (TimeBlock.end_at > start))
@@ -116,7 +119,8 @@ def read_activity(args: ReadActivityArgs) -> dict:
         if args.lane != "planned" and date <= today:
             lanes.append(actual)
         blocks = []
-        for block, kind, task in db.execute(rows.where(or_(*lanes) if lanes else False)):
+        _, calendar_data = connection_facts(db) if args.lane != "actual" else (False, {})
+        for block, kind, task, google in db.execute(rows.where(or_(*lanes) if lanes else False)):
             if path is not None and kind != path and not kind.startswith(path + "/"):
                 continue
             if block.lane == BlockLane.planned:
@@ -134,6 +138,8 @@ def read_activity(args: ReadActivityArgs) -> dict:
                    "duration_minutes": duration, "minutes_in_date": inside, "name": block.name,
                    "task_type": kind, "task_id": task.id if task else None, "task_title": task.title if task else None,
                    "planned_block_id": block.planned_block_id}
+            if google is not None and block.lane == BlockLane.planned:
+                row["google_calendar"] = provenance(google, calendar_data, now)
             if args.include_text:
                 row.update(supporting_note=(block.note or "")[:TEXT_LIMIT],
                            task_description=(task.description or "")[:TEXT_LIMIT] if task else "")

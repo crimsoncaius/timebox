@@ -16,7 +16,7 @@ from openinference.instrumentation.langchain import get_current_span as get_lang
 from opentelemetry import trace
 
 from app.core.config import get_settings
-from app.services import assistant_task_operations
+from app.services import assistant_change_tools, assistant_changes, assistant_task_operations
 from app.services.assistant_limits import (
     MAX_CARDS,
     MAX_MODEL_CALLS,
@@ -69,7 +69,7 @@ Earlier-today completion needs an explicit time; past date-only completion is al
 Completed Tasks need explicit reopen before edits; checking children never completes the parent.
 At most five parents/twenty operations per set. Never silently split a requested atomic set.
 Description edits use a separate full review. Tool summaries exclude private text; do not claim full text was read.
-A response may propose task changes OR tracking, never both. Direct tracking remains its existing client path.
+A response may use only one proposal tool. Direct tracking remains its existing client path.
 Use read_activity to read stored Planned Blocks, Actual Blocks or both (default Today).
 Use group_by blocks for a single date; task_type for totals over a date or inclusive range.
 when accepts YYYY-MM-DD, today, yesterday, this_week, last_week, this_month, last_month,
@@ -264,6 +264,15 @@ def build_agent(model=None, tracking=None, *, presentation_prompt=None):
     model = model or create_model()
     tools = {t.name: t for t in (read_activity_tool, read_tasks_tool, read_task_choices_tool, propose_task_changes_tool)}
     prompt = PROMPT + (PRESENTATION_PROMPT if presentation_prompt is None else presentation_prompt) + "\n" + PROMPT_SUFFIX
+    calendar_read = assistant_change_tools.read_google_calendar_tool
+    tools[calendar_read.name] = calendar_read
+    prompt += assistant_change_tools.PROMPT
+    context = task_read_context.get()
+    if context and context.get(assistant_changes.CAPABILITY):
+        change_tool = assistant_change_tools.proposal_tool(context)
+        tools[change_tool.name] = change_tool
+        prompt += assistant_change_tools.PROPOSAL_PROMPT
+    proposals = {"propose_tracking", "propose_task_changes", assistant_changes.TOOL_NAME}
     if tracking:
         proposal_tool = propose_tracking_tool(tracking["sent_at"], tracking["context"])
         tools[proposal_tool.name] = proposal_tool
@@ -287,7 +296,7 @@ def build_agent(model=None, tracking=None, *, presentation_prompt=None):
         if state.get("proposals", 0) >= MAX_PROPOSALS:
             return {}
         return {name: value for name, value in tools.items()
-                if name in {"propose_tracking", "propose_task_changes"} or state.get("read_rounds", 0) < MAX_READ_ROUNDS}
+                if name in proposals or state.get("read_rounds", 0) < MAX_READ_ROUNDS}
 
     async def respond(state):
         allowed = available(state)
@@ -305,7 +314,6 @@ def build_agent(model=None, tracking=None, *, presentation_prompt=None):
 
     async def use_tool(state):
         calls = state["messages"][-1].tool_calls
-        proposals = {"propose_tracking", "propose_task_changes"}
         allowed = available(state)
         rejected = any(call["name"] not in allowed for call in calls) or (
             len(calls) > 1 and any(call["name"] in proposals for call in calls))
@@ -405,7 +413,12 @@ async def translate_events(events, snapshots=None):
         elif kind == "on_tool_end":
             result = event["data"]["output"]
             value = json.loads(result.content) if hasattr(result, "content") else result
-            if event.get("name") == "propose_task_changes":
+            if event.get("name") == assistant_changes.TOOL_NAME:
+                value = getattr(result, "artifact", None)
+                if isinstance(value, dict) and "proposal_id" in value:
+                    yield assistant_changes.EVENT, value
+                    parser.allow_empty = True
+            elif event.get("name") == "propose_task_changes":
                 value = getattr(result, "artifact", None)
                 if isinstance(value, dict) and "proposal_id" in value:
                     yield "task_proposal", value

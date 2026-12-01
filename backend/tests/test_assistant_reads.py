@@ -84,7 +84,7 @@ def test_date_boundaries_use_reporting_zone_and_dst(monkeypatch):
     assert result['blocks'][0]['duration_minutes'] == 1500
 
 
-def test_read_tool_exposes_only_new_tool_and_rejects_ranges():
+def test_read_tools_exclude_retired_today_plan_and_block_reads_reject_ranges():
     import asyncio
 
     from app.services.assistant_agent import build_agent, read_activity_tool
@@ -94,7 +94,7 @@ def test_read_tool_exposes_only_new_tool_and_rejects_ranges():
             seen.extend(t.name for t in tools)
             return self
     build_agent(Model())
-    assert seen == ['read_activity', 'read_tasks', 'read_task_choices', 'propose_task_changes']
+    assert seen == ['read_activity', 'read_tasks', 'read_task_choices', 'propose_task_changes', 'read_google_calendar']
     result = asyncio.run(read_activity_tool.ainvoke({'lane':'both'}))
     assert result['schema_version'] == 2
     assert result['snapshot_id']

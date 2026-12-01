@@ -1,0 +1,224 @@
+"""Prepare and apply Assistant proposals through the existing Day mutations."""
+from __future__ import annotations
+
+import datetime as dt
+from types import SimpleNamespace
+from typing import Annotated, Literal
+from zoneinfo import ZoneInfo
+
+from pydantic import Field, model_validator
+from sqlalchemy import select
+
+from app.models.task_type import TaskType
+from app.models.time_block import BlockLane, TimeBlock
+from app.schemas.time_block import PlannedBlockCreate, TimeBlockPatch
+from app.services import day_service as day
+from app.services import google_calendar as calendar
+from app.services import planned_intervals as plans
+from app.services.assistant_change_review import ChangeReview
+from app.services.assistant_task_intents import DateIntent, resolve_date
+from app.services.assistant_tasks import SavedId, Strict
+from app.services.task_type_service import UNSPECIFIED_TASK_TYPE
+
+Minute = Annotated[int, Field(ge=0, le=1440)]
+BlockName = Annotated[str, Field(max_length=500)]
+SupportingNote = Annotated[str, Field(max_length=4000)]
+
+
+class CreatePlannedBlock(Strict):
+    action: Literal["create_planned_block"]
+    date: DateIntent
+    start_minute: Minute
+    end_minute: Minute
+    name: BlockName | None = None
+    task_id: SavedId | None = None
+    task_type_id: SavedId | None = None
+    note: SupportingNote | None = None
+
+
+class EditPlannedBlock(Strict):
+    action: Literal["edit_planned_block"]
+    block_id: SavedId
+    date: DateIntent | None = None
+    start_minute: Minute | None = None
+    end_minute: Minute | None = None
+    name: BlockName | None = None
+    task_id: SavedId | None = None
+    note: SupportingNote | None = None
+
+    @model_validator(mode="after")
+    def validate_changes(self):
+        changed = self.model_fields_set - {"action", "block_id"}
+        if not changed or any(getattr(self, key) is None for key in changed & {"date", "start_minute", "end_minute"}):
+            raise ValueError("Provide changed fields and use positive intervals")
+        return self
+
+
+class MovePlannedBlock(Strict):
+    action: Literal["move_planned_block"]
+    block_id: SavedId
+    date: DateIntent | None = None
+    start_minute: Annotated[int, Field(ge=0, lt=1440)] | None = None
+
+    @model_validator(mode="after")
+    def destination(self):
+        if self.date is None and self.start_minute is None:
+            raise ValueError("Provide a destination date or start time")
+        return self
+
+
+class DeletePlannedBlock(Strict):
+    action: Literal["delete_planned_block"]
+    block_id: SavedId
+
+
+def canonical(intent, anchor, zone):
+    command = intent.model_dump(exclude_unset=True, exclude_none=isinstance(intent, MovePlannedBlock))
+    if command.get("date") is not None:
+        command["date"] = resolve_date(command["date"], anchor, zone).isoformat()
+    return command
+
+
+def get_block(db, block_id):
+    row = db.get(TimeBlock, block_id)
+    if row is None or row.lane != BlockLane.planned:
+        raise ValueError("Planned Block not found")
+    return row
+
+
+def span(start, end, zone):
+    def clock(value):
+        local = value.astimezone(ZoneInfo(zone))
+        return local.isoformat(sep=" ", timespec="auto" if local.second or local.microsecond else "minutes")
+    return f"{clock(start)} to {clock(end)}"
+
+
+def block_title(block):
+    return block.name or (block.task.title if block.task else block.task_type.name)
+
+
+def task_facts(task):
+    return [task.id, task.title, task.ready_to_plan, task.task_type_id] if task else None
+
+
+def correspondence(db, block_id):
+    return list(db.scalars(select(TimeBlock.id).where(TimeBlock.planned_block_id == block_id).order_by(TimeBlock.id)))
+
+
+def local_minute(date, minute, timezone):
+    local = dt.datetime.combine(date, dt.time()) + dt.timedelta(minutes=minute)
+    candidate = local.replace(tzinfo=timezone).astimezone(dt.UTC)
+    if candidate.astimezone(timezone).replace(tzinfo=None) != local:
+        raise ValueError("That local time does not exist in the Reporting Time Zone")
+    return candidate
+
+
+def prepare(db, command, now, *, apply=False):
+    action = command["action"]
+    zone = plans.zone_name(db)
+    timezone = ZoneInfo(zone)
+    data = {k: v for k, v in command.items() if k not in {"action", "block_id", "date"}}
+    block = get_block(db, command["block_id"]) if "block_id" in command else None
+    if block is not None:
+        block_name = block_title(block)
+        source = calendar.linked(db, block.id)
+        old_a, old_b = plans.interval(block, zone)
+        actuals = correspondence(db, block.id) if action == "delete_planned_block" or "task_id" in data else []
+        source_state = None
+        future_import = source is not None and old_a > now and not source.data.get("frozen")
+        if source is not None:
+            source_state = [source.id, source.data.get("status"), future_import]
+        current = [block.id, block.created_at, block_name, block.name, old_a, old_b, block.task_id, block.task_type_id,
+                   block.task_type.name, block.note, source_state, actuals]
+        if action == "delete_planned_block":
+            title = f"Leave out {block_name}" if future_import else f"Delete Planned Block {block_name}"
+            details = [span(old_a, old_b, zone), "This excludes the Google meeting at its current times." if future_import
+                       else "This removes the Planned Block."]
+            if block.task:
+                details.append(f"The linked Task {block.task.title} will be kept.")
+            if actuals:
+                details.append(f"This detaches {len(actuals)} linked Actual Blocks and keeps their recorded time.")
+            if apply:
+                day.delete_time_block(db, block.day, block.id)
+            return ChangeReview(title, details, "Leave out meeting" if future_import else "Delete Planned Block", [zone, current])
+        if source and (action == "move_planned_block" or "date" in command or {"start_minute", "end_minute", "name"} & data.keys()):
+            raise ValueError("Change Google meeting names and times in Google Calendar")
+    else:
+        current = None
+
+    date = dt.date.fromisoformat(command["date"]) if command.get("date") else (
+        old_a.astimezone(timezone).date() if block and block.start_at else block.day.date)
+    task_changed = block is None or "task_id" in data
+    task = day._active_task(db, data.get("task_id"), allow_completed=block is not None) if task_changed else block.task
+    if task_changed or "date" in command or action == "move_planned_block":
+        day._validate_recurrence_schedule(task, SimpleNamespace(date=date))
+
+    exact = block is not None and block.start_at is not None
+    timing_changed = block is None or "date" in command or bool({"start_minute", "end_minute"} & data.keys())
+    if exact:
+        shift = date - old_a.astimezone(timezone).date()
+        a, b = old_a, old_b
+        if shift:
+            moved = old_a.astimezone(timezone) + shift
+            a = moved.astimezone(dt.UTC)
+            if a.astimezone(timezone).replace(tzinfo=None) != moved.replace(tzinfo=None):
+                raise ValueError("That local time does not exist in the Reporting Time Zone")
+            b = a + (old_b - old_a)
+        if "start_minute" in data:
+            requested = local_minute(date, data.pop("start_minute"), timezone)
+            if action == "move_planned_block":
+                requested += dt.timedelta(seconds=a.second, microseconds=a.microsecond)
+                b = requested + (old_b - old_a)
+            a = requested
+        if "end_minute" in data:
+            b = local_minute(date, data.pop("end_minute"), timezone)
+    elif timing_changed:
+        start = data.get("start_minute", block.start_minute if block else None)
+        end = data.get("end_minute", block.end_minute if block else None)
+        if action == "move_planned_block" and "start_minute" in data:
+            end = start + block.end_minute - block.start_minute
+            data["end_minute"] = end
+        day._validate_minutes(start, end)
+        a, b = local_minute(date, start, timezone), local_minute(date, end, timezone)
+    else:
+        a, b = old_a, old_b
+    if timing_changed:
+        if b <= a:
+            raise ValueError("Planned Block end must be after its start")
+        plans.assert_no_overlap(db, a, b, zone, {block.id} if block else ())
+
+    if block:
+        body = TimeBlockPatch(date=date, **data) if "date" in command and not exact else TimeBlockPatch(**data)
+        title = f"{'Move' if action == 'move_planned_block' else 'Edit'} Planned Block {block_name}"
+        details = [span(a, b, zone)]
+        if timing_changed:
+            details.insert(0, f"Currently {span(old_a, old_b, zone)}")
+        if "name" in data:
+            details.append(f"New Block Name · {body.name}" if body.name else "Clear the Block Name.")
+        if task_changed:
+            details.append(f"Link to {task.title}." if task else "Remove the Task link.")
+            if task and task.ready_to_plan:
+                details.append("The Task will leave Ready to Plan.")
+            if actuals and block.task_id != body.task_id:
+                details.append(f"This detaches {len(actuals)} linked Actual Blocks and keeps their recorded time.")
+        if apply:
+            day.patch_time_block(db, block.day, block.id, body, exact_interval=(a, b) if exact and timing_changed else None)
+    else:
+        body = PlannedBlockCreate(**data)
+        type_id = body.task_type_id or (task.task_type_id if task else None)
+        task_type = db.get(TaskType, type_id) if type_id else None
+        if type_id and (task_type is None or task_type.is_merged):
+            raise ValueError("Choose an existing Task Type")
+        type_name = task_type.name if task_type else UNSPECIFIED_TASK_TYPE
+        title = f"Create Planned Block {body.name or (task.title if task else type_name)}"
+        details = [span(a, b, zone), f"Task Type · {type_name}"]
+        if task:
+            details.append(f"Link to {task.title}.")
+            if task.ready_to_plan:
+                details.append("The Task will leave Ready to Plan.")
+        if apply:
+            day.create_time_block(db, day.get_day_by_date(db, date) or day.create_day(db, date), body)
+    if "note" in data:
+        note = (data["note"] or "").strip()
+        details.append(f"Supporting Note · {note}" if note else "Clear the Supporting Note.")
+    return ChangeReview(title, details, "Save Planned Block", [zone, current, task_facts(task), details])

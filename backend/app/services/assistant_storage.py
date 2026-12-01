@@ -84,6 +84,9 @@ def replay(attempt, snapshots=None):
         if plan.get("schema_version") == 4:
             name = plan["source"]["tool"]
             args = plan["source"]["normalized_arguments"]
+        elif plan.get("schema_version") == 5:
+            name = "read_google_calendar"
+            args = {"date": plan["date"], "offset": plan["offset"]}
         elif plan.get("schema_version", 1) > 1:
             name = "read_activity"
             args = {"lane": plan["lane"], "group_by": plan["group_by"], "when": plan["date"]}

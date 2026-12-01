@@ -1,0 +1,71 @@
+"""Model-facing tools for saved calendar data and confirmed planning changes."""
+import asyncio
+import json
+
+from langchain_core.tools import tool
+
+from app.services import assistant_calendar, assistant_changes
+from app.services.assistant_limits import TASK_READ_TIMEOUT
+from app.services.assistant_presentation import snapshot
+
+PROMPT = """
+Use read_google_calendar for current Google Calendar sync status, Calendar Import Conflicts and Excluded Calendar Occurrences.
+It reads saved state without syncing. Read each relevant date or page, and do not present these snapshots as cards.
+Use the google_calendar field on read_activity to distinguish Google-linked Planned Blocks. Google owns their Block Name and interval.
+"""
+
+PROPOSAL_PROMPT = """
+Use propose_planning_change for an explicit Planned Block, Google Calendar, Project or Task Type mutation. Advisory requests need only reads.
+Resolve saved IDs with read_activity, read_google_calendar, read_tasks or read_task_choices. Ask if identities or destructive choices are ambiguous.
+Call the proposal tool for a supported, unambiguous request. Propose one change alone after reads, then use only the final answer.
+If the user requests multiple changes to apply together, explain the one-change limit instead of proposing only part.
+Planned Block date intents use kind absolute/day_offset/weekday. Times are wall-clock minutes from midnight; 1440 is end of day.
+Use move_planned_block to preserve duration. edit_planned_block changes only specified fields and can resize, rename, link/unlink or set a Supporting Note.
+Omit fields the user did not mention. Never ask for an existing note unless it was explicitly requested. Preserve new note wording verbatim.
+For make_room, use the fresh calendar read; get a decision for each blocking Planned Block or competing occurrence before proposing.
+Do not move Google-linked blocks locally. Leaving out a future Google-linked block excludes that occurrence at its current interval.
+Projects are flat. Reparent a Task Type by renaming to the full destination path. An existing destination requires explicit intent to merge permanently.
+For Task Type deletion, ask how to handle referencing Blocks, and whether referencing Tasks and series should become Unset.
+A valid proposal only offers online confirmation. Never claim success unless planning_outcomes_v1 has an applied receipt.
+"""
+
+
+@tool("read_google_calendar", args_schema=assistant_calendar.ReadCalendarArgs)
+async def read_google_calendar_tool(**arguments):
+    """Read saved Google sync status, Calendar Import Conflicts, excluded occurrences, and conflicting Planned Blocks."""
+    try:
+        args = assistant_calendar.ReadCalendarArgs.model_validate(arguments)
+        async with asyncio.timeout(TASK_READ_TIMEOUT):
+            return snapshot(await asyncio.to_thread(assistant_calendar.read_calendar, args))
+    except (ValueError, OverflowError) as error:
+        return {"error": f"Invalid calendar read: {error}"}
+    except Exception:
+        return {"error": "Saved Google Calendar state could not be verified. Please retry."}
+
+
+def validation_message(error):
+    return json.dumps({"error": "Invalid arguments: " + "; ".join(e["msg"] for e in error.errors())})
+
+
+read_google_calendar_tool.handle_validation_error = validation_message
+
+
+def proposal_tool(context):
+    @tool(assistant_changes.TOOL_NAME, args_schema=assistant_changes.ProposePlanningChangeArgs.model_json_schema(),
+          response_format="content_and_artifact")
+    async def propose_planning_change(**arguments):
+        """Prepare one Planned Block, Google Calendar, Project, or Task Type change for explicit online confirmation."""
+        try:
+            args = assistant_changes.ProposePlanningChangeArgs.model_validate(arguments)
+        except ValueError:
+            return json.dumps({"error": "Invalid planning change. Supply the required fields for one supported action."}), None
+        try:
+            result = await asyncio.to_thread(assistant_changes.propose, args.change, context["conversation_id"],
+                                             context["run_id"], context["sent_at"], context["zone"])
+            return json.dumps({"title": result["title"], "requires_confirmation": True}), result
+        except (ValueError, OverflowError) as error:
+            return json.dumps({"error": str(error)}), None
+        except Exception:
+            return json.dumps({"error": "The proposal could not be saved or verified."}), None
+
+    return propose_planning_change
