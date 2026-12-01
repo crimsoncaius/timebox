@@ -51,6 +51,23 @@ it('marks only the inspected revision and exposes a stale batch without losing t
   expect(fetchJson).toHaveBeenLastCalledWith('/assistant/reviews/acknowledge', { method: 'POST', body: JSON.stringify({ items: [{ id: 1, revision: 'saved-revision' }] }) })
   expect(screen.getByRole('checkbox', { name: 'Select Gym now' })).toBeChecked()
 })
+it('appends earlier activity in server order without duplicating rows or dropping selection', async () => {
+  const user = userEvent.setup()
+  const item = (id: number, question: string) => ({ ...row, id, receipt: { ...row.receipt, question } })
+  vi.mocked(fetchJson).mockImplementation(async path => {
+    if (path.includes('quick-failures')) return { items: [], next_before: null }
+    if (path.includes('&before=2')) return { ...page, items: [item(2, 'Second'), item(1, 'First'), item(1, 'First')] }
+    return { ...page, items: [item(3, 'Third'), item(2, 'Second')], next_before: 2 }
+  })
+  render(<MemoryRouter><AssistantPage /></MemoryRouter>)
+  await user.click(screen.getByRole('button', { name: 'Review' }))
+  await user.click(await screen.findByRole('checkbox', { name: 'Select Second' }))
+  await user.click(screen.getByRole('button', { name: 'Earlier activity' }))
+  await screen.findByRole('checkbox', { name: 'Select First' })
+  expect(screen.getAllByRole('checkbox', { name: /^Select (Third|Second|First)$/ }).map(input => input.getAttribute('aria-label')))
+    .toEqual(['Select Third', 'Select Second', 'Select First'])
+  expect(screen.getByRole('checkbox', { name: 'Select Second' })).toBeChecked()
+})
 it('retries the exact correction after a lost response and preserves unedited timestamp precision', async () => {
   const user = userEvent.setup()
   render(<MemoryRouter><AssistantPage /></MemoryRouter>)
