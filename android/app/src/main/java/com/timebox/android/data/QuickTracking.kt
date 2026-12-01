@@ -6,6 +6,8 @@ import kotlinx.serialization.Serializable
 import java.time.Instant
 import java.time.ZoneId
 
+internal const val DEFAULT_QUICK_RETRY_WINDOW_SECONDS = 900L
+
 @Serializable data class QuickInterpretation(
     @SerialName("request_id") val requestId: String,
     val question: String,
@@ -17,6 +19,11 @@ import java.time.ZoneId
     val timezone: String,
     val timing: String? = null,
     val message: String,
+    @SerialName("effective_end") val effectiveEnd: String? = null,
+    @SerialName("block_name") val blockName: String? = null,
+    @SerialName("task_id") val taskId: Int? = null,
+    val task: LinkedTaskDto? = null,
+    @SerialName("retry_window_seconds") val retryWindowSeconds: Long = DEFAULT_QUICK_RETRY_WINDOW_SECONDS,
 )
 
 data class QuickLocalReview(val interpretation: QuickInterpretation, val rejected: Boolean)
@@ -28,12 +35,28 @@ fun quickTrackingKind(result: QuickInterpretation, snapshot: ActivitySnapshotDto
     val received = Instant.parse(result.receivedAt)
     val zone = ZoneId.of(result.timezone)
     require(snapshot.reportingTimezone == result.timezone) { "Reporting Time Zone changed. Retry the command." }
-    require(at <= received && at.atZone(zone).toLocalDate() == received.atZone(zone).toLocalDate()) { "Choose a time today, no later than now." }
-    require(now >= received.minusSeconds(5) && now <= received.plusSeconds(900) && now.atZone(zone).toLocalDate() == received.atZone(zone).toLocalDate()) { "This command expired. Retry it." }
+    require(at <= received) { "Choose a time no later than now." }
+    require(now >= received.minusSeconds(5) && now <= received.plusSeconds(result.retryWindowSeconds) &&
+        now.atZone(zone).toLocalDate() == received.atZone(zone).toLocalDate()) { "This command expired. Correct the activity in Day." }
+    val end = result.effectiveEnd?.let(Instant::parse)
+    if (end == null) require(at.atZone(zone).toLocalDate() == received.atZone(zone).toLocalDate()) {
+        "Specify both a start and an end for an earlier day."
+    }
     val current = snapshot.current
-    if (result.action == "stop") return if (snapshot.records.any { it.endAt == null || Instant.parse(it.endAt) > at }) ActivityKind.Stop else null
+    if (result.action == "stop") {
+        require(end == null) { "Stop tracking requires one time." }
+        return if (snapshot.records.any { it.endAt == null || Instant.parse(it.endAt) > at }) ActivityKind.Stop else null
+    }
     require(snapshot.taskTypes.any { it.id == result.taskTypeId }) { "Task Types changed. Retry the command." }
-    if (current != null && current.taskTypeId == result.taskTypeId && current.name == null && at >= Instant.parse(current.startAt)) {
+    if (end != null) {
+        require(end > at && end <= received) { "Choose a positive interval that ends no later than now." }
+        require(snapshot.records.none { Instant.parse(it.startAt) < end && (it.endAt == null || Instant.parse(it.endAt) > at) }) {
+            "This interval overlaps recorded activity. Correct it in Day."
+        }
+        return ActivityKind.Add
+    }
+    if (current != null && current.taskTypeId == result.taskTypeId && current.name == result.blockName &&
+        current.taskId == result.taskId && at >= Instant.parse(current.startAt)) {
         return if (result.timing == "extract" && at > Instant.parse(current.startAt)) ActivityKind.Edit else null
     }
     return if (current == null) ActivityKind.Start else ActivityKind.Switch

@@ -1,6 +1,7 @@
 package com.timebox.android.quicktracking
 
 import com.timebox.android.data.QuickInterpretation
+import com.timebox.android.data.DEFAULT_QUICK_RETRY_WINDOW_SECONDS
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.ExperimentalSerializationApi
@@ -22,9 +23,9 @@ import java.util.UUID
     val dismissed: Boolean = false, val dismissalUploaded: Boolean = false,
     val diagnostics: List<JsonObject> = emptyList(), val reviewId: Int? = null,
 ) {
-    fun expired(now: Instant = Instant.now(), timezone: String = "UTC"): Boolean {
+    fun expired(now: Instant = Instant.now(), timezone: String = "UTC", windowSeconds: Long = DEFAULT_QUICK_RETRY_WINDOW_SECONDS): Boolean {
         val original = Instant.parse(occurredAt)
-        return now > original.plusSeconds(900) || now.atZone(ZoneId.of(timezone)).toLocalDate() != original.atZone(ZoneId.of(timezone)).toLocalDate()
+        return now > original.plusSeconds(windowSeconds) || now.atZone(ZoneId.of(timezone)).toLocalDate() != original.atZone(ZoneId.of(timezone)).toLocalDate()
     }
     fun report(): JsonObject = buildJsonObject {
         put("id", id); put("device_id", deviceId); put("revision", revision); put("occurred_at", occurredAt)

@@ -1,6 +1,7 @@
 package com.timebox.android.data
 
 import com.timebox.android.data.remote.*
+import com.timebox.android.quicktracking.quickTrackingTime
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.*
 import org.junit.Test
@@ -23,6 +24,26 @@ class QuickTrackingTest {
         assertTrue(runCatching { quickTrackingKind(result(at = "2026-10-24T10:01:00Z"), snapshot, now) }.isFailure)
     }
 
+    @Test fun explicitNameLinkAndEarlierRangeReachTheJournalReducer() {
+        val named = result().copy(blockName = "First pass", taskId = 7)
+        assertEquals(ActivityKind.Switch, quickTrackingKind(named, snapshot, now))
+        val linked = snapshot.current!!.copy(name = "First pass", taskId = 7)
+        assertEquals(ActivityKind.Edit, quickTrackingKind(named, snapshot.copy(current = linked), now))
+        val earlier = named.copy(effectiveAt = "2026-10-23T07:00:00Z", effectiveEnd = "2026-10-23T08:00:00Z")
+        assertEquals(ActivityKind.Add, quickTrackingKind(earlier, snapshot, now))
+        assertTrue(runCatching { quickTrackingKind(earlier.copy(effectiveEnd = now.toString()), snapshot, now) }.isFailure)
+        val configured = earlier.copy(retryWindowSeconds = 3600)
+        assertEquals(ActivityKind.Add, quickTrackingKind(configured, snapshot, now.plusSeconds(1800)))
+        assertTrue(runCatching { quickTrackingKind(earlier, snapshot, now.plusSeconds(1800)) }.isFailure)
+    }
+
+    @Test fun retryPreviewUsesReportingDayAndClock() {
+        val command = result(at = "2026-10-23T15:30:00Z").copy(timezone = "Asia/Singapore",
+            effectiveEnd = "2026-10-23T16:30:00Z")
+        assertEquals("23 Oct · 23:30–24 Oct · 00:30", quickTrackingTime(command))
+        assertEquals("23 Oct · 23:30", quickTrackingTime(command.copy(effectiveEnd = null)))
+    }
+
     @Test fun offlineSaveAndReceiptSurviveRestartWithoutRepeatingOperation() = runTest {
         var durable: String? = null
         var online = true
@@ -43,5 +64,29 @@ class QuickTrackingTest {
         restored.applyQuick(command, "stale fingerprint")
         assertEquals(1, restored.state.value.quickReviews.size)
         assertTrue(runCatching { restored.applyQuick(result(), "stale fingerprint") }.isFailure)
+    }
+
+    @Test fun undoAQuickHistoricalRangeLeavesCurrentActivityUnchanged() = runTest {
+        var durable: String? = null
+        val transport = object : ActivityTransport {
+            override suspend fun read() = snapshot
+            override suspend fun execute(command: ActivityCommandDto): ActivitySnapshotDto = throw java.io.IOException("Offline")
+        }
+        val storage = object : ActivityStorage { override fun load() = durable; override fun save(value: String) { durable = value } }
+        val repository = ActivityRepository(transport, storage, { now.toEpochMilli() }, { 0L })
+        repository.refresh()
+        val command = result(at = "2026-10-23T13:00:00Z").copy(
+            effectiveEnd = "2026-10-23T14:00:00Z", blockName = "First pass", taskId = 7,
+            task = LinkedTaskDto(7, "Draft release notes", "open"))
+        repository.applyQuick(command, repository.quickFingerprint())
+        assertEquals("First pass", repository.state.value.snapshot!!.records.first().name)
+        assertEquals(7, repository.state.value.snapshot!!.records.first().taskId)
+        assertEquals("Draft release notes", repository.state.value.snapshot!!.records.first().task?.title)
+        assertEquals(row, repository.state.value.snapshot!!.current)
+        assertTrue(repository.canUndoQuick(command.requestId))
+        assertTrue(repository.undoSwitch(command.requestId).isSuccess)
+        assertEquals(listOf(row), repository.state.value.snapshot!!.records)
+        assertFalse(repository.canUndoQuick(command.requestId))
+        assertTrue(repository.hasQuickOperation(command.requestId))
     }
 }
