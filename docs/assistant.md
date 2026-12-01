@@ -2,15 +2,47 @@
 
 Android streams a conversation from the existing FastAPI backend. Conversations
 and response attempts are captured in the application's database without
-automatic expiry. There is no conversation-history interface yet.
+automatic expiry. Android and Web can reopen saved Assistant Conversations.
 The LangGraph graph allows up to three sequential read-only activity calls, then
 at most one `propose_tracking`, then a tool-free answer (at most five model calls).
 No reads can follow a proposal; tool validation failures also consume their call
 allowance. Each call is checked against the remaining tools on the server. LangChain's OpenRouter adapter uses `z-ai/glm-5.3-flash`;
 there is no model fallback or automatic retry. A response has a 120-second
-deadline. Only the latest 20 explicitly acknowledged completed exchanges enter later context.
-Android acknowledges the previous completed response before sending the next
-message. A lost acknowledgement can be repeated without regenerating an answer.
+deadline. The latest 20 acknowledged completed exchanges enter later context
+verbatim. Older acknowledged exchanges contribute a rolling summary.
+Clients acknowledge displayed completed responses before sending the next message.
+A lost acknowledgement can be repeated without regenerating an answer.
+
+## Conversation history
+
+**Conversation history** opens saved conversations, newest first. It restores
+submitted messages, partial and stopped attempts, Assistant Cards, and proposal
+states. Android stores the selected conversation ID for its configured server
+and API key. Web restores the selection on reloading the same tab. Each client
+fetches the current transcript from the server.
+
+`GET /assistant/conversations` accepts `limit` (1–50, default 20) and a
+`before` conversation ID from the returned `next_before` value. Each entry has
+a title from the first message, a preview from the latest message, and timestamps.
+`GET /assistant/conversations/{id}` returns the transcript, including for closed
+conversations. `POST /assistant/conversations/{id}/resume` reopens the same
+conversation and returns its transcript. New conversation closes the old one and
+cancels its pending Task proposals. Reopening preserves that cancellation.
+
+Historical Tracking Proposals are read-only. History shows the saved Review later
+execution outcome when available. Android uses its existing confirmation and
+recovery paths for eligible saved Task proposals. Web displays proposal states
+and directs users to Android for Task confirmation.
+
+When conversation context exceeds 20 acknowledged completed exchanges, the
+backend summarizes the older questions, answers and displayed read scope in
+batches of up to eight exchanges per turn. The summary is limited to 3,600
+characters and precedes the recent verbatim exchanges. A failed or timed-out
+summary leaves the previous summary in place and retries on later turns. Set
+`ASSISTANT_SUMMARY_MODEL` to choose an OpenRouter model for this tool-free call.
+It defaults to the chat model and has a ten-second limit within the shared
+response deadline. The summary is scoped to one conversation. See
+[ADR 0023 (Stream D)](adr/0023-stream-d-resume-assistant-conversations.md).
 
 ## Quick Tracking failure recovery
 
@@ -139,9 +171,10 @@ key is a separate existing setting.
 
 Run `uv run alembic upgrade head` before starting the updated backend; revision
 `033_assistant_conversations` adds `assistant_conversations` and `assistant_attempts`.
+Revision `046_stream_D_assistant_summary` adds the rolling summary and its progress marker.
 This implementation still requires **one API worker** for active-run coordination.
 Restarting the backend retains captured conversations and marks unfinished runs
-interrupted. Restarting the Android process begins with a fresh view and context.
+interrupted. Restarting the Android process reloads the selected conversation.
 New conversation cancels the old run and closes its conversation without deleting
 the captured record (the existing DELETE endpoint now means close).
 
@@ -155,16 +188,14 @@ context. Messages that never reach the server cannot be captured. A process cras
 can lose output since the most recent successful checkpoint.
 
 There are 4,000 characters per input and one active response per conversation.
-Only the most recent 20 acknowledged completed exchanges enter later context.
-Their read data is capped at 64 KiB of serialized JSON: whole snapshots drop
-out oldest-first, along with their replayed calls and card selectors. Even a
-single oversized read is excluded from later context. Stored reads and cards
-are never deleted by this pruning and remain available for rendering. The
+The most recent 20 acknowledged completed exchanges enter later context
+verbatim. Older acknowledged exchanges contribute the rolling summary. Stored
+reads and cards remain available for rendering. The
 legacy `displayed_plan` JSON column stores a dictionary for one card and an
 ordered list for multiple cards; no database migration is required. Response
-call/card counts, context bounds and the 120-second deadline are centralized
+call/card counts, the verbatim context window and the 120-second deadline are centralized
 in `backend/app/services/assistant_limits.py`. Idle context can be evicted from the bounded RAM cache
-and reloaded from the database. There is no cross-conversation memory or summary.
+and reloaded from the database.
 Stop closes the upstream stream where supported; provider billing cancellation
 is not guaranteed. Retry is always explicit.
 

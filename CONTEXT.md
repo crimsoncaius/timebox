@@ -261,7 +261,7 @@ An explicit statement that no work remains for a Battle Plan Task. It is indepen
 _Avoid_: Time completion, session completion
 
 **Assistant Conversation**:
-A sequence of submitted messages and Assistant response attempts, including incomplete attempts and any displayed Assistant Cards or Tracking Proposals. Its retained record is distinct from the context used to generate a response.
+A resumable sequence of submitted messages and Assistant response attempts, including incomplete attempts, displayed Assistant Cards, and proposals. Its retained record is distinct from the context used to generate a response.
 _Avoid_: Temporary conversation, Assistant memory
 
 **Assistant Card**:

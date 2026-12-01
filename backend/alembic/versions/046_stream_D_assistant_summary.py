@@ -1,7 +1,8 @@
 """Retain the rolling Assistant Conversation summary."""
 
-from alembic import op
 import sqlalchemy as sa
+
+from alembic import op
 
 revision = "046_stream_D_assistant_summary"
 down_revision = "045_quick_failures"
