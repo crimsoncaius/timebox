@@ -267,6 +267,8 @@ class PresentationParser:
         values = [validate_snapshot(self.snapshots[key]) for key in keys]
         if any(value.get("kind") == "choices" for value in values):
             raise ValueError("Choices are not Task Cards")
+        if any(value.get("kind") == "series" for value in values):
+            raise ValueError("Recurring Task Series reads are available for textual answers only")
         return [("task_card" if value.get("kind") == "tasks" else "plan_card", value) for value in values]
 
     def finish(self, *, successful_terminal: bool = False) -> list[tuple[str, dict]]:

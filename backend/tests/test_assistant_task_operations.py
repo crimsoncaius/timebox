@@ -60,7 +60,7 @@ def test_dependent_creates_are_atomic_and_duplicate_receipt_survives_close_stop_
     assert code == 200, first
     receipt = first["receipt"]
     assert set(receipt["created"]) == {"parent", "child"}
-    assert "undo" not in receipt
+    assert receipt["undo"]["eligible"]
     assistant_storage.stop(p["conversation_id"], p["originating_run_id"])
     assistant_storage.close(p["conversation_id"])
     assistant_storage.recover_interrupted()
@@ -117,7 +117,7 @@ def test_relevant_guards_preserve_unrelated_fields_and_stale_requires_refresh():
     assert confirm(refreshed)[0] == 200
 
 
-def test_description_private_full_review_and_oversize_before_rejected():
+def test_description_private_full_review_and_oversize_before_referenced():
     tid = task(description="PRIVATE CURRENT")
     p = draft([patch(tid, description="PRIVATE AFTER")])
     assert "PRIVATE" not in json.dumps(p)
@@ -128,8 +128,13 @@ def test_description_private_full_review_and_oversize_before_rejected():
     assert "description" in result["receipt"]["changes"][0]["changed_fields"]
     with Session(get_engine()) as db:
         db.get(Task, tid).description = "長" * 30000; db.commit()
-    with pytest.raises(ValueError, match="64 KiB"):
-        draft([patch(tid, description="small")])
+    p = draft([patch(tid, description="small")])
+    full = ops.review(p["proposal_id"])
+    target = full["review_targets"][0]
+    assert target["before"]["description"]["bytes"] > 64 * 1024
+    assert target["after"]["description"] == "small"
+    assert len(ops.encoded(full)) < 64 * 1024
+    assert confirm(p)[0] == 200
 
 
 @pytest.mark.parametrize("operation", [
@@ -138,7 +143,7 @@ def test_description_private_full_review_and_oversize_before_rejected():
     {"op": "patch_task", "target": {"id": 1}, "set": {"ready_to_plan": None}},
     {"op": "patch_task", "target": {"id": 1}, "set": {"blocked": False, "blocking_reason": "why"}},
     {"op": "patch_task", "target": {"id": 1}, "set": {"subtasks": []}},
-    {"op": "delete_task", "target": {"id": 1}},
+    {"op": "delete_task", "target": {"ref": "unconfirmed"}},
     {"op": "patch_task", "target": {"id": 1}, "set": {"reminder_at": {"kind": "day_offset", "days": 1}}},
 ])
 def test_strict_intent_rejects_unsupported_or_ambiguous_input(operation):
@@ -283,7 +288,7 @@ def test_earlier_completion_leaves_all_blocks_and_plan_change_stales_now():
     assert confirm(p)[1]["status"] == "stale"
     earlier = draft([{"op": "complete_at", "target": {"id": tid}, "when": {"kind": "day_offset", "days": -1}}])
     code, result = confirm(earlier)
-    assert code == 200 and "undo" not in result["receipt"]
+    assert code == 200 and result["receipt"]["undo"]["eligible"]
     with Session(get_engine()) as db:
         assert db.get(TimeBlock, plan_id) is not None
         assert db.get(TimeBlock, actual_id).end_at is None
