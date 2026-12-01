@@ -71,6 +71,14 @@ describe('HistoryPage', () => {
     expect(await screen.findByText('No recorded time in this range.')).toBeInTheDocument()
   })
 
+  it('opens the Assistant card range in a custom Trends report', async () => {
+    render(<MemoryRouter initialEntries={['/history?view=trends&start=1980-02-20&end=1980-02-26']}><HistoryPage /></MemoryRouter>)
+
+    expect(await screen.findByText('No recorded time in this range.')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Custom' })).toHaveAttribute('aria-pressed', 'true')
+    expect(globalThis.fetch).toHaveBeenCalledWith(expect.stringContaining('/trends?period=custom&start=1980-02-20&end=1980-02-26'), expect.anything())
+  })
+
   it('uses the reporting month when the Chronicle has no activity', async () => {
     render(<MemoryRouter initialEntries={['/history']}><HistoryPage /></MemoryRouter>)
 

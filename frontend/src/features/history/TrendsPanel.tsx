@@ -11,10 +11,10 @@ type NodeDrill = ((name: string, days: Record<string, number>) => void) | null
 const arrow = 'grid size-9 shrink-0 place-items-center rounded-full text-xl text-on-surface hover:bg-surface-container disabled:opacity-30 dark:text-dark-on-surface dark:hover:bg-dark-surface-container'
 const control = 'rounded-full bg-surface-container-low px-4 py-2 text-sm text-on-surface dark:bg-dark-surface-container dark:text-dark-on-surface'
 
-export function TrendsPanel({ active, onDrill }: { active: boolean; onDrill: Drill }) {
-  const [period, setPeriod] = useState<Period>('week')
+export function TrendsPanel({ active, onDrill, initialRange }: { active: boolean; onDrill: Drill; initialRange?: { start: string; end: string } }) {
+  const [period, setPeriod] = useState<Period>(initialRange ? 'custom' : 'week')
   const [anchor, setAnchor] = useState('')
-  const [custom, setCustom] = useState({ start: '', end: '' })
+  const [custom, setCustom] = useState(initialRange ?? { start: '', end: '' })
   const [report, setReport] = useState<TrendsReport | null>(null)
   const [today, setToday] = useState('')
   const [error, setError] = useState('')

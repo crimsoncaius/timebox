@@ -2,15 +2,15 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Layout } from '../../components/Layout'
 import { ContextualHelp } from '../../components/ContextualHelp'
-import { fetchJson, fetchVoid, protocolHeaders } from '../../lib/api/client'
+import { fetchJson } from '../../lib/api/client'
 import './assistant.css'
 import { QuickFailures } from './QuickFailures'
+import { AssistantTranscript } from './AssistantTranscript'
 import { getActivityRepository } from '../activity/activityRepository'
 
 type RecordData = { id: number; name: string | null; task_type_id: number; task_type: { name: string }; start_at: string; end_at: string | null }
 type Review = { id: number; revision: string; record: RecordData | null; reviewed: boolean; changed_since_review: boolean; receipt: { question: string; action: string; record: RecordData } }
 type Page = { items: Review[]; next_before: number | null; unchecked_count: number; timezone: string; task_types: { id: number; name: string }[] }
-type Exchange = { run: string; question: string; answer: string; error?: string; task?: boolean; tracking?: boolean }
 const post = (body: unknown): RequestInit => ({ method: 'POST', body: JSON.stringify(body) })
 const message = (error: unknown) => error instanceof Error ? error.message : 'Could not connect. Please try again.'
 
@@ -22,72 +22,9 @@ export function AssistantPage() {
       <button aria-current={tab === 'conversation' ? 'page' : undefined} onClick={() => setTab('conversation')}>Conversation</button>
       <button aria-current={tab === 'review' ? 'page' : undefined} onClick={() => setTab('review')}>Review</button>
     </nav>
-    <div hidden={tab !== 'conversation'}><Conversation /></div>
+    <div hidden={tab !== 'conversation'}><AssistantTranscript /></div>
     {tab === 'review' && <Reviews />}
   </section></Layout>
-}
-
-function Conversation() {
-  const [draft, setDraft] = useState('')
-  const [exchanges, setExchanges] = useState<Exchange[]>([])
-  const [busy, setBusy] = useState(false)
-  const conversation = useRef<string | null>(null)
-  const previous = useRef<string | null>(null)
-  const abort = useRef<AbortController | null>(null)
-  useEffect(() => () => abort.current?.abort(), [])
-  function update(run: string, change: Partial<Exchange> | ((e: Exchange) => Partial<Exchange>)) {
-    setExchanges(all => all.map(e => e.run === run ? { ...e, ...(typeof change === 'function' ? change(e) : change) } : e))
-  }
-  async function send() {
-    if (busy || !draft.trim()) return
-    const run = crypto.randomUUID(), question = draft.trim()
-    setBusy(true); setDraft(''); setExchanges(all => [...all, { run, question, answer: '' }])
-    try {
-      if (!conversation.current) conversation.current = (await fetchJson<{ conversation_id: string }>('/assistant/conversations', post({ capabilities: ['tracking_proposal_v1'] }))).conversation_id
-      if (previous.current) { await fetchVoid(`/assistant/conversations/${conversation.current}/runs/${previous.current}/ack`, post({})); previous.current = null }
-      const controller = new AbortController(); abort.current = controller
-      const response = await fetch(`${import.meta.env.VITE_API_BASE_URL || '/api'}/assistant/conversations/${conversation.current}/messages`, {
-        ...post({ run_id: run, message: question, tracking_mode: 'confirm' }), signal: AbortSignal.any([controller.signal, AbortSignal.timeout(135000)]), headers: { 'Content-Type': 'application/json', ...protocolHeaders() },
-      })
-      if (!response.ok) { const error = await response.json(); throw new Error(typeof error.detail === 'string' ? error.detail : 'Could not start Assistant.') }
-      const reader = response.body!.getReader(), decoder = new TextDecoder()
-      let buffer = '', completed = false, sequence = 0
-      while (true) {
-        const { done, value } = await reader.read(); if (done) break
-        buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n')
-        let boundary: number
-        while ((boundary = buffer.indexOf('\n\n')) >= 0) {
-          const frame = buffer.slice(0, boundary); buffer = buffer.slice(boundary + 2)
-          const kind = frame.split('\n').find(l => l.startsWith('event:'))?.slice(6).trim()
-          const raw = frame.split('\n').filter(l => l.startsWith('data:')).map(l => l.slice(5).trimStart()).join('\n')
-          if (!raw) continue
-          const data = JSON.parse(raw)
-          if (data.run_id !== run || data.sequence !== ++sequence) throw new Error('Response interrupted. Please send a new message.')
-          if (kind === 'text_delta') update(run, e => ({ answer: e.answer + data.text }))
-          if (kind === 'tracking_proposal') update(run, { tracking: true })
-          if (kind === 'task_proposal') update(run, { task: true })
-          if (kind === 'failed' || kind === 'stopped') throw new Error(data.message || 'Response stopped. Please send a new message.')
-          if (kind === 'completed') completed = true
-        }
-      }
-      if (!completed) throw new Error('Connection lost. Please send a new message.')
-      previous.current = run
-    } catch (error) { update(run, { error: message(error) }) }
-    finally { setBusy(false); abort.current = null }
-  }
-  return <div className="assistant-conversation">
-    {exchanges.length === 0 && <div className="assistant-intro"><h2>What’s on your mind?</h2><p>Ask about your day, your tasks, or your tracked time.</p></div>}
-    <div aria-live="polite">{exchanges.map(e => <article className="assistant-exchange" key={e.run}>
-      <p className="assistant-question">{e.question}</p><p className="assistant-answer">{e.answer}</p>
-      {e.tracking && <p>Tracking changes need confirmation. Use the Android Assistant to request and confirm this activity change.</p>}
-      {e.task && <p>Task changes still need confirmation. Use the Android Assistant to request and confirm this task change.</p>}
-      {e.error && <p role="alert">{e.error}</p>}
-    </article>)}</div>
-    <form onSubmit={e => { e.preventDefault(); void send() }} className="assistant-composer">
-      <label htmlFor="tracking-command">Message Assistant</label>
-      <div><input id="tracking-command" maxLength={4000} value={draft} onChange={e => setDraft(e.target.value)} placeholder="What’s on your mind?" /><button disabled={busy || !draft.trim()} type="submit">{busy ? 'Thinking…' : 'Send →'}</button></div>
-    </form>
-  </div>
 }
 
 function Reviews() {
