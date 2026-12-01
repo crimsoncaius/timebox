@@ -61,7 +61,7 @@ class TimeboxApplication : Application() {
         )
     val assistant by lazy {
         com.timebox.android.ui.assistant.AssistantController(
-            assistantScope, taskRecovery,
+            assistantScope, taskRecovery, com.timebox.android.ui.assistant.AndroidAssistantConversationSelection(this),
         ) { com.timebox.android.ui.assistant.HttpAssistantTransport(repository.settings.first()) }
     }
     val focusController by lazy { com.timebox.android.ui.focus.FocusController(com.timebox.android.ui.focus.AndroidFocusStorage(this)) }
