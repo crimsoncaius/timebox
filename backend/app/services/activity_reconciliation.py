@@ -51,11 +51,20 @@ def paint(pieces, start, end, data, owner):
     return sorted(result, key=lambda p: p["start"])
 
 
-def scope_digest(pieces, start):
+def scope_digest(pieces, start, end=None):
     """Include owners and metadata, but not time elapsed on an open interval."""
-    scoped = [{**p, "start": stamp(max(instant(p["start"]), instant(start)))} for p in pieces
-              if (instant(p["end"]) if p["end"] else INF) > instant(start)]
+    start, end = instant(start), instant(end) if end else INF
+    scoped = []
+    for p in pieces:
+        a, b = instant(p["start"]), instant(p["end"]) if p["end"] else INF
+        if a < end and b > start:
+            scoped.append({**p, "start": stamp(max(a, start)), "end": stamp(min(b, end)) if min(b, end) < INF else None})
     return hashlib.sha256(json.dumps(scoped, sort_keys=True).encode()).hexdigest()
+
+
+def occupied(pieces, start, end):
+    return any(p["data"] and instant(p["start"]) < end and (instant(p["end"]) if p["end"] else INF) > start
+               for p in pieces)
 
 
 def replay(baseline, operations, invalid_undos=None):
@@ -64,7 +73,9 @@ def replay(baseline, operations, invalid_undos=None):
         if not operation.intent:
             continue
         guard = operation.intent.get("undo_guard")
-        if guard and scope_digest(pieces, guard["start"]) != guard["digest"]:
+        vacant = operation.intent.get("quick_add_guard")
+        if (guard and scope_digest(pieces, guard["start"], guard.get("end")) != guard["digest"] or
+                vacant and occupied(pieces, instant(vacant["start"]), instant(vacant["end"]))):
             if invalid_undos is not None:
                 invalid_undos.add(operation.operation_id)
             continue
@@ -132,10 +143,11 @@ def prepare(db, state, body, operations, timezone="UTC"):
         if not saved or original.device_id != body.device_id or original.sequence >= body.sequence:
             raise ValueError("Undo is no longer available for this activity switch")
         if any(op.device_id == body.device_id and original.sequence < op.sequence < body.sequence and
-               op.envelope.get("kind") in {"start", "switch", "stop", "undo_switch"} for op in operations):
+               (op.envelope.get("kind") in {"start", "switch", "stop", "undo_switch"} or op.envelope.get("quick_tracking_id"))
+               for op in operations):
             raise ValueError("Only the latest activity switch can be undone")
         actual = replay(state.reconciliation["baseline"], operations)
-        if scope_digest(actual, saved["start"]) != saved["digest"]:
+        if original.outcome == "superseded" or scope_digest(actual, saved["start"], saved.get("end")) != saved["digest"]:
             raise ValueError("Undo is unavailable because the affected activity changed")
         # References may have been removed outside the activity journal.
         from app.models.battle_plan import Task
@@ -146,14 +158,15 @@ def prepare(db, state, body, operations, timezone="UTC"):
                          (data.get("task_id") and db.get(Task, data["task_id"]) is None) or
                          (data.get("planned_block_id") and db.get(TimeBlock, data["planned_block_id"]) is None)):
                 raise ValueError("Undo is unavailable because a referenced item was removed")
-        return {"ranges": saved["ranges"], "undo_guard": {"start": saved["start"], "digest": saved["digest"]}}, start
+        return {"ranges": saved["ranges"],
+                "undo_guard": {k: saved[k] for k in ("start", "end", "digest") if k in saved}}, start
     target = next((p for p in known if p["data"] and identity(p) == body.target_id), None)
     if body.target_source is not None:
         target = next((p for p in known if p["data"] and p["data"]["source"] == body.target_source and instant(p["start"]) == body.target_start_at), None)
     historical = body.kind in {"add", "edit", "delete"}
     if historical:
         running_edit = body.kind == "edit" and target is not None and target["end"] is None and body.effective.end is None
-        if body.quick_tracking_id and (not running_edit or start <= instant(target["start"]) or
+        if body.quick_tracking_id and body.kind == "edit" and (not running_edit or start <= instant(target["start"]) or
                 body.task_type_id != target["data"]["task_type_id"] or
                 any(getattr(body, field) != target["data"].get(field) for field in ("name", "note", "task_id", "planned_block_id"))):
             raise ValueError("Quick start correction must preserve the observed Current Activity.")
@@ -162,6 +175,8 @@ def prepare(db, state, body, operations, timezone="UTC"):
         end = INF if running_edit else instant(body.effective.end)
         if not running_edit and end > dt.datetime.now(dt.UTC):
             raise ValueError("Historical time cannot end in the future")
+        if body.quick_tracking_id and body.kind == "add" and occupied(replay(state.reconciliation["baseline"], operations), start, end):
+            raise ValueError("Activity overlaps recorded time; correct it in Day")
         if body.kind in {"edit", "delete"} and not running_edit and (target is None or target["end"] is None):
             raise ValueError("Historical commands require a known ended Actual Block")
         if body.kind == "delete" and (start != instant(target["start"]) or end != instant(target["end"])):
@@ -237,15 +252,27 @@ def prepare(db, state, body, operations, timezone="UTC"):
         ranges.append({"start": target["start"], "end": target["end"], "data": None})
     ranges.append({"start": stamp(start), "end": None if end == INF else stamp(end), "data": data})
     intent = {"ranges": ranges}
-    if body.kind in {"switch", "start"}:
-        affected = [p for p in known if (instant(p["end"]) if p["end"] else INF) > start]
-        restore_start = min([start, *[instant(p["start"]) for p in affected if p["data"]]])
-        restore = [{"start": stamp(restore_start), "end": None, "data": None}]
-        restore += [{**p, "start": stamp(max(restore_start, instant(p["start"])))} for p in known
-                    if (instant(p["end"]) if p["end"] else INF) > restore_start]
-        after = paint(known, start, INF, data, str(body.operation_id))
-        intent["switch_undo"] = {"start": stamp(restore_start), "ranges": restore,
-                                 "digest": scope_digest(after, restore_start)}
+    if body.quick_tracking_id and body.kind == "add":
+        intent["quick_add_guard"] = {"start": stamp(start), "end": stamp(end)}
+    if body.kind in {"switch", "start"} or body.quick_tracking_id:
+        restore_start = min(instant(part["start"]) for part in ranges)
+        if end == INF:
+            # Preserve the full identity of an Actual Block split by a transition.
+            restore_start = min([restore_start, *(instant(p["start"]) for p in known
+                                if p["data"] and (p["end"] is None or instant(p["end"]) > restore_start))])
+        restore_end = stamp(end) if end != INF else None
+        restore = [{"start": stamp(restore_start), "end": restore_end, "data": None}]
+        restore += [{**p, "start": stamp(max(restore_start, instant(p["start"]))),
+                     "end": stamp(min(end, instant(p["end"]) if p["end"] else INF))
+                     if end != INF else p["end"]}
+                    for p in known if instant(p["start"]) < end and
+                    (p["end"] is None or instant(p["end"]) > restore_start)]
+        after = known
+        for part in ranges:
+            after = paint(after, instant(part["start"]), instant(part["end"]) if part["end"] else INF,
+                          part["data"], str(body.operation_id))
+        intent["switch_undo"] = {"start": stamp(restore_start), "end": restore_end, "ranges": restore,
+                                 "digest": scope_digest(after, restore_start, restore_end)}
     return intent, start
 
 

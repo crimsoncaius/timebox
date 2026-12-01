@@ -1,29 +1,41 @@
 import asyncio
 import datetime as dt
+import json
 from uuid import uuid4
 
+import httpx
 import pytest
+from fastapi import HTTPException
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.db.session import get_engine
 from app.models.activity import ActivityOperation
 from app.models.assistant import AssistantTrackingReview
+from app.models.battle_plan import Task
 from app.models.task_type import TaskType
 from app.schemas.activity import ActivityCommand
 from app.services import activity_service, assistant_reviews
 from app.services import quick_tracking as quick
+from app.services import quick_tracking_provider as provider
 
 
-def interpreted(monkeypatch, action="track", minutes=10, task_type="Work", request_id=None):
+def interpreted(monkeypatch, action="track", minutes=10, task_type="Work", request_id=None,
+                message="Track work", duration=None, reference_at=None):
     async def workflow(state, message, now):
+        start = now - dt.timedelta(minutes=minutes)
         return quick.language.Decision(action=action, task_type=task_type if action == "track" else None), {}, {
-            "timing": "extract", "effective_at": (now - dt.timedelta(minutes=minutes)).isoformat()}
+            "timing": "extract", "effective_at": start.isoformat(),
+            "effective_end": (start + duration).isoformat() if duration else None}
     monkeypatch.setattr(quick.language, "interpret_workflow", workflow)
     with Session(get_engine()) as db:
         if not db.scalar(select(TaskType)):
             db.add_all([TaskType(name="Work"), TaskType(name="Meals")]); db.commit()
-    return asyncio.run(quick.interpret(quick.QuickRequest(request_id=request_id or uuid4(), message="Track work", source="tile")))
+    return asyncio.run(quick.interpret(quick.QuickRequest(
+        request_id=request_id or uuid4(), message=message, source="tile", reference_at=reference_at)))
 
 
 def execute(result, kind, sequence, target_source=None):
@@ -32,10 +44,12 @@ def execute(result, kind, sequence, target_source=None):
         now = dt.datetime.now(dt.UTC)
         body = ActivityCommand(operation_id=result["request_id"], quick_tracking_id=result["request_id"],
             device_id="quick-test", sequence=sequence, action_at=now, calibration={"server_at": now, "offset_ms": 0},
-            base_cursor=snapshot.cursor, target_id=snapshot.current.id if snapshot.current else None,
+            base_cursor=snapshot.cursor, target_id=snapshot.current.id if snapshot.current and kind != "add" else None,
             kind=kind, task_type_id=result["task_type_id"], selection_snapshot=True,
+            name=result.get("block_name"), task_id=result.get("task_id"),
             target_source=target_source, target_start_at=snapshot.current.start_at if target_source else None,
-            effective={"mode": "range" if kind == "edit" else "instant", "at": result["effective_at"]})
+            effective={"mode": "range" if kind in {"edit", "add"} else "instant",
+                       "at": result["effective_at"], "end": result.get("effective_end")})
         after = activity_service.execute(db, body, "UTC")
         assert activity_service.execute(db, body, "UTC").cursor == after.cursor
         return after, body
@@ -113,7 +127,113 @@ def test_stop_that_removes_all_activity_is_not_a_start_correction(monkeypatch):
     row = assistant_reviews.listing()["items"][0]
     assert row["receipt"]["action"] == "stop"
     assert row["record"] is None and not row["correction_available"]
-    from fastapi import HTTPException
     with pytest.raises(HTTPException):
         assistant_reviews.correct(row["id"], {"operation_id": uuid4(), "revision": row["revision"],
             "effective_at": dt.datetime.now(dt.UTC) - dt.timedelta(minutes=25)})
+
+
+def test_explicit_block_name_and_active_task_are_bound_to_command(monkeypatch):
+    with Session(get_engine()) as db:
+        task = Task(title="Write release notes")
+        db.add(task)
+        db.commit()
+        task_id = task.id
+    phrase = 'Working on "Write release notes" in a block named "First draft"'
+    result = interpreted(monkeypatch, message=phrase)
+    assert (result["block_name"], result["task_id"]) == ("First draft", task_id)
+    assert result["task"]["title"] == "Write release notes"
+    with pytest.raises(ValueError, match="selection"):
+        execute({**result, "block_name": "Different Block Name"}, "start", 1)
+    with pytest.raises(ValueError, match="selection"):
+        execute({**result, "task_id": None}, "start", 1)
+    after, _ = execute(result, "start", 1)
+    assert (after.current.name, after.current.task_id) == ("First draft", task_id)
+    with Session(get_engine()) as db:
+        db.add(Task(title="Write release notes"))
+        db.commit()
+    assert interpreted(monkeypatch, message=phrase)["task_id"] is None
+    assert interpreted(monkeypatch, message="Reading the write release notes guide")["task_id"] is None
+
+
+def undo(command, sequence):
+    with Session(get_engine()) as db:
+        snapshot = activity_service.read(db, "UTC")
+        now = dt.datetime.now(dt.UTC)
+        return activity_service.execute(db, ActivityCommand(operation_id=uuid4(),
+            device_id=command.device_id, sequence=sequence, action_at=now,
+            calibration={"server_at": now, "offset_ms": 0}, base_cursor=snapshot.cursor,
+            kind="undo_switch", undo_operation_id=command.operation_id,
+            effective={"mode": "instant", "at": now}), "UTC")
+
+
+def test_earlier_day_add_and_undo_leave_current_activity_intact(monkeypatch):
+    before, _ = execute(interpreted(monkeypatch), "start", 1)
+    result = interpreted(monkeypatch, minutes=1440, duration=dt.timedelta(hours=1), task_type="Meals")
+    after, command = execute(result, "add", 2)
+    assert after.current == before.current
+    historical, = [record for record in after.records if record.id != before.current.id]
+    assert quick.instant(historical.end_at) == quick.instant(result["effective_end"])
+    with pytest.raises(ValueError, match="overlaps"):
+        execute(interpreted(monkeypatch, minutes=1439, duration=dt.timedelta(minutes=15)), "add", 3)
+    assert undo(command, 3).records == before.records
+    receipt = next(item for item in assistant_reviews.listing()["items"] if item["run_id"] == result["request_id"])
+    assert quick.instant(receipt["receipt"]["record"]["end_at"]) == quick.instant(historical.end_at)
+    assert receipt["record"] is None
+
+
+@pytest.mark.parametrize("kind", ["edit", "stop", "switch"])
+def test_undo_quick_transition_restores_record_and_identity(monkeypatch, kind):
+    before, _ = execute(interpreted(monkeypatch, minutes=30), "start", 1)
+    result = interpreted(monkeypatch, action="stop" if kind == "stop" else "track", minutes=10,
+                         task_type="Meals" if kind == "switch" else "Work")
+    _, command = execute(result, kind, 2, before.provenance[before.current.id] if kind == "edit" else None)
+    assert undo(command, 3).records == before.records
+
+
+def test_retry_window_uses_setting_and_keeps_reporting_day_boundary(monkeypatch):
+    settings = quick.get_settings()
+    monkeypatch.setattr(settings, "quick_tracking_retry_window_minutes", 1)
+    received = dt.datetime.now(dt.UTC)
+    with pytest.raises(HTTPException, match="too old"):
+        interpreted(monkeypatch, reference_at=received - dt.timedelta(minutes=2))
+    monkeypatch.setattr(settings, "quick_tracking_retry_window_minutes", 1440)
+    previous_day = received.replace(hour=23, minute=59, second=59) - dt.timedelta(days=1)
+    with pytest.raises(HTTPException, match="earlier day"):
+        interpreted(monkeypatch, reference_at=previous_day)
+    assert interpreted(monkeypatch)["retry_window_seconds"] == 86400
+
+
+def test_quick_provider_spans_share_interpretation_trace(monkeypatch):
+    exporter = InMemorySpanExporter()
+    tracer = TracerProvider()
+    tracer.add_span_processor(SimpleSpanProcessor(exporter))
+    monkeypatch.setattr(quick, "tracer", tracer.get_tracer(quick.__name__))
+    monkeypatch.setattr(provider, "tracer", tracer.get_tracer(provider.__name__))
+    monkeypatch.setattr(quick.get_settings(), "openrouter_api_key", "test-key")
+    monkeypatch.setattr(quick.get_settings(), "quick_tracking_extraction_model", "example/extraction")
+    with Session(get_engine()) as db:
+        db.add(TaskType(name="Work"))
+        db.commit()
+
+    def handle(request):
+        payload = json.loads(request.content)
+        usage = {"prompt_tokens": 5, "completion_tokens": 1}
+        if str(request.url) == provider.CHAT:
+            assert payload["model"] == "example/extraction"
+            return httpx.Response(200, json={"usage": usage, "choices": [{"message": {"content": json.dumps({
+                "kind": "relative", "seconds_ago": 0, "local_datetime": None, "local_end_datetime": None,
+            })}}]})
+        name, = payload["questions"]
+        choice = "track_0" if name == "outcome" else "extract"
+        return httpx.Response(200, json={"usage": usage, "answers": {name: {
+            "type": "choice", "choice": choice, "confidence": 0.9}}})
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr(provider.httpx, "AsyncClient", lambda **kwargs: client(transport=httpx.MockTransport(handle), **kwargs))
+    asyncio.run(quick.interpret(quick.QuickRequest(request_id=uuid4(), message="Work from now", source="tile")))
+    spans = exporter.get_finished_spans()
+    root, = (span for span in spans if span.name == "quick_tracking.interpret")
+    calls = [span for span in spans if span.name == "quick_tracking.openrouter"]
+    assert len(calls) == 3
+    assert all(span.parent == root.context and span.attributes["llm.token_count.prompt"] == 5 for span in calls)
+    assert all("test-key" not in str(span.attributes) for span in spans)

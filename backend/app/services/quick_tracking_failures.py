@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 
 from app.db.session import get_engine
 from app.models.assistant import AssistantTrackingReview, QuickTrackingDiagnostic, QuickTrackingFailure
+from app.services.quick_tracking import retry_window_seconds
 
 
 class HistoryEvent(BaseModel):
@@ -79,7 +80,8 @@ def view(db, row):
         AssistantTrackingReview.run_id.in_(data["request_ids"]))))
     if receipts:
         data.update(status="recorded", reason="Recorded. Open the activity in Day.", retryable=False)
-    return {**data, "dismissed": row.dismissed, "review_id": receipts[-1].id if receipts else None,
+    return {**data, "retry_window_seconds": retry_window_seconds(),
+            "dismissed": row.dismissed, "review_id": receipts[-1].id if receipts else None,
             "recorded_at": receipts[-1].receipt.get("effective_at") or receipts[-1].receipt["record"].get("start_at") if receipts else None}
 
 
@@ -114,7 +116,8 @@ def listing(history=False, before: str | None = None):
                 items.append(item)
                 if len(items) == 51:
                     break
-        return {"items": items[:50], "next_before": items[49]["id"] if len(items) > 50 else None}
+        return {"items": items[:50], "next_before": items[49]["id"] if len(items) > 50 else None,
+                "retry_window_seconds": retry_window_seconds()}
 
 
 def dismiss(attempt_id: UUID):
