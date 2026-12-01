@@ -200,28 +200,69 @@ See [Phoenix retention documentation](https://arize.com/docs/phoenix/settings/da
 
 ## Verification
 
-### Saved Task reads (task-access slice 1)
+### Task reads and confirmed changes
 
-The current backend exposes `read_tasks` and `read_task_choices` in the same
-three-read model budget as activity reads. Task reads use schema 4; schemas 1–3
-and retained conversations remain intact. Query manifests retain fixed membership
-and order, with 20-row pages and 15-minute opaque continuations. Their maximum
-1,000 saved identities and all partial/unavailable results are explicit. Reads
-never synchronize recurrence, purge Trash, or change domain records.
+`read_tasks` and `read_task_choices` share the activity read rounds. Task reads
+use schema 4. Query manifests retain fixed membership and order, with 20-row
+pages, 15-minute opaque continuations and up to 1,000 saved identities. Reads
+report unavailable results and partial coverage. Database reads have a
+five-second budget. Reads never synchronize recurrence, purge Trash or change
+domain records. Searches and saved Task details default to active work. Use
+`state: "archived"` or `state: "trash"` for explicitly requested ordinary
+Tasks in those collections. Trash reads respect the 30-day retention policy.
 
-Before each response, `task_refresh_v1` supplies bounded current evidence for
-known Tasks, including related labels, Subtasks and saved planned dates. It
-uses no provider call, fetches no descriptions, and leaves historical snapshots
-unchanged. Attempts retain the exact injected messages, refresh evidence and
-read-error markers. Historical reads and current evidence share 64 KiB; current
-tool results separately share 64 KiB. Individual task reads are bounded to 32 KiB,
-refresh to 40 identities/24 KiB, and database reads to five seconds.
+`read_tasks(mode: "series")` reads Recurring Task Series rules, Checklist
+Items and Recurring Pre-planning Schedules. An optional date range of up to
+366 days returns upcoming Task Occurrences or quota periods. Its start is
+inclusive and its end is exclusive. A null `saved_task_id` marks a computed
+period with no saved Task identity. Quota projections give the period and
+requirement, while saved Task reads give individual Session Tasks. Series and
+choice snapshots support textual answers. Saved Task Cards exclude Task
+Descriptions, source arguments and projection hashes.
 
-`task_card` uses the normal SSE run/sequence envelope and a separate public
-allowlist. Descriptions, source arguments and projection hashes never reach its
-payload. Choice snapshots are replayable data, not cards. The subsequent slices
-add task execution and Android presentation/recovery; task confirmation is not
-enabled by this read slice. Do not release the partial batch as a matched pair.
+Before each response, `task_refresh_v1` supplies current evidence for up to
+40 known Tasks, including related labels, Subtasks and saved planned dates.
+Refresh never fetches Task Descriptions. A description read still requires an
+explicit request and returns an excerpt of up to 2,000 characters.
+
+`propose_task_changes` supports Task Completion and reopening for saved Task
+Occurrences and Session Tasks, ordinary Task lifecycle, Task ordering, and
+removal, ordering and reparenting of first-level Subtasks. Subtask removal
+moves the item to Trash. Permanent deletion requires a Task already in Trash.
+Record a Task Completion within its recurrence period to resolve a Skipped Task
+Occurrence.
+Use Battle Plan for permanent deletion of work linked to Blocks. Task and
+Subtask placement uses stored positions, with tied positions sorted by ID.
+Parent Task lifecycle changes and changes to its Subtasks use separate reviews.
+
+Standalone Recurring Task Series proposals can pause or end a series and
+preview the generated work that the recurrence service will remove. They can
+edit Checklist Items on active or paused series. Rule and Recurring
+Pre-planning edits are available for paused series and for active series
+without work in the current generation window. Use Recurring Tasks for
+active rule or schedule changes that require immediate generation or
+rescheduling.
+
+The review limit remains five parent Tasks, 20 operations and 64 KiB.
+Proposed Task Descriptions remain limited to 8,000 characters and 16 KiB.
+The dedicated review shows the full replacement once, in the target's
+`after.description`. If the current text would exceed the review budget,
+`before.description` is a hash and size marker, and Android links to Task
+Detail to inspect it. A change to the current text still makes the proposal
+stale. Public events and receipts use description markers.
+
+Undo applies the entire reversible set. The receipt identifies which
+operation can be undone. Undo of creation moves the new work to Trash, and
+Undo of complete-now restores eligible Task state and plans while tracking
+stays stopped. A set with permanent deletion, a Recurring Task Series
+change, overlapping complete-now steps or a changed in-flight reminder
+claim has no Undo. Later changes to affected work or an elapsed prior
+reminder can cause Undo to conflict. Confirmation and Undo require a live
+connection. Android reconciles local writes before fetching the review and
+persists the submission identity before sending. After connection loss,
+Android checks status and offers an explicit retry when allowed.
+
+See [ADR 0023](adr/0023-assistant-task-coverage-and-undo.md).
 
 ```powershell
 cd backend

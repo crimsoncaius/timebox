@@ -29,10 +29,13 @@ import com.timebox.android.ui.theme.TimeboxTheme
 import com.timebox.android.ui.components.ContextualHelp
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.*
+import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.time.format.TextStyle
+import java.util.Locale
 
 private fun planMinute(value: Int) = "%02d:%02d".format(value / 60, value % 60)
 
@@ -121,6 +124,7 @@ private fun TaskSnapshotRow(row: AssistantTaskRow, zone: ZoneId, onOpenTask: (In
             Text(fields["project"]?.takeUnless { it == JsonNull }?.jsonObject?.text("name") ?: if ("project" in fields) "No project" else kind,
                 style = TimeboxTheme.type.bodySmall, color = TimeboxTheme.colors.onVariant)
             if (row.kind != "ordinary" && "project" in fields) Text(kind, style = TimeboxTheme.type.bodySmall)
+            fields.optionalText("state")?.let { Text(it.replaceFirstChar { c -> c.titlecase() }, style = TimeboxTheme.type.bodySmall) }
             fields.optionalText("lifecycle")?.takeIf { it != "incomplete" }?.let { Text(it.replaceFirstChar { c -> c.titlecase() }, style = TimeboxTheme.type.bodySmall) }
             if ("deadline" in fields) Text(fields["deadline"]?.takeUnless { it == JsonNull }?.let { "Due ${taskDisplayValue(it, "deadline", zone)}" } ?: "No deadline", style = TimeboxTheme.type.body)
             if (fields["blocked"]?.jsonPrimitive?.booleanOrNull == true) Text("Blocked" + (fields.optionalText("blocking_reason")?.let { " · $it" } ?: ""), style = TimeboxTheme.type.body)
@@ -128,7 +132,7 @@ private fun TaskSnapshotRow(row: AssistantTaskRow, zone: ZoneId, onOpenTask: (In
             listOf("period", "quota").forEach { field -> fields[field]?.let { Text("${taskFieldLabel(field)}: ${taskValue(it, field)}", style = TimeboxTheme.type.bodySmall) } }
             if (expanded) {
                 Text("Saved details · $kind #${row.id}", style = TimeboxTheme.type.label)
-                listOf("lifecycle", "task_type", "blocked", "ready_to_plan", "urgency", "importance", "reminder_at", "parent_id", "series_id", "relevance").forEach { field ->
+                listOf("lifecycle", "task_type", "blocked", "ready_to_plan", "urgency", "importance", "reminder_at", "parent_id", "series_id", "relevance", "position").forEach { field ->
                     fields[field]?.takeUnless { it == JsonNull }?.let { Text("${taskFieldLabel(field)}: ${taskDisplayValue(it, field, zone)}", style = TimeboxTheme.type.bodySmall) }
                 }
                 fields.optionalText("completed_at")?.let {
@@ -175,6 +179,15 @@ internal fun taskDisplayValue(value: JsonElement?, field: String, zone: ZoneId, 
         return Instant.parse(value.content).atZone(zone).format(taskReadTime) + " · ${zone.id}"
     if (field == "project" && value is JsonObject) return value.text("name")
     if (field == "task_type" && value is JsonObject) return value.text("path")
+    if (field == "preplanning_schedule" && value is JsonObject) {
+        return value.getValue("slots").jsonArray.joinToString("\n") { slot ->
+            val fields = slot.jsonObject
+            val weekday = fields["weekday"]?.jsonPrimitive?.intOrNull?.let {
+                DayOfWeek.of(it + 1).getDisplayName(TextStyle.FULL, Locale.getDefault()) + " "
+            }.orEmpty()
+            "$weekday${planMinute(fields.integer("start_minute"))}–${planMinute(fields.integer("end_minute"))}"
+        }
+    }
     if (field in setOf("project_id", "task_type_id")) {
         references["$field:${value.jsonPrimitive.content}"]?.jsonObject?.optionalText(if (field == "project_id") "name" else "path")?.let { return it }
     }
@@ -304,7 +317,13 @@ internal fun TaskReviewContent(proposal: TaskChangeProposal, descriptions: Boole
                 else if (!descriptions) Text("Description changed · separate review", style = TimeboxTheme.type.body)
                 if (descriptions && !proposal.creationOnly) {
                     Text("Current description", Modifier.semantics { heading() }, style = TimeboxTheme.type.label)
-                    SelectionContainer { Text(target.before?.get("description")?.takeUnless { it == JsonNull }?.jsonPrimitive?.content ?: "(Empty)", style = TimeboxTheme.type.body) }
+                    when (val current = target.before?.get("description")) {
+                        is JsonObject -> {
+                            Text("The current description has ${current.integer("characters")} characters. Review it in Task Detail before replacing it.", style = TimeboxTheme.type.body)
+                            target.id?.let { id -> TextButton(onClick = { onOpenTask(id) }) { Text("Open Task Detail") } }
+                        }
+                        else -> SelectionContainer { Text((current as? JsonPrimitive)?.contentOrNull?.ifEmpty { "(Empty)" } ?: "(Empty)", style = TimeboxTheme.type.body) }
+                    }
                     Text("Proposed description", Modifier.semantics { heading() }, style = TimeboxTheme.type.label)
                     SelectionContainer { Text(target.after["description"]?.takeUnless { it == JsonNull }?.jsonPrimitive?.content?.ifEmpty { "(Empty)" } ?: "(Empty)", style = TimeboxTheme.type.body) }
                 }
@@ -320,12 +339,14 @@ internal fun TaskReviewContent(proposal: TaskChangeProposal, descriptions: Boole
         if (proposal.creationOnly && details && "description" !in target.after) {
             Text("Description: None", style = TimeboxTheme.type.body)
         }
-        target.transitions.forEach { transition -> Text(when (transition) {
-            "complete_now" -> "Complete now. Child checks stay unchanged; eligible future plans and linked tracking are reviewed below."
-            "complete_at" -> "Record earlier completion. Tracking and all Planned Blocks stay unchanged. Child checks stay unchanged."
-            else -> "Reopen. Previous plans, tracking, readiness and reminders are not restored."
-        }, style = TimeboxTheme.type.bodySmall) }
-        proposal.effects[target.target["id"]?.jsonPrimitive?.content ?: target.target.text("ref")]?.jsonObject?.let { effects ->
+        target.transitions.mapNotNull { transition -> when (transition) {
+            "complete_now" -> "Record completion at confirmation. Review the effect on linked tracking and future Planned Blocks below."
+            "complete_at" -> "Record earlier completion."
+            "reopen_task" -> "Reopen the Task and clear its recorded completion."
+            "delete_task" -> "Permanently removes the Task and its Subtasks from Trash."
+            else -> null
+        } }.forEach { Text(it, style = TimeboxTheme.type.bodySmall) }
+        proposal.effects[target.effectKey]?.jsonObject?.let { effects ->
             Text("Also changes", Modifier.semantics { heading() }, style = TimeboxTheme.type.bodySmall, color = TimeboxTheme.colors.onVariant)
             effects.optionalText("tracking")?.let { tracking ->
                 Text(if (tracking == "stop") "Stops the linked running Actual Block." else "Tracking stays unchanged.", style = TimeboxTheme.type.body)
@@ -343,6 +364,24 @@ internal fun TaskReviewContent(proposal: TaskChangeProposal, descriptions: Boole
             }
             effects["detached_actual_ids"]?.jsonArray?.takeIf { it.isNotEmpty() }?.let { Text("Detach plan links from Actual Blocks: ${it.joinToString { id -> "#${id.jsonPrimitive.content}" }}", style = TimeboxTheme.type.bodySmall) }
             effects["cleared_fields"]?.jsonArray?.let { Text("Clears: ${it.joinToString { field -> taskFieldLabel(field.jsonPrimitive.content) }}", style = TimeboxTheme.type.bodySmall) }
+            effects["quota_progress"]?.jsonObject?.let { quota ->
+                Text("Quota Tracker: ${quota.integer("before")} → ${quota.integer("after")} of ${quota.integer("required")} sessions", style = TimeboxTheme.type.body)
+            }
+            effects["affected_subtask_ids"]?.jsonArray?.let { subtasks ->
+                Text("${subtasks.size} Subtasks affected", style = TimeboxTheme.type.body)
+            }
+            effects["removed_occurrences"]?.jsonArray?.forEach { item ->
+                val occurrence = item.jsonObject
+                Text("Removes saved work on ${occurrence.text("date")} · ${occurrence.text("title")}", style = TimeboxTheme.type.bodySmall)
+            }
+            effects["unlinked_checklist_items"]?.jsonArray?.forEach { item ->
+                val checklist = item.jsonObject
+                Text("Removes ${checklist.text("title")} from the series. ${checklist.integer("linked_subtask_count")} historical Subtasks lose their Checklist Item link.", style = TimeboxTheme.type.bodySmall)
+            }
+            effects["rebuild_checklist_occurrences"]?.jsonArray?.forEach { item ->
+                val occurrence = item.jsonObject
+                Text("Updates Checklist Items for ${occurrence.text("title")} on ${occurrence.text("date")}", style = TimeboxTheme.type.bodySmall)
+            }
         }
         val detailId = if (target.kind == "subtask") when (val parent = target.parent) {
             is JsonPrimitive -> parent.intOrNull
@@ -358,6 +397,17 @@ internal fun taskReviewAction(target: TaskReviewTarget): String = when {
     "complete_now" in target.transitions -> "Complete task"
     "complete_at" in target.transitions -> "Record earlier completion"
     "reopen_task" in target.transitions -> "Reopen task"
+    "trash_task" in target.transitions -> "Move task to Trash"
+    "delete_task" in target.transitions -> "Delete task permanently"
+    "restore_task" in target.transitions -> "Restore task from Trash"
+    "archive_task" in target.transitions -> "Archive task"
+    "unarchive_task" in target.transitions -> "Unarchive task"
+    "remove_subtask" in target.transitions -> "Move Subtask to Trash"
+    "move_subtask" in target.transitions -> if (target.before?.get("parent_id") == target.after["parent_id"]) "Reorder Subtask" else "Move Subtask"
+    "pause_series" in target.transitions -> "Pause Recurring Task Series"
+    "end_series" in target.transitions -> "End Recurring Task Series"
+    "patch_series" in target.transitions -> "Update Recurring Task Series"
+    "position" in target.after -> "Reorder task"
     else -> if (target.kind == "subtask") "Update Subtask" else "Update task"
 }
 
@@ -372,8 +422,10 @@ internal fun taskConfirmationLabel(proposal: TaskChangeProposal): String {
     val target = proposal.targets.single()
     return when {
         target.before == null -> "Confirm creation"
+        target.transitions.size > 1 -> "Confirm changes"
         target.transitions.any { it in setOf("complete_now", "complete_at") } -> "Confirm completion"
         "reopen_task" in target.transitions -> "Confirm reopening"
+        target.transitions.any { it in setOf("trash_task", "delete_task", "restore_task", "archive_task", "unarchive_task", "remove_subtask", "pause_series", "end_series") } -> taskReviewAction(target)
         else -> "Confirm changes"
     }
 }
@@ -387,7 +439,8 @@ internal fun DescriptionReview(proposal: TaskChangeProposal, onOpenTask: (Int) -
                 Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                         Text(if (proposal.targets.size > 1) "Review all changes" else "Review description", Modifier.weight(1f).semantics { heading() }, style = TimeboxTheme.type.screenTitle)
-                        ContextualHelp("Description review", "Full descriptions are shown literally.")
+                        val currentInTaskDetail = proposal.targets.any { it.before?.get("description") is JsonObject }
+                        ContextualHelp("Description review", if (currentInTaskDetail) "Review the current description in Task Detail. The full proposed description is shown here." else "Full descriptions are shown literally.")
                     }
                     Text("Nothing saved yet. Confirming saves all reviewed changes together.", style = TimeboxTheme.type.bodySmall)
                     TaskReviewContent(proposal, true, onOpenTask)
@@ -423,7 +476,8 @@ internal fun receiptTarget(result: TaskOperationResult, change: JsonObject, prop
     if (proposal?.id != result.proposalId || proposal.operationId != result.operationId) return null
     val created = result.receipt?.get("created") as? JsonObject
     return proposal.targets.singleOrNull { target ->
-        target.kind == change.text("kind") && (target.id ?: created?.get(target.target.text("ref"))?.jsonPrimitive?.intOrNull) == change.integer("target_id")
+        target.kind == change.text("kind") &&
+            (target.seriesId ?: target.id ?: created?.get(target.target.text("ref"))?.jsonPrimitive?.intOrNull) == change.integer("target_id")
     }
 }
 
@@ -445,18 +499,32 @@ internal fun TaskResultCard(result: TaskOperationResult, onOpenTask: (Int) -> Un
             changes.forEachIndexed { index, item ->
                 val change = item.jsonObject
                 val id = change.integer("target_id")
+                val kind = change.text("kind")
                 val target = receiptTarget(result, change, matchedProposal)
                 val fields = change.getValue("approved_after_values").jsonObject
-                val title = fields.optionalText("title") ?: target?.title ?: "${if (change.text("kind") == "subtask") "Subtask" else "Task"} #$id"
+                val kindLabel = when (kind) {
+                    "subtask" -> "Subtask"
+                    "series" -> "Recurring Task Series"
+                    "occurrence" -> "Task Occurrence"
+                    "session" -> "Session Task"
+                    else -> "Task"
+                }
+                val title = fields.optionalText("title") ?: target?.title ?: "$kindLabel #$id"
                 val created = (receipt["created"] as? JsonObject)?.values?.any { it.jsonPrimitive.intOrNull == id } == true
                 if (index > 0) HorizontalDivider(color = TimeboxTheme.colors.hairline)
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     AssistantTaskTitle(title)
                     Text(when {
-                        created -> if (change.text("kind") == "subtask") "Subtask created" else "Task created"
-                        fields.optionalText("status") == "completed" || "completion" in fields -> "Task completed"
-                        fields.optionalText("status") in setOf("incomplete", "open") -> "Task reopened"
-                        else -> if (change.text("kind") == "subtask") "Subtask updated" else "Task updated"
+                        created -> "$kindLabel created"
+                        fields.optionalText("status") == "completed" || "completion" in fields -> "$kindLabel completed"
+                        fields.optionalText("status") in setOf("incomplete", "open") -> "$kindLabel reopened"
+                        fields.optionalText("status") == "paused" -> "$kindLabel paused"
+                        fields.optionalText("status") == "ended" -> "$kindLabel ended"
+                        fields.optionalText("state") == "trash" -> "$kindLabel moved to Trash"
+                        fields.optionalText("state") == "deleted" -> "$kindLabel permanently deleted"
+                        fields.optionalText("state") == "archived" -> "$kindLabel archived"
+                        fields.optionalText("state") == "active" -> "$kindLabel restored to Battle Plan"
+                        else -> "$kindLabel updated"
                     }, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = TimeboxTheme.type.bodySmall, color = TimeboxTheme.colors.onVariant)
                 }
                 // Receipt values are authoritative; no live task lookup and no private description text.
@@ -465,7 +533,7 @@ internal fun TaskResultCard(result: TaskOperationResult, onOpenTask: (Int) -> Un
                     val visible = if (compactCreation) creationVisibleFields(matchedProposal!!, target!!, fields) else emptySet()
                     fields.forEach { (field, value) ->
                         if (field in setOf("title", "status", "completion_precision", "completion_local_date", "completion_timezone")) return@forEach
-                        if (details || if (compactCreation) field in visible else field in setOf("deadline", "ready_to_plan", "description", "checked", "completion", "completed_at")) {
+                        if (details || if (compactCreation) field in visible else field in setOf("deadline", "ready_to_plan", "description", "checked", "completion", "completed_at", "parent_id", "position")) {
                             if (compactCreation && field == "description") {
                                 CreationDescription(target!!.after["description"])
                                 return@forEach
@@ -476,15 +544,19 @@ internal fun TaskResultCard(result: TaskOperationResult, onOpenTask: (Int) -> Un
                         }
                     }
                     if (compactCreation && details && "description" !in fields) Text("Description: None", style = TimeboxTheme.type.body)
-                    val otherFields = fields.keys - setOf("title", "status", "completion_precision", "completion_local_date", "completion_timezone", "deadline", "ready_to_plan", "description", "checked", "completion", "completed_at")
+                    val otherFields = fields.keys - setOf("title", "status", "completion_precision", "completion_local_date", "completion_timezone", "deadline", "ready_to_plan", "description", "checked", "completion", "completed_at", "state", "parent_id", "position")
                     if (!compactCreation && !details && otherFields.isNotEmpty()) Text("Also saved: ${otherFields.joinToString { taskFieldLabel(it) }}", style = TimeboxTheme.type.bodySmall)
                 }
                 if (details) Text("${taskFieldLabel(change.text("kind"))} #$id", style = TimeboxTheme.type.bodySmall)
                 // Subtask IDs are not Task IDs. Only a matched proposal can supply the parent.
-                val openId = if (change.text("kind") == "ordinary") id else when (val parent = target?.parent) {
-                    is JsonPrimitive -> parent.intOrNull
-                    is JsonObject -> parent["id"]?.jsonPrimitive?.intOrNull ?: (receipt["created"] as? JsonObject)?.get(parent.optionalText("ref"))?.jsonPrimitive?.intOrNull
-                    else -> null
+                val openId = when {
+                    kind == "series" || fields.optionalText("state") == "deleted" -> null
+                    kind != "subtask" -> id
+                    else -> fields["parent_id"]?.jsonPrimitive?.intOrNull ?: when (val parent = target?.parent) {
+                        is JsonPrimitive -> parent.intOrNull
+                        is JsonObject -> parent["id"]?.jsonPrimitive?.intOrNull ?: (receipt["created"] as? JsonObject)?.get(parent.optionalText("ref"))?.jsonPrimitive?.intOrNull
+                        else -> null
+                    }
                 }
                 openId?.let { taskId -> TextButton(onClick = { onOpenTask(taskId) }, modifier = Modifier.semantics { contentDescription = "Open current Task $title, ID $taskId" }) { Text("Open Task") } }
             }
@@ -493,18 +565,33 @@ internal fun TaskResultCard(result: TaskOperationResult, onOpenTask: (Int) -> Un
                 val removed = effects["removed_plan_ids"]?.jsonArray.orEmpty()
                 if (stopped.isNotEmpty()) Text("${stopped.size} running Actual Blocks stopped.", style = TimeboxTheme.type.body)
                 if (removed.isNotEmpty()) Text("${removed.size} future Planned Blocks removed.", style = TimeboxTheme.type.body)
+                val occurrences = effects["removed_occurrence_ids"]?.jsonArray.orEmpty()
+                if (occurrences.isNotEmpty()) Text("${occurrences.size} saved recurring Tasks removed.", style = TimeboxTheme.type.body)
+                val rebuilt = effects["rebuilt_checklist_task_ids"]?.jsonArray.orEmpty()
+                if (rebuilt.isNotEmpty()) Text("Checklist Items updated for ${rebuilt.size} Task Occurrences.", style = TimeboxTheme.type.body)
                 if (details) effects.forEach { (field, value) -> Text("${taskFieldLabel(field)}: ${taskValue(value, field)}", style = TimeboxTheme.type.bodySmall) }
             }
             receipt["target_id"]?.jsonPrimitive?.int?.let { id ->
-                AssistantTaskTitle("Task #$id")
-                Text("Completion undone · Tracking stayed stopped.", style = TimeboxTheme.type.body)
-                TextButton(onClick = { onOpenTask(id) }) { Text("Open Task") }
+                if ("target_ids" in receipt) {
+                    Text("Task changes undone", Modifier.semantics { heading() }, style = TimeboxTheme.type.body)
+                } else {
+                    AssistantTaskTitle("Task #$id")
+                    Text("Completion undone · Tracking stayed stopped.", style = TimeboxTheme.type.body)
+                    TextButton(onClick = { onOpenTask(id) }) { Text("Open Task") }
+                }
             }
             Text("Saved ${Instant.parse(receipt.text("committed_at")).atZone(zone).format(taskReadTime)} · ${zone.id}", style = TimeboxTheme.type.bodySmall, color = TimeboxTheme.colors.onVariant)
             result.undo?.let { undo ->
+                val completionUndo = changes.size == 1 && receipt["effects"]?.jsonObject?.get("completion_instants")?.jsonArray?.size == 1 &&
+                    changes.first().jsonObject.getValue("approved_after_values").jsonObject["completion"] != null &&
+                    receipt["undo"]?.jsonObject?.optionalText("limitations")?.contains("tracking", ignoreCase = true) == true
                 undo["receipt"]?.takeUnless { it == JsonNull }?.jsonObject?.optionalText("committed_at")?.let { Text("Undo saved $it", style = TimeboxTheme.type.bodySmall) }
-                Text(when (undo.text("status")) { "applied" -> "Completion subsequently undone. Tracking stayed stopped. The original saved receipt remains historical."; "conflict" -> "Undo unavailable because the saved state changed."; else -> "Completion Undo available. Tracking stays stopped." }, style = TimeboxTheme.type.bodySmall)
-                if (undo.text("status") == "available") OutlinedButton(onClick = { onUndo?.invoke() }, enabled = onUndo != null) { Text("Undo completion") }
+                Text(when (undo.text("status")) {
+                    "applied" -> "These changes were undone."
+                    "conflict" -> "Undo unavailable because the saved state changed."
+                    else -> receipt["undo"]?.jsonObject?.optionalText("limitations") ?: "Undo available."
+                }, style = TimeboxTheme.type.bodySmall)
+                if (undo.text("status") == "available") OutlinedButton(onClick = { onUndo?.invoke() }, enabled = onUndo != null) { Text(if (completionUndo) "Undo completion" else "Undo changes") }
             }
             TextButton(onClick = { details = !details }, modifier = Modifier.semantics { stateDescription = if (details) "Expanded" else "Collapsed" }) { Text(if (details) "Hide saved details" else "Saved details") }
         }

@@ -95,11 +95,15 @@ class AssistantTaskRecovery(
         mutableState.value = state.value.copy(operationId = proposal.operationId, phase = "sync_blocked")
         check(journal.records(api.serverIdentity).none { it.operationId == proposal.operationId && (!it.resolved || it.result?.let { r -> TaskOperationResult.parse(Json.parseToJsonElement(r).jsonObject).receipt != null } == true) }) { "Check the existing Task result before confirming again." }
         val operations = proposal.raw.getValue("operations").jsonArray
+        val parentIds = proposal.raw["parent_ids"]?.jsonArray.orEmpty().map { it.jsonPrimitive.int }
+        val children = proposal.effects.values.flatMap { effect ->
+            effect.jsonObject["affected_subtask_ids"]?.jsonArray.orEmpty().map { it.jsonPrimitive.int }
+        }
         val record = TaskSubmission(api.serverIdentity, proposal.conversationId, proposal.id, proposal.operationId, UUID.randomUUID().toString(),
-            affectedTaskIds = (proposal.raw["parent_ids"]?.jsonArray.orEmpty().map { it.jsonPrimitive.int } + proposal.targets.mapNotNull { it.id }).distinct().sorted(),
+            affectedTaskIds = (parentIds + children + proposal.targets.mapNotNull { it.id }).distinct().sorted(),
             affectedFields = proposal.targets.flatMap { it.after.keys + it.transitions }.distinct().sorted(),
             affectsTracking = operations.any { it.jsonObject.text("op") == "complete_now" }, submittedAt = Instant.now().toString(),
-            parentTaskIds = proposal.raw["parent_ids"]?.jsonArray.orEmpty().map { it.jsonPrimitive.int })
+            parentTaskIds = parentIds)
         submit(api, record, proposal.contentHash, onResult)
     }
     private suspend fun submit(api: AssistantTransport, record: TaskSubmission, hash: String?, onResult: (TaskOperationResult?) -> Unit) {
@@ -152,8 +156,10 @@ class AssistantTaskRecovery(
         check(original.record.serverIdentity == api.serverIdentity && original.record.resolved)
         val current = api.taskStatus(original.record.operationId) ?: error("Check the result before Undo.")
         val undo = checkNotNull(current.undo).also { check(it.text("status") == "available") }
+        val created = current.receipt?.get("created")?.jsonObject?.values.orEmpty().map { it.jsonPrimitive.int }
         val record = original.record.copy(operationId = undo.uuid("operation_id"), submissionId = UUID.randomUUID().toString(), kind = "undo",
-            originalOperationId = original.record.operationId, affectsTracking = true, submittedAt = Instant.now().toString(), resolved = false, result = null)
+            originalOperationId = original.record.operationId, affectedTaskIds = (original.record.affectedTaskIds + created).distinct().sorted(),
+            submittedAt = Instant.now().toString(), resolved = false, result = null)
         submit(api, record, null) { }
     }
     fun acknowledge(record: TaskSubmission) = work {
