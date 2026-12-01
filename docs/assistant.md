@@ -112,6 +112,32 @@ explicit request (including follow-ups), treats text as untrusted data, and keep
 it out of card/textual-schedule rendering. Included text goes to the provider,
 retained snapshots and Phoenix traces, as described in ADR 0018.
 
+## Habits, Time Goals and settings
+
+`read_habits` (one Calendar Week: `this_week`, `last_week` or a date) returns each Habit's
+Habit Periods (Met, Missed, Open, Excused, Upcoming; quota Habits carry session counts)
+and its Checklist Item Habits. It uses the Habits view's read, so it materializes due
+recurring occurrences as opening Habits does, and never changes an outcome.
+`read_time_goals` returns the week's goals with current and next targets, lifecycle
+(active, upcoming, ended) and period progress from Actual Blocks, plus every goal's target
+history. `read_settings` returns the Reporting Time Zone and the device-local settings the
+sending device reports in the message's optional `device_settings` object (Focus keep-awake,
+Inactivity Prompts, Daily Reminders, Planned Block Reminders). Web does not report them yet.
+
+Conversations that negotiate `domain_proposals_v1` (Android) also get
+`propose_habit_ticks` (up to 14 tick/untick days, series or Checklist Item Habits),
+`propose_time_goal` (create, change target from next period, replace, delete) and
+`propose_setting`. The stream emits one `domain_proposal` event (schema version 1).
+Habit ticks, Time Goal changes and the Reporting Time Zone are confirmed on the server
+with `POST /assistant/domain-proposals/{id}/confirm`. Confirmation requires the
+originating response to have completed and the proposal to be pending and less than 15
+minutes old. The whole set applies in one transaction under writer admission, or the
+proposal becomes `stale` when its reviewed state changed. Repeats return the saved receipt;
+`GET` returns its status and `POST .../dismiss` dismisses it. Device-local settings are
+proposals with `applier: "device"`: Android applies `device_change` to its own preferences
+and the server never executes them. See [ADR 0023](adr/0023-assistant-habit-goal-and-settings-proposals.md).
+Deploy migration `046_stream_G_domain_proposals` before the backend.
+
 ## Run
 
 From the repository root, start local Phoenix:
