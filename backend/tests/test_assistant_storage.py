@@ -145,10 +145,11 @@ def test_partial_attempts_and_cards_are_captured_but_never_context(client, monke
 
 def test_message_save_failure_prevents_generation_and_releases_run(client, monkeypatch):
     key = client.post("/assistant/conversations").json()["conversation_id"]
-    def broken_engine():
+    def broken_writer(*conversation_ids):
         raise OperationalError("test", {}, Exception("secret connection details"))
     with monkeypatch.context() as patch:
-        patch.setattr(assistant_storage, "get_engine", broken_engine)
+        # Each run reloads its context first (ADR 0023); the save is what fails here.
+        patch.setattr(assistant_storage, "write_session", broken_writer)
         response = send(client, key)
     assert response.status_code == 503
     assert "message could not be saved" in response.text
@@ -216,6 +217,7 @@ def test_migration_can_store_records_and_survive_engine_reopen(tmp_path, monkeyp
         connection.exec_driver_sql("CREATE TABLE tasks (id INTEGER PRIMARY KEY)")
         load_migration("041_assistant_task_operations").upgrade()
         load_migration("042_assistant_tracking_review").upgrade()
+        load_migration("046_stream_J_assistant_run_leases").upgrade()
     monkeypatch.setattr(assistant_storage, "get_engine", lambda: engine)
     key = Conversations().create(["plan_card_v1"])
     run = str(uuid4())
@@ -228,6 +230,8 @@ def test_migration_can_store_records_and_survive_engine_reopen(tmp_path, monkeyp
     with Session(engine) as db:
         assert db.scalar(select(func.count()).select_from(AssistantAttempt)) == 1
     with engine.begin() as connection, Operations.context(MigrationContext.configure(connection)):
+        load_migration("046_stream_J_assistant_run_leases").downgrade()
+        assert "lease_expires_at" not in {c["name"] for c in inspect(connection).get_columns("assistant_attempts")}
         proposals.downgrade()
         assert "tracking_proposal" not in {c["name"] for c in inspect(connection).get_columns("assistant_attempts")}
         migration.downgrade()

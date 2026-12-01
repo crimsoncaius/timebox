@@ -5,12 +5,13 @@ import json
 
 from fastapi import HTTPException
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.db.session import get_engine
 from app.models.assistant import AssistantAttempt, AssistantConversation
+from app.services import assistant_runs
 from app.services.assistant_limits import MAX_CONTEXT_EXCHANGES
 from app.services.assistant_presentation import text_schedule
 from app.services.assistant_tracking import replay_proposal
@@ -20,14 +21,21 @@ class CaptureError(Exception):
     pass
 
 
-def write_session():
+def write_session(*conversation_ids):
+    """Shared writer admission plus the conversations' scope locks (ADR 0023)."""
+    from app.db.scoped_admission import conversation_scope
     from app.services.assistant_task_operations import transaction
-    return transaction(engine=get_engine())
+    return transaction(engine=get_engine(), scope=[conversation_scope(key) for key in conversation_ids if key])
+
+
+def conversation_of(run_id):
+    with Session(get_engine()) as db:
+        return db.scalar(select(AssistantAttempt.conversation_id).where(AssistantAttempt.run_id == run_id))
 
 
 def create(key, capabilities, previous_conversation_id=None):
     try:
-        with write_session() as db:
+        with write_session(key, previous_conversation_id) as db:
             if previous_conversation_id:
                 from app.services.assistant_task_operations import close_pending
                 previous = db.get(AssistantConversation, previous_conversation_id, with_for_update=True)
@@ -114,10 +122,13 @@ def replay(attempt, snapshots=None):
     return messages
 
 
-def begin(key, run_id, question, model):
+def begin(key, run_id, question, model, owner=None):
+    """Save the question; with an ``owner`` the attempt is a leased run that
+    excludes any other live run of the conversation on every worker."""
     try:
-        with write_session() as db:
-            db.add(AssistantAttempt(conversation_id=key, run_id=run_id, question=question, model=model))
+        with write_session(key) as db:
+            lease = assistant_runs.admit(db, key, owner, dt.datetime.now(dt.UTC)) if owner else {}
+            db.add(AssistantAttempt(conversation_id=key, run_id=run_id, question=question, model=model, **lease))
             from app.services.assistant_task_operations import suspend_creations
             suspend_creations(db, key)
             db.commit()
@@ -131,7 +142,7 @@ def capture(run_id, answer, reads, card, status="running", error=None, proposal=
     cards = displayed_cards(card)
     card = cards[0] if len(cards) == 1 else cards or None
     try:
-        with write_session() as db:
+        with write_session(conversation_of(run_id)) as db:
             db.execute(update(AssistantAttempt).where(AssistantAttempt.run_id == run_id).values(
                 answer=answer, snapshots=reads, displayed_plan=card, tracking_proposal=proposal, status=status, error=error,
             ))
@@ -153,7 +164,7 @@ def capture_inputs(run_id, inputs):
 
 def acknowledge(key, run_id):
     try:
-        with write_session() as db:
+        with write_session(key) as db:
             db.execute(update(AssistantAttempt).where(
                 AssistantAttempt.conversation_id == key,
                 AssistantAttempt.run_id == run_id,
@@ -164,16 +175,14 @@ def acknowledge(key, run_id):
         raise HTTPException(503, "Response receipt could not be saved. Please retry.") from None
 
 
-def stop(key, run_id):
+def stop(key, run_id, owner=None):
+    """Any worker may stop any run: a run live on another worker only gets the
+    request, which its owner honours at the next heartbeat (ADR 0023)."""
     try:
-        with write_session() as db:
-            db.execute(update(AssistantAttempt).where(
-                AssistantAttempt.conversation_id == key,
-                AssistantAttempt.run_id == run_id,
-                AssistantAttempt.acknowledged.is_(False),
-            ).values(status="stopped"))
-            from app.services.assistant_task_operations import finish_source
-            finish_source(db, run_id, "stopped")
+        with write_session(key) as db:
+            if not assistant_runs.request_stop(db, key, run_id, owner, dt.datetime.now(dt.UTC)):
+                from app.services.assistant_task_operations import finish_source
+                finish_source(db, run_id, "stopped")
             db.commit()
     except SQLAlchemyError:
         raise HTTPException(503, "The stopped status could not be saved. Please retry.") from None
@@ -181,7 +190,7 @@ def stop(key, run_id):
 
 def close(key):
     try:
-        with write_session() as db:
+        with write_session(key) as db:
             db.execute(update(AssistantConversation).where(
                 AssistantConversation.id == key, AssistantConversation.closed_at.is_(None),
             ).values(closed_at=dt.datetime.now(dt.UTC)))
@@ -193,17 +202,22 @@ def close(key):
 
 
 def recover_interrupted():
-    """Single-worker startup: preserve captured output, never resume generation."""
-    with write_session() as db:
+    """Worker startup: interrupt runs no live worker owns, preserving captured
+    output and never resuming generation. Other workers' leased runs continue."""
+    from app.services.assistant_task_operations import transaction
+    with transaction(engine=get_engine()) as db:
         from app.models.assistant import AssistantTaskProposal
         from app.services.assistant_task_operations import transition
-        for proposal in db.scalars(select(AssistantTaskProposal).where(AssistantTaskProposal.status == "draft").with_for_update()):
+        now = dt.datetime.now(dt.UTC)
+        assistant_runs.reap(db, legacy=True, now=now)
+        for proposal in db.scalars(select(AssistantTaskProposal).join(
+                AssistantAttempt, AssistantAttempt.run_id == AssistantTaskProposal.run_id).where(
+                AssistantTaskProposal.status == "draft", AssistantAttempt.status != "running").with_for_update()):
             transition(proposal, "invalid")
-        db.execute(update(AssistantAttempt).where(AssistantAttempt.status == "running").values(
-            status="interrupted", error="The backend restarted before this response finished.",
-        ))
         db.execute(update(AssistantAttempt).where(
             AssistantAttempt.tracking_mode == "review_later",
             AssistantAttempt.tracking_result.is_(None),
+            AssistantAttempt.status != "running",
+            or_(AssistantAttempt.lease_expires_at.is_(None), AssistantAttempt.lease_expires_at <= now),
         ).values(tracking_result={"status": "not_recorded", "message": "The backend restarted before tracking was saved. No activity was recorded by this request."}))
         db.commit()

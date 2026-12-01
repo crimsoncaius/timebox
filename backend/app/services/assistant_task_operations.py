@@ -166,10 +166,12 @@ def proposal_scope(proposal_id):
 
 
 def keep_proposal(proposal_id, protocol=None):
+    from app.services import assistant_runs
     with transaction(scope=proposal_scope(proposal_id)) as db:
         gate(db, protocol, write=False)
         row = _get(db, proposal_id)
         conversation = db.get(AssistantConversation, row.conversation_id, with_for_update=True)
+        assistant_runs.reap(db, row.conversation_id)  # A dead worker's run no longer blocks.
         running = db.scalar(select(AssistantAttempt.run_id).where(
             AssistantAttempt.conversation_id == row.conversation_id, AssistantAttempt.status == "running"))
         if running or conversation is None or conversation.closed_at is not None:

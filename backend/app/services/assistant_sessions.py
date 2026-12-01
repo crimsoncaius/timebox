@@ -1,4 +1,11 @@
-"""Single-worker run coordination; idle context can be reloaded from durable storage."""
+"""Per-worker handles for Assistant runs; the database is the source of truth.
+
+Run ownership, stop requests and liveness are leased in the database (ADR 0023),
+so any worker or replica can accept a stop for a run another worker streams.
+This process keeps only the asyncio task of the runs it generates and a cache
+of conversation context, which every new run reloads from storage, so a cache
+miss is harmless and another worker's acknowledgement is never missed.
+"""
 
 from __future__ import annotations
 
@@ -10,7 +17,7 @@ from uuid import uuid4
 from fastapi import HTTPException
 from langchain_core.messages import HumanMessage
 
-from app.services import assistant_storage
+from app.services import assistant_runs, assistant_storage
 
 
 def exchanges(messages) -> int:
@@ -28,16 +35,22 @@ class Conversation:
     capabilities: list[str] = field(default_factory=list)
     exchange_count: int = 0
 
+    def refresh(self, key):
+        self.capabilities, self.messages, self.snapshots = assistant_storage.load(key)
+        self.exchange_count = exchanges(self.messages)
+
 
 class Conversations:
-    def __init__(self):
+    def __init__(self, worker_id=None):
         self.items: dict[str, Conversation] = {}
+        self.worker_id = worker_id or assistant_runs.worker_identity()
 
     def create(self, capabilities=None, previous_conversation_id=None) -> str:
         self.prune()
         key = str(uuid4())
         assistant_storage.create(key, capabilities or [], previous_conversation_id)
         if previous_conversation_id:
+            # Another worker's run notices the closed conversation at its next heartbeat.
             old = self.items.pop(previous_conversation_id, None)
             if old and old.task:
                 old.task.cancel()
@@ -59,26 +72,48 @@ class Conversations:
     def get(self, key) -> Conversation:
         item = self.items.get(key)
         if item is None:
-            capabilities, messages, snapshots = assistant_storage.load(key)
             self.prune()
-            item = Conversation(capabilities=capabilities, messages=messages,
-                                snapshots=snapshots, exchange_count=exchanges(messages))
+            item = Conversation()
+            item.refresh(key)
             self.items[key] = item
         return item
 
     def reserve(self, key, run_id) -> Conversation:
+        """Reserve locally; ``assistant_storage.begin`` with this worker as owner
+        then excludes runs on other workers."""
         item = self.get(key)
         if item.run_id is not None:
             raise HTTPException(409, "A response is already running. Stop it or wait.")
+        # Context may have advanced on another worker (ack, close): reload it.
+        item.refresh(key)
         item.run_id = run_id
         item.touched = time.monotonic()
         return item
 
+    def watch(self, key, run_id, task) -> asyncio.Task:
+        """Heartbeat a run this worker generates; cancel it when any worker asks."""
+        watcher = asyncio.create_task(self._watch(run_id, task))
+        task.add_done_callback(lambda _: watcher.cancel())
+        return watcher
+
+    async def _watch(self, run_id, task):
+        while not task.done():
+            await asyncio.sleep(assistant_runs.HEARTBEAT_SECONDS)
+            if task.done():
+                return
+            try:
+                keep = await asyncio.to_thread(assistant_runs.heartbeat, run_id, self.worker_id)
+            except Exception:
+                continue  # A transient failure is covered by the lease.
+            if not keep:
+                task.cancel()
+                return
+
     def stop(self, key, run_id):
-        item = self.get(key)
-        if item.run_id == run_id and item.task:
+        item = self.items.get(key)
+        if item and item.run_id == run_id and item.task:
             item.task.cancel()
-        assistant_storage.stop(key, run_id)
+        assistant_storage.stop(key, run_id, owner=self.worker_id)
 
     def acknowledge(self, key, run_id):
         item = self.get(key)
