@@ -157,6 +157,7 @@ fun AssistantScreen(
                             confirmationBlocked = if (state.busy && proposal.creationOnly) "Updating your proposal…" else if (!recoveryState.online) "Connect before confirming Task changes. Nothing is queued offline." else null,
                             onUndo = if (recovery != null && saved != null && saved.record.resolved && !recoveryState.busy && recoveryState.online && saved.record.kind == "confirm") ({ recovery.undo(saved) }) else null)
                     }
+                    DomainProposalSlot(controller, exchange)
                     AssistantReadCards(exchange, onOpenTask, onOpenDay, onOpenTrends)
                     if (exchange.answer.isNotEmpty()) SelectionContainer { AnswerText(exchange.answer) }
                     if (index == state.exchanges.lastIndex && state.busy) Text(

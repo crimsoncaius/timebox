@@ -9,7 +9,8 @@ import java.util.UUID
 data class AssistantExchange(val question: String, val answer: String = "", val status: String = "", val error: String? = null,
                              val proposal: TrackingProposal? = null, val cards: List<AssistantCard> = emptyList(),
                              val taskProposal: TaskChangeProposal? = null, val taskCards: List<AssistantTaskCard> = emptyList(),
-                             val cardOrder: List<String> = emptyList(), val reviewLater: Boolean = false, val runId: String = "", val trackingResult: JsonObject? = null)
+                             val cardOrder: List<String> = emptyList(), val reviewLater: Boolean = false, val runId: String = "", val trackingResult: JsonObject? = null,
+                             val domainProposal: DomainProposal? = null)
 data class AssistantState(val exchanges: List<AssistantExchange> = emptyList(), val busy: Boolean = false, val readingPlan: Boolean = false, val ended: String? = null,
                           /** Tracking Proposal card states by proposal id, retained with the conversation. */
                           val proposals: Map<String, ProposalState> = emptyMap(),
@@ -30,6 +31,8 @@ class AssistantController(
     private var completedRun: String? = null
     private var job: Job? = null
     private var generation = 0
+    /** Habit, Goal or Setting Proposal card states for this conversation (ADR 0023). */
+    val domainProposals = DomainProposals(scope) { transport }
 
     private fun updateLast(change: (AssistantExchange) -> AssistantExchange) {
         val current = mutableState.value
@@ -94,6 +97,14 @@ class AssistantController(
                             updateLast { it.copy(taskProposal = proposal) }
                             updateTask(proposal.operationId, TaskChangeState())
                         }
+                        "domain_proposal" -> {
+                            check(api.supportsDomainProposals) { "Unnegotiated domain proposal" }
+                            check(state.value.exchanges.last().let { it.cards.isEmpty() && it.taskCards.isEmpty() && it.proposal == null && it.taskProposal == null && it.domainProposal == null && it.answer.isEmpty() }) { "Invalid proposal order" }
+                            val proposal = DomainProposal.parse(event.data)
+                            check(proposal.conversationId == id && proposal.runId == runId) { "Invalid proposal identity" }
+                            updateLast { it.copy(domainProposal = proposal) }
+                            domainProposals.add(proposal)
+                        }
                         "tracking_proposal" -> {
                             check(api.supportsTrackingProposals) { "Unnegotiated tracking proposal" }
                             check(state.value.exchanges.last().let { it.cards.isEmpty() && it.taskCards.isEmpty() && it.proposal == null && it.taskProposal == null && it.answer.isEmpty() }) { "Invalid card order" }
@@ -110,7 +121,7 @@ class AssistantController(
                         "tool_started" -> mutableState.value = state.value.copy(readingPlan = true)
                         "tool_completed" -> mutableState.value = state.value.copy(readingPlan = false)
                         "completed" -> {
-                            check(skippedRetiredCard || state.value.exchanges.last().let { it.answer.isNotBlank() || it.cards.isNotEmpty() || it.taskCards.isNotEmpty() || it.proposal != null || it.taskProposal != null }) { "Empty response" }
+                            check(skippedRetiredCard || state.value.exchanges.last().let { it.answer.isNotBlank() || it.cards.isNotEmpty() || it.taskCards.isNotEmpty() || it.proposal != null || it.taskProposal != null || it.domainProposal != null }) { "Empty response" }
                             completed = true
                         }
                         "failed" -> throw java.io.IOException(event.data.getValue("message").jsonPrimitive.content)
@@ -282,6 +293,7 @@ class AssistantController(
         val old = conversation
         val api = transport
         conversation = null; transport = null; run = null; completedRun = null
+        domainProposals.clear()
         mutableState.value = AssistantState()
         if (old != null && api != null) scope.launch { runCatching { api.delete(old); taskRecovery?.journal?.closed(api.serverIdentity, old) } }
     }
