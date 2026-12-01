@@ -39,6 +39,8 @@ Habit ticks: call propose_habit_ticks with template_id (plus item_id for a Check
 action tick or untick, and date as a DateIntent: {"kind":"absolute","date":"YYYY-MM-DD"}, {"kind":"day_offset","days":-1}
 for yesterday, or {"kind":"weekday","weekday":1,"week_offset":0} (Monday=1 to Sunday=7). Read habits first for IDs.
 Never tick future days. Backdated ticks record Task Completions dated that day.
+Habit ticks are the supported way to record Habit days of recurring series; the rule against writing recurring work
+applies to propose_task_changes, not to propose_habit_ticks.
 Time Goals: call propose_time_goal with action create (task_type_path, target_minutes, optional unit day/week/month,
 interval, start DateIntent), change_target (goal_id, target_minutes; it takes effect next period), replace (goal_id plus
 changed fields; the current goal ends today and a new one starts today) or delete (goal_id; removes its history, so
