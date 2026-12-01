@@ -283,3 +283,37 @@ Without it, the current built-in presentation instructions are used. Optimizatio
 requires the optional `eval` extra, but inference does not. See the
 [study guide](../backend/studies/presentation/README.md) for evaluation and
 [historical reports](experiments/assistant-presentation-315/README.md).
+
+## Web proposals and Review
+
+Web requests `tracking_proposal_v1` and renders the same proposal cards as Android.
+
+**Tracking Proposals** (ADR 0014). The card is live: it re-derives Start, Switch or Stop,
+its impact and any invalid reason from local Activity Tracking each second, and refreshes
+activity every 15 seconds while pending. Confirmation calls the ordinary activity journal
+(`ActivityRepository.command`) with the observed current activity as target. Web therefore
+shares manual tracking's validation, offline queueing, server acknowledgement, conflict
+rejection and switch Undo. A backdated Start uses `start_history_ready` and offers the same
+Undo. Undo returns the card to pending until it expires 15 minutes after proposal. An
+applied card follows its record by journal provenance and links to Day. Android's
+**Change** hand-off to the Day tracking sheet is not on Web yet.
+
+**Task Proposals** (ADR 0019, [ADR 0023](adr/0023-web-assistant-task-confirmation.md)). A
+draft becomes confirmable only after its response completes. Sending another message
+suspends creation-only reviews, and a newer completed proposal replaces older open ones.
+Confirm first re-fetches the review and requires an unchanged `content_hash` and a pending
+status. It then saves a submission pointer to `localStorage` before calling
+`/task-proposals/{id}/confirm`. A lost or `checking` reply is established by polling
+`/task-operations/status` (immediately, then after 1 s and 2 s). Retry reuses the same
+submission ID and is offered only for `not_seen`. The card also offers Keep (suspended),
+Refresh (stale/expired), Dismiss, Check result, and a full description review before
+confirming description changes. A sole complete-now change offers the server's
+conflict-checked Undo. Completing a Task that stops tracking first requires local activity
+to be synced.
+
+**Review.** The correction dialog edits times in the Reporting Time Zone returned by
+`/assistant/reviews`, not the browser zone. A repeated wall-clock time requires choosing
+the earlier or later occurrence, and a nonexistent one is rejected. Unedited times keep
+their stored precision. Task Types can be created inline with the shared Task Type Path
+picker. **Details** opens Android's Day-sheet view of a row: current range, date, zone,
+duration, command, event time, the original recording, Open day and Adjust.
