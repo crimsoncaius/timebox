@@ -30,6 +30,7 @@ export interface ActivitySnapshot {
   plans?: ActivityPlan[]
   offline_ready?: boolean
   switch_history_ready?: boolean
+  start_history_ready?: boolean
   operation_outcomes?: Record<string, { device_id: string; outcome: string }>
   coverage?: { start: string; end: string | null; record_id: number | null; order: [string, string, number, string] }[]
   acknowledgement?: { operation_id: string; outcome: string } | null
@@ -75,6 +76,9 @@ const browserExclusive: Exclusive = (work) => {
 export class ActivityRepository {
   private switchListeners = new Set<(undo: ActivitySwitchUndo) => void>()
   subscribeSwitch = (listener: (undo: ActivitySwitchUndo) => void) => { this.switchListeners.add(listener); return () => { this.switchListeners.delete(listener) } }
+  private undoneListeners = new Set<(operationId: string) => void>()
+  /** Undo means the change never happened; Assistant Tracking Proposals return to pending. */
+  subscribeUndone = (listener: (operationId: string) => void) => { this.undoneListeners.add(listener); return () => { this.undoneListeners.delete(listener) } }
   private switchUndo: (ActivitySwitchUndo & { restore: SwitchRestore; fingerprint: string }) | null = null
   bootstrappedThisRun = false
   private startListeners = new Set<() => void>()
@@ -375,7 +379,7 @@ export class ActivityRepository {
       return true
     } catch (error) { this.publish(errorMessage(error, 'Could not save time zone')); return false }
   }
-  async command(kind: 'start' | 'switch' | 'stop', taskTypeId?: number, name?: string, retryOnly = false, selection?: ActivitySelection, timing?: { at?: string; targetId: number }) {
+  async command(kind: 'start' | 'switch' | 'stop', taskTypeId?: number, name?: string, retryOnly = false, selection?: ActivitySelection, timing?: { at?: string; targetId: number | null }, onOperation?: (operationId: string) => void) {
     if (retryOnly) { await this.refresh(); return !this.state.pending && !this.state.error }
     if (kind === 'start') this.startListeners.forEach(listener => listener())
     let saved = false
@@ -399,7 +403,8 @@ export class ActivityRepository {
         const latest = projected.records.reduce((value, row) => Math.max(value, Date.parse(row.end_at ?? row.start_at)), 0)
         const action = Math.max(this.journal.lastAction + 1, latest + 1, requestedAt)
         const at = new Date(action).toISOString()
-        if (timing && (timing.targetId !== projected.current?.id || (timing.at != null && (!Number.isFinite(Date.parse(timing.at)) || ((kind !== 'switch' || !projected.switch_history_ready) && Date.parse(timing.at) < Date.parse(projected.current.start_at)) || Date.parse(timing.at) > requestedAt)))) throw new Error('Choose a valid time no later than now. Review the current activity if it changed.')
+        // An earlier Start replaces time from that instant onward, exactly as a switch does.
+        if (timing && ((timing.targetId ?? null) !== (projected.current?.id ?? null) || (timing.at != null && (!Number.isFinite(Date.parse(timing.at)) || (projected.current ? (kind !== 'switch' || !projected.switch_history_ready) && Date.parse(timing.at) < Date.parse(projected.current.start_at) : !projected.start_history_ready) || Date.parse(timing.at) > requestedAt)))) throw new Error('Choose a valid time no later than now. Review the current activity if it changed.')
         const predecessor = this.journal.outbox.findLast(c => ['start', 'switch', 'stop', 'undo_switch'].includes(c.kind)) ?? (observed.predecessor && ['start', 'switch', 'stop', 'undo_switch'].includes(observed.predecessor.kind) ? observed.predecessor : undefined)
         const command: Command = { operation_id: crypto.randomUUID(), device_id: this.journal.device, sequence: this.journal.sequence + 1,
           action_at: at, calibration: observed.calibration ?? this.journal.calibration, base_cursor: observed.snapshot?.cursor ?? this.journal.snapshot.cursor,
@@ -409,7 +414,8 @@ export class ActivityRepository {
           ...(taskTypeId == null ? {} : { task_type_id: taskTypeId }), ...(name ? { name } : {}) }
         this.save({ ...this.journal, sequence: command.sequence, lastAction: action, outbox: [...this.journal.outbox, command] })
         this.switchUndo = null
-        if (kind === 'switch' && projected.switch_history_ready) {
+        onOperation?.(command.operation_id)
+        if ((kind === 'switch' && projected.switch_history_ready) || (kind === 'start' && timing?.at != null && projected.start_history_ready)) {
           const start = new Date(Math.min(Date.parse(command.effective.at!), ...projected.records.filter(r => !r.end_at || Date.parse(r.end_at) > Date.parse(command.effective.at!)).map(r => Date.parse(r.start_at)))).toISOString()
           const restore = { start, records: projected.records.filter(r => !r.end_at || Date.parse(r.end_at) > Date.parse(start)), provenance: projected.provenance ?? {} }
           this.switchUndo = { operationId: command.operation_id, name: name || projected.task_types?.find(t => t.id === taskTypeId)?.name || 'activity', at: command.effective.at!, restore, fingerprint: switchScope(this.project()!, start) }
@@ -446,6 +452,7 @@ export class ActivityRepository {
       this.switchUndo = null
       this.publish()
     })
+    this.undoneListeners.forEach(listener => listener(operationId))
     void this.refresh()
   }
   async correct(kind: 'add' | 'edit' | 'delete', targetId: number | null, patch: ActivityCorrection = {}) {

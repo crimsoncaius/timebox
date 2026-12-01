@@ -56,3 +56,31 @@ it('invalidates an earlier Undo after another switch and keeps Stop bounds', asy
   await expect(repository.undoSwitch(offers[0].operationId)).rejects.toThrow('no longer available')
   expect(repository.state.snapshot?.current?.name).toBe('D')
 })
+
+it('starts from an earlier instant when the server supports it, reporting the operation and its Undo', async () => {
+  const idle: ActivitySnapshot = { ...initial, start_history_ready: true, current: null, records: [a] }
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(idle))))
+  const repository = new ActivityRepository(localStorage, work => work())
+  const offers: ActivitySwitchUndo[] = [], undone: string[] = []
+  repository.subscribeSwitch(offer => offers.push(offer))
+  repository.subscribeUndone(id => undone.push(id))
+  await repository.refresh()
+  vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('Offline') }))
+  let operation = ''
+  expect(await repository.command('start', 1, 'C', false, undefined, { at: '2026-09-10T10:30:00Z', targetId: null }, id => { operation = id })).toBe(true)
+  await repository.refresh()
+  expect(repository.state.snapshot?.current).toMatchObject({ name: 'C', start_at: '2026-09-10T10:30:00Z' })
+  expect(repository.state.snapshot?.provenance?.[repository.state.snapshot.current!.id]).toBe(operation)
+  expect(offers.map(o => o.operationId)).toEqual([operation])
+  await repository.undoSwitch(operation)
+  expect(undone).toEqual([operation])
+  expect(repository.state.snapshot?.current).toBeNull()
+})
+
+it('rejects an earlier Start when the server cannot start from an earlier time', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ ...initial, start_history_ready: false, current: null, records: [a] }))))
+  const repository = new ActivityRepository(localStorage, work => work())
+  await repository.refresh()
+  expect(await repository.command('start', 1, 'C', false, undefined, { at: '2026-09-10T10:30:00Z', targetId: null })).toBe(false)
+  expect(repository.state.error).toMatch('Choose a valid time')
+})
