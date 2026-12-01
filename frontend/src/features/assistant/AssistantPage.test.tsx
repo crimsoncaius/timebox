@@ -1,39 +1,113 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { AssistantPage } from './AssistantPage'
 import { fetchJson } from '../../lib/api/client'
+import { ids, taskProposalPayload, taskResult } from './taskFixtures'
 vi.mock('../../components/Layout', () => ({ Layout: ({ children }: { children: React.ReactNode }) => <main>{children}</main> }))
-vi.mock('../../lib/api/client', () => ({ fetchJson: vi.fn(), fetchVoid: vi.fn(), protocolHeaders: () => ({}) }))
-vi.mock('../activity/activityRepository', () => ({ getActivityRepository: () => ({ refresh: vi.fn() }) }))
+vi.mock('../../lib/api/client', () => ({ fetchJson: vi.fn(), fetchVoid: vi.fn(), protocolHeaders: () => ({}), ApiHttpError: class extends Error {} }))
+const fake = vi.hoisted(() => ({ repo: null as unknown as ReturnType<typeof import('./testFakes').fakeActivityRepository> }))
+vi.mock('../activity/activityRepository', () => ({ getActivityRepository: () => fake.repo }))
 const record = { id: 7, name: 'Workout', task_type_id: 2, task_type: { name: 'Gym' }, start_at: '2026-10-23T10:00:37Z', end_at: null }
 const row = { id: 1, revision: 'saved-revision', record, receipt: { question: 'Gym now', action: 'start', record }, reviewed: false }
 const page = { items: [row], next_before: null, unchecked_count: 1, timezone: 'UTC', task_types: [{ id: 2, name: 'Gym' }] }
-beforeEach(() => {
+beforeEach(async () => {
   vi.clearAllMocks()
   vi.unstubAllGlobals()
+  window.localStorage.clear()
+  const { fakeActivityRepository } = await import('./testFakes')
+  fake.repo = fakeActivityRepository({ protocol: 'activity-online-v1', cursor: 1, server_at: '2026-10-23T12:00:00Z', reporting_timezone: 'UTC', current: null, records: [],
+    offline_ready: true, start_history_ready: true, switch_history_ready: true }, Date.parse('2026-10-23T12:00:00Z'))
   HTMLDialogElement.prototype.showModal = function () { this.setAttribute('open', '') }
   vi.mocked(fetchJson).mockImplementation(async path => String(path).includes('quick-failures') ? { items: [], next_before: null } : page)
 })
-it('sends conversation messages in confirmation mode and explains how to confirm tracking', async () => {
-  const user = userEvent.setup()
-  vi.mocked(fetchJson).mockResolvedValue({ conversation_id: 'conversation' })
-  const request = vi.fn(async (_url: string, options: RequestInit) => {
-    const body = JSON.parse(String(options.body))
-    expect(body.tracking_mode).toBe('confirm')
-    const frames = ['tracking_proposal', 'completed'].map((kind, index) =>
-      `event: ${kind}\ndata: ${JSON.stringify({ run_id: body.run_id, sequence: index + 1 })}\n\n`).join('')
-    return new Response(frames)
+
+const sse = (run: string, events: [string, object][]) => new Response(events.map(([kind, data], index) =>
+  `event: ${kind}\ndata: ${JSON.stringify({ ...data, run_id: run, sequence: index + 1 })}\n\n`).join(''))
+const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status })
+/** Streams one Assistant response, then serves task endpoints from `routes`. */
+function serve(events: (run: string) => [string, object][], routes: Record<string, ((body: Record<string, unknown>) => Response)[]> = {}) {
+  const calls: { path: string; body: Record<string, unknown> }[] = []
+  const request = vi.fn(async (url: string, options: RequestInit) => {
+    const body = options.body ? JSON.parse(String(options.body)) : {}
+    if (url.endsWith('/messages')) { expect(body.tracking_mode).toBe('confirm'); return sse(body.run_id, events(body.run_id)) }
+    const path = url.replace(/^.*\/assistant\//, '')
+    calls.push({ path, body })
+    const handler = routes[path]?.shift()
+    if (!handler) throw new Error(`Unexpected ${path}`)
+    return handler(body)
   })
   vi.stubGlobal('fetch', request)
+  return { request, calls }
+}
+async function ask(text: string) {
+  const user = userEvent.setup()
   render(<MemoryRouter><AssistantPage /></MemoryRouter>)
-  expect(screen.queryByText(/Track now, review later/)).not.toBeInTheDocument()
-  await user.type(screen.getByLabelText('Message Assistant'), 'Gym now')
+  await user.type(screen.getByLabelText('Message Assistant'), text)
   await user.click(screen.getByRole('button', { name: 'Send →' }))
-  expect(await screen.findByText(/Tracking changes need confirmation/)).toBeInTheDocument()
+  return user
+}
+
+it('sends conversation messages in confirmation mode and previews the Tracking Proposal for confirmation', async () => {
+  vi.mocked(fetchJson).mockResolvedValue({ conversation_id: 'conversation' })
+  const proposal = { schema_version: 1, proposal_id: 'p1', action: 'track', task_types: [{ id: 2, path: 'Gym' }], block_name: null, at: null,
+    proposed_at: '2026-10-23T11:59:00Z', expires_at: '2026-10-23T12:14:00Z', reporting_timezone: 'UTC' }
+  const { request } = serve(() => [['tracking_proposal', proposal], ['completed', {}]])
+  const user = await ask('Gym now')
+  expect(screen.queryByText(/Track now, review later/)).not.toBeInTheDocument()
+  expect(await screen.findByRole('region', { name: 'Tracking proposal' })).toBeInTheDocument()
+  expect(screen.queryByText(/Use the Android Assistant/)).not.toBeInTheDocument()
+  await user.click(screen.getByRole('button', { name: 'Start' }))
+  expect(fake.repo.command).toHaveBeenCalledWith('start', 2, undefined, false, undefined, undefined, expect.any(Function))
   expect(request).toHaveBeenCalledTimes(1)
+  expect(fetchJson).toHaveBeenCalledWith('/assistant/conversations', { method: 'POST', body: JSON.stringify({ capabilities: ['tracking_proposal_v1'] }) })
 })
+
+it('confirms a completed Task Proposal, shows the saved receipt and undoes the completion', async () => {
+  vi.mocked(fetchJson).mockResolvedValue({ conversation_id: ids.conversation })
+  const applied = (submission: unknown, extra = {}) => json({ ...taskResult(extra), submission: { submission_id: submission, operation_id: ids.operation, state: 'applied' } })
+  const { calls } = serve(run => [['task_proposal', { ...taskProposalPayload(), originating_run_id: run }], ['completed', {}]], {
+    [`task-proposals/${ids.proposal}`]: [() => json({ ...taskProposalPayload(), status: 'pending', source_completed_at: '2026-10-23T12:00:05Z' })],
+    [`task-proposals/${ids.proposal}/confirm`]: [body => applied(body.submission_id)],
+    'task-operations/status': [() => json({ operations: [taskResult()] })],
+    [`task-operations/${ids.operation}/undo`]: [body => json({ operation_id: ids.undo, proposal_id: ids.proposal, status: 'applied', status_events: [],
+      receipt: { schema_version: 1, operation_id: ids.undo, proposal_id: ids.proposal, original_operation_id: ids.operation, outcome: 'applied', committed_at: '2026-10-23T12:02:00Z', target_id: 9 },
+      submission: { submission_id: body.submission_id, operation_id: ids.undo, state: 'applied' } })],
+  })
+  // The draft carries its own run id; the store accepts it because the stream's run id matches.
+  vi.spyOn(crypto, 'randomUUID').mockReturnValueOnce(ids.run as `${string}-${string}-${string}-${string}-${string}`)
+  const user = await ask('I finished my taxes')
+  const card = await screen.findByRole('region', { name: 'Task proposal' })
+  expect(within(card).getByText('Complete task')).toBeInTheDocument()
+  expect(within(card).getByText('Stops the linked running Actual Block.')).toBeInTheDocument()
+  await user.click(within(card).getByRole('button', { name: 'Confirm completion' }))
+  expect(await screen.findByText('Task completed')).toBeInTheDocument()
+  expect(screen.getByText('1 running Actual Blocks stopped.')).toBeInTheDocument()
+  expect(calls.find(c => c.path.endsWith('/confirm'))!.body).toMatchObject({ revision: 1, operation_id: ids.operation })
+  await user.click(screen.getByRole('button', { name: 'Undo completion' }))
+  expect(await screen.findByText(/Completion subsequently undone/)).toBeInTheDocument()
+  expect(calls.at(-1)!.body).toMatchObject({ undo_operation_id: ids.undo })
+})
+
+it('shows a stale confirmation as unsaved and offers a refreshed review', async () => {
+  vi.mocked(fetchJson).mockResolvedValue({ conversation_id: ids.conversation })
+  serve(run => [['task_proposal', { ...taskProposalPayload(), originating_run_id: run }], ['completed', {}]], {
+    [`task-proposals/${ids.proposal}`]: [() => json({ ...taskProposalPayload(), status: 'pending', source_completed_at: '2026-10-23T12:00:05Z' })],
+    [`task-proposals/${ids.proposal}/confirm`]: [body => json({ ...taskResult({ status: 'stale', receipt: null, undo_result: null }),
+      submission: { submission_id: body.submission_id, operation_id: ids.operation, state: 'rejected', reason: 'stale' } }, 409)],
+    [`task-proposals/${ids.proposal}/refresh`]: [() => json({ ...taskProposalPayload(), proposal_id: ids.refreshed, operation_id: ids.refreshedOp, status: 'pending', source_completed_at: '2026-10-23T12:03:00Z' })],
+  })
+  vi.spyOn(crypto, 'randomUUID').mockReturnValueOnce(ids.run as `${string}-${string}-${string}-${string}-${string}`)
+  const user = await ask('I finished my taxes')
+  await user.click(await screen.findByRole('button', { name: 'Confirm completion' }))
+  expect((await screen.findAllByText('Submission rejected. No changes from this submission were saved.')).length).toBeGreaterThan(0)
+  await user.click(screen.getByRole('button', { name: 'Refresh review' }))
+  expect(await screen.findByText('Pending review. No task changes applied.')).toBeInTheDocument()
+  expect(screen.getAllByRole('region', { name: 'Task proposal' })).toHaveLength(2)
+  expect(screen.getByRole('button', { name: 'Confirm completion' })).toBeEnabled()
+})
+
 it('marks only the inspected revision and exposes a stale batch without losing the selection', async () => {
   const user = userEvent.setup()
   render(<MemoryRouter><AssistantPage /></MemoryRouter>)
@@ -51,6 +125,7 @@ it('marks only the inspected revision and exposes a stale batch without losing t
   expect(fetchJson).toHaveBeenLastCalledWith('/assistant/reviews/acknowledge', { method: 'POST', body: JSON.stringify({ items: [{ id: 1, revision: 'saved-revision' }] }) })
   expect(screen.getByRole('checkbox', { name: 'Select Gym now' })).toBeChecked()
 })
+
 it('retries the exact correction after a lost response and preserves unedited timestamp precision', async () => {
   const user = userEvent.setup()
   render(<MemoryRouter><AssistantPage /></MemoryRouter>)
@@ -66,4 +141,71 @@ it('retries the exact correction after a lost response and preserves unedited ti
   vi.mocked(fetchJson).mockRejectedValueOnce(new Error('Connection lost again'))
   await user.click(screen.getByRole('button', { name: 'Save correction' }))
   await waitFor(() => expect(fetchJson).toHaveBeenLastCalledWith(...first))
+})
+
+const zoned = { ...page, timezone: 'America/New_York', items: [{ ...row, record: { ...record, start_at: '2026-10-23T14:00:00.123456Z', end_at: '2026-10-23T15:00:00Z' } }] }
+
+it('edits corrections in the Reporting Time Zone rather than the browser zone', async () => {
+  vi.mocked(fetchJson).mockImplementation(async (path, init) => String(path).includes('quick-failures') ? { items: [], next_before: null } : init?.method === 'POST' ? {} : zoned)
+  const user = userEvent.setup()
+  render(<MemoryRouter><AssistantPage /></MemoryRouter>)
+  await user.click(screen.getByRole('button', { name: 'Review' }))
+  await user.click(await screen.findByRole('button', { name: 'Correct' }))
+  expect(screen.getByText('Times in America/New_York.')).toBeInTheDocument()
+  expect(screen.getByLabelText('Start')).toHaveValue('2026-10-23T10:00')
+  expect(screen.getByLabelText('End')).toHaveValue('2026-10-23T11:00')
+  fireEvent.change(screen.getByLabelText('Start'), { target: { value: '2026-10-23T09:30' } })
+  await user.click(screen.getByRole('button', { name: 'Save correction' }))
+  const body = JSON.parse(String(vi.mocked(fetchJson).mock.calls.find(c => String(c[0]).endsWith('/correct'))![1]!.body))
+  expect(body).toMatchObject({ start_at: '2026-10-23T13:30:00.000Z', end_at: '2026-10-23T15:00:00Z' })
+})
+
+it('asks which occurrence a repeated local time means', async () => {
+  const fallBack = { ...zoned, items: [{ ...row, record: { ...record, start_at: '2026-11-01T04:00:00Z', end_at: null } }] }
+  vi.mocked(fetchJson).mockImplementation(async (path, init) => String(path).includes('quick-failures') ? { items: [], next_before: null } : init?.method === 'POST' ? {} : fallBack)
+  const user = userEvent.setup()
+  render(<MemoryRouter><AssistantPage /></MemoryRouter>)
+  await user.click(screen.getByRole('button', { name: 'Review' }))
+  await user.click(await screen.findByRole('button', { name: 'Correct' }))
+  fireEvent.change(screen.getByLabelText('Start'), { target: { value: '2026-11-01T01:30' } })
+  await user.selectOptions(screen.getByLabelText('Start occurrence'), 'later')
+  await user.click(screen.getByRole('button', { name: 'Save correction' }))
+  const body = JSON.parse(String(vi.mocked(fetchJson).mock.calls.find(c => String(c[0]).endsWith('/correct'))![1]!.body))
+  expect(body.start_at).toBe('2026-11-01T06:30:00.000Z')
+})
+
+it('creates a Task Type inline while correcting', async () => {
+  vi.mocked(fetchJson).mockImplementation(async (path, init) => {
+    if (String(path).includes('quick-failures')) return { items: [], next_before: null }
+    if (path === '/task-types') return { id: 5, name: 'Gym/Weights', created_at: '', updated_at: '' }
+    return init?.method === 'POST' ? {} : page
+  })
+  const user = userEvent.setup()
+  render(<MemoryRouter><AssistantPage /></MemoryRouter>)
+  await user.click(screen.getByRole('button', { name: 'Review' }))
+  await user.click(await screen.findByRole('button', { name: 'Correct' }))
+  await user.click(screen.getByRole('combobox', { name: 'Task Type' }))
+  await user.type(screen.getByRole('combobox', { name: 'Task Type' }), 'Gym/Weights')
+  await user.click(screen.getByRole('option', { name: 'Create "gym/weights"' }))
+  expect(fetchJson).toHaveBeenCalledWith('/task-types', { method: 'POST', body: JSON.stringify({ name: 'gym/weights' }) })
+  await user.click(screen.getByRole('button', { name: 'Save correction' }))
+  const body = JSON.parse(String(vi.mocked(fetchJson).mock.calls.find(c => String(c[0]).endsWith('/correct'))![1]!.body))
+  expect(body.task_type_id).toBe(5)
+})
+
+it('shows a Review row in the Day-sheet details view and adjusts from it', async () => {
+  vi.mocked(fetchJson).mockImplementation(async path => String(path).includes('quick-failures') ? { items: [], next_before: null } : zoned)
+  const user = userEvent.setup()
+  render(<MemoryRouter><AssistantPage /></MemoryRouter>)
+  await user.click(screen.getByRole('button', { name: 'Review' }))
+  await user.click(await screen.findByRole('button', { name: 'Details' }))
+  const sheet = screen.getByRole('dialog', { name: '10:00 – 11:00' })
+  expect(within(sheet).getByText('Actual block')).toBeInTheDocument()
+  expect(within(sheet).getByText(/Fri, 23 Oct 2026 · America\/New_York · 59 mins/)).toBeInTheDocument()
+  expect(within(sheet).getByText('“Gym now”')).toBeInTheDocument()
+  expect(within(sheet).getByRole('link', { name: 'Open day →' })).toHaveAttribute('href', '/day/2026-10-23')
+  await user.click(within(sheet).getByRole('button', { name: 'Originally recorded' }))
+  expect(within(sheet).getByRole('button', { name: 'Hide original recording' })).toBeInTheDocument()
+  await user.click(within(sheet).getByRole('button', { name: 'Adjust' }))
+  expect(screen.getByRole('heading', { name: 'Correct activity' })).toBeInTheDocument()
 })
