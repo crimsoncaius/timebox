@@ -277,7 +277,7 @@ An Assistant Card of planned time, actual time, or both by Task Type over one da
 _Avoid_: Range Card, Summary Card, Trends card
 
 **Tracking Proposal**:
-An Assistant-suggested change to Activity Tracking: either tracking an activity from a given instant or stopping at a given instant. In confirmation mode it takes effect only when the user confirms it; in Review later mode it can execute after the completed response. Whether it starts or switches is determined from the current activity at execution, not by the Assistant. It expires fifteen minutes after it is proposed.
+An Assistant-suggested change to Activity Tracking: tracking an activity from a given instant (optionally linked to a Battle Plan Task or adopting a Planned Block), stopping at a given instant, recording a closed past interval, or editing, splitting or deleting a recorded Actual Block. In confirmation mode it takes effect only when the user confirms it; in Review later mode only tracking and stopping can execute after the completed response. Whether it starts or switches is determined from the current activity at execution, not by the Assistant. A change to a recorded Actual Block applies only while that block is unchanged. It expires fifteen minutes after it is proposed. A response has at most one, alongside at most one task change proposal.
 _Avoid_: Switch Proposal, tracking command, suggestion card
 
 **Task Card**:

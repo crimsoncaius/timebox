@@ -44,6 +44,64 @@ This is Quick Tracking diagnostics, not general crash reporting.
 
 Deploy migration `045_quick_failures` and the backend before updated clients.
 
+## Tracking Proposal schema 2 and Untracked Gaps
+
+See [ADR 0023](adr/0023-assistant-proposes-recorded-time-changes.md). A conversation created with
+`capabilities: ["tracking_proposal_v1", "tracking_proposal_v2"]` gets schema 2 tools; one with only
+`tracking_proposal_v1` keeps the live-only schema 1 tool and payload, and the route fails a response that
+would send it a schema 2 payload. Android offers both capabilities; web currently offers only v1.
+
+The model has two tracking tools, both of the tracking kind (at most one Tracking Proposal per response):
+
+- `propose_tracking` — `action` `track` | `stop` | `backfill`. Schema 1 time fields (`minutes_ago`, or
+  `hour`/`minute`/`meridiem`), plus `task_id`, `planned_block_id`, and for backfill `date` (local start date),
+  `end_minutes_ago` or `end_hour`/`end_minute`/`end_meridiem` or `duration_minutes`, and an optional dictated `note`.
+  A backfill with only `planned_block_id` records that ended Planned Block's time. Live adoption needs a Planned
+  Block on Today that has not ended.
+- `propose_actual_block_change` — `action` `edit` | `split` | `delete` on `actual_block_id` from `read_activity`.
+  Edits take new `start_*`/`end_*` clock times (resolved nearest the block's original start, or on `date`),
+  `task_type_path`, `block_name`/`clear_block_name`, `task_id`, `note` with `note_mode` replace/append, or `clear_note`.
+  Splits take `at_*`; their Task Type, name and Task apply to the part after the split. The running block can be
+  renamed, reclassified, linked or re-noted, never split, deleted or given an end.
+
+The server resolves local times in the Reporting Time Zone (rejecting times daylight saving skips; ambiguous
+fall-back times use their first occurrence), rejects future times, overlaps with stored Actual Blocks, unknown
+or inactive Tasks, work after a Task Completion, and Planned Blocks whose Task Type differs. It never persists.
+
+The `tracking_proposal` SSE event carries this payload (all instants UTC, `...Z`):
+
+```json
+{"schema_version": 2, "proposal_id": "uuid", "action": "track|stop|backfill|edit|split|delete",
+ "task_types": [{"id": 1, "path": "Work"}],
+ "block_name": "string|null", "task": {"id": 7, "title": "Write report"} | null,
+ "planned_block": {"id": 4, "start_at": "...", "end_at": "...", "name": "string|null",
+                   "task_type": {"id": 1, "path": "Work"}, "task": {"id": 7, "title": "..."} | null} | null,
+ "at": "track/stop instant, or split instant | null", "start": "...|null", "end": "...|null",
+ "note": "string|null", "note_mode": "replace|append|null", "clear": ["block_name", "note"],
+ "target": {"id": 10, "start_at": "...", "end_at": "...|null", "name": "string|null",
+            "task_type": {"id": 1, "path": "Work"}, "task": {"id": 7, "title": "..."} | null} | null,
+ "proposed_at": "...", "expires_at": "...", "reporting_timezone": "Asia/Singapore"}
+```
+
+Shape rules: track/backfill have 1–4 `task_types` (choices when ambiguous); stop/delete none; edit/split at most
+one (the new type). `planned_block` only on track/backfill, with its own Task Type as the single choice. Backfill
+needs `start < end`; edit's `start`/`end` are new edges (null keeps the edge); `at` belongs to track, stop and split.
+`target` is present exactly for edit, split and delete. `note` needs `note_mode`; only edit appends or clears.
+
+Android applies a confirmed schema 2 proposal through the activity journal only while the observed `target` or
+`planned_block` still matches local state: Start/Switch with the Task or Planned Block, Count toward plan when the
+running activity already matches the adopted Planned Block, `Add` for backfill (carrying `planned_block_id`), `Edit`
+for edits (append composes the local note), `Edit` then `Add` for a split, and `Delete`. Review later executes
+only live track/stop (with links); recorded-time changes are reported as not recorded.
+
+A response may carry one Tracking Proposal and one task change proposal, each its own card, confirmed separately.
+They can be requested together in one batch or in successive calls; reads end at the first proposal.
+
+`read_untracked_gaps` returns Untracked Gaps for a date or range (up to 62 days; `when` as in `read_activity`),
+using Day's rule from Android `UntrackedGaps.kt`: 15+ minutes without an Actual Block after that date's first
+Actual Block, ending at its latest Actual Block's end or now on Today; future dates are excluded. It returns
+times only, never cards.
+
 ## Plan cards and compatibility
 
 Conversation creation accepts `capabilities: ["plan_card_v1"]` and echoes the
