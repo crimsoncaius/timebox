@@ -9,12 +9,16 @@ import java.util.UUID
 data class AssistantExchange(val question: String, val answer: String = "", val status: String = "", val error: String? = null,
                              val proposal: TrackingProposal? = null, val cards: List<AssistantCard> = emptyList(),
                              val taskProposal: TaskChangeProposal? = null, val taskCards: List<AssistantTaskCard> = emptyList(),
-                             val cardOrder: List<String> = emptyList(), val reviewLater: Boolean = false, val runId: String = "", val trackingResult: JsonObject? = null)
+                             val cardOrder: List<String> = emptyList(), val reviewLater: Boolean = false, val runId: String = "", val trackingResult: JsonObject? = null,
+                             val planningProposal: PlanningProposal? = null) {
+    fun acceptsProposal() = cards.isEmpty() && taskCards.isEmpty() && proposal == null && taskProposal == null && planningProposal == null && answer.isEmpty()
+}
 data class AssistantState(val exchanges: List<AssistantExchange> = emptyList(), val busy: Boolean = false, val readingPlan: Boolean = false, val ended: String? = null,
                           /** Tracking Proposal card states by proposal id, retained with the conversation. */
                           val proposals: Map<String, ProposalState> = emptyMap(),
                           val taskChanges: Map<String, TaskChangeState> = emptyMap(),
-                          val refreshedTaskProposals: List<TaskChangeProposal> = emptyList())
+                          val refreshedTaskProposals: List<TaskChangeProposal> = emptyList(),
+                          val planningChanges: Map<String, PlanningProposalState> = emptyMap())
 
 /** Process-owned: tab navigation and activity recreation do not cancel a response. */
 class AssistantController(
@@ -88,15 +92,21 @@ class AssistantController(
                             updateLast { it.copy(taskCards = it.taskCards + card, cardOrder = it.cardOrder + card.id) }
                         }
                         "task_proposal" -> {
-                            check(state.value.exchanges.last().let { it.cards.isEmpty() && it.taskCards.isEmpty() && it.proposal == null && it.taskProposal == null && it.answer.isEmpty() }) { "Invalid proposal order" }
+                            check(state.value.exchanges.last().acceptsProposal()) { "Invalid proposal order" }
                             val proposal = TaskChangeProposal.parse(event.data)
                             check(proposal.conversationId == id && proposal.runId == runId && proposal.status == "draft") { "Invalid proposal identity" }
                             updateLast { it.copy(taskProposal = proposal) }
                             updateTask(proposal.operationId, TaskChangeState())
                         }
+                        "planning_proposal" -> {
+                            check(api.supportsPlanningProposals && state.value.exchanges.last().acceptsProposal()) { "Invalid planning proposal order" }
+                            val proposal = PlanningProposal.parse(event.data)
+                            check(proposal.conversationId == id && proposal.runId == runId) { "Invalid planning proposal identity" }
+                            updateLast { it.copy(planningProposal = proposal) }
+                        }
                         "tracking_proposal" -> {
                             check(api.supportsTrackingProposals) { "Unnegotiated tracking proposal" }
-                            check(state.value.exchanges.last().let { it.cards.isEmpty() && it.taskCards.isEmpty() && it.proposal == null && it.taskProposal == null && it.answer.isEmpty() }) { "Invalid card order" }
+                            check(state.value.exchanges.last().acceptsProposal()) { "Invalid card order" }
                             val proposal = TrackingProposal.parse(event.data)
                             updateLast { it.copy(proposal = proposal) }
                             mutableState.value = state.value.let { it.copy(proposals = it.proposals + (proposal.id to ProposalState())) }
@@ -110,7 +120,7 @@ class AssistantController(
                         "tool_started" -> mutableState.value = state.value.copy(readingPlan = true)
                         "tool_completed" -> mutableState.value = state.value.copy(readingPlan = false)
                         "completed" -> {
-                            check(skippedRetiredCard || state.value.exchanges.last().let { it.answer.isNotBlank() || it.cards.isNotEmpty() || it.taskCards.isNotEmpty() || it.proposal != null || it.taskProposal != null }) { "Empty response" }
+                            check(skippedRetiredCard || state.value.exchanges.last().let { it.answer.isNotBlank() || it.cards.isNotEmpty() || it.taskCards.isNotEmpty() || it.proposal != null || it.taskProposal != null || it.planningProposal != null }) { "Empty response" }
                             completed = true
                         }
                         "failed" -> throw java.io.IOException(event.data.getValue("message").jsonPrimitive.content)
@@ -147,6 +157,36 @@ class AssistantController(
     }
 
     suspend fun reviewRequest(path: String, body: JsonObject? = null): JsonObject = transportFactory().reviewRequest(path, body)
+
+    internal fun planningAction(proposal: PlanningProposal, action: PlanningAction) {
+        val api = transport ?: return
+        val exchange = state.value.exchanges.find { it.planningProposal == proposal } ?: return
+        val prior = state.value.planningChanges[proposal.id] ?: PlanningProposalState()
+        val expected = if (action == PlanningAction.Check) "unknown" else "pending"
+        if (exchange.status != "Complete" || prior.busy || prior.status != expected) return
+        val epoch = generation
+        fun update(value: PlanningProposalState) {
+            if (generation == epoch) {
+                mutableState.value = state.value.copy(planningChanges = state.value.planningChanges + (proposal.id to value))
+            }
+        }
+        update(prior.copy(busy = true))
+        scope.launch {
+            try {
+                if (transportFactory().serverIdentity != api.serverIdentity) {
+                    update(prior.copy(message = "Switch back to the server where you made this proposal."))
+                    return@launch
+                }
+                val body = if (action == PlanningAction.Check) null else JsonObject(emptyMap())
+                val reply = api.reviewRequest("planning-proposals/${proposal.id}${action.suffix}", body)
+                update(PlanningProposalState.parse(reply, proposal.id))
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                update(PlanningProposalState("unknown", "The result could not be checked. Check it again when connected."))
+            }
+        }
+    }
 
     fun checkTracking(runId: String) {
         scope.launch {
