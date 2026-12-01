@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, useSyncExternalStore } from 'react'
 import { Link } from 'react-router-dom'
 
 type SavedTaskResult = {
@@ -10,12 +10,23 @@ type SavedTaskResult = {
   undo_result?: { status: string } | null;
 }
 
-export type SavedTaskRecord = {
+type SavedTaskRecord = {
+  operationId: string;
   submissionId: string;
   submittedAt: string;
   kind: 'confirm' | 'undo';
   resolved: boolean;
+  dismissed?: boolean;
   result?: SavedTaskResult | null;
+}
+
+type SavedTaskStore = {
+  subscribe: (listener: () => void) => () => void;
+  records: () => readonly SavedTaskRecord[];
+  check: () => Promise<void>;
+  dismiss: (submissionId: string) => void;
+  retry: (submissionId: string) => Promise<unknown>;
+  undo: (operationId: string) => Promise<unknown>;
 }
 
 const statusLabels: Record<string, string> = {
@@ -39,18 +50,13 @@ function resultLabel(record: SavedTaskRecord) {
   return statusLabels[result?.status ?? ''] ?? statusLabels[result?.submission?.state ?? ''] ?? 'The outcome still needs checking.'
 }
 
-export function SavedTaskResults<T extends SavedTaskRecord>({ records, onCheck, onDismiss, onRetry, onUndo }: {
-  records: readonly T[];
-  onCheck: () => Promise<void>;
-  onDismiss: (submissionId: string) => void;
-  onRetry?: (record: T) => Promise<void>;
-  onUndo?: (record: T) => Promise<void>;
-}) {
+export function SavedTaskResults({ store }: { store: SavedTaskStore }) {
+  const records = useSyncExternalStore(store.subscribe, store.records).filter(record => !record.dismissed)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   if (!records.length) return null
 
-  async function work(action: () => void | Promise<void>, failure: string) {
+  async function work(action: () => void | Promise<unknown>, failure: string) {
     setBusy(true)
     setError('')
     try { await action() }
@@ -60,9 +66,11 @@ export function SavedTaskResults<T extends SavedTaskRecord>({ records, onCheck, 
 
   return <section className="assistant-card" aria-labelledby="saved-task-results-heading">
     <h3 id="saved-task-results-heading">Saved task results</h3>
-    {records.some(record => !record.resolved) && <p>Some Task changes still need checking.</p>}
+    {records.some(record => !record.resolved) && <>
+      <p>Some Task changes still need checking.</p>
+      <button type="button" disabled={busy} onClick={() => void work(() => store.check(), 'Could not check saved Task results. Try again online.')}>Check result</button>
+    </>}
     {error && <p role="alert">{error}</p>}
-    <button type="button" disabled={busy} onClick={() => void work(onCheck, 'Could not check saved Task results. Try again online.')}>Check result</button>
     <ul className="assistant-card-rows">
       {records.map(record => <li key={record.submissionId}>
         <h4>{record.kind === 'undo' ? 'Completion Undo' : 'Task changes'}</h4>
@@ -82,12 +90,12 @@ export function SavedTaskResults<T extends SavedTaskRecord>({ records, onCheck, 
             </li>
           })}</ul>
         </details>}
-        {!record.resolved && onRetry && record.result?.submission?.state === 'not_seen' &&
-          <button type="button" disabled={busy} onClick={() => void work(() => onRetry(record), 'Could not confirm the result. Check it again.')}>Retry same submission</button>}
-        {record.resolved && onUndo && record.result?.undo_result?.status === 'available' &&
-          <button type="button" disabled={busy} onClick={() => void work(() => onUndo(record), 'Could not confirm the Undo result. Check it again.')}>Undo</button>}
+        {!record.resolved && record.result?.submission?.state === 'not_seen' &&
+          <button type="button" disabled={busy} onClick={() => void work(() => store.retry(record.submissionId), 'Could not confirm the result. Check it again.')}>Retry same submission</button>}
+        {record.resolved && record.result?.undo_result?.status === 'available' &&
+          <button type="button" disabled={busy} onClick={() => void work(() => store.undo(record.operationId), 'Could not confirm the Undo result. Check it again.')}>Undo</button>}
         {record.resolved && <button type="button" disabled={busy}
-          onClick={() => void work(() => onDismiss(record.submissionId), 'Could not dismiss this result. Please try again.')}>Dismiss saved result</button>}
+          onClick={() => void work(() => store.dismiss(record.submissionId), 'Could not dismiss this result. Please try again.')}>Dismiss saved result</button>}
       </li>)}
     </ul>
   </section>
