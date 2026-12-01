@@ -14,10 +14,13 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -40,6 +43,7 @@ internal fun QuickTrackingOverlay(
     onUndo: () -> Unit = {},
 ) {
     var draft by rememberSaveable { mutableStateOf("") }
+    val showEditor = typing && !capture.busy && !capture.saved
     val error = if (!listening && !capture.busy && !capture.saved) speechStatus ?: capture.message else null
     val state = when {
         capture.saved -> capture.message ?: "Activity recorded"
@@ -53,15 +57,18 @@ internal fun QuickTrackingOverlay(
         Column(
             Modifier.align(Alignment.BottomCenter).fillMaxWidth()
                 .background(Brush.verticalGradient(0f to Color.Transparent, .22f to Color.Black.copy(alpha = .94f), 1f to Color.Black))
-                .navigationBarsPadding().imePadding().padding(top = 88.dp, bottom = 24.dp)
+                .navigationBarsPadding().imePadding().padding(top = if (showEditor) 24.dp else 88.dp, bottom = 24.dp)
                 .verticalScroll(rememberScrollState()),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            if (typing && !capture.busy && !capture.saved) {
+            if (showEditor) {
+                val focus = remember { FocusRequester() }
+                val keyboard = LocalSoftwareKeyboardController.current
+                LaunchedEffect(focus) { focus.requestFocus(); keyboard?.show() }
                 Column(Modifier.widthIn(max = 420.dp).fillMaxWidth().padding(horizontal = 24.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(draft, { if (it.length <= 4000) draft = it },
-                        modifier = Modifier.fillMaxWidth(), label = { Text("Activity to record") }, maxLines = 3,
+                        modifier = Modifier.fillMaxWidth().focusRequester(focus), label = { Text("Activity to record") }, maxLines = 3,
                         colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White,
                             focusedBorderColor = Color.White, unfocusedBorderColor = Color(0xFFA5A8AB),
                             focusedLabelColor = Color.White, unfocusedLabelColor = Color(0xFFD4D4D7), cursorColor = Color.White))
@@ -70,9 +77,9 @@ internal fun QuickTrackingOverlay(
                         TextButton(onClick = onRetry, colors = ButtonDefaults.textButtonColors(contentColor = Color.White)) { Text("Review command") }
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
-                        TextButton(onClick = onClose, colors = ButtonDefaults.textButtonColors(contentColor = Color.White)) { Text("Close") }
-                        TextButton(onClick = onSpeak, colors = ButtonDefaults.textButtonColors(contentColor = Color.White)) { Text("Use microphone") }
-                        Button(onClick = { onSubmitText(draft.trim()) }, enabled = draft.isNotBlank(),
+                        IconButton(onClick = onClose) { Icon(Icons.Outlined.Close, "Close Quick Tracking", tint = Color.White) }
+                        TextButton(onClick = { keyboard?.hide(); onSpeak() }, colors = ButtonDefaults.textButtonColors(contentColor = Color.White)) { Text("Use mic") }
+                        Button(onClick = { keyboard?.hide(); onSubmitText(draft.trim()) }, enabled = draft.isNotBlank(),
                             colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color.Black)) { Text("Record") }
                     }
                 }
