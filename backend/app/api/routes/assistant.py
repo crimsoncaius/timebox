@@ -17,6 +17,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.config import get_settings
 from app.services import (
+    assistant_domain_proposals,
     assistant_reviews,
     assistant_storage,
     assistant_task_operations,
@@ -29,6 +30,7 @@ from app.services.assistant_limits import (
     RESPONSE_TIMEOUT,
     TASK_READ_TIMEOUT,
 )
+from app.services.assistant_domain_reads import DeviceSettings
 from app.services.assistant_plan import reporting_timezone
 from app.services.assistant_presentation import text_schedule, validate_snapshot
 from app.services.assistant_sessions import conversations
@@ -78,6 +80,8 @@ class MessageRequest(BaseModel):
     run_id: UUID
     tracking_mode: Literal["confirm", "review_later"] = "confirm"
     message: str = Field(min_length=1, max_length=4000)
+    # Device-local settings reported by the sending device for read_settings (ADR 0023).
+    device_settings: DeviceSettings | None = None
 
     @field_validator("message")
     @classmethod
@@ -94,7 +98,7 @@ class ConversationRequest(BaseModel):
 
 @router.post("/conversations")
 async def create(body: ConversationRequest | None = Body(default=None)):
-    offered = ("plan_card_v1", "tracking_proposal_v1", "activity_cards_v1")
+    offered = ("plan_card_v1", "tracking_proposal_v1", "activity_cards_v1", "domain_proposals_v1")
     capabilities = [c for c in offered if body and c in body.capabilities]
     return {"conversation_id": conversations.create(capabilities, str(body.previous_conversation_id) if body and body.previous_conversation_id else None), "capabilities": capabilities}
 
@@ -157,6 +161,7 @@ async def send(conversation_id: str, body: MessageRequest):
         answer_started = False
         proposal = None
         task_proposal = None
+        domain_proposal = None
         started = time.monotonic()
         with trace.get_tracer(__name__).start_as_current_span("assistant.response", record_exception=False) as span:
             span.set_attributes({"openinference.span.kind": "CHAIN", "session.id": conversation_id,
@@ -169,7 +174,9 @@ async def send(conversation_id: str, body: MessageRequest):
             outcome = "interrupted"
             try:
                 async with asyncio.timeout(RESPONSE_TIMEOUT):
-                    read_context = {"conversation_id": conversation_id, "run_id": run_id, "sent_at": sent_at}
+                    read_context = {"conversation_id": conversation_id, "run_id": run_id, "sent_at": sent_at,
+                                    "domain_proposals": "domain_proposals_v1" in conversation.capabilities,
+                                    "device_settings": body.device_settings.model_dump(exclude_none=True) if body.device_settings else None}
                     task_read_context.set(read_context)
                     try:
                         async with asyncio.timeout(TASK_READ_TIMEOUT):
@@ -224,6 +231,12 @@ async def send(conversation_id: str, body: MessageRequest):
                             task_proposal = assistant_task_operations.validate_event(data, conversation_id, run_id)
                             queue.put_nowait((kind, data))
                             continue
+                        if kind == "domain_proposal":
+                            if proposal is not None or task_proposal is not None or domain_proposal is not None or answer_started or cards:
+                                raise RuntimeError("Invalid proposal order")
+                            domain_proposal = assistant_domain_proposals.validate_event(data, conversation_id, run_id)
+                            queue.put_nowait((kind, domain_proposal))
+                            continue
                         if kind == "tracking_proposal":
                             if proposal is not None or task_proposal is not None or answer_started or cards:
                                 raise RuntimeError("Invalid card order")
@@ -261,7 +274,7 @@ async def send(conversation_id: str, body: MessageRequest):
                             queue.put_nowait((kind, data))
                         if kind in ("plan_card", "task_card", "text_delta"):
                             assistant_storage.capture(run_id, output, reads, cards, proposal=proposal)
-                    if not output.strip() and not cards and proposal is None and task_proposal is None:
+                    if not output.strip() and not cards and proposal is None and task_proposal is None and domain_proposal is None:
                         raise RuntimeError("Empty response")
                     # Capture completion now; context eligibility still requires acknowledgement.
                     assistant_storage.capture(run_id, output, reads, cards, "completed", proposal=proposal)

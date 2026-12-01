@@ -16,7 +16,7 @@ from openinference.instrumentation.langchain import get_current_span as get_lang
 from opentelemetry import trace
 
 from app.core.config import get_settings
-from app.services import assistant_task_operations
+from app.services import assistant_domain_tools, assistant_task_operations
 from app.services.assistant_limits import (
     MAX_CARDS,
     MAX_MODEL_CALLS,
@@ -31,6 +31,7 @@ from app.services.assistant_tasks import ReadTaskChoicesArgs, ReadTasksArgs, rea
 from app.services.assistant_tracking import ProposeTrackingArgs, arguments_schema, model_result, propose
 
 task_read_context = ContextVar("task_read_context", default=None)
+PROPOSAL_TOOLS = {"propose_tracking", "propose_task_changes", *assistant_domain_tools.PROPOSAL_NAMES}
 
 
 MODEL = "z-ai/glm-5.3-flash"
@@ -262,8 +263,13 @@ propose_task_changes_tool.handle_validation_error = lambda error: json.dumps(
 
 def build_agent(model=None, tracking=None, *, presentation_prompt=None):
     model = model or create_model()
-    tools = {t.name: t for t in (read_activity_tool, read_tasks_tool, read_task_choices_tool, propose_task_changes_tool)}
+    tools = {t.name: t for t in (read_activity_tool, read_tasks_tool, read_task_choices_tool, propose_task_changes_tool,
+                                 *assistant_domain_tools.READ_TOOLS)}
     prompt = PROMPT + (PRESENTATION_PROMPT if presentation_prompt is None else presentation_prompt) + "\n" + PROMPT_SUFFIX
+    domain_proposals = assistant_domain_tools.proposals_enabled()
+    if domain_proposals:
+        tools.update({t.name: t for t in assistant_domain_tools.PROPOSAL_TOOLS})
+    prompt += assistant_domain_tools.prompt(domain_proposals)
     if tracking:
         proposal_tool = propose_tracking_tool(tracking["sent_at"], tracking["context"])
         tools[proposal_tool.name] = proposal_tool
@@ -287,7 +293,7 @@ def build_agent(model=None, tracking=None, *, presentation_prompt=None):
         if state.get("proposals", 0) >= MAX_PROPOSALS:
             return {}
         return {name: value for name, value in tools.items()
-                if name in {"propose_tracking", "propose_task_changes"} or state.get("read_rounds", 0) < MAX_READ_ROUNDS}
+                if name in PROPOSAL_TOOLS or state.get("read_rounds", 0) < MAX_READ_ROUNDS}
 
     async def respond(state):
         allowed = available(state)
@@ -305,7 +311,7 @@ def build_agent(model=None, tracking=None, *, presentation_prompt=None):
 
     async def use_tool(state):
         calls = state["messages"][-1].tool_calls
-        proposals = {"propose_tracking", "propose_task_changes"}
+        proposals = PROPOSAL_TOOLS
         allowed = available(state)
         rejected = any(call["name"] not in allowed for call in calls) or (
             len(calls) > 1 and any(call["name"] in proposals for call in calls))
@@ -409,6 +415,11 @@ async def translate_events(events, snapshots=None):
                 value = getattr(result, "artifact", None)
                 if isinstance(value, dict) and "proposal_id" in value:
                     yield "task_proposal", value
+                    parser.allow_empty = True
+            elif event.get("name") in assistant_domain_tools.PROPOSAL_NAMES:
+                value = getattr(result, "artifact", None)
+                if isinstance(value, dict) and "proposal_id" in value:
+                    yield "domain_proposal", value
                     parser.allow_empty = True
             elif event.get("name") == "propose_tracking":
                 value = getattr(result, "artifact", None)

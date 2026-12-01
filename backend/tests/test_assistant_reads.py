@@ -94,7 +94,9 @@ def test_read_tool_exposes_only_new_tool_and_rejects_ranges():
             seen.extend(t.name for t in tools)
             return self
     build_agent(Model())
-    assert seen == ['read_activity', 'read_tasks', 'read_task_choices', 'propose_task_changes']
+    assert seen[:4] == ['read_activity', 'read_tasks', 'read_task_choices', 'propose_task_changes']
+    # Habit, Time Goal and settings reads (ADR 0023); their proposals need a negotiated capability.
+    assert {'read_habits', 'read_time_goals', 'read_settings'} <= set(seen) and 'propose_habit_ticks' not in seen
     result = asyncio.run(read_activity_tool.ainvoke({'lane':'both'}))
     assert result['schema_version'] == 2
     assert result['snapshot_id']
