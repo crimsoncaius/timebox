@@ -51,4 +51,10 @@ class AssistantMarkdownTest {
         assertEquals("dictated words", appendAssistantDictation("", "dictated words"))
         assertEquals(4000, appendAssistantDictation("x".repeat(3999), "extra words").length)
     }
+
+    @Test fun keepsLineBreaksInStoredTextualSchedules() {
+        val schedule = "09:00–10:00 Reading\n10:00–11:00 Writing"
+        val paragraph = parseAssistantMarkdown(schedule).firstChild as Paragraph
+        assertEquals(schedule, markdownInline(paragraph, Color.Blue).text)
+    }
 }

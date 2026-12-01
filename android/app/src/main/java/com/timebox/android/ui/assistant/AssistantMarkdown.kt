@@ -57,8 +57,7 @@ internal fun markdownInline(container: Node, linkColor: Color): AnnotatedString 
             is Code -> withStyle(SpanStyle(fontFamily = FontFamily.Monospace)) { append(child.literal) }
             is Emphasis -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { appendChildren(child) }
             is StrongEmphasis -> withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { appendChildren(child) }
-            is SoftLineBreak -> append(" ")
-            is HardLineBreak -> append("\n")
+            is SoftLineBreak, is HardLineBreak -> append("\n")
             is HtmlInline -> append(child.literal)
             is Link -> {
                 val uri = runCatching { URI(child.destination) }.getOrNull()
