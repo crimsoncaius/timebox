@@ -1,0 +1,7 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "timebox",
+  "version": "0.1.0",
+  "description": "Read your Timebox plan, review recorded time, and schedule Planned Blocks.",
+  "author": { "name": "Timebox" }
+}

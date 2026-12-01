@@ -1,0 +1,10 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "mcpServers": {
+    "timebox": {
+      "type": "stdio",
+      "command": "uv",
+      "args": ["run", "--isolated", "--frozen", "--directory", "${PLUGIN_ROOT}", "server.py"]
+    }
+  }
+}

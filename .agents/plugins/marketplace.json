@@ -1,0 +1,10 @@
+{
+  "name": "timebox-plugins",
+  "interface": { "displayName": "Timebox" },
+  "plugins": [{
+    "name": "timebox",
+    "source": { "source": "local", "path": "./plugins/timebox" },
+    "policy": { "installation": "AVAILABLE", "authentication": "ON_INSTALL" },
+    "category": "Productivity"
+  }]
+}

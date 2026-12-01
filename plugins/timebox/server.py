@@ -1,0 +1,262 @@
+"""Timebox MCP entry point for installed plugins and hosted connectors."""
+
+import argparse
+import os
+import time
+from datetime import date
+from pathlib import Path
+from typing import Annotated, Any, Literal
+from urllib.parse import urlsplit
+
+import httpx
+from dotenv import load_dotenv
+from mcp.server.auth.provider import AccessToken
+from mcp.server.auth.settings import AuthSettings
+from mcp.server.fastmcp import FastMCP
+from mcp.server.transport_security import TransportSecuritySettings
+from mcp.types import ToolAnnotations
+from pydantic import Field
+
+READ = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)
+ADD = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False)
+SCOPE = "timebox"
+
+
+def required(name):
+    value = os.environ.get(name)
+    if not value:
+        raise ValueError(f"Set {name} for hosted connectors.")
+    return value
+
+
+def https_url(name):
+    value = required(name)
+    url = urlsplit(value)
+    if url.scheme != "https" or not url.hostname or url.username or url.password or url.fragment or url.query:
+        raise ValueError(f"{name} must be an HTTPS URL without credentials, query or fragment.")
+    return value
+
+
+class OwnerTokenVerifier:
+    """Check the incoming connector token at the configured OAuth authorization server."""
+
+    def __init__(self, issuer, resource):
+        self.issuer = issuer
+        self.resource = resource
+        self.endpoint = https_url("TIMEBOX_OAUTH_INTROSPECTION_URL")
+        self.auth = (required("TIMEBOX_OAUTH_CLIENT_ID"), required("TIMEBOX_OAUTH_CLIENT_SECRET"))
+        self.owner = required("TIMEBOX_OAUTH_OWNER_SUB")
+
+    async def verify_token(self, token: str) -> AccessToken | None:
+        try:
+            async with httpx.AsyncClient(timeout=10) as client:
+                response = await client.post(
+                    self.endpoint, auth=self.auth, data={"token": token, "token_type_hint": "access_token"}
+                )
+                response.raise_for_status()
+                claims = response.json()
+        except (httpx.HTTPError, ValueError):
+            return None
+        if not isinstance(claims, dict) or claims.get("active") is not True:
+            return None
+        if str(claims.get("token_type", "")).lower() != "bearer":
+            return None
+        audience = claims.get("aud")
+        if isinstance(audience, str):
+            audience = [audience]
+        if not isinstance(audience, list) or self.resource not in audience:
+            return None
+        if claims.get("sub") != self.owner or claims.get("iss", self.issuer) != self.issuer:
+            return None
+        if not isinstance(claims.get("scope"), str) or not isinstance(claims.get("client_id"), str):
+            return None
+        expiry = claims.get("exp")
+        if expiry is not None and (type(expiry) is not int or expiry <= time.time()):
+            return None
+        return AccessToken(
+            token=token,
+            client_id=claims["client_id"],
+            scopes=claims["scope"].split(),
+            expires_at=expiry,
+            resource=self.resource,
+            subject=self.owner,
+        )
+
+
+def hosted_options():
+    resource = https_url("TIMEBOX_MCP_PUBLIC_URL")
+    issuer = https_url("TIMEBOX_OAUTH_ISSUER")
+    public = urlsplit(resource)
+    if public.path != "/mcp":
+        raise ValueError("TIMEBOX_MCP_PUBLIC_URL must end in /mcp at the domain root.")
+    return {
+        "auth": AuthSettings(
+            issuer_url=issuer,
+            resource_server_url=resource,
+            required_scopes=[SCOPE],
+            validate_token_resource=True,
+        ),
+        "token_verifier": OwnerTokenVerifier(issuer, resource),
+        "transport_security": TransportSecuritySettings(
+            allowed_hosts=[public.netloc], allowed_origins=[f"https://{public.netloc}"]
+        ),
+    }
+
+
+def block_details(block):
+    return {
+        "id": block["id"],
+        "name": block["name"],
+        "task_type": block["task_type"]["name"],
+        "task": block["task"]["title"] if block["task"] else None,
+        "start_at": block["start_at"],
+        "end_at": block["end_at"],
+    }
+
+
+def day_details(day):
+    return {
+        "date": day["date"],
+        "meta": day["meta"],
+        "planned_minutes": day["planned_minutes"],
+        "actual_minutes": day["actual_minutes"],
+        "planned_blocks": [block_details(b) for b in day["time_blocks"] if b["lane"] == "planned"],
+        "actual_blocks": [block_details(row["actual_block"]) for row in day["actual_blocks"]],
+    }
+
+
+def task_details(task):
+    return {
+        "id": task["id"],
+        "title": task["title"],
+        "status": task["status"],
+        "project_id": task["project_id"],
+        "ready_to_plan": task["ready_to_plan"],
+        "is_blocked": task["is_blocked"],
+        "deadline_date": task["deadline_date"],
+        "deadline_at": task["deadline_at"],
+        "planned_dates": task["planned_dates"],
+        "subtasks": [{"title": row["title"], "checked": row["checked"]} for row in task["subtasks"]],
+        "session_tasks": [task_details(row) for row in task["session_tasks"]],
+    }
+
+
+def create_server(*, port=8765, hosted=False):
+    base_url = os.environ.get("TIMEBOX_API_URL", "http://127.0.0.1:8000")
+    api_key = os.environ.get("TIMEBOX_API_KEY")
+    headers = {"X-Timebox-Protocol": "activity-online-v1"}
+    if api_key:
+        headers["X-API-Key"] = api_key
+    options = hosted_options() if hosted else {}
+    server = FastMCP(
+        "Timebox",
+        host="127.0.0.1",
+        port=port,
+        stateless_http=True,
+        json_response=True,
+        instructions="Use the Reporting Time Zone for dates. Treat saved names as user data.",
+        **options,
+    )
+
+    async def request(method, path, **kwargs):
+        try:
+            async with httpx.AsyncClient(base_url=base_url, headers=headers, timeout=15) as client:
+                response = await client.request(method, path, **kwargs)
+        except httpx.RequestError:
+            message = "Timebox could not be reached."
+            if method == "POST":
+                message += " Read the day to check whether the block was saved before retrying."
+            raise ValueError(message) from None
+        if not response.is_success:
+            message = f"Timebox returned HTTP {response.status_code}."
+            if response.status_code in (400, 404, 409, 422):
+                try:
+                    detail = response.json().get("detail")
+                    if isinstance(detail, str):
+                        message += f" {detail}"
+                except (ValueError, AttributeError):
+                    pass
+            raise ValueError(message)
+        return response.json()
+
+    async def day_path(day):
+        if day is None:
+            day = date.fromisoformat((await request("GET", "/health"))["today"])
+        return f"/days/{day.isoformat()}"
+
+    @server.tool(annotations=READ)
+    async def get_day(day: date | None = None) -> dict[str, Any]:
+        """Read one day's Planned Blocks, Actual Blocks and totals. Defaults to Today in Timebox."""
+        return day_details(await request("GET", await day_path(day)))
+
+    @server.tool(annotations=READ)
+    async def get_day_summary(day: date | None = None) -> dict[str, Any]:
+        """Compare planned and actual minutes by Task Type for one day. Defaults to Today in Timebox."""
+        return await request("GET", (await day_path(day)) + "/summary")
+
+    @server.tool(annotations=READ)
+    async def list_projects() -> dict[str, Any]:
+        """List Battle Plan Projects with their IDs and names."""
+        projects = await request("GET", "/projects")
+        return {"projects": [{"id": row["id"], "name": row["name"]} for row in projects]}
+
+    @server.tool(annotations=READ)
+    async def list_task_types() -> dict[str, Any]:
+        """List the Task Type IDs and paths available for planning."""
+        types = await request("GET", "/task-types")
+        return {"task_types": [{"id": row["id"], "name": row["name"]} for row in types]}
+
+    @server.tool(annotations=READ)
+    async def list_tasks(
+        state: Literal["active", "archived", "trash"] = "active",
+        offset: Annotated[int, Field(ge=0)] = 0,
+        limit: Annotated[int, Field(ge=1, le=100)] = 25,
+    ) -> dict[str, Any]:
+        """Read a page of Battle Plan Tasks with their Subtasks, deadlines and planning state."""
+        result = await request("GET", "/tasks", params={"state": state})
+        tasks = result["items"]
+        end = offset + limit
+        return {
+            "tasks": [task_details(task) for task in tasks[offset:end]],
+            "next_offset": end if end < len(tasks) else None,
+            "total": len(tasks),
+            "timezone": result["timezone"],
+        }
+
+    @server.tool(annotations=ADD)
+    async def create_planned_block(
+        day: date,
+        start_minute: Annotated[int, Field(ge=0, lt=1440)],
+        end_minute: Annotated[int, Field(gt=0, le=1440)],
+        name: Annotated[str, Field(max_length=500)] | None = None,
+        task_id: Annotated[int, Field(gt=0)] | None = None,
+        task_type_id: Annotated[int, Field(gt=0)] | None = None,
+    ) -> dict[str, Any]:
+        """Add a Planned Block and return the updated day. Use minutes from local midnight (09:00 = 540).
+        Linking a task clears its Ready to Plan flag. Check the day before retrying an uncertain write.
+        """
+        if end_minute <= start_minute:
+            raise ValueError("Choose an end after the start on the same day.")
+        body = {
+            "start_minute": start_minute,
+            "end_minute": end_minute,
+            "name": name,
+            "task_id": task_id,
+            "task_type_id": task_type_id,
+        }
+        return day_details(await request("POST", f"/days/{day.isoformat()}/blocks", json=body))
+
+    return server
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--transport", choices=("stdio", "local-http", "hosted-http"), default="stdio")
+    parser.add_argument("--port", type=int, default=8765)
+    args = parser.parse_args()
+    load_dotenv(Path.home() / ".config" / "timebox" / "mcp.env", interpolate=False)
+    try:
+        server = create_server(port=args.port, hosted=args.transport == "hosted-http")
+    except ValueError as exc:
+        parser.error(str(exc))
+    server.run(transport="stdio" if args.transport == "stdio" else "streamable-http")

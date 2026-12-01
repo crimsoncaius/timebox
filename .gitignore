@@ -62,3 +62,6 @@ android/.kotlin/
 
 # Repo-local emulator dashboard
 /.emulator-dashboard/
+
+# Codex plugin catalog
+!.agents/plugins/

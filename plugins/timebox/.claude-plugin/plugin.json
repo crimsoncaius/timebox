@@ -1,0 +1,13 @@
+{
+  "name": "timebox",
+  "version": "0.1.0",
+  "description": "Read your Timebox plan, review recorded time, and schedule Planned Blocks.",
+  "author": { "name": "Timebox" },
+  "mcpServers": {
+    "timebox": {
+      "type": "stdio",
+      "command": "uv",
+      "args": ["run", "--isolated", "--frozen", "--directory", "${CLAUDE_PLUGIN_ROOT}", "server.py"]
+    }
+  }
+}

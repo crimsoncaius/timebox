@@ -6,6 +6,10 @@ Plan and track **planned** vs **actual** time blocks on a 30-minute grid, pull R
 
 There is also a native **Kotlin + Compose** Android client in [android/](android/README.md), talking to the same API.
 
+## MCP plugins and connectors
+
+Read your plan and recorded time, look up Battle Plan Tasks, and schedule Planned Blocks from ChatGPT, Codex, or Claude. [Install the Timebox MCP plugin or connect a hosted server](plugins/timebox/README.md).
+
 ## Prerequisites
 
 - Node.js 20+

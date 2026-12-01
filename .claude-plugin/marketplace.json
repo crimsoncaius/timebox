@@ -1,0 +1,6 @@
+{
+  "name": "timebox-plugins",
+  "description": "Timebox planning tools for Claude Code.",
+  "owner": { "name": "Timebox" },
+  "plugins": [{ "name": "timebox", "source": "./plugins/timebox" }]
+}
