@@ -45,12 +45,15 @@ class EditPlannedBlock(Strict):
     name: BlockName | None = None
     task_id: SavedId | None = None
     note: SupportingNote | None = None
+    append_note: SupportingNote | None = None
 
     @model_validator(mode="after")
     def validate_changes(self):
         changed = self.model_fields_set - {"action", "block_id"}
         if not changed or any(getattr(self, key) is None for key in changed & {"date", "start_minute", "end_minute"}):
             raise ValueError("Provide changed fields and use positive intervals")
+        if "append_note" in changed and (not (self.append_note or "").strip() or "note" in changed):
+            raise ValueError("Provide text to append or replace the Supporting Note")
         return self
 
 
@@ -119,6 +122,9 @@ def prepare(db, command, now, *, apply=False):
     timezone = ZoneInfo(zone)
     data = {k: v for k, v in command.items() if k not in {"action", "block_id", "date"}}
     block = get_block(db, command["block_id"]) if "block_id" in command else None
+    appended = data.pop("append_note", None)
+    if appended is not None:
+        data["note"] = "\n".join(part for part in (block.note, appended) if part)
     if block is not None:
         block_name = block_title(block)
         source = calendar.linked(db, block.id)
@@ -218,7 +224,13 @@ def prepare(db, command, now, *, apply=False):
                 details.append("The Task will leave Ready to Plan.")
         if apply:
             day.create_time_block(db, day.get_day_by_date(db, date) or day.create_day(db, date), body)
-    if "note" in data:
+    if appended is not None:
+        details.append(f"Add to the Supporting Note · {appended.strip()}" if block.note else f"Supporting Note · {appended.strip()}")
+    elif "note" in data:
         note = (data["note"] or "").strip()
-        details.append(f"Supporting Note · {note}" if note else "Clear the Supporting Note.")
+        if note:
+            label = "Replace Supporting Note" if block and block.note else "Supporting Note"
+            details.append(f"{label} · {note}")
+        else:
+            details.append("Clear the Supporting Note.")
     return ChangeReview(title, details, "Save Planned Block", [zone, current, task_facts(task), details])

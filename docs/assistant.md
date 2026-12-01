@@ -125,7 +125,8 @@ not contain credentials, Supporting Notes, or Google event descriptions.
 
 `propose_planning_change` prepares one Assistant Planning Proposal per response.
 Planned Blocks can be created, moved, resized, renamed, linked or unlinked,
-given a Supporting Note, or deleted. Ordinary intervals use the Day service's
+or deleted. Proposals can set, clear, or append to a Supporting Note.
+Ordinary intervals use the Day service's
 one-minute minimum and overlap rules. A whole move preserves the elapsed
 duration and seconds of an exact Planned Block. Linking uses the existing Task
 lifecycle rules and clears Ready to Plan when applicable. Google owns imported

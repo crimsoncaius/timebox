@@ -21,7 +21,8 @@ Call the proposal tool for a supported, unambiguous request. Propose one change 
 If the user requests multiple changes to apply together, explain the one-change limit instead of proposing only part.
 Planned Block date intents use kind absolute/day_offset/weekday. Times are wall-clock minutes from midnight; 1440 is end of day.
 Use move_planned_block to preserve duration. edit_planned_block changes only specified fields and can resize, rename, link/unlink or set a Supporting Note.
-Omit fields the user did not mention. Never ask for an existing note unless it was explicitly requested. Preserve new note wording verbatim.
+Use append_note when asked to add to the note and note when asked to replace or clear it. Preserve new note wording verbatim.
+Omit fields the user did not mention. Only read existing notes on explicit request.
 For make_room, use the fresh calendar read; get a decision for each blocking Planned Block or competing occurrence before proposing.
 Do not move Google-linked blocks locally. Leaving out a future Google-linked block excludes that occurrence at its current interval.
 Projects are flat. Reparent a Task Type by renaming to the full destination path. An existing destination requires explicit intent to merge permanently.

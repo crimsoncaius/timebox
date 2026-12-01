@@ -85,7 +85,7 @@ def test_planned_lifecycle_uses_existing_validation_privacy_and_ready_to_plan(cl
     edit = stage(dict(action="edit_planned_block", block_id=block_id, end_minute=635, name="Outline",
                       task_id=None, note="Second note"))
     assert "Initial supporting text" not in str(edit)
-    assert "Second note" in str(edit)
+    assert "Replace Supporting Note · Second note" in edit["details"]
     assert confirm(client, edit)["status"] == "applied"
     move = stage(dict(action="move_planned_block", block_id=block_id, start_minute=715))
     assert confirm(client, move)["status"] == "applied"
@@ -93,9 +93,13 @@ def test_planned_lifecycle_uses_existing_validation_privacy_and_ready_to_plan(cl
         block = db.get(TimeBlock, block_id)
         assert (block.start_minute, block.end_minute, block.name, block.task_id, block.note) == (715, 745, "Outline", None, "Second note")
         assert block.task_type.name == "writing"
+    append = stage(dict(action="edit_planned_block", block_id=block_id, append_note="Follow-up"))
+    assert "Second note" not in str(append)
+    assert confirm(client, append)["status"] == "applied"
     assert confirm(client, stage(dict(action="edit_planned_block", block_id=block_id, task_id=tid)))["status"] == "applied"
     with Session(get_engine()) as db:
-        assert db.get(TimeBlock, block_id).task_id == tid
+        block = db.get(TimeBlock, block_id)
+        assert block.task_id == tid and block.note == "Second note\nFollow-up"
     assert confirm(client, stage(dict(action="delete_planned_block", block_id=block_id)))["status"] == "applied"
     with Session(get_engine()) as db:
         assert db.scalar(select(TimeBlock)) is None and db.get(Task, tid) is not None
