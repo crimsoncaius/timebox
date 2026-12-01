@@ -57,7 +57,7 @@ class AssistantScreenTest {
                         androidx.compose.material3.Text(if (review.value) "Conversation" else "Review")
                     }
                     if (review.value) AssistantReviewScreen(controller, {})
-                    else AssistantScreen(controller, onOpenReview = { review.value = true })
+                    else AssistantScreen(controller)
                 }
             } }
             compose.runOnIdle { recovery.foreground(); controller.send("Previous conversation") }
