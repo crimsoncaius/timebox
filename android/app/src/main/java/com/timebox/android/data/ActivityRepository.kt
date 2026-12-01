@@ -573,7 +573,9 @@ class ActivityRepository(private val transport: ActivityTransport, private val s
     suspend fun correct(kind: ActivityKind, targetId: Int? = null, startAt: String? = null, endAt: String? = null,
                         taskTypeId: Int? = null, name: String? = null, note: String? = null, taskId: Int? = null,
                         clearName: Boolean = false, clearNote: Boolean = false, runningOnly: Boolean = false,
-                        countToward: ActivityPlanDto? = null): Boolean {
+                        countToward: ActivityPlanDto? = null,
+                        /** Add only: the Planned Block the new Actual Block records, as a linked planned/actual pair. */
+                        plannedBlockId: Int? = null): Boolean {
         val saved = mutex.withLock {
             try {
                 checkEndpoint()
@@ -586,6 +588,7 @@ class ActivityRepository(private val transport: ActivityTransport, private val s
                 val runningEdit = runningOnly && kind == ActivityKind.Edit && target != null && target.endAt == null && snapshot.current?.id == targetId && endAt == null
                 check(!runningOnly || runningEdit) { "The activity has changed. Close this sheet and review the current activity." }
                 check(countToward == null || (runningEdit && target!!.matchesPlan(countToward))) { "Activity changed. Review the current activity." }
+                check(plannedBlockId == null || kind == ActivityKind.Add) { "Only a new Actual Block can record a Planned Block." }
                 check(runningEdit || kind == ActivityKind.Add || target?.endAt != null) { "Select an ended Actual Block. Use Switch or Stop for the Current Activity." }
                 val start = checkNotNull(if (kind == ActivityKind.Delete) target?.startAt else startAt ?: target?.startAt)
                 val end = if (runningEdit) null else checkNotNull(if (kind == ActivityKind.Delete) target?.endAt else endAt ?: target?.endAt)
@@ -600,7 +603,7 @@ class ActivityRepository(private val transport: ActivityTransport, private val s
                     ActivityEffectiveDto("range", start, end), targetId, kind, taskTypeId ?: target?.taskTypeId,
                     if (clearName) null else name ?: target?.name, taskId = taskId ?: target?.taskId,
                     note = if (clearNote) null else note ?: target?.note, targetSource = if (target != null) source else null,
-                    targetStartAt = target?.startAt, plannedBlockId = countToward?.id, clear_fields = listOfNotNull(if (clearName) "name" else null, if (clearNote) "note" else null))
+                    targetStartAt = target?.startAt, plannedBlockId = countToward?.id ?: plannedBlockId, clear_fields = listOfNotNull(if (clearName) "name" else null, if (clearNote) "note" else null))
                 save(journal.copy(sequence = command.sequence, lastAction = action, outbox = journal.outbox + command)); publish(); true
             } catch (error: Exception) { publish(errorDetail(error) ?: "Could not save correction"); false }
         }
