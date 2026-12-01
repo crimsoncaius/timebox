@@ -63,6 +63,9 @@ def test_rolling_context_preserves_full_record_and_bounds_snapshots(client, monk
         yield "plan_card", item
         yield "text_delta", {"text": str(len(plans))}
     monkeypatch.setattr(assistant, "agent_events", fake)
+    async def summarize(previous, exchanges):
+        return previous + exchanges[0]["question"]
+    monkeypatch.setattr(assistant.assistant_summary, "summarize", summarize)
     key = client.post("/assistant/conversations", json={"capabilities": ["plan_card_v1"]}).json()["conversation_id"]
     for index in range(23):
         run = str(uuid4())
@@ -76,7 +79,7 @@ def test_rolling_context_preserves_full_record_and_bounds_snapshots(client, monk
     assert item.messages[0].content == "Question 3"
     assert set(item.snapshots) == {plan["snapshot_id"] for plan in plans[-20:]}
     assert len(seen[-1][1]) == 20
-    assert seen[-1][0][2].content == "Question 2"  # after the Now and historical-snapshots system messages
+    assert seen[-1][0][3].content == "Question 2"  # after Now, the historical snapshots, and the summary
 
 
 def test_history_replays_plan_read_and_card_as_the_model_produced_them(client, monkeypatch):
@@ -113,6 +116,9 @@ def test_historical_card_stays_available_when_original_read_leaves_window(client
         count += 1
         yield "plan_card", plan
     monkeypatch.setattr(assistant, "agent_events", fake)
+    async def summarize(previous, exchanges):
+        return "Earlier question about the plan."
+    monkeypatch.setattr(assistant.assistant_summary, "summarize", summarize)
     key = client.post("/assistant/conversations", json={"capabilities": ["plan_card_v1"]}).json()["conversation_id"]
     for _ in range(22):
         frames = decode(send(client, key))
@@ -207,6 +213,7 @@ def load_migration(name):
 def test_migration_can_store_records_and_survive_engine_reopen(tmp_path, monkeypatch):
     migration = load_migration("033_assistant_conversations")
     proposals = load_migration("035_assistant_tracking_proposal")
+    summary = load_migration("046_stream_D_assistant_summary")
     url = "sqlite:///" + str(tmp_path / "assistant.db")
     engine = create_engine(url)
     with engine.begin() as connection, Operations.context(MigrationContext.configure(connection)):
@@ -216,18 +223,27 @@ def test_migration_can_store_records_and_survive_engine_reopen(tmp_path, monkeyp
         connection.exec_driver_sql("CREATE TABLE tasks (id INTEGER PRIMARY KEY)")
         load_migration("041_assistant_task_operations").upgrade()
         load_migration("042_assistant_tracking_review").upgrade()
+        summary.upgrade()
     monkeypatch.setattr(assistant_storage, "get_engine", lambda: engine)
     key = Conversations().create(["plan_card_v1"])
     run = str(uuid4())
     assistant_storage.begin(key, run, "Persist me", "test-model")
     assistant_storage.capture(run, "Durable", {}, None, "completed")
     assistant_storage.acknowledge(key, run)
+    with Session(engine) as db:
+        conversation = db.get(AssistantConversation, key)
+        conversation.context_summary = "Persisted summary"
+        conversation.summarized_through = 1
+        db.commit()
     engine.dispose()
     engine = create_engine(url)
     assert Conversations().get(key).messages[-1].content == '{"presentation":"none"}\nDurable'
     with Session(engine) as db:
         assert db.scalar(select(func.count()).select_from(AssistantAttempt)) == 1
+        assert db.get(AssistantConversation, key).context_summary == "Persisted summary"
     with engine.begin() as connection, Operations.context(MigrationContext.configure(connection)):
+        summary.downgrade()
+        assert "context_summary" not in {c["name"] for c in inspect(connection).get_columns("assistant_conversations")}
         proposals.downgrade()
         assert "tracking_proposal" not in {c["name"] for c in inspect(connection).get_columns("assistant_attempts")}
         migration.downgrade()
