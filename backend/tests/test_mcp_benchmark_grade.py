@@ -123,6 +123,18 @@ def test_forbidden_write_macro_order_and_recovery():
     assert run(recovery, episode(calls=[lost, {"tool": "get_habits", "arguments": {}}, retry])).passed
 
 
+def test_only_a_successful_current_day_read_substitutes_for_observing_activity():
+    expect = {"max_calls": 2, "state": "unchanged", "order": [
+        [[{"tool": "get_activity"}, {"tool": "get_day", "args": {"day": "{today}"}}], "change_tracking"],
+    ]}
+    write = {"tool": "change_tracking", "arguments": {"action": "stop"}}
+    today = {"tool": "get_day", "arguments": {"day": ANCHOR.date.isoformat()}}
+    assert run(expect, episode(calls=[today, write])).passed
+    assert not run(expect, episode(calls=[write, today])).passed
+    assert not run(expect, episode(calls=[{**today, "result": {"isError": True}}, write])).passed
+    assert not run(expect, episode(calls=[{**today, "arguments": {"day": "2026-12-01"}}, write])).passed
+
+
 def test_now_relative_instants_accept_the_episode_window_only():
     expect = {"max_calls": 2, "state": {"changed": [{"entity": "actual_block", "ref": "{activity:current}",
                                                      "fields": {"end_at": {"$instant": "{now}", "tolerance_minutes": 1}}}]}}
