@@ -60,7 +60,8 @@ def _load_task_for_mutation(db: Session, task_id: int) -> Task:
     return _load_task(db, task_id, for_update=True)
 
 
-def create_task(db: Session, body: TaskCreate, settings: Settings, *, commit: bool = True) -> Task:
+def create_task(db: Session, body: TaskCreate, settings: Settings, *,
+                commit: bool = True, created_at: dt.datetime | None = None) -> Task:
     title = _clean_title(body.title)
     _validate_deadline(body.deadline_date, body.deadline_at)
     status = TaskStatus.open if body.status == TaskStatus.blocked else body.status
@@ -116,6 +117,8 @@ def create_task(db: Session, body: TaskCreate, settings: Settings, *, commit: bo
         reminder_at=body.reminder_at,
         position=(len(parent.subtasks) if parent is not None else _next_position(db, status)),
     )
+    if created_at is not None:
+        row.created_at = created_at
     _validate_reminder(row, settings)
     db.add(row)
     if parent is not None:
@@ -321,7 +324,7 @@ def list_tasks(
     ]
 
 
-def reorder_tasks(db: Session, placements: list[TaskPlacement]) -> None:
+def reorder_tasks(db: Session, placements: list[TaskPlacement], *, commit: bool = True, position_only: bool = False) -> None:
     ids = [item.task_id for item in placements]
     if len(ids) != len(set(ids)):
         raise ValueError("Duplicate task in reorder request")
@@ -348,14 +351,15 @@ def reorder_tasks(db: Session, placements: list[TaskPlacement]) -> None:
             raise ValueError("Only active parent tasks can be reordered")
         if row.status == TaskStatus.completed:
             raise ValueError("Completed Tasks are read-only until reopen")
-        if item.status == TaskStatus.blocked:
-            row.status = TaskStatus.open
-            row.is_blocked = True
-        else:
-            row.status = item.status
-        if row.status == TaskStatus.completed:
-            row.is_blocked = False
-            row.blocking_reason = None
+        if not position_only:
+            if item.status == TaskStatus.blocked:
+                row.status = TaskStatus.open
+                row.is_blocked = True
+            else:
+                row.status = item.status
+            if row.status == TaskStatus.completed:
+                row.is_blocked = False
+                row.blocking_reason = None
         row.position = item.position
         if row.recurring_template_id is not None:
             template = db.get(RecurringTemplate, row.recurring_template_id)
@@ -367,11 +371,11 @@ def reorder_tasks(db: Session, placements: list[TaskPlacement]) -> None:
                 .values(position=item.position)
             )
         protect_task_occurrence(db, row)
-    db.commit()
+    db.commit() if commit else db.flush()
 
 
-def archive_tasks(db: Session, task_ids: list[int]) -> None:
-    now = utc_now()
+def archive_tasks(db: Session, task_ids: list[int], *, commit: bool = True, now: dt.datetime | None = None) -> None:
+    now = now or utc_now()
     rows = list(
         db.execute(
             select(Task)
@@ -389,10 +393,10 @@ def archive_tasks(db: Session, task_ids: list[int]) -> None:
         protect_task_occurrence(db, row)
         for child in row.subtasks:
             child.archived_at = now
-    db.commit()
+    db.commit() if commit else db.flush()
 
 
-def unarchive_task(db: Session, task_id: int) -> None:
+def unarchive_task(db: Session, task_id: int, *, commit: bool = True) -> None:
     row = _load_task_for_mutation(db, task_id)
     if row.parent_id is not None:
         raise ValueError("Subtasks are restored with their parent")
@@ -400,14 +404,14 @@ def unarchive_task(db: Session, task_id: int) -> None:
     protect_task_occurrence(db, row)
     for child in row.subtasks:
         child.archived_at = None
-    db.commit()
+    db.commit() if commit else db.flush()
 
 
-def trash_task(db: Session, task_id: int) -> Task:
+def trash_task(db: Session, task_id: int, *, commit: bool = True, now: dt.datetime | None = None) -> Task:
     row = _load_task_for_mutation(db, task_id)
     if row.parent is not None and row.parent.status == TaskStatus.completed:
         raise ValueError("Completed Tasks and their Subtasks are read-only until reopen")
-    now = utc_now()
+    now = now or utc_now()
     row.deleted_at = now
     protect_task_occurrence(db, row)
     row.reminder_claim_token = None
@@ -417,11 +421,11 @@ def trash_task(db: Session, task_id: int) -> Task:
             child.deleted_at = now
             child.reminder_claim_token = None
             child.reminder_claim_until = None
-    db.commit()
+    db.commit() if commit else db.flush()
     return _load_task(db, task_id)
 
 
-def restore_task(db: Session, task_id: int) -> None:
+def restore_task(db: Session, task_id: int, *, commit: bool = True) -> None:
     row = _load_task_for_mutation(db, task_id)
     if row.parent is not None and row.parent.status == TaskStatus.completed:
         raise ValueError("Completed Tasks and their Subtasks are read-only until reopen")
@@ -432,10 +436,10 @@ def restore_task(db: Session, task_id: int) -> None:
             child.deleted_at = None
     elif row.parent is not None and row.parent.deleted_at is not None:
         raise ValueError("Restore the parent task first")
-    db.commit()
+    db.commit() if commit else db.flush()
 
 
-def permanently_delete_task(db: Session, task_id: int) -> None:
+def permanently_delete_task(db: Session, task_id: int, *, commit: bool = True) -> None:
     row = _load_task_for_mutation(db, task_id)
     if row.parent is not None and row.parent.status == TaskStatus.completed:
         raise ValueError("Completed Tasks and their Subtasks are read-only until reopen")
@@ -448,7 +452,7 @@ def permanently_delete_task(db: Session, task_id: int) -> None:
         .values(task_id=None, suppressed=True, structurally_protected=True)
     )
     db.delete(row)
-    db.commit()
+    db.commit() if commit else db.flush()
 
 
 def task_type_counts(db: Session) -> dict[int, int]:

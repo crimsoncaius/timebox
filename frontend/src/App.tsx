@@ -2,7 +2,6 @@ import { FocusHost } from './features/activity/FocusMode'
 import { BrowserCheckInHost } from './features/activity/BrowserCheckInHost'
 import { BrowserRouter, Navigate, Route, Routes, useLocation, useSearchParams } from 'react-router-dom'
 import { lazy, Suspense, useLayoutEffect } from 'react'
-import { AssistantPage } from './features/assistant/AssistantPage'
 import { HistoryPage } from './features/history/HistoryPage'
 import { HomeRedirect } from './features/home/HomeRedirect'
 import { SettingsPage } from './features/settings/SettingsPage'
@@ -15,6 +14,7 @@ import { UndoFailureHost } from './components/UndoFailureHost'
 import { ActivitySwitchUndoHost } from './features/activity/ActivitySwitchUndoHost'
 
 const RecurringPage = lazy(() => import('./features/battle-plan/RecurringPage').then((module) => ({ default: module.RecurringPage })))
+const AssistantPage = lazy(() => import('./features/assistant/AssistantPage').then((module) => ({ default: module.AssistantPage })))
 const PlanNowPrototype = lazy(() => import('./features/activity/PlanNowPrototype'))
 
 export function AppRoutes() {
@@ -44,7 +44,7 @@ function AppRouteContent() {
         <Route path="/day/:date" element={<TodayPage />} />
         <Route path="/history" element={<HistoryPage />} />
         <Route path="/task-types" element={<TaskTypesPage />} />
-        <Route path="/assistant" element={<AssistantPage />} />
+        <Route path="/assistant" element={<Suspense fallback={<p role="status" className="p-8">Loading Assistant…</p>}><AssistantPage /></Suspense>} />
         <Route path="/battle-plan" element={<BattlePlanRoute />} />
         <Route path="/settings" element={<SettingsPage />} />
         <Route path="*" element={<Navigate to="/" replace />} />

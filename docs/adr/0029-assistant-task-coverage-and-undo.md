@@ -1,0 +1,9 @@
+# Extend confirmed Assistant Task changes and Undo
+
+This extends the scope and Undo rules of [ADR 0019](0019-assistant-task-confirmation-is-atomic-and-recoverable.md). Task Proposals can cover ordinary Task lifecycle and ordering, saved recurring completions, and standalone Recurring Task Series changes. Confirmation still compares the reviewed state and commits the entire change and its receipt under exclusive writer admission. Date-specific projections follow [ADR 0001](0001-non-accumulating-recurring-occurrences.md) and use the recurrence engine without materializing work. [ADR 0003](0003-keep-recurring-work-separate-from-projects.md) continues to apply.
+
+Record inverse values and post-confirmation conflict checks in the confirmation transaction. Use the existing Task Completion Undo for complete-now changes and move newly created work to Trash when Undo is requested. Permanent deletion and series changes can remove durable identities or associations, so they have no inverse. Undo also requires independent complete-now steps and restorable reminder state.
+
+An oversized current Task Description uses a Task Detail reference in the immutable review. Its hash still gates confirmation. The separate review shows the complete proposed text, and the user can inspect the current text in Task Detail. This allows replacement within the existing review budget while keeping private text out of public proposal events and receipts.
+
+Task confirmation and Undo require online revalidation after local writes are reconciled. Android still saves only a recovery pointer before submission and checks status when it reconnects. An explicit retry uses the original submission identity. [ADR 0014](0014-assistant-proposes-tracking-client-applies.md) continues to govern direct Tracking Proposals.

@@ -70,15 +70,18 @@ def test_read_card_native_lifecycle_and_unknown_example_id():
     assert all("candidate marker" in c["messages"][0]["content"] for c in attempt["calls"])
     bad = run_native(case["question"], "Example snapshot ID: fake", scripted(call(), final(
         '{"presentation":"snapshot","snapshot_id":"fake"}\n')))
-    assert bad["status"] == "interrupted" and bad["errors"]
-    assert grade(case["expectation"], bad)["status"] == "fail"
+    # The runtime degrades the unknown reference; evaluation still gives no credit.
+    assert '"snapshot_id"' not in bad["answer"]
+    graded = grade(case["expectation"], bad)
+    assert graded["status"] == "fail" and "invalid presentation selector" in graded["failures"]
 
 
-def test_parser_failure_is_zero_credit_not_repaired():
+def test_selector_failure_is_zero_credit_even_when_runtime_degrades():
     case = CASES[0]
     attempt = run_native(case["question"], "candidate", scripted(final('Hello.\n{"presentation":"none"}')))
-    assert attempt["status"] == "interrupted" and not attempt["acknowledged"]
-    assert attempt["errors"] and grade(case["expectation"], attempt)["status"] == "fail"
+    assert attempt["status"] == "completed" and attempt["answer"] == "Hello.\n"
+    graded = grade(case["expectation"], attempt)
+    assert graded["status"] == "fail" and "invalid presentation selector" in graded["failures"]
 
 
 def test_read_then_proposal_uses_loaded_candidate_in_forced_final(tmp_path):
@@ -132,34 +135,35 @@ def test_mipro_controlled_proposer_and_native_search():
 
 
 @pytest.mark.parametrize("case", ORIGINAL, ids=lambda case: case["id"])
-def test_original_captured_plain_text_is_accepted_but_late_selectors_fail(case):
-    from app.services.assistant_presentation import PresentationParser
+def test_original_captured_plain_text_is_accepted_and_late_selectors_are_withheld(case):
+    from app.services.assistant_presentation import PresentationParser, selector_report
 
     parser = PresentationParser({})
     if case["id"] == "17-dismiss-rename":
         parser.allow_empty = True
+    events = parser.feed(case["raw_answer"]) + parser.finish(successful_terminal=True)
+    text = "".join(data["text"] for _, data in events)
     if '"presentation"' in case["raw_answer"]:
-        with pytest.raises(ValueError):
-            parser.feed(case["raw_answer"])
-            parser.finish(successful_terminal=True)
+        assert '"presentation"' not in text and parser.issues
+        assert selector_report(case["raw_answer"], {})[1]
     else:
-        events = parser.feed(case["raw_answer"]) + parser.finish(successful_terminal=True)
-        assert "".join(data["text"] for _, data in events) == case["raw_answer"]
+        assert text == case["raw_answer"] and not parser.issues
 
 
-def test_failed_final_never_activates_proposal():
+def test_malformed_final_selector_degrades_to_text_and_scores_zero():
     malformed = '{"presentation":"invalid"}\n' + ORIGINAL[1]["raw_answer"]
     model = scripted(call("read_tasks", {"mode": "search", "query": "Weekly report"}),
                      call("propose_task_changes", {"operations": CASES[2]["expectation"]["operations"]}, 1),
                      final(malformed))
     attempt = run_native(CASES[2]["question"], assistant_agent.PRESENTATION_PROMPT, model)
-    assert attempt["status"] == "interrupted" and not attempt["acknowledged"]
+    # The control line is withheld and the proposal stays pending, never applied.
+    assert attempt["status"] == "completed" and attempt["answer"] == ORIGINAL[1]["raw_answer"]
     assert attempt["raw_answer"] == malformed
     assert len(attempt["proposals"]) == 1
-    assert not attempt["proposals"][0]["completed"]
+    assert attempt["proposals"][0]["status"] == "pending"
     assert attempt["proposals"][0]["receipt"] is None
     assert attempt["tasks_unchanged"]
-    assert grade(CASES[2]["expectation"], attempt)["status"] == "fail"
+    assert "invalid presentation selector" in grade(CASES[2]["expectation"], attempt)["failures"]
 
 
 def test_plain_text_final_completes_proposal_without_applying_it():

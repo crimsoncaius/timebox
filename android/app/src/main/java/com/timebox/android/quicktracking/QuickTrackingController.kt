@@ -2,6 +2,7 @@ package com.timebox.android.quicktracking
 
 import android.content.Context
 import android.os.Build
+import android.view.accessibility.AccessibilityManager
 import com.timebox.android.BuildConfig
 import com.timebox.android.data.*
 import com.timebox.android.data.remote.ApiFactory
@@ -13,12 +14,20 @@ import kotlinx.serialization.json.*
 import java.time.Instant
 import java.util.UUID
 
-data class QuickCaptureState(val text: String = "", val busy: Boolean = false, val message: String? = null, val saved: Boolean = false, val recorded: Boolean = false, val failureId: String? = null)
+data class QuickCaptureState(
+    val text: String = "", val busy: Boolean = false, val message: String? = null, val saved: Boolean = false,
+    val recorded: Boolean = false, val failureId: String? = null, val undoId: String? = null, val undoFeedback: Boolean = false,
+)
 
 /** Save before submission. Uploading history and diagnostics never executes a command. */
 class QuickTrackingController(context: Context, private val repository: TimeboxRepository, private val activity: ActivityRepository,
     private val transport: (AppSettings) -> com.timebox.android.ui.assistant.AssistantTransport = { HttpAssistantTransport(it) }) {
     private val applicationContext = context.applicationContext
+    private val accessibility = context.getSystemService(AccessibilityManager::class.java)
+    val undoTimeoutMillis: Long
+        get() = if (Build.VERSION.SDK_INT >= 29) accessibility?.getRecommendedTimeoutMillis(
+            8_000, AccessibilityManager.FLAG_CONTENT_TEXT or AccessibilityManager.FLAG_CONTENT_CONTROLS,
+        )?.toLong() ?: 8_000 else 8_000
     private val preferences = context.getSharedPreferences("quick-tracking-failures", Context.MODE_PRIVATE)
     private val legacy = context.getSharedPreferences("quick-tracking-draft", Context.MODE_PRIVATE)
     private val json = ApiFactory.json
@@ -110,8 +119,10 @@ class QuickTrackingController(context: Context, private val repository: TimeboxR
             try {
                 val record = create(null, source).copy(status = "failed", reason = reason, stage = "capture")
                 save(record.copy(diagnostics = record.diagnostics + diagnostic(error, "capture", null)))
-                mutableState.value = QuickCaptureState(message = reason, failureId = record.id)
-            } catch (_: Exception) { mutableState.value = QuickCaptureState(message = "Could not save the capture failure on this device.") }
+                if (!state.value.busy) mutableState.value = QuickCaptureState(message = reason, failureId = record.id)
+            } catch (_: Exception) {
+                if (!state.value.busy) mutableState.value = QuickCaptureState(message = "Could not save the capture failure on this device.")
+            }
         }
     }
     private fun diagnostic(error: Throwable, stage: String, requestId: String?) =
@@ -137,6 +148,34 @@ class QuickTrackingController(context: Context, private val repository: TimeboxR
             val record = create(text, source); save(record); active = record.id
             val (result, fingerprint) = interpret(record.id)
             if (result.action == null) noAction(record.id, result) else apply(record.id, result, fingerprint)
+        }
+    }
+
+    private fun clearUndo(id: String) {
+        if (state.value.undoId == id) mutableState.value = state.value.copy(undoId = null)
+    }
+
+    fun undo() {
+        val previous = state.value
+        val id = previous.undoId ?: return
+        if (previous.busy) return
+        mutableState.value = QuickCaptureState(busy = true, message = "Undoing activity change…", undoFeedback = true)
+        scope.launch {
+            var undoOperation: String? = null
+            val result = activity.undoSwitch(id) { undoOperation = it }
+            if (result.isSuccess) activity.refresh()
+            val changed = undoOperation?.let { activity.state.value.snapshot?.operationOutcomes?.get(it)?.outcome } ==
+                com.timebox.android.data.remote.ActivityOutcome.Superseded
+            val sync = activity.state.value
+            val error = if (changed) "The affected activity changed. Check it in Day." else sync.error.takeUnless { sync.offline && sync.pending }
+            val message = result.fold(
+                onSuccess = { error ?: if (sync.pending) "Undo saved on this device." else "Activity change undone." },
+                onFailure = { "Could not undo this change. Check the activity in Day." },
+            )
+            val feedback = QuickCaptureState(message = message, saved = result.isSuccess && error == null, undoFeedback = true)
+            mutableState.value = feedback
+            delay(undoTimeoutMillis)
+            if (state.value === feedback) mutableState.value = QuickCaptureState()
         }
     }
 
@@ -178,7 +217,9 @@ class QuickTrackingController(context: Context, private val repository: TimeboxR
         val pending = recorded && activity.state.value.quickReviews.any { it.interpretation.requestId == result.requestId }
         update(id) { it.copy(status = if (pending) "uncertain" else if (recorded) "recorded" else "information",
             reason = if (pending) "Saved on this device. Waiting to check recording." else message, stage = if (pending) "sync" else it.stage, retryable = false) }
-        mutableState.value = QuickCaptureState(entry(id).command.orEmpty(), message = message, saved = true, recorded = recorded)
+        val undoId = result.requestId.takeIf(activity::canUndoQuick)
+        mutableState.value = QuickCaptureState(entry(id).command.orEmpty(), message = message, saved = true, recorded = recorded, undoId = undoId)
+        if (undoId != null) scope.launch { delay(undoTimeoutMillis); clearUndo(undoId) }
         mutablePreview.value = null
     }
     private fun fail(id: String?, error: Exception) {
@@ -204,18 +245,24 @@ class QuickTrackingController(context: Context, private val repository: TimeboxR
             update(id) { it.copy(status = "recorded", reason = "Already saved. Check the recorded activity.", retryable = false) }
             mutableState.value = QuickCaptureState(message = "Already saved. Check Assistant Review.")
         } else {
-            check(!record.expired(now = activity.now(), timezone = activity.state.value.snapshot!!.reportingTimezone)) { "This command is too old to retry. Correct the activity in Day." }
+            val window = shared["retry_window_seconds"]?.jsonPrimitive?.longOrNull ?: DEFAULT_QUICK_RETRY_WINDOW_SECONDS
+            check(!record.expired(activity.now(), activity.state.value.snapshot!!.reportingTimezone, window)) { "This command is too old to retry. Correct the activity in Day." }
             check(record.command != null && record.retryable) { "Speak again to replace this command." }
             val snapshotBefore = checkNotNull(activity.state.value.snapshot)
             val resultInvalid = record.result?.let { it.timezone != snapshotBefore.reportingTimezone ||
                 (it.action == "track" && snapshotBefore.taskTypes.none { type -> type.id == it.taskTypeId }) } ?: true
             if (resultInvalid) update(id) { it.copy(request = null, result = null) }
+            else update(id) { it.copy(result = it.result?.copy(retryWindowSeconds = window)) }
             val (result, fingerprint) = interpret(id)
             if (result.action == null) noAction(id, result) else {
                 val snapshot = checkNotNull(activity.state.value.snapshot)
                 quickTrackingKind(result, snapshot, activity.now())
-                mutablePreview.value = QuickRetryPreview(id, result, fingerprint,
-                    if (result.action == "stop") "Stop tracking" else "Track ${snapshot.taskTypes.first { it.id == result.taskTypeId }.name}")
+                val title = if (result.action == "stop") "Stop tracking" else {
+                    val type = snapshot.taskTypes.first { it.id == result.taskTypeId }.name
+                    val verb = if (result.effectiveEnd == null) "Track" else "Record"
+                    "$verb ${activityIdentityText(result.blockName, result.task?.title, type)}"
+                }
+                mutablePreview.value = QuickRetryPreview(id, result, fingerprint, title)
                 update(id) { it.copy(status = "failed", reason = "Ready to retry. Confirm the activity and time.", retryable = true) }
                 mutableState.value = QuickCaptureState(record.command, message = "Confirm retry in Review.")
             }

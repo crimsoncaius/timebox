@@ -88,6 +88,8 @@ class NativeProgram(dspy.Module):
             async for event in execute(prompt):
                 if event[0] == "text_delta":
                     raw.append(event[1]["text"])
+                elif event[0] == "answer_reset":
+                    raw.clear()
                 queue.put_nowait(event)
             return {"raw_answer": "".join(raw), "attempt": {}}
 

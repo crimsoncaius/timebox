@@ -14,27 +14,57 @@ internal fun JsonObject.flag(key: String): Boolean = getValue(key).jsonPrimitive
 internal fun JsonObject.bounded(bytes: Int) { check(toString().toByteArray(Charsets.UTF_8).size <= bytes) { "Task payload exceeds its bound" } }
 internal fun JsonObject.only(vararg keys: String) { check(this.keys.all { it in keys }) { "Unsupported task payload field" } }
 private val taskKinds = setOf("ordinary", "occurrence", "quota_tracker", "session")
+private val proposalKinds = setOf("ordinary", "subtask", "occurrence", "session", "series")
+private val lifecycleActions = setOf("trash_task", "delete_task", "restore_task", "archive_task", "unarchive_task")
+private val seriesActions = setOf("pause_series", "end_series", "patch_series")
+private val reviewTransitions = lifecycleActions + seriesActions +
+    setOf("complete_now", "complete_at", "reopen_task", "remove_subtask", "move_subtask")
+private val seriesFields = setOf("frequency", "interval", "weekdays", "month_day", "quota_count", "start_date",
+    "end_date", "cycle_limit", "checklist_titles", "keep_unfinished_overdue", "preplanning_mode",
+    "preplanning_schedule", "generation_start_date")
 internal val taskLifecycles = setOf("draft", "pending", "applied", "stale", "cancelled", "replaced", "expired", "invalid", "suspended")
 private val reviewFields = setOf("title", "description", "project_id", "task_type_id", "urgency", "importance", "deadline", "reminder_at", "blocked", "blocking_reason", "ready_to_plan", "status", "completed_at", "completion_precision", "completion_local_date", "completion_timezone", "completion", "checked")
+private val proposalFields = reviewFields + seriesFields + setOf("state", "position", "parent_id")
+
+private fun JsonElement.descriptionMarker() = jsonObject.apply {
+    only("sha256", "characters", "bytes", "separate_review")
+    check(flag("separate_review") && integer("characters") >= 0 && integer("bytes") >= 0)
+    check(text("sha256").matches(Regex("[0-9a-f]{64}")))
+}
+
+private fun JsonElement.preplanningSchedule() = jsonObject.apply {
+    only("slots")
+    getValue("slots").jsonArray.forEach { value ->
+        val slot = value.jsonObject
+        slot.only("key", "weekday", "start_minute", "end_minute")
+        slot.optionalText("key")
+        slot["weekday"]?.takeUnless { it == JsonNull }?.let { check(slot.integer("weekday") in 0..6) }
+        val start = slot.integer("start_minute")
+        val end = slot.integer("end_minute")
+        check(start in 0..1440 && end in 0..1440 && end - start >= 30)
+    }
+}
 
 /** A public projection: private text and internal guards cannot enter this model. */
 data class AssistantTaskRow(val id: Int, val kind: String, val availability: String, val values: JsonObject) {
     val title get() = values.optionalText("title") ?: "Task #$id"
     companion object {
         fun parse(row: JsonObject): AssistantTaskRow {
-            row.only("id", "kind", "availability", "title", "lifecycle", "relevance", "project", "task_type", "ready_to_plan", "blocked", "blocking_reason", "urgency", "importance", "deadline", "reminder_at", "completed_at", "completion_precision", "completion_local_date", "completion_timezone", "parent_id", "series_id", "period", "quota", "subtasks", "subtasks_count", "subtasks_next_cursor", "sessions", "sessions_next_cursor", "matched_subtask_ids", "planned_dates", "planned_dates_complete")
+            row.only("id", "kind", "availability", "title", "lifecycle", "relevance", "state", "position", "project", "task_type", "ready_to_plan", "blocked", "blocking_reason", "urgency", "importance", "deadline", "reminder_at", "completed_at", "completion_precision", "completion_local_date", "completion_timezone", "parent_id", "series_id", "period", "quota", "subtasks", "subtasks_count", "subtasks_next_cursor", "sessions", "sessions_next_cursor", "matched_subtask_ids", "planned_dates", "planned_dates_complete")
             val id = row.integer("id").also { check(it > 0) }
             val kind = row.text("kind").also { check(it in taskKinds) }
             val available = row.text("availability").also { check(it in setOf("available", "unavailable", "unverified")) }
             if (available != "available") check(row.keys == setOf("id", "kind", "availability"))
             row["title"]?.let { check(row.text("title").isNotBlank()) }
             row.optionalText("lifecycle")?.let { check(it in setOf("incomplete", "completed", "skipped")) }
+            row.optionalText("state")?.let { check(it in setOf("active", "archived", "trash")) }
+            if ("position" in row) row.integer("position")
             listOf("ready_to_plan", "blocked", "planned_dates_complete").forEach { if (it in row) row.flag(it) }
             row["subtasks"]?.jsonArray?.also { check(it.size <= 20) }?.forEach {
                 it.jsonObject.apply {
-                    only("id", "title", "checked", "availability"); check(integer("id") > 0)
+                    only("id", "title", "checked", "position", "availability"); check(integer("id") > 0)
                     if (optionalText("availability") == "unavailable") check(keys == setOf("id", "availability"))
-                    else { check(optionalText("availability") in listOf(null, "available")); text("title"); flag("checked") }
+                    else { check(optionalText("availability") in listOf(null, "available")); text("title"); flag("checked"); if ("position" in this) integer("position") }
                 }
             }
             row["sessions"]?.jsonArray?.also { check(it.size <= 20) }?.forEach { parse(it.jsonObject) }
@@ -77,7 +107,9 @@ data class AssistantTaskCard(val id: String, val readAt: Instant, val zone: Zone
 
 data class TaskReviewTarget(val target: JsonObject, val kind: String, val title: String, val parent: JsonElement?, val before: JsonObject?, val after: JsonObject, val transitions: List<String>) {
     val id: Int? get() = target["id"]?.jsonPrimitive?.int
-    val identity: String get() = id?.let { "#$it" } ?: "New ${target.text("ref")}"
+    val seriesId: Int? get() = target["series_id"]?.jsonPrimitive?.int
+    val identity: String get() = seriesId?.let { "Recurring Task Series #$it" } ?: id?.let { "#$it" } ?: "New ${target.text("ref")}"
+    val effectKey: String get() = seriesId?.let { "series:$it" } ?: id?.toString() ?: target.text("ref")
 }
 
 /** Immutable reviewed content, separate from lifecycle and execution results. */
@@ -113,28 +145,44 @@ data class TaskChangeProposal(val id: String, val operationId: String, val conve
                     "set_subtask_checked" -> { op.only("op", "target", "parent", "checked"); identity(op.getValue("target")); identity(op.getValue("parent")); op.flag("checked") }
                     "complete_at" -> { op.only("op", "target", "completion"); identity(op.getValue("target")); val completion = op.getValue("completion").jsonObject; check(completion.text("precision") in setOf("date", "instant")); Instant.parse(completion.text("instant")); ZoneId.of(completion.text("reporting_timezone")); if (completion.text("precision") == "date") LocalDate.parse(completion.text("local_date")) }
                     "complete_now", "reopen_task" -> { op.only("op", "target"); identity(op.getValue("target")) }
+                    in lifecycleActions -> { op.only("op", "target"); check(identity(op.getValue("target")).integer("id") > 0) }
+                    "set_task_position" -> { op.only("op", "target", "position"); check(identity(op.getValue("target")).integer("id") > 0); check(op.integer("position") >= 0) }
+                    "remove_subtask" -> { op.only("op", "subtask_id", "parent_id"); check(op.integer("subtask_id") > 0 && op.integer("parent_id") > 0) }
+                    "move_subtask" -> {
+                        op.only("op", "subtask_id", "parent_id", "destination_parent_id", "position")
+                        check(listOf("subtask_id", "parent_id", "destination_parent_id").all { op.integer(it) > 0 })
+                        check(op.integer("position") >= 0)
+                    }
+                    "pause_series", "end_series" -> { op.only("op", "series_id"); check(op.integer("series_id") > 0) }
+                    "patch_series" -> {
+                        op.only("op", "series_id", "set"); check(op.integer("series_id") > 0)
+                        val fields = op.getValue("set").jsonObject.keys
+                        check(fields.isNotEmpty() && fields.all { it in seriesFields && it != "generation_start_date" })
+                    }
                     else -> error("Unsupported Task operation")
                 }
                 val fields = op["set"]?.jsonObject ?: op
-                if (!fullDescription) fields["description"]?.jsonObject?.apply { only("sha256", "characters", "bytes", "separate_review"); check(flag("separate_review")) }
+                if (!fullDescription) fields["description"]?.descriptionMarker()
             }
             val targets = data.getValue("review_targets").jsonArray.also { check(it.size in 1..25) }.map {
                 val row = it.jsonObject
                 row.only("target", "kind", "title", "parent", "before", "after", "transitions")
                 val target = row.getValue("target").jsonObject
-                check(target.keys == setOf("id") || target.keys == setOf("ref"))
-                if ("id" in target) check(target.integer("id") > 0) else check(target.text("ref").isNotBlank())
+                val kind = row.text("kind").also { check(it in proposalKinds) }
+                if (kind == "series") {
+                    check(target.keys == setOf("series_id") && target.integer("series_id") > 0)
+                } else identity(target)
                 val before = row["before"]?.takeUnless { v -> v == JsonNull }?.jsonObject
                 val after = row.getValue("after").jsonObject
                 listOfNotNull(before, after).forEach { fields ->
-                    check(fields.keys.all { field -> field in reviewFields })
+                    check(fields.keys.all { field -> field in proposalFields })
+                    fields["preplanning_schedule"]?.takeUnless { it == JsonNull }?.preplanningSchedule()
                     fields["description"]?.let { description ->
-                        if (fullDescription) check(description == JsonNull || description.jsonPrimitive.isString)
-                        else description.jsonObject.apply { only("sha256", "characters", "bytes", "separate_review"); check(flag("separate_review")); check(integer("characters") >= 0); check(integer("bytes") >= 0); text("sha256") }
+                        if (!fullDescription || fields === before && description is JsonObject) description.descriptionMarker()
+                        else check(description == JsonNull || description.jsonPrimitive.isString)
                     }
                 }
-                val kind = row.text("kind").also { check(it in setOf("ordinary", "subtask")) }
-                val transitions = row.getValue("transitions").jsonArray.map { v -> v.jsonPrimitive.content.also { t -> check(t in setOf("complete_now", "complete_at", "reopen_task")) } }
+                val transitions = row.getValue("transitions").jsonArray.map { v -> v.jsonPrimitive.content.also { t -> check(t in reviewTransitions) } }
                 TaskReviewTarget(target, kind, row.text("title"), row["parent"], before, after, transitions)
             }
             data["creation_fields"]?.jsonObject?.forEach { (ref, fields) ->
@@ -146,11 +194,23 @@ data class TaskChangeProposal(val id: String, val operationId: String, val conve
             val effects = data.getValue("side_effects").jsonObject
             effects.values.forEach { value ->
                 value.jsonObject.apply {
-                    only("running_actual", "tracking", "removed_plans", "removed_plan_count", "detached_actual_ids", "cleared_fields", "restores_prior_state", "restarts_tracking")
+                    only("running_actual", "tracking", "removed_plans", "removed_plan_count", "detached_actual_ids", "cleared_fields", "restores_prior_state", "restarts_tracking", "quota_progress", "affected_subtask_ids", "removed_occurrences", "unlinked_checklist_items", "rebuild_checklist_occurrences")
                     get("running_actual")?.takeUnless { it == JsonNull }?.jsonObject?.apply { only("id", "task_id", "task_type_id", "start_at", "planned_block_id"); check(integer("id") > 0); Instant.parse(text("start_at")) }
                     get("removed_plans")?.jsonArray?.forEach { plan -> plan.jsonObject.apply { only("id", "day_id", "task_type_id", "task_id", "name", "start_minute", "end_minute", "start_at", "end_at", "day_date"); check(integer("id") > 0); LocalDate.parse(text("day_date")) } }
                     get("removed_plan_count")?.let { check(integer("removed_plan_count") == getValue("removed_plans").jsonArray.size) }
                     optionalText("tracking")?.let { check(it in setOf("stop", "unchanged")) }
+                    get("quota_progress")?.jsonObject?.apply {
+                        only("required", "before", "after"); check(listOf("required", "before", "after").all { integer(it) >= 0 })
+                    }
+                    get("affected_subtask_ids")?.jsonArray?.forEach { check(it.jsonPrimitive.int > 0) }
+                    listOf("removed_occurrences", "rebuild_checklist_occurrences").forEach { field ->
+                        get(field)?.jsonArray?.forEach { occurrence -> occurrence.jsonObject.apply {
+                            only("task_id", "date", "title"); check(integer("task_id") > 0); LocalDate.parse(text("date")); text("title")
+                        } }
+                    }
+                    get("unlinked_checklist_items")?.jsonArray?.forEach { item -> item.jsonObject.apply {
+                        only("id", "title", "linked_subtask_count"); check(integer("id") > 0 && integer("linked_subtask_count") >= 0); text("title")
+                    } }
                 }
             }
             val references = data.getValue("references").jsonObject
@@ -179,17 +239,19 @@ data class TaskOperationResult(val operationId: String, val proposalId: String, 
             val receipt = data["receipt"]?.takeUnless { it == JsonNull }?.jsonObject
             receipt?.apply {
                 bounded(64 * 1024)
-                only("schema_version", "operation_id", "proposal_id", "revision", "content_hash", "conversation_id", "originating_run_id", "committed_at", "outcome", "created", "changes", "effects", "undo", "status_events", "original_operation_id", "target_id", "tracking_restarted")
+                only("schema_version", "operation_id", "proposal_id", "revision", "content_hash", "conversation_id", "originating_run_id", "committed_at", "outcome", "created", "changes", "effects", "undo", "status_events", "original_operation_id", "target_id", "target_ids", "tracking_restarted")
                 check(integer("schema_version") == 1 && uuid("operation_id") == operationId && uuid("proposal_id") == proposalId)
                 check(text("outcome") in setOf("applied", "undone")); Instant.parse(text("committed_at"))
                 get("changes")?.jsonArray?.forEach { item ->
-                    item.jsonObject.apply { only("target_id", "kind", "changed_fields", "approved_after_values"); check(integer("target_id") > 0); check(text("kind") in setOf("ordinary", "subtask")) }
+                    item.jsonObject.apply { only("target_id", "kind", "changed_fields", "approved_after_values"); check(integer("target_id") > 0); check(text("kind") in proposalKinds) }
                     val fields = item.jsonObject.getValue("approved_after_values").jsonObject
-                    check(fields.keys.all { it in reviewFields })
-                    fields["description"]?.jsonObject?.apply { only("sha256", "characters", "bytes", "separate_review"); check(flag("separate_review")); integer("characters"); integer("bytes") }
+                    check(fields.keys.all { it in proposalFields })
+                    fields["preplanning_schedule"]?.takeUnless { it == JsonNull }?.preplanningSchedule()
+                    fields["description"]?.descriptionMarker()
                 }
+                get("target_ids")?.jsonArray?.forEach { check(it.jsonPrimitive.int > 0) }
             }
-            receipt?.get("effects")?.jsonObject?.only("completion_instants", "stopped_actual_ids", "removed_plan_ids", "detached_actual_links", "cleared_fields")
+            receipt?.get("effects")?.jsonObject?.only("completion_instants", "stopped_actual_ids", "removed_plan_ids", "detached_actual_links", "cleared_fields", "removed_occurrence_ids", "affected_subtask_ids", "rebuilt_checklist_task_ids", "removed_checklist_item_ids")
             data["undo_result"]?.takeUnless { it == JsonNull }?.jsonObject?.apply {
                 only("operation_id", "status", "receipt"); uuid("operation_id"); check(text("status") in setOf("available", "applied", "conflict"))
                 if (text("status") == "applied") {
@@ -213,6 +275,9 @@ data class TaskChangeState(val status: String = "draft", val sourceCompleted: Bo
 
 internal fun taskFieldLabel(field: String): String = when (field) {
     "ready_to_plan" -> "Ready to Plan"; "task_type_id" -> "Task Type"; "project_id" -> "Project"; "reminder_at" -> "Reminder"
+    "parent_id" -> "Parent Task"; "series" -> "Recurring Task Series"
+    "preplanning_mode" -> "Recurring Pre-planning"; "preplanning_schedule" -> "Recurring Pre-planning Schedule"
+    "checklist_titles" -> "Checklist Items"
     "completed_at" -> "Completed"; "completion" -> "Completion"; else -> field.replace('_', ' ').replaceFirstChar { it.titlecase() }
 }
 
@@ -220,6 +285,7 @@ internal fun taskFieldLabel(field: String): String = when (field) {
 internal fun taskValue(value: JsonElement?, field: String = "", references: JsonObject = JsonObject(emptyMap())): String {
     if (field == "description") return "Description changed · separate review"
     if (value == null || value == JsonNull) return "None"
+    if (field == "parent_id") return "Task #${value.jsonPrimitive.content}"
     if (field in setOf("project_id", "task_type_id")) {
         val ref = references["$field:${value.jsonPrimitive.content}"]?.jsonObject
         return ref?.optionalText(if (field == "project_id") "name" else "path")?.let { "$it (#${value.jsonPrimitive.content})" } ?: "#${value.jsonPrimitive.content}"

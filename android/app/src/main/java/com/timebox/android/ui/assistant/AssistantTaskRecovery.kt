@@ -5,6 +5,8 @@ import com.timebox.android.data.TaskSubmission
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.*
 import java.time.Instant
 import java.util.UUID
@@ -23,6 +25,13 @@ class AssistantTaskRecovery(
 ) {
     private val mutableState = MutableStateFlow(TaskRecoveryState())
     val state = mutableState.asStateFlow()
+    private val closureLock = Mutex()
+    internal suspend fun closePendingConversation(api: AssistantTransport, conversation: String) = closureLock.withLock {
+        if (conversation in journal.closures(api.serverIdentity)) {
+            api.delete(conversation)
+            journal.closed(api.serverIdentity, conversation)
+        }
+    }
     fun connectionChanged(online: Boolean) { mutableState.value = state.value.copy(online = online) }
     private fun publish(identity: String, results: Map<String, TaskOperationResult> = emptyMap()) {
         mutableState.value = state.value.copy(items = journal.records(identity).map { record ->
@@ -44,7 +53,7 @@ class AssistantTaskRecovery(
         publish(api.serverIdentity)
         // Closure is durable too. A fresh local view never implies server cancellation.
         journal.closures(api.serverIdentity).forEach { old ->
-            try { api.delete(old); journal.closed(api.serverIdentity, old) } catch (_: Exception) { /* Retry next foreground cycle. */ }
+            try { closePendingConversation(api, old) } catch (_: Exception) { /* Retry next foreground cycle. */ }
         }
         recover(api)
     }
@@ -95,11 +104,15 @@ class AssistantTaskRecovery(
         mutableState.value = state.value.copy(operationId = proposal.operationId, phase = "sync_blocked")
         check(journal.records(api.serverIdentity).none { it.operationId == proposal.operationId && (!it.resolved || it.result?.let { r -> TaskOperationResult.parse(Json.parseToJsonElement(r).jsonObject).receipt != null } == true) }) { "Check the existing Task result before confirming again." }
         val operations = proposal.raw.getValue("operations").jsonArray
+        val parentIds = proposal.raw["parent_ids"]?.jsonArray.orEmpty().map { it.jsonPrimitive.int }
+        val children = proposal.effects.values.flatMap { effect ->
+            effect.jsonObject["affected_subtask_ids"]?.jsonArray.orEmpty().map { it.jsonPrimitive.int }
+        }
         val record = TaskSubmission(api.serverIdentity, proposal.conversationId, proposal.id, proposal.operationId, UUID.randomUUID().toString(),
-            affectedTaskIds = (proposal.raw["parent_ids"]?.jsonArray.orEmpty().map { it.jsonPrimitive.int } + proposal.targets.mapNotNull { it.id }).distinct().sorted(),
+            affectedTaskIds = (parentIds + children + proposal.targets.mapNotNull { it.id }).distinct().sorted(),
             affectedFields = proposal.targets.flatMap { it.after.keys + it.transitions }.distinct().sorted(),
             affectsTracking = operations.any { it.jsonObject.text("op") == "complete_now" }, submittedAt = Instant.now().toString(),
-            parentTaskIds = proposal.raw["parent_ids"]?.jsonArray.orEmpty().map { it.jsonPrimitive.int })
+            parentTaskIds = parentIds)
         submit(api, record, proposal.contentHash, onResult)
     }
     private suspend fun submit(api: AssistantTransport, record: TaskSubmission, hash: String?, onResult: (TaskOperationResult?) -> Unit) {
@@ -152,8 +165,10 @@ class AssistantTaskRecovery(
         check(original.record.serverIdentity == api.serverIdentity && original.record.resolved)
         val current = api.taskStatus(original.record.operationId) ?: error("Check the result before Undo.")
         val undo = checkNotNull(current.undo).also { check(it.text("status") == "available") }
+        val created = current.receipt?.get("created")?.jsonObject?.values.orEmpty().map { it.jsonPrimitive.int }
         val record = original.record.copy(operationId = undo.uuid("operation_id"), submissionId = UUID.randomUUID().toString(), kind = "undo",
-            originalOperationId = original.record.operationId, affectsTracking = true, submittedAt = Instant.now().toString(), resolved = false, result = null)
+            originalOperationId = original.record.operationId, affectedTaskIds = (original.record.affectedTaskIds + created).distinct().sorted(),
+            submittedAt = Instant.now().toString(), resolved = false, result = null)
         submit(api, record, null) { }
     }
     fun acknowledge(record: TaskSubmission) = work {

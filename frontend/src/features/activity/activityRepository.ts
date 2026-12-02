@@ -30,6 +30,7 @@ export interface ActivitySnapshot {
   plans?: ActivityPlan[]
   offline_ready?: boolean
   switch_history_ready?: boolean
+  start_history_ready?: boolean
   operation_outcomes?: Record<string, { device_id: string; outcome: string }>
   coverage?: { start: string; end: string | null; record_id: number | null; order: [string, string, number, string] }[]
   acknowledgement?: { operation_id: string; outcome: string } | null
@@ -38,7 +39,8 @@ export interface PlanNowRequest {
   operation_id: string; revision: string; current_id: number | null; effective_at: string
   minutes: number; task_type_id: number; task_id: number | null; name: string | null; replace_plan_ids: number[]
 }
-export type ActivityCorrection = Partial<Pick<ActualBlock, 'start_at' | 'task_type_id' | 'task_id' | 'name' | 'note'>> & { end_at?: string }
+export type ActivityCorrection = Partial<Pick<ActualBlock, 'start_at' | 'task_type_id' | 'task_id' | 'name' | 'note'>> & { end_at?: string; planned_block_id?: number | null }
+type ActivityGuard = (snapshot: ActivitySnapshot) => boolean
 interface Command {
   operation_id: string; device_id: string; sequence: number; action_at: string
   calibration: { server_at: string; offset_ms: number }; base_cursor: number
@@ -75,6 +77,9 @@ const browserExclusive: Exclusive = (work) => {
 export class ActivityRepository {
   private switchListeners = new Set<(undo: ActivitySwitchUndo) => void>()
   subscribeSwitch = (listener: (undo: ActivitySwitchUndo) => void) => { this.switchListeners.add(listener); return () => { this.switchListeners.delete(listener) } }
+  private undoneListeners = new Set<(operationId: string) => void>()
+  /** Undo means the change never happened; Assistant Tracking Proposals return to pending. */
+  subscribeUndone = (listener: (operationId: string) => void) => { this.undoneListeners.add(listener); return () => { this.undoneListeners.delete(listener) } }
   private switchUndo: (ActivitySwitchUndo & { restore: SwitchRestore; fingerprint: string }) | null = null
   bootstrappedThisRun = false
   private startListeners = new Set<() => void>()
@@ -162,7 +167,7 @@ export class ActivityRepository {
         continue
       }
       const type = snapshot.task_types?.find(t => t.id === command.task_type_id) ?? { id: command.task_type_id ?? 0, name: 'unspecified', created_at: at, updated_at: at }
-      const row: ActualBlock | null = ['stop', 'delete'].includes(command.kind) ? null : { ...target, id: (command.kind === 'edit') ? target?.id ?? command.target_id! : -command.sequence, task_type_id: type.id, task_type: type, task_id: command.task_id ?? null, task: historical ? target?.task ?? null : null, name: command.name ?? null, note: command.note ?? null, planned_block_id: (command.kind === 'edit') && command.planned_block_id == null && target?.task_type_id === command.task_type_id && target?.task_id === command.task_id ? target?.planned_block_id ?? null : command.planned_block_id ?? null, start_at: at, end_at: historical ? command.effective.end! : null, created_at: target?.created_at ?? at, updated_at: command.action_at }
+      const row: ActualBlock | null = ['stop', 'delete'].includes(command.kind) ? null : { ...target, id: (command.kind === 'edit') ? target?.id ?? command.target_id! : -command.sequence, task_type_id: type.id, task_type: type, task_id: command.task_id ?? null, task: historical && (target?.task_id ?? null) === (command.task_id ?? null) ? target?.task ?? null : null, name: command.name ?? null, note: command.note ?? null, planned_block_id: (command.kind === 'edit') && command.planned_block_id == null && target?.task_type_id === command.task_type_id && target?.task_id === command.task_id ? target?.planned_block_id ?? null : command.planned_block_id ?? null, start_at: at, end_at: historical ? command.effective.end! : null, created_at: target?.created_at ?? at, updated_at: command.action_at }
       if (row) snapshot.provenance = { ...snapshot.provenance, [row.id]: (command.kind === 'edit') ? command.target_source! : command.operation_id }
       const oldStart = target ? instant(target.start_at) : start
       const oldEnd = target?.end_at ? instant(target.end_at) : end
@@ -375,7 +380,7 @@ export class ActivityRepository {
       return true
     } catch (error) { this.publish(errorMessage(error, 'Could not save time zone')); return false }
   }
-  async command(kind: 'start' | 'switch' | 'stop', taskTypeId?: number, name?: string, retryOnly = false, selection?: ActivitySelection, timing?: { at?: string; targetId: number }) {
+  async command(kind: 'start' | 'switch' | 'stop', taskTypeId?: number, name?: string, retryOnly = false, selection?: ActivitySelection, timing?: { at?: string; targetId: number | null }, onOperation?: (operationId: string) => void, guard?: ActivityGuard) {
     if (retryOnly) { await this.refresh(); return !this.state.pending && !this.state.error }
     if (kind === 'start') this.startListeners.forEach(listener => listener())
     let saved = false
@@ -394,12 +399,14 @@ export class ActivityRepository {
         if (!this.journal.snapshot?.offline_ready || !this.journal.calibration) throw new Error('Connect once to an updated server to initialize Activity Tracking before recording offline.')
         if (this.journal.outbox.some(command => command.effective.mode === 'server_now')) throw new Error('Reconnect to confirm the previous online change first.')
         const projected = this.project()!
+        if (guard && !guard(projected)) throw new Error('The reviewed activity or Planned Block changed.')
         if ((kind === 'start') === !!projected.current) throw new Error('Activity changed. Review the current activity.')
         if (kind === 'switch' && !taskTypeId && !selection?.task_id) throw new Error('Task Type is required')
         const latest = projected.records.reduce((value, row) => Math.max(value, Date.parse(row.end_at ?? row.start_at)), 0)
         const action = Math.max(this.journal.lastAction + 1, latest + 1, requestedAt)
         const at = new Date(action).toISOString()
-        if (timing && (timing.targetId !== projected.current?.id || (timing.at != null && (!Number.isFinite(Date.parse(timing.at)) || ((kind !== 'switch' || !projected.switch_history_ready) && Date.parse(timing.at) < Date.parse(projected.current.start_at)) || Date.parse(timing.at) > requestedAt)))) throw new Error('Choose a valid time no later than now. Review the current activity if it changed.')
+        // An earlier Start replaces time from that instant onward, exactly as a switch does.
+        if (timing && ((timing.targetId ?? null) !== (projected.current?.id ?? null) || (timing.at != null && (!Number.isFinite(Date.parse(timing.at)) || (projected.current ? (kind !== 'switch' || !projected.switch_history_ready) && Date.parse(timing.at) < Date.parse(projected.current.start_at) : !projected.start_history_ready) || Date.parse(timing.at) > requestedAt)))) throw new Error('Choose a valid time no later than now. Review the current activity if it changed.')
         const predecessor = this.journal.outbox.findLast(c => ['start', 'switch', 'stop', 'undo_switch'].includes(c.kind)) ?? (observed.predecessor && ['start', 'switch', 'stop', 'undo_switch'].includes(observed.predecessor.kind) ? observed.predecessor : undefined)
         const command: Command = { operation_id: crypto.randomUUID(), device_id: this.journal.device, sequence: this.journal.sequence + 1,
           action_at: at, calibration: observed.calibration ?? this.journal.calibration, base_cursor: observed.snapshot?.cursor ?? this.journal.snapshot.cursor,
@@ -409,7 +416,8 @@ export class ActivityRepository {
           ...(taskTypeId == null ? {} : { task_type_id: taskTypeId }), ...(name ? { name } : {}) }
         this.save({ ...this.journal, sequence: command.sequence, lastAction: action, outbox: [...this.journal.outbox, command] })
         this.switchUndo = null
-        if (kind === 'switch' && projected.switch_history_ready) {
+        onOperation?.(command.operation_id)
+        if ((kind === 'switch' && projected.switch_history_ready) || (kind === 'start' && timing?.at != null && projected.start_history_ready)) {
           const start = new Date(Math.min(Date.parse(command.effective.at!), ...projected.records.filter(r => !r.end_at || Date.parse(r.end_at) > Date.parse(command.effective.at!)).map(r => Date.parse(r.start_at)))).toISOString()
           const restore = { start, records: projected.records.filter(r => !r.end_at || Date.parse(r.end_at) > Date.parse(start)), provenance: projected.provenance ?? {} }
           this.switchUndo = { operationId: command.operation_id, name: name || projected.task_types?.find(t => t.id === taskTypeId)?.name || 'activity', at: command.effective.at!, restore, fingerprint: switchScope(this.project()!, start) }
@@ -446,9 +454,10 @@ export class ActivityRepository {
       this.switchUndo = null
       this.publish()
     })
+    this.undoneListeners.forEach(listener => listener(operationId))
     void this.refresh()
   }
-  async correct(kind: 'add' | 'edit' | 'delete', targetId: number | null, patch: ActivityCorrection = {}) {
+  async correct(kind: 'add' | 'edit' | 'delete', targetId: number | null, patch: ActivityCorrection = {}, options?: { guard: ActivityGuard; onOperation?: (id: string) => void; allowRunningEdit?: boolean }) {
     try {
       await this.exclusive(async () => {
         this.journal = this.readJournal()
@@ -457,28 +466,33 @@ export class ActivityRepository {
         if (this.journal.planNow || this.journal.planUndoPending) throw new Error('Reconnect to confirm the plan change before recording another change.')
         if (!snapshot?.offline_ready || !this.journal.calibration) throw new Error('Connect once to initialize Activity Tracking.')
         const target = snapshot.records.find(r => r.id === targetId)
-        if (kind !== 'add' && (!target || !target.end_at)) throw new Error('Select an ended Actual Block. Use Switch or Stop for the Current Activity.')
+        if (options && !options.guard(snapshot)) throw new Error('The reviewed activity or Planned Block changed.')
+        const runningEdit = options?.allowRunningEdit && kind === 'edit' && target && !target.end_at
+          && (patch.start_at ?? target.start_at) === target.start_at && patch.end_at == null
+        if (kind !== 'add' && (!target || (!target.end_at && !runningEdit))) throw new Error('Select an ended Actual Block. Use Switch or Stop for the Current Activity.')
         const data = { ...target, ...patch }
         const start = kind === 'delete' ? target!.start_at : data.start_at
         const end = kind === 'delete' ? target!.end_at : data.end_at
-        if (!start || !end || !(Date.parse(start) < Date.parse(end)) || Date.parse(end) > this.now()) throw new Error('Choose a positive time range ending no later than now.')
-        if (kind !== 'delete' && snapshot.records.some(r => r.id !== targetId && Date.parse(start) < Date.parse(r.end_at ?? '9999-01-01') && Date.parse(r.start_at) < Date.parse(end))) throw new Error('Activity overlaps recorded time. Adjust the other record first.')
+        if (!start || (runningEdit ? Date.parse(start) > this.now() : !end || !(Date.parse(start) < Date.parse(end)) || Date.parse(end) > this.now())) throw new Error('Choose a positive time range ending no later than now.')
+        if (kind !== 'delete' && snapshot.records.some(r => r.id !== targetId && Date.parse(start) < Date.parse(r.end_at ?? '9999-01-01') && Date.parse(r.start_at) < (end ? Date.parse(end) : Infinity))) throw new Error('Activity overlaps recorded time. Adjust the other record first.')
         const action = Math.max(this.now(), this.journal.lastAction + 1)
         const localOrigin = this.journal.outbox.find(c => -c.sequence === targetId)
         const priorEdit = this.journal.outbox.findLast(c => c.kind === 'edit' && c.target_id === targetId)
         const command: Command = { operation_id: crypto.randomUUID(), device_id: this.journal.device, sequence: this.journal.sequence + 1,
           action_at: new Date(action).toISOString(), calibration: this.journal.calibration, base_cursor: this.journal.snapshot!.cursor,
-          kind, effective: { mode: 'range', at: start, end }, target_id: targetId,
+          kind, effective: { mode: 'range', at: start, end: end ?? undefined }, target_id: targetId,
           ...(target ? { target_source: priorEdit?.target_source ?? localOrigin?.operation_id ?? snapshot.provenance?.[target.id] ?? `baseline:${target.id}`, target_start_at: target.start_at } : {}),
-          task_type_id: data.task_type_id, task_id: data.task_id, name: data.name, note: data.note }
+          task_type_id: data.task_type_id, task_id: data.task_id, name: data.name, note: data.note,
+          ...(kind === 'add' && patch.planned_block_id != null ? { planned_block_id: patch.planned_block_id } : {}) }
         this.save({ ...this.journal, sequence: command.sequence, lastAction: action, outbox: [...this.journal.outbox, command] })
+        options?.onOperation?.(command.operation_id)
         this.publish()
       })
       void this.refresh()
       return true
     } catch (error) { this.publish(errorMessage(error, 'Could not save correction')); return false }
   }
-  async countTowardPlan(plan: ActivityPlan) {
+  async countTowardPlan(plan: ActivityPlan, guard?: ActivityGuard) {
     try {
       await this.exclusive(async () => {
         this.journal = this.readJournal()
@@ -486,6 +500,7 @@ export class ActivityRepository {
         if (this.storageError) throw new Error(this.storageError)
         if (this.journal.planNow || this.journal.planUndoPending) throw new Error('Reconnect to confirm the plan change before recording another change.')
         if (!snapshot?.offline_ready || !this.journal.calibration) throw new Error('Connect once to initialize Activity Tracking.')
+        if (guard && !guard(snapshot)) throw new Error('The reviewed activity or Planned Block changed.')
         const current = snapshot.current
         if (!current || !matchesPlan(current, plan)) throw new Error('Activity changed. Review the current activity.')
         const action = Math.max(this.now(), this.journal.lastAction + 1)

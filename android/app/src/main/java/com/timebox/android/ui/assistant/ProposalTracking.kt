@@ -39,6 +39,8 @@ class ProposalTracking internal constructor(
         val snapshot = repository.state.value.snapshot ?: return
         val state = controller.state.value.proposals[p.id] ?: return
         if (state.status != ProposalStatus.Pending || state.applying != null) return
+        if (p.changesRecordedTime) return confirmChange(p, view, state, snapshot)
+        val plan = localPlan(p, snapshot)
         val typeId = state.chosen ?: p.taskTypes.singleOrNull()?.id
         val running = snapshot.current
         controller.proposalApplying(p.id, view)
@@ -49,17 +51,50 @@ class ProposalTracking internal constructor(
                 val saved = withContext(Dispatchers.IO) {
                     when (view.action) {
                         ProposalAction.Stop -> repository.command(ActivityKind.Stop, effectiveAt = p.at, observedTargetId = running?.id)
-                        ProposalAction.Start -> repository.command(ActivityKind.Start, typeId, p.blockName, effectiveAt = p.at, onOperation = { operation = it })
-                        ProposalAction.Switch -> repository.command(ActivityKind.Switch, typeId, p.blockName, effectiveAt = p.at,
-                            observedTargetId = running?.id, onOperation = { operation = it })
+                        ProposalAction.Link -> repository.countTowardPlan(checkNotNull(plan))
+                        ProposalAction.Start -> repository.command(ActivityKind.Start, typeId, p.blockName, taskId = p.task?.id, plan = plan,
+                            effectiveAt = p.at, onOperation = { operation = it })
+                        ProposalAction.Switch -> repository.command(ActivityKind.Switch, typeId, p.blockName, taskId = p.task?.id, plan = plan,
+                            effectiveAt = p.at, observedTargetId = running?.id, onOperation = { operation = it })
+                        else -> error("Not a live tracking action")
                     }
                 }
                 val after = repository.state.value.snapshot
                 if (!saved || after == null) { errors = errors + (p.id to (repository.state.value.error ?: "Could not apply this change.")); return@launch }
-                val record = if (view.action == ProposalAction.Stop) running?.let { RecordRef.of(it, snapshot) }
+                val record = if (view.action == ProposalAction.Stop || view.action == ProposalAction.Link) running?.let { RecordRef.of(it, snapshot) }
                     else after.records.find { after.provenance[it.id.toString()] == operation }?.let { RecordRef.of(it, after) }
                     ?: operation?.let { RecordRef(it, p.at ?: repository.now()) }
                 if (record != null) controller.proposalApplied(p.id, record, operation, stopped = view.action == ProposalAction.Stop)
+            } finally { controller.proposalApplying(p.id, null) }
+        }
+    }
+
+    /** Backfill, edit, split or delete: ordinary journal corrections, in order, after revalidating local state. */
+    private fun confirmChange(p: TrackingProposal, view: ProposalView, state: ProposalState, snapshot: com.timebox.android.data.remote.ActivitySnapshotDto) {
+        val steps = try { changeSteps(p, state, snapshot, repository.now(), zone()) } catch (error: IllegalStateException) {
+            errors = errors + (p.id to (error.message ?: "Could not apply this change.")); return
+        }
+        controller.proposalApplying(p.id, view)
+        errors = errors - p.id
+        scope.launch {
+            try {
+                var saved = 0
+                for (step in steps) {
+                    val ok = withContext(Dispatchers.IO) {
+                        repository.correct(step.kind, step.targetId, step.startAt, step.endAt, step.taskTypeId, step.name, step.note,
+                            step.taskId, step.clearName, step.clearNote, step.runningOnly, plannedBlockId = step.plannedBlockId)
+                    }
+                    if (!ok) break
+                    saved++
+                }
+                val reason = repository.state.value.error ?: "Could not apply this change."
+                if (saved < steps.size) {
+                    errors = errors + (p.id to if (saved > 0) "Only part of this change was saved. Check Day. $reason" else reason)
+                    return@launch
+                }
+                val after = repository.state.value.snapshot
+                val record = after?.let { changedRecord(p, it)?.let { block -> RecordRef.of(block, it) } }
+                controller.proposalApplied(p.id, record ?: RecordRef("applied:${p.id}", p.start ?: p.target?.startAt ?: repository.now()), null)
             } finally { controller.proposalApplying(p.id, null) }
         }
     }
@@ -91,8 +126,10 @@ class ProposalTracking internal constructor(
     fun Card(p: TrackingProposal) {
         val activity by repository.state.collectAsState()
         val states by controller.state.collectAsState()
-        TrackingProposalCard(p, states.proposals[p.id] ?: ProposalState(), activity.snapshot, now, zone(),
-            busy = states.proposals[p.id]?.applying != null || activity.busy, error = errors[p.id], actions = actions)
+        val state = states.proposals[p.id] ?: ProposalState()
+        val busy = states.proposals[p.id]?.applying != null || activity.busy
+        if (p.changesRecordedTime) TrackingChangeCard(p, state, activity.snapshot, now, zone(), busy, errors[p.id], actions)
+        else TrackingProposalCard(p, state, activity.snapshot, now, zone(), busy = busy, error = errors[p.id], actions = actions)
     }
 }
 

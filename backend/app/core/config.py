@@ -3,6 +3,7 @@ from __future__ import annotations
 from functools import lru_cache
 from pathlib import Path
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -26,12 +27,27 @@ class Settings(BaseSettings):
     # Opt in only on an isolated development database. Never a production cutover.
     activity_tracking_dev: bool = False
     openrouter_api_key: str | None = None
+    quick_tracking_decision_model: str = "liquid/d1-ultra"
+    quick_tracking_extraction_model: str = "z-ai/glm-5.3-flash"
+    quick_tracking_fallback_model: str = "z-ai/glm-5.3-flash"
+    quick_tracking_retry_window_minutes: int = Field(default=15, ge=1, le=1440)
     jev_api_key: str | None = None
     typesafe_model: str = "jev-1.13.0"
     # Explicit opt-in telemetry; credentials stay on the backend.
     assistant_trace_endpoint: str | None = None
     assistant_trace_api_key: str | None = None
     assistant_policy_path: str | None = None
+    # Conversational Assistant chat model, then comma-separated fallbacks tried in
+    # order. A request is retried or handed on only before it produced output.
+    assistant_chat_model: str = "z-ai/glm-5.3-flash"
+    assistant_chat_fallback_models: str = ""
+    assistant_model_retries: int = Field(default=1, ge=0, le=3)
+    assistant_model_timeout_seconds: float = Field(default=115, gt=0, le=115)
+    # Independent reads in one round run concurrently up to this limit.
+    # SQLite databases always run them one at a time.
+    assistant_read_concurrency: int = Field(default=4, ge=1, le=16)
+    # Rolling-summary model for long conversations; defaults to the chat model.
+    assistant_summary_model: str | None = None
 
 
 @lru_cache

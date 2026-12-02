@@ -61,8 +61,11 @@ class TimeboxApplication : Application() {
         )
     val assistant by lazy {
         com.timebox.android.ui.assistant.AssistantController(
-            assistantScope, taskRecovery,
-        ) { com.timebox.android.ui.assistant.HttpAssistantTransport(repository.settings.first()) }
+            assistantScope, taskRecovery, com.timebox.android.ui.assistant.AndroidAssistantConversationSelection(this),
+        ) {
+            com.timebox.android.ui.assistant.HttpAssistantTransport(repository.settings.first(),
+                deviceSettings = { com.timebox.android.ui.assistant.AndroidDeviceSettings(this).snapshot() })
+        }
     }
     val focusController by lazy { com.timebox.android.ui.focus.FocusController(com.timebox.android.ui.focus.AndroidFocusStorage(this)) }
     /** Assistant ↔ Day: prefilled tracking sheets, their results, and View in Day landings. */

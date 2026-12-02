@@ -87,6 +87,9 @@ def execute_run(run_id):
             proposal = attempt.tracking_proposal
             if not proposal:
                 raise ValueError("No tracking action was proposed.")
+            if proposal["action"] not in ("track", "stop"):
+                # Schema 2 past changes always need confirmation; Review later records live tracking only.
+                raise ValueError("Changes to recorded time need confirmation. Send it again without Review later.")
             if instant(proposal["expires_at"]) < dt.datetime.now(dt.UTC):
                 raise ValueError("The tracking request expired. Send a new command.")
             snapshot = activity_service._snapshot(db, state, get_settings().app_timezone)
@@ -100,7 +103,8 @@ def execute_run(run_id):
                 raise ValueError("No existing Task Type matched. Use normal confirmation to choose one.")
             command = _command(db, state, kind=kind, operation_id=proposal["proposal_id"],
                 at=instant(proposal["at"] or proposal["proposed_at"]), target=current,
-                task_type_id=selected["id"] if selected else None, name=proposal.get("block_name"), selection_snapshot=True)
+                task_type_id=selected["id"] if selected else None, name=proposal.get("block_name"), selection_snapshot=True,
+                task_id=(proposal.get("task") or {}).get("id"), planned_block_id=(proposal.get("planned_block") or {}).get("id"))
             old_source = snapshot.provenance.get(current.id, f"baseline:{current.id}") if current else None
             after = activity_service.execute(db, command, get_settings().app_timezone, commit=False)
             if after.acknowledgement.outcome != "applied":
