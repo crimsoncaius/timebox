@@ -73,6 +73,7 @@ interface DeviceSettingsPort {
 internal fun domainState(code: Int, body: JsonObject): DomainProposalState {
     val status = body["status"]?.jsonPrimitive?.contentOrNull
     val message = body["message"]?.jsonPrimitive?.contentOrNull
+        ?: (body["receipt"] as? JsonObject)?.get("message")?.jsonPrimitive?.contentOrNull
     return when {
         code == 202 || status == "checking" -> DomainProposalState(DomainProposalStatus.Unknown, "Still checking the saved result. Check again shortly.")
         status == "applied" -> DomainProposalState(DomainProposalStatus.Applied)
@@ -91,7 +92,8 @@ class DomainProposals(private val scope: CoroutineScope, private val transport: 
     val states = mutable.asStateFlow()
 
     fun add(proposal: DomainProposal) = mutable.update { it + (proposal.id to DomainProposalState()) }
-    fun clear() { mutable.value = emptyMap() }
+    fun clear() = restore(emptyMap())
+    internal fun restore(states: Map<String, DomainProposalState>) { mutable.value = states }
     private fun set(id: String, state: DomainProposalState) = mutable.update { if (id in it) it + (id to state) else it }
 
     fun confirm(proposal: DomainProposal, device: DeviceSettingsPort?, now: Instant = Instant.now()) {

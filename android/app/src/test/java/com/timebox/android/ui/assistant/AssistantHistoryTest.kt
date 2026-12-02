@@ -13,6 +13,7 @@ import java.util.UUID
 class AssistantHistoryTest {
     private val conversation = UUID.randomUUID().toString()
     private val runId = UUID.randomUUID().toString()
+    private val planningId = UUID.randomUUID().toString()
     private val date = "2026-09-25T12:00:00Z"
 
     private fun saved(closed: Boolean = false) = AssistantTranscript.parse(Json.parseToJsonElement("""
@@ -30,7 +31,17 @@ class AssistantHistoryTest {
                         "start_minute": 540, "end_minute": 600, "name": "Workshop",
                         "task_type": "Work", "task_id": null, "task_title": null
                     }]
-                }], "task_proposals": [], "tracking_proposal": {
+                }], "task_proposals": [], "planning_proposal": {
+                    "review": {"schema_version": 1, "proposal_id": "$planningId", "conversation_id": "$conversation",
+                        "originating_run_id": "$runId", "action": "create_planned_block", "title": "Plan Workshop",
+                        "details": ["Tomorrow at 9 AM"], "confirm_label": "Create Planned Block", "expires_at": "$date"},
+                    "result": {"schema_version": 1, "proposal_id": "$planningId", "status": "applied", "committed_at": "$date"}
+                }, "domain_proposals": [{
+                    "schema_version": 1, "proposal_id": "goal", "conversation_id": "$conversation", "run_id": "$runId",
+                    "kind": "time_goal", "applier": "server", "title": "Weekly goal", "changes": [{"summary": "One hour"}],
+                    "proposed_at": "$date", "expires_at": "$date", "status": "stale",
+                    "receipt": {"outcome": "stale", "message": "Goal changed"}
+                }], "tracking_proposal": {
                     "schema_version": 1, "proposal_id": "tracking", "action": "stop",
                     "task_types": [], "block_name": null, "at": null,
                     "proposed_at": "$date", "expires_at": "2026-09-25T12:15:00Z"
@@ -53,6 +64,11 @@ class AssistantHistoryTest {
         assertEquals("expired", exchange.historicalTrackingStatus)
         assertTrue(controller.state.value.proposals.isEmpty())
         assertTrue(exchange.proposal!!.stop)
+        assertEquals("Plan Workshop", exchange.planningProposal!!.title)
+        assertEquals("applied", controller.state.value.planningChanges.getValue(planningId).status)
+        assertEquals("Weekly goal", exchange.domainProposal!!.title)
+        assertEquals(DomainProposalState(DomainProposalStatus.Stale, "Goal changed"),
+            controller.domainProposals.states.value.getValue("goal"))
         controller.send("Continue")
         runCurrent()
         assertEquals(listOf("read:$conversation", "ack:$conversation:$runId", "stream:$conversation:Continue"), api.calls)

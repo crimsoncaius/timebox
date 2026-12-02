@@ -25,10 +25,13 @@ import com.timebox.android.ui.theme.TimeboxTheme
 fun DomainProposalSlot(controller: AssistantController, exchange: AssistantExchange) {
     val proposal = exchange.domainProposal ?: return
     val states by controller.domainProposals.states.collectAsState()
+    val assistantState by controller.state.collectAsState()
+    val readOnly = (exchange.historicalDomain && proposal.appliesOnDevice) || assistantState.historyClosed
     val app = LocalContext.current.applicationContext as TimeboxApplication
     val device = remember(app) { AndroidDeviceSettings(app) }
     DomainProposalCard(proposal, states[proposal.id] ?: DomainProposalState(DomainProposalStatus.Dismissed),
         confirmable = exchange.status == "Complete",
+        readOnly = readOnly,
         onConfirm = { controller.domainProposals.confirm(proposal, device) },
         onDismiss = { controller.domainProposals.dismiss(proposal) },
         onCheck = { controller.domainProposals.check(proposal) })
@@ -49,6 +52,7 @@ internal fun domainStatusLine(proposal: DomainProposal, state: DomainProposalSta
 fun DomainProposalCard(
     proposal: DomainProposal, state: DomainProposalState, confirmable: Boolean,
     onConfirm: () -> Unit, onDismiss: () -> Unit, onCheck: () -> Unit,
+    readOnly: Boolean = false,
 ) {
     val colors = TimeboxTheme.colors
     val type = TimeboxTheme.type
@@ -67,7 +71,7 @@ fun DomainProposalCard(
                 Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = type.label, color = colors.onVariant)
             }
             state.message?.let { Text(it, style = type.bodySmall, color = colors.onVariant) }
-            if (pending || state.status == DomainProposalStatus.Unknown) Row(
+            if (!readOnly && confirmable && (pending || state.status == DomainProposalStatus.Unknown)) Row(
                 Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {

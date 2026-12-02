@@ -10,7 +10,9 @@ from sqlalchemy.orm import Session, aliased, defer
 
 from app.db.session import get_engine
 from app.models.assistant import AssistantAttempt, AssistantConversation, AssistantTaskProposal
-from app.services import assistant_storage, assistant_task_operations
+from app.models.assistant_change import AssistantChange
+from app.models.assistant_domain import AssistantDomainProposal
+from app.services import assistant_changes, assistant_domain_proposals, assistant_storage, assistant_task_operations
 from app.services.assistant_presentation import BlockSnapshot
 from app.services.assistant_tasks import task_card
 
@@ -104,6 +106,15 @@ def tracking_status(attempt, now):
     return "confirmation_unknown"
 
 
+def domain_history(proposal, attempt_status, now):
+    if proposal["status"] != "pending":
+        return proposal
+    status = ("draft" if attempt_status == "running" else
+              "invalid" if attempt_status != "completed" else
+              "expired" if dt.datetime.fromisoformat(proposal["expires_at"]) <= now else "pending")
+    return {**proposal, "status": status}
+
+
 def transcript(db, row):
     now = dt.datetime.now(dt.UTC)
     attempts = list(db.scalars(select(AssistantAttempt).where(
@@ -114,6 +125,17 @@ def transcript(db, row):
         AssistantTaskProposal.conversation_id == row.id,
     ).order_by(AssistantTaskProposal.created_at, AssistantTaskProposal.id)):
         by_run[proposal.run_id].append(task_proposal(proposal, now))
+    planning_by_run = {
+        proposal.run_id: {"review": proposal.proposal, "result": assistant_changes.status(db, proposal, now)}
+        for proposal in db.scalars(select(AssistantChange).join(
+            AssistantAttempt, AssistantAttempt.run_id == AssistantChange.run_id,
+        ).where(AssistantAttempt.conversation_id == row.id))
+    }
+    domain_by_run = defaultdict(list)
+    for proposal in db.scalars(select(AssistantDomainProposal).where(
+        AssistantDomainProposal.conversation_id == row.id,
+    ).order_by(AssistantDomainProposal.created_at, AssistantDomainProposal.id)):
+        domain_by_run[proposal.run_id].append(assistant_domain_proposals.public(proposal))
     return {
         **metadata(row, attempts[0].question if attempts else None, attempts[-1].question if attempts else None,
                    max((attempt.updated_at for attempt in attempts), default=None)),
@@ -129,6 +151,9 @@ def transcript(db, row):
             "updated_at": timestamp(attempt.updated_at),
             "cards": [public_card(card) for card in assistant_storage.displayed_cards(attempt.displayed_plan)],
             "task_proposals": by_run[attempt.run_id],
+            "planning_proposal": planning_by_run.get(attempt.run_id),
+            "domain_proposals": [domain_history(proposal, attempt.status, now)
+                                 for proposal in domain_by_run[attempt.run_id]],
             "tracking_mode": attempt.tracking_mode,
             "tracking_proposal": attempt.tracking_proposal,
             "tracking_proposal_status": tracking_status(attempt, now) if attempt.tracking_proposal else None,

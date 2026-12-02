@@ -8,6 +8,8 @@ from app.api.routes import assistant
 from app.core.config import get_settings
 from app.db.session import get_engine
 from app.models.assistant import AssistantAttempt
+from app.models.assistant_change import AssistantChange
+from app.models.assistant_domain import AssistantDomainProposal
 from app.services import assistant_storage
 from app.services.assistant_presentation import text_schedule, validate_snapshot
 from tests.test_assistant import decode, isolated_assistant, send  # noqa: F401
@@ -139,3 +141,41 @@ def test_history_uses_the_existing_api_key_boundary(client, monkeypatch):
     assert client.get(f"{path}/{key}").status_code == 401
     assert client.post(f"{path}/{key}/resume").status_code == 401
     assert client.get(f"{path}/{key}", headers=auth).status_code == 200
+
+
+def test_history_includes_planning_and_domain_reviews_without_private_guards(client):
+    uri = "/assistant/conversations"
+    key = client.post(uri).json()["conversation_id"]
+    uri = f"{uri}/{key}"
+    planned_run, applied_run, stopped_run = (str(uuid4()) for _ in range(3))
+    now = dt.datetime.now(dt.UTC)
+    expires = now + dt.timedelta(minutes=15)
+    planning_id, applied_id, stopped_id = (str(uuid4()) for _ in range(3))
+    for run, status in [(planned_run, "completed"), (applied_run, "completed"), (stopped_run, "stopped")]:
+        assistant_storage.begin(key, run, "Review changes", "fake")
+        assistant_storage.capture(run, "", {}, None, status)
+    with Session(get_engine()) as db:
+        db.add(AssistantChange(id=planning_id, run_id=planned_run, guard="PRIVATE", command={"private": "PRIVATE"},
+            proposal={"schema_version": 1, "proposal_id": planning_id, "conversation_id": key,
+                      "originating_run_id": planned_run, "expires_at": expires.isoformat(),
+                      "action": "create_planned_block", "title": "Review the plan", "details": ["Review the interval"],
+                      "confirm_label": "Create Planned Block"}))
+        for proposal_id, run, status, receipt in [
+            (applied_id, applied_run, "applied", {"outcome": "applied", "committed_at": now.isoformat()}),
+            (stopped_id, stopped_run, "pending", None),
+        ]:
+            db.add(AssistantDomainProposal(id=proposal_id, conversation_id=key, run_id=run, kind="time_goal",
+                applier="server", status=status, review={"title": "Weekly goal", "changes": [{"summary": "One hour"}]},
+                guards={"private": "PRIVATE"}, receipt=receipt, created_at=now, expires_at=expires))
+        db.commit()
+
+    response = client.get(uri)
+    assert response.status_code == 200
+    assert "PRIVATE" not in response.text
+    planned, applied, stopped = response.json()["attempts"]
+    assert planned["planning_proposal"]["review"]["title"] == "Review the plan"
+    assert planned["planning_proposal"]["result"]["status"] == "pending"
+    assert applied["domain_proposals"][0]["receipt"]["committed_at"] == now.isoformat()
+    assert stopped["domain_proposals"][0]["status"] == "invalid"
+    assert client.delete(uri).status_code == 204
+    assert client.get(uri).json()["attempts"][0]["planning_proposal"]["result"]["status"] == "cancelled"

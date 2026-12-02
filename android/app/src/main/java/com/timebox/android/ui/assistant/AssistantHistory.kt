@@ -34,12 +34,15 @@ data class AssistantHistoryPage(val items: List<AssistantHistoryItem>, val next:
     }
 }
 
-data class AssistantTranscript(val id: String, val capabilities: Set<String>, val state: AssistantState, val unacknowledged: List<String>) {
+data class AssistantTranscript(val id: String, val capabilities: Set<String>, val state: AssistantState, val unacknowledged: List<String>,
+                               val domainChanges: Map<String, DomainProposalState> = emptyMap()) {
     companion object {
         fun parse(data: JsonObject): AssistantTranscript {
             val id = data.uuid("conversation_id")
             val pending = mutableListOf<String>()
             val proposals = mutableMapOf<String, TaskChangeState>()
+            val planningChanges = mutableMapOf<String, PlanningProposalState>()
+            val domainChanges = mutableMapOf<String, DomainProposalState>()
             val refreshed = mutableListOf<TaskChangeProposal>()
             val exchanges = data.getValue("attempts").jsonArray.map { value ->
                 val attempt = value.jsonObject
@@ -72,6 +75,22 @@ data class AssistantTranscript(val id: String, val capabilities: Set<String>, va
                     proposal
                 }
                 refreshed += reviews.drop(1)
+                val planning = attempt.objectOrNull("planning_proposal")?.let { payload ->
+                    PlanningProposal.parse(payload.getValue("review").jsonObject).also { proposal ->
+                        check(proposal.conversationId == id && proposal.runId == runId)
+                        planningChanges[proposal.id] = PlanningProposalState.parse(payload.getValue("result").jsonObject, proposal.id)
+                    }
+                }
+                val domain = attempt["domain_proposals"]?.jsonArray?.singleOrNull()?.jsonObject?.let { payload ->
+                    DomainProposal.parse(payload).also { proposal ->
+                        check(proposal.conversationId == id && proposal.runId == runId)
+                        domainChanges[proposal.id] = when (payload.text("status")) {
+                            "draft" -> DomainProposalState(DomainProposalStatus.Pending, "Waiting for the response to finish.")
+                            "invalid" -> DomainProposalState(DomainProposalStatus.Rejected, "The response did not finish.")
+                            else -> domainState(200, payload)
+                        }
+                    }
+                }
                 AssistantExchange(
                     question = attempt.text("question"),
                     answer = attempt.text("answer"),
@@ -85,6 +104,9 @@ data class AssistantTranscript(val id: String, val capabilities: Set<String>, va
                     reviewLater = attempt.text("tracking_mode") == "review_later",
                     runId = runId,
                     trackingResult = attempt.objectOrNull("tracking_result"),
+                    planningProposal = planning,
+                    domainProposal = domain,
+                    historicalDomain = domain != null,
                     historicalTrackingStatus = attempt.optionalText("tracking_proposal_status"),
                 )
             }
@@ -92,10 +114,11 @@ data class AssistantTranscript(val id: String, val capabilities: Set<String>, va
             return AssistantTranscript(id, capabilities, AssistantState(
                 exchanges = exchanges,
                 taskChanges = proposals,
+                planningChanges = planningChanges,
                 refreshedTaskProposals = refreshed,
                 historyClosed = data.optionalText("closed_at") != null,
                 historyRunning = exchanges.any { it.status == "Response in progress" },
-            ), pending)
+            ), pending, domainChanges)
         }
     }
 }
