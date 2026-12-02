@@ -1,6 +1,6 @@
 # Retain Assistant conversations before exposing history
 
-The retention and capture rules remain in force. [ADR 0023 (Stream D)](0023-stream-d-resume-assistant-conversations.md) supersedes the fresh-process view and rolling context behavior.
+The retention and capture rules remain in force. [ADR 0025](0025-resume-assistant-conversations.md) supersedes the fresh-process view and rolling context behavior.
 
 Capture submitted messages and all Assistant response attempts, including unanswered messages, stopped or partial responses, completion status, and displayed plan cards, so future uses such as revisiting conversations remain possible; completed exchanges alone would irreversibly omit part of that record. Retaining this record does not introduce a conversation-history interface or cross-conversation memory: Android begins with a fresh view after an app process restart, while earlier conversations remain retained, and inactivity while the app remains open must not force a conversation reset. Remove the temporary-conversation heading and limits explanation, retain a quiet New conversation action, and leave the message layout unchanged.
 

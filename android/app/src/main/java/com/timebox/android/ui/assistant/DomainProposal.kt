@@ -16,7 +16,7 @@ data class DeviceSettingChange(
 )
 
 /**
- * A Habit, Goal or Setting Proposal (ADR 0023). Server proposals are confirmed by the backend;
+ * A Habit, Goal or Setting Proposal (ADR 0028). Server proposals are confirmed by the backend;
  * device proposals ([deviceChange]) change this device's own preferences when confirmed.
  */
 data class DomainProposal(

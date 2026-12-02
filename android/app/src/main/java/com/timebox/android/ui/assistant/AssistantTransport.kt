@@ -56,7 +56,7 @@ interface AssistantTransport {
 
 class HttpAssistantTransport(
     private val settings: AppSettings,
-    /** Device-local settings reported with each message for read_settings (ADR 0023). */
+    /** Device-local settings reported with each message for read_settings (ADR 0028). */
     private val deviceSettings: (suspend () -> JsonObject?)? = null,
 ) : AssistantTransport {
     override val serverIdentity = settings.assistantIdentity()

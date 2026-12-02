@@ -1,4 +1,4 @@
-"""Review, confirm and dismiss Habit, Time Goal and settings proposals (ADR 0023)."""
+"""Review, confirm and dismiss Habit, Time Goal and settings proposals (ADR 0028)."""
 from __future__ import annotations
 
 from uuid import UUID

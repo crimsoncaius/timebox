@@ -1,4 +1,4 @@
-"""Habit, Time Goal and settings reads and proposals (ADR 0023)."""
+"""Habit, Time Goal and settings reads and proposals (ADR 0028)."""
 import asyncio
 import datetime as dt
 import json

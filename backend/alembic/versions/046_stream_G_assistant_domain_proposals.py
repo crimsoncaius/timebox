@@ -1,4 +1,4 @@
-"""Assistant Habit, Time Goal and settings proposals (ADR 0023)."""
+"""Assistant Habit, Time Goal and settings proposals (ADR 0028)."""
 from alembic import op
 import sqlalchemy as sa
 

@@ -1,4 +1,4 @@
-"""Server-confirmed and device-applied Assistant proposals outside Tasks (ADR 0023)."""
+"""Server-confirmed and device-applied Assistant proposals outside Tasks (ADR 0028)."""
 from __future__ import annotations
 
 import datetime as dt

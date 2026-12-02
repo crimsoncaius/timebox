@@ -1,4 +1,4 @@
-"""LangChain tools for Habits, Time Goals and settings (ADR 0023).
+"""LangChain tools for Habits, Time Goals and settings (ADR 0028).
 
 Read tools are always available. Proposal tools are bound only for conversations that
 negotiated ``domain_proposals_v1``, because older clients reject unknown stream events.

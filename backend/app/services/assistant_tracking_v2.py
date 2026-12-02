@@ -1,4 +1,4 @@
-"""Tracking Proposal schema 2: past and linked Actual Block changes, still proposed only (ADR 0014, ADR 0023).
+"""Tracking Proposal schema 2: past and linked Actual Block changes, still proposed only (ADR 0014, ADR 0026).
 
 Schema 2 is offered only to conversations that negotiated ``tracking_proposal_v2``; schema 1 conversations keep
 ``assistant_tracking`` unchanged. Nothing here writes Activity Tracking data. The server resolves stated local times

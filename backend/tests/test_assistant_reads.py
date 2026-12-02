@@ -96,7 +96,7 @@ def test_read_tools_exclude_retired_today_plan_and_block_reads_reject_ranges():
     build_agent(Model())
     assert seen[:4] == ['read_activity', 'read_tasks', 'read_task_choices', 'propose_task_changes']
     assert 'read_google_calendar' in seen and 'read_today_plan' not in seen
-    # Habit, Time Goal and settings reads (ADR 0023); their proposals need a negotiated capability.
+    # Habit, Time Goal and settings reads (ADR 0028); their proposals need a negotiated capability.
     assert {'read_habits', 'read_time_goals', 'read_settings'} <= set(seen) and 'propose_habit_ticks' not in seen
     assert 'read_untracked_gaps' in seen
     result = asyncio.run(read_activity_tool.ainvoke({'lane':'both'}))

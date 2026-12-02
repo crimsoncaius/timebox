@@ -1,7 +1,7 @@
 """Bounds shared by generation, presentation and rolling context."""
 
 MAX_READ_ROUNDS = 5
-MAX_PROPOSALS = 2  # One Tracking Proposal and one task change proposal (ADR 0023).
+MAX_PROPOSALS = 2  # One Tracking Proposal and one task change proposal (ADR 0026).
 MAX_PROPOSALS_PER_KIND = 1
 MAX_MODEL_CALLS = MAX_READ_ROUNDS + MAX_PROPOSALS + 1  # Optional proposals, then a tool-free answer.
 MAX_CARDS = 3
@@ -23,5 +23,5 @@ TASK_ADMISSION_SECONDS = 5
 TASK_TRANSACTION_SECONDS = 10
 TASK_REQUEST_SECONDS = 20
 MAX_TASK_OUTCOMES = 20
-DOMAIN_PROPOSAL_SECONDS = 15 * 60  # Habit, Time Goal and settings proposals (ADR 0023).
+DOMAIN_PROPOSAL_SECONDS = 15 * 60  # Habit, Time Goal and settings proposals (ADR 0028).
 MAX_HABIT_CHANGES = 14

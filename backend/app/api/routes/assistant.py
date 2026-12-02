@@ -86,7 +86,7 @@ class MessageRequest(BaseModel):
     run_id: UUID
     tracking_mode: Literal["confirm", "review_later"] = "confirm"
     message: str = Field(min_length=1, max_length=4000)
-    # Device-local settings reported by the sending device for read_settings (ADR 0023).
+    # Device-local settings reported by the sending device for read_settings (ADR 0028).
     device_settings: DeviceSettings | None = None
 
     @field_validator("message")

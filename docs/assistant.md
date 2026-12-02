@@ -6,7 +6,7 @@ automatic expiry. Android and Web can reopen saved Assistant Conversations.
 The LangGraph graph allows up to five read rounds, then at most one proposal
 (`propose_tracking` or `propose_task_changes`), then a tool-free answer (ADR 0017).
 Independent reads in one round run concurrently (`ASSISTANT_READ_CONCURRENCY`,
-one at a time on SQLite); results keep request order (ADR 0023). No reads can
+one at a time on SQLite); results keep request order (ADR 0024). No reads can
 follow a proposal; tool validation failures also consume their allowance. Each
 call is checked against the remaining tools on the server.
 
@@ -21,7 +21,7 @@ not retried. Model spans record the model actually used and the attempt count.
 The stored attempt records the configured primary model. A response has a
 120-second deadline.
 
-Proposal wording is enforced structurally (issue #299, ADR 0023). A tool-free
+Proposal wording is enforced structurally (issue #299, ADR 0024). A tool-free
 answer written while the response has no valid proposal is checked for
 invitations to confirm, claims of having proposed or prepared a change,
 proposal-shaped JSON or a proposal tool name. A violation discards that answer
@@ -29,7 +29,7 @@ and makes one corrective call offering only the proposal tools (forcing the
 matching one when the reply contained its arguments); if no proposal tool remains
 it must answer without the claim. A second violation fails the attempt with "The
 Assistant described a proposal but did not create one" instead of completing.
-At most eight model calls are made per attempt. The latest 20 explicitly acknowledged completed exchanges enter later context verbatim;
+An attempt makes at most `MAX_MODEL_CALLS` (eight) model calls plus at most one corrective call. The latest 20 explicitly acknowledged completed exchanges enter later context verbatim;
 older acknowledged exchanges contribute a rolling summary (see Conversation history).
 Android acknowledges the previous completed response before sending the next
 message. A lost acknowledgement can be repeated without regenerating an answer.
@@ -63,7 +63,7 @@ summary leaves the previous summary in place and retries on later turns. Set
 `ASSISTANT_SUMMARY_MODEL` to choose an OpenRouter model for this tool-free call.
 It defaults to the chat model and has a ten-second limit within the shared
 response deadline. The summary is scoped to one conversation. See
-[ADR 0023 (Stream D)](adr/0023-stream-d-resume-assistant-conversations.md).
+[ADR 0025](adr/0025-resume-assistant-conversations.md).
 
 The Android composer can dictate text into the draft. Review or edit the draft
 before tapping Send. Answers render Markdown headings, lists, inline and block
@@ -84,7 +84,7 @@ interval such as `Reading yesterday 3–4 pm` records one ended Actual Block
 where the timeline is vacant. Start, Switch and Stop commands that name a
 single effective time can reach back to Today. The success feedback offers
 Undo while the affected activity revision still matches. See
-[ADR 0023](adr/0023-quick-tracking-uses-the-journal-for-history-and-undo.md).
+[ADR 0030](adr/0030-quick-tracking-uses-the-journal-for-history-and-undo.md).
 
 Configure Quick Tracking independently with `QUICK_TRACKING_DECISION_MODEL`
 (default `liquid/d1-ultra`), `QUICK_TRACKING_EXTRACTION_MODEL` and
@@ -153,7 +153,7 @@ Deploy migration `045_quick_failures` and the backend before updated clients.
 
 ## Tracking Proposal schema 2 and Untracked Gaps
 
-See [ADR 0023](adr/0023-assistant-proposes-recorded-time-changes.md). A conversation created with
+See [ADR 0026](adr/0026-assistant-proposes-recorded-time-changes.md). A conversation created with
 `capabilities: ["tracking_proposal_v1", "tracking_proposal_v2"]` gets schema 2 tools; one with only
 `tracking_proposal_v1` keeps the live-only schema 1 tool and payload, and the route fails a response that
 would send it a schema 2 payload. Android offers both capabilities; web currently offers only v1.
@@ -358,7 +358,7 @@ confirmed again using the same proposal identity. An applied receipt survives
 backend restarts. Android checks from the active conversation.
 
 Deploy migration `046_stream_F_assistant_changes` before enabling this
-capability. See [ADR 0023](adr/0023-assistant-planning-proposals-use-server-confirmation.md).
+capability. See [ADR 0027](adr/0027-assistant-planning-proposals-use-server-confirmation.md).
 
 ## Habits, Time Goals and settings
 
@@ -383,7 +383,7 @@ minutes old. The whole set applies in one transaction under writer admission, or
 proposal becomes `stale` when its reviewed state changed. Repeats return the saved receipt;
 `GET` returns its status and `POST .../dismiss` dismisses it. Device-local settings are
 proposals with `applier: "device"`: Android applies `device_change` to its own preferences
-and the server never executes them. See [ADR 0023](adr/0023-assistant-habit-goal-and-settings-proposals.md).
+and the server never executes them. See [ADR 0028](adr/0028-assistant-habit-goal-and-settings-proposals.md).
 Deploy migration `046_stream_G_domain_proposals` before the backend.
 
 ## Run
@@ -565,7 +565,7 @@ connection. Android reconciles local writes before fetching the review and
 persists the submission identity before sending. After connection loss,
 Android checks status and offers an explicit retry when allowed.
 
-See [ADR 0023](adr/0023-assistant-task-coverage-and-undo.md).
+See [ADR 0029](adr/0029-assistant-task-coverage-and-undo.md).
 
 ```powershell
 cd backend
@@ -642,7 +642,7 @@ Undo. Undo returns the card to pending until it expires 15 minutes after proposa
 applied card follows its record by journal provenance and links to Day. Android's
 **Change** hand-off to the Day tracking sheet is not on Web yet.
 
-**Task Proposals** (ADR 0019, [ADR 0023](adr/0023-web-assistant-task-confirmation.md)). A
+**Task Proposals** (ADR 0019, [ADR 0031](adr/0031-web-assistant-task-confirmation.md)). A
 draft becomes confirmable only after its response completes. Sending another message
 suspends creation-only reviews, and a newer completed proposal replaces older open ones.
 Confirm first re-fetches the review and requires an unchanged `content_hash` and a pending

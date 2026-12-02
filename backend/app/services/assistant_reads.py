@@ -1,4 +1,4 @@
-"""Concurrent execution of one admitted read round (ADR 0023).
+"""Concurrent execution of one admitted read round (ADR 0024).
 
 Each read opens its own database session in a worker thread, so independent
 reads can overlap on a pooled database. SQLite runs them one at a time: the

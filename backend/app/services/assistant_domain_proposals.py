@@ -1,4 +1,4 @@
-"""Habit, Time Goal and settings proposals: immutable reviews, guarded confirmation (ADR 0023).
+"""Habit, Time Goal and settings proposals: immutable reviews, guarded confirmation (ADR 0028).
 
 A proposal records what the user reviews (``review``) and the state it was computed
 from (``guards``). Server-applied proposals are confirmed once, under exclusive writer

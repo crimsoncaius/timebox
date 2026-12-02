@@ -15,7 +15,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 /*
- * Tracking Proposal schema 2 (ADR 0023): links a Battle Plan Task, adopts a Planned Block, backfills a closed past
+ * Tracking Proposal schema 2 (ADR 0026): links a Battle Plan Task, adopts a Planned Block, backfills a closed past
  * interval, and edits, splits or deletes a recorded Actual Block. The server proposes; this file revalidates against
  * local Activity Tracking state and turns a confirmed change into ordinary journal corrections (ADR 0014).
  */

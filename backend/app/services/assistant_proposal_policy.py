@@ -1,4 +1,4 @@
-"""Which tools a response may call next: bounded reads, then at most one proposal of each kind (ADR 0023).
+"""Which tools a response may call next: bounded reads, then at most one proposal of each kind (ADR 0026).
 
 A response may carry one Tracking Proposal and one task change proposal, each confirmed independently. Reads end once
 any proposal is requested. Proposals may be requested together in one batch (one per kind, no reads) or in successive

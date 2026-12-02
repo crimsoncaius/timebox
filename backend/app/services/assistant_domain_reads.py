@@ -1,4 +1,4 @@
-"""Assistant reads for Habits, Time Goals and app settings (ADR 0023).
+"""Assistant reads for Habits, Time Goals and app settings (ADR 0028).
 
 Nothing here changes a Habit outcome, a Time Goal or a setting. Reading Habits uses
 the Habits view's read, which synchronizes recurring occurrences exactly as opening

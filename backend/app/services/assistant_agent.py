@@ -416,7 +416,7 @@ def build_agent(model=None, tracking=None, *, presentation_prompt=None, fallback
             return {"messages": results, **assistant_proposal_policy.record(state, calls),
                     "proposal_ready": ready or state.get("proposal_ready", False)}
         else:
-            # Independent reads run concurrently; results keep request order (ADR 0023).
+            # Independent reads run concurrently; results keep request order (ADR 0024).
             results = await run_round(calls, allowed, read_error)
         return {"messages": results, "read_rounds": min(MAX_READ_ROUNDS, state.get("read_rounds", 0) + 1)}
 

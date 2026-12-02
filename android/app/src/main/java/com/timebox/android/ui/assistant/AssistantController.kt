@@ -42,7 +42,7 @@ class AssistantController(
     private var historyServer: String? = null
     private var job: Job? = null
     private var generation = 0
-    /** Habit, Goal or Setting Proposal card states for this conversation (ADR 0023). */
+    /** Habit, Goal or Setting Proposal card states for this conversation (ADR 0028). */
     val domainProposals = DomainProposals(scope) { transport }
 
     private fun updateLast(change: (AssistantExchange) -> AssistantExchange) {
@@ -109,7 +109,7 @@ class AssistantController(
                             updateLast { it.copy(taskCards = it.taskCards + card, cardOrder = it.cardOrder + card.id) }
                         }
                         "task_proposal" -> {
-                            // A Tracking Proposal may share the response (ADR 0023); each card is confirmed on its own.
+                            // A Tracking Proposal may share the response (ADR 0026); each card is confirmed on its own.
                             check(state.value.exchanges.last().let { it.cards.isEmpty() && it.taskCards.isEmpty() && it.taskProposal == null && it.planningProposal == null && it.domainProposal == null && it.answer.isEmpty() }) { "Invalid proposal order" }
                             val proposal = TaskChangeProposal.parse(event.data)
                             check(proposal.conversationId == id && proposal.runId == runId && proposal.status == "draft") { "Invalid proposal identity" }

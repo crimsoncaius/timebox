@@ -11,7 +11,7 @@ import java.time.format.DateTimeFormatter
 
 private val clock = DateTimeFormatter.ofPattern("HH:mm")
 
-/** The report sent with each message so the Assistant can read device-local settings (ADR 0023). */
+/** The report sent with each message so the Assistant can read device-local settings (ADR 0028). */
 internal fun deviceSettingsJson(
     keepAwake: Boolean, checkIn: CheckInPreferences, daily: DailyReminderSettings,
     planned: PlannedBlockReminderSettings, notificationsAllowed: Boolean,
