@@ -35,6 +35,7 @@ Other branches and pull requests receive Vercel preview deployments. Railway pro
 - Builder: Railpack Python with `uv`
 - Pre-deploy command: `alembic upgrade head`
 - Start command: `uvicorn app.main:app --host 0.0.0.0 --port $PORT`
+- Workers: the start command runs Uvicorn's default single worker. Multiple workers (`--workers N`) or replicas are supported against PostgreSQL (ADR 0023): Assistant runs are leased in the database, so Stop and New conversation work on any worker. Each worker also runs its own Google Calendar poller and diagnostic retention loop. Calendar refreshes serialize under exclusive writer admission, and retention deletes are idempotent, but N workers make N Google Calendar reads every five minutes.
 - Health check: `/health` with a 300-second timeout
 
 The API service requires the production `DATABASE_URL`, `APP_TIMEZONE`, and CORS configuration in Railway variables. Never copy resolved database credentials into documentation, source control, logs, or shell history. Production schema changes must use Alembic; `AUTO_CREATE_TABLES=1` is only for disposable local SQLite environments.

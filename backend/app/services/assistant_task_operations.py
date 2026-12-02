@@ -1,6 +1,8 @@
 """Immutable reviews and admitted synchronous atomic task execution.
 
-No provider work runs here. Admission spans the durable claim and domain commit.
+No provider work runs here. A conversation scope lock spans the durable claim and
+domain commit; exclusive writer admission covers only review-sensitive domain
+sections (ADR 0023).
 """
 from __future__ import annotations
 
@@ -20,6 +22,7 @@ from sqlalchemy.orm import Session, defer
 from app.core.config import get_settings
 from app.core.time import as_utc, utc_now
 from app.db.activity_admission import admission
+from app.db.scoped_admission import conversation_scope, scoped_admission
 from app.db.session import get_engine
 from app.models.activity import ActivityState
 from app.models.assistant import (
@@ -73,13 +76,20 @@ def digest(value):
 
 
 @contextmanager
-def transaction(*, recovery=False, engine=None):
+def transaction(*, recovery=False, engine=None, scope=None):
+    """Exclusive writer admission, or with ``scope`` (ADR 0023) shared admission
+    plus per-conversation locks; ``db.info["escalate"]()`` then upgrades to the
+    exclusive boundary for a review-sensitive section."""
     started = time.monotonic()
-    with admission(engine or get_engine(), exclusive=True, timeout=TASK_ADMISSION_SECONDS) as connection:
-        deadline = min(started + TASK_REQUEST_SECONDS, time.monotonic() + TASK_TRANSACTION_SECONDS)
+    engine = engine or get_engine()
+    gatekeeper = (admission(engine, exclusive=True, timeout=TASK_ADMISSION_SECONDS) if scope is None
+                  else scoped_admission(engine, scope, timeout=TASK_ADMISSION_SECONDS))
+    with gatekeeper as admitted:
+        connection = admitted if scope is None else admitted.connection
+        window = {"deadline": min(started + TASK_REQUEST_SECONDS, time.monotonic() + TASK_TRANSACTION_SECONDS)}
 
         def budget(conn, cursor, statement, parameters, context, executemany):
-            remaining = deadline - time.monotonic()
+            remaining = window["deadline"] - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError("Task transaction deadline exceeded")
             if conn.dialect.name == "postgresql":
@@ -90,6 +100,17 @@ def transaction(*, recovery=False, engine=None):
         try:
             with Session(connection, autoflush=False, expire_on_commit=False) as db:
                 db.info["stop_budget"] = lambda: event.remove(connection, "before_cursor_execute", budget) if event.contains(connection, "before_cursor_execute", budget) else None
+
+                def escalate():
+                    if scope is None:
+                        return
+                    db.info["stop_budget"]()
+                    remaining = started + TASK_REQUEST_SECONDS - time.monotonic()
+                    admitted.escalate(max(0, min(TASK_ADMISSION_SECONDS, remaining)))
+                    window["deadline"] = min(started + TASK_REQUEST_SECONDS, time.monotonic() + TASK_TRANSACTION_SECONDS)
+                    event.listen(connection, "before_cursor_execute", budget)
+
+                db.info["escalate"] = escalate
                 yield db
         finally:
             if event.contains(connection, "before_cursor_execute", budget):
@@ -142,11 +163,20 @@ def suspend_creations(db, conversation_id):
             transition(row, "suspended")
 
 
+def proposal_scope(proposal_id):
+    """Proposals belong to one conversation; its scope lock serializes their lifecycle."""
+    with Session(get_engine()) as db:
+        conversation_id = db.scalar(select(AssistantTaskProposal.conversation_id).where(AssistantTaskProposal.id == proposal_id))
+    return [conversation_scope(conversation_id)] if conversation_id else []
+
+
 def keep_proposal(proposal_id, protocol=None):
-    with transaction() as db:
+    from app.services import assistant_runs
+    with transaction(scope=proposal_scope(proposal_id)) as db:
         gate(db, protocol, write=False)
         row = _get(db, proposal_id)
         conversation = db.get(AssistantConversation, row.conversation_id, with_for_update=True)
+        assistant_runs.reap(db, row.conversation_id)  # A dead worker's run no longer blocks.
         running = db.scalar(select(AssistantAttempt.run_id).where(
             AssistantAttempt.conversation_id == row.conversation_id, AssistantAttempt.status == "running"))
         if running or conversation is None or conversation.closed_at is not None:
@@ -617,7 +647,8 @@ def _new_proposal(db, conversation_id, run_id, operations, anchor, zone, *, inte
 
 def propose(args, conversation_id, run_id, anchor, zone):
     operations = canonical_operations(args, anchor, zone)
-    with transaction() as db:
+    # Shared admission is enough: confirmation rebuilds every guard under its own boundary.
+    with transaction(scope=[conversation_scope(conversation_id)]) as db:
         attempt = db.scalar(select(AssistantAttempt).where(AssistantAttempt.run_id == run_id))
         if attempt is None or attempt.status != "running":
             raise ValueError("A running saved response is required")
@@ -683,7 +714,7 @@ def review(proposal_id, protocol=None):
 
 
 def dismiss(proposal_id, protocol=None):
-    with transaction() as db:
+    with transaction(scope=proposal_scope(proposal_id)) as db:
         gate(db, protocol, write=False)
         row = _get(db, proposal_id)
         if row.status in {"pending", "draft", "suspended"}:
@@ -710,6 +741,22 @@ def refresh_proposal(proposal_id, protocol=None):
             raise HTTPException(409, str(error)) from None
         db.commit()
         return {**public_review(new.review), "status": new.status, "source_completed_at": wire(new.source_completed_at)}
+
+
+def row_scoped(row):
+    """Creation-only sets guard no saved Task, plan or tracking state: only the
+    referenced Project/Task Type rows and the Reporting Time Zone, which row
+    locks fence. Everything else needs exclusive writer admission (ADR 0023)."""
+    return creation_review(row.review) and not row.guards["tasks"]
+
+
+def lock_references(db, row):
+    """Hold reviewed references unchanged until commit, in a fixed order."""
+    db.scalar(select(ActivityState).where(ActivityState.id == 1).with_for_update(read=True))
+    for key in sorted(row.guards["references"]):
+        name, value = key.split(":")
+        model = Project if name == "project_id" else TaskType
+        db.scalar(select(model).where(model.id == int(value)).with_for_update(read=True))
 
 
 def lock_domain(db, row, *, extra_task_ids=()):
@@ -839,7 +886,9 @@ def apply_operations(db, row, now, settings):
 
 
 def execute(proposal_id, operation_id, submission_id, *, revision=1, protocol=None, undo=False):
-    with transaction() as db:
+    # The conversation lock spans claim and commit, so a duplicate or status
+    # request never sees this submission mid-flight (ADR 0023).
+    with transaction(scope=proposal_scope(proposal_id)) as db:
         row = _get(db, proposal_id)
         expected = row.undo_operation_id if undo else row.operation_id
         if revision != 1 or expected != operation_id:
@@ -859,9 +908,16 @@ def execute(proposal_id, operation_id, submission_id, *, revision=1, protocol=No
         now = utc_now()
         submission = AssistantTaskSubmission(id=submission_id, proposal_id=row.id, operation_id=operation_id,
             state="executing", created_at=now, updated_at=now)
+        exclusive = undo or not row_scoped(row)
         db.add(submission)
-        db.commit()  # Claim survives rollback; exclusive admission remains held.
+        db.commit()  # Claim survives rollback; the conversation scope remains held.
         try:
+            if exclusive:
+                # Review-sensitive guards (plans, tracking, saved fields) are not
+                # all row-lockable, so only this section excludes other writers.
+                db.info["escalate"]()
+                gate(db, protocol, write=True)
+            db.expire_all()  # Nothing read before the claim may be trusted now.
             row = _get(db, proposal_id)
             now = utc_now()
             if not undo:
@@ -869,7 +925,10 @@ def execute(proposal_id, operation_id, submission_id, *, revision=1, protocol=No
                 conversation = db.get(AssistantConversation, row.conversation_id, with_for_update=True)
                 if row.status != "pending" or row.source_completed_at is None or conversation.closed_at is not None:
                     raise HTTPException(410 if row.status == "expired" else 409, {"reason": row.status})
-                lock_domain(db, row)
+                if exclusive:
+                    lock_domain(db, row)
+                else:
+                    lock_references(db, row)
                 anchor = row.review["request_anchor"]
                 try:
                     _, _, guards, _ = build_review(db, row.review["operations"], dt.datetime.fromisoformat(anchor["received_at"]), now, anchor["reporting_timezone"])
@@ -944,7 +1003,11 @@ def undo(operation_id, undo_operation_id, submission_id, protocol=None):
 
 
 def statuses(operations, protocol=None):
-    with transaction(recovery=True) as db:
+    ids = [request["operation_id"] for request in operations]
+    with Session(get_engine()) as db:
+        conversations = set(db.scalars(select(AssistantTaskProposal.conversation_id).where(or_(
+            AssistantTaskProposal.operation_id.in_(ids), AssistantTaskProposal.undo_operation_id.in_(ids)))))
+    with transaction(recovery=True, scope=[conversation_scope(c) for c in conversations]) as db:
         gate(db, protocol, write=False)
         output = []
         for request in operations:

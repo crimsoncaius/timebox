@@ -147,7 +147,7 @@ async def send(conversation_id: str, body: MessageRequest):
     sent_at = datetime.datetime.now(datetime.UTC)
     conversation = conversations.reserve(conversation_id, run_id)
     try:
-        assistant_storage.begin(conversation_id, run_id, body.message, MODEL)
+        assistant_storage.begin(conversation_id, run_id, body.message, MODEL, owner=conversations.worker_id)
         assistant_reviews.configure(run_id, body.tracking_mode)
         if not get_settings().openrouter_api_key:
             message = "Set OPENROUTER_API_KEY on the backend to use Assistant."
@@ -355,6 +355,7 @@ async def send(conversation_id: str, body: MessageRequest):
             queue.put_nowait(None)
 
     task.add_done_callback(release_unstarted)
+    conversations.watch(conversation_id, run_id, task)  # Cross-worker stop and lease (ADR 0023).
 
     async def events():
         sequence = 0

@@ -351,7 +351,7 @@ the backend from `backend/`:
 ```powershell
 cd backend
 uv sync --extra dev --locked
-uv run uvicorn app.main:app --host 127.0.0.1 --port 8001 --workers 1
+uv run uvicorn app.main:app --host 127.0.0.1 --port 8001
 ```
 
 Use the project's existing `DATABASE_URL` and Android API connection settings.
@@ -361,12 +361,43 @@ Provider credentials belong only on the backend. Android's optional Timebox API
 key is a separate existing setting.
 
 Run `uv run alembic upgrade head` before starting the updated backend; revision
-`033_assistant_conversations` adds `assistant_conversations` and `assistant_attempts`.
-This implementation still requires **one API worker** for active-run coordination.
-Restarting the backend retains captured conversations and marks unfinished runs
-interrupted. Restarting the Android process begins with a fresh view and context.
-New conversation cancels the old run and closes its conversation without deleting
-the captured record (the existing DELETE endpoint now means close).
+`033_assistant_conversations` adds `assistant_conversations` and `assistant_attempts`,
+and `046_stream_J_assistant_run_leases` adds the run-lease columns.
+
+### Multiple workers and replicas
+
+On PostgreSQL the API may run several workers (`--workers N`) or replicas
+([ADR 0023](adr/0023-assistant-runs-leased-across-workers.md)). SQLite stays
+single-process: its writer admission is a process-local lock.
+
+- A running response attempt is leased to the worker streaming it, which renews
+  the lease every 2 seconds. The one-active-response rule is checked in the
+  database when the message is saved, so it holds across workers.
+- Stop and New conversation may reach any worker. A run live on another worker
+  gets a stop request in the database, which its owner honours at its next
+  heartbeat (about 2 seconds), capturing the attempt as `stopped`.
+- A worker that dies mid-response leaves its lease to lapse after 45 seconds, or
+  15 seconds after an unhonoured Stop. The attempt is then ended with its partial
+  output kept (`interrupted`, or `stopped` if Stop was requested). This happens
+  when the next message is sent, a proposal is kept, or any worker starts.
+  Generation never resumes; retry is a new message.
+- Worker startup ends only runs no live worker owns. Other workers' streams continue.
+- Each response reloads its context from stored acknowledged exchanges, so an
+  acknowledgement or close handled by another worker is always seen.
+- Assistant writes (checkpoints, acknowledgement, Stop, proposal lifecycle) hold
+  shared writer admission and a per-conversation lock. They no longer serialize
+  other conversations or ordinary API requests. Task confirmation keeps the
+  per-conversation lock from claim to commit. Only sets that touch saved Tasks
+  take exclusive writer admission, and only for their domain commit.
+  Creation-only sets lock just their referenced Project/Task Type rows. If
+  exclusive admission times out after the claim, the submission is a conclusive
+  `rolled_back` that may be retried.
+
+Restarting the backend retains captured conversations and ends unfinished runs
+that no live worker owns. Restarting the Android process begins with a fresh view
+and context. New conversation cancels the old run (on whichever worker streams it)
+and closes its conversation without deleting the captured record (the existing
+DELETE endpoint now means close).
 
 Each attempt stores the submitted message, model, timestamps, accumulated answer,
 read snapshots, ordered displayed cards, completion status, safe error message and receipt
@@ -386,8 +417,8 @@ are never deleted by this pruning and remain available for rendering. The
 legacy `displayed_plan` JSON column stores a dictionary for one card and an
 ordered list for multiple cards; no database migration is required. Response
 call/card counts, context bounds and the 120-second deadline are centralized
-in `backend/app/services/assistant_limits.py`. Idle context can be evicted from the bounded RAM cache
-and reloaded from the database. There is no cross-conversation memory or summary.
+in `backend/app/services/assistant_limits.py`. Idle context can be evicted from the bounded RAM cache;
+every response reloads it from the database. There is no cross-conversation memory or summary.
 Stop closes the upstream stream where supported; provider billing cancellation
 is not guaranteed. Retry is always explicit.
 
