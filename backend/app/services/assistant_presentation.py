@@ -166,6 +166,13 @@ def text_schedule(plan: dict) -> str:
     return "\n".join(lines) + "\n\n"
 
 
+# Reads retained for textual answers only; selecting them shows no card.
+TEXT_ONLY_KINDS = {
+    "google_calendar": "Google Calendar status is text only",
+    "series": "Recurring Task Series reads are available for textual answers only",
+}
+
+
 def unique_object(pairs):
     result = {}
     for key, value in pairs:
@@ -175,121 +182,264 @@ def unique_object(pairs):
     return result
 
 
-GLUED_NONE = re.compile(r'\s*\{\s*"presentation"\s*:\s*"none"\s*\}(?=\S)')
-NONE_HEADER = re.compile(r'\s*\{\s*"presentation"\s*:\s*"none"\s*\}[ \t]*\r?\n?')
+CONTROL_PREFIXES = ('{"presentation"', '{"snapshot_id"', '{"snapshot_ids"')
+MAX_HEADER_BYTES = 512
+# Explicit requests to see the schedule or saved Tasks. Used only to recover an
+# omitted selector when exactly one displayable read happened in this response.
+CARD_REQUEST = re.compile(
+    r"\b(?:show|display|see|view|pull up|bring up|give me|list)\b[^.?!\n]{0,40}"
+    r"\b(?:plan|plans|schedule|day|agenda|blocks?|timeline|calendar|tasks?)\b", re.IGNORECASE)
+
+
+def wants_card(request: str | None) -> bool:
+    return bool(request and CARD_REQUEST.search(request))
+
+
+def _compact(text: str) -> str:
+    return re.sub(r"\s", "", text)
 
 
 class PresentationParser:
-    def __init__(self, snapshots: dict[str, dict]):
+    """Consumes the optional leading selector and streams answer text.
+
+    Malformed, unknown or misplaced selectors never interrupt a response: the
+    control syntax is withheld from the answer, valid references are kept, and
+    `issues` records what was dropped for tracing.
+    """
+
+    def __init__(self, snapshots: dict[str, dict], *, can_reset: bool = False):
         self.snapshots = snapshots
         self.buffer = ""
         self.selected = False
         self.text_only = False
         self.allow_empty = False
         self.pending_body = ""
-
-    def body(self, text: str, *, final=False):
-        """Stream prose while withholding a possible misplaced control object."""
-        text = self.pending_body + text
-        self.pending_body = ""
-        position = text.find("{")
-        prefixes = ('{"presentation"', '{"snapshot_id"', '{"snapshot_ids"')
-        while position >= 0:
-            suffix = re.sub(r"\s", "", text[position:])
-            if any(suffix.startswith(prefix) for prefix in prefixes):
-                raise ValueError("Presentation selector must precede answer text")
-            if any(prefix.startswith(suffix) for prefix in prefixes):
-                if final:
-                    if len(suffix) > 1:
-                        raise ValueError("Incomplete presentation selector in answer text")
-                else:
-                    if len(text[position:].encode("utf-8")) > 512:
-                        raise ValueError("Presentation header too long")
-                    self.pending_body, text = text[position:], text[:position]
-                break
-            position = text.find("{", position + 1)
-        return [("text_delta", {"text": text})] if text else []
+        # True when the client accepts answer_reset, so a late selector can be
+        # moved ahead of text that has already been emitted.
+        self.can_reset = can_reset
+        self.emitted = ""
+        self.carded = False
+        # Returns snapshot IDs to show when a card was requested but no valid
+        # selector was supplied. None disables recovery.
+        self.fallback_cards = None
+        self.issues: list[str] = []
+        self.discarding = False
 
     def expect_text_only(self):
         """After a Tracking Proposal the answer is plain text; a leading none-selector is tolerated and removed."""
         self.text_only = True
 
+    # Control objects -------------------------------------------------------
+
+    @staticmethod
+    def _control_kind(text: str, position: int):
+        suffix = _compact(text[position:position + 4 * MAX_HEADER_BYTES])
+        if any(suffix.startswith(prefix) for prefix in CONTROL_PREFIXES):
+            return "control"
+        if any(prefix.startswith(suffix) for prefix in CONTROL_PREFIXES):
+            return "partial"
+        return None
+
+    def _object(self, text: str, position: int, final: bool):
+        """Return (value, end) for a complete object, (None, end) for malformed syntax, or None to wait."""
+        try:
+            value, end = json.JSONDecoder().raw_decode(text, position)
+        except ValueError:
+            if not final and len(text[position:].encode("utf-8")) <= MAX_HEADER_BYTES:
+                return None
+            self.issues.append("malformed presentation selector")
+            ends = [i + 1 for i in (text.find("}", position),) if i >= 0]
+            ends += [i for i in (text.find("\n", position),) if i >= 0]
+            if not ends and not final:
+                # Keep withholding the rest of this control line as it streams.
+                self.discarding = True
+            return None, min(ends) if ends else len(text)
+        try:
+            json.loads(text[position:end], object_pairs_hook=unique_object)
+        except ValueError:
+            self.issues.append("duplicate presentation field")
+            return None, end
+        return value, end
+
+    def _selection(self, value) -> tuple[list[str], bool]:
+        """Return the valid snapshot IDs and whether the object explicitly selected no cards."""
+        if not isinstance(value, dict):
+            self.issues.append("invalid presentation selector")
+            return [], False
+        kind = value.get("presentation")
+        if value == {"presentation": "none"}:
+            return [], True
+        if kind not in ("snapshot", "snapshots") or set(value) - {"presentation", "snapshot_id", "snapshot_ids"}:
+            self.issues.append("invalid presentation selector")
+        keys = [value["snapshot_id"]] if isinstance(value.get("snapshot_id"), str) else []
+        if isinstance(value.get("snapshot_ids"), list):
+            keys += value["snapshot_ids"]
+        if not keys:
+            self.issues.append("no snapshot selected")
+        valid = []
+        for key in keys:
+            if not isinstance(key, str) or key not in self.snapshots or key in valid:
+                self.issues.append("unknown or duplicate snapshot selection")
+            elif self.snapshots[key].get("kind") == "choices":
+                self.issues.append("choices are not Task Cards")
+            elif self.snapshots[key].get("kind") in TEXT_ONLY_KINDS:
+                self.issues.append(TEXT_ONLY_KINDS[self.snapshots[key]["kind"]])
+            else:
+                valid.append(key)
+        if len(valid) > MAX_CARDS:
+            self.issues.append("too many cards selected")
+            valid = valid[:MAX_CARDS]
+        return valid, kind == "none"
+
+    def cards(self, keys):
+        if any(self.snapshots[key].get("kind") == "choices" for key in keys):
+            raise ValueError("Choices are not Task Cards")
+        events = []
+        for key in keys:
+            if self.snapshots[key].get("kind") in TEXT_ONLY_KINDS:
+                self.issues.append(TEXT_ONLY_KINDS[self.snapshots[key]["kind"]])
+                continue
+            try:
+                value = validate_snapshot(self.snapshots[key])
+            except (ValueError, KeyError):
+                self.issues.append("invalid snapshot")
+                continue
+            events.append(("task_card" if value.get("kind") == "tasks" else "plan_card", value))
+        self.carded = self.carded or bool(events)
+        return events
+
+    def _fallback(self):
+        if self.carded or self.text_only or self.fallback_cards is None:
+            return []
+        keys = [key for key in self.fallback_cards() if key in self.snapshots]
+        events = self.cards(keys[:MAX_CARDS])
+        if events:
+            self.issues.append("omitted selector recovered")
+        return events
+
+    # Streaming -------------------------------------------------------------
+
+    def body(self, text: str, *, final=False):
+        """Stream prose, withholding control objects and relocating a late selector when possible."""
+        text = self.pending_body + text
+        self.pending_body = ""
+        if self.discarding:
+            line_end = text.find("\n")
+            if line_end < 0:
+                return []
+            self.discarding, text = False, text[line_end + 1:]
+        events, out, start = [], "", 0
+        position = text.find("{")
+        while position >= 0:
+            kind = self._control_kind(text, position)
+            if kind == "partial":
+                out += text[start:position]
+                if final:
+                    if len(_compact(text[position:])) > 1:
+                        self.issues.append("incomplete presentation selector")
+                        start = len(text)
+                    else:
+                        start = position
+                else:
+                    self.pending_body, start = text[position:], len(text)
+                break
+            if kind == "control":
+                parsed = self._object(text, position, final)
+                out += text[start:position]
+                if parsed is None:
+                    self.pending_body, start = text[position:], len(text)
+                    break
+                value, end = parsed
+                keys = self._selection(value)[0] if value is not None else []
+                if keys and not self.carded and not self.emitted:
+                    # Nothing has been emitted yet, so the cards can still lead.
+                    events.extend(self.cards(keys))
+                elif keys and not self.carded and self.can_reset:
+                    cards = self.cards(keys)
+                    if cards:
+                        events.append(("answer_reset", {}))
+                        events.extend(cards)
+                        out, self.emitted = self.emitted + out, ""
+                elif value is not None:
+                    self.issues.append("late presentation selector ignored")
+                start = end
+                position = text.find("{", start)
+                continue
+            position = text.find("{", position + 1)
+        out += text[start:]
+        if out:
+            self.emitted += out
+            events.append(("text_delta", {"text": out}))
+        return events
+
+    def _start_text(self, text, *, final=False):
+        self.selected, self.buffer = True, ""
+        return self._fallback() + self.body(text, final=final)
+
+    def _header(self, final: bool):
+        position = len(self.buffer) - len(self.buffer.lstrip())
+        parsed = self._object(self.buffer, position, final)
+        if parsed is None:
+            return []
+        value, end = parsed
+        keys, explicit_none = self._selection(value) if value is not None else ([], False)
+        rest = re.sub(r"^[ \t]*(?:\r?\n|\\n)", "", self.buffer[end:], count=1)
+        self.selected, self.buffer = True, ""
+        events = self.cards(keys)
+        if not events and not explicit_none:
+            events = self._fallback()
+        return events + self.body(rest, final=final)
+
     def feed(self, text: str) -> list[tuple[str, dict]]:
         if self.selected:
             return self.body(text)
         self.buffer += text
-        if not self.buffer.strip():
+        stripped = self.buffer.lstrip()
+        if not stripped:
             return []
-        if self.buffer.lstrip() and not self.buffer.lstrip().startswith("{"):
-            self.selected = True
-            rest, self.buffer = self.buffer, ""
-            return self.body(rest)
-        if self.text_only:
-            # Wait while the text could still be the none-selector; otherwise strip it if present.
-            if '{"presentation":"none"}'.startswith(re.sub(r"\s", "", self.buffer)) and "\n" not in self.buffer.lstrip():
-                return []
-            match = NONE_HEADER.match(self.buffer)
-            rest = self.buffer[match.end():] if match else self.buffer
-            self.selected = True
-            self.buffer = ""
-            return self.body(rest)
-        glued = GLUED_NONE.match(self.buffer)
-        if glued:
-            # A none-selector followed directly by text on the same line selects nothing either way.
-            self.selected = True
-            rest, self.buffer = self.buffer[glued.end():], ""
-            return self.body(rest)
-        line, separator, rest = self.buffer.partition("\n")
-        header = line.removesuffix("\r")
-        if len(header.encode("utf-8")) > 512:
-            raise ValueError("Presentation header too long")
-        if not separator:
+        position = len(self.buffer) - len(stripped)
+        kind = self._control_kind(self.buffer, position) if stripped.startswith("{") else None
+        if kind is None:
+            # Ordinary prose, including an answer that happens to begin with a brace.
+            return self._start_text(self.buffer)
+        if kind == "partial":
             return []
-        if not header.startswith("{"):
-            raise ValueError("Missing presentation header")
-        value = json.loads(header, object_pairs_hook=unique_object)
-        events = []
-        if value == {"presentation": "none"}:
-            pass
-        elif isinstance(value, dict) and set(value) == {"presentation", "snapshot_id"} and value["presentation"] == "snapshot":
-            events = self.cards([value["snapshot_id"]])
-        elif isinstance(value, dict) and set(value) == {"presentation", "snapshot_ids"} and value["presentation"] == "snapshots":
-            events = self.cards(value["snapshot_ids"])
-        else:
-            raise ValueError("Invalid presentation selection")
-        self.selected = True
-        self.buffer = ""
-        if rest:
-            events.extend(self.body(rest))
-        return events
-
-    def cards(self, keys):
-        if (not isinstance(keys, list) or not 1 <= len(keys) <= MAX_CARDS
-                or any(not isinstance(key, str) or key not in self.snapshots for key in keys)
-                or len(set(keys)) != len(keys)):
-            raise ValueError("Invalid or unknown snapshot selection")
-        values = [validate_snapshot(self.snapshots[key]) for key in keys]
-        if any(value.get("kind") == "choices" for value in values):
-            raise ValueError("Choices are not Task Cards")
-        if any(value.get("kind") == "google_calendar" for value in values):
-            raise ValueError("Google Calendar status is text only")
-        if any(value.get("kind") == "series" for value in values):
-            raise ValueError("Recurring Task Series reads are available for textual answers only")
-        return [("task_card" if value.get("kind") == "tasks" else "plan_card", value) for value in values]
+        try:
+            _, end = json.JSONDecoder().raw_decode(self.buffer, position)
+        except ValueError:
+            return self._header(False)
+        # A complete selector alone may be a card-only answer: wait for the
+        # confirmed terminal (finish) or for the answer text that follows.
+        rest = self.buffer[end:]
+        return [] if "\n" not in rest and not rest.strip() else self._header(False)
 
     def finish(self, *, successful_terminal: bool = False) -> list[tuple[str, dict]]:
         if self.selected:
             return self.body("", final=True)
-        if self.text_only and successful_terminal:
-            # Only a bare none-selector (or nothing) remains: the card is the whole answer.
+        if not self.buffer.strip():
             self.selected = True
-            match = NONE_HEADER.match(self.buffer)
-            rest = self.buffer[match.end():] if match else self.buffer
-            return [("text_delta", {"text": rest})] if rest.strip() else []
+            return self._fallback() if successful_terminal else []
         # Only a confirmed normal model terminal may delimit a card-only selector.
         # EOF, cancellation, truncation, or a closing brace during streaming cannot.
-        if successful_terminal:
-            value = json.loads(self.buffer, object_pairs_hook=unique_object)
-            if (self.allow_empty and value == {"presentation": "none"}) or (isinstance(value, dict) and value.get("presentation") in ("snapshot", "snapshots")):
-                return self.feed("\n")
-        raise ValueError("Incomplete presentation header")
+        if not successful_terminal:
+            raise ValueError("Incomplete presentation header")
+        stripped = self.buffer.lstrip()
+        kind = self._control_kind(self.buffer, len(self.buffer) - len(stripped))
+        if kind == "partial" and len(_compact(stripped)) > 1:
+            self.issues.append("incomplete presentation selector")
+            self.selected, self.buffer = True, ""
+            return self._fallback()
+        if kind != "control":
+            return self._start_text(self.buffer, final=True)
+        return self._header(True)
+
+
+def selector_report(raw: str, snapshots: dict[str, dict]) -> tuple[list[str], list[str]]:
+    """Strict evaluation reading of one raw final answer: (model-selected snapshot IDs, selector issues).
+
+    Runtime degradation keeps a response usable; evaluation still gives no
+    credit for selectors the model got wrong or cards the server recovered.
+    """
+    parser = PresentationParser(snapshots)
+    events = parser.feed(raw) + parser.finish(successful_terminal=True)
+    return [data["snapshot_id"] for kind, data in events if kind in ("plan_card", "task_card")], parser.issues

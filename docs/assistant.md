@@ -3,12 +3,33 @@
 Android streams a conversation from the existing FastAPI backend. Conversations
 and response attempts are captured in the application's database without
 automatic expiry. There is no conversation-history interface yet.
-The LangGraph graph allows up to three sequential read-only activity calls, then
-at most one `propose_tracking`, then a tool-free answer (at most five model calls).
-No reads can follow a proposal; tool validation failures also consume their call
-allowance. Each call is checked against the remaining tools on the server. LangChain's OpenRouter adapter uses `z-ai/glm-5.3-flash`;
-there is no model fallback or automatic retry. A response has a 120-second
-deadline. Only the latest 20 explicitly acknowledged completed exchanges enter later context.
+The LangGraph graph allows up to five read rounds, then at most one proposal
+(`propose_tracking` or `propose_task_changes`), then a tool-free answer (ADR 0017).
+Independent reads in one round run concurrently (`ASSISTANT_READ_CONCURRENCY`,
+one at a time on SQLite); results keep request order (ADR 0023). No reads can
+follow a proposal; tool validation failures also consume their allowance. Each
+call is checked against the remaining tools on the server.
+
+LangChain's OpenRouter adapter uses `ASSISTANT_CHAT_MODEL` (default
+`z-ai/glm-5.3-flash`), then the comma-separated `ASSISTANT_CHAT_FALLBACK_MODELS`
+in order. A request that fails with a timeout, connection error, 429 or 5xx
+before producing any output is retried `ASSISTANT_MODEL_RETRIES` times (default
+one, short backoff honouring `Retry-After`) and then handed to the next model; a
+404 hands on directly. Once a request has produced output it is never retried, so
+streamed text is not duplicated. Authentication, credit and validation errors are
+not retried. Model spans record the model actually used and the attempt count.
+The stored attempt records the configured primary model. A response has a
+120-second deadline.
+
+Proposal wording is enforced structurally (issue #299, ADR 0023). A tool-free
+answer written while the response has no valid proposal is checked for
+invitations to confirm, claims of having proposed or prepared a change,
+proposal-shaped JSON or a proposal tool name. A violation discards that answer
+and makes one corrective call offering only the proposal tools (forcing the
+matching one when the reply contained its arguments); if no proposal tool remains
+it must answer without the claim. A second violation fails the attempt with "The
+Assistant described a proposal but did not create one" instead of completing.
+At most eight model calls are made per attempt. Only the latest 20 explicitly acknowledged completed exchanges enter later context.
 Android acknowledges the previous completed response before sending the next
 message. A lost acknowledgement can be repeated without regenerating an answer.
 
@@ -150,28 +171,54 @@ is `{"presentation":"snapshots","snapshot_ids":["id1","id2"]}`; the existing
 singular selector remains valid. Each read contributes at most one card, and the
 model chooses which reads to display and their order. A Tracking Proposal may
 precede these read cards. The backend validates and consumes the header before
-emitting ordered `plan_card` events followed by answer text. It buffers each
-tool-capable model call and discards preliminary prose when a tool is requested.
-The forced final call (no tools remaining) streams answer text incrementally;
-earlier tool-free answers are released after their successful terminal. Snapshot IDs,
+emitting ordered `plan_card` events followed by answer text.
+
+Streaming (issue #287) depends on the `answer_reset_v1` conversation capability.
+With it, text from every model call streams as it is generated. If that call then
+requests a tool, or its answer is rejected by proposal enforcement, the server
+emits `answer_reset` (payload: only the run/sequence envelope). The client must
+discard the answer text and Assistant Cards it has shown for this attempt;
+Tracking and Task Proposals are never retracted, and proposals and cards that
+follow a reset are valid in their usual order. The stored answer is reset the same
+way. Without the capability, the server keeps the earlier behaviour: each
+tool-capable call is held until its terminal confirms a tool-free answer, and only
+the forced final call streams (unless a proposal attempt failed, when it is held
+too). A rejected answer that already streamed to such a client fails the attempt.
+Snapshot IDs,
 read times, dates, time zones and rows come from the server. Reading a plan does
 not force a card. Completed reads, including undisplayed reads, join temporary
 response context only on acknowledgement; stopped and interrupted attempts never do.
 
 For text-only answers the selector is optional: ordinary prose selects no cards.
-A leading `{"presentation":"none"}` is still accepted and consumed. Explicit
-selectors remain validated; malformed selectors, duplicate/unknown snapshot IDs,
-and selectors appearing after answer text are errors. The streaming parser holds
-possible control-object prefixes across chunk boundaries so trailing selectors do
-not leak as answer text. An initial JSON object is reserved for the selector.
-Text may still be delivered when the user requested a card, but evaluation marks
-that missing card as unsuccessful. Proposal completion still requires a successful
+A leading `{"presentation":"none"}` is still accepted and consumed. Selector
+problems degrade instead of interrupting the response: control syntax never
+reaches the answer, and the problem is recorded in the
+`assistant.presentation_issues` span attribute.
+
+- Malformed, truncated, duplicate-field or over-long selectors are withheld; the
+  answer continues as text.
+- Unknown, duplicate, choice or excess (more than three) snapshot IDs are dropped;
+  valid IDs in the same selector are still shown. Extra fields are ignored.
+- A selector glued to text without a newline, or followed by a literal `\n`, is
+  accepted.
+- A selector after answer text is withheld. Its cards are moved ahead of the text
+  when nothing has been shown yet (a held call), or via `answer_reset` for
+  `answer_reset_v1` clients; otherwise the cards are dropped.
+- An answer that merely begins with `{` but is not a selector is plain text.
+- When the user explicitly asks to show their plan, schedule, day or Tasks and the
+  answer omits a valid selector, the single displayable read made in this
+  response is shown. An explicit `{"presentation":"none"}` or several reads
+  disable this recovery.
+
+The study grader stays strict: selector problems and server-recovered cards earn
+no credit (`selector_report` in `assistant_presentation.py`). Proposal completion still requires a successful
 model terminal; acknowledgement, confirmation and mutation rules are unchanged.
 
 Android uses the approved Conversation layout with a dated inline card, three
 initial rows and expansion for longer plans. Retry appends an attempt. Idle time
 and exchange count do not end a conversation. Malformed or out-of-order card events cannot become completed
-context. Card-only answers require a valid selector and confirmed completion.
+context. Card-only answers require a valid selector and confirmed completion; an
+empty answer with no card or proposal still fails.
 
 The implementation handoff is in `docs/specs/assistant-redesign-handoff.md`.
 Live card-only generations omitted the original mandatory trailing newline.

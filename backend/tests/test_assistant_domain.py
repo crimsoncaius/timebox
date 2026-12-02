@@ -309,8 +309,10 @@ def test_proposal_tools_are_bound_only_with_the_capability(enabled):
     key, run = conversation()
     context = {"conversation_id": key, "run_id": run, "sent_at": utc_now(), "domain_proposals": enabled,
                "device_settings": {"focus_keep_awake": False}}
+    # Without the capability the proposal is rejected; a "confirm below" reply would then trip the #299 guard.
+    reply = "Confirm below." if enabled else "I can't change that setting from here."
     model = scripted(tool_call("propose_setting", {"setting": "focus_keep_awake", "enabled": True}),
-                     AIMessage(content="Confirm below.", response_metadata={"finish_reason": "stop"}))
+                     AIMessage(content=reply, response_metadata={"finish_reason": "stop"}))
     events = run_graph(model, context)
     kinds = [k for k, _ in events]
     assert ("domain_proposal" in kinds) == enabled
