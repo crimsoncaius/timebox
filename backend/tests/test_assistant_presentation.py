@@ -31,14 +31,32 @@ def test_prefix_all_chunk_boundaries():
 @pytest.mark.parametrize("wire", [
     '{"presentation":"none","presentation":"none"}\n',
     '{"presentation":"none","extra":1}\n', '{"presentation":"snapshot","snapshot_id":"other"}\n',
-    '{"presentation":"snapshot","snapshot_id":[]}\n', '{' + 'x' * 513,
-    '{"presentation":"none"}',
+    '{"presentation":"snapshot","snapshot_id":[]}\n',
+    '{"presentation":"' + 'x' * 600 + '\n', '{"presentation":"none"}\n',
 ])
-def test_bad_prefix_fails_without_visible_output(wire):
+def test_bad_prefix_degrades_without_visible_control_syntax(wire):
+    for split in range(0, len(wire) + 1, 7):
+        parser = PresentationParser({})
+        events = parser.feed(wire[:split]) + parser.feed(wire[split:] + "Answer") + parser.finish(successful_terminal=True)
+        assert events == [("text_delta", {"text": "Answer"})]
+        assert parser.issues or wire == '{"presentation":"none"}\n'
+
+
+def test_unterminated_header_without_text_shows_nothing():
     parser = PresentationParser({})
+    assert parser.feed('{"presentation":"snapshot","snapshot_id":') == []
     with pytest.raises(ValueError):
-        parser.feed(wire)
         parser.finish()
+    assert parser.finish(successful_terminal=True) == []
+    assert parser.issues
+
+
+def test_answer_beginning_with_a_brace_is_plain_text():
+    wire = '{' + 'x' * 513 + ' and {"action": "data"}'
+    for split in range(len(wire) + 1):
+        parser = PresentationParser({})
+        events = parser.feed(wire[:split]) + parser.feed(wire[split:]) + parser.finish(successful_terminal=True)
+        assert "".join(d["text"] for _, d in events) == wire and not parser.issues
 
 
 @pytest.mark.parametrize("wire", ["15", "Hello 世界\nMore text.", "\n  Plain text", "x" * 1024, "A set {one, two} and a brace {"])
@@ -51,15 +69,38 @@ def test_plain_text_at_every_chunk_boundary(wire):
 
 
 @pytest.mark.parametrize("prefix", ["", '{"presentation":"none"}\n'])
-@pytest.mark.parametrize("selector", ['{ "presentation" : "none"}', '{"presentation"}', '{"snapshot_id":"unknown"}'])
-def test_late_selector_is_rejected_at_every_chunk_boundary(prefix, selector):
-    wire = prefix + 'Answer\n' + selector
+@pytest.mark.parametrize("selector,tail", [('{ "presentation" : "none"}', " tail"), ('{"presentation"}', " tail"),
+                                           ('{"snapshot_id":"unknown"}', " tail"), ('{"presentation":"snap', "")])
+def test_late_selector_is_withheld_at_every_chunk_boundary(prefix, selector, tail):
+    wire = prefix + 'Answer\n' + selector + tail
     for split in range(len(wire) + 1):
         parser = PresentationParser({})
-        with pytest.raises(ValueError, match="precede answer"):
-            parser.feed(wire[:split])
-            parser.feed(wire[split:])
-            parser.finish(successful_terminal=True)
+        events = parser.feed(wire[:split]) + parser.feed(wire[split:]) + parser.finish(successful_terminal=True)
+        text = "".join(d["text"] for k, d in events if k == "text_delta")
+        assert all(k == "text_delta" for k, _ in events) and parser.issues
+        assert text == "Answer\n" + tail
+
+
+@pytest.mark.parametrize("live", [False, True])
+def test_late_valid_selector_moves_cards_ahead_of_text(live):
+    item = plan()
+    lead = "Here is the plan.\n"
+    wire = lead + json.dumps({"presentation": "snapshot", "snapshot_id": item["snapshot_id"]}) + "\nDone."
+    # Delivered at once (a held tool-capable call): cards can still lead.
+    parser = PresentationParser({item["snapshot_id"]: item}, can_reset=live)
+    events = parser.feed(wire) + parser.finish(successful_terminal=True)
+    assert events[0] == ("plan_card", item)
+    assert "".join(d["text"] for k, d in events if k == "text_delta") == lead + "\nDone."
+    # Streamed: text already went out, so only a resettable client gets the card.
+    parser = PresentationParser({item["snapshot_id"]: item}, can_reset=live)
+    events = parser.feed(lead) + parser.feed(wire[len(lead):]) + parser.finish(successful_terminal=True)
+    kinds = [k for k, _ in events]
+    if live:
+        assert kinds[:3] == ["text_delta", "answer_reset", "plan_card"]
+        after = events[kinds.index("answer_reset") + 1:]
+        assert "".join(d["text"] for k, d in after if k == "text_delta") == lead + "\nDone."
+    else:
+        assert "plan_card" not in kinds and "late presentation selector ignored" in parser.issues
 
 
 def test_terminal_only_card_waits_for_confirmed_success():
@@ -74,20 +115,36 @@ def test_terminal_only_card_waits_for_confirmed_success():
         assert parser.finish(successful_terminal=True) == []
 
 
-@pytest.mark.parametrize('wire', [
-    '{"presentation":"none"}',
-    '{"presentation":"snapshot","snapshot_id":"unknown"}',
-    '{"presentation":"snapshot","snapshot_id":"known"}Answer without newline',
-    '{"presentation":"snapshot","snapshot_id":"known","extra":true}',
-    '{"presentation":"snapshot","snapshot_id":"known","snapshot_id":"known"}',
-    '{"presentation":"snapshot","snapshot_id":',
+@pytest.mark.parametrize('wire,cards,text', [
+    ('{"presentation":"none"}', 0, ""),
+    ('{"presentation":"snapshot","snapshot_id":"unknown"}', 0, ""),
+    ('{"presentation":"snapshot","snapshot_id":"known"}Answer without newline', 1, "Answer without newline"),
+    ('{"presentation":"snapshot","snapshot_id":"known"}\\nLiteral escape', 1, "Literal escape"),
+    ('{"presentation":"snapshot","snapshot_id":"known","extra":true}', 1, ""),
+    ('{"presentation":"snapshots","snapshot_ids":["known","known","unknown"]}', 1, ""),
+    ('{"presentation":"snapshot","snapshot_id":"known","snapshot_id":"known"}', 0, ""),
+    ('{"presentation":"snapshot","snapshot_id":', 0, ""),
 ])
-def test_terminal_exception_does_not_relax_other_validation(wire):
+def test_terminal_selector_failures_degrade_and_keep_valid_references(wire, cards, text):
     item = plan()
     parser = PresentationParser({'known': item})
-    parser.feed(wire)
-    with pytest.raises(ValueError):
-        parser.finish(successful_terminal=True)
+    events = parser.feed(wire) + parser.finish(successful_terminal=True)
+    assert [k for k, _ in events].count("plan_card") == cards
+    assert "".join(d["text"] for k, d in events if k == "text_delta") == text
+
+
+@pytest.mark.parametrize("wire", ["Here is your day.", '{"presentation":"snapshot","snapshot_id":"unknown"}\nHere is your day.'])
+def test_omitted_selector_recovers_single_requested_card(wire):
+    item = plan()
+    parser = PresentationParser({item["snapshot_id"]: item})
+    parser.fallback_cards = lambda: [item["snapshot_id"]]
+    events = parser.feed(wire) + parser.finish(successful_terminal=True)
+    assert events == [("plan_card", item), ("text_delta", {"text": "Here is your day."})]
+    assert "omitted selector recovered" in parser.issues
+    # An explicit none-selector is respected.
+    parser = PresentationParser({item["snapshot_id"]: item})
+    parser.fallback_cards = lambda: [item["snapshot_id"]]
+    assert parser.feed('{"presentation":"none"}\nNo card.') == [("text_delta", {"text": "No card."})]
 
 
 @pytest.mark.parametrize('reason', ['stop', 'length', None])

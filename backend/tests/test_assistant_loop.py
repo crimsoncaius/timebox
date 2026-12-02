@@ -78,9 +78,12 @@ def test_multiple_cards_all_chunk_boundaries_and_duplicate_limit():
         parser = PresentationParser(snapshots)
         assert parser.feed(wire[:split]) + parser.feed(wire[split:]) == []
         assert parser.finish(successful_terminal=True) == [("plan_card", p) for p in reversed(plans)]
-    for keys in [[], list(snapshots) * 2, [next(iter(snapshots))] * 2, ["unknown"]]:
-        with pytest.raises(ValueError):
-            PresentationParser(snapshots).feed(json.dumps({"presentation": "snapshots", "snapshot_ids": keys}) + "\n")
+    first = next(iter(snapshots))
+    for keys, shown in [([], []), (list(snapshots) * 2, list(snapshots)), ([first] * 2, [first]), (["unknown"], [])]:
+        parser = PresentationParser(snapshots)
+        events = parser.feed(json.dumps({"presentation": "snapshots", "snapshot_ids": keys}) + "\n")
+        assert [v["snapshot_id"] for _, v in events] == shown
+        assert parser.issues
 
 
 @pytest.mark.parametrize("interrupted", [False, True])
