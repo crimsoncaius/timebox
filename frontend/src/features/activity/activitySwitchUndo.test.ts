@@ -84,3 +84,18 @@ it('rejects an earlier Start when the server cannot start from an earlier time',
   expect(await repository.command('start', 1, 'C', false, undefined, { at: '2026-09-10T10:30:00Z', targetId: null })).toBe(false)
   expect(repository.state.error).toMatch('Choose a valid time')
 })
+
+it('checks a correction against the latest local journal before saving', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(initial))))
+  const first = new ActivityRepository(localStorage, work => work())
+  const second = new ActivityRepository(localStorage, work => work())
+  await first.refresh()
+  await second.refresh()
+  vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('Offline') }))
+  expect(await first.correct('edit', a.id, { name: 'Changed in another tab' })).toBe(true)
+  expect(await second.correct('delete', a.id, {}, {
+    guard: snapshot => snapshot.records.some(row => row.id === a.id && row.name === a.name),
+  })).toBe(false)
+  expect(second.state.error).toContain('reviewed activity or Planned Block changed')
+  expect(second.state.snapshot?.records.find(row => row.id === a.id)?.name).toBe('Changed in another tab')
+})

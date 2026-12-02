@@ -47,7 +47,8 @@ describe('deriveProposal', () => {
     expect(deriveProposal(p, 4, snapshot([]), NOW, 'UTC').title).toBe('Gym/Run')
   })
   it('rejects malformed payloads', () => {
-    expect(() => parseTrackingProposal(payload({ schema_version: 2 }))).toThrow()
+    expect(() => parseTrackingProposal(payload({ schema_version: 3 }))).toThrow()
+    expect(() => parseTrackingProposal(payload({ schema_version: 2, action: 'backfill' }))).toThrow()
     expect(() => parseTrackingProposal(payload({ action: 'stop' }))).toThrow()
   })
 })
@@ -58,6 +59,35 @@ describe('TrackingProposalCard', () => {
     fake.repo = fakeActivityRepository(snapshot([block(1, '2026-10-23T11:00:00Z', null)]), NOW)
   })
   const show = (p = proposal()) => render(<MemoryRouter><TrackingProposalCard proposal={p} /></MemoryRouter>)
+
+  it('records a closed interval with its Task and adopted Planned Block through the journal', async () => {
+    const start = '2026-10-23T10:00:00Z', end = '2026-10-23T10:30:00Z'
+    const task = { id: 7, title: 'Workout' }
+    const plan = { id: 30, task_type_id: 2, task_id: task.id, name: null, note: null, start_at: start, end_at: end }
+    fake.repo.publish(snapshot([], { plans: [plan] }))
+    show(proposal({ schema_version: 2, action: 'backfill', start, end, task, note: 'Stretching', note_mode: 'replace',
+      planned_block: { ...plan, task_type: { id: 2, path: 'Gym' }, task } }))
+    expect(screen.getByText('Linked to Workout')).toBeVisible()
+    await userEvent.click(screen.getByRole('button', { name: 'Record' }))
+    expect(fake.repo.correct).toHaveBeenCalledWith('add', null,
+      expect.objectContaining({ start_at: start, end_at: end, task_id: 7, planned_block_id: 30, note: 'Stretching' }),
+      expect.objectContaining({ guard: expect.any(Function) }))
+    expect(await screen.findByRole('heading', { name: 'Recorded' })).toBeVisible()
+  })
+
+  it('rejects a changed target and previews splits without offering confirmation', () => {
+    const saved = block(5, '2026-10-23T10:00:00.000123Z', '2026-10-23T10:30:00Z', 1, 'Writing')
+    const target = { ...saved, task_type: { id: 1, path: 'Work' } }
+    fake.repo.publish(snapshot([{ ...saved, start_at: '2026-10-23T10:00:00.000124Z' }]))
+    const edit = show(proposal({ schema_version: 2, action: 'edit', task_types: [], target, block_name: 'Draft' }))
+    expect(screen.getByText('This Actual Block changed since the proposal.')).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull()
+    edit.unmount()
+    fake.repo.publish(snapshot([saved]))
+    show(proposal({ schema_version: 2, action: 'split', task_types: [], target, at: '2026-10-23T10:15:00Z' }))
+    expect(screen.getByText('Split at 10:15')).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Split' })).toBeNull()
+  })
 
   it('confirms a switch through the activity journal with the observed target and follows the new record', async () => {
     const user = userEvent.setup()
