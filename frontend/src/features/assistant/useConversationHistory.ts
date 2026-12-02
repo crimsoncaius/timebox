@@ -1,3 +1,4 @@
+import type { TrackingProposal } from './trackingProposal'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { fetchJson, fetchVoid } from '../../lib/api/client'
 
@@ -47,8 +48,8 @@ export type Exchange = {
   question: string
   answer: string
   error?: string
-  task?: boolean
-  tracking?: boolean
+  taskOperation?: string
+  tracking?: TrackingProposal
   cards?: SavedCard[]
   saved?: SavedAttempt
 }

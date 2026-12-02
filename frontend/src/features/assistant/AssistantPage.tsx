@@ -8,9 +8,15 @@ import { QuickFailures } from './QuickFailures'
 import { ConversationHistory, SavedProposalStates, SavedReadCards } from './ConversationHistory'
 import { useConversationHistory, type Exchange } from './useConversationHistory'
 import { getActivityRepository } from '../activity/activityRepository'
+import { TrackingProposalCard } from './TrackingProposalCard'
+import { parseTrackingProposal, type TrackingProposal } from './trackingProposal'
+import { TaskProposalCard } from './TaskProposalCard'
+import { TaskProposalStore } from './taskProposals'
+import { ReviewCorrectionDialog } from './ReviewCorrectionDialog'
+import type { ReviewRow } from './reviewRows'
+import { ReviewDetailsDialog } from './ReviewDetailsDialog'
 
-type RecordData = { id: number; name: string | null; task_type_id: number; task_type: { name: string }; start_at: string; end_at: string | null }
-type Review = { id: number; revision: string; record: RecordData | null; reviewed: boolean; changed_since_review: boolean; receipt: { question: string; action: string; record: RecordData } }
+type Review = ReviewRow
 type Page = { items: Review[]; next_before: number | null; unchecked_count: number; timezone: string; task_types: { id: number; name: string }[] }
 const post = (body: unknown): RequestInit => ({ method: 'POST', body: JSON.stringify(body) })
 const message = (error: unknown) => error instanceof Error ? error.message : 'Could not connect. Please try again.'
@@ -37,6 +43,7 @@ function Conversation() {
   const { current: conversation, previous } = history
   const composerBlocked = busy || history.loading || history.closed || history.running || history.restoreFailed
   const abort = useRef<AbortController | null>(null)
+  const tasks = useRef(new TaskProposalStore()).current
   useEffect(() => () => abort.current?.abort(), [])
   function update(run: string, change: Partial<Exchange> | ((e: Exchange) => Partial<Exchange>)) {
     setExchanges(all => all.map(e => e.run === run ? { ...e, ...(typeof change === 'function' ? change(e) : change) } : e))
@@ -51,6 +58,7 @@ function Conversation() {
         await fetchVoid(`/assistant/conversations/${conversation.current}/runs/${received}/ack`, post({}))
         previous.current = previous.current.slice(1)
       }
+      tasks.beforeSend()
       const controller = new AbortController(); abort.current = controller
       const response = await fetch(`${import.meta.env.VITE_API_BASE_URL || '/api'}/assistant/conversations/${conversation.current}/messages`, {
         ...post({ run_id: run, message: question, tracking_mode: 'confirm' }), signal: AbortSignal.any([controller.signal, AbortSignal.timeout(135000)]), headers: { 'Content-Type': 'application/json', ...protocolHeaders() },
@@ -71,15 +79,16 @@ function Conversation() {
           if (data.run_id !== run || data.sequence !== ++sequence) throw new Error('Response interrupted. Please send a new message.')
           if (kind === 'text_delta') update(run, e => ({ answer: e.answer + data.text }))
           if (kind === 'plan_card' || kind === 'task_card') update(run, e => ({ cards: [...(e.cards ?? []), data] }))
-          if (kind === 'tracking_proposal') update(run, { tracking: true })
-          if (kind === 'task_proposal') update(run, { task: true })
+          if (kind === 'tracking_proposal') update(run, { tracking: parseTrackingProposal(data) })
+          if (kind === 'task_proposal') update(run, { taskOperation: tasks.add(data, conversation.current!, run).operation_id })
           if (kind === 'failed' || kind === 'stopped') throw new Error(data.message || 'Response stopped. Please send a new message.')
           if (kind === 'completed') completed = true
         }
       }
       if (!completed) throw new Error('Connection lost. Please send a new message.')
       previous.current = [run]
-    } catch (error) { update(run, { error: message(error) }) }
+      tasks.complete(run)
+    } catch (error) { tasks.fail(run); update(run, { error: message(error) }) }
     finally { setBusy(false); abort.current = null }
   }
   return <div className="assistant-conversation">
@@ -99,8 +108,8 @@ function Conversation() {
       {e.saved && <SavedProposalStates attempt={e.saved} />}
       {e.cards?.length ? <SavedReadCards cards={e.cards} /> : null}
       <p className="assistant-answer">{e.answer}</p>
-      {e.tracking && <p>Tracking changes need confirmation. Use the Android Assistant to request and confirm this activity change.</p>}
-      {e.task && <p>Task changes still need confirmation. Use the Android Assistant to request and confirm this task change.</p>}
+      {e.tracking && <TrackingProposalCard proposal={e.tracking} />}
+      {e.taskOperation && <TaskProposalCard store={tasks} operationId={e.taskOperation} conversationBusy={busy} />}
       {e.error && <p role="alert">{e.error}</p>}
     </article>)}</div>
     <form onSubmit={e => { e.preventDefault(); void send() }} className="assistant-composer">
@@ -113,7 +122,7 @@ function Conversation() {
 function Reviews() {
   const [page, setPage] = useState<Page | null>(null), [rows, setRows] = useState<Review[]>([])
   const [reviewed, setReviewed] = useState(false), [selected, setSelected] = useState<Set<number>>(new Set())
-  const [busy, setBusy] = useState(false), [error, setError] = useState(''), [edit, setEdit] = useState<Review | null>(null)
+  const [busy, setBusy] = useState(false), [error, setError] = useState(''), [edit, setEdit] = useState<Review | null>(null), [details, setDetails] = useState<Review | null>(null)
   const requestId = useRef(0)
   const load = useCallback(async (more = false, history = false, before: number | null = null) => {
     const id = ++requestId.current
@@ -146,36 +155,10 @@ function Reviews() {
       <div><blockquote>“{row.receipt.question}”</blockquote><h3><span>{row.receipt.action}</span> {record.name || record.task_type.name}</h3><p>{record.task_type.name} · {time(record.start_at)} → {time(record.end_at)}</p>
       {!row.record && <p>This activity was removed or split. Inspect it in Day.</p>}{row.changed_since_review && <p>Changed since you reviewed it.</p>}
       <details><summary>Originally recorded</summary><p>{row.receipt.record.name || row.receipt.record.task_type.name} · {time(row.receipt.record.start_at)} → {row.receipt.record.end_at ? time(row.receipt.record.end_at) : 'Running when recorded'}</p></details>
-      <div className="assistant-row-actions"><button disabled={!row.record || busy} onClick={() => setEdit(row)}>Correct</button><Link to={`/day/${new Intl.DateTimeFormat('en-CA', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(record.start_at))}`}>Open day →</Link></div></div>
+      <div className="assistant-row-actions"><button onClick={() => setDetails(row)}>Details</button><button disabled={!row.record || busy} onClick={() => setEdit(row)}>Correct</button><Link to={`/day/${new Intl.DateTimeFormat('en-CA', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(record.start_at))}`}>Open day →</Link></div></div>
     </article> })}
     {page?.next_before && <button disabled={busy} onClick={() => void load(true, reviewed, page.next_before)}>Earlier activity</button>}
-    {edit && page && <Correction key={edit.id} row={edit} types={page.task_types} onClose={() => setEdit(null)} onSaved={() => { setEdit(null); void load(false, reviewed) }} />}
+    {details && <ReviewDetailsDialog key={details.id} row={details} zone={zone} canAdjust={!busy} onClose={() => setDetails(null)} onAdjust={() => { setDetails(null); setEdit(details) }} />}
+    {edit && page && <ReviewCorrectionDialog key={edit.id} row={edit} types={page.task_types} timezone={zone} onClose={() => setEdit(null)} onSaved={() => { setEdit(null); void load(false, reviewed) }} />}
   </section>
-}
-
-function localInput(value: string) { const d = new Date(value); return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16) }
-function Correction({ row, types, onClose, onSaved }: { row: Review; types: Page['task_types']; onClose: () => void; onSaved: () => void }) {
-  const record = row.record!
-  const [name, setName] = useState(record.name || ''), [type, setType] = useState(record.task_type_id)
-  const [start, setStart] = useState(localInput(record.start_at)), [end, setEnd] = useState(record.end_at ? localInput(record.end_at) : '')
-  const [busy, setBusy] = useState(false), [error, setError] = useState('')
-  const dialog = useRef<HTMLDialogElement>(null), pending = useRef<{ fields: string; body: unknown } | null>(null)
-  useEffect(() => { dialog.current?.showModal() }, [])
-  async function save() {
-    setBusy(true); setError('')
-    try {
-      const fields = JSON.stringify([name, type, start, end])
-      if (pending.current?.fields !== fields) pending.current = { fields, body: { operation_id: crypto.randomUUID(), revision: row.revision, name: name || null, task_type_id: type,
-        start_at: start === localInput(record.start_at) ? record.start_at : new Date(start).toISOString(), end_at: record.end_at ? end === localInput(record.end_at) ? record.end_at : new Date(end).toISOString() : null } }
-      await fetchJson(`/assistant/reviews/${row.id}/correct`, post(pending.current.body)); void getActivityRepository().refresh(); onSaved()
-    } catch (e) { setError(message(e)) } finally { setBusy(false) }
-  }
-  return <dialog ref={dialog} onCancel={e => { if (busy) e.preventDefault(); else onClose() }} className="assistant-dialog"><form onSubmit={e => { e.preventDefault(); void save() }}>
-    <h2>Correct activity</h2><p>Times in your device’s timezone ({Intl.DateTimeFormat().resolvedOptions().timeZone}).</p>
-    <label>Name<input maxLength={500} disabled={busy} value={name} onChange={e => setName(e.target.value)} /></label>
-    <label>Task Type<select disabled={busy} value={type} onChange={e => setType(Number(e.target.value))}>{types.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}</select></label>
-    <label>Start<input disabled={busy} required type="datetime-local" value={start} onChange={e => setStart(e.target.value)} /></label>
-    {record.end_at && <label>End<input disabled={busy} required type="datetime-local" value={end} onChange={e => setEnd(e.target.value)} /></label>}
-    {error && <p role="alert">{error}</p>}<footer><button type="button" disabled={busy} onClick={onClose}>Cancel</button><button disabled={busy} type="submit">{busy ? 'Saving…' : 'Save correction'}</button></footer>
-  </form></dialog>
 }
