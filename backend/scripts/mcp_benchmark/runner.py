@@ -113,7 +113,7 @@ class ClaudeCodeAgent(CliAgent):
 
     def __init__(self, model, mcp_url, workdir, transcript):
         super().__init__(model, mcp_url, workdir, transcript)
-        self.config = transcript.with_suffix(".mcp.json")
+        self.config = transcript.with_suffix(".mcp.json").resolve()  # the CLI runs from another directory
         self.config.write_text(json.dumps({"mcpServers": {"timebox": {"type": "http", "url": mcp_url}}}))
 
     def command(self, text: str) -> list[str]:

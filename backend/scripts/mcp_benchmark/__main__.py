@@ -176,7 +176,7 @@ def run_models(args, parser) -> int:
     template = build_template(anchor)
     tools = catalog()
     stamp = dt.datetime.now().strftime("%Y%m%dT%H%M%S")
-    run_dir = Path(args.resume) if args.resume else ARTIFACTS / "runs" / f"{stamp}-{args.host}-{args.model}"
+    run_dir = Path(args.resume).resolve() if args.resume else ARTIFACTS / "runs" / f"{stamp}-{args.host}-{args.model}"
     meta = {
         "host": args.host, "model": args.model, "anchor": anchor.instant.isoformat(), "splits": splits,
         "trials": args.trials, "cases": [case["id"] for case in cases], "harness": git_state(),

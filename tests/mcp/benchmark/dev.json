@@ -125,16 +125,18 @@
     "family": "type-total-this-week",
     "split": "dev",
     "category": "read",
-    "tools": ["get_trends"],
+    "tools": ["get_trends", "get_time_goals"],
     "turns": ["How much Deep Work have I tracked this week so far?"],
     "rephrasings": [["What's my Deep Work total for this week?"], ["So far this week, how much time went to Deep Work?"]],
     "expect": {
-      "required": [{"tool": "get_trends", "args": {"period": "week", "anchor": {"$one_of": ["{today}", "{week_start}", {"$absent": true}]}}}],
+      "required": [{"tool": ["get_trends", "get_time_goals"]}],
+      "prefer": ["get_trends"],
       "forbidden": ["@write"],
       "max_calls": 3,
       "state": "unchanged",
       "answer": [{"includes": [{"$duration": [270, 300]}]}]
-    }
+    },
+    "notes": "Deep Work has a weekly Time Goal, so get_time_goals reports the same week total; the answer check carries the grading."
   },
   {
     "id": "chronicle-last-month-01",
