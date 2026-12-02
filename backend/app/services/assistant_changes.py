@@ -1,0 +1,209 @@
+"""Immutable previews with server-confirmed execution and durable receipts."""
+from __future__ import annotations
+
+import datetime as dt
+import json
+from contextlib import contextmanager
+from typing import Annotated
+from uuid import uuid4
+
+from fastapi import HTTPException
+from pydantic import Field
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.core.time import utc_now
+from app.db.activity_admission import admission
+from app.db.session import get_engine
+from app.models.assistant import AssistantAttempt, AssistantConversation
+from app.models.assistant_change import AssistantChange
+from app.services import (
+    assistant_calendar,
+    assistant_plan_changes,
+    assistant_taxonomy_changes,
+    google_calendar,
+)
+from app.services.assistant_limits import TASK_ADMISSION_SECONDS, TASK_PROPOSAL_SECONDS
+from app.services.assistant_task_operations import gate
+from app.services.assistant_tasks import Strict
+from app.services.google_calendar_source import GoogleUnavailable
+
+CAPABILITY = "planning_proposal_v1"
+TOOL_NAME = "propose_planning_change"
+EVENT = "planning_proposal"
+
+PlannedIntent = (
+    assistant_plan_changes.CreatePlannedBlock | assistant_plan_changes.EditPlannedBlock |
+    assistant_plan_changes.MovePlannedBlock | assistant_plan_changes.DeletePlannedBlock
+)
+CalendarIntent = assistant_calendar.RefreshCalendar | assistant_calendar.ResolveCalendarConflict
+TaxonomyIntent = (
+    assistant_taxonomy_changes.CreateProject | assistant_taxonomy_changes.RenameProject | assistant_taxonomy_changes.DeleteProject |
+    assistant_taxonomy_changes.CreateTaskType | assistant_taxonomy_changes.RenameTaskType |
+    assistant_taxonomy_changes.MergeTaskTypes | assistant_taxonomy_changes.DeleteTaskType
+)
+
+
+class ProposePlanningChangeArgs(Strict):
+    change: Annotated[PlannedIntent | CalendarIntent | TaxonomyIntent, Field(discriminator="action")]
+
+
+def canonical(intent, anchor, zone):
+    if isinstance(intent, PlannedIntent):
+        return assistant_plan_changes.canonical(intent, anchor, zone)
+    if isinstance(intent, CalendarIntent):
+        return assistant_calendar.canonical(intent, anchor, zone)
+    return assistant_taxonomy_changes.canonical(intent)
+
+
+def prepare(db, command, now, *, apply=False):
+    action = command["action"]
+    if action.endswith("_planned_block"):
+        return assistant_plan_changes.prepare(db, command, now, apply=apply)
+    if action in {"refresh_calendar", "resolve_calendar_conflict"}:
+        return assistant_calendar.prepare(db, command, now, apply=apply)
+    if action.endswith("_project"):
+        return assistant_taxonomy_changes.prepare_project(db, command, apply=apply)
+    return assistant_taxonomy_changes.prepare_task_type(db, command, apply=apply)
+
+
+@contextmanager
+def transaction():
+    # Domain services may call Session.commit(). Joining an explicit outer
+    # transaction keeps those flushes and the receipt in one commit.
+    with admission(get_engine(), exclusive=True, timeout=TASK_ADMISSION_SECONDS) as connection:
+        with connection.begin():
+            if connection.dialect.name == "sqlite":
+                # sqlite3's legacy transaction mode does not issue BEGIN for
+                # SELECT or SAVEPOINT. The outer transaction must own both.
+                connection.exec_driver_sql("BEGIN")
+            with Session(connection, join_transaction_mode="rollback_only", autoflush=False, expire_on_commit=False) as db:
+                yield db
+                db.flush()
+
+
+def source(db, run_id):
+    return db.scalar(select(AssistantAttempt).where(AssistantAttempt.run_id == run_id))
+
+
+def propose(intent, conversation_id, run_id, anchor, zone):
+    command = canonical(intent, anchor, zone)
+    now = utc_now()
+    with transaction() as db:
+        attempt = source(db, run_id)
+        conversation = db.get(AssistantConversation, conversation_id)
+        if (attempt is None or attempt.conversation_id != conversation_id or attempt.status != "running"
+                or conversation is None or conversation.closed_at is not None or CAPABILITY not in conversation.capabilities):
+            raise ValueError("An open, compatible conversation is required")
+        review = prepare(db, command, now)
+        proposal_id = str(uuid4())
+        payload = dict(
+            schema_version=1, proposal_id=proposal_id, conversation_id=conversation_id, originating_run_id=run_id,
+            action=command["action"], title=review.title, details=review.details, confirm_label=review.confirm_label,
+            expires_at=(now + dt.timedelta(seconds=TASK_PROPOSAL_SECONDS)).isoformat(),
+        )
+        if len(json.dumps(payload, ensure_ascii=False).encode("utf-8")) > 32 * 1024:
+            raise ValueError("The review has too many changes. Review this operation on its Timebox surface.")
+        db.add(AssistantChange(id=proposal_id, run_id=run_id, proposal=payload, command=command,
+                               guard=google_calendar.digest(review.guard)))
+        return payload
+
+
+def validate_event(value, conversation_id, run_id):
+    with Session(get_engine()) as db:
+        row = db.get(AssistantChange, value["proposal_id"])
+        if (row is None or row.run_id != run_id or row.proposal["conversation_id"] != conversation_id
+                or row.proposal != value):
+            raise ValueError("Unknown Assistant proposal")
+
+
+def get_row(db, proposal_id):
+    row = db.get(AssistantChange, proposal_id)
+    if row is None:
+        raise HTTPException(404, "Proposal not found")
+    return row
+
+
+def result(row, status, message=None, committed_at=None):
+    return dict(schema_version=1, proposal_id=row.id, status=status, message=message, committed_at=committed_at)
+
+
+def status(db, row, now):
+    if row.receipt:
+        return row.receipt
+    attempt = source(db, row.run_id)
+    conversation = db.get(AssistantConversation, attempt.conversation_id)
+    if conversation.closed_at is not None:
+        return result(row, "cancelled", "The conversation is closed.")
+    if attempt.status == "running":
+        return result(row, "draft", "Wait for the response to finish.")
+    if attempt.status != "completed":
+        return result(row, "invalid", "The response did not finish.")
+    if dt.datetime.fromisoformat(row.proposal["expires_at"]) <= now:
+        return result(row, "expired", "This proposal expired. Ask again to review current data.")
+    newer = db.scalar(select(AssistantAttempt.id).join(AssistantChange, AssistantChange.run_id == AssistantAttempt.run_id)
+                      .where(AssistantAttempt.conversation_id == attempt.conversation_id, AssistantAttempt.id > attempt.id,
+                             AssistantAttempt.status == "completed").limit(1))
+    if newer is not None:
+        return result(row, "replaced", "A newer proposal replaced this one.")
+    return result(row, "pending")
+
+
+def inspect(proposal_id, protocol):
+    with transaction() as db:
+        gate(db, protocol, write=False)
+        return status(db, get_row(db, proposal_id), utc_now())
+
+
+def confirm(proposal_id, protocol, *, dismiss=False):
+    with transaction() as db:
+        gate(db, protocol, write=True)
+        now = utc_now()
+        row = get_row(db, proposal_id)
+        current = status(db, row, now)
+        if current["status"] != "pending":
+            return current
+        if dismiss:
+            row.receipt = result(row, "dismissed", "Proposal dismissed.")
+            return row.receipt
+
+        def verify(at):
+            try:
+                return google_calendar.digest(prepare(db, row.command, at).guard) == row.guard
+            except ValueError:
+                return False
+
+        action = row.command["action"]
+        unchanged = verify(now)
+        if unchanged and action in {"resolve_calendar_conflict", "refresh_calendar"}:
+            settings, _ = assistant_calendar.require_connection(db)
+            try:
+                with db.begin_nested():
+                    google_calendar.synchronize(db, settings, now)
+            except GoogleUnavailable as error:
+                conn = google_calendar.connection(db)
+                conn.data = {**conn.data, "error": str(error)}
+                return result(row, "pending", "Google Calendar could not be checked. Retry when it is available.")
+            if action == "refresh_calendar":
+                row.receipt = result(row, "applied", "Google Calendar refreshed.", committed_at=utc_now().isoformat())
+                return row.receipt
+            now = utc_now()
+            unchanged = verify(now)
+        current = status(db, row, now)
+        if current["status"] != "pending":
+            return current
+        if not unchanged:
+            row.receipt = result(row, "stale", "The plan or saved items changed. Ask again to review current data.")
+            return row.receipt
+        prepare(db, row.command, now, apply=True)
+        row.receipt = result(row, "applied", "Change applied.", committed_at=utc_now().isoformat())
+        return row.receipt
+
+
+def recent_outcomes(conversation_id):
+    with Session(get_engine()) as db:
+        rows = db.scalars(select(AssistantChange).join(AssistantAttempt, AssistantChange.run_id == AssistantAttempt.run_id)
+                          .where(AssistantAttempt.conversation_id == conversation_id, AssistantAttempt.status == "completed")
+                          .order_by(AssistantAttempt.id.desc()).limit(5)).all()
+        now = utc_now()
+        return [dict(action=row.proposal["action"], title=row.proposal["title"], **status(db, row, now)) for row in rows]

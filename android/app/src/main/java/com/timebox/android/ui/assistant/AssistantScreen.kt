@@ -59,6 +59,9 @@ fun AssistantScreen(
     LaunchedEffect(state.exchanges.lastOrNull()?.trackingResult) {
         if (state.exchanges.lastOrNull()?.trackingResult?.get("status")?.jsonPrimitive?.content == "recorded") application.activityRepository.refresh()
     }
+    LaunchedEffect(state.planningChanges.filterValues { it.status == "applied" }.keys) {
+        if (state.planningChanges.values.any { it.status == "applied" }) application.activityRepository.refresh()
+    }
     val recovery = controller.taskRecovery
     val recoveryState by (recovery?.state ?: remember { kotlinx.coroutines.flow.MutableStateFlow(TaskRecoveryState()) }).collectAsState()
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
@@ -134,6 +137,11 @@ fun AssistantScreen(
                         Text("Assistant", style = TimeboxTheme.type.bodySmall, color = colors.onVariant)
                     }
                     if (!exchange.reviewLater) exchange.proposal?.let { proposal -> tracking?.Card(proposal) }
+                    exchange.planningProposal?.let { proposal ->
+                        PlanningProposalCard(proposal, state.planningChanges[proposal.id] ?: PlanningProposalState(), exchange.status) {
+                            controller.planningAction(proposal, it)
+                        }
+                    }
                     if (exchange.reviewLater && (exchange.proposal != null || exchange.trackingResult != null)) {
                         val result = exchange.trackingResult
                         Text(if (result?.get("status")?.jsonPrimitive?.content == "recorded")

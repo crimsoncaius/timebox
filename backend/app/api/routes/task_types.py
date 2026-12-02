@@ -86,20 +86,10 @@ def delete_task_type(
             detail="Cannot use cascade_blocks and migrate_blocks_to together",
         )
     try:
-        from app.services import recurrence_service
-        row = task_type_service.get_task_type(db, task_type_id)
-        if row is not None and row.name == "unspecified":
-            raise ValueError("The unspecified task type cannot be deleted")
-        task_count = battle_plan_service.task_type_counts(db).get(task_type_id, 0)
-        template_count = recurrence_service.template_type_counts(db).get(task_type_id, 0)
-        if (task_count or template_count) and not clear_task_references:
-            raise ValueError("TASK_TYPE_USED_BY_TASKS")
-        if clear_task_references:
-            battle_plan_service.clear_task_type_references(db, task_type_id)
-            recurrence_service.clear_template_type_references(db, task_type_id)
-        task_type_service.delete_task_type(
+        task_type_service.delete_with_reference_resolution(
             db,
             task_type_id,
+            clear_task_references=clear_task_references,
             cascade_blocks=cascade_blocks,
             migrate_blocks_to=migrate_blocks_to,
             migrate_goals_to=migrate_goals_to,

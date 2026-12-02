@@ -33,6 +33,7 @@ interface AssistantTransport {
     suspend fun create(previousConversation: String?): String = create()
     val supportsActivityCards: Boolean get() = false
     val supportsTrackingProposals: Boolean get() = false
+    val supportsPlanningProposals: Boolean get() = false
     suspend fun taskReview(id: String): TaskChangeProposal = error("Task review unavailable")
     suspend fun taskStatus(operation: String): TaskOperationResult? = error("Task status unavailable")
     suspend fun keepTask(id: String): TaskOperationResult? = error("Task recovery unavailable")
@@ -50,6 +51,8 @@ class HttpAssistantTransport(private val settings: AppSettings) : AssistantTrans
     override var supportsTrackingProposals: Boolean = false
         private set
     override var supportsActivityCards: Boolean = false
+        private set
+    override var supportsPlanningProposals: Boolean = false
         private set
     private val client = OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS).callTimeout(130, TimeUnit.SECONDS)
@@ -108,13 +111,14 @@ class HttpAssistantTransport(private val settings: AppSettings) : AssistantTrans
     override suspend fun create(): String = create(null)
     override suspend fun create(previousConversation: String?): String = kotlinx.coroutines.withContext(Dispatchers.IO) { execute(request("conversations", body = buildJsonObject {
         previousConversation?.let { put("previous_conversation_id", it) }
-        putJsonArray("capabilities") { add("activity_cards_v1"); add("tracking_proposal_v1") }
+        putJsonArray("capabilities") { add("activity_cards_v1"); add("tracking_proposal_v1"); add("planning_proposal_v1") }
     })).use {
         check(it)
         val result = ApiFactory.json.parseToJsonElement(it.body!!.string()).jsonObject
         val granted = result["capabilities"]?.jsonArray?.map { value -> value.jsonPrimitive.content }.orEmpty()
         supportsActivityCards = "activity_cards_v1" in granted
         supportsTrackingProposals = "tracking_proposal_v1" in granted
+        supportsPlanningProposals = "planning_proposal_v1" in granted
         result.getValue("conversation_id").jsonPrimitive.content
     } }
     override suspend fun delete(conversation: String) = kotlinx.coroutines.withContext(Dispatchers.IO) { execute(request("conversations/$conversation", "DELETE")).use(::check) }

@@ -4,7 +4,7 @@ import kotlinx.serialization.json.*
 import java.time.*
 
 data class AssistantBlock(val lane: String, val start: Instant, val end: Instant, val running: Boolean,
-    val minutes: Int, val minutesInDate: Int, val title: String, val taskType: String)
+    val minutes: Int, val minutesInDate: Int, val title: String, val taskType: String, val googleCalendar: String? = null)
 data class AssistantType(val path: String, val planned: Double, val actual: Double)
 
 /** Display data only: descriptions and Supporting Notes never enter the card model. */
@@ -37,8 +37,11 @@ data class AssistantCard(val id: String, val date: LocalDate, val endDate: Local
                 val minutes = row.getValue("duration_minutes").jsonPrimitive.int.also { check(it >= 0) }
                 val inDate = row.getValue("minutes_in_date").jsonPrimitive.int.also { check(it in 0..minutes) }
                 val type = row.text("task_type")
+                val google = row["google_calendar"]?.takeUnless { it == JsonNull }?.jsonObject?.let { source ->
+                    source.optional("calendar")?.let { "Google Calendar · $it" } ?: "Google Calendar"
+                }
                 AssistantBlock(blockLane, start, finish, row.getValue("running").jsonPrimitive.boolean, minutes, inDate,
-                    row.optional("name")?.takeIf { it.isNotBlank() } ?: row.optional("task_title")?.takeIf { it.isNotBlank() } ?: type, type)
+                    row.optional("name")?.takeIf { it.isNotBlank() } ?: row.optional("task_title")?.takeIf { it.isNotBlank() } ?: type, type, google)
             } else emptyList()
             // Bucketed reads still present totals. Hierarchy rows already include descendants;
             // sum periods of each path, never sum children into an existing parent again.

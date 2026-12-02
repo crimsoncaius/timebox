@@ -112,6 +112,63 @@ explicit request (including follow-ups), treats text as untrusted data, and keep
 it out of card/textual-schedule rendering. Included text goes to the provider,
 retained snapshots and Phoenix traces, as described in ADR 0018.
 
+## Day Planning, Google Calendar, Projects, and Task Types
+
+The Planned Block rows from `read_activity` may include `google_calendar`
+with `occurrence_id`, a calendar display name, and a `frozen` flag.
+`read_google_calendar` reads stored state only. It reports connection and
+sync status, selected calendar names, and paged Calendar Import Conflicts and
+Excluded Calendar Occurrences. Omit the date for upcoming notices or give an
+ISO date in the Reporting Time Zone to include expired conflicts on that Day.
+Calendar reads are retained as schema 5 snapshots for text answers. They do
+not contain credentials, Supporting Notes, or Google event descriptions.
+
+`propose_planning_change` prepares one Assistant Planning Proposal per response.
+Planned Blocks can be created, moved, resized, renamed, linked or unlinked,
+or deleted. Proposals can set, clear, or append to a Supporting Note.
+Ordinary intervals use the Day service's
+one-minute minimum and overlap rules. A whole move preserves the elapsed
+duration and seconds of an exact Planned Block. Linking uses the existing Task
+lifecycle rules and clears Ready to Plan when applicable. Google owns imported
+names and times. Deleting a future Google-linked Planned Block excludes that
+occurrence at its current interval.
+
+A Calendar Import Conflict can be resolved by leaving the meeting out or by
+reviewing each blocking Planned Block and competing occurrence before making
+room. The server rechecks Google before applying the confirmed edits. A refresh
+proposal reconciles the selected calendars after confirmation. Started plans
+follow the freeze rules in ADR 0021.
+
+Projects can be created, renamed, or deleted with their assigned Battle Plan
+Tasks. Task Types can be created, renamed or reparented by full path, merged into
+an existing branch, or deleted. Type deletion requires explicit handling of
+references and honors the existing activity journal and Time Goal restrictions.
+The review identifies Block, Task, and Recurring Task Series effects.
+
+### Proposal protocol
+
+Request `planning_proposal_v1` when creating the conversation. The
+`planning_proposal` SSE event uses the common `run_id` and `sequence`
+envelope. Its fields are `schema_version: 1`, `proposal_id`,
+`conversation_id`, `originating_run_id`, `expires_at` (ISO instant),
+`action`, `title`, `details` (ordered strings), and `confirm_label`.
+Render the review and wait for the stream's `completed` event before enabling
+confirmation. A new Supporting Note can appear in this review. Existing
+Supporting Notes stay private unless explicitly requested through a read.
+
+`POST /assistant/planning-proposals/{proposal_id}/confirm` and
+`POST /assistant/planning-proposals/{proposal_id}/dismiss` accept an empty
+body. `GET /assistant/planning-proposals/{proposal_id}` checks the outcome.
+All three return `schema_version: 1`, `proposal_id`, `status`, `message`
+and `committed_at` (present as an instant for `applied`). Status is one of
+`draft`, `pending`, `applied`, `stale`, `dismissed`, `cancelled`,
+`expired`, `replaced`, or `invalid`. A lost reply can be checked or
+confirmed again using the same proposal identity. An applied receipt survives
+backend restarts. Android checks from the active conversation.
+
+Deploy migration `046_stream_F_assistant_changes` before enabling this
+capability. See [ADR 0023](adr/0023-assistant-planning-proposals-use-server-confirmation.md).
+
 ## Run
 
 From the repository root, start local Phoenix:

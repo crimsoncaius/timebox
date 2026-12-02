@@ -169,6 +169,29 @@ def _touch_days(db: Session, day_ids: list[int]) -> None:
     db.execute(update(Day).where(Day.id.in_(day_ids)).values(updated_at=now))
 
 
+def delete_with_reference_resolution(
+    db: Session, task_type_id: int, *, clear_task_references: bool,
+    cascade_blocks: bool, migrate_blocks_to: int | None,
+    migrate_goals_to: int | None = None, delete_goals: bool = False,
+) -> None:
+    from app.services import battle_plan_service, recurrence_service
+
+    row = get_task_type(db, task_type_id)
+    if row is not None and row.name == UNSPECIFIED_TASK_TYPE:
+        raise ValueError("The unspecified task type cannot be deleted")
+    task_count = battle_plan_service.task_type_counts(db).get(task_type_id, 0)
+    template_count = recurrence_service.template_type_counts(db).get(task_type_id, 0)
+    if (task_count or template_count) and not clear_task_references:
+        raise ValueError("TASK_TYPE_USED_BY_TASKS")
+    if clear_task_references:
+        battle_plan_service.clear_task_type_references(db, task_type_id)
+        recurrence_service.clear_template_type_references(db, task_type_id)
+    delete_task_type(
+        db, task_type_id, cascade_blocks=cascade_blocks, migrate_blocks_to=migrate_blocks_to,
+        migrate_goals_to=migrate_goals_to, delete_goals=delete_goals,
+    )
+
+
 def delete_task_type(
     db: Session,
     task_type_id: int,

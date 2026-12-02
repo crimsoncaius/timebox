@@ -280,6 +280,10 @@ _Avoid_: Range Card, Summary Card, Trends card
 An Assistant-suggested change to Activity Tracking: either tracking an activity from a given instant or stopping at a given instant. In confirmation mode it takes effect only when the user confirms it; in Review later mode it can execute after the completed response. Whether it starts or switches is determined from the current activity at execution, not by the Assistant. It expires fifteen minutes after it is proposed.
 _Avoid_: Switch Proposal, tracking command, suggestion card
 
+**Assistant Planning Proposal**:
+A reviewable Planned Block, Google Calendar, Project, or Task Type change prepared in an Assistant Conversation. Explicit online confirmation applies the change against current saved data and records its outcome on the server.
+_Avoid_: Tracking Proposal, automatic planning
+
 **Task Card**:
 An Assistant Card listing saved Battle Plan Tasks and their details as of a particular read. Opening a Task shows its current details without changing the historical card; a Task Card is neither a proposed change nor confirmation that a change was saved.
 _Avoid_: Live task list, task proposal, task receipt
