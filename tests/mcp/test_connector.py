@@ -1,5 +1,6 @@
 """Exercise hosted MCP discovery and calls across the Timebox credential boundary."""
 
+import json
 import os
 import sys
 import time
@@ -42,6 +43,7 @@ class HostedConnectorTests(unittest.TestCase):
             "exp": int(time.time()) + 600,
         }
         self.backend_calls = []
+        self.backend_response = httpx.Response(200, json=[{"id": 4, "name": "Launch"}])
         transport = httpx.MockTransport(self.handle_upstream)
         client = httpx.AsyncClient
         self.enterContext(
@@ -70,7 +72,7 @@ class HostedConnectorTests(unittest.TestCase):
         self.assertEqual(request.headers["x-api-key"], "backend-credential")
         self.assertEqual(request.headers["x-timebox-protocol"], "activity-online-v1")
         self.assertNotIn("authorization", request.headers)
-        return httpx.Response(200, json=[{"id": 4, "name": "Launch"}])
+        return self.backend_response
 
     def rpc(self, method, params, headers=None):
         return self.http.post(
@@ -89,11 +91,89 @@ class HostedConnectorTests(unittest.TestCase):
         self.assertEqual(resource["authorization_servers"], [ISSUER])
         self.assertIn("timebox", resource["scopes_supported"])
         listing = self.rpc("tools/list", {}).json()["result"]["tools"]
-        writes = [tool["name"] for tool in listing if not tool["annotations"]["readOnlyHint"]]
-        self.assertEqual(writes, ["create_planned_block"])
+        catalog = {tool["name"]: tool for tool in listing}
+        for name in (
+            "get_trends",
+            "get_chronicle",
+            "get_habits",
+            "get_time_goals",
+            "preview_task_type_merge",
+            "preview_recurrence",
+        ):
+            self.assertTrue(catalog[name]["annotations"]["readOnlyHint"], name)
+        for name in (
+            "create_planned_block",
+            "complete_task",
+            "change_tracking",
+            "record_habit",
+            "merge_task_types",
+            "delete_project",
+        ):
+            self.assertFalse(catalog[name]["annotations"]["readOnlyHint"], name)
+        self.assertFalse(catalog["record_habit"]["annotations"]["idempotentHint"])
+        self.assertFalse(
+            any(
+                "quick_tracking" in name or "google_calendar" in name or "assistant_review" in name
+                for name in catalog
+            )
+        )
         result = self.rpc("tools/call", {"name": "list_projects", "arguments": {}}).json()["result"]
         self.assertFalse(result["isError"])
         self.assertEqual(result["structuredContent"], {"projects": [{"id": 4, "name": "Launch"}]})
+
+    def call(self, name, **arguments):
+        return self.rpc("tools/call", {"name": name, "arguments": arguments}).json()["result"]
+
+    def test_sparse_series_patch_and_week_defaults(self):
+        self.backend_response = httpx.Response(200, json={"id": 7, "description": "private"})
+        result = self.call(
+            "update_recurring_series",
+            series_id=7,
+            changes={"end_date": None, "habit_checklist_item_ids": [3]},
+        )
+        self.assertEqual(result["structuredContent"], {"id": 7})
+        req = self.backend_calls[-1]
+        self.assertEqual((req.method, req.url.path), ("PATCH", "/recurring-templates/7"))
+        self.assertEqual(json.loads(req.content), {"end_date": None, "habit_checklist_item_ids": [3]})
+        self.call("get_habits")
+        self.assertEqual(str(self.backend_calls[-1].url), "https://api.example.test/habits")
+
+    def test_habit_targets_and_task_restore(self):
+        self.backend_response = httpx.Response(200, json={"habits": []})
+        self.call("record_habit", series_id=2, day="2026-12-01", tick=True)
+        self.call("record_habit", series_id=2, item_id=4, day="2026-12-01", tick=False)
+        self.assertEqual(
+            [(r.method, r.url.path) for r in self.backend_calls],
+            [("POST", "/habits/2/days/2026-12-01"), ("DELETE", "/habits/2/items/4/days/2026-12-01")],
+        )
+        self.backend_response = httpx.Response(204)
+        self.assertEqual(self.call("restore_task", task_id=4)["structuredContent"], {"ok": True})
+
+    def test_block_tools_require_a_local_planned_block(self):
+        self.backend_response = httpx.Response(
+            200,
+            json={
+                "time_blocks": [
+                    {"id": 1, "lane": "actual"},
+                    {"id": 2, "lane": "planned", "google_calendar": {"id": 3}},
+                ]
+            },
+        )
+        for block_id in (1, 2, 3):
+            self.assertTrue(self.call("delete_planned_block", day="2026-12-01", block_id=block_id)["isError"])
+        self.assertTrue(all(r.method == "GET" for r in self.backend_calls))
+
+    def test_backfill_feedback_survives_transport(self):
+        self.backend_response = httpx.Response(
+            409, json={"detail": {"code": "backfill_confirmation_required", "past_tasks": 3}}
+        )
+        result = self.call(
+            "create_recurring_series",
+            title="Walk",
+            rule={"mode": "scheduled", "frequency": "daily", "start_date": "2026-12-01"},
+        )
+        self.assertTrue(result["isError"])
+        self.assertIn("backfill_confirmation_required", result["content"][0]["text"])
 
     def test_denied_tokens_never_reach_timebox(self):
         for claim, value, expected in (
@@ -106,6 +186,12 @@ class HostedConnectorTests(unittest.TestCase):
             ("token_type", "Refresh", 401),
         ):
             with self.subTest(claim=claim), patch.dict(self.claims, {claim: value}):
-                response = self.rpc("tools/call", {"name": "list_projects", "arguments": {}})
+                response = self.rpc(
+                    "tools/call",
+                    {
+                        "name": "delete_project",
+                        "arguments": {"project_id": 4, "confirm_delete_project_and_tasks": True},
+                    },
+                )
                 self.assertEqual(response.status_code, expected)
         self.assertEqual(self.backend_calls, [])

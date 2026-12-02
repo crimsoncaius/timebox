@@ -93,6 +93,18 @@ def list_tasks(
     return TaskListRead(items=items, timezone=settings.app_timezone, server_now_iso=now.isoformat())
 
 
+@router.get("/tasks/{task_id}", response_model=TaskRead)
+def get_task(
+    task_id: int,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_reporting_settings),
+) -> TaskRead:
+    try:
+        return service._to_read(service.get_task(db, task_id), settings, now_in_tz(settings.app_timezone))
+    except ValueError as exc:
+        raise domain_http_error(exc) from exc
+
+
 @router.post("/tasks", response_model=TaskRead, status_code=201)
 def create_task(
     body: TaskCreate,

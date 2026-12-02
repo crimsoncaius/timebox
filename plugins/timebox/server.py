@@ -8,17 +8,19 @@ from pathlib import Path
 from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 
+import battle_plan_tools
 import httpx
+import planning_tools
+import routine_tools
+import tracking_tools
 from dotenv import load_dotenv
 from mcp.server.auth.provider import AccessToken
 from mcp.server.auth.settings import AuthSettings
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
-from mcp.types import ToolAnnotations
 from pydantic import Field
+from tool_inputs import ADD, READ, Id
 
-READ = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)
-ADD = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False)
 SCOPE = "timebox"
 
 
@@ -109,6 +111,8 @@ def block_details(block):
         "name": block["name"],
         "task_type": block["task_type"]["name"],
         "task": block["task"]["title"] if block["task"] else None,
+        "task_id": block["task_id"],
+        "task_type_id": block["task_type_id"],
         "start_at": block["start_at"],
         "end_at": block["end_at"],
     }
@@ -130,13 +134,24 @@ def task_details(task):
         "id": task["id"],
         "title": task["title"],
         "status": task["status"],
+        "parent_id": task["parent_id"],
         "project_id": task["project_id"],
+        "archived_at": task["archived_at"],
+        "deleted_at": task["deleted_at"],
+        "task_type_id": task["task_type_id"],
+        "reminder_at": task["reminder_at"],
+        "blocking_reason": task["blocking_reason"],
+        "urgency": task["urgency"],
+        "importance": task["importance"],
+        "completed_at": task["completed_at"],
         "ready_to_plan": task["ready_to_plan"],
         "is_blocked": task["is_blocked"],
         "deadline_date": task["deadline_date"],
         "deadline_at": task["deadline_at"],
         "planned_dates": task["planned_dates"],
-        "subtasks": [{"title": row["title"], "checked": row["checked"]} for row in task["subtasks"]],
+        "subtasks": [
+            {"id": row["id"], "title": row["title"], "checked": row["checked"]} for row in task["subtasks"]
+        ],
         "session_tasks": [task_details(row) for row in task["session_tasks"]],
     }
 
@@ -158,26 +173,33 @@ def create_server(*, port=8765, hosted=False):
         **options,
     )
 
-    async def request(method, path, **kwargs):
+    async def request(method, path, *, params=None, **kwargs):
+        query = {k: str(v) for k, v in (params or {}).items() if v is not None}
         try:
             async with httpx.AsyncClient(base_url=base_url, headers=headers, timeout=15) as client:
-                response = await client.request(method, path, **kwargs)
+                response = await client.request(method, path, params=query, **kwargs)
         except httpx.RequestError:
             message = "Timebox could not be reached."
-            if method == "POST":
-                message += " Read the day to check whether the block was saved before retrying."
+            if method != "GET":
+                message += " Check the affected records before retrying an uncertain change."
             raise ValueError(message) from None
         if not response.is_success:
             message = f"Timebox returned HTTP {response.status_code}."
             if response.status_code in (400, 404, 409, 422):
                 try:
                     detail = response.json().get("detail")
-                    if isinstance(detail, str):
+                    if isinstance(detail, (str, dict)):
                         message += f" {detail}"
+                    elif isinstance(detail, list):
+                        message += " " + ", ".join(
+                            str(issue.get("msg", "Invalid value"))
+                            for issue in detail
+                            if isinstance(issue, dict)
+                        )
                 except (ValueError, AttributeError):
                     pass
             raise ValueError(message)
-        return response.json()
+        return {"ok": True} if response.status_code == 204 else response.json()
 
     async def day_path(day):
         if day is None:
@@ -211,10 +233,14 @@ def create_server(*, port=8765, hosted=False):
         state: Literal["active", "archived", "trash"] = "active",
         offset: Annotated[int, Field(ge=0)] = 0,
         limit: Annotated[int, Field(ge=1, le=100)] = 25,
+        project_id: Id | None = None,
+        planning_date: date | None = None,
     ) -> dict[str, Any]:
         """Read a page of Battle Plan Tasks with their Subtasks, deadlines and planning state."""
-        result = await request("GET", "/tasks", params={"state": state})
+        result = await request("GET", "/tasks", params={"state": state, "planning_date": planning_date})
         tasks = result["items"]
+        if project_id is not None:
+            tasks = [task for task in tasks if task["project_id"] == project_id]
         end = offset + limit
         return {
             "tasks": [task_details(task) for task in tasks[offset:end]],
@@ -246,6 +272,10 @@ def create_server(*, port=8765, hosted=False):
         }
         return day_details(await request("POST", f"/days/{day.isoformat()}/blocks", json=body))
 
+    battle_plan_tools.register(server, request, task_details)
+    planning_tools.register(server, request, day_details)
+    routine_tools.register(server, request)
+    tracking_tools.register(server, request, block_details)
     return server
 
 

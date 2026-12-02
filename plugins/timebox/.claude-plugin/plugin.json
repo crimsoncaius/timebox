@@ -1,7 +1,7 @@
 {
   "name": "timebox",
-  "version": "0.1.0",
-  "description": "Read your Timebox plan, review recorded time, and schedule Planned Blocks.",
+  "version": "0.2.0",
+  "description": "Manage Timebox tasks, plans, activity, routines and goals, and read progress reports.",
   "author": { "name": "Timebox" },
   "mcpServers": {
     "timebox": {

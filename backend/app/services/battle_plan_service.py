@@ -6,6 +6,7 @@ other services depend on this module so that split stays an internal detail.
 
 from __future__ import annotations
 
+from app.services.battle_plan._shared import _load_task as get_task
 from app.services.battle_plan._shared import _to_read
 from app.services.battle_plan.projects import (
     create_project,
@@ -46,6 +47,7 @@ __all__ = [
     "delete_project",
     "due_reminders",
     "release_reminder",
+    "get_task",
     "list_projects",
     "list_tasks",
     "patch_project",

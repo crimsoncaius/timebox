@@ -2,16 +2,29 @@
 
 Connect a Timebox backend to Codex, Claude Code, ChatGPT, or Claude. The server calls the same HTTP API as the Timebox clients. It needs a running Timebox backend and uv. It can run on a separate machine from the backend.
 
-| Tool | What it does |
-| --- | --- |
-| `get_day` | Returns Planned Blocks and Actual Blocks for a date, including full start and end instants. An open Actual Block has a null end. |
-| `get_day_summary` | Compares planned and actual minutes by Task Type. Both day tools default to Today in the Reporting Time Zone. |
-| `list_projects` | Looks up Battle Plan Project names and IDs. |
-| `list_tasks` | Pages through active, archived, or trashed Battle Plan Tasks, including Subtasks and Session Tasks. |
-| `list_task_types` | Looks up Task Type paths and IDs for scheduling. |
-| `create_planned_block` | Adds a block within one local day. An optional Task link clears that Task's Ready to Plan flag. Overlap and scheduling rules come from Timebox. |
+Version 0.2 includes 53 tools. Use the matching Timebox backend for task lookup by ID. Hosted connections with the existing `timebox` OAuth scope gain the expanded catalog on upgrade. MCP clients discover required parameters, optional fields, formats, and write annotations through `tools/list`.
 
-Try “How much time did I plan and record today?” or “Schedule a block called Weekly review tomorrow from 09:00 to 09:30.” The latter changes the plan. The tools expose names and scheduling details. Supporting Notes and Task Descriptions stay in Timebox.
+| Area | Read tools | Write tools |
+| --- | --- | --- |
+| Battle Plan Tasks | `list_tasks`, `get_task` | `create_task`, `update_task`, `create_subtask`, `set_subtask_checked`, `complete_task`, `undo_task_completion`, `reopen_task`, `trash_task`, `restore_task`, `archive_completed_tasks`, `unarchive_task` |
+| Projects | `list_projects` | `create_project`, `rename_project`, `delete_project` |
+| Task Types | `list_task_types`, `preview_task_type_merge` | `create_task_type`, `rename_task_type`, `merge_task_types` |
+| Day Planning | `get_day`, `get_day_summary` | `create_planned_block`, `update_planned_block`, `delete_planned_block`, `commit_plan` |
+| Reports | `get_chronicle`, `get_trends` | — |
+| Recurring Tasks | `list_recurring_series`, `get_recurring_series`, `get_routine_calendar`, `preview_recurrence` | `create_recurring_series`, `update_recurring_series`, `change_recurring_status` |
+| Habits | `get_habits` | `record_habit`. Use `update_recurring_series` to configure tracking for the series or individual Checklist Items. |
+| Time Goals | `get_time_goals`, `get_goal_period` | `create_time_goal`, `change_goal_target`, `replace_time_goal`, `delete_time_goal` |
+| Activity Tracking | `get_activity`, `get_day` | `change_tracking`, `undo_tracking_switch`, `record_actual_block`, `update_actual_block`, `delete_actual_block` |
+| Shared settings | `get_shared_settings` | `set_reporting_timezone` |
+
+### Calling the tools
+
+- **Review a week.** Pass any date in the week to `get_habits` and `get_time_goals` as `week`. For recorded time by Task Type, call `get_trends` with `{"period":"week","anchor":"2026-12-02"}`. Calendar Weeks start on Monday in the Reporting Time Zone. Progress and totals are calculated from the underlying records.
+- **Record a Habit.** Read the series ID, eligible dates and Checklist Item IDs from `get_habits`. Call `record_habit` with `{"series_id":12,"day":"2026-12-02","tick":true}`. Supply `item_id` to check just one item. For a quota Habit, each tick adds one session and each untick removes one. Read the week after a lost response before retrying.
+- **Set up a routine.** Pass a `rule` to `preview_recurrence`, then pass it with a title to `create_recurring_series`. For example, a weekly quota can use `{"mode":"quota","frequency":"weekly","start_date":"2026-12-02","quota_count":3}`. Use `options.track_as_habit` to track it in Habits. For scheduled pre-planning, choose `ready_to_plan` or supply `planned_time` and `preplanning_schedule.slots`. A backfill conflict reports how many past tasks would be created for the user to review.
+- **Edit a task.** Use IDs from `list_tasks`. Pass only the fields to change, such as `{"task_id":42,"changes":{"project_id":7,"reminder_at":null}}`. A date-only deadline uses YYYY-MM-DD. Timed reminders and deadlines require a UTC offset. Use `get_task(include_description=true)` when the user asks for their Task Description.
+- **Plan and record time.** Planned Blocks use minutes from local midnight. Use `commit_plan` for an atomic batch of Ready to Plan placements. Actual Blocks use timestamps with UTC offsets. For a switch or stop, first call `get_activity` and pass the observed ID as `current_id`. Tracking writes and the Reporting Time Zone setter require Activity Tracking enabled on the backend.
+- **Review changes with side effects.** Completing a task can stop linked tracking and remove future plans. The result includes an undo token. Project deletion removes its assigned tasks and requires explicit confirmation. For Task Type merges, show the preview and pass its token when the user approves. Changing a Time Goal target takes effect in the next period.
 
 ## Local plugins
 
@@ -92,7 +105,7 @@ For the **OpenAI Responses API**, include this entry in `tools`. Supply a curren
 {"type":"mcp","server_label":"timebox","server_url":"https://timebox-mcp.example.com/mcp","authorization":"<access-token>","require_approval":"always"}
 ```
 
-For the **Claude Messages API**, include these fields alongside the model and messages. Use the MCP connector beta header for your API version (currently `anthropic-beta: mcp-client-2025-11-20`). Applications that enable the write tool should obtain the user's scheduling intent before sending the request. [Claude MCP connector reference](https://platform.claude.com/docs/en/agents-and-tools/mcp-connector)
+For the **Claude Messages API**, include these fields alongside the model and messages. Use the MCP connector beta header for your API version (currently `anthropic-beta: mcp-client-2025-11-20`). Applications enabling write tools should confirm the intended change and reflect any destructive effects in their approval UI. [Claude MCP connector reference](https://platform.claude.com/docs/en/agents-and-tools/mcp-connector)
 
 ```json
 {

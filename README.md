@@ -8,7 +8,7 @@ There is also a native **Kotlin + Compose** Android client in [android/](android
 
 ## MCP plugins and connectors
 
-Read your plan and recorded time, look up Battle Plan Tasks, and schedule Planned Blocks from ChatGPT, Codex, or Claude. [Install the Timebox MCP plugin or connect a hosted server](plugins/timebox/README.md).
+Manage tasks, plans, recorded activity, Habits, recurring routines, Time Goals, and the shared Reporting Time Zone from ChatGPT, Codex, or Claude. Read Chronicle and Trends for progress reports. [Install the Timebox MCP plugin or connect a hosted server](plugins/timebox/README.md).
 
 ## Prerequisites
 
