@@ -3,7 +3,7 @@ from alembic import op
 import sqlalchemy as sa
 
 revision = "046_stream_G_domain_proposals"
-down_revision = "045_quick_failures"
+down_revision = "046_stream_F_assistant_changes"
 branch_labels = None
 depends_on = None
 

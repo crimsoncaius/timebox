@@ -112,7 +112,8 @@ def test_mixed_tools_large_batch_counts_one_round_and_preserves_order(monkeypatc
     state = asyncio.run(invoke())
     assert executed == ["tasks", "choices"] + ["activity"] * 16
     assert state["read_rounds"] == MAX_READ_ROUNDS
-    assert state["model_calls"] == MAX_MODEL_CALLS
+    # The task proposal allowance remains, so the answer comes from a tool-capable call.
+    assert state["model_calls"] == MAX_READ_ROUNDS + 2 < MAX_MODEL_CALLS
     results = [m for m in state["messages"] if isinstance(m, ToolMessage)]
     assert [m.tool_call_id for m in results[:14]] == [c["id"] for c in mixed.tool_calls]
     assert all("error" not in json.loads(m.content) for m in results)

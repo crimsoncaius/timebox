@@ -95,7 +95,8 @@ class AssistantController(
                             updateLast { it.copy(taskCards = it.taskCards + card, cardOrder = it.cardOrder + card.id) }
                         }
                         "task_proposal" -> {
-                            check(state.value.exchanges.last().acceptsProposal()) { "Invalid proposal order" }
+                            // A Tracking Proposal may share the response (ADR 0023); each card is confirmed on its own.
+                            check(state.value.exchanges.last().let { it.cards.isEmpty() && it.taskCards.isEmpty() && it.taskProposal == null && it.planningProposal == null && it.domainProposal == null && it.answer.isEmpty() }) { "Invalid proposal order" }
                             val proposal = TaskChangeProposal.parse(event.data)
                             check(proposal.conversationId == id && proposal.runId == runId && proposal.status == "draft") { "Invalid proposal identity" }
                             updateLast { it.copy(taskProposal = proposal) }
@@ -117,7 +118,7 @@ class AssistantController(
                         }
                         "tracking_proposal" -> {
                             check(api.supportsTrackingProposals) { "Unnegotiated tracking proposal" }
-                            check(state.value.exchanges.last().acceptsProposal()) { "Invalid card order" }
+                            check(state.value.exchanges.last().let { it.cards.isEmpty() && it.taskCards.isEmpty() && it.proposal == null && it.planningProposal == null && it.domainProposal == null && it.answer.isEmpty() }) { "Invalid card order" }
                             val proposal = TrackingProposal.parse(event.data)
                             updateLast { it.copy(proposal = proposal) }
                             mutableState.value = state.value.let { it.copy(proposals = it.proposals + (proposal.id to ProposalState())) }

@@ -188,6 +188,11 @@ class AssistantTasksTest {
                     "task_proposal" -> alter(fixture("proposal").changed("originating_run_id" to JsonPrimitive(run)))
                     "text_delta" -> buildJsonObject { put("text", "Visible answer") }
                     "failed" -> buildJsonObject { put("message", "Save failed") }
+                    "tracking_proposal" -> buildJsonObject {
+                        put("schema_version", 1); put("proposal_id", "track-$index"); put("action", "stop")
+                        putJsonArray("task_types") {}; put("block_name", JsonNull); put("at", JsonNull); put("reporting_timezone", "UTC")
+                        put("proposed_at", "2026-09-25T12:50:00Z"); put("expires_at", "2026-09-25T13:05:00Z")
+                    }
                     else -> buildJsonObject {}
                 }
                 data = data.changed("run_id" to JsonPrimitive(run), "sequence" to JsonPrimitive(index + 1))
@@ -211,10 +216,25 @@ class AssistantTasksTest {
         }
     }
 
+    @Test fun `one task proposal and one tracking proposal share a response and stay independent`() = runTest {
+        for (order in listOf(listOf("tracking_proposal", "task_proposal"), listOf("task_proposal", "tracking_proposal"))) {
+            val controller = AssistantController(backgroundScope) { Fake(listOf("started") + order + listOf("text_delta", "completed")) }
+            controller.send("Log it and mark it done"); runCurrent()
+            val exchange = controller.state.value.exchanges.single()
+            assertEquals(order.toString(), "Complete", exchange.status)
+            assertNotNull(exchange.proposal)
+            assertNotNull(exchange.taskProposal)
+            assertEquals("pending", controller.state.value.taskChanges.values.single().status)
+            controller.dismissProposal(exchange.proposal!!.id)
+            assertEquals(ProposalStatus.Dismissed, controller.state.value.proposals.getValue(exchange.proposal!!.id).status)
+            assertEquals("pending", controller.state.value.taskChanges.values.single().status)
+        }
+    }
+
     @Test fun `broken stream preserves valid partial output without eligibility`() = runTest {
         val streams = listOf(
             listOf("task_proposal", "task_proposal", "completed"),
-            listOf("task_proposal", "tracking_proposal", "completed"),
+            listOf("task_proposal", "tracking_proposal", "tracking_proposal", "completed"),
             listOf("task_proposal", "text_delta", "task_card", "completed"),
             listOf("task_proposal", "text_delta", "failed"),
             listOf("task_proposal", "unknown_required", "completed"),

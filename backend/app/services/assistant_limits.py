@@ -1,8 +1,9 @@
 """Bounds shared by generation, presentation and rolling context."""
 
 MAX_READ_ROUNDS = 5
-MAX_MODEL_CALLS = MAX_READ_ROUNDS + 2  # Optional proposal, then a tool-free answer.
-MAX_PROPOSALS = 1
+MAX_PROPOSALS = 2  # One Tracking Proposal and one task change proposal (ADR 0023).
+MAX_PROPOSALS_PER_KIND = 1
+MAX_MODEL_CALLS = MAX_READ_ROUNDS + MAX_PROPOSALS + 1  # Optional proposals, then a tool-free answer.
 MAX_CARDS = 3
 MAX_CONTEXT_EXCHANGES = 20
 RESPONSE_TIMEOUT = 120

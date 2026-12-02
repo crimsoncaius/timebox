@@ -119,7 +119,7 @@ class HttpAssistantTransport(
     override suspend fun create(): String = create(null)
     override suspend fun create(previousConversation: String?): String = kotlinx.coroutines.withContext(Dispatchers.IO) { execute(request("conversations", body = buildJsonObject {
         previousConversation?.let { put("previous_conversation_id", it) }
-        putJsonArray("capabilities") { add("activity_cards_v1"); add("tracking_proposal_v1"); add("planning_proposal_v1"); add("domain_proposals_v1") }
+        putJsonArray("capabilities") { add("activity_cards_v1"); add("tracking_proposal_v1"); add("tracking_proposal_v2"); add("planning_proposal_v1"); add("domain_proposals_v1") }
     })).use {
         check(it)
         val result = ApiFactory.json.parseToJsonElement(it.body!!.string()).jsonObject

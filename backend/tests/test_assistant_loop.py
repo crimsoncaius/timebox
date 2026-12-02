@@ -63,11 +63,21 @@ def test_sixth_read_round_is_rejected_then_final_answer(monkeypatch, tracking_en
     assert model.script == []
 
 
-@pytest.mark.parametrize("next_call", [call(), call("propose_tracking", {"action": "stop"})])
-def test_proposal_forces_tool_free_finish(next_call):
+@pytest.mark.parametrize("next_call", [call(index=1), call("propose_tracking", {"action": "stop"}, 1)])
+def test_no_reads_or_same_kind_proposal_after_a_proposal(monkeypatch, next_call):
+    executed = []
+    monkeypatch.setattr(assistant_agent, "read_activity", lambda args: executed.append(args) or plan())
+    events = run(scripted(call("propose_tracking", {"action": "stop"}), next_call, answer()),
+                 {"sent_at": sgt(25, 16), "context": CONTEXT})
+    assert executed == []
+    assert len([k for k, _ in events if k == "tracking_proposal"]) == 1
+    assert [v["tool_call_id"] for k, v in events if k == "read_error"] == ["call-1"]
+
+
+def test_one_proposal_of_each_kind_then_tool_free_finish():
     with pytest.raises(RuntimeError, match="did not finish"):
-        run(scripted(call("propose_tracking", {"action": "stop"}), next_call),
-            {"sent_at": sgt(25, 16), "context": CONTEXT})
+        run(scripted(call("propose_tracking", {"action": "stop"}), call("propose_task_changes", {"operations": []}, 1),
+                     call(index=2)), {"sent_at": sgt(25, 16), "context": CONTEXT})
 
 
 def test_multiple_cards_all_chunk_boundaries_and_duplicate_limit():
