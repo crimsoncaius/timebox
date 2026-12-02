@@ -66,6 +66,10 @@
 .assistant-proposal dd{
   overflow-wrap:anywhere;
   white-space:pre-line}
+.assistant-task-description {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .assistant-proposal hr{
   border:0;
   border-top:1px solid color-mix(in srgb,currentColor 12%,transparent)}

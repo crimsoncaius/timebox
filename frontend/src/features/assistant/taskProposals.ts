@@ -1,9 +1,12 @@
+import type { TaskSubmissionStore } from './taskSubmissions'
 import { ApiHttpError, protocolHeaders } from '../../lib/api/client'
 
-/** One reviewed Task or Subtask in an immutable Task Proposal (ADR 0019). */
+/** One reviewed Task, Subtask or Recurring Task Series in an immutable Task Proposal (ADR 0019). */
+export type TaskTargetKind = 'ordinary' | 'subtask' | 'occurrence' | 'session' | 'series'
+
 export interface TaskReviewTarget {
-  target: { id?: number; ref?: string }
-  kind: 'ordinary' | 'subtask'
+  target: { id?: number; ref?: string; series_id?: number }
+  kind: TaskTargetKind
   title: string
   parent?: unknown
   before: Record<string, unknown> | null
@@ -32,11 +35,12 @@ export interface TaskProposal {
 export interface TaskReceipt {
   operation_id: string; proposal_id: string; committed_at: string; outcome: string
   created?: Record<string, number>
-  changes?: { target_id: number; kind: 'ordinary' | 'subtask'; changed_fields: string[]; approved_after_values: Record<string, unknown> }[]
+  changes?: { target_id: number; kind: TaskTargetKind; changed_fields: string[]; approved_after_values: Record<string, unknown> }[]
   effects?: { stopped_actual_ids?: number[]; removed_plan_ids?: number[]; cleared_fields?: unknown[]; [key: string]: unknown }
   undo?: { undo_operation_id: string; eligible: boolean; limitations?: string }
   original_operation_id?: string
   target_id?: number
+  target_ids?: number[]
 }
 export interface TaskOperationResult {
   operation_id: string
@@ -136,9 +140,22 @@ export class TaskProposalStore {
   private entries = new Map<string, TaskProposalEntry>()
   private listeners = new Set<() => void>()
   private version = 0
+  readonly submissions?: TaskSubmissionStore
+  constructor(submissions?: TaskSubmissionStore) { this.submissions = submissions }
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener) } }
   getVersion = () => this.version
   get = (operationId: string) => this.entries.get(operationId)
+  restore(saved: { review: TaskProposal; result: TaskOperationResult }[]) {
+    this.entries.clear()
+    const operations = new Map(saved.map(({ review }) => [review.proposal_id, review.operation_id]))
+    for (const { review, result } of saved) {
+      this.entries.set(review.operation_id, { proposal: review, status: result.status, sourceCompleted: !!review.source_completed_at, result })
+      const prior = operations.get(review.supersedes_proposal_id ?? '')
+      const entry = prior && this.entries.get(prior)
+      if (entry) entry.replacedBy = review.operation_id
+    }
+    this.emit()
+  }
   private emit() { this.version++; this.listeners.forEach(l => l()) }
   private set(operationId: string, entry: TaskProposalEntry) { this.entries.set(operationId, entry); this.emit() }
   update(operationId: string, patch: Partial<TaskProposalEntry>) {

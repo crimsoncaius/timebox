@@ -1,43 +1,84 @@
+import { Link } from 'react-router-dom'
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import { creationOnly, taskApi, type TaskOperationResult, type TaskProposal, type TaskProposalEntry, type TaskProposalStore, type TaskReceipt, type TaskReviewTarget } from './taskProposals'
-import { formatInstant, taskConfirmationLabel, taskDisplayValue, taskFieldLabel, taskReviewAction, taskStatusLabel } from './taskPresentation'
-import { getTaskSubmissions, TaskProposalRejected } from './taskSubmissions'
+import { formatInstant, isGenericUndo, taskConfirmationLabel, taskDisplayValue, taskFieldLabel, taskKindLabel, taskReviewAction, taskStatusLabel } from './taskPresentation'
+import { createTaskSubmissions, TaskProposalRejected } from './taskSubmissions'
 import './proposals.css'
 
 const hidden = new Set(['completion_precision', 'completion_local_date', 'completion_timezone'])
 function ReviewTarget({ proposal, target, descriptions }: { proposal: TaskProposal; target: TaskReviewTarget; descriptions: TaskProposal | null }) {
   const zone = proposal.request_anchor.reporting_timezone
   const fields = [...new Set([...Object.keys(target.before ?? {}), ...Object.keys(target.after)])].filter(f => !hidden.has(f) && !(target.before == null && f === 'title'))
-  const key = target.target.id != null ? String(target.target.id) : String(target.target.ref)
+  const key = target.kind === 'series' ? 'series:' + target.target.series_id : String(target.target.id ?? target.target.ref)
   const effects = proposal.side_effects[key]
   const full = descriptions?.review_targets.find(t => JSON.stringify(t.target) === JSON.stringify(target.target))
   return <div className="assistant-task-target">
     <p className="assistant-proposal-title">{target.title}</p>
-    <p><small>{taskReviewAction(target)}{target.kind === 'subtask' ? ' · Subtask' : ''}</small></p>
+    <p><small>{taskReviewAction(target)}{target.kind !== 'ordinary' ? ' · ' + taskKindLabel[target.kind] : ''}</small></p>
+    {target.kind === 'subtask' && target.parent != null && <p>Parent Task {taskDisplayValue(target.parent, '', zone)}</p>}
     {fields.length ? <dl>{fields.map(field => {
       if (field === 'description') return <div key={field} className="contents">
         <dt>Description</dt>
-        <dd>{full ? <>Current: {String(full.before?.description ?? '(Empty)')}{'\n'}Proposed: {String(full.after.description ?? '') || '(Empty)'}</> : 'Changed · separate review'}</dd>
+        <dd>{full ? <>
+          {full.before && <p>Current description {typeof full.before.description === 'object' && full.before.description != null
+            ? <>{(full.before.description as { characters: number }).characters} characters.{' '}
+              {full.target.id != null && <Link to={'/battle-plan?task=' + full.target.id}>Open Task Detail</Link>}</>
+            : <span className="assistant-task-description">{'\n'}{String(full.before.description ?? '') || '(Empty)'}</span>}</p>}
+          <p>Proposed description<span className="assistant-task-description">{'\n'}{String(full.after.description ?? '') || '(Empty)'}</span></p>
+        </> : 'Changed · separate review'}</dd>
       </div>
       const before = target.before && field in target.before ? taskDisplayValue(target.before[field], field, zone, proposal.references) : null
       const after = field in target.after ? taskDisplayValue(target.after[field], field, zone, proposal.references) : null
       return <div key={field} className="contents"><dt>{taskFieldLabel(field)}</dt><dd>{before != null && after != null ? `${before} → ${after}` : after ?? before ?? 'None'}</dd></div>
     })}</dl> : null}
-    {target.transitions.map(t => <p key={t}><small>{t === 'complete_now' ? 'Complete now. Child checks stay unchanged; eligible future plans and linked tracking are reviewed below.'
-      : t === 'complete_at' ? 'Record earlier completion. Tracking and all Planned Blocks stay unchanged. Child checks stay unchanged.'
-      : 'Reopen. Previous plans, tracking, readiness and reminders are not restored.'}</small></p>)}
+    {target.transitions.map(transition => {
+      const detail = transitionDetails[transition]
+      return detail && <p key={transition}><small>{detail}</small></p>
+    })}
     {effects ? <div aria-label="Also changes"><h4>Also changes</h4><ul>
       {effects.tracking ? <li>{effects.tracking === 'stop' ? 'Stops the linked running Actual Block.' : 'Tracking stays unchanged.'}</li> : null}
       {Array.isArray(effects.removed_plans) ? <li>{effects.removed_plans.length} Planned Blocks removed</li> : null}
       {Array.isArray(effects.detached_actual_ids) && effects.detached_actual_ids.length ? <li>Detach plan links from Actual Blocks: {effects.detached_actual_ids.map(id => `#${id}`).join(', ')}</li> : null}
       {Array.isArray(effects.cleared_fields) ? <li>Clears: {effects.cleared_fields.map(f => taskFieldLabel(String(f))).join(', ')}</li> : null}
+      {Array.isArray(effects.affected_subtask_ids) && <li>{effects.affected_subtask_ids.length} Subtasks affected</li>}
+      {effects.quota_progress != null && <li>{quotaProgress(effects.quota_progress)}</li>}
+      <SeriesEffects effects={effects} />
     </ul></div> : null}
   </div>
+}
+
+const transitionDetails: Record<string, string> = {
+  complete_now: 'Records completion now. Review the effects on linked tracking and future Planned Blocks below.',
+  complete_at: 'Records earlier completion.',
+  reopen_task: 'Reopens the Task and clears its recorded completion.',
+  delete_task: 'Permanently removes the Task and its Subtasks from Trash.',
+}
+
+function quotaProgress(value: unknown) {
+  const { before, after, required } = value as { before: number; after: number; required: number }
+  return 'Quota Tracker: ' + before + ' to ' + after + ' of ' + required + ' sessions'
+}
+
+function SeriesEffects({ effects }: { effects: Record<string, unknown> }) {
+  return <>
+    {Array.isArray(effects.removed_occurrences) && effects.removed_occurrences.map(row =>
+      <li key={row.task_id}>Removes saved work on {row.date} for {row.title}</li>)}
+    {Array.isArray(effects.unlinked_checklist_items) && effects.unlinked_checklist_items.map(row =>
+      <li key={row.id}>Removes {row.title} from the series. {row.linked_subtask_count} historical Subtasks lose their Checklist Item link.</li>)}
+    {Array.isArray(effects.rebuild_checklist_occurrences) && effects.rebuild_checklist_occurrences.map(row =>
+      <li key={row.task_id}>Updates Checklist Items for {row.title} on {row.date}</li>)}
+  </>
 }
 
 function changeLabel(receipt: TaskReceipt, change: NonNullable<TaskReceipt['changes']>[number]) {
   const values = change.approved_after_values
   if (Object.values(receipt.created ?? {}).includes(change.target_id)) return change.kind === 'subtask' ? 'Subtask created' : 'Task created'
+  if (values.state === 'trash') return change.kind === 'subtask' ? 'Subtask moved to Trash' : 'Task moved to Trash'
+  if (values.state === 'deleted') return 'Task permanently deleted'
+  if (values.state === 'archived') return 'Task archived'
+  if (values.state === 'active') return 'Task returned to active work'
+  if (change.kind === 'series') return values.status === 'paused' ? 'Recurring Task Series paused'
+    : values.status === 'ended' ? 'Recurring Task Series ended' : 'Recurring Task Series updated'
   if (values.status === 'completed' || 'completion' in values) return 'Task completed'
   if (values.status === 'incomplete' || values.status === 'open') return 'Task reopened'
   return change.kind === 'subtask' ? 'Subtask updated' : 'Task updated'
@@ -53,14 +94,15 @@ export function TaskResult({ result, proposal, onUndo, busy }: { result: TaskOpe
     {result.submission?.reason ? <p><small>{taskFieldLabel(result.submission.reason)}</small></p> : null}
   </section>
   const changes = receipt.changes ?? []
-  const target = (id: number) => proposal?.review_targets.find(t => (t.target.id ?? (t.target.ref ? receipt.created?.[t.target.ref] : undefined)) === id)
+  const genericUndo = proposal ? !(proposal.operations.length === 1 && proposal.operations[0].op === 'complete_now') : isGenericUndo(result)
+  const target = (id: number) => proposal?.review_targets.find(t => (t.target.series_id ?? t.target.id ?? (t.target.ref ? receipt.created?.[t.target.ref] : undefined)) === id)
   return <section className="assistant-proposal" aria-label="Task change result">
     <header><h4>{changes.length > 1 ? `${changes.length} changes saved together` : 'Saved'}</h4></header>
     {changes.map(change => {
       const values = change.approved_after_values
       const shown = Object.entries(values).filter(([f]) => !['title', 'status', ...hidden].includes(f))
-      return <div key={change.target_id}>
-        <p className="assistant-proposal-title">{String(values.title ?? target(change.target_id)?.title ?? `${change.kind === 'subtask' ? 'Subtask' : 'Task'} #${change.target_id}`)}</p>
+      return <div key={change.kind + ':' + change.target_id}>
+        <p className="assistant-proposal-title">{String(values.title ?? target(change.target_id)?.title ?? `${taskKindLabel[change.kind]} #${change.target_id}`)}</p>
         <p role="status"><small>{changeLabel(receipt, change)}</small></p>
         {shown.length ? <dl>{shown.map(([field, value]) => <div key={field} className="contents"><dt>{taskFieldLabel(field)}</dt>
           <dd>{field === 'description' ? 'Description updated' : field === 'completed_at' && values.completion_precision === 'date' ? String(values.completion_local_date) : taskDisplayValue(value, field, zone, proposal?.references)}</dd></div>)}</dl> : null}
@@ -68,12 +110,18 @@ export function TaskResult({ result, proposal, onUndo, busy }: { result: TaskOpe
     })}
     {receipt.effects?.stopped_actual_ids?.length ? <p>{receipt.effects.stopped_actual_ids.length} running Actual Blocks stopped.</p> : null}
     {receipt.effects?.removed_plan_ids?.length ? <p>{receipt.effects.removed_plan_ids.length} future Planned Blocks removed.</p> : null}
-    {receipt.target_id != null ? <p>Task #{receipt.target_id} · Completion undone · Tracking stayed stopped.</p> : null}
+    {receipt.target_ids?.length ? <p>Undid changes to {receipt.target_ids.map(id => 'Task #' + id).join(', ')}.</p>
+      : receipt.target_id != null ? <p>Task #{receipt.target_id} · Completion undone · Tracking stayed stopped.</p> : null}
     <p><small>Saved {formatInstant(receipt.committed_at, zone)}</small></p>
     {result.undo_result ? <>
-      <p><small>{result.undo_result.status === 'applied' ? 'Completion subsequently undone. Tracking stayed stopped. The original saved receipt remains historical.'
-        : result.undo_result.status === 'conflict' ? 'Undo unavailable because the saved state changed.' : 'Completion Undo available. Tracking stays stopped.'}</small></p>
-      {result.undo_result.status === 'available' ? <footer><button type="button" disabled={!onUndo || busy} onClick={onUndo}>{busy ? 'Undoing…' : 'Undo completion'}</button></footer> : null}
+      <p><small>{result.undo_result.status === 'applied'
+        ? genericUndo ? 'Task changes subsequently undone.' : 'Completion subsequently undone. Tracking stayed stopped. The original saved receipt remains historical.'
+        : result.undo_result.status === 'conflict' ? 'Undo unavailable because the saved state changed.'
+        : receipt.undo?.limitations ?? (genericUndo ? 'Undo available.' : 'Completion Undo available. Tracking stays stopped.')}</small></p>
+      {result.undo_result.receipt?.target_ids?.length ? <p>Undo affected {result.undo_result.receipt.target_ids.map(id => 'Task #' + id).join(', ')}.</p> : null}
+      {result.undo_result.status === 'available' ? <footer><button type="button" disabled={!onUndo || busy} onClick={onUndo}>
+        {busy ? 'Undoing…' : genericUndo ? 'Undo Task changes' : 'Undo completion'}
+      </button></footer> : null}
     </> : null}
   </section>
 }
@@ -81,7 +129,7 @@ export function TaskResult({ result, proposal, onUndo, busy }: { result: TaskOpe
 const message = (error: unknown, fallback: string) => error instanceof Error && error.message ? error.message : fallback
 
 function TaskProposalReview({ store, entry, conversationBusy }: { store: TaskProposalStore; entry: TaskProposalEntry; conversationBusy: boolean }) {
-  const submissions = getTaskSubmissions()
+  const [submissions] = useState(() => store.submissions ?? createTaskSubmissions())
   useSyncExternalStore(submissions.subscribe, submissions.records)
   const [descriptions, setDescriptions] = useState<TaskProposal | null>(null)
   const { proposal } = entry
@@ -119,6 +167,10 @@ function TaskProposalReview({ store, entry, conversationBusy }: { store: TaskPro
   const loadDescriptions = () => act(async () => {
     const full = await taskApi.review(proposal.proposal_id)
     if (full.content_hash !== proposal.content_hash || full.operation_id !== id) throw new Error('The review changed. Review again before confirming.')
+    if (full.review_targets.some(target => {
+      const replacement = target.after.description
+      return replacement != null && typeof replacement !== 'string'
+    })) throw new Error('The full proposed description could not be loaded.')
     setDescriptions(full)
   }, 'Could not load the complete description review. Try again online.')
 

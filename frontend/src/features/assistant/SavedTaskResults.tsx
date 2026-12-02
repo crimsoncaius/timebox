@@ -1,13 +1,15 @@
 import { useState, useSyncExternalStore } from 'react'
 import { Link } from 'react-router-dom'
+import { isGenericUndo, taskKindLabel } from './taskPresentation'
+import type { TaskTargetKind } from './taskProposals'
 
 type SavedTaskResult = {
   status: string;
   submission?: { state: string } | null;
-  receipt?: { changes?: {
+  receipt?: { target_ids?: number[]; undo?: { limitations?: string }; changes?: {
     target_id: number; kind: string; approved_after_values: Record<string, unknown>
   }[] } | null;
-  undo_result?: { status: string } | null;
+  undo_result?: { status: string; receipt?: { target_ids?: number[] } | null } | null;
 }
 
 type SavedTaskRecord = {
@@ -42,8 +44,8 @@ const statusLabels: Record<string, string> = {
 function resultLabel(record: SavedTaskRecord) {
   const result = record.result
   if (result?.receipt) {
-    if (record.kind === 'undo') return 'Completion undone. Tracking stayed stopped.'
-    if (result.undo_result?.status === 'applied') return 'Task changes applied. Completion was later undone.'
+    if (record.kind === 'undo') return isGenericUndo(result) ? 'Task changes undone.' : 'Completion undone. Tracking stayed stopped.'
+    if (result.undo_result?.status === 'applied') return isGenericUndo(result) ? 'Task changes were later undone.' : 'Task changes applied. Completion was later undone.'
     return 'Task changes applied.'
   }
   if (result?.submission?.state === 'not_seen' && !record.resolved) return 'Timebox has yet to see this submission. Its outcome is still unknown.'
@@ -73,20 +75,21 @@ export function SavedTaskResults({ store }: { store: SavedTaskStore }) {
     {error && <p role="alert">{error}</p>}
     <ul className="assistant-card-rows">
       {records.map(record => <li key={record.submissionId}>
-        <h4>{record.kind === 'undo' ? 'Completion Undo' : 'Task changes'}</h4>
+        <h4>{record.kind === 'undo' ? record.result && isGenericUndo(record.result) ? 'Task changes Undo' : 'Undo result' : 'Task changes'}</h4>
         <p className="assistant-card-meta">Submitted {new Date(record.submittedAt).toLocaleString()}</p>
         <p role="status">{resultLabel(record)}</p>
+        {!!record.result?.receipt?.target_ids?.length && <p>Undo affected {record.result.receipt.target_ids.map(id => 'Task #' + id).join(', ')}.</p>}
         {!!record.result?.receipt?.changes?.length && <details>
           <summary>View saved result</summary>
           <ul className="assistant-card-rows">{record.result.receipt.changes.map(change => {
             const fields = change.approved_after_values
-            const title = typeof fields.title === 'string' ? fields.title : `${change.kind === 'subtask' ? 'Subtask' : 'Task'} #${change.target_id}`
+            const title = typeof fields.title === 'string' ? fields.title : `${taskKindLabel[change.kind as TaskTargetKind] ?? 'Task'} #${change.target_id}`
             return <li key={`${change.kind}:${change.target_id}`}>
               <p>{title}</p>
               {typeof fields.checked === 'boolean' && <p>{fields.checked ? 'Checked' : 'Unchecked'}</p>}
               {typeof fields.ready_to_plan === 'boolean' && <p>{fields.ready_to_plan ? 'Ready to Plan' : 'Removed from Ready to Plan'}</p>}
               {'description' in fields && <p>Description updated</p>}
-              {change.kind !== 'subtask' && <Link to={`/battle-plan?task=${change.target_id}`}>Open Task</Link>}
+              {change.kind !== 'subtask' && change.kind !== 'series' && fields.state !== 'deleted' && <Link to={`/battle-plan?task=${change.target_id}`}>Open Task</Link>}
             </li>
           })}</ul>
         </details>}

@@ -4,6 +4,7 @@ import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { fetchJson, fetchVoid } from '../../lib/api/client'
 import { AssistantTranscript } from './AssistantTranscript'
+import { ids, taskProposalPayload } from './taskFixtures'
 import { MarkdownAnswer } from './MarkdownAnswer'
 
 vi.mock('../../lib/api/client', () => ({ fetchJson: vi.fn(), fetchVoid: vi.fn(), protocolHeaders: () => ({}) }))
@@ -52,6 +53,7 @@ function view() {
 }
 
 beforeEach(() => {
+  sessionStorage.clear()
   vi.clearAllMocks()
   vi.unstubAllGlobals()
   vi.mocked(fetchJson).mockResolvedValue({ conversation_id: 'conversation', capabilities: ['activity_cards_v1', 'plan_card_v1', 'tracking_proposal_v1'] })
@@ -65,7 +67,7 @@ it('negotiates activity and legacy plan support and renders a card-only Task ans
   expect(screen.getByText('Ready to Plan')).toBeVisible()
   expect(screen.getByRole('link', { name: 'Open current Task Prepare slides' })).toHaveAttribute('href', '/battle-plan?task=7')
   expect(fetchJson).toHaveBeenCalledWith('/assistant/conversations', expect.objectContaining({
-    body: JSON.stringify({ capabilities: ['tracking_proposal_v1', 'activity_cards_v1', 'plan_card_v1'] }),
+    body: JSON.stringify({ capabilities: ['tracking_proposal_v1', 'activity_cards_v1', 'plan_card_v1', 'answer_reset_v1', 'planning_proposal_v1', 'domain_proposals_v1'] }),
   }))
   expect(screen.queryByRole('alert')).not.toBeInTheDocument()
 })
@@ -187,4 +189,24 @@ a block of code
   expect(screen.getByText('Bad link').getAttribute('href')).not.toMatch(/javascript:/i)
   expect(screen.queryByText('raw script')).not.toBeInTheDocument()
   expect(screen.queryByRole('img')).not.toBeInTheDocument()
+})
+
+it('resets an attempt\'s text and cards while keeping its proposal', async () => {
+  const stream = openStream()
+  vi.mocked(fetchJson).mockResolvedValueOnce({ conversation_id: ids.conversation })
+  vi.spyOn(crypto, 'randomUUID').mockReturnValueOnce(ids.run as ReturnType<typeof crypto.randomUUID>)
+  vi.stubGlobal('fetch', stream.request)
+  await view().send('Review my tasks')
+  const proposal: Record<string, unknown> = taskProposalPayload()
+  delete proposal.run_id
+  delete proposal.sequence
+  await act(() => stream.emit(['task_proposal', proposal], ['task_card', taskCard], ['text_delta', { text: 'Discard this answer' }]))
+  expect(screen.getByText('Discard this answer')).toBeVisible()
+  expect(screen.getByRole('heading', { name: 'Saved Tasks' })).toBeVisible()
+  expect(screen.queryByRole('button', { name: 'Confirm completion' })).toBeNull()
+  await act(() => stream.emit(['answer_reset'], ['text_delta', { text: 'Final answer' }], ['completed']))
+  expect(screen.queryByText('Discard this answer')).toBeNull()
+  expect(screen.queryByRole('heading', { name: 'Saved Tasks' })).toBeNull()
+  expect(screen.getByText('Final answer')).toBeVisible()
+  expect(screen.getByRole('button', { name: 'Confirm completion' })).toBeEnabled()
 })

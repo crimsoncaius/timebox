@@ -146,11 +146,11 @@ export class TaskSubmissionStore {
       : taskApi.confirm(record.proposalId, record.operationId, record.submissionId))
   }
 
-  /** The existing conflict-checked completion Undo, offered only for a sole complete-now change. */
+  /** Apply the entire reversible set using the server-issued Undo operation identity. */
   async undo(operationId: string) {
     const current = (await taskApi.statuses([{ operation_id: operationId }]))?.[0]
     if (!current) throw new TaskOutcomeUnknown('Check the result before Undo.')
-    if (current.undo_result?.status !== 'available') throw new Error(current.undo_result?.status === 'applied' ? 'This completion was already undone.' : 'Undo is unavailable because the saved state changed.')
+    if (current.undo_result?.status !== 'available') throw new Error(current.undo_result?.status === 'applied' ? 'These changes were already undone.' : 'Undo is unavailable because the saved state changed.')
     if (this.read().some(r => r.kind === 'undo' && r.originalOperationId === operationId && !r.resolved)) throw new Error('Check the pending Undo result first.')
     const original = this.latest(operationId)
     const record: TaskSubmission = { operationId: current.undo_result.operation_id, proposalId: current.proposal_id, conversationId: original?.conversationId ?? '',
@@ -159,5 +159,4 @@ export class TaskSubmissionStore {
   }
 }
 
-let shared: TaskSubmissionStore | undefined
-export const getTaskSubmissions = () => shared ??= new TaskSubmissionStore(window.localStorage, { onReceipt: () => { void getActivityRepository().refresh() } })
+export const createTaskSubmissions = () => new TaskSubmissionStore(window.localStorage, { onReceipt: () => { void getActivityRepository().refresh() } })

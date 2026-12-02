@@ -1,5 +1,6 @@
 import type { ActualBlock } from '../../lib/api'
 import { blockIdentityText } from '../../lib/blockIdentity'
+import { isTrackingAction, localPlan, localTarget, parseTrackingChange, parseTrackingType, trackingEdit, trackingInstant, type TrackingChange } from './trackingChange'
 import type { ActivitySnapshot } from '../activity/activityRepository'
 
 /** An Assistant-suggested tracking change. It takes effect only when the user confirms it (ADR 0014). */
@@ -12,35 +13,35 @@ export interface TrackingProposal {
   at: number | null
   proposedAt: number
   expiresAt: number
+  zone?: string
+  change?: TrackingChange
 }
 
-const instant = (value: unknown) => {
-  if (typeof value !== 'string') throw new Error('Invalid proposal time')
-  const parsed = Date.parse(value)
-  if (!Number.isFinite(parsed)) throw new Error('Invalid proposal time')
-  return parsed
-}
-
-/** Mirrors Android's strict parse: malformed proposals interrupt the response rather than render. */
+/** Reject malformed proposals before they can become confirmable. */
 export function parseTrackingProposal(data: Record<string, unknown>): TrackingProposal {
-  if (data.schema_version !== 1) throw new Error('Unsupported tracking proposal')
   const action = data.action
-  if (action !== 'track' && action !== 'stop') throw new Error('Unsupported tracking proposal')
+  const v2 = data.schema_version === 2
+  if ((!v2 && data.schema_version !== 1) || !isTrackingAction(action) || (!v2 && action !== 'track' && action !== 'stop'))
+    throw new Error('Unsupported tracking proposal')
   if (!Array.isArray(data.task_types)) throw new Error('Invalid tracking proposal')
-  const taskTypes = data.task_types.map(row => {
-    const { id, path } = row as { id: unknown; path: unknown }
-    if (typeof id !== 'number' || !Number.isInteger(id) || typeof path !== 'string') throw new Error('Invalid tracking proposal')
-    return { id, path }
-  })
-  if (action === 'track' ? taskTypes.length < 1 || taskTypes.length > 4 : taskTypes.length !== 0) throw new Error('Invalid tracking proposal')
-  if (typeof data.proposal_id !== 'string' || !data.proposal_id.trim()) throw new Error('Invalid tracking proposal')
-  const blockName = data.block_name == null ? null : String(data.block_name)
-  return { id: data.proposal_id, stop: action === 'stop', taskTypes, blockName,
-    at: data.at == null ? null : instant(data.at), proposedAt: instant(data.proposed_at), expiresAt: instant(data.expires_at) }
+  const taskTypes = data.task_types.map(parseTrackingType)
+  const [min, max] = action === 'track' || action === 'backfill' ? [1, 4] : action === 'edit' || action === 'split' ? [0, 1] : [0, 0]
+  if (taskTypes.length < min || taskTypes.length > max || typeof data.proposal_id !== 'string' || !data.proposal_id.trim()
+    || (data.block_name != null && typeof data.block_name !== 'string')) throw new Error('Invalid tracking proposal')
+  return {
+    id: data.proposal_id, stop: action === 'stop', taskTypes, blockName: data.block_name ?? null,
+    at: data.at == null ? null : Date.parse(trackingInstant(data.at)), proposedAt: Date.parse(trackingInstant(data.proposed_at)),
+    expiresAt: Date.parse(trackingInstant(data.expires_at)),
+    zone: typeof data.reporting_timezone === 'string' ? data.reporting_timezone : undefined,
+    change: v2 ? parseTrackingChange(data, action, taskTypes) : undefined,
+  }
 }
 
-export type ProposalAction = 'Start' | 'Switch' | 'Stop'
-export const actionProgress: Record<ProposalAction, string> = { Start: 'Starting…', Switch: 'Switching…', Stop: 'Stopping…' }
+export type ProposalAction = 'Start' | 'Switch' | 'Stop' | 'Count toward plan' | 'Record' | 'Edit' | 'Delete' | 'Split'
+export const actionProgress: Record<ProposalAction, string> = {
+  Start: 'Starting…', Switch: 'Switching…', Stop: 'Stopping…',
+  'Count toward plan': 'Linking…', Record: 'Recording…', Edit: 'Saving…', Delete: 'Deleting…', Split: 'Splitting…',
+}
 
 /** What a pending card shows, computed from local tracking state each time it changes. */
 export interface ProposalView {
@@ -65,15 +66,81 @@ export function elapsedClock(ms: number) {
 }
 
 const identity = (record: ActualBlock) => blockIdentityText(record)
-const proposedIdentity = (blockName: string | null, path: string) => blockIdentityText({ name: blockName, task_type: { name: path } })
+const proposedIdentity = (blockName: string | null, path: string, task?: { title: string } | null) =>
+  blockIdentityText({ name: blockName, task_type: { name: path }, task })
+
+const changedPlan = 'That Planned Block changed or was removed since the proposal.'
+const changedTarget = 'This Actual Block changed since the proposal.'
+const rangeLabel = (start: string, end: string | null, zone: string) => {
+  const date = new Intl.DateTimeFormat(undefined, { timeZone: zone, dateStyle: 'medium', timeStyle: 'short' })
+  return date.format(new Date(start)) + ' to ' + (end ? date.format(new Date(end)) : 'now')
+}
+function changeView(action: ProposalAction, title: string | null, invalid: string | null, impact: string[] = []): ProposalView {
+  return { action, title, invalid, impact, reachesBack: false }
+}
+
+function linkLines(p: TrackingProposal, zone: string) {
+  const { plan, task } = p.change ?? {}
+  return [
+    ...(plan ? ['Planned Block ' + rangeLabel(plan.start, plan.end, zone)] : []),
+    ...(task ? ['Linked to ' + task.title] : []),
+  ]
+}
+
+function overlaps(snapshot: ActivitySnapshot, start: string, end: string | null, except?: number) {
+  return snapshot.records.some(record => record.id !== except &&
+    Date.parse(start) < (record.end_at ? Date.parse(record.end_at) : Infinity) &&
+    Date.parse(record.start_at) < (end ? Date.parse(end) : Infinity))
+}
+
+function deriveRecordedChange(p: TrackingProposal, chosen: number | null, snapshot: ActivitySnapshot, now: number, zone: string): ProposalView {
+  const change = p.change!
+  if (change.action === 'backfill') {
+    const type = p.taskTypes.find(type => type.id === (chosen ?? (p.taskTypes.length === 1 ? p.taskTypes[0].id : null)))
+    if (!type) return changeView('Record', null, null)
+    const title = proposedIdentity(p.blockName, type.path, change.task)
+    const start = change.start!, end = change.end!
+    const invalid = Date.parse(end) > now ? 'That time is in the future.'
+      : change.plan && !localPlan(snapshot, change.plan) ? changedPlan
+      : overlaps(snapshot, start, end) ? 'This interval overlaps an Actual Block.' : null
+    return changeView('Record', title, invalid, [
+      'Records ' + rangeLabel(start, end, zone), ...linkLines(p, zone), ...(change.note ? ['Adds a Supporting Note'] : []),
+    ])
+  }
+  const target = change.target!
+  const action = change.action === 'split' ? 'Split' : change.action === 'delete' ? 'Delete' : 'Edit'
+  const record = localTarget(snapshot, target)
+  const title = proposedIdentity(target.name, target.taskType.path, target.task)
+  if (!record) return changeView(action, title, changedTarget)
+  if (action === 'Split') return changeView(action, title, 'Open the Android Assistant to request a split.', [
+    rangeLabel(target.start, target.end, zone), 'Split at ' + clockLabel(p.at!, zone),
+  ])
+  if (action === 'Delete') return changeView(action, title, null, ['Deletes ' + rangeLabel(target.start, target.end, zone)])
+  if ((!record.end_at && (change.start || change.end))) return changeView(action, title, 'Use Day to change the Current Activity interval.')
+  const { start_at: start, end_at: end } = trackingEdit(p, record)
+  const invalid = Date.parse(end ?? start!) > now ? 'That time is in the future.'
+    : end && Date.parse(start!) >= Date.parse(end) ? 'Choose a positive time range.'
+    : overlaps(snapshot, start!, end ?? null, record.id) ? 'This interval overlaps another Actual Block.' : null
+  return changeView(action, title, invalid, [
+    ...(change.start || change.end ? [rangeLabel(target.start, target.end, zone) + ' becomes ' + rangeLabel(start!, end ?? null, zone)] : []),
+    ...p.taskTypes.map(type => 'Task Type becomes ' + type.path),
+    ...(p.blockName != null ? ['Block Name becomes ' + p.blockName] : []),
+    ...linkLines(p, zone),
+    ...(change.note != null ? [change.appendNote ? 'Adds to the Supporting Note' : 'Replaces the Supporting Note'] : []),
+    ...(change.clear.includes('block_name') ? ['Clears the Block Name'] : []),
+    ...(change.clear.includes('note') ? ['Clears the Supporting Note'] : []),
+  ])
+}
 
 /** A port of Android's `deriveProposal`: Start vs Switch is decided from the current activity, not by the Assistant. */
 export function deriveProposal(p: TrackingProposal, chosen: number | null, snapshot: ActivitySnapshot, now: number, zone: string): ProposalView {
+  if (p.change && !['track', 'stop'].includes(p.change.action)) return deriveRecordedChange(p, chosen, snapshot, now, zone)
   const running = snapshot.current
   if (p.stop) {
     const at = p.at ?? now
     if (!running) return { action: 'Stop', title: 'Stop tracking', invalid: 'Nothing is being tracked.', impact: [], reachesBack: false }
     const start = Date.parse(running.start_at)
+    if (at > now) return changeView('Stop', `Stop ${identity(running)}`, 'That time is in the future.')
     if (at < start) return { action: 'Stop', title: `Stop ${identity(running)}`,
       invalid: `${identity(running)} started at ${clockLabel(start, zone)}, after ${clockLabel(at, zone)}.`, impact: [], reachesBack: false }
     return { action: 'Stop', title: `Stop ${identity(running)}`, invalid: null,
@@ -82,9 +149,17 @@ export function deriveProposal(p: TrackingProposal, chosen: number | null, snaps
   const action: ProposalAction = running ? 'Switch' : 'Start'
   const type = p.taskTypes.find(t => t.id === (chosen ?? (p.taskTypes.length === 1 ? p.taskTypes[0].id : null)))
   if (!type) return { action, title: null, invalid: null, impact: [], reachesBack: false }
-  const title = proposedIdentity(p.blockName, type.path)
+  const title = proposedIdentity(p.blockName, type.path, p.change?.task)
+  const plan = p.change?.plan
+  const selectedPlan = plan && localPlan(snapshot, plan)
+  if (plan && (!selectedPlan || Date.parse(selectedPlan.end_at) <= now)) return changeView(action, title, changedPlan)
   const runningStart = running ? Date.parse(running.start_at) : 0
+  if (selectedPlan && running && running.task_type_id === selectedPlan.task_type_id && running.task_id === selectedPlan.task_id && (p.at == null || p.at >= runningStart)) {
+    return changeView('Count toward plan', title,
+      running.planned_block_id === selectedPlan.id ? 'This activity already counts toward the Planned Block.' : null, linkLines(p, zone))
+  }
   const sameActivity = !!running && running.task_type_id === type.id && (p.blockName == null || p.blockName === running.name)
+    && (!p.change || (running.task_id ?? null) === (p.change.task?.id ?? null))
   if (sameActivity && (p.at == null || p.at >= runningStart))
     return { action, title, invalid: `You're already tracking ${identity(running!)}.`, impact: [], reachesBack: false }
   if (p.at != null && p.at > now) return { action, title, invalid: 'That time is in the future.', impact: [], reachesBack: false }
@@ -100,7 +175,7 @@ export function deriveProposal(p: TrackingProposal, chosen: number | null, snaps
   if (p.at != null && gap > 0) impact.push(`${gap} min of unrecorded time filled`)
   if (!impact.length) impact.push(`Starts at ${clockLabel(at, zone)}`)
   const reachesBack = p.at != null && p.at < now && (running == null || p.at < runningStart || affected.some(r => r.id !== running.id) || gap > 0)
-  return { action, title, invalid: null, impact, reachesBack }
+  return { action, title, invalid: null, impact: [...impact, ...linkLines(p, zone)], reachesBack }
 }
 
 /** What an applied card shows: the followed block while it runs, then its final range. */

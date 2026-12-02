@@ -12,6 +12,7 @@ data class AssistantExchange(val question: String, val answer: String = "", val 
                              val cardOrder: List<String> = emptyList(), val reviewLater: Boolean = false, val runId: String = "", val trackingResult: JsonObject? = null,
                              val planningProposal: PlanningProposal? = null,
                              val domainProposal: DomainProposal? = null,
+                             val historicalDomain: Boolean = false,
                              val historicalTrackingStatus: String? = null) {
     fun acceptsProposal() = cards.isEmpty() && taskCards.isEmpty() && proposal == null && taskProposal == null && planningProposal == null && domainProposal == null && answer.isEmpty()
 }
@@ -240,7 +241,7 @@ class AssistantController(
                 val saved = api.openConversation(key, resume)
                 check(saved.id == key)
                 generation++
-                domainProposals.clear()
+                domainProposals.restore(saved.domainChanges)
                 transport = api
                 conversation = key
                 historyServer = api.serverIdentity

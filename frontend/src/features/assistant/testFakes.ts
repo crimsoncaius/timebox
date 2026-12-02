@@ -1,8 +1,5 @@
 import { vi } from 'vitest'
-import type { ActivitySnapshot } from '../activity/activityRepository'
-
-type Command = (kind: 'start' | 'switch' | 'stop', taskTypeId?: number, name?: string, retryOnly?: boolean, selection?: unknown,
-  timing?: { at?: string; targetId: number | null }, onOperation?: (id: string) => void) => Promise<boolean>
+import type { ActivityRepository, ActivitySnapshot } from '../activity/activityRepository'
 
 /** A minimal in-memory stand-in for the activity journal used by Assistant cards. */
 export function fakeActivityRepository(initial: ActivitySnapshot | null, now: number) {
@@ -14,7 +11,9 @@ export function fakeActivityRepository(initial: ActivitySnapshot | null, now: nu
     getSnapshot: () => repo.state,
     now: () => now,
     refresh: vi.fn(async () => {}),
-    command: vi.fn<Command>(async () => true),
+    command: vi.fn<ActivityRepository['command']>(async () => true),
+    correct: vi.fn<ActivityRepository['correct']>(async () => true),
+    countTowardPlan: vi.fn<ActivityRepository['countTowardPlan']>(async () => true),
     subscribeUndone: (listener: (id: string) => void) => { undone.add(listener); return () => { undone.delete(listener) } },
     publish(snapshot?: ActivitySnapshot, error: string | null = null) {
       repo.state = { ...repo.state, snapshot: snapshot ?? repo.state.snapshot, error }

@@ -4,6 +4,7 @@ import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { AssistantPage } from './AssistantPage'
 import { fetchJson, fetchVoid } from '../../lib/api/client'
+import { TaskSubmissionStore } from './taskSubmissions'
 import { ids, taskProposalPayload, taskResult } from './taskFixtures'
 vi.mock('../../components/Layout', () => ({ Layout: ({ children }: { children: React.ReactNode }) => <main>{children}</main> }))
 vi.mock('../../lib/api/client', () => ({ fetchJson: vi.fn(), fetchVoid: vi.fn(), protocolHeaders: () => ({}), ApiHttpError: class extends Error {} }))
@@ -12,6 +13,16 @@ vi.mock('../activity/activityRepository', () => ({ getActivityRepository: () => 
 const record = { id: 7, name: 'Workout', task_type_id: 2, task_type: { name: 'Gym' }, start_at: '2026-10-23T10:00:37Z', end_at: null }
 const row = { id: 1, revision: 'saved-revision', record, receipt: { question: 'Gym now', action: 'start', record }, reviewed: false }
 const page = { items: [row], next_before: null, unchecked_count: 1, timezone: 'UTC', task_types: [{ id: 2, name: 'Gym' }] }
+const planningReview = (conversation: string, run: string) => ({
+  schema_version: 1, proposal_id: ids.proposal, conversation_id: conversation, originating_run_id: run,
+  action: 'create_planned_block', title: 'Plan a workout', details: ['Tomorrow, 9:00 to 10:00'], confirm_label: 'Create Planned Block',
+  expires_at: '2099-01-01T00:00:00Z',
+})
+const domainReview = (conversation: string, run: string) => ({
+  schema_version: 1, proposal_id: ids.refreshed, conversation_id: conversation, run_id: run, kind: 'time_goal',
+  applier: 'server', status: 'pending', title: 'Weekly Gym goal', changes: [{ summary: 'Track two hours per week' }],
+  proposed_at: record.start_at, expires_at: '2099-01-01T00:00:00Z',
+})
 beforeEach(async () => {
   vi.clearAllMocks()
   vi.unstubAllGlobals()
@@ -36,10 +47,18 @@ it('opens paginated history, restores it after reload, and sends follow-ups to t
         planned_blocks: [{ name: 'Saved block', task_type: 'Work', start_minute: 600, end_minute: 660 }],
       }],
       task_proposals: [{
-        review: { proposal_id: 'proposal', status: 'applied', review_targets: [{ before: null, after: { title: 'Saved task' } }] },
-        result: { undo_result: null },
+        review: taskProposalPayload({ status: 'applied', conversation_id: 'earlier', originating_run_id: 'earlier-run' }),
+        result: taskResult({ undo_result: null }),
       }],
       tracking_proposal: null, tracking_proposal_status: null, tracking_result: null,
+    }, {
+      run_id: 'next-run', question: 'Another question', answer: 'Another saved answer', status: 'completed', acknowledged: false,
+      error: null, cards: [], task_proposals: [], tracking_proposal: null, tracking_proposal_status: null, tracking_result: null,
+      planning_proposal: { review: planningReview('earlier', 'next-run'), result: { proposal_id: ids.proposal, status: 'applied' } },
+    }, {
+      run_id: 'goal-run', question: 'Set a goal', answer: '', status: 'completed', acknowledged: true,
+      error: null, cards: [], task_proposals: [], tracking_proposal: null, tracking_proposal_status: null, tracking_result: null,
+      domain_proposals: [domainReview('earlier', 'goal-run')],
     }],
   }
   vi.mocked(fetchJson).mockImplementation(async path => {
@@ -65,20 +84,60 @@ it('opens paginated history, restores it after reload, and sends follow-ups to t
   await user.click(await screen.findByRole('button', { name: 'Earlier question' }))
   expect(await screen.findByText('Saved answer')).toBeVisible()
   expect(screen.getByText(/Saved block/)).toBeVisible()
-  expect(screen.getByText('Task changes · Applied')).toBeVisible()
+  expect(screen.getByText('Task completed')).toBeVisible()
   expect(fetchJson).toHaveBeenCalledWith('/assistant/conversations/earlier/resume', { method: 'POST' })
   first.unmount()
 
   render(<MemoryRouter><AssistantPage /></MemoryRouter>)
   expect(await screen.findByText('Saved answer')).toBeVisible()
+  expect(within(screen.getByRole('region', { name: 'Planning proposal' })).getByText('Applied.')).toBeVisible()
+  expect(within(screen.getByRole('region', { name: 'Habit, Goal or Setting proposal' })).getByRole('button', { name: 'Confirm' })).toBeEnabled()
   await user.type(screen.getByLabelText('Message Assistant'), 'Follow up')
   await user.click(screen.getByRole('button', { name: 'Send →' }))
   expect(await screen.findByText('Follow-up answer')).toBeVisible()
   expect(fetchVoid).toHaveBeenCalledWith('/assistant/conversations/earlier/runs/earlier-run/ack', { method: 'POST', body: '{}' })
+  expect(fetchVoid).toHaveBeenNthCalledWith(2, '/assistant/conversations/earlier/runs/next-run/ack', { method: 'POST', body: '{}' })
   expect(stream).toHaveBeenCalledTimes(1)
   await user.click(screen.getByRole('button', { name: 'New conversation' }))
   expect(await screen.findByRole('heading', { name: 'What’s on your mind?' })).toBeVisible()
   expect(fetchVoid).toHaveBeenCalledWith('/assistant/conversations/earlier', { method: 'DELETE' })
+  expect(sessionStorage.getItem('timebox.assistant.conversation:/api')).toBeNull()
+})
+
+it('loads durable task results on the Assistant page after a reload', async () => {
+  new TaskSubmissionStore(window.localStorage).persist({
+    operationId: ids.operation, proposalId: ids.proposal, conversationId: ids.conversation,
+    submissionId: 'saved-submission', kind: 'confirm', submittedAt: record.start_at, affectsTracking: false, resolved: false,
+  })
+  const first = render(<MemoryRouter><AssistantPage /></MemoryRouter>)
+  expect(screen.getByRole('heading', { name: 'Saved task results' })).toBeVisible()
+  first.unmount()
+  render(<MemoryRouter><AssistantPage /></MemoryRouter>)
+  expect(screen.getByText('Some Task changes still need checking.')).toBeVisible()
+  expect(screen.getByRole('button', { name: 'Check result' })).toBeVisible()
+})
+
+it('blocks a follow-up while a restored run is active and resumes a closed conversation', async () => {
+  sessionStorage.setItem('timebox.assistant.conversation:/api', ids.conversation)
+  const uri = '/assistant/conversations/' + ids.conversation
+  const saved = {
+    conversation_id: ids.conversation, closed_at: null,
+    attempts: [{ run_id: ids.run, question: 'Still thinking', answer: '', status: 'running',
+      cards: [], task_proposals: [], tracking_proposal: null, tracking_result: null }],
+  }
+  vi.mocked(fetchJson).mockResolvedValueOnce(saved)
+    .mockResolvedValueOnce({ ...saved, closed_at: record.start_at, attempts: [{ ...saved.attempts[0], status: 'stopped' }] })
+    .mockResolvedValueOnce({ ...saved, attempts: [{ ...saved.attempts[0], status: 'stopped' }] })
+  const user = userEvent.setup()
+  render(<MemoryRouter><AssistantPage /></MemoryRouter>)
+  const refresh = await screen.findByRole('button', { name: 'Refresh conversation' })
+  await user.type(screen.getByLabelText('Message Assistant'), 'Follow up')
+  expect(screen.getByRole('button', { name: /Send/ })).toBeDisabled()
+  await user.click(refresh)
+  expect(fetchJson).toHaveBeenNthCalledWith(2, uri)
+  await user.click(await screen.findByRole('button', { name: 'Resume conversation' }))
+  expect(fetchJson).toHaveBeenNthCalledWith(3, uri + '/resume', { method: 'POST' })
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Retry' })).toBeEnabled())
 })
 
 const sse = (run: string, events: [string, object][]) => new Response(events.map(([kind, data], index) =>
@@ -107,6 +166,50 @@ async function ask(text: string) {
   return user
 }
 
+it('reviews Planning Proposals and checks the same proposal after a lost confirmation', async () => {
+  vi.mocked(fetchJson).mockResolvedValue({ conversation_id: ids.conversation })
+  const path = 'planning-proposals/' + ids.proposal
+  const { calls } = serve(run => [['planning_proposal', planningReview(ids.conversation, run)], ['completed', {}]], {
+    [path + '/confirm']: [() => { throw new TypeError('Connection lost') }],
+    [path]: [() => json({ schema_version: 1, proposal_id: ids.proposal, status: 'applied', committed_at: record.start_at })],
+  })
+  const user = await ask('Plan a workout tomorrow')
+  const card = await screen.findByRole('region', { name: 'Planning proposal' })
+  expect(within(card).getByText('Tomorrow, 9:00 to 10:00')).toBeVisible()
+  await user.click(within(card).getByRole('button', { name: 'Create Planned Block' }))
+  await user.click(await within(card).findByRole('button', { name: 'Check result' }))
+  expect(await within(card).findByText('Applied.')).toBeVisible()
+  expect(calls.map(call => call.path)).toEqual([path + '/confirm', path])
+})
+
+it('confirms a server-applied domain proposal using its saved identity', async () => {
+  vi.mocked(fetchJson).mockResolvedValue({ conversation_id: ids.conversation })
+  const path = 'domain-proposals/' + ids.refreshed + '/confirm'
+  const { request, calls } = serve(run => [['domain_proposal', domainReview(ids.conversation, run)], ['completed', {}]], {
+    [path]: [() => json({ status: 'stale', message: 'The reviewed goal changed.' }, 409)],
+  })
+  const user = await ask('Set a weekly Gym time goal')
+  const card = await screen.findByRole('region', { name: 'Habit, Goal or Setting proposal' })
+  expect(within(card).getByText('Track two hours per week')).toBeVisible()
+  await user.click(within(card).getByRole('button', { name: 'Confirm' }))
+  expect(await within(card).findByText('The reviewed goal changed.')).toBeVisible()
+  expect(calls).toEqual([{ path, body: {} }])
+  expect(JSON.parse(String(request.mock.calls[0][1].body))).not.toHaveProperty('device_settings')
+})
+
+it('shows Android device proposals without confirmation controls', async () => {
+  vi.mocked(fetchJson).mockResolvedValue({ conversation_id: ids.conversation })
+  const { request } = serve(run => [['domain_proposal', {
+    ...domainReview(ids.conversation, run), kind: 'setting', applier: 'device', title: 'Day Review reminder',
+    changes: [{ summary: 'Enable the Day Review reminder' }], device_change: { setting: 'day_review_reminder', enabled: true },
+  }], ['completed', {}]])
+  await ask('Enable my Day Review reminder')
+  const card = await screen.findByRole('region', { name: 'Habit, Goal or Setting proposal' })
+  expect(within(card).getByText('This change applies on Android devices.')).toBeVisible()
+  expect(within(card).queryByRole('button')).toBeNull()
+  expect(request).toHaveBeenCalledTimes(1)
+})
+
 it('sends conversation messages in confirmation mode and previews the Tracking Proposal for confirmation', async () => {
   vi.mocked(fetchJson).mockResolvedValue({ conversation_id: 'conversation' })
   const proposal = { schema_version: 1, proposal_id: 'p1', action: 'track', task_types: [{ id: 2, path: 'Gym' }], block_name: null, at: null,
@@ -119,7 +222,7 @@ it('sends conversation messages in confirmation mode and previews the Tracking P
   await user.click(screen.getByRole('button', { name: 'Start' }))
   expect(fake.repo.command).toHaveBeenCalledWith('start', 2, undefined, false, undefined, undefined, expect.any(Function))
   expect(request).toHaveBeenCalledTimes(1)
-  expect(fetchJson).toHaveBeenCalledWith('/assistant/conversations', { method: 'POST', body: JSON.stringify({ capabilities: ['tracking_proposal_v1'] }) })
+  expect(fetchJson).toHaveBeenCalledWith('/assistant/conversations', { method: 'POST', body: expect.stringContaining('tracking_proposal_v1') })
 })
 
 it('confirms a completed Task Proposal, shows the saved receipt and undoes the completion', async () => {
@@ -146,6 +249,41 @@ it('confirms a completed Task Proposal, shows the saved receipt and undoes the c
   await user.click(screen.getByRole('button', { name: 'Undo completion' }))
   expect(await screen.findByText(/Completion subsequently undone/)).toBeInTheDocument()
   expect(calls.at(-1)!.body).toMatchObject({ undo_operation_id: ids.undo })
+})
+
+it('shows a full proposed description beside a link to the current oversized description', async () => {
+  vi.mocked(fetchJson).mockResolvedValue({ conversation_id: ids.conversation })
+  const marker = { sha256: 'a'.repeat(64), characters: 7100, bytes: 7100, separate_review: true }
+  const base = taskProposalPayload({
+    operations: [{ op: 'patch_task', target: { id: 9 }, set: { description: marker } }],
+    review_targets: [{ target: { id: 9 }, kind: 'ordinary', title: 'File taxes', before: { description: marker },
+      after: { description: marker }, transitions: [] }],
+    description_review_available: true, side_effects: {},
+  })
+  serve(run => [['task_proposal', { ...base, originating_run_id: run }], ['completed', {}]], {
+    ['task-proposals/' + ids.proposal]: [() => json({
+      ...base, status: 'pending', source_completed_at: record.start_at,
+      review_targets: [{ target: { id: 9 }, kind: 'ordinary', title: 'File taxes', before: { description: marker },
+        after: { description: 'First line of the replacement.\nSecond line of the replacement.' }, transitions: [] }],
+    })],
+  })
+  const user = await ask('Replace my tax task description')
+  const card = await screen.findByRole('region', { name: 'Task proposal' })
+  await user.click(within(card).getByRole('button', { name: 'Review description' }))
+  expect(await within(card).findByRole('link', { name: 'Open Task Detail' })).toHaveAttribute('href', '/battle-plan?task=9')
+  expect(within(card).getByText(/First line of the replacement\. Second line of the replacement\./)).toBeVisible()
+  expect(within(card).getByRole('button', { name: 'Confirm changes' })).toBeEnabled()
+})
+
+it('shows both a Tracking Proposal and a Task Proposal from the same response', async () => {
+  vi.mocked(fetchJson).mockResolvedValue({ conversation_id: ids.conversation })
+  serve(run => [['tracking_proposal', {
+    schema_version: 1, proposal_id: 'tracking', action: 'track', task_types: [{ id: 2, path: 'Gym' }], block_name: null, at: null,
+    proposed_at: '2026-10-23T11:59:00Z', expires_at: '2026-10-23T12:14:00Z', reporting_timezone: 'UTC',
+  }], ['task_proposal', { ...taskProposalPayload(), originating_run_id: run }], ['completed', {}]])
+  await ask('Track Gym now and complete my tax task')
+  expect(within(await screen.findByRole('region', { name: 'Tracking proposal' })).getByRole('button', { name: 'Start' })).toBeEnabled()
+  expect(within(screen.getByRole('region', { name: 'Task proposal' })).getByRole('button', { name: 'Confirm completion' })).toBeEnabled()
 })
 
 it('shows a stale confirmation as unsaved and offers a refreshed review', async () => {

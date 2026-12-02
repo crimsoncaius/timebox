@@ -5,6 +5,8 @@ import { ContextualHelp } from '../../components/ContextualHelp'
 import { fetchJson } from '../../lib/api/client'
 import './assistant.css'
 import { QuickFailures } from './QuickFailures'
+import { SavedTaskResults } from './SavedTaskResults'
+import { createTaskSubmissions } from './taskSubmissions'
 import { AssistantTranscript } from './AssistantTranscript'
 import { ReviewCorrectionDialog } from './ReviewCorrectionDialog'
 import type { ReviewRow } from './reviewRows'
@@ -16,6 +18,7 @@ const post = (body: unknown): RequestInit => ({ method: 'POST', body: JSON.strin
 const message = (error: unknown) => error instanceof Error ? error.message : 'Could not connect. Please try again.'
 
 export function AssistantPage() {
+  const [submissions] = useState(createTaskSubmissions)
   const [tab, setTab] = useState<'conversation' | 'review'>('conversation')
   return <Layout><section className="assistant-page">
     <header><h1>Assistant</h1></header>
@@ -23,7 +26,7 @@ export function AssistantPage() {
       <button aria-current={tab === 'conversation' ? 'page' : undefined} onClick={() => setTab('conversation')}>Conversation</button>
       <button aria-current={tab === 'review' ? 'page' : undefined} onClick={() => setTab('review')}>Review</button>
     </nav>
-    <div hidden={tab !== 'conversation'}><AssistantTranscript /></div>
+    <div hidden={tab !== 'conversation'}><AssistantTranscript submissions={submissions} savedTaskResults={<SavedTaskResults store={submissions} />} /></div>
     {tab === 'review' && <Reviews />}
   </section></Layout>
 }
