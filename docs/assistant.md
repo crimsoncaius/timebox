@@ -97,6 +97,25 @@ decision. With Phoenix configured, interpretation and its OpenRouter calls
 share a trace with payloads and available token counts through the Assistant's
 credential-redacting exporter.
 
+## Web Conversation and Review
+
+Web displays Assistant Cards in the order received. It requests
+`activity_cards_v1` for Block and Task Type Cards and `plan_card_v1` for legacy
+Plan Cards. Task Cards are sent without a separate capability. Cards show the
+captured read time in the Reporting Time Zone. Open Task and Open Day go to
+current details. Open Trends selects the Task Type Card's date range when the
+range ends on or before Today. The transcript renders Markdown with tables,
+links, and code. Raw HTML and embedded images are disabled.
+
+Stop asks the server to stop the active response and keeps visible partial
+output. Retry appends a new attempt of the last interrupted or stopped message.
+Web acknowledges a completed run before sending the next message and can repeat
+that acknowledgement after a lost reply. New conversation closes the existing
+server conversation and clears the visible transcript. The server retains the
+captured record. Assistant Review adds earlier activity to the loaded list and
+preserves the selected records. Each review acknowledgement can include up to
+50 records.
+
 ## Quick Tracking failure recovery
 
 Android retains each failed command (or a capture failure with no transcript),
