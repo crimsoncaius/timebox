@@ -106,11 +106,11 @@ class HostedConnectorTests(unittest.TestCase):
             "complete_task",
             "change_tracking",
             "record_habit",
-            "merge_task_types",
             "delete_project",
         ):
             self.assertFalse(catalog[name]["annotations"]["readOnlyHint"], name)
         self.assertFalse(catalog["record_habit"]["annotations"]["idempotentHint"])
+        self.assertNotIn("merge_task_types", catalog)
         self.assertFalse(
             any(
                 "quick_tracking" in name or "google_calendar" in name or "assistant_review" in name
@@ -159,9 +159,38 @@ class HostedConnectorTests(unittest.TestCase):
                 ]
             },
         )
-        for block_id in (1, 2, 3):
-            self.assertTrue(self.call("delete_planned_block", day="2026-12-01", block_id=block_id)["isError"])
+        for name, args in (("delete_planned_block", {}), ("update_planned_block", {"changes": {"start_minute": 600}})):
+            for block_id in (1, 2, 3):
+                result = self.call(name, day="2026-12-01", block_id=block_id, **args)
+                self.assertTrue(result["isError"])
+                message = result["content"][0]["text"]
+                self.assertIn("Edit it there" if block_id == 2 else "found on the specified day", message)
+                self.assertEqual("Google Calendar" in message, block_id == 2)
         self.assertTrue(all(r.method == "GET" for r in self.backend_calls))
+
+    def test_day_identifies_the_editor_for_each_planned_block(self):
+        block = {"name": "Review", "task_type": {"name": "Work"}, "task_type_id": 3, "task": None,
+                 "task_id": None, "start_at": "2026-12-01T08:00:00Z", "end_at": "2026-12-01T09:00:00Z"}
+        self.backend_response = httpx.Response(200, json={
+            "date": "2026-12-01", "meta": {}, "planned_minutes": 120, "actual_minutes": 60,
+            "time_blocks": [{**block, "id": 1, "lane": "planned", "google_calendar": {"id": 7}},
+                            {**block, "id": 2, "lane": "planned", "google_calendar": None}],
+            "actual_blocks": [{"actual_block": {**block, "id": 3, "lane": "actual"}}],
+        })
+        day = self.call("get_day", day="2026-12-01")["structuredContent"]
+        self.assertEqual([(b["source"], b["editable_in_timebox"]) for b in day["planned_blocks"]],
+                         [("google_calendar", False), ("timebox", True)])
+        self.assertNotIn("editable_in_timebox", day["actual_blocks"][0])
+
+    def test_merge_preview_hands_off_to_timebox_and_mcp_cannot_commit(self):
+        self.backend_response = httpx.Response(200, json={
+            "source_name": "study", "target_name": "learning", "actual_block_count": 1, "preview_token": "test-token"})
+        preview = self.call("preview_task_type_merge", source_id=1, target_id=2)["structuredContent"]
+        self.assertNotIn("preview_token", preview)
+        self.assertEqual(preview["actual_block_count"], 1)
+        self.assertIn("Confirm merge", preview["next_step"])
+        self.assertTrue(self.call("merge_task_types", source_id=1, target_id=2, preview_token="test-token")["isError"])
+        self.assertEqual([r.url.path for r in self.backend_calls], ["/task-types/1/merge-preview"])
 
     def test_backfill_feedback_survives_transport(self):
         self.backend_response = httpx.Response(

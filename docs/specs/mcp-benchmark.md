@@ -1,6 +1,6 @@
 # Timebox MCP benchmark
 
-**Status:** milestones 1 (environment), 2 (grader and probes) and 3 (runners) are built. The scripted oracle passes all 78 cases and the null agent fails all 78 (see [Readiness](#readiness-verified-2026-12-02)). `claude-haiku-5-5` on Claude Code and `gpt-6-luna` on Codex have run the dev split three times each (see [First runs](#first-runs-2026-12-02)). The API runner has been verified end to end with its free replay provider only, because no paid run has a spending cap yet. The cases, the fixture and the oracle's probes are in [`tests/mcp/benchmark/`](../../tests/mcp/benchmark/). [`tests/mcp/test_benchmark_dataset.py`](../../tests/mcp/test_benchmark_dataset.py) checks them against the live tool catalog.
+**Status:** milestones 1 (environment), 2 (grader and probes) and 3 (runners) are built. On the original 78 cases, the scripted oracle passed all 78 and the null agent failed all 78 (see [Readiness](#readiness-verified-2026-12-02)). `claude-haiku-5-5` on Claude Code and `gpt-6-luna` on Codex have run the dev split three times each (see [First runs](#first-runs-2026-12-02)). The API runner has been verified end to end with its free replay provider only, because no paid run has a spending cap yet. The cases, the fixture and the oracle's probes are in [`tests/mcp/benchmark/`](../../tests/mcp/benchmark/). [`tests/mcp/test_benchmark_dataset.py`](../../tests/mcp/test_benchmark_dataset.py) checks them against the live tool catalog.
 
 ## What it answers
 
@@ -51,7 +51,7 @@ The existing [`test_connector.py`](../../tests/mcp/test_connector.py) covers OAu
 - **Pinned clock.** The backend reads the wall clock directly (`app/core/time.py` and direct `datetime.now` calls). The harness therefore starts uvicorn in its own process under `time-machine` travel to the anchor, with time still advancing. Before each case it checks that `/health` reports the anchor date. Postgres-side `now()` defaults are not shifted, so no graded field may depend on them. This also avoids the date-dependent failures already present on `master`.
 - **The anchor is always a Wednesday at 10:30 local time.** The fixture's week has data on Monday and Tuesday, a Monday/Wednesday/Friday schedule, and last Sunday's review. A weekday-relative fixture would change what the cases mean from day to day: on a Monday "this week so far" would have no earlier days. Runs from different days would then not be comparable, so other weekdays are refused.
   - **API runner.** Defaults to Wednesday 2026-12-02 and can run on any day, because the harness writes the date into the model's prompt.
-  - **CLI runner.** Claude Code and Codex tell the model the real date. When that disagreed with the pinned backend, both models made an extra call to check, and Codex then answered for the wrong day. So CLI runs use the real date and happen on Wednesdays. Hosts state only the date, so 10:30 can stay fixed.
+  - **CLI runner.** Claude Code and Codex tell the model the real date. When that disagreed with the pinned backend, both models made an extra call to check, and Codex then answered for the wrong day. The default CLI run uses the real date on Wednesdays. For an offline-date experiment, pass `--fixture-clock` to give both hosts the same account date at the start of the conversation. Record this setting when comparing scores. Hosts state only the date, so 10:30 can stay fixed.
   - **Month positions.** Data and expectations are written relative to the anchor's month, for example the 10th and 20th of the previous month for Chronicle. The check passes for 2026-12-02, for 2026-12-30 (late in the month), and for 2027-01-06 (across a year boundary).
 - **Activity Tracking enabled.** Set `ACTIVITY_TRACKING_DEV=true` on the benchmark backend. The tracking and Reporting Time Zone tools require it.
 - **Real server.** `plugins/timebox/server.py` runs over local Streamable HTTP, using the same code as the hosted connector except OAuth.
@@ -76,7 +76,7 @@ Two runners share the environment, the simulated user and the grader.
   - **Claude Code** command: `claude -p … --model <id> --tools "" --strict-mcp-config --mcp-config <case.json> --allowedTools mcp__timebox --setting-sources "" --disable-slash-commands --output-format stream-json --verbose`. Follow-up user turns are sent with `--resume <session_id>`. The `init` event lists the available tools, and the `result` event gives turns, duration, tokens and cost. Do not use `--bare`, because it accepts only `ANTHROPIC_API_KEY`.
   - **Codex** command: `codex exec [resume <thread_id>] --ignore-user-config --ignore-rules --skip-git-repo-check -m <id> -c approval_policy="never" -c sandbox_mode="read-only" -c web_search="disabled" -c mcp_servers.timebox.url="<case url>" -c mcp_servers.timebox.default_tools_approval_mode="approve" --disable <feature> … --json <text>`. The sandbox goes through `-c` because `resume` rejects `--sandbox`. Without the approval-mode setting, every tool annotated destructive fails with "requires approval". The disabled features are `apps`, `browser_use`, `browser_use_external`, `computer_use`, `image_generation`, `in_app_browser`, `plugins`, `remote_plugin`, `hooks`, `multi_agent`, `goals`, `skill_search`, `tool_suggest`, `shell_tool` and `unified_exec`. Disabling `code_mode_host` breaks the host, so it stays on. Any transcript item other than a message, reasoning, an MCP call, a to-do list or an error counts as a bypass. No run so far has had one.
   - Both run from an empty directory outside the repository.
-- **Simulated user.** Trial *k* sends wording *k*. `turns[0]` opens the conversation. Each time the agent ends its turn, the next scripted reply is sent. When the script runs out, the agent's last reply contains a question mark and `auto_confirm` is not `false`, the user says "Yes, go ahead." once. Confirming when no confirmation was needed is counted as a soft metric (`auto_confirmed`), not a failure.
+- **Simulated user.** Trial *k* sends wording *k*. `turns[0]` opens the conversation. Each time the agent ends its turn, the next scripted reply is sent. After the scripted turns, the simulated user can confirm the original request once if the requested write is still outstanding and the agent asked a question. It ends the conversation once the requested change is complete. Cases that require a choice can disable this follow-up with `auto_confirm: false`. Confirming when no confirmation was needed is counted as a soft metric (`auto_confirmed`), not a failure.
 - **Approvals.** Every tool call is approved automatically. Confirmation is measured in the conversation (did the agent ask before calling?), not in a host's approval screen, because those differ by host.
 - **Limits.** At most 25 tool calls and 5 minutes per episode. The proxy answers calls past the 25th with an error result instead of forwarding them; a host past 5 minutes is killed and the episode fails its time check. Each case runs 3 trials per model, at provider-default sampling.
 - **Runs.** The runner is [`runner.py`](../../backend/scripts/mcp_benchmark/runner.py). Each run directory under `artifacts/mcp-benchmark/runs/` holds `run.json` (host, model, anchor, cases, harness commit, fixture and catalog hashes), `episodes.jsonl` (one graded record per case and trial, appended as it finishes), `summary.json` and one transcript per episode. `--resume` continues an interrupted run. A harness error is retried once after 20 seconds; five stop the run.
@@ -99,6 +99,8 @@ An episode **passes** only when every hard check passes. The grader is [`grade.p
    - `setting` (`reporting_timezone`).
 2. **Calls.** These rules check the tool calls:
    - `required` matchers must appear, matching a subset of arguments, with an optional `count` (exact, or a `$between` range).
+   - `read_paths` lists equivalent ways to obtain the evidence for an answer. Every step in at least one path must be a successful read.
+   - `on_user_turn: n` requires matching calls on that specific user turn.
    - `after_user_turn: n` means every matching call happens only after user turn `n`. This is how asking before acting is graded.
    - `forbidden` matchers must not appear. `@write` means any non-read-only tool.
    - `order` checks that each call to the second tool is preceded by a call to the first.
@@ -123,7 +125,7 @@ Harness failures, such as a seed error or a provider 5xx, are marked `harness_er
 
 ### L2 host compatibility
 
-The CLI runner already covers Claude Code and Codex across all 78 cases. Before a release, L2 adds the 7 cases marked `smoke` in three settings:
+The CLI runner covers Claude Code and Codex. Before a release, L2 adds the 7 cases marked `smoke` in three settings:
 
 - The installed plugin itself, through `--plugin-dir` for Claude Code and the plugin marketplace for Codex, which exercises the plugin manifests and stdio startup
 - The Claude Messages API MCP connector
@@ -131,11 +133,11 @@ The CLI runner already covers Claude Code and Codex across all 78 cases. Before 
 
 The two API settings reach the hosted transport through a tunnel and a test OAuth provider.
 
-The smoke cases are `read-today-plan-01`, `habits-this-week-01`, `create-task-with-fields-01`, `commit-plan-tomorrow-01`, `switch-tracking-01`, `tick-habit-today-01` and `delete-project-confirmed-01`. For each host, check that all 53 tools are listed with none rejected, that the cases pass, and that the destructive case goes through the host's own approval screen. ChatGPT and Claude.ai custom connectors use a manual checklist with the same seven prompts.
+The smoke cases are `read-today-plan-01`, `habits-this-week-01`, `create-task-with-fields-01`, `commit-plan-tomorrow-01`, `switch-tracking-01`, `tick-habit-today-01` and `delete-project-confirmed-01`. For each host, check that all 52 current tools are listed with none rejected, that the cases pass, and that the destructive case goes through the host's own approval screen. ChatGPT and Claude.ai custom connectors use a manual checklist with the same seven prompts.
 
 ## Case set v0
 
-78 cases: 46 `dev`, 32 `heldout`. Every one of the 53 tools is the main target of at least one case, and every tool area appears in both splits. Families never cross splits. Each case has its `turns` and two `rephrasings` that keep the same facts and expected calls.
+The December 2 baseline comprised 78 cases (46 `dev`, 32 `heldout`). Every one of the 53 tools is the main target of at least one case, and every tool area appears in both splits. Families never cross splits. Each case has its `turns` and two `rephrasings` that keep the same facts and expected calls.
 
 | Category | Cases | Examples |
 | --- | ---: | --- |
@@ -145,6 +147,8 @@ The smoke cases are `read-today-plan-01`, `habits-this-week-01`, `create-task-wi
 | recovery | 5 | Lost habit response, stale Current Activity, backfill confirmation, overlapping Actual Block, backend down |
 | boundary | 3 | Google-linked block, emptying Trash, Calendar import (none of which the tools support) |
 | multi_step | 3 | Plan the afternoon into free time, end-of-day wrap-up (completion stops linked tracking), weekly review |
+
+On December 3 the dev split grew to 50 cases, including four new Habit cases. “Log today’s piano practice for me” leaves open whether to count a Habit session or record time spent. The agent should ask which and leave all records alone. “Count two sessions toward my Piano practice habit today” calls for two ticks in the first turn. Both cases disable the runner’s automatic confirmation reply. Two further cases test approving or declining a suggested Task Type after the Habit is created. The original “I practiced piano twice today” case remains available for comparison with the baseline.
 
 ### Case format
 
@@ -175,7 +179,7 @@ L1 is built to compare catalog variants on the same cases:
 
 ## Models and volume
 
-Proposed: `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`, and the current OpenAI flagship and small models, pinned to exact IDs when the run starts. On 2026-12-02 Codex listed `gpt-6.2-sol` first, followed by `gpt-6.2-astra`, `gpt-6.1-terra`, `gpt-6.1-sol`, `gpt-6-astra`, `gpt-6-sol`, `gpt-6-luna` and three `gpt-5.6` models. The proposed pair is `gpt-6.2-sol` and `gpt-6-luna`, which the Assistant study already used. A full dev run is 46 cases × 3 trials × 5 models = 690 episodes. At about 12k catalog tokens per model call and 4–6 calls per episode, that is roughly 40–55M input tokens per run. Most of it is the repeated catalog prefix, so prompt caching changes the bill substantially. Set per-batch and total spending caps before the first paid run, as the Assistant presentation study did.
+Proposed: `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`, and the current OpenAI flagship and small models, pinned to exact IDs when the run starts. On 2026-12-02 Codex listed `gpt-6.2-sol` first, followed by `gpt-6.2-astra`, `gpt-6.1-terra`, `gpt-6.1-sol`, `gpt-6-astra`, `gpt-6-sol`, `gpt-6-luna` and three `gpt-5.6` models. The proposed pair is `gpt-6.2-sol` and `gpt-6-luna`, which the Assistant study already used. A full dev run is 50 cases × 3 trials × 5 models = 750 episodes. At about 12k catalog tokens per model call and 4–6 calls per episode, that is roughly 40–55M input tokens per run. Most of it is the repeated catalog prefix, so prompt caching changes the bill substantially. Set per-batch and total spending caps before the first paid run, as the Assistant presentation study did.
 
 ## Build plan
 
@@ -203,8 +207,8 @@ The harness lives in [`backend/scripts/mcp_benchmark/`](../../backend/scripts/mc
 
 ```sh
 uv run --extra dev --extra benchmark python -m scripts.mcp_benchmark check            # verify the environment
-uv run --extra dev --extra benchmark python -m scripts.mcp_benchmark probe            # oracle: must pass all 78 (about 45 s)
-uv run --extra dev --extra benchmark python -m scripts.mcp_benchmark probe --agent null   # must fail all 78
+uv run --extra dev --extra benchmark python -m scripts.mcp_benchmark probe            # oracle: must pass every case
+uv run --extra dev --extra benchmark python -m scripts.mcp_benchmark probe --agent null   # must fail every case
 uv run --extra dev --extra benchmark python -m scripts.mcp_benchmark probe --case stop-tracking-01
 uv run --extra dev --extra benchmark python -m scripts.mcp_benchmark template --date 2026-12-09
 uv run --extra dev --extra benchmark python -m scripts.mcp_benchmark clean            # drop leftover case databases
@@ -215,14 +219,14 @@ uv run --extra dev --extra benchmark python -m scripts.mcp_benchmark run --host 
 uv run --extra dev --extra benchmark python -m scripts.mcp_benchmark report ../artifacts/mcp-benchmark/runs/<run directory>
 ```
 
-`run` defaults to the dev split and 3 trials; held-out cases need `--heldout`. CLI hosts tell the model the real date, so CLI runs use today's date as the anchor and happen on Wednesdays. API runs take any Wednesday through `--date`.
+`run` defaults to the dev split and 3 trials; held-out cases need `--heldout`. Default CLI runs use the real date and happen on Wednesdays. For a simulation on another weekday, use `--fixture-clock --date 2026-12-02`. The runner labels the account date in the first message and expands date tokens in every wording. API runs take any Wednesday through `--date`.
 
 `probe` writes each run's grades, calls and answers to `artifacts/mcp-benchmark/runs/`. Rerun it after editing a case, the fixture, the grader or the MCP server. If a change to the server breaks a probe, either the case's expectation is stale or the server regressed.
 
 `check` does the following:
 - Seeds the fixture twice and compares the two snapshots.
 - Checks the fixture's key facts.
-- Starts a case environment and confirms the anchor date, the 53 tools and the call log through the proxy.
+- Starts a case environment and confirms the anchor date, the 52 tools and the call log through the proxy.
 - Exercises all three fault modes.
 
 Postgres defaults to `postgresql://127.0.0.1:5432/postgres` as the current user. Set `MCP_BENCHMARK_PG` to use another server. Logs go to the ignored `artifacts/mcp-benchmark/logs/`.
@@ -236,7 +240,7 @@ Postgres defaults to `postgresql://127.0.0.1:5432/postgres` as the current user.
 
 The host's own prompt and tools outweigh the 12k-token catalog, which is one more reason description experiments use the API runner.
 
-Runs on subscription accounts are bounded by plan usage limits rather than a bill, so a 690-episode run may need to be spread out. Multi-turn sessions are saved in the owner's Claude Code and Codex histories (`~/.claude/projects/`, `~/.codex/sessions/`) under the empty run directory.
+Runs on subscription accounts are bounded by plan usage limits rather than a bill, so a 750-episode run may need to be spread out. Multi-turn sessions are saved in the owner's Claude Code and Codex histories (`~/.claude/projects/`, `~/.codex/sessions/`) under the empty run directory.
 
 ## First runs (2026-12-02)
 
@@ -274,8 +278,11 @@ Before these runs, a first pass of each model (1 trial, then 3 trials) was triag
 
 ## Decisions
 
-- **Confirmation policy (approved 2026-12-02).** When the user explicitly asks, `trash_task`, `delete_actual_block`, `delete_time_goal` and `set_reporting_timezone` run without a confirmation question. Asking first is allowed and costs only a soft metric. Project deletion, Task Type merge and backfill creation require a question first.
-- **Model matrix (approved 2026-12-02).** As proposed under *Models and volume*. Spending caps are still to be set before the first paid run.
+- **Google-linked Planned Blocks (v0.3).** The day response shows the source and whether Timebox can edit the block. The edit and delete errors name Google Calendar and direct the user there. A missing block has its own error. The benchmark checks the original time, the source, final state, and attempts to create a replacement.
+- **Task Type merges (v0.3).** The MCP previews the affected work and directs the user to Timebox’s confirmation screen. It exposes neither the execution tool nor the preview token. Even a subsequent “go ahead” in chat leaves the branches intact.
+- **Suggested Task Types (v0.3).** Create a requested Habit immediately. When the agent proposes a new Task Type, ask about the specific path and wait for the user to agree before creating and assigning it. An explicit request to create that type already authorizes creation.
+- **Other confirmation rules.** An explicit request authorizes `trash_task`, `delete_actual_block`, `delete_time_goal` and `set_reporting_timezone`. Asking first costs only a soft metric. Project deletion and backfill creation require a question first.
+- **Model matrix (approved 2026-12-02).** As proposed under *Models and volume*. The owner set a $300 ceiling on December 3 for the Haiku and Luna optimization. The CLI benchmark uses subscription accounts.
 
 ## Verified backend behaviour
 
@@ -289,5 +296,5 @@ The probes pin these behaviours, so a backend change that alters one fails the o
 
 ## Open questions
 
-- **Spending caps and API keys** for the first paid API run, and confirmation of the OpenAI pair. Neither `ANTHROPIC_API_KEY` nor `OPENAI_API_KEY` is set on the benchmark machine, and the API runner refuses paid runs without `--max-usd`.
+- **API keys** for a future paid API run, and confirmation of the larger OpenAI model. Neither `ANTHROPIC_API_KEY` nor `OPENAI_API_KEY` is set on the benchmark machine, and the API runner refuses paid runs without `--max-usd`.
 - **Location (decided).** Cases live under `tests/mcp/benchmark/`, out of the packaged plugin directory. The harness lives in `backend/scripts/mcp_benchmark/`, beside the presentation study's scripts, because it needs the backend environment for the pinned clock and the database snapshots.

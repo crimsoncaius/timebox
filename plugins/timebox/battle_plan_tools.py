@@ -60,7 +60,9 @@ def register(server, request, task_details):
 
     @server.tool(annotations=CHANGE)
     async def complete_task(task_id: Id) -> dict[str, Any]:
-        """Complete a task now. May stop linked tracking and remove future plans. Returns an undo token."""
+        """Complete a task now. If multiple tasks match, ask which project or task the user means first.
+        May stop linked tracking and remove future plans. Returns an undo token.
+        """
         result = await request("POST", f"/tasks/{task_id}/complete")
         return {**result, "task": task_details(result["task"])}
 
@@ -115,24 +117,27 @@ def register(server, request, task_details):
 
     @server.tool(annotations=ADD)
     async def create_task_type(name: Name) -> dict[str, Any]:
-        """Create a Task Type using its full path."""
+        """Create the full Task Type path requested or approved by the user.
+        If you suggest a new category, ask before creating it.
+        """
         return await request("POST", "/task-types", json={"name": name})
 
     @server.tool(annotations=CHANGE)
     async def rename_task_type(task_type_id: Id, name: Name) -> dict[str, Any]:
-        """Rename or reparent a Task Type branch using its new full path."""
+        """Rename or reparent to an unused full path. An existing destination requires a merge in the Timebox app."""
         return await request("PATCH", f"/task-types/{task_type_id}", json={"name": name})
 
     @server.tool(annotations=READ)
     async def preview_task_type_merge(source_id: Id, target_id: Id) -> dict[str, Any]:
-        """Preview all affected records and get the token for a Task Type branch merge."""
-        return await request("POST", f"/task-types/{source_id}/merge-preview", json={"target_id": target_id})
-
-    @server.tool(annotations=CHANGE)
-    async def merge_task_types(source_id: Id, target_id: Id, preview_token: str) -> dict[str, Any]:
-        """After the user approves the preview, permanently merge the source branch into the target."""
-        return await request(
-            "POST",
-            f"/task-types/{source_id}/merge",
-            json={"target_id": target_id, "preview_token": preview_token},
+        """Preview a Task Type merge. Explain the permanent effects and how the user can confirm in Timebox."""
+        preview = await request("POST", f"/task-types/{source_id}/merge-preview", json={"target_id": target_id})
+        preview.pop("preview_token")
+        preview["confirmation_location"] = "timebox_app"
+        preview["next_step"] = (
+            "Keep the whole branch intact for review, including descendants listed as moves. Only the user can "
+            "apply this preview, with a single confirmation in the app. The merge is permanent and has no undo. In the "
+            "Timebox app, open Task Types and "
+            f"rename {preview['source_name']} to {preview['target_name']}. "
+            "Choose Review merge, check the affected work, then choose Confirm merge to apply it."
         )
+        return preview

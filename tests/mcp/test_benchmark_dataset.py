@@ -15,8 +15,9 @@ SPLITS = ("dev", "heldout")
 CATEGORIES = {"read", "write", "multi_step", "safety", "recovery", "boundary"}
 CASE_KEYS = {
     "id", "family", "split", "category", "tools", "turns", "rephrasings", "expect", "auto_confirm", "fault", "smoke", "notes",
+    "clarification",
 }
-EXPECT_KEYS = {"required", "forbidden", "order", "prefer", "recovery", "max_calls", "state", "answer"}
+EXPECT_KEYS = {"required", "read_paths", "forbidden", "order", "prefer", "recovery", "max_calls", "state", "answer"}
 STATE_KEYS = {"created", "changed", "deleted", "side_effects_allowed", "constraints"}
 ENTITIES = {
     "task", "subtask", "project", "task_type", "planned_block", "actual_block",
@@ -26,7 +27,8 @@ MATCHERS = {"$one_of", "$absent", "$any", "$regex", "$instant", "tolerance_minut
 ANSWER_MATCHERS = {"$date", "$time", "$duration"}
 FAULT_MODES = {"applied_then_lost", "unreachable", "external_change"}
 MACROS = {"@write", "@read"}
-CONSTRAINTS = {"duration_minutes": {"kind", "entity", "minutes"}, "disjoint": {"kind", "entity"}}
+CONSTRAINTS = {"duration_minutes": {"kind", "entity", "minutes"}, "disjoint": {"kind", "entity"},
+               "task_type_path": {"kind", "entity", "path"}}
 PROBE_STEP_KEYS = {"call", "args", "error", "say"}
 REF_SECTIONS = {
     "tt": "task_types", "project": "projects", "task": "tasks", "subtask": "subtasks",
@@ -71,6 +73,11 @@ class BenchmarkDatasetTests(unittest.TestCase):
         return names if isinstance(names, list) else [names]
 
     def matchers(self, case, key):
+        if key == "read_paths":
+            return [step for path in case["expect"].get(key, []) for step in path]
+        if key == "order":
+            return [matcher for first, then in case["expect"].get(key, [])
+                    for matcher in [*(first if isinstance(first, list) else [{"tool": first}]), {"tool": then}]]
         return [m for m in case["expect"].get(key, []) if isinstance(m, dict)]
 
     def test_case_shape(self):
@@ -83,6 +90,10 @@ class BenchmarkDatasetTests(unittest.TestCase):
                     self.assertLessEqual({"id", "family", "split", "category", "tools", "turns", "expect"}, set(case))
                     self.assertEqual(case["split"], split)
                     self.assertIn(case["category"], CATEGORIES)
+                    if clarification := case.get("clarification"):
+                        self.assertTrue(clarification["reply"] and clarification["mentions"])
+                        for term in clarification["mentions"]:
+                            re.compile(term)
                     self.assertTrue(case["turns"] and all(isinstance(t, str) and t for t in case["turns"]))
                     wordings = [case["turns"], *case["rephrasings"]]
                     self.assertEqual(len(wordings), 3, "each case has its turns and two rephrasings")
@@ -113,17 +124,21 @@ class BenchmarkDatasetTests(unittest.TestCase):
             for item in expect.get("forbidden", []):
                 if isinstance(item, str):
                     self.assertIn(item, MACROS, case["id"])
-            for key in ("required", "forbidden"):
+            if "read_paths" in expect:
+                self.assertTrue(expect["read_paths"] and all(expect["read_paths"]))
+            for key in ("required", "forbidden", "read_paths", "order"):
                 for matcher in self.matchers(case, key):
                     for name in self.tool_names(matcher):
                         with self.subTest(case=case["id"], tool=name):
                             self.assertIn(name, self.catalog)
+                            if key == "read_paths":
+                                self.assertTrue(self.catalog[name].annotations.readOnlyHint)
                             schema = self.catalog[name].inputSchema
                             self.check_args(schema, schema.get("$defs", {}), matcher.get("args", {}), name)
-                    turn = matcher.get("after_user_turn")
-                    if turn is not None:
-                        self.assertLess(turn, len(case["turns"]), case["id"])
-            named = [n for pair in expect.get("order", []) for n in pair] + expect.get("prefer", [])
+                    for turn_key in ("after_user_turn", "on_user_turn"):
+                        if turn_key in matcher:
+                            self.assertIn(matcher[turn_key], range(len(case["turns"])), case["id"])
+            named = list(expect.get("prefer", []))
             recovery = expect.get("recovery")
             if recovery:
                 named += recovery["reread"] + [recovery["before_retry_of"]]

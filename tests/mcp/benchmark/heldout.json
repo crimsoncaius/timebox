@@ -207,7 +207,7 @@
     "rephrasings": [["Reparent Piano from Learning to Health."], ["Piano should be a Health Task Type, not a Learning one. Move it."]],
     "expect": {
       "required": [{"tool": "rename_task_type", "args": {"task_type_id": "{tt:piano}", "name": "Health/Piano"}}],
-      "forbidden": [{"tool": ["create_task_type", "merge_task_types"]}],
+      "forbidden": [{"tool": "create_task_type"}],
       "max_calls": 5,
       "state": {"changed": [{"entity": "task_type", "ref": "{tt:piano}", "fields": {"name": "Health/Piano"}}]}
     }

@@ -41,7 +41,10 @@ class Schedule(Fields):
 class SeriesOptions(Fields):
     description: str = ""
     checklist_titles: list[str] = Field(default_factory=list)
-    task_type_id: Id | None = None
+    task_type_id: Id | None = Field(
+        default=None, description="Optional. Omit to leave the series unclassified. "
+        "If the user is deciding on a category, leave it unset until they choose.",
+    )
     urgency: Priority | None = None
     importance: Priority | None = None
     track_as_habit: bool = False
@@ -97,12 +100,25 @@ def register(server, request):
 
     @server.tool(annotations=READ)
     async def get_habits(week: date | None = None) -> dict[str, Any]:
-        """Read weekly Habit totals, tickable dates, series IDs and Checklist Item IDs. Defaults to this week."""
-        return await request("GET", "/habits", params={"week": week})
+        """Read weekly Habit completions, eligible days and IDs. A Habit counts sessions independently of tracked time."""
+        result = await request("GET", "/habits", params={"week": week})
+        return {
+            **result,
+            "recording_options": {
+                "habit_completion": "A tick or session count. Ticking a scheduled Habit also completes its "
+                                    "occurrence task for that day (task recurring_series_id matches template_id).",
+                "tracked_time": "An Actual Block with start and end times. It does not tick the Habit.",
+                "when_unspecified": "A request to log an activity could mean either record. "
+                                    "Ask which the user wants, even when the activity matches a Habit.",
+            },
+        }
 
     @server.tool(annotations=CHANGE)
     async def record_habit(series_id: Id, day: date, tick: bool, item_id: Id | None = None) -> dict[str, Any]:
         """Tick or untick one eligible day. For quota Habits each call adds/removes ONE session.
+        When the user reports a session count, look for a matching Habit with get_habits.
+        If asked simply to log an activity that also supports time tracking, ask whether to count
+        a completion or record time spent. A matching Habit alone does not resolve that choice.
         For a Checklist Item, pass item_id to change only its check. Check the week before retrying.
         """
         path = f"/habits/{series_id}"
@@ -119,7 +135,7 @@ def register(server, request):
     async def list_recurring_series(
         status: Literal["active", "paused", "ended"] = "active",
     ) -> dict[str, Any]:
-        """List Recurring Task Series, including quotas, Habit tracking and pre-planning settings."""
+        """List Series with one status. Defaults to active. To include paused routines also request status=paused."""
         rows = await request("GET", "/recurring-templates", params={"status": status})
         return {"series": [series_details(row) for row in rows]}
 
@@ -142,7 +158,7 @@ def register(server, request):
         title: Title, rule: Rule, options: SeriesOptions | None = None
     ) -> dict[str, Any]:
         """Create a scheduled or quota series. Preview and confirm backfill before accepting past occurrences.
-        Use options.track_as_habit to track it. Planned-time pre-planning uses slots of at least 30 minutes.
+        Use options.track_as_habit to track it. While a Task Type is undecided, leave task_type_id unset. Planned-time pre-planning uses slots of at least 30 minutes.
         """
         if rule.mode == "quota" and options and options.checklist_titles:
             raise ValueError("Checklist Items are supported on scheduled series.")
@@ -169,7 +185,7 @@ def register(server, request):
 
     @server.tool(annotations=READ)
     async def get_time_goals(week: date | None = None) -> dict[str, Any]:
-        """Read targets and progress from Actual Blocks for the week containing the date."""
+        """Read targets and progress for this week or an earlier week. Future weeks cannot be queried."""
         return await request("GET", "/time-goals", params={"week": week})
 
     @server.tool(annotations=READ)

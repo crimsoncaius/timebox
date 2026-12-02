@@ -26,8 +26,10 @@ def register(server, request, day_details):
     async def check_planned(day, block_id):
         data = await request("GET", f"/days/{day}")
         row = next((b for b in data["time_blocks"] if b["lane"] == "planned" and b["id"] == block_id), None)
-        if row is None or row.get("google_calendar"):
-            raise ValueError("Choose a Timebox-managed Planned Block on the specified day.")
+        if row is None:
+            raise ValueError("No Planned Block with that ID was found on the specified day.")
+        if row.get("google_calendar") is not None:
+            raise ValueError("This Planned Block is linked to Google Calendar. Edit it there. No changes were made.")
 
     @server.tool(annotations=ADD)
     async def commit_plan(placements: list[Placement]) -> dict[str, Any]:

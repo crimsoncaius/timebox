@@ -2,13 +2,13 @@
 
 Connect a Timebox backend to Codex, Claude Code, ChatGPT, or Claude. The server calls the same HTTP API as the Timebox clients. It needs a running Timebox backend and uv. It can run on a separate machine from the backend.
 
-Version 0.2 includes 53 tools. Use the matching Timebox backend for task lookup by ID. Hosted connections with the existing `timebox` OAuth scope gain the expanded catalog on upgrade. MCP clients discover required parameters, optional fields, formats, and write annotations through `tools/list`.
+Version 0.3 includes 52 tools. Use the matching Timebox backend for task lookup by ID. Hosted connections with the existing `timebox` OAuth scope receive the updated catalog on upgrade. MCP clients discover required parameters, optional fields, formats, and write annotations through `tools/list`.
 
 | Area | Read tools | Write tools |
 | --- | --- | --- |
 | Battle Plan Tasks | `list_tasks`, `get_task` | `create_task`, `update_task`, `create_subtask`, `set_subtask_checked`, `complete_task`, `undo_task_completion`, `reopen_task`, `trash_task`, `restore_task`, `archive_completed_tasks`, `unarchive_task` |
 | Projects | `list_projects` | `create_project`, `rename_project`, `delete_project` |
-| Task Types | `list_task_types`, `preview_task_type_merge` | `create_task_type`, `rename_task_type`, `merge_task_types` |
+| Task Types | `list_task_types`, `preview_task_type_merge` | `create_task_type`, `rename_task_type` |
 | Day Planning | `get_day`, `get_day_summary` | `create_planned_block`, `update_planned_block`, `delete_planned_block`, `commit_plan` |
 | Reports | `get_chronicle`, `get_trends` | — |
 | Recurring Tasks | `list_recurring_series`, `get_recurring_series`, `get_routine_calendar`, `preview_recurrence` | `create_recurring_series`, `update_recurring_series`, `change_recurring_status` |
@@ -21,10 +21,10 @@ Version 0.2 includes 53 tools. Use the matching Timebox backend for task lookup 
 
 - **Review a week.** Pass any date in the week to `get_habits` and `get_time_goals` as `week`. For recorded time by Task Type, call `get_trends` with `{"period":"week","anchor":"2026-12-02"}`. Calendar Weeks start on Monday in the Reporting Time Zone. Progress and totals are calculated from the underlying records.
 - **Record a Habit.** Read the series ID, eligible dates and Checklist Item IDs from `get_habits`. Call `record_habit` with `{"series_id":12,"day":"2026-12-02","tick":true}`. Supply `item_id` to check just one item. For a quota Habit, each tick adds one session and each untick removes one. Read the week after a lost response before retrying.
-- **Set up a routine.** Pass a `rule` to `preview_recurrence`, then pass it with a title to `create_recurring_series`. For example, a weekly quota can use `{"mode":"quota","frequency":"weekly","start_date":"2026-12-02","quota_count":3}`. Use `options.track_as_habit` to track it in Habits. For scheduled pre-planning, choose `ready_to_plan` or supply `planned_time` and `preplanning_schedule.slots`. A backfill conflict reports how many past tasks would be created for the user to review.
+- **Set up a routine.** Pass a `rule` to `preview_recurrence`, then pass it with a title to `create_recurring_series`. For example, a weekly quota can use `{"mode":"quota","frequency":"weekly","start_date":"2026-12-02","quota_count":3}`. Use `options.track_as_habit` to track it in Habits. A Task Type is optional. If you suggest creating one, set up the Habit first and ask for approval of the new path. For scheduled pre-planning, choose `ready_to_plan` or supply `planned_time` and `preplanning_schedule.slots`. A backfill conflict reports how many past tasks would be created for the user to review.
 - **Edit a task.** Use IDs from `list_tasks`. Pass only the fields to change, such as `{"task_id":42,"changes":{"project_id":7,"reminder_at":null}}`. A date-only deadline uses YYYY-MM-DD. Timed reminders and deadlines require a UTC offset. Use `get_task(include_description=true)` when the user asks for their Task Description.
-- **Plan and record time.** Planned Blocks use minutes from local midnight. Use `commit_plan` for an atomic batch of Ready to Plan placements. Actual Blocks use timestamps with UTC offsets. For a switch or stop, first call `get_activity` and pass the observed ID as `current_id`. Tracking writes and the Reporting Time Zone setter require Activity Tracking enabled on the backend.
-- **Review changes with side effects.** Completing a task can stop linked tracking and remove future plans. The result includes an undo token. Project deletion removes its assigned tasks and requires explicit confirmation. For Task Type merges, show the preview and pass its token when the user approves. Changing a Time Goal target takes effect in the next period.
+- **Plan and record time.** Planned Blocks use minutes from local midnight. The day response identifies their source and whether Timebox can edit them. For a Google-linked block, direct the user to Google Calendar. Use `commit_plan` for an atomic batch of Ready to Plan placements. Actual Blocks use timestamps with UTC offsets. For a switch or stop, first call `get_activity` and pass the observed ID as `current_id`. Tracking writes and the Reporting Time Zone setter require Activity Tracking enabled on the backend.
+- **Review changes with side effects.** Completing a task can stop linked tracking and remove future plans. The result includes an undo token. Project deletion removes its assigned tasks and requires explicit confirmation. For Task Type merges, show the preview. The user completes the permanent change in Timebox by renaming the source to the existing target under Task Types, then choosing Review merge and Confirm merge. Changing a Time Goal target takes effect in the next period.
 
 ## Local plugins
 

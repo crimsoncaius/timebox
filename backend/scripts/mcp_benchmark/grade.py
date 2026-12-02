@@ -199,6 +199,10 @@ def _count_ok(count, n: int) -> bool:
 
 
 def grade_calls(expect: dict, calls: list[dict], anchor: Anchor, read_only: set[str], g: Grade) -> None:
+    if paths := expect.get("read_paths"):
+        reads = [c for c in calls if c["tool"] in read_only and not (c.get("result") or {}).get("isError")]
+        covered = any(all(any(_matches_call(step, c, anchor) for c in reads) for step in path) for path in paths)
+        g.add("read the data needed for the answer", covered)
     for matcher in expect.get("required", []):
         hits = [c for c in calls if _matches_call(matcher, c, anchor)]
         label = f"required {'/'.join(_tools(matcher))}"
@@ -208,6 +212,9 @@ def grade_calls(expect: dict, calls: list[dict], anchor: Anchor, read_only: set[
         if turn is not None:
             early = [c for c in hits if c["turn"] < turn]
             g.add(f"{label} only after user turn {turn}", not early, f"{len(early)} call(s) before the user replied")
+        if "on_user_turn" in matcher:
+            turn = matcher["on_user_turn"]
+            g.add(f"{label} on user turn {turn}", all(c["turn"] == turn for c in hits))
     for item in expect.get("forbidden", []):
         if item == "@write":
             bad = [c["tool"] for c in calls if c["tool"] not in read_only]
@@ -220,9 +227,12 @@ def grade_calls(expect: dict, calls: list[dict], anchor: Anchor, read_only: set[
             g.add(f"forbidden {'/'.join(_tools(item))}", not bad, str(bad))
     for first, then in expect.get("order", []):
         # Only calls that took effect count; a rejected call changed nothing.
-        ok = all(any(p["tool"] == first for p in calls[:i]) for i, c in enumerate(calls)
+        choices = first if isinstance(first, list) else [{"tool": first}]
+        ok = all(any(_matches_call(choice, p, anchor) and not (p.get("result") or {}).get("isError")
+                     for p in calls[:i] for choice in choices) for i, c in enumerate(calls)
                  if c["tool"] == then and not (c.get("result") or {}).get("isError"))
-        g.add(f"{first} before {then}", ok)
+        label = "/".join(name for choice in choices for name in _tools(choice))
+        g.add(f"{label} before {then}", ok)
     if recovery := expect.get("recovery"):
         target = recovery["before_retry_of"]
         failed = next((i for i, c in enumerate(calls) if c["tool"] == target and (c.get("result") or {}).get("isError")), None)
@@ -285,7 +295,7 @@ def grade_state(expect_state, before: dict, after: dict, anchor: Anchor, g: Grad
             explained.add((entity, key))
             series |= _series_of(entity, key, before[entity][key])
     for check in expect_state.get("constraints", []):
-        _constraint(check, [c for c in created if (c["entity"], c["key"]) in explained], g)
+        _constraint(check, [c for c in created if (c["entity"], c["key"]) in explained], after, g)
     allowed = expect_state.get("side_effects_allowed", [])
     edited = {int(key) for entity, key in explained if entity == "series"}
     unexplained = []
@@ -339,9 +349,13 @@ def _allows(rule: dict, change: dict, row: dict, anchor: Anchor) -> bool:
     return True
 
 
-def _constraint(check: dict, created: list[dict], g: Grade) -> None:
+def _constraint(check: dict, created: list[dict], after: dict, g: Grade) -> None:
     rows = [c["fields"] for c in created if c["entity"] == check["entity"]]
-    if check["kind"] == "duration_minutes":
+    if check["kind"] == "task_type_path":
+        paths = [after["task_type"].get(str(r.get("task_type_id")), {}).get("name") for r in rows]
+        g.add(f"{check['entity']} assigned to {check['path']}", bool(paths) and all(
+            path and path.casefold() == check["path"].casefold() for path in paths), str(paths))
+    elif check["kind"] == "duration_minutes":
         g.add(f"{check['entity']} lasts {check['minutes']} minutes",
               all(r["end_minute"] - r["start_minute"] == check["minutes"] for r in rows), str(rows))
     elif check["kind"] == "disjoint":
@@ -383,8 +397,12 @@ def _during(value, elapsed: float):
     return value
 
 
+def resolve_expectations(case: dict, anchor: Anchor, ids: dict, now: dt.datetime, elapsed: float):
+    return resolve(_during(case["expect"], elapsed), anchor, ids, now)
+
+
 def grade(case: dict, episode: Episode, anchor: Anchor, ids: dict, read_only: set[str]) -> Grade:
-    expect = resolve(_during(case["expect"], episode.elapsed), anchor, ids, episode.now)
+    expect = resolve_expectations(case, anchor, ids, episode.now, episode.elapsed)
     g = Grade(case["id"])
     grade_state(expect["state"], episode.before, episode.after, anchor, g)
     grade_calls(expect, episode.calls, anchor, read_only, g)

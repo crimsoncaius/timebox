@@ -73,7 +73,7 @@ def run_check(anchor: Anchor) -> int:
         health = env.api("GET", "/health")
         check("backend reports the anchor date", health["today"] == today, str(health))
         tools = rpc(env.mcp_url, "tools/list", {})["tools"]
-        check("53 tools through the proxy", len(tools) == 53, str(len(tools)))
+        check("52 tools through the proxy", len(tools) == 52, str(len(tools)))
         day = call(env.mcp_url, "get_day")["structuredContent"]
         check("get_day through the proxy", {b["name"] for b in day["planned_blocks"]} == blocks)
         activity = call(env.mcp_url, "get_activity")["structuredContent"]
@@ -157,7 +157,7 @@ def print_summary(name: str, summary: dict) -> None:
 
 
 def run_models(args, parser) -> int:
-    if args.host in CLI_AGENTS:
+    if args.host in CLI_AGENTS and not args.fixture_clock:
         today = dt.date.today()
         if args.date not in (DEFAULT_DATE, today):
             parser.error("CLI hosts tell the model the real date, so CLI runs use today's date as the anchor")
@@ -191,6 +191,8 @@ def run_models(args, parser) -> int:
 
         def make_agent(case, env, transcript):
             return agent_class(args.model, env.mcp_url, home, transcript)
+
+        meta["fixture_clock"] = args.fixture_clock
     else:
         price = api_agent.price_for(args.provider, args.model, args.price)
         if price is None:
@@ -234,6 +236,8 @@ def main() -> int:
     parser.add_argument("--split", choices=(*SPLITS, "all"), default=None,
                         help="which cases (probe default all, run default dev)")
     parser.add_argument("--case", action="append", default=[], help="one case ID (repeatable)")
+    parser.add_argument("--fixture-clock", action="store_true",
+                        help="CLI runs: include the simulated account date in the first user turn")
     parser.add_argument("--workers", type=int, default=None, help="episodes run in parallel (probe 6, run 4)")
     parser.add_argument("--host", choices=(*CLI_AGENTS, "api"), help="run: the agent host")
     parser.add_argument("--provider", choices=api_agent.PROVIDERS,

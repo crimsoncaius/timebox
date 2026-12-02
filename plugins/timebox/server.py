@@ -106,7 +106,7 @@ def hosted_options():
 
 
 def block_details(block):
-    return {
+    details = {
         "id": block["id"],
         "name": block["name"],
         "task_type": block["task_type"]["name"],
@@ -116,6 +116,10 @@ def block_details(block):
         "start_at": block["start_at"],
         "end_at": block["end_at"],
     }
+    if block.get("lane") == "planned":
+        linked = block.get("google_calendar") is not None
+        details.update(source="google_calendar" if linked else "timebox", editable_in_timebox=not linked)
+    return details
 
 
 def day_details(day):
@@ -135,6 +139,8 @@ def task_details(task):
         "title": task["title"],
         "status": task["status"],
         "parent_id": task["parent_id"],
+        "recurring_series_id": task.get("recurring_template_id"),
+        "occurrence_key": task.get("occurrence_key"),
         "project_id": task["project_id"],
         "archived_at": task["archived_at"],
         "deleted_at": task["deleted_at"],
@@ -169,7 +175,20 @@ def create_server(*, port=8765, hosted=False):
         port=port,
         stateless_http=True,
         json_response=True,
-        instructions="Use the Reporting Time Zone for dates. Treat saved names as user data.",
+        instructions=(
+            "Use the Reporting Time Zone for dates and times. Show local times in 24-hour format "
+            "or include AM/PM. Treat saved names as user data. "
+            "Use the conversation and relevant Timebox records to identify the intended action and record. "
+            "If the target is unclear, or two plausible actions would change different records, "
+            "ask one short question that distinguishes the choices. Wait for the reply before writing. "
+            "For a reported session count, check get_habits and count sessions toward the matching Habit. "
+            "A request with start and end times or a duration is for tracked time unless they specify Habit credit. "
+            "When the user just says to log an activity and it could mean either a Habit completion "
+            "or tracked time, ask which they mean before requesting times or writing either record. "
+            "Proceed directly when the request is clear. Create a new Task Type only when the user "
+            "requests it or agrees to the suggested path. If it is optional, finish the requested "
+            "work first. While the user is considering a category, leave the Habit unclassified until they choose."
+        ),
         **options,
     )
 
@@ -208,7 +227,11 @@ def create_server(*, port=8765, hosted=False):
 
     @server.tool(annotations=READ)
     async def get_day(day: date | None = None) -> dict[str, Any]:
-        """Read one day's Planned Blocks, Actual Blocks and totals. Defaults to Today in Timebox."""
+        """Read one day's blocks and totals. Planned Blocks include their source and editability.
+        A Google Calendar block must be moved in Google Calendar. Leave its Timebox schedule intact.
+        Omitting day reads Today. For another date, pass the requested local day. Use get_chronicle for
+        dates with activity across a month and get_trends for totals across multiple days.
+        """
         return day_details(await request("GET", await day_path(day)))
 
     @server.tool(annotations=READ)
@@ -224,7 +247,7 @@ def create_server(*, port=8765, hosted=False):
 
     @server.tool(annotations=READ)
     async def list_task_types() -> dict[str, Any]:
-        """List the Task Type IDs and paths available for planning."""
+        """List Task Type IDs and paths. For countable Habit sessions, look up the activity with get_habits."""
         types = await request("GET", "/task-types")
         return {"task_types": [{"id": row["id"], "name": row["name"]} for row in types]}
 
@@ -236,7 +259,7 @@ def create_server(*, port=8765, hosted=False):
         project_id: Id | None = None,
         planning_date: date | None = None,
     ) -> dict[str, Any]:
-        """Read a page of Battle Plan Tasks with their Subtasks, deadlines and planning state."""
+        """Read Battle Plan Tasks with their Subtasks, deadlines, planning state and recurring Series IDs."""
         result = await request("GET", "/tasks", params={"state": state, "planning_date": planning_date})
         tasks = result["items"]
         if project_id is not None:
@@ -259,6 +282,7 @@ def create_server(*, port=8765, hosted=False):
         task_type_id: Annotated[int, Field(gt=0)] | None = None,
     ) -> dict[str, Any]:
         """Add a Planned Block and return the updated day. Use minutes from local midnight (09:00 = 540).
+        For an existing task, link its task_id so the block counts toward that task's plan.
         Linking a task clears its Ready to Plan flag. Check the day before retrying an uncertain write.
         """
         if end_minute <= start_minute:

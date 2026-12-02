@@ -2,14 +2,15 @@ from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID, uuid4
 
-from pydantic import AwareDatetime
+from pydantic import AwareDatetime, Field
 from tool_inputs import ADD, CHANGE, READ, Fields, Id, Title
 
 
 class Selection(Fields):
-    task_type_id: Id | None = None
-    task_id: Id | None = None
-    name: Title | None = None
+    task_type_id: Id | None = Field(default=None, description="ID of the existing category for this activity. "
+                                    "Use the matching Task Type from past records or the user's routines.")
+    task_id: Id | None = Field(default=None, description="Link an identified Battle Plan Task by its ID.")
+    name: Title | None = Field(default=None, description="Optional block name. A name alone leaves the time unclassified.")
 
 
 class ActualChanges(Selection):
@@ -125,7 +126,12 @@ def register(server, request, block_details):
     async def record_actual_block(
         start_at: AwareDatetime, end_at: AwareDatetime, selection: Selection
     ) -> dict[str, Any]:
-        """Record an ended Actual Block in an unoccupied time range. Use offset-aware timestamps."""
+        """Record time spent in an unoccupied interval using offset-aware timestamps.
+        Link the identified Task or select the relevant existing Task Type for accurate reports.
+        When the user gives a time range or a duration and start time, record the interval directly.
+        A session count alone can be recorded with get_habits and record_habit.
+        If either interpretation fits, ask whether the user wants Habit credit or a time entry.
+        """
         snap = await request("GET", "/activity")
         return await command(
             snap,

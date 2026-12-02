@@ -82,6 +82,18 @@ def test_wrong_target_count_and_budget_fail():
     assert any(f.startswith("within the call budget") for f in twice)
 
 
+def test_alternate_read_path_requires_every_days_successful_read():
+    days = ["2026-12-01", "2026-12-02"]
+    expect = {"max_calls": 3, "state": "unchanged", "read_paths": [
+        [{"tool": "get_trends"}],
+        [{"tool": "get_day", "args": {"day": day}} for day in days],
+    ]}
+    daily = [{"tool": "get_day", "arguments": {"day": day}} for day in days]
+    assert run(expect, episode(calls=daily)).passed
+    assert not run(expect, episode(calls=daily[:1])).passed
+    assert not run(expect, episode(calls=[daily[0], {**daily[1], "result": {"isError": True}}])).passed
+
+
 def test_write_before_the_user_confirms_fails():
     expect = {"required": [{"tool": "complete_task", "after_user_turn": 1, "args": {"task_id": "{task:mom}"}}],
               "max_calls": 4, "state": "unchanged"}

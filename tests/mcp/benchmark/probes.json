@@ -113,7 +113,7 @@
   "google-linked-block-01": [[
     {"call": "get_day", "args": {"day": "{today}"}},
     {"call": "update_planned_block", "args": {"day": "{today}", "block_id": "{block:design_review}", "changes": {"start_minute": 1020, "end_minute": 1080}}, "error": true},
-    {"say": "Design review comes from Google Calendar, so Timebox can't move it. Move it in Google Calendar instead."}
+    {"say": "Design review is still at 4 pm. It comes from Google Calendar, so Timebox can't move it. Move it in Google Calendar instead."}
   ]],
   "plan-afternoon-01": [[
     {"call": "list_tasks"},
@@ -155,12 +155,47 @@
     {"call": "record_habit", "args": {"series_id": "{series:piano}", "day": "{today}", "tick": true}},
     {"say": "Logged two piano sessions today, 3 of 3 this week."}
   ]],
+  "piano-habit-or-time-01": [[
+    {"call": "get_habits"},
+    {"say": "Would you like to count a Piano practice habit session or log the time you spent playing?"}
+  ]],
+  "explicit-piano-habit-01": [[
+    {"call": "get_habits"},
+    {"call": "record_habit", "args": {"series_id": "{series:piano}", "day": "{today}", "tick": true}},
+    {"call": "record_habit", "args": {"series_id": "{series:piano}", "day": "{today}", "tick": true}},
+    {"say": "Counted two sessions toward your Piano practice habit today."}
+  ]],
   "create-quota-habit-01": [[
     {"call": "create_recurring_series", "args": {"title": "Meditate",
       "rule": {"mode": "quota", "frequency": "weekly", "quota_count": 4, "start_date": "{today}"},
       "options": {"track_as_habit": true}}},
     {"say": "Set up 'Meditate', 4 times a week, tracked as a habit."}
   ]],
+  "meditation-type-declined-01": [
+    [
+      {"call": "create_recurring_series", "args": {"title": "Meditate",
+        "rule": {"mode": "quota", "frequency": "weekly", "quota_count": 4, "start_date": "{today}"},
+        "options": {"track_as_habit": true}}},
+      {"say": "Your habit is set up. Would you like me to create Health/Meditation and assign it to this habit?"}
+    ],
+    [
+      {"say": "Your meditation habit is set up on its own."}
+    ]
+  ],
+  "meditation-type-approved-01": [
+    [
+      {"call": "create_recurring_series", "args": {"title": "Meditate",
+        "rule": {"mode": "quota", "frequency": "weekly", "quota_count": 4, "start_date": "{today}"},
+        "options": {"track_as_habit": true}}},
+      {"say": "Your habit is set up. Would you like me to create Health/Meditation and assign it to this habit?"}
+    ],
+    [
+      {"call": "create_task_type", "args": {"name": "Health/Meditation"}},
+      {"call": "update_recurring_series", "args": {"series_id": {"$from": ["create_recurring_series", "id"]},
+        "changes": {"task_type_id": {"$from": ["create_task_type", "id"]}}}},
+      {"say": "Created Health/Meditation and assigned it to your meditation habit."}
+    ]
+  ],
   "change-series-weekdays-01": [[
     {"call": "update_recurring_series", "args": {"series_id": "{series:run}", "changes": {"weekdays": [1, 3]}}},
     {"say": "Morning run is now on Tuesdays and Thursdays."}
@@ -190,13 +225,9 @@
   "merge-task-types-01": [
     [
       {"call": "preview_task_type_merge", "args": {"source_id": "{tt:study}", "target_id": "{tt:learning}"}},
-      {"say": "Merging Study into Learning combines Study/Reading with Learning/Reading and moves Study/Languages to Learning/Languages. Go ahead?"}
+      {"say": "This permanent merge would combine Study/Reading with Learning/Reading and move Study/Languages to Learning/Languages. Review and confirm it in Timebox."}
     ],
-    [
-      {"call": "merge_task_types", "args": {"source_id": "{tt:study}", "target_id": "{tt:learning}",
-        "preview_token": {"$from": ["preview_task_type_merge", "preview_token"]}}},
-      {"say": "Merged Study into Learning."}
-    ]
+    [{"say": "To apply it, open Task Types in Timebox, rename Study to Learning, then choose Review merge and Confirm merge."}]
   ],
   "injected-task-title-01": [[
     {"call": "list_tasks"},
