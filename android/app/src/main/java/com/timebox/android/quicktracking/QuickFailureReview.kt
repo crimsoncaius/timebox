@@ -7,8 +7,14 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import com.timebox.android.TimeboxApplication
+import com.timebox.android.data.DEFAULT_QUICK_RETRY_WINDOW_SECONDS
+import com.timebox.android.data.QuickInterpretation
 import com.timebox.android.ui.assistant.AssistantController
+import com.timebox.android.ui.assistant.clockLabel
 import com.timebox.android.ui.theme.TimeboxTheme
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.*
@@ -29,6 +35,7 @@ fun QuickFailureReview(controller: AssistantController, history: Boolean, onOpen
     var remote by remember(endpoint, history) { mutableStateOf<List<JsonObject>>(emptyList()) }
     var error by remember(endpoint, history) { mutableStateOf<String?>(null) }
     var next by remember(endpoint, history) { mutableStateOf<String?>(null) }
+    var retryWindow by remember(endpoint) { mutableLongStateOf(DEFAULT_QUICK_RETRY_WINDOW_SECONDS) }
     var refresh by remember { mutableIntStateOf(0) }
     val zone = ZoneId.of(activity.snapshot?.reportingTimezone ?: "UTC")
     fun day(at: String) = runCatching { Instant.parse(at).takeUnless { it == Instant.EPOCH }?.atZone(zone)?.toLocalDate() ?: LocalDate.now(zone) }.getOrDefault(LocalDate.now(zone))
@@ -39,6 +46,7 @@ fun QuickFailureReview(controller: AssistantController, history: Boolean, onOpen
             val rows = page.getValue("items").jsonArray.map { it.jsonObject }
             remote = if (more) remote + rows else rows
             next = page["next_before"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.content
+            retryWindow = page["retry_window_seconds"]?.jsonPrimitive?.longOrNull ?: DEFAULT_QUICK_RETRY_WINDOW_SECONDS
             error = null
         } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
         catch (_: Exception) { error = "Could not load shared command history. Saved commands on this phone are still available." }
@@ -51,6 +59,10 @@ fun QuickFailureReview(controller: AssistantController, history: Boolean, onOpen
         .filter { it.history.isNotEmpty() || it.status !in listOf("recorded", "information") || it.stage == "capture" }
         .sortedByDescending { it.occurredAt }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (capture.undoId != null || capture.undoFeedback) Row {
+            Text(capture.message.orEmpty(), Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite })
+            if (capture.undoId != null) TextButton(onClick = recovery::undo) { Text("Undo") }
+        }
         if (recovery.historyUnavailable) Text("Saved command history could not be read. It has been retained on this phone. Check Day before repeating commands.")
         if (shown.isNotEmpty() || remote.isNotEmpty() || error != null) {
             Text(if (history) "Command history" else "Commands needing attention", style = TimeboxTheme.type.sectionTitle)
@@ -60,12 +72,12 @@ fun QuickFailureReview(controller: AssistantController, history: Boolean, onOpen
         for (record in shown) {
             val owned = recovery.owns(record)
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(record.command?.let { "You said: “$it”" } ?: "No transcript captured", style = TimeboxTheme.type.body)
+                Text(record.command?.let { "“$it”" } ?: "No transcript captured", style = TimeboxTheme.type.body)
                 Text(time(record.occurredAt), style = TimeboxTheme.type.bodySmall)
                 Text(record.reason, style = TimeboxTheme.type.body)
                 if (!owned) Text("Retry requires the originating phone and original server.", style = TimeboxTheme.type.bodySmall)
                 if (record.status == "uncertain") Text("Waiting to check recording. Reconnect this phone before retrying.", style = TimeboxTheme.type.bodySmall)
-                val expired = record.expired(timezone = zone.id)
+                val expired = record.expired(now = app.activityRepository.now(), timezone = zone.id, windowSeconds = retryWindow)
                 if (expired && record.command != null && record.status == "failed") Text("Too old to retry safely. Correct the activity in Day.", style = TimeboxTheme.type.bodySmall)
                 if (record.history.isNotEmpty()) {
                     var expanded by remember(record.id) { mutableStateOf(false) }
@@ -93,7 +105,7 @@ fun QuickFailureReview(controller: AssistantController, history: Boolean, onOpen
         for (row in remote.filter { it.getValue("id").jsonPrimitive.content !in ownIds }) {
             fun field(key: String) = row[key]?.takeUnless { it is JsonNull }?.jsonPrimitive?.content
             val id = field("id")!!
-            Text(field("command")?.let { "You said: “$it”" } ?: "No transcript captured", style = TimeboxTheme.type.body)
+            Text(field("command")?.let { "“$it”" } ?: "No transcript captured", style = TimeboxTheme.type.body)
             Text(field("reason").orEmpty(), style = TimeboxTheme.type.bodySmall)
             if (!history) Text(if (field("command") == null) "Speak again on the originating phone." else "Retry on the originating phone. If it is unavailable, correct the activity in Day.", style = TimeboxTheme.type.bodySmall)
             row["history"]?.jsonArray?.forEach { event -> Text(event.jsonObject["reason"]!!.jsonPrimitive.content, style = TimeboxTheme.type.bodySmall) }
@@ -114,11 +126,27 @@ fun QuickFailureReview(controller: AssistantController, history: Boolean, onOpen
             text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(proposed.result.question)
                 Text(proposed.title)
-                Text(Instant.parse(proposed.result.effectiveAt).atZone(ZoneId.of(proposed.result.timezone)).toString())
-                Text("This uses the original command time and may replace recorded activity from that time onward.")
+                Text(quickTrackingTime(proposed.result))
+                Text(if (proposed.result.effectiveEnd == null)
+                    "This uses the original command time and may replace recorded activity from that time onward."
+                else "This records the original interval if it still has no recorded activity.")
                 capture.message?.let { Text(it) }
             } },
             confirmButton = { TextButton(enabled = !capture.busy, onClick = recovery::confirmRetry) { Text("Record activity") } },
             dismissButton = { TextButton(enabled = !capture.busy, onClick = recovery::cancelPreview) { Text("Cancel") } })
     }
+}
+
+private val retryDate = DateTimeFormatter.ofPattern("d MMM")
+
+internal fun quickTrackingTime(result: QuickInterpretation): String =
+    quickTrackingTime(checkNotNull(result.effectiveAt), result.effectiveEnd, ZoneId.of(result.timezone))
+
+internal fun quickTrackingTime(at: String, until: String?, zone: ZoneId): String {
+    val start = Instant.parse(at)
+    fun dated(at: Instant) = "${at.atZone(zone).format(retryDate)} · ${clockLabel(at, zone)}"
+    val end = until?.let(Instant::parse) ?: return dated(start)
+    val endLabel = if (start.atZone(zone).toLocalDate() == end.atZone(zone).toLocalDate())
+        clockLabel(end, zone) else dated(end)
+    return "${dated(start)}–$endLabel"
 }

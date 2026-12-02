@@ -120,8 +120,11 @@ fun AssistantReviewScreen(controller: AssistantController, onOpenDay: (LocalDate
             if (!reviewed) items(local.quickReviews, key = { it.interpretation.requestId }) { pending ->
                 val result = pending.interpretation
                 Column(Modifier.fillMaxWidth().padding(vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(if (result.action == "stop") "Stopped tracking" else local.snapshot?.taskTypes?.find { it.id == result.taskTypeId }?.name ?: "Recorded activity", style = type.sectionTitle)
-                    Text("${if (result.action == "stop") "Stopped" else "Started"} at ${displayReviewTime(result.effectiveAt, ZoneId.of(result.timezone))}", style = type.body)
+                    val category = local.snapshot?.taskTypes?.find { it.id == result.taskTypeId }?.name
+                    val title = result.blockName ?: result.task?.title ?: category ?: "Recorded activity"
+                    Text(if (result.action == "stop") "Stopped tracking" else title, style = type.sectionTitle)
+                    Text(if (result.effectiveEnd != null) com.timebox.android.quicktracking.quickTrackingTime(result)
+                    else "${if (result.action == "stop") "Stopped" else "Started"} at ${displayReviewTime(result.effectiveAt, ZoneId.of(result.timezone))}", style = type.body)
                     Text("You said: “${result.question}”", style = type.body, color = colors.onVariant)
                     Text(if (pending.rejected) "Could not sync · Open Day for recovery" else "Saved on this device · Unsynced", style = type.bodySmall)
                     TextButton(onClick = { onOpenDay(Instant.parse(result.effectiveAt).atZone(ZoneId.of(result.timezone)).toLocalDate()) }) { Text("Open day") }
@@ -139,10 +142,14 @@ fun AssistantReviewScreen(controller: AssistantController, onOpenDay: (LocalDate
                 val shown = row.reviewRecord() ?: receipt.getValue("record").jsonObject
                 val category = shown.getValue("task_type").jsonObject.reviewText("name").orEmpty()
                 Column(Modifier.fillMaxWidth().padding(vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    val identity = shown.reviewText("name")?.takeIf { it.isNotBlank() } ?: category
+                    val identity = shown.reviewText("name")?.takeIf { it.isNotBlank() }
+                        ?: (shown["task"] as? JsonObject)?.reviewText("title") ?: category
                     Text(identity, style = type.sectionTitle)
                     if (identity != category) Text(category, style = type.bodySmall, color = colors.onVariant)
-                    Text("${if (row.isStop()) "Stopped" else "Started"} at ${displayReviewTime(row.eventTime(), zone)}", style = type.body)
+                    val start = shown.reviewText("start_at")
+                    Text(if (receipt.reviewText("action") == "add" && start != null)
+                        com.timebox.android.quicktracking.quickTrackingTime(start, shown.reviewText("end_at"), zone)
+                    else "${if (row.isStop()) "Stopped" else "Started"} at ${displayReviewTime(row.eventTime(), zone)}", style = type.body)
                     Text("You said: “${receipt.reviewText("question").orEmpty()}”", style = type.body, color = colors.onVariant)
                     if (!row.canCorrect()) Text("This event no longer has one editable record. Inspect it in Day.", style = type.bodySmall)
                     else if (row.reviewText("outcome") != "applied") Text("Changed by later activity", style = type.bodySmall, color = colors.onVariant)

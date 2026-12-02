@@ -41,7 +41,7 @@ class QuickTrackingOverlayTest {
         compose.runOnIdle {
             assertEquals(1, retries); assertEquals(1, settings); assertEquals(1, closes)
             assertEquals(1, speaks)
-            capture.value = capture.value.copy(saved = true)
+            capture.value = capture.value.copy(saved = true, message = null)
         }
         compose.onNodeWithContentDescription("Activity recorded").assertIsDisplayed()
         compose.onNodeWithText("Microphone unavailable").assertDoesNotExist()

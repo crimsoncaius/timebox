@@ -41,9 +41,11 @@ class QuickTrackingActivity : ComponentActivity() {
     private val speech get() = app.quickSpeech
     private var setup by mutableStateOf(false)
     private var assistantAssigned by mutableStateOf(false)
+    private var typing by mutableStateOf(false)
     private var started = false
     private var source = "assistant"
     private val permission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (typing) return@registerForActivityResult
         if (!granted) { speech.status = "Microphone permission is off."; speech.settings = appSettingsIntent(); app.quickTracking.captureFailed(speech.status!!, source) }
         else if (!isFinishing && lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) speech.listen(source)
     }
@@ -62,10 +64,11 @@ class QuickTrackingActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= 29) window.isNavigationBarContrastEnforced = false
         source = intent.getStringExtra("source")?.takeIf { it in listOf("tile", "app") } ?: "assistant"
         setup = intent.getBooleanExtra("setup", false)
+        typing = savedInstanceState?.getBoolean("typing") ?: false
         if (savedInstanceState == null && app.quickTracking.state.value.saved && !setup) app.quickTracking.edit("")
         // Rotation or process recreation never submits or reopens the microphone by itself.
         started = savedInstanceState != null
-        if (started && !setup && !speech.listening && !app.quickTracking.state.value.busy && !app.quickTracking.state.value.saved)
+        if (started && !typing && !setup && !speech.listening && !app.quickTracking.state.value.busy && !app.quickTracking.state.value.saved)
             speech.status = "Listening stopped. Tap Retry when ready."
         setContent {
             val settings by app.repository.settings.collectAsState(AppSettings("", "", null))
@@ -83,7 +86,21 @@ class QuickTrackingActivity : ComponentActivity() {
                             else if (app.quickTracking.replaceCurrent()) requestListen()
                         },
                         onSettings = { speech.settings?.let { startActivity(it) } },
-                        onSpeakAgain = { if (app.quickTracking.replaceCurrent()) requestListen() })
+                        onSpeakAgain = { if (app.quickTracking.replaceCurrent()) requestListen() },
+                        typing = typing,
+                        onType = {
+                            speech.cancel()
+                            speech.status = null
+                            speech.settings = null
+                            app.quickTracking.edit("")
+                            typing = true
+                        },
+                        onSpeak = {
+                            typing = false
+                            if (app.quickTracking.replaceCurrent()) requestListen()
+                        },
+                        onSubmitText = { app.quickTracking.submit(it, source) },
+                        onUndo = app.quickTracking::undo)
                 } else Surface(color = TimeboxTheme.colors.bg, modifier = Modifier.fillMaxSize()) {
                     Column(Modifier.safeDrawingPadding().imePadding().fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -91,7 +108,7 @@ class QuickTrackingActivity : ComponentActivity() {
                             TextButton(onClick = { finish() }) { Text("Close") }
                         }
                         if (setup) {
-                            Text("Speak an activity. When you finish speaking, Timebox records it automatically. Correct the result later in Assistant → Review.")
+                            Text("Speak an activity to record it automatically, or choose Type activity to write it. Correct the result later in Assistant → Review.")
                             Text(if (assistantAssigned) "Timebox is your default digital assistant." else "Timebox is not your default digital assistant.")
                             Button(onClick = ::chooseAssistant) { Text(if (assistantAssigned) "Assistant settings" else "Choose default assistant") }
                             Button(onClick = ::addTile) { Text("Add Quick Settings tile") }
@@ -108,8 +125,11 @@ class QuickTrackingActivity : ComponentActivity() {
                     }
                 }
             }
-            LaunchedEffect(capture.saved, setup) {
-                if (capture.saved && !setup) { delay(900); finish() }
+            LaunchedEffect(capture.saved, capture.undoId, capture.busy, setup) {
+                if (capture.saved && !capture.busy && !setup) {
+                    delay(if (capture.undoId == null) 900 else app.quickTracking.undoTimeoutMillis)
+                    finish()
+                }
             }
         }
     }
@@ -119,7 +139,7 @@ class QuickTrackingActivity : ComponentActivity() {
         updateRole()
         if (!started) {
             started = true
-            if (!setup && !speech.listening && !app.quickTracking.state.value.busy && app.quickTracking.state.value.message == null) requestListen()
+            if (!setup && !typing && !speech.listening && !app.quickTracking.state.value.busy && app.quickTracking.state.value.message == null) requestListen()
         }
     }
 
@@ -129,10 +149,16 @@ class QuickTrackingActivity : ComponentActivity() {
         if (!app.quickTracking.state.value.busy) {
             source = intent.getStringExtra("source")?.takeIf { it in listOf("tile", "app") } ?: "assistant"
             setup = intent.getBooleanExtra("setup", false)
+            typing = false
             if (app.quickTracking.state.value.saved) app.quickTracking.edit("")
             // Dispatch may bring a stopped task forward; start only after it resumes.
             started = false
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean("typing", typing)
+        super.onSaveInstanceState(outState)
     }
 
     override fun onUserLeaveHint() { if (!setup) speech.finish(); super.onUserLeaveHint() }

@@ -12,6 +12,38 @@ deadline. Only the latest 20 explicitly acknowledged completed exchanges enter l
 Android acknowledges the previous completed response before sending the next
 message. A lost acknowledgement can be repeated without regenerating an answer.
 
+The Android composer can dictate text into the draft. Review or edit the draft
+before tapping Send. Answers render Markdown headings, lists, inline and block
+code, web links, and simple tables.
+
+## Quick Tracking
+
+The Quick Settings tile and system assistant gesture start the same microphone-first
+overlay. **Type activity** cancels speech capture and opens a text field.
+Speaking submits a final transcript automatically. Typing uses **Record**.
+Both use the Quick Tracking interpretation endpoint and save through the
+activity journal. Assistant Review retains the command and its original result.
+
+Commands can name a Block with wording such as `block named "First draft"` or
+link a Battle Plan Task with wording such as `for task "Write release notes"`.
+A link requires one eligible existing Task with that exact title. A closed
+interval such as `Reading yesterday 3–4 pm` records one ended Actual Block
+where the timeline is vacant. Start, Switch and Stop commands that name a
+single effective time can reach back to Today. The success feedback offers
+Undo while the affected activity revision still matches. See
+[ADR 0023](adr/0023-quick-tracking-uses-the-journal-for-history-and-undo.md).
+
+Configure Quick Tracking independently with `QUICK_TRACKING_DECISION_MODEL`
+(default `liquid/d1-ultra`), `QUICK_TRACKING_EXTRACTION_MODEL` and
+`QUICK_TRACKING_FALLBACK_MODEL` (both default to `z-ai/glm-5.3-flash`).
+Large Task Type catalogs are ranked by Task Type Path matches and recent use,
+with space reserved for `unspecified` and the Current Activity's Task Type.
+Transient OpenRouter errors get one retry per call. If the decision endpoint
+fails or returns unusable output, structured Chat Completions can supply the
+decision. With Phoenix configured, interpretation and its OpenRouter calls
+share a trace with payloads and available token counts through the Assistant's
+credential-redacting exporter.
+
 ## Quick Tracking failure recovery
 
 Android retains each failed command (or a capture failure with no transcript),
@@ -20,9 +52,12 @@ Assistant Review shows these under **Needs attention** on Android and web;
 dismissed and resolved attempts remain in **History**. Only the originating
 installation on its original server can retry. Retry reconciles local operations
 and server receipts, then previews the interpreted activity and original time.
-Confirmation rechecks activity state. Commands older than fifteen minutes or
-from an earlier Reporting Day require correction in Day. Nothing executes merely
-because the connection returns. See [ADR 0022](adr/0022-quick-tracking-failure-recovery.md).
+Confirmation rechecks activity state. Commands outside the retry window or
+from an earlier Reporting Day require correction in Day. The server setting
+`QUICK_TRACKING_RETRY_WINDOW_MINUTES` defaults to 15 (range 1–1,440) to limit
+how long an original command can replace recorded time. Reconnection reconciles
+the journal, and the user confirms any retry. See
+[ADR 0022](adr/0022-quick-tracking-failure-recovery.md).
 
 `quick_tracking_failures` stores shared product history without expiry.
 `quick_tracking_diagnostics` stores technical events keyed by attempt and request

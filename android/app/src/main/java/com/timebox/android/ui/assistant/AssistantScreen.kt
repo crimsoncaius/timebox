@@ -30,21 +30,13 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.*
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontStyle
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.timebox.android.TimeboxApplication
 import com.timebox.android.ui.theme.TimeboxTheme
 import java.time.LocalDate
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.serialization.json.*
-import java.time.format.DateTimeFormatter
 
 @Composable
 fun AssistantScreen(
@@ -52,13 +44,9 @@ fun AssistantScreen(
     onOpenTask: (Int) -> Unit = {},
     onOpenDay: (LocalDate) -> Unit = {},
     onOpenTrends: (LocalDate, LocalDate) -> Unit = { _, _ -> },
-    onOpenReview: () -> Unit = {},
 ) {
     val state by controller.state.collectAsState()
     val application = LocalContext.current.applicationContext as TimeboxApplication
-    LaunchedEffect(state.exchanges.lastOrNull()?.trackingResult) {
-        if (state.exchanges.lastOrNull()?.trackingResult?.get("status")?.jsonPrimitive?.content == "recorded") application.activityRepository.refresh()
-    }
     LaunchedEffect(state.planningChanges.filterValues { it.status == "applied" }.keys) {
         if (state.planningChanges.values.any { it.status == "applied" }) application.activityRepository.refresh()
     }
@@ -73,6 +61,7 @@ fun AssistantScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
     val tracking = rememberProposalTracking(controller, state, onOpenDay)
+    val speech = rememberAssistantSpeech(state.busy || state.ended != null)
     var showTaskResults by rememberSaveable { mutableStateOf(false) }
     var draft by rememberSaveable { mutableStateOf("") }
     val list = rememberLazyListState()
@@ -103,7 +92,7 @@ fun AssistantScreen(
         jumpVisible = canJump
         if (canJump && !list.isScrollInProgress) { delay(2500); jumpVisible = false }
     }
-    fun reset() { showTaskResults = false; controller.newConversation(); draft = ""; follow = true }
+    fun reset() { speech.cancel(); showTaskResults = false; controller.newConversation(); draft = ""; follow = true }
     Column(Modifier.fillMaxSize().statusBarsPadding().padding(bottom = LocalNavigationDockInset.current)) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             com.timebox.android.ui.components.ScreenBackButton()
@@ -136,20 +125,10 @@ fun AssistantScreen(
                         Icon(Icons.Outlined.AutoAwesome, null, Modifier.size(16.dp), tint = colors.onVariant)
                         Text("Assistant", style = TimeboxTheme.type.bodySmall, color = colors.onVariant)
                     }
-                    if (!exchange.reviewLater) exchange.proposal?.let { proposal -> tracking?.Card(proposal) }
+                    exchange.proposal?.let { proposal -> tracking?.Card(proposal) }
                     exchange.planningProposal?.let { proposal ->
                         PlanningProposalCard(proposal, state.planningChanges[proposal.id] ?: PlanningProposalState(), exchange.status) {
                             controller.planningAction(proposal, it)
-                        }
-                    }
-                    if (exchange.reviewLater && (exchange.proposal != null || exchange.trackingResult != null)) {
-                        val result = exchange.trackingResult
-                        Text(if (result?.get("status")?.jsonPrimitive?.content == "recorded")
-                            "Recorded · ${result["name"]?.jsonPrimitive?.content.orEmpty()}"
-                            else result?.get("message")?.jsonPrimitive?.content ?: "Waiting for the saved tracking result. Check before repeating this command.")
-                        Row {
-                            TextButton(onClick = { onOpenReview() }) { Text("Review activity") }
-                            if (result == null || result["status"]?.jsonPrimitive?.content == "pending") TextButton(onClick = { controller.checkTracking(exchange.runId) }) { Text("Check result") }
                         }
                     }
                     (listOfNotNull(exchange.taskProposal) + state.refreshedTaskProposals.filter { it.runId == exchange.taskProposal?.runId }).forEach { proposal ->
@@ -167,7 +146,7 @@ fun AssistantScreen(
                     }
                     DomainProposalSlot(controller, exchange)
                     AssistantReadCards(exchange, onOpenTask, onOpenDay, onOpenTrends)
-                    if (exchange.answer.isNotEmpty()) SelectionContainer { AnswerText(exchange.answer) }
+                    if (exchange.answer.isNotEmpty()) SelectionContainer { AssistantMarkdown(exchange.answer) }
                     if (index == state.exchanges.lastIndex && state.busy) Text(
                         if (state.readingPlan) "Reading saved data…" else if (exchange.answer.isEmpty() && exchange.cards.isEmpty() && exchange.taskCards.isEmpty()) "Thinking…" else "Writing response…",
                         Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -176,7 +155,7 @@ fun AssistantScreen(
                             Text(exchange.status, style = MaterialTheme.typography.labelLarge)
                             exchange.error?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
                             Text("This attempt won’t be used in later answers.", style = MaterialTheme.typography.bodySmall)
-                            if (!exchange.reviewLater && index == state.exchanges.lastIndex && !state.busy && state.ended == null) TextButton(onClick = { follow = true; controller.retry() }) { Text("Retry response") }
+                            if (index == state.exchanges.lastIndex && !state.busy && state.ended == null) TextButton(onClick = { follow = true; controller.retry() }) { Text("Retry response") }
                         }
                     }
 
@@ -193,15 +172,20 @@ fun AssistantScreen(
         }
         }
         if (state.ended != null) Button(onClick = ::reset, modifier = Modifier.fillMaxWidth().padding(12.dp)) { Text("New conversation") }
-        else AssistantComposer(draft, { if (it.length <= 4000) draft = it }, composerFocus, state.busy,
+        else AssistantComposer(draft, { if (it.length <= 4000) draft = it }, composerFocus, speech, state.busy,
             if (state.exchanges.isEmpty()) "What’s on your mind?" else "Ask a follow-up…",
             controller::stop, { follow = true; controller.send(draft); draft = "" })
     }
 }
 
 @Composable
-private fun AssistantComposer(draft: String, onDraft: (String) -> Unit, focus: FocusRequester, busy: Boolean, placeholder: String, onStop: () -> Unit, onSend: () -> Unit) {
+private fun AssistantComposer(draft: String, onDraft: (String) -> Unit, focus: FocusRequester,
+    speech: AssistantSpeech, busy: Boolean, placeholder: String, onStop: () -> Unit, onSend: () -> Unit) {
     val colors = TimeboxTheme.colors
+    speech.status?.let { message ->
+        Text(message, Modifier.padding(horizontal = 20.dp).semantics { liveRegion = LiveRegionMode.Polite },
+            style = TimeboxTheme.type.bodySmall, color = colors.onVariant)
+    }
     // Starts as a one-line pill; the field grows with the draft while Send stays at the bottom.
     Surface(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), color = colors.field, shape = RoundedCornerShape(24.dp), border = BorderStroke(1.dp, colors.hairline)) {
         Row(Modifier.padding(start = 18.dp, end = 6.dp, top = 6.dp, bottom = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom) {
@@ -213,33 +197,14 @@ private fun AssistantComposer(draft: String, onDraft: (String) -> Unit, focus: F
                     decorationBox = { field -> Box { if (draft.isEmpty()) Text(placeholder, style = TimeboxTheme.type.body, color = colors.onVariant, maxLines = 1); field() } })
                 if (draft.length >= 3600) Text("${draft.length}/4000", Modifier.padding(bottom = 6.dp), style = TimeboxTheme.type.bodySmall, color = colors.onVariant)
             }
-            FilledIconButton(onClick = if (busy) onStop else onSend, enabled = busy || draft.isNotBlank(), modifier = Modifier.size(36.dp), shape = CircleShape,
+            AssistantMic(speech, enabled = !busy) { onDraft(appendAssistantDictation(draft, it)) }
+            FilledIconButton(onClick = if (busy) onStop else ({ speech.cancel(); onSend() }), enabled = busy || draft.isNotBlank(),
+                modifier = Modifier.padding(bottom = 6.dp).size(36.dp), shape = CircleShape,
                 colors = IconButtonDefaults.filledIconButtonColors(containerColor = colors.on, contentColor = colors.bg, disabledContainerColor = colors.disabledContainer, disabledContentColor = colors.disabledContent)) {
                 Icon(if (busy) Icons.Outlined.Stop else Icons.Outlined.ArrowUpward, contentDescription = if (busy) "Stop" else "Send", Modifier.size(18.dp))
             }
         }
     }
-}
-
-/** Deliberately small formatting vocabulary: no HTML, links, images or remote content. */
-@Composable
-private fun AnswerText(text: String) {
-    val annotated = remember(text) { buildAnnotatedString {
-        val pattern = Regex("\\*\\*(.+?)\\*\\*|\\*(.+?)\\*")
-        text.lines().forEachIndexed { lineIndex, raw ->
-            if (lineIndex > 0) append("\n")
-            val line = if (raw.startsWith("- ")) "• " + raw.drop(2) else raw
-            var offset = 0
-            pattern.findAll(line).forEach { match ->
-                append(line.substring(offset, match.range.first))
-                val bold = match.groups[1] != null
-                withStyle(if (bold) SpanStyle(fontWeight = FontWeight.Bold) else SpanStyle(fontStyle = FontStyle.Italic)) { append(match.groupValues[if (bold) 1 else 2]) }
-                offset = match.range.last + 1
-            }
-            append(line.substring(offset))
-        }
-    } }
-    Text(annotated, style = TimeboxTheme.type.body.copy(fontSize = 15.sp, lineHeight = 25.sp))
 }
 
 /** Saved task outcomes survive conversation resets and stay in the task Assistant. */

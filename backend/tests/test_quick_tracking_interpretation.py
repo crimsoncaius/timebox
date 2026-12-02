@@ -1,9 +1,12 @@
 import asyncio
 import datetime as dt
+import json
 
+import httpx
 import pytest
 
 from app.services import quick_tracking_interpretation as lab
+from app.services import quick_tracking_provider as provider
 
 NOW = dt.datetime(2026, 10, 24, 8, 0, tzinfo=dt.UTC)
 def state():
@@ -39,7 +42,7 @@ def test_today_limits_use_reporting_zone(seconds, accepted):
     received = dt.datetime(2026, 10, 24, 0, 5, tzinfo=dt.UTC)  # 08:05 Singapore
     value = lab.ExtractedTime(kind="relative", seconds_ago=float(seconds), local_datetime=None)
     if accepted:
-        assert lab.resolve_time(value, received, "Asia/Singapore") == received - dt.timedelta(seconds=seconds)
+        assert lab.resolve_time(value, received, "Asia/Singapore") == (received - dt.timedelta(seconds=seconds), None)
     else:
         with pytest.raises(ValueError):
             lab.resolve_time(value, received, "Asia/Singapore")
@@ -47,7 +50,7 @@ def test_today_limits_use_reporting_zone(seconds, accepted):
 
 def test_midnight_future_clock_and_dst_are_rejected():
     received = dt.datetime(2026, 10, 23, 16, 5, tzinfo=dt.UTC)  # local 00:05
-    with pytest.raises(ValueError, match="Only today"):
+    with pytest.raises(ValueError, match="both a start and an end"):
         lab.resolve_time(
             lab.ExtractedTime(kind="relative", seconds_ago=600.0, local_datetime=None),
             received,
@@ -74,7 +77,7 @@ def test_midnight_future_clock_and_dst_are_rejected():
 
 
 @pytest.mark.parametrize(
-    "route,expected_calls", [("now", 2), ("extract", 3), ("future", 2), ("before_today", 2)]
+    "route,expected_calls", [("now", 2), ("extract", 3), ("future", 2)]
 )
 def test_parallel_workflow_routes_and_costs(route, expected_calls, monkeypatch):
     async def scenario():
@@ -113,7 +116,7 @@ def test_parallel_workflow_routes_and_costs(route, expected_calls, monkeypatch):
         decision, usage, validation = await lab.interpret_workflow(state(), "request", NOW)
         assert usage["model_calls"] == expected_calls
         assert usage["cost_usd"] == pytest.approx(0.06 if expected_calls == 3 else 0.03)
-        if route in ("future", "before_today"):
+        if route == "future":
             assert decision.action is None and "effective_at" not in validation
         else:
             assert validation["effective_at"] == lab.stamp(
@@ -121,5 +124,65 @@ def test_parallel_workflow_routes_and_costs(route, expected_calls, monkeypatch):
             )
 
     asyncio.run(scenario())
+
+
+def test_explicit_yesterday_range_uses_reporting_time_zone():
+    value = lab.ExtractedTime(kind="local", seconds_ago=None, local_datetime="2026-10-23T15:00:00",
+                              local_end_datetime="2026-10-23T16:00:00")
+    assert lab.resolve_time(value, NOW, "Asia/Singapore") == (
+        dt.datetime(2026, 10, 23, 7, tzinfo=dt.UTC), dt.datetime(2026, 10, 23, 8, tzinfo=dt.UTC))
+    with pytest.raises(ValueError, match="after the start"):
+        lab.resolve_time(value.model_copy(update={"local_end_datetime": "2026-10-23T14:00:00"}), NOW, "Asia/Singapore")
+    with pytest.raises(ValueError, match="Future times"):
+        lab.resolve_time(value.model_copy(update={"local_end_datetime": "2026-10-25T15:00:00"}), NOW, "Asia/Singapore")
+
+
+def test_large_task_catalog_admits_exact_match_and_keeps_neutral_fallback(monkeypatch):
+    paths = [f"Other {n}" for n in range(300)] + ["Exercise / Cycling", "unspecified", "Reading"]
+    settings = {**state(), "task_types": paths, "recent_types": ["Reading"]}
+    async def request(payload):
+        criteria = payload["questions"]["outcome"]["criteria"]
+        assert len(criteria) == 255
+        assert {"Track: Reading", "Track: unspecified"} <= set(criteria.values())
+        match = next(k for k, v in criteria.items() if v == "Track: Exercise / Cycling")
+        return {"answers": {"outcome": {"type": "choice", "choice": match, "confidence": 1.0}}}, {}, {}
+
+    monkeypatch.setattr(lab, "provider_request", request)
+    decision, _, _ = asyncio.run(lab.interpret_choice(settings, "I was cycling", NOW))
+    assert decision.task_type == "Exercise / Cycling"
+
+
+@pytest.mark.parametrize("fail_status,retry_count,use_fallback", [(503, 2, True), (404, 1, True), (401, 1, False)])
+def test_openrouter_bounded_retry_and_choice_fallback(monkeypatch, fail_status, retry_count, use_fallback):
+    settings = provider.get_settings()
+    monkeypatch.setattr(settings, "openrouter_api_key", "test-key")
+    monkeypatch.setattr(settings, "quick_tracking_decision_model", "example/decision")
+    monkeypatch.setattr(settings, "quick_tracking_fallback_model", "example/fallback")
+    calls = []
+
+    def handle(request):
+        calls.append(str(request.url))
+        payload = json.loads(request.content)
+        if str(request.url) == provider.DECISIONS:
+            assert payload["model"] == "example/decision"
+            return httpx.Response(fail_status)
+        assert payload["model"] == "example/fallback"
+        schema = payload["response_format"]["json_schema"]["schema"]
+        assert "track_1" in schema["properties"]["choice"]["enum"]
+        return httpx.Response(200, json={
+            "choices": [{"message": {"content": '{"choice":"track_1"}'}}], "usage": {"cost": 0.001}})
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr(provider.httpx, "AsyncClient", lambda **kwargs: client(transport=httpx.MockTransport(handle), **kwargs))
+    if use_fallback:
+        decision, usage, evidence = asyncio.run(lab.interpret_choice(state(), "lunch", NOW))
+        assert decision.task_type == "Meals"
+        assert usage["model_calls"] == retry_count + 1 and usage["cost_usd"] is None
+        assert usage["known_cost_usd"] == 0.001
+        assert "confidence" not in evidence
+    else:
+        with pytest.raises(provider.ProviderFailure):
+            asyncio.run(lab.interpret_choice(state(), "lunch", NOW))
+    assert calls == [provider.DECISIONS] * retry_count + ([provider.CHAT] if use_fallback else [])
 
 

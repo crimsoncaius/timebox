@@ -3,6 +3,7 @@ from __future__ import annotations
 from functools import lru_cache
 from pathlib import Path
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -26,6 +27,10 @@ class Settings(BaseSettings):
     # Opt in only on an isolated development database. Never a production cutover.
     activity_tracking_dev: bool = False
     openrouter_api_key: str | None = None
+    quick_tracking_decision_model: str = "liquid/d1-ultra"
+    quick_tracking_extraction_model: str = "z-ai/glm-5.3-flash"
+    quick_tracking_fallback_model: str = "z-ai/glm-5.3-flash"
+    quick_tracking_retry_window_minutes: int = Field(default=15, ge=1, le=1440)
     jev_api_key: str | None = None
     typesafe_model: str = "jev-1.13.0"
     # Explicit opt-in telemetry; credentials stay on the backend.
