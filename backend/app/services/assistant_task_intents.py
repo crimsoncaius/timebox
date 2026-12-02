@@ -152,7 +152,88 @@ class Reopen(Strict):
     target: Target
 
 
-Operation = Annotated[CreateTask | PatchTask | AddSubtask | RenameSubtask | CheckSubtask | CompleteNow | CompleteAt | Reopen, Field(discriminator="op")]
+class TaskLifecycle(Strict):
+    op: Literal["trash_task", "delete_task", "restore_task", "archive_task", "unarchive_task"]
+    target: IdTarget
+
+
+class SetTaskPosition(Strict):
+    op: Literal["set_task_position"]
+    target: IdTarget
+    position: int = Field(ge=0, le=2_147_483_647)
+
+
+class RemoveSubtask(Strict):
+    op: Literal["remove_subtask"]
+    subtask_id: SavedId
+    parent_id: SavedId
+
+
+class MoveSubtask(Strict):
+    op: Literal["move_subtask"]
+    subtask_id: SavedId
+    parent_id: SavedId
+    destination_parent_id: SavedId
+    position: int = Field(ge=0, le=2_147_483_647)
+
+
+class SeriesLifecycle(Strict):
+    op: Literal["pause_series", "end_series"]
+    series_id: SavedId
+
+
+class SeriesSlot(Strict):
+    key: str | None = None
+    weekday: int | None = Field(default=None, ge=0, le=6)
+    start_minute: int = Field(ge=0, le=1440)
+    end_minute: int = Field(ge=0, le=1440)
+
+
+class SeriesSchedule(Strict):
+    slots: list[SeriesSlot] = Field(min_length=1)
+
+
+class SeriesPatchFields(Strict):
+    frequency: Literal["daily", "weekly", "monthly"] | None = None
+    interval: int | None = Field(default=None, ge=1, le=365)
+    weekdays: list[int] | None = None
+    month_day: int | None = Field(default=None, ge=1, le=31)
+    quota_count: int | None = Field(default=None, ge=1, le=100)
+    start_date: str | None = None
+    end_date: str | None = None
+    cycle_limit: int | None = Field(default=None, ge=1, le=10000)
+    checklist_titles: list[Annotated[str, Field(min_length=1, max_length=500)]] | None = None
+    keep_unfinished_overdue: bool | None = None
+    preplanning_mode: Literal["none", "ready_to_plan", "planned_time"] = "none"
+    preplanning_schedule: SeriesSchedule | None = None
+
+    @model_validator(mode="after")
+    def valid_fields(self):
+        if not self.model_fields_set:
+            raise ValueError("Series patch must contain at least one field")
+        for name in self.model_fields_set & {"frequency", "interval", "start_date", "weekdays",
+                                             "checklist_titles", "keep_unfinished_overdue"}:
+            if getattr(self, name) is None:
+                raise ValueError(name + " cannot be null")
+        for value in (self.start_date, self.end_date):
+            if value is not None:
+                dt.date.fromisoformat(value)
+        if self.checklist_titles and any(not title.strip() for title in self.checklist_titles):
+            raise ValueError("Checklist Item titles must not be blank")
+        return self
+
+
+class PatchSeries(Strict):
+    op: Literal["patch_series"]
+    series_id: SavedId
+    set: SeriesPatchFields
+
+
+Operation = Annotated[
+    CreateTask | PatchTask | AddSubtask | RenameSubtask | CheckSubtask | CompleteNow | CompleteAt | Reopen
+    | TaskLifecycle | SetTaskPosition | RemoveSubtask | MoveSubtask | SeriesLifecycle | PatchSeries,
+    Field(discriminator="op"),
+]
 
 
 class ProposeTaskChangesArgs(Strict):

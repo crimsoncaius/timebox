@@ -33,8 +33,11 @@ from app.services.assistant_limits import (
     TASK_CURSOR_SECONDS,
     TASK_READ_TIMEOUT,
 )
+from app.services.assistant_recurring_reads import SeriesProjection, matching_series, project_series
+from app.services.battle_plan._shared import TRASH_DAYS
 
 TaskKind = Literal["ordinary", "occurrence", "quota_tracker", "session"]
+TaskState = Literal["active", "archived", "trash"]
 SavedId = Annotated[int, Field(strict=True, gt=0)]
 
 
@@ -81,7 +84,7 @@ class TaskFilters(Strict):
 
 
 class ReadTasksArgs(Strict):
-    mode: Literal["search", "get", "children", "outcomes"]
+    mode: Literal["search", "get", "children", "outcomes", "series"]
     query: str | None = Field(default=None, max_length=500)
     search_in: Literal["titles", "descriptions"] = "titles"
     scope: Literal["current", "history", "saved_future"] = "current"
@@ -93,12 +96,17 @@ class ReadTasksArgs(Strict):
     parent_id: SavedId | None = None
     kind: Literal["subtasks", "sessions"] | None = None
     operation_ids: list[str] | None = Field(default=None, min_length=1, max_length=20)
+    state: TaskState = "active"
+    series_ids: list[SavedId] | None = Field(default=None, min_length=1, max_length=10)
+    series_status: Literal["active", "paused", "ended"] | None = None
+    upcoming: DateRange | None = None
 
     @model_validator(mode="after")
     def selection(self):
-        allowed = {"search": {"query", "search_in", "scope", "kinds", "filters", "cursor"},
-                   "get": {"task_ids", "include_description", "cursor"},
-                   "children": {"parent_id", "kind", "cursor"}, "outcomes": {"operation_ids"}}
+        allowed = {"search": {"query", "search_in", "scope", "kinds", "filters", "cursor", "state"},
+                   "get": {"task_ids", "include_description", "cursor", "state"},
+                   "children": {"parent_id", "kind", "cursor", "state"}, "outcomes": {"operation_ids"},
+                   "series": {"query", "series_ids", "series_status", "upcoming", "cursor"}}
         if self.model_fields_set - allowed[self.mode] - {"mode"}:
             raise ValueError("Fields do not apply to the selected mode")
         if self.mode == "get" and not self.task_ids:
@@ -107,9 +115,11 @@ class ReadTasksArgs(Strict):
             raise ValueError("children requires parent_id and subtasks or sessions")
         if self.mode == "outcomes" and not self.operation_ids:
             raise ValueError("outcomes requires explicit operation IDs")
+        if self.upcoming and (dt.date.fromisoformat(self.upcoming.end) - dt.date.fromisoformat(self.upcoming.start)).days > 366:
+            raise ValueError("Request at most 366 days of upcoming periods")
         if self.filters.completed_at and self.scope != "history":
             raise ValueError("completed_at requires explicit history")
-        if self.filters.completion != "incomplete" and self.scope != "history":
+        if self.filters.completion != "incomplete" and self.scope != "history" and self.state == "active":
             raise ValueError("Completed/skipped/any requires explicit history")
         if self.filters.task_type_subtree and not isinstance(self.filters.task_type_id, int):
             raise ValueError("Task Type subtree requires an existing Task Type ID")
@@ -146,6 +156,7 @@ class Child(Strict):
     id: SavedId
     title: str | None = None
     checked: bool | None = None
+    position: int | None = None
     availability: Literal["available", "unavailable"] = "available"
 
 
@@ -179,6 +190,8 @@ class TaskProjection(Strict):
     title: str | None = None
     lifecycle: Literal["incomplete", "completed", "skipped"] | None = None
     relevance: Literal["current", "history", "saved_future"] | None = None
+    state: TaskState | None = None
+    position: int | None = None
     project: NamedIdentity | None = None
     task_type: TypeIdentity | None = None
     ready_to_plan: bool | None = None
@@ -230,7 +243,7 @@ class Choice(Strict):
 
 class TaskSnapshotV4(Strict):
     schema_version: Literal[4] = 4
-    kind: Literal["tasks", "choices"]
+    kind: Literal["tasks", "choices", "series"]
     snapshot_id: str
     read_at: str
     reporting_timezone: str
@@ -242,7 +255,7 @@ class TaskSnapshotV4(Strict):
     next_cursor: str | None = None
     completeness: Literal["complete", "partial"]
     limitations: list[Literal["saved_only", "query_limit", "payload_limit", "unverified_readiness", "unavailable"]]
-    rows: list[TaskProjection] | list[Choice] = Field(max_length=MAX_TASK_PAGE)
+    rows: list[TaskProjection] | list[Choice] | list[SeriesProjection] = Field(max_length=MAX_TASK_PAGE)
 
     @model_validator(mode="after")
     def typed_rows(self):
@@ -250,7 +263,8 @@ class TaskSnapshotV4(Strict):
         ZoneInfo(self.reporting_timezone)
         if as_utc(dt.datetime.fromisoformat(self.read_at)).isoformat() != self.read_at:
             raise ValueError("read_at must be a canonical UTC instant")
-        if any(not isinstance(row, TaskProjection if self.kind == "tasks" else Choice) for row in self.rows):
+        row_type = {"tasks": TaskProjection, "choices": Choice, "series": SeriesProjection}[self.kind]
+        if any(not isinstance(row, row_type) for row in self.rows):
             raise ValueError("Rows must match snapshot kind")
         return self
 
@@ -287,7 +301,7 @@ def read_session():
                 raw.set_progress_handler(None, 0)
 
 
-def _base(today, description=False):
+def _base(today, description=False, *, state="active", now=None):
     parent = aliased(Task)
     occurrence = RecurrenceOccurrence
     period_start = func.coalesce(occurrence.cycle_start, Task.quota_period_start, parent.quota_period_start)
@@ -320,24 +334,33 @@ def _base(today, description=False):
         # Bound transfer as well as the model excerpt. Do not SELECT full descriptions.
         fields += [func.substr(Task.description, 1, 2000).label("description"),
                    func.length(Task.description).label("description_length")]
-    return (select(*fields).outerjoin(parent, Task.parent_id == parent.id)
+    base = (select(*fields).outerjoin(parent, Task.parent_id == parent.id)
             .outerjoin(occurrence, occurrence.task_id == Task.id)
             .outerjoin(RecurringTemplate, Task.recurring_template_id == RecurringTemplate.id)
-            .outerjoin(Project, Task.project_id == Project.id).outerjoin(TaskType, Task.task_type_id == TaskType.id)
-            .where(Task.deleted_at.is_(None), Task.archived_at.is_(None),
-                   or_(Task.parent_id.is_(None), and_(parent.deleted_at.is_(None), parent.archived_at.is_(None))),
-                   or_(Task.parent_id.is_(None), Task.recurrence_kind == "quota_session")))
+            .outerjoin(Project, Task.project_id == Project.id).outerjoin(TaskType, Task.task_type_id == TaskType.id))
+    if state == "active":
+        return base.where(Task.deleted_at.is_(None), Task.archived_at.is_(None),
+                          or_(Task.parent_id.is_(None), and_(Task.recurrence_kind == "quota_session",
+                              parent.deleted_at.is_(None), parent.archived_at.is_(None))))
+    ordinary_roots = base.where(Task.parent_id.is_(None), Task.recurrence_kind.is_(None), Task.recurring_template_id.is_(None))
+    if state == "archived":
+        return ordinary_roots.where(Task.archived_at.is_not(None), Task.deleted_at.is_(None))
+    return ordinary_roots.where(Task.deleted_at >= now - dt.timedelta(days=TRASH_DAYS))
 
 
 def _pattern(value):
     return "%" + value.lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
 
 
-def _children(db, parent_id, kind):
-    return select(Task.id, Task.title, Task.checked).where(Task.parent_id == parent_id,
-        Task.deleted_at.is_(None), Task.archived_at.is_(None),
+def _children(db, parent_id, kind, state="active"):
+    query = select(Task.id, Task.title, Task.checked, Task.position).where(Task.parent_id == parent_id,
         Task.recurrence_kind == "quota_session" if kind == "sessions" else or_(Task.recurrence_kind.is_(None), Task.recurrence_kind != "quota_session")
     ).order_by(Task.position, Task.id)
+    if state != "trash":
+        query = query.where(Task.deleted_at.is_(None))
+    if state == "active":
+        query = query.where(Task.archived_at.is_(None))
+    return query
 
 
 def _manifest(arguments, identities, zone, now, tool="read_tasks"):
@@ -352,13 +375,15 @@ def _cursor(manifest, offset):
     return next((key for key, value in manifest["cursors"].items() if value == offset), None)
 
 
-def _project(db, record, zone, now, manifests, include_description=False):
+def _project(db, record, zone, now, manifests, include_description=False, state="active"):
     r = dict(record)
     result = {"id": r["id"], "kind": r["kind"], "availability": "available", "title": r["title"],
-              "lifecycle": r["lifecycle"], "relevance": r["relevance"],
+              "lifecycle": r["lifecycle"], "relevance": r["relevance"], "position": r["position"],
               "project": {"id": r["project_id"], "name": r["project_name"]} if r["project_id"] else None,
               "task_type": {"id": r["task_type_id"], "path": r["type_path"]} if r["task_type_id"] else None,
               "field_coverage": {"description": "excluded", "supporting_notes": "excluded"}}
+    if state != "active":
+        result["state"] = state
     if r["kind"] != "quota_tracker":
         result.update(ready_to_plan=r["ready_to_plan"], blocked=r["is_blocked"], blocking_reason=r["blocking_reason"],
                       urgency=r["urgency"], importance=r["importance"],
@@ -381,7 +406,7 @@ def _project(db, record, zone, now, manifests, include_description=False):
     if r["period_start"]:
         result["period"] = {"start": r["period_start"].isoformat(), "end": r["period_end"].isoformat()}
     child_kind = "sessions" if r["kind"] == "quota_tracker" else "subtasks"
-    child_query = _children(db, r["id"], child_kind)
+    child_query = _children(db, r["id"], child_kind, state)
     children = list(db.execute(child_query.limit(MAX_TASK_MANIFEST + 1)).mappings())
     count = db.scalar(select(func.count()).select_from(child_query.subquery()))
     if child_kind == "sessions":
@@ -392,7 +417,10 @@ def _project(db, record, zone, now, manifests, include_description=False):
         result.update(subtasks=[dict(c) for c in children[:MAX_TASK_PAGE]], subtasks_count=count)
     result["field_coverage"][child_kind] = "truncated" if count > MAX_TASK_PAGE else "fetched"
     if children:
-        manifest = _manifest({"mode": "children", "parent_id": r["id"], "kind": child_kind},
+        child_args = {"mode": "children", "parent_id": r["id"], "kind": child_kind}
+        if state != "active":
+            child_args["state"] = state
+        manifest = _manifest(child_args,
                              [{"id": c["id"], "kind": "session" if child_kind == "sessions" else r["kind"]} for c in children], zone, now)
         if child_kind == "sessions":
             result["sessions_next_cursor"] = _cursor(manifest, MAX_TASK_PAGE)
@@ -408,24 +436,24 @@ def _project(db, record, zone, now, manifests, include_description=False):
     return result
 
 
-def project_ids(db, identities, zone, now, manifests, include_description=False):
-    records = {r["id"]: r for r in db.execute(_base(now.astimezone(ZoneInfo(zone)).date(), include_description)
+def project_ids(db, identities, zone, now, manifests, include_description=False, state="active"):
+    records = {r["id"]: r for r in db.execute(_base(now.astimezone(ZoneInfo(zone)).date(), include_description, state=state, now=now)
                .where(Task.id.in_([i["id"] for i in identities]))).mappings()}
-    return [_project(db, records[i["id"]], zone, now, manifests, include_description) if i["id"] in records
+    return [_project(db, records[i["id"]], zone, now, manifests, include_description, state) if i["id"] in records
             else {**i, "availability": "unavailable"} for i in identities]
 
 
 def _search(db, args, zone, now, only_ids=None):
-    base = _base(now.astimezone(ZoneInfo(zone)).date(), args.search_in == "descriptions").subquery()
+    base = _base(now.astimezone(ZoneInfo(zone)).date(), state=args.state, now=now).subquery()
     c = base.c
     query = select(base).where(c.kind.in_(args.kinds or ["ordinary", "occurrence", "quota_tracker"]))
     if only_ids is not None:
         query = query.where(c.id.in_(only_ids))
-    if args.scope != "history":
+    if args.state == "active" and args.scope != "history":
         query = query.where(c.relevance == args.scope)
-    if args.filters.completion != "any":
+    if args.filters.completion != "any" and (args.state == "active" or args.filters.completion != "incomplete"):
         query = query.where(c.lifecycle == args.filters.completion)
-    if args.scope == "current":
+    if args.state == "active" and args.scope == "current":
         older = base.alias()
         query = query.where(or_(c.kind != "occurrence", c.recurring_template_id.is_(None), ~select(older.c.id).where(
             older.c.recurring_template_id == c.recurring_template_id, older.c.relevance == "current",
@@ -435,10 +463,14 @@ def _search(db, args, zone, now, only_ids=None):
         matched = select(Task.id).where(func.lower(column).like(_pattern(args.query), escape="\\"))
         if args.search_in == "titles":
             child = aliased(Task)
-            query = query.where(or_(c.id.in_(matched), select(child.id).where(child.parent_id == c.id,
-                child.deleted_at.is_(None), child.archived_at.is_(None),
+            matching_child = select(child.id).where(child.parent_id == c.id,
                 or_(child.recurrence_kind.is_(None), child.recurrence_kind != "quota_session"),
-                func.lower(child.title).like(_pattern(args.query), escape="\\")).exists()))
+                func.lower(child.title).like(_pattern(args.query), escape="\\"))
+            if args.state != "trash":
+                matching_child = matching_child.where(child.deleted_at.is_(None))
+            if args.state == "active":
+                matching_child = matching_child.where(child.archived_at.is_(None))
+            query = query.where(or_(c.id.in_(matched), matching_child.exists()))
         else:
             query = query.where(c.id.in_(matched))
     f = args.filters
@@ -508,7 +540,8 @@ def read_tasks(args, conversation_id, *, choices=False, now=None):
             cursor = db.get(AssistantQueryCursor, args.cursor)
             query = db.get(AssistantQuery, cursor.query_id) if cursor else None
             source = query.evidence["arguments"] if query and query.conversation_id == conversation_id else {}
-            if source.get("mode") != "children" or args.task_ids != [source.get("parent_id")]:
+            if (source.get("mode") != "children" or args.task_ids != [source.get("parent_id")]
+                    or args.state != source.get("state", "active")):
                 raise ValueError("Detail cursor must belong to this single Task's nested collection")
             if args.include_description:
                 raise ValueError("Read the description separately from a nested collection continuation")
@@ -519,6 +552,7 @@ def read_tasks(args, conversation_id, *, choices=False, now=None):
     if not choices and args.mode == "outcomes":
         from app.services.assistant_task_operations import outcome_context
         return outcome_context(conversation_id, args.operation_ids, explicit_only=True)
+    series = not choices and args.mode == "series"
     with read_session() as db:
         zone = reporting_settings(db, get_settings()).app_timezone
         normalized = args.model_dump(mode="json", exclude_defaults=True, exclude_none=True)
@@ -537,21 +571,27 @@ def read_tasks(args, conversation_id, *, choices=False, now=None):
                 query = query.where(func.lower(model.name).like(_pattern(args.query), escape="\\"))
             ids = [{"id": i} for i in db.scalars(query.limit(MAX_TASK_MANIFEST + 1))]
             manifest = _manifest(normalized, ids, zone, now, tool)
+        elif series and not args.series_ids:
+            ids = [{"id": i} for i in db.scalars(matching_series(args, _pattern).limit(MAX_TASK_MANIFEST + 1))]
+            manifest = _manifest(normalized, ids, zone, now)
         elif args.mode == "search":
             manifest = _manifest(normalized, _search(db, args, zone, now), zone, now)
         elif args.mode == "children":
-            parent = db.execute(_base(now.astimezone(ZoneInfo(zone)).date()).where(Task.id == args.parent_id)).mappings().first()
+            parent = db.execute(_base(now.astimezone(ZoneInfo(zone)).date(), state=args.state, now=now)
+                                .where(Task.id == args.parent_id)).mappings().first()
             if parent is None:
                 raise ValueError("Parent is unavailable")
             if (parent["kind"] == "quota_tracker") != (args.kind == "sessions"):
                 raise ValueError("Quota Sessions and Subtasks are different collections")
             ids = [{"id": r.id, "kind": "session" if args.kind == "sessions" else parent["kind"]}
-                   for r in db.execute(_children(db, args.parent_id, args.kind).limit(MAX_TASK_MANIFEST + 1))]
+                   for r in db.execute(_children(db, args.parent_id, args.kind, args.state).limit(MAX_TASK_MANIFEST + 1))]
             manifest = _manifest(normalized, ids, zone, now)
         if manifest:
             if not args.cursor:
                 manifests.append(manifest)
             identities = manifest["identities"][offset:offset + MAX_TASK_PAGE]
+        elif series:
+            identities = [{"id": i} for i in dict.fromkeys(args.series_ids)]
         else:
             identities = [{"id": i, "kind": "ordinary"} for i in dict.fromkeys(args.task_ids)]
         if choices:
@@ -564,27 +604,29 @@ def read_tasks(args, conversation_id, *, choices=False, now=None):
             names = dict(db.execute(query).all())
             rows = [{"id": i["id"], "availability": "available", "name" if choices and args.kind == "projects" else "path": names[i["id"]]}
                     if i["id"] in names else {"id": i["id"], "availability": "unavailable"} for i in identities]
+        elif series:
+            rows = project_series(db, identities, args, now.astimezone(ZoneInfo(zone)).date(), _pattern)
         elif args.mode == "children" and args.kind == "subtasks":
             # Children are represented in their parent projection, never as a fifth Task kind.
-            rows = project_ids(db, [{"id": args.parent_id, "kind": "ordinary"}], zone, now, manifests)
+            rows = project_ids(db, [{"id": args.parent_id, "kind": "ordinary"}], zone, now, manifests, state=args.state)
             if rows[0]["availability"] == "available":
-                values = {r.id: dict(r._mapping) for r in db.execute(_children(db, args.parent_id, "subtasks").where(Task.id.in_([i["id"] for i in identities])))}
+                values = {r.id: dict(r._mapping) for r in db.execute(_children(db, args.parent_id, "subtasks", args.state).where(Task.id.in_([i["id"] for i in identities])))}
                 rows[0]["subtasks"] = [values.get(i["id"], {"id": i["id"], "availability": "unavailable"}) for i in identities]
                 rows[0]["field_coverage"]["subtasks"] = "truncated" if len(values) != len(identities) or offset or len(identities) < manifest["matching_count"] else "fetched"
                 rows[0]["subtasks_next_cursor"] = _cursor(manifest, offset + MAX_TASK_PAGE)
         else:
             include_description = args.include_description if args.mode == "get" else args.mode == "search" and args.search_in == "descriptions"
-            rows = project_ids(db, identities, zone, now, manifests, include_description)
+            rows = project_ids(db, identities, zone, now, manifests, include_description, args.state)
             if args.mode == "search" and args.cursor:
                 eligible = {i["id"] for i in _search(db, args, zone, now, [i["id"] for i in identities])}
                 rows = [row if row["id"] in eligible else {"id": row["id"], "kind": row["kind"], "availability": "unavailable"} for row in rows]
             if args.mode == "search" and args.query and args.search_in == "titles":
                 for row in rows:
                     if row["availability"] == "available":
-                        row["matched_subtask_ids"] = list(db.scalars(_children(db, row["id"], "subtasks").with_only_columns(Task.id)
+                        row["matched_subtask_ids"] = list(db.scalars(_children(db, row["id"], "subtasks", args.state).with_only_columns(Task.id)
                             .where(func.lower(Task.title).like(_pattern(args.query), escape="\\")).limit(MAX_TASK_MANIFEST)))
         next_cursor = _cursor(manifest, offset + MAX_TASK_PAGE) if manifest else None
-        limitations = [] if choices else ["saved_only"]
+        limitations = [] if choices or series else ["saved_only"]
         if any(r.get("kind") in ("occurrence", "quota_tracker", "session") for r in rows):
             limitations.append("unverified_readiness")
         if any(r["availability"] != "available" for r in rows):
@@ -595,7 +637,7 @@ def read_tasks(args, conversation_id, *, choices=False, now=None):
         if any(row.get("subtasks_count", 0) > MAX_TASK_MANIFEST or row.get("quota", {}).get("saved_session_count", 0) > MAX_TASK_MANIFEST for row in rows):
             if "query_limit" not in limitations:
                 limitations.append("query_limit")
-        result = {"schema_version": 4, "kind": "choices" if choices else "tasks", "snapshot_id": str(uuid4()),
+        result = {"schema_version": 4, "kind": "choices" if choices else "series" if series else "tasks", "snapshot_id": str(uuid4()),
                   "read_at": now.isoformat(), "reporting_timezone": zone,
                   "source": {"tool": tool, "mode": args.kind if choices else args.mode, "normalized_arguments": args.model_dump(mode="json", exclude_defaults=True, exclude_none=True)},
                   "count_relation": manifest["count_relation"] if manifest else "exact",
@@ -622,7 +664,7 @@ def task_card(value):
     value = validate(value)
     if value["kind"] != "tasks":
         raise ValueError("Choice reads are not Task Cards")
-    row_fields = {"id", "kind", "availability", "title", "lifecycle", "relevance", "project", "task_type",
+    row_fields = {"id", "kind", "availability", "title", "lifecycle", "relevance", "state", "position", "project", "task_type",
                   "ready_to_plan", "blocked", "blocking_reason", "urgency", "importance", "deadline", "reminder_at",
                   "completed_at", "completion_precision", "completion_local_date", "completion_timezone", "parent_id",
                   "series_id", "period", "quota", "subtasks", "subtasks_count", "subtasks_next_cursor",

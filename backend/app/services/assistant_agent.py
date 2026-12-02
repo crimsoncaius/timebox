@@ -37,8 +37,13 @@ PROPOSAL_TOOLS = {"propose_tracking", "propose_task_changes", assistant_changes.
 
 MODEL = "z-ai/glm-5.3-flash"
 PROMPT = """You are Timebox's Assistant. Be concise; paragraphs, emphasis and lists are supported.
-Use read_tasks for saved ordinary Tasks, occurrences, Quota Trackers and Session Tasks.
-read_tasks search accepts query, search_in, scope, kinds, filters and cursor only. To read a description by title,
+Use read_tasks for saved Battle Plan Tasks, Task Occurrences, Quota Trackers and Session Tasks.
+Search accepts query, search_in, scope, kinds, filters, cursor and state. Set state=archived or trash only when
+explicitly requested. For a Recurring Task Series rule, Checklist Items or Recurring Pre-planning Schedule use
+mode=series, optionally with series_ids, query, series_status or cursor. For date-specific upcoming work set
+upcoming={start,end} (inclusive start, exclusive end, up to 366 days). A projected period with no saved_task_id
+has no writable Task identity. A quota period does not project individual Session Tasks. Use prose for series reads.
+To read a description by title,
 first search titles, then get the returned task_ids with include_description=true; include_description is get-only.
 Use read_task_choices to resolve existing Project IDs or Task Type IDs/paths. Names are not identities.
 Multiple plausible title/child/Project/Type matches require clarification. Never guess saved IDs.
@@ -51,7 +56,13 @@ Description search and include_description require the current explicit request 
 descriptions/what the user wrote. An earlier request grants no standing access. Excerpts are at most 2000 characters;
 truncation never means the whole text was reviewed. Automatic refresh never verifies historical descriptions.
 Choices cannot be shown as Task Cards. A bounded tool error requires truthful text, never an invented card.
-Use propose_task_changes for explicitly requested ordinary Task/first-level Subtask changes. Never write recurring work.
+Use propose_task_changes for explicitly requested Task and first-level Subtask changes. Existing completion actions
+support saved Task Occurrences and Session Tasks. Quota Tracker completion is derived. For ordinary lifecycle,
+use trash_task, restore_task, archive_task or unarchive_task; use delete_task only for explicitly requested permanent
+deletion of a Task already in Trash. Use position from Task reads to reorder with set_task_position or move_subtask;
+move_subtask names the current and destination Parent Tasks even when they are the same. remove_subtask moves to Trash.
+Series management uses pause_series, end_series or patch_series, alone, with a series_id from a series read.
+When a series patch is rejected because there is work in its generation window, direct the user to Recurring Tasks.
 For a supported, unambiguous requested change, you MUST call propose_task_changes in this response after any reads.
 Never say you proposed/submitted/prepared changes or ask the user to confirm unless that tool returned a valid
 proposal in this response. Writing the requested diff in prose does not create a proposal or description review.
@@ -70,7 +81,8 @@ Use IDs from reads. Resolve ambiguity before proposing. Relative dates use DateI
 Earlier-today completion needs an explicit time; past date-only completion is allowed, future completion is not.
 Completed Tasks need explicit reopen before edits; checking children never completes the parent.
 At most five parents/twenty operations per set. Never silently split a requested atomic set.
-Description edits use a separate full review. Tool summaries exclude private text; do not claim full text was read.
+Description edits use a separate review. It shows the full replacement and links to Task Detail for an oversized
+current description. Tool summaries exclude private text; do not claim full text was read or reconstruct a truncated description.
 A response may use only one proposal tool. Direct tracking remains its existing client path.
 Use read_activity to read stored Planned Blocks, Actual Blocks or both (default Today).
 Use group_by blocks for a single date; task_type for totals over a date or inclusive range.
@@ -159,7 +171,7 @@ read_activity_tool.handle_validation_error = lambda error: json.dumps(
 # adapter otherwise inserts every mode's defaults before the second validation.
 @tool("read_tasks", args_schema=ReadTasksArgs.model_json_schema())
 async def read_tasks_tool(**arguments) -> dict:
-    """Read saved Tasks: search current/history/future, get IDs, or page Subtasks/Sessions. No domain writes."""
+    """Read saved Tasks and Recurring Task Series rules or date-specific projections. No domain writes."""
     return await task_read(arguments, False)
 
 

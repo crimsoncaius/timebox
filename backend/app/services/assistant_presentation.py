@@ -273,6 +273,8 @@ class PresentationParser:
             raise ValueError("Choices are not Task Cards")
         if any(value.get("kind") == "google_calendar" for value in values):
             raise ValueError("Google Calendar status is text only")
+        if any(value.get("kind") == "series" for value in values):
+            raise ValueError("Recurring Task Series reads are available for textual answers only")
         return [("task_card" if value.get("kind") == "tasks" else "plan_card", value) for value in values]
 
     def finish(self, *, successful_terminal: bool = False) -> list[tuple[str, dict]]:
