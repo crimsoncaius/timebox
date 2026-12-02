@@ -51,9 +51,11 @@ conversation and returns its transcript. New conversation closes the old one and
 cancels its pending Task proposals. Reopening preserves that cancellation.
 
 Historical Tracking Proposals are read-only. History shows the saved Review later
-execution outcome when available. Android uses its existing confirmation and
-recovery paths for eligible saved Task proposals. Web displays proposal states
-and directs users to Android for Task confirmation.
+execution outcome when available. Android and Web restore Task, Planning, and
+Habit, Goal or Setting proposal reviews and their server results. Eligible
+server-applied proposals can still be confirmed in an open conversation. Saved
+device-setting proposals are informational because the server has no device
+execution receipt.
 
 When conversation context exceeds 20 acknowledged completed exchanges, the
 backend summarizes the older questions, answers and displayed read scope in
@@ -109,12 +111,15 @@ links, and code. Raw HTML and embedded images are disabled.
 
 Stop asks the server to stop the active response and keeps visible partial
 output. Retry appends a new attempt of the last interrupted or stopped message.
-Web acknowledges a completed run before sending the next message and can repeat
-that acknowledgement after a lost reply. New conversation closes the existing
-server conversation and clears the visible transcript. The server retains the
-captured record. Assistant Review adds earlier activity to the loaded list and
-preserves the selected records. Each review acknowledgement can include up to
-50 records.
+Web acknowledges each displayed, unacknowledged completed run before sending the
+next message. It retries an acknowledgement after a lost reply. Refresh reloads
+a restored conversation whose latest response is still running. New conversation
+closes the existing server conversation and clears the transcript and the tab's
+saved selection. The server retains the captured record. Web requests
+`answer_reset_v1` for new conversations. A reset clears the current attempt's
+answer and read cards while preserving proposal cards and earlier attempts.
+Assistant Review appends earlier activity while preserving the selection. Each
+review acknowledgement can include up to 50 records.
 
 ## Quick Tracking failure recovery
 
@@ -156,7 +161,9 @@ Deploy migration `045_quick_failures` and the backend before updated clients.
 See [ADR 0023](adr/0023-assistant-proposes-recorded-time-changes.md). A conversation created with
 `capabilities: ["tracking_proposal_v1", "tracking_proposal_v2"]` gets schema 2 tools; one with only
 `tracking_proposal_v1` keeps the live-only schema 1 tool and payload, and the route fails a response that
-would send it a schema 2 payload. Android offers both capabilities; web currently offers only v1.
+would send it a schema 2 payload. Android offers both capabilities. New Web
+conversations offer only v1 because a split needs two journal writes and the
+Web journal cannot commit them together.
 
 The model has two tracking tools, both of the tracking kind (at most one Tracking Proposal per response):
 
@@ -355,7 +362,8 @@ and `committed_at` (present as an instant for `applied`). Status is one of
 `draft`, `pending`, `applied`, `stale`, `dismissed`, `cancelled`,
 `expired`, `replaced`, or `invalid`. A lost reply can be checked or
 confirmed again using the same proposal identity. An applied receipt survives
-backend restarts. Android checks from the active conversation.
+backend restarts. Android and Web can check after a lost reply and show the
+saved result when reopening the conversation.
 
 Deploy migration `046_stream_F_assistant_changes` before enabling this
 capability. See [ADR 0023](adr/0023-assistant-planning-proposals-use-server-confirmation.md).
@@ -370,9 +378,9 @@ recurring occurrences as opening Habits does, and never changes an outcome.
 (active, upcoming, ended) and period progress from Actual Blocks, plus every goal's target
 history. `read_settings` returns the Reporting Time Zone and the device-local settings the
 sending device reports in the message's optional `device_settings` object (Focus keep-awake,
-Inactivity Prompts, Daily Reminders, Planned Block Reminders). Web does not report them yet.
+Inactivity Prompts, Daily Reminders, Planned Block Reminders). Web omits this object.
 
-Conversations that negotiate `domain_proposals_v1` (Android) also get
+Conversations that negotiate `domain_proposals_v1` (Android and Web) also get
 `propose_habit_ticks` (up to 14 tick/untick days, series or Checklist Item Habits),
 `propose_time_goal` (create, change target from next period, replace, delete) and
 `propose_setting`. The stream emits one `domain_proposal` event (schema version 1).
@@ -383,7 +391,8 @@ minutes old. The whole set applies in one transaction under writer admission, or
 proposal becomes `stale` when its reviewed state changed. Repeats return the saved receipt;
 `GET` returns its status and `POST .../dismiss` dismisses it. Device-local settings are
 proposals with `applier: "device"`: Android applies `device_change` to its own preferences
-and the server never executes them. See [ADR 0023](adr/0023-assistant-habit-goal-and-settings-proposals.md).
+and the server never executes them. Web shows device proposals with an
+Android-only label and no action controls. See [ADR 0023](adr/0023-assistant-habit-goal-and-settings-proposals.md).
 Deploy migration `046_stream_G_domain_proposals` before the backend.
 
 ## Run
@@ -630,8 +639,6 @@ requires the optional `eval` extra, but inference does not. See the
 
 ## Web proposals and Review
 
-Web requests `tracking_proposal_v1` and renders the same proposal cards as Android.
-
 **Tracking Proposals** (ADR 0014). The card is live: it re-derives Start, Switch or Stop,
 its impact and any invalid reason from local Activity Tracking each second, and refreshes
 activity every 15 seconds while pending. Confirmation calls the ordinary activity journal
@@ -640,7 +647,17 @@ shares manual tracking's validation, offline queueing, server acknowledgement, c
 rejection and switch Undo. A backdated Start uses `start_history_ready` and offers the same
 Undo. Undo returns the card to pending until it expires 15 minutes after proposal. An
 applied card follows its record by journal provenance and links to Day. Android's
-**Change** hand-off to the Day tracking sheet is not on Web yet.
+**Change** hand-off to the Day tracking sheet is not on Web yet. A resumed Android
+conversation can already have schema 2 enabled. New proposals in that conversation
+can link a Task, adopt a Planned Block, add a closed interval, or edit or delete an
+Actual Block. Web rechecks the observed target against the local snapshot inside
+the journal lock. Split proposals are informational on Web.
+
+**Planning, Habit, Goal or Setting Proposals.** Web requests the planning and
+domain capabilities. It shows the review as the response streams, enables
+server confirmation after completion, and offers Check result when a reply is
+lost. A response can contain both a Tracking Proposal and a Task Proposal.
+It can also present one Planning or domain proposal on its own.
 
 **Task Proposals** (ADR 0019, [ADR 0023](adr/0023-web-assistant-task-confirmation.md)). A
 draft becomes confirmable only after its response completes. Sending another message
@@ -651,9 +668,15 @@ status. It then saves a submission pointer to `localStorage` before calling
 `/task-operations/status` (immediately, then after 1 s and 2 s). Retry reuses the same
 submission ID and is offered only for `not_seen`. The card also offers Keep (suspended),
 Refresh (stale/expired), Dismiss, Check result, and a full description review before
-confirming description changes. A sole complete-now change offers the server's
-conflict-checked Undo. Completing a Task that stops tracking first requires local activity
-to be synced.
+confirming description changes. The description review shows the full proposed
+replacement and links to Task Detail when the current description exceeds the
+review budget. Cards review Task lifecycle and ordering, Subtask removal and
+moves, saved Task Occurrences and Session Tasks, and supported Recurring Task
+Series changes. Reversible sets offer the server's conflict-checked Undo and
+display the affected Task identities from the receipt. Completing a Task that
+stops tracking first requires local activity to be synced. The Saved task
+results panel restores submission pointers from browser storage across reloads
+and conversations.
 
 **Review.** The correction dialog edits times in the Reporting Time Zone returned by
 `/assistant/reviews`, not the browser zone. A repeated wall-clock time requires choosing

@@ -1,4 +1,4 @@
-import { creationOnly, type TaskOperationResult, type TaskProposal, type TaskReviewTarget } from './taskProposals'
+import { creationOnly, type TaskOperationResult, type TaskProposal, type TaskReviewTarget, type TaskTargetKind } from './taskProposals'
 
 /** Literal Task Proposal presentation shared with Android's wording. */
 export function taskFieldLabel(field: string) {
@@ -20,7 +20,7 @@ export function taskDisplayValue(value: unknown, field: string, zone: string, re
   if (Array.isArray(value)) return value.map(v => taskDisplayValue(v, '', zone)).join('\n') || 'None'
   if (typeof value === 'object') {
     const v = value as Record<string, unknown>
-    if (field === 'deadline' || v.kind) return v.kind === 'date' ? String(v.date) : v.instant ? formatInstant(String(v.instant), zone) : 'None'
+    if (field === 'deadline') return v.kind === 'date' ? String(v.date) : v.instant ? formatInstant(String(v.instant), zone) : 'None'
     if (field === 'reminder_at' && v.instant) return formatInstant(String(v.instant), zone)
     if (v.precision === 'date') return `${v.local_date} · ${v.reporting_timezone}`
     if (v.precision === 'instant' && v.instant) return formatInstant(String(v.instant), zone)
@@ -29,11 +29,34 @@ export function taskDisplayValue(value: unknown, field: string, zone: string, re
   return String(value)
 }
 
+export const taskKindLabel: Record<TaskTargetKind, string> = {
+  ordinary: 'Task', subtask: 'Subtask', occurrence: 'Task Occurrence', session: 'Session Task', series: 'Recurring Task Series',
+}
+
+const taskActions: Record<string, string> = {
+  complete_now: 'Complete task',
+  complete_at: 'Record earlier completion',
+  reopen_task: 'Reopen task',
+  trash_task: 'Move task to Trash',
+  delete_task: 'Delete task permanently',
+  restore_task: 'Restore task from Trash',
+  archive_task: 'Archive task',
+  unarchive_task: 'Unarchive task',
+  set_task_position: 'Reorder task',
+  remove_subtask: 'Move Subtask to Trash',
+  pause_series: 'Pause Recurring Task Series',
+  end_series: 'End Recurring Task Series',
+  patch_series: 'Update Recurring Task Series',
+}
+
 export function taskReviewAction(target: TaskReviewTarget) {
   if (target.before == null) return target.kind === 'subtask' ? 'Create Subtask' : 'Create task'
-  if (target.transitions.includes('complete_now')) return 'Complete task'
-  if (target.transitions.includes('complete_at')) return 'Record earlier completion'
-  if (target.transitions.includes('reopen_task')) return 'Reopen task'
+  const actions = target.transitions.flatMap(transition => {
+    if (transition === 'move_subtask') return [target.before?.parent_id === target.after.parent_id ? 'Reorder Subtask' : 'Move Subtask']
+    return taskActions[transition] ? [taskActions[transition]] : []
+  })
+  if (actions.length) return actions.join(' / ')
+  if ('position' in target.after && target.kind === 'ordinary') return 'Reorder task'
   return target.kind === 'subtask' ? 'Update Subtask' : 'Update task'
 }
 export function taskConfirmationLabel(p: TaskProposal) {
@@ -42,10 +65,24 @@ export function taskConfirmationLabel(p: TaskProposal) {
   if (targets.length > 1) return targets.every(t => t.kind === 'ordinary') ? targets.length === 2 ? 'Confirm both tasks' : `Confirm all ${targets.length} tasks` : 'Confirm all changes'
   const target = targets[0]
   if (target.before == null) return 'Confirm creation'
+  if (target.transitions.length > 1) return 'Confirm changes'
   if (target.transitions.some(t => t === 'complete_now' || t === 'complete_at')) return 'Confirm completion'
   if (target.transitions.includes('reopen_task')) return 'Confirm reopening'
+  if (target.transitions.some(t => ['trash_task', 'delete_task', 'restore_task', 'archive_task', 'unarchive_task', 'remove_subtask', 'pause_series', 'end_series'].includes(t))) return taskReviewAction(target)
   return 'Confirm changes'
 }
+export function isGenericUndo(result: {
+  receipt?: { target_ids?: number[]; undo?: { limitations?: string }; changes?: { approved_after_values: Record<string, unknown> }[] } | null
+  undo_result?: { receipt?: { target_ids?: number[] } | null } | null
+}) {
+  const { receipt, undo_result } = result
+  if (receipt?.target_ids || undo_result?.receipt?.target_ids) return true
+  if (!receipt?.undo?.limitations) return false
+  const values = receipt.changes?.[0]?.approved_after_values
+  return receipt.changes?.length !== 1 || !(values?.status === 'completed' || 'completion' in (values ?? {}))
+    || !receipt.undo.limitations.includes('Tracking stays stopped')
+}
+
 export function taskStatusLabel(status: string, result?: TaskOperationResult | null) {
   const state = result?.submission?.state
   if (state === 'not_seen') return 'Outcome unknown. The request may still arrive; check the result.'

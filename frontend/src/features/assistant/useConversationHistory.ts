@@ -1,4 +1,5 @@
-import type { TrackingProposal } from './trackingProposal'
+import type { TaskOperationResult, TaskProposal } from './taskProposals'
+import { parseServerProposal, proposalState, type ServerProposal } from './serverProposals'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { fetchJson, fetchVoid } from '../../lib/api/client'
 
@@ -11,47 +12,16 @@ export type ConversationEntry = {
   closed_at: string | null
 }
 
-export type SavedCard = {
-  schema_version: number
-  snapshot_id: string
-  read_at: string
-  reporting_timezone: string
-  date?: string
-  start?: string
-  end?: string
-  planned_blocks?: { name: string | null; task_title: string | null; task_type: string; start_minute: number; end_minute: number }[]
-  blocks?: { id: number; lane: string; name: string | null; task_title: string | null; task_type: string; start_at: string; end_at: string }[]
-  types?: { task_type: string; period: string; planned_seconds?: number | null; actual_seconds?: number | null }[]
-  rows?: { id: number; title: string; lifecycle: string }[]
-  recurring_not_materialized?: boolean
-  actual_unavailable_reason?: string | null
-}
-
-type SavedTaskProposal = {
-  review: {
-    proposal_id: string
-    status: string
-    review_targets: { before: { title?: string } | null; after: { title?: string } | null }[]
-  }
-  result: { undo_result: { status: string } | null }
-}
+type SavedTaskProposal = { review: TaskProposal; result: TaskOperationResult }
 
 type SavedTrackingProposal = {
-  action: 'track' | 'stop'
+  action: 'track' | 'stop' | 'backfill' | 'edit' | 'split' | 'delete'
   block_name: string | null
   task_types: { path: string }[]
   at: string | null
-}
-
-export type Exchange = {
-  run: string
-  question: string
-  answer: string
-  error?: string
-  taskOperation?: string
-  tracking?: TrackingProposal
-  cards?: SavedCard[]
-  saved?: SavedAttempt
+  start?: string | null
+  end?: string | null
+  target?: { name: string | null; start_at: string; end_at: string | null }
 }
 
 export type SavedAttempt = {
@@ -61,8 +31,10 @@ export type SavedAttempt = {
   status: 'completed' | 'interrupted' | 'stopped' | 'running'
   acknowledged: boolean
   error: string | null
-  cards: SavedCard[]
+  cards: Record<string, unknown>[]
   task_proposals: SavedTaskProposal[]
+  planning_proposal?: { review: Record<string, unknown>; result: Record<string, unknown> } | null
+  domain_proposals?: Record<string, unknown>[]
   tracking_proposal: SavedTrackingProposal | null
   tracking_proposal_status: string | null
   tracking_mode: 'review_later' | 'confirm'
@@ -75,7 +47,7 @@ export const endpoint = '/assistant/conversations'
 const activeKey = `timebox.assistant.conversation:${import.meta.env.VITE_API_BASE_URL || '/api'}`
 export const readableError = (error: unknown) => error instanceof Error ? error.message : 'Could not load conversation history.'
 
-export function useConversationHistory(restore: (exchanges: Exchange[]) => void) {
+export function useConversationHistory(restore: (attempts: SavedAttempt[], id: string | null) => void) {
   const current = useRef<string | null>(sessionStorage.getItem(activeKey))
   const previous = useRef<string[]>([])
   const [loading, setLoading] = useState(current.current !== null)
@@ -91,14 +63,12 @@ export function useConversationHistory(restore: (exchanges: Exchange[]) => void)
   }, [])
 
   const show = useCallback((transcript: Transcript) => {
+    restore(transcript.attempts, transcript.conversation_id)
     remember(transcript.conversation_id)
     previous.current = transcript.attempts.flatMap(a => a.status === 'completed' && !a.acknowledged ? [a.run_id] : [])
     setClosed(transcript.closed_at !== null)
     setRunning(transcript.attempts.some(attempt => attempt.status === 'running'))
     setRestoreFailed(false)
-    restore(transcript.attempts.map(a => ({
-      run: a.run_id, question: a.question, answer: a.answer, error: a.error ?? undefined, cards: a.cards, saved: a,
-    })))
   }, [remember, restore])
 
   useEffect(() => {
@@ -127,14 +97,24 @@ export function useConversationHistory(restore: (exchanges: Exchange[]) => void)
     finally { setLoading(false) }
   }
 
-  async function startNew() {
+  async function startNew(onClosed: () => void) {
     setLoading(true); setError('')
     try {
       if (current.current) await fetchVoid(`${endpoint}/${current.current}`, { method: 'DELETE' })
-      remember(null); previous.current = []; setClosed(false); setRunning(false); setRestoreFailed(false); restore([])
+      onClosed()
+      remember(null); previous.current = []; setClosed(false); setRunning(false); setRestoreFailed(false); restore([], null)
     } catch (error) { setError(readableError(error)) }
     finally { setLoading(false) }
   }
 
   return { current, previous, remember, open, startNew, loading, closed, running, error, restoreFailed }
+}
+
+export function restoreServerProposals(attempt: SavedAttempt, conversation: string): ServerProposal[] {
+  const planning = attempt.planning_proposal
+  const domain = (attempt.domain_proposals ?? []).map(data => parseServerProposal('domain', data, conversation, attempt.run_id))
+  if (!planning) return domain
+  const proposal = parseServerProposal('planning', planning.review, conversation, attempt.run_id)
+  if (planning.result.proposal_id !== proposal.id) throw new Error('Saved proposal and result do not match.')
+  return [{ ...proposal, state: proposalState(planning.result) }, ...domain]
 }

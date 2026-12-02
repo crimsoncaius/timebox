@@ -1,22 +1,26 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { fetchJson, fetchVoid } from '../../lib/api/client'
 import { AssistantCards } from './AssistantCards'
-import { readAssistantCard, type AssistantCard } from './assistantCardData'
+import { applyAssistantEvent, hasAssistantReply, type Exchange } from './assistantExchange'
 import { MarkdownAnswer } from './MarkdownAnswer'
 import { assistantCapabilities, assistantError, post, streamAssistant } from './assistantStream'
+import { ConversationHistory, SavedProposalStates, SavedReadCards } from './ConversationHistory'
+import { endpoint, restoreServerProposals, useConversationHistory, type SavedAttempt } from './useConversationHistory'
+import { TaskProposalCard } from './TaskProposalCard'
+import { TaskProposalStore } from './taskProposals'
+import { TrackingProposalCard } from './TrackingProposalCard'
+import type { TaskSubmissionStore } from './taskSubmissions'
+import { ServerProposalCard } from './ServerProposalCard'
 import './assistant-transcript.css'
 
-type Exchange = {
-  run: string; question: string; answer: string; cards: AssistantCard[];
-  status: 'running' | 'complete' | 'stopped' | 'interrupted'; error?: string; task?: boolean; tracking?: boolean;
-}
 type ActiveRun = {
   id: string; controller: AbortController; messagesStarted: boolean;
   stopBeforeMessages: boolean; stopRequest?: Promise<boolean>;
 }
 
-export function AssistantTranscript({ savedTaskResults }: { savedTaskResults?: ReactNode }) {
+export function AssistantTranscript({ savedTaskResults, submissions }: { savedTaskResults?: ReactNode; submissions?: TaskSubmissionStore }) {
   const [draft, setDraft] = useState('')
+  const [historyRevision, setHistoryRevision] = useState(0)
   const [exchanges, setExchanges] = useState<Exchange[]>([])
   const [busy, setBusy] = useState(false)
   const [reading, setReading] = useState(false)
@@ -24,8 +28,24 @@ export function AssistantTranscript({ savedTaskResults }: { savedTaskResults?: R
   const [closing, setClosing] = useState(false)
   const [controlError, setControlError] = useState('')
   const [canClose, setCanClose] = useState(false)
-  const conversation = useRef<string | null>(null)
-  const previous = useRef<string | null>(null)
+  const [tasks] = useState(() => new TaskProposalStore(submissions))
+  const restore = useCallback((attempts: SavedAttempt[], id: string | null) => {
+    const restored: Exchange[] = attempts.map(a => ({
+      run: a.run_id, question: a.question, answer: a.answer, error: a.error ?? undefined,
+      serverProposals: id ? restoreServerProposals(a, id) : [],
+      taskOperation: a.task_proposals[0]?.review.operation_id,
+      status: a.status === 'completed' ? 'complete' : a.status, cards: [], saved: a,
+    }))
+    tasks.restore(attempts.flatMap(attempt => attempt.task_proposals))
+    setHistoryRevision(revision => revision + 1)
+    setExchanges(restored)
+    setDraft('')
+    setCanClose(attempts.length > 0)
+    setControlError('')
+  }, [tasks])
+  const history = useConversationHistory(restore)
+  const { current: conversation, previous } = history
+  const composerBlocked = history.loading || history.closed || history.running || history.restoreFailed || closing
   const active = useRef<ActiveRun | null>(null)
   const closingRef = useRef(false)
   const input = useRef<HTMLInputElement>(null)
@@ -34,30 +54,32 @@ export function AssistantTranscript({ savedTaskResults }: { savedTaskResults?: R
     active.current = null
   }, [])
 
-  function update(run: string, change: Partial<Exchange> | ((exchange: Exchange) => Partial<Exchange>)) {
+  function update(run: string, change: Partial<Exchange>) {
     setExchanges(all => all.map(exchange => exchange.run === run
-      ? { ...exchange, ...(typeof change === 'function' ? change(exchange) : change) } : exchange))
+      ? { ...exchange, ...change } : exchange))
   }
 
   async function send(question: string) {
-    if (active.current || closingRef.current || !question) return
+    if (active.current || closingRef.current || composerBlocked || !question) return
     const run: ActiveRun = { id: crypto.randomUUID(), controller: new AbortController(), messagesStarted: false, stopBeforeMessages: false }
     active.current = run
     setBusy(true)
     setControlError('')
-    setExchanges(all => [...all, { run: run.id, question, answer: '', cards: [], status: 'running' }])
+    const initial: Exchange = { run: run.id, question, answer: '', cards: [], status: 'running' }
+    let exchange = initial
+    setExchanges(all => [...all, initial])
     try {
       if (!conversation.current) {
-        const created = await fetchJson<{ conversation_id: string }>('/assistant/conversations', post({ capabilities: assistantCapabilities }))
+        const created = await fetchJson<{ conversation_id: string }>(endpoint, post({ capabilities: assistantCapabilities }))
         if (active.current !== run) return
-        conversation.current = created.conversation_id
+        history.remember(created.conversation_id)
         setCanClose(true)
       }
-      const path = `/assistant/conversations/${conversation.current}`
-      if (!run.stopBeforeMessages && previous.current) {
-        await fetchVoid(`${path}/runs/${previous.current}/ack`, post({}))
-        if (active.current !== run) return
-        previous.current = null
+      const conversationId = conversation.current!
+      const path = `${endpoint}/${conversationId}`
+      while (active.current === run && !run.stopBeforeMessages && previous.current.length) {
+        await fetchVoid(`${path}/runs/${previous.current[0]}/ack`, post({}))
+        if (active.current === run) previous.current.shift()
       }
       if (active.current !== run) return
       if (run.stopBeforeMessages) {
@@ -65,40 +87,35 @@ export function AssistantTranscript({ savedTaskResults }: { savedTaskResults?: R
         return
       }
 
+      tasks.beforeSend()
       run.messagesStarted = true
-      let hasResult = false
       const status = await streamAssistant(`${path}/messages`, run.id, question, run.controller.signal, (kind, data) => {
         if (active.current !== run) return
-        if (kind === 'text_delta' && typeof data.text === 'string') {
-          const { text } = data
-          hasResult ||= Boolean(text.trim())
-          update(run.id, exchange => ({ answer: exchange.answer + text }))
-        }
-        if (kind === 'tracking_proposal' || kind === 'task_proposal') hasResult = true
-        if (kind === 'tracking_proposal') update(run.id, { tracking: true })
-        if (kind === 'task_proposal') update(run.id, { task: true })
         if (kind === 'tool_started' || kind === 'tool_completed') setReading(kind === 'tool_started')
-        const card = readAssistantCard(kind, data)
-        if (card) {
-          hasResult = true
-          update(run.id, exchange => ({
-            cards: exchange.cards.some(existing => existing.snapshot_id === card.snapshot_id) ? exchange.cards : [...exchange.cards, card],
-          }))
+        const next = applyAssistantEvent(exchange, kind, data, conversationId, tasks)
+        if (next !== exchange) {
+          exchange = next
+          update(run.id, next)
         }
       })
       if (await run.stopRequest || status === 'stopped') {
         if (active.current === run) {
+          tasks.fail(run.id)
           setControlError('')
           update(run.id, { status: 'stopped' })
         }
       } else if (active.current === run) {
-        if (!hasResult) throw new Error('Timebox returned an empty response. Please retry.')
-        previous.current = run.id
+        if (!hasAssistantReply(exchange)) throw new Error('Timebox returned an empty response. Please retry.')
+        tasks.complete(run.id)
+        previous.current.push(run.id)
         update(run.id, { status: 'complete' })
       }
     } catch (error) {
       const stopped = run.stopBeforeMessages || await run.stopRequest
-      if (active.current === run) update(run.id, stopped ? { status: 'stopped' } : { status: 'interrupted', error: assistantError(error) })
+      if (active.current === run) {
+        tasks.fail(run.id)
+        update(run.id, stopped ? { status: 'stopped' } : { status: 'interrupted', error: assistantError(error) })
+      }
     } finally {
       if (active.current === run) {
         active.current = null
@@ -118,7 +135,7 @@ export function AssistantTranscript({ savedTaskResults }: { savedTaskResults?: R
       run.stopBeforeMessages = true
       return
     }
-    run.stopRequest = fetchVoid(`/assistant/conversations/${conversation.current}/runs/${run.id}/stop`, post({})).then(() => {
+    run.stopRequest = fetchVoid(`${endpoint}/${conversation.current}/runs/${run.id}/stop`, post({})).then(() => {
       run.controller.abort()
       return true
     }).catch(() => {
@@ -137,51 +154,55 @@ export function AssistantTranscript({ savedTaskResults }: { savedTaskResults?: R
     setClosing(true)
     setControlError('')
     try {
-      if (conversation.current) await fetchVoid(`/assistant/conversations/${conversation.current}`, { method: 'DELETE' })
-      active.current?.controller.abort()
-      active.current = null
-      conversation.current = null
-      setCanClose(false)
-      previous.current = null
-      setExchanges([])
-      setDraft('')
-      setBusy(false)
-      setReading(false)
-      setStopping(false)
-      input.current?.focus()
-    } catch {
-      setControlError('Could not close this conversation. Please try again.')
+      await history.startNew(() => {
+        active.current?.controller.abort()
+        active.current = null
+        setBusy(false)
+        setReading(false)
+        setStopping(false)
+      })
     } finally {
       closingRef.current = false
       setClosing(false)
+      input.current?.focus()
     }
   }
 
   const last = exchanges.at(-1)
   return <div className="assistant-conversation">
-    {exchanges.length > 0 && <div className="assistant-conversation-actions">
-      <button type="button" disabled={closing || stopping || (busy && !canClose)} onClick={() => void newConversation()}>
+    <div className="assistant-conversation-actions">
+      <ConversationHistory disabled={busy || history.loading || closing} onOpen={history.open} />
+      {(exchanges.length > 0 || conversation.current) && <button type="button" disabled={closing || history.loading || stopping || (busy && !canClose)} onClick={() => void newConversation()}>
         {closing ? 'Closing conversation…' : 'New conversation'}
-      </button>
-    </div>}
+      </button>}
+      {(history.closed || history.running || history.restoreFailed) && conversation.current &&
+        <button type="button" disabled={history.loading} onClick={() => void history.open(conversation.current!, history.closed)}>
+          {history.closed ? 'Resume conversation' : 'Refresh conversation'}
+        </button>}
+    </div>
     {savedTaskResults}
-    {exchanges.length === 0 && <div className="assistant-intro"><h2>What’s on your mind?</h2><p>Ask about your day, your tasks, or your tracked time.</p></div>}
-    <div aria-live="polite">{exchanges.map(exchange => <article className="assistant-exchange" key={exchange.run}>
+    {history.loading && !closing && <p role="status">Loading conversation…</p>}
+    {history.error && <p role="alert">{history.error}</p>}
+    {!history.loading && exchanges.length === 0 && <div className="assistant-intro"><h2>What’s on your mind?</h2><p>Ask about your day, your tasks, or your tracked time.</p></div>}
+    <div aria-live="polite">{exchanges.map(exchange => <article className="assistant-exchange" key={historyRevision + ':' + exchange.run}>
       <p className="assistant-question">{exchange.question}</p>
-      {exchange.tracking && <p>Tracking changes need confirmation. Use the Android Assistant to request and confirm this activity change.</p>}
-      {exchange.task && <p>Task changes still need confirmation. Use the Android Assistant to request and confirm this task change.</p>}
-      <AssistantCards cards={exchange.cards} />
+      {exchange.saved && <SavedProposalStates attempt={exchange.saved} />}
+      {exchange.tracking && <TrackingProposalCard proposal={exchange.tracking} sourceStatus={exchange.status} />}
+      {exchange.taskOperation && <TaskProposalCard store={tasks} operationId={exchange.taskOperation} conversationBusy={busy || closing} />}
+      {exchange.serverProposals?.map(proposal => <ServerProposalCard key={proposal.id} proposal={proposal}
+        sourceStatus={exchange.status} readOnly={history.closed || history.loading || closing} />)}
+      {exchange.saved ? <SavedReadCards cards={exchange.saved.cards} /> : <AssistantCards key={exchange.cardRevision} cards={exchange.cards} />}
       {exchange.answer && <MarkdownAnswer answer={exchange.answer} />}
-      {exchange.status === 'stopped' && <p>Response stopped.</p>}
+      {!exchange.saved && exchange.status === 'stopped' && <p>Response stopped.</p>}
       {exchange.error && <p role="alert">{exchange.error}</p>}
       {exchange === last && (exchange.status === 'stopped' || exchange.status === 'interrupted') &&
-        <button type="button" disabled={busy || closing} onClick={() => void send(exchange.question)}>Retry</button>}
+        <button type="button" disabled={busy || composerBlocked} onClick={() => void send(exchange.question)}>Retry</button>}
     </article>)}</div>
     {busy && <p role="status" className="assistant-tool-status">{stopping ? 'Stopping…' : reading ? 'Reading Timebox data…' : 'Thinking…'}</p>}
     {controlError && <p role="alert">{controlError}</p>}
     <form onSubmit={event => {
       event.preventDefault()
-      if (active.current || closingRef.current || !draft.trim()) return
+      if (active.current || closingRef.current || composerBlocked || !draft.trim()) return
       const question = draft.trim()
       setDraft('')
       void send(question)
@@ -190,7 +211,7 @@ export function AssistantTranscript({ savedTaskResults }: { savedTaskResults?: R
       <div>
         <input ref={input} id="tracking-command" maxLength={4000} value={draft} onChange={event => setDraft(event.target.value)} placeholder="What’s on your mind?" />
         {busy ? <button disabled={closing || stopping} type="button" onClick={stop}>Stop</button>
-          : <button disabled={closing || !draft.trim()} type="submit">Send →</button>}
+          : <button disabled={composerBlocked || !draft.trim()} type="submit">Send →</button>}
       </div>
     </form>
   </div>
