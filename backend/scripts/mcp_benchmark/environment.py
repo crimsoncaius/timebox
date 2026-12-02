@@ -106,9 +106,10 @@ class CaseEnvironment:
     """
 
     def __init__(self, template: Template, *, fault: dict | None = None, keep: bool = False,
-                 logs: Path | None = None):
+                 logs: Path | None = None, call_limit: int | None = None):
         self.template, self.anchor, self.ids = template, template.anchor, template.ids
         self.fault = fault or {}
+        self.call_limit = call_limit
         self.keep = keep
         self.name = f"timebox_bench_case_{uuid.uuid4().hex[:12]}"
         self.logs = logs or ARTIFACTS / "logs"
@@ -127,7 +128,7 @@ class CaseEnvironment:
                 target = f"http://127.0.0.1:{services.free_port()}"
             server, self.server_url = services.start_mcp_server(target, self.logs / f"{self.name}.mcp.log")
             self.services.append(server)
-            self.proxy = McpProxy(self.server_url, self.fault, self.external_change).start()
+            self.proxy = McpProxy(self.server_url, self.fault, self.external_change, self.call_limit).start()
         except Exception:
             self.__exit__(None, None, None)
             raise

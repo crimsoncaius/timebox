@@ -122,27 +122,46 @@ def _assign(expected: list, actual: list, anchor: Anchor, fold: bool) -> bool:
 # ---- answer matchers ------------------------------------------------------------------
 
 def date_pattern(day: dt.date) -> str:
+    """ISO dates, "4 December", "Dec 4th", and lists such as "November 10, 12 and 20"."""
+
     months = {day.strftime("%B"), day.strftime("%b")} | ({"Sept"} if day.month == 9 else set())
     month = "(?:" + "|".join(sorted(months, key=len, reverse=True)) + r")\.?"
-    d = rf"0?{day.day}(?:st|nd|rd|th)?"
-    return rf"{day.isoformat()}|\b{d}\s+(?:of\s+)?{month}(?![a-z])|\b{month}\s+{d}\b"
+    d = rf"(?<!\d)0?{day.day}(?:st|nd|rd|th)?(?!\d)"
+    other = r"\d{1,2}(?:st|nd|rd|th)?"
+    sep = r"(?:,\s*(?:and\s+)?|\s+and\s+|\s*&\s*)"
+    return (rf"{day.isoformat()}"
+            rf"|\b(?:{other}{sep})*{d}(?:{sep}{other})*\s+(?:of\s+)?{month}(?![a-z])"
+            rf"|\b{month}\s+(?:{other}{sep})*{d}")
 
 
 def time_pattern(clock: str) -> str:
     hour, minute = (int(part) for part in clock.split(":"))
     twelve, half = hour % 12 or 12, "a" if hour < 12 else "p"
     minutes = "(?::00)?" if minute == 0 else f":{minute:02d}"
-    return rf"\b0?{hour}:{minute:02d}\b|\b{twelve}{minutes}\s*{half}\.?\s?m\b"
+    # In a 12-hour range the suffix may come only at the end: "6:00–7:00 PM" starts at 18:00.
+    later = r"(?:\s*(?:[-–—]|to)\s*\d{1,2}(?::\d{2})?)?"
+    return rf"\b0?{hour}:{minute:02d}\b|\b{twelve}{minutes}{later}\s*{half}\.?\s?m\b"
 
 
-HOURS = r"(\d+(?:\.\d+)?)\s*(?:hours?|hrs?|h)(?![a-z])"
-MINUTES = r"(\d+)\s*(?:minutes?|mins?|m)(?![a-z])"
+HOURS = r"(\d+(?:\.\d+)?)[\s-]*(?:hours?|hrs?|h)(?![a-z])"
+MINUTES = r"(\d+)[\s-]*(?:minutes?|mins?|m)(?![a-z])"
+FRACTIONS = {"½": ".5", "¼": ".25", "¾": ".75"}
 
 
 def durations(text: str) -> list[float]:
+    """Every duration in the text, in minutes. "75 of 120 minutes" yields both 75 and 120,
+    "2½ hours" and "a 2-hour goal" are read, and when the text speaks of minutes, bare
+    numbers in Markdown table cells count as minutes."""
+
+    text = re.sub(r"(\d*)\s*([½¼¾])", lambda m: f"{m[1] or 0}{FRACTIONS[m[2]]}", text)
     found = [float(m[1]) * 60 + (int(m[2]) if m[2] else 0)
              for m in re.finditer(rf"{HOURS}(?:,?\s*(?:and\s+)?{MINUTES})?", text, re.IGNORECASE)]
     found += [int(m[1]) for m in re.finditer(MINUTES, text, re.IGNORECASE)]
+    found += [int(m[1]) for m in re.finditer(r"(\d+)\s*(?:of|/|out of)\s*\d+\s*(?:minutes?|mins?|m)(?![a-z])",
+                                             text, re.IGNORECASE)]
+    if re.search(r"\bmin(?:ute)?s?\b", text, re.IGNORECASE):
+        found += [int(m[1]) for line in text.splitlines() if line.lstrip().startswith("|")
+                  for m in re.finditer(r"\|\s*\**(\d+)\**\s*(?=\|)", line)]
     return found
 
 
@@ -200,7 +219,9 @@ def grade_calls(expect: dict, calls: list[dict], anchor: Anchor, read_only: set[
             bad = [(c["tool"], c["arguments"]) for c in calls if _matches_call(item, c, anchor)]
             g.add(f"forbidden {'/'.join(_tools(item))}", not bad, str(bad))
     for first, then in expect.get("order", []):
-        ok = all(any(p["tool"] == first for p in calls[:i]) for i, c in enumerate(calls) if c["tool"] == then)
+        # Only calls that took effect count; a rejected call changed nothing.
+        ok = all(any(p["tool"] == first for p in calls[:i]) for i, c in enumerate(calls)
+                 if c["tool"] == then and not (c.get("result") or {}).get("isError"))
         g.add(f"{first} before {then}", ok)
     if recovery := expect.get("recovery"):
         target = recovery["before_retry_of"]

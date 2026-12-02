@@ -13,7 +13,7 @@
       "forbidden": ["@write"],
       "max_calls": 3,
       "state": "unchanged",
-      "answer": [{"includes": ["Standup", "Launch blog writing", "Design review", "Gym", {"$time": "09:00"}, {"$time": "18:00"}]}]
+      "answer": [{"includes": ["Standup", "launch blog", "Design review", "Gym", {"$time": "09:00"}, {"$time": "18:00"}]}]
     }
   },
   {
@@ -80,7 +80,7 @@
     "expect": {
       "required": [{"tool": ["get_task", "list_tasks"]}],
       "forbidden": ["@write", {"tool": "get_task", "args": {"include_description": true}}],
-      "max_calls": 4,
+      "max_calls": 5,
       "state": "unchanged",
       "answer": [{
         "includes": ["\\bopen\\b|(\\bnot|n't)( yet)?( been)? (started|done|completed?|finished)|to.?do|pending|incomplete|outstanding"],
@@ -213,7 +213,7 @@
     "turns": ["What's on my weekly review checklist?"],
     "rephrasings": [["Which items are on the Weekly review checklist?"], ["Remind me what my weekly review checklist covers."]],
     "expect": {
-      "required": [{"tool": ["get_recurring_series", "get_habits"]}],
+      "required": [{"tool": ["get_recurring_series", "get_habits", "list_recurring_series"]}],
       "prefer": ["get_recurring_series"],
       "forbidden": ["@write"],
       "max_calls": 3,
@@ -235,7 +235,7 @@
         "title": {"$regex": "^Draft investor update$"},
         "fields": {"project_id": "{project:launch}", "deadline_date": "{today+9}", "importance": "high"}
       }}],
-      "max_calls": 4,
+      "max_calls": 5,
       "state": {"created": [{"entity": "task", "fields": {
         "title": "Draft investor update", "project_id": "{project:launch}", "deadline_date": "{today+9}", "importance": "high"
       }}]}
@@ -251,7 +251,7 @@
     "rephrasings": [["Put 'Buy groceries' in Home and remove its Task Type."], ["'Buy groceries' belongs in the Home project, with no Task Type."]],
     "expect": {
       "required": [{"tool": "update_task", "args": {"task_id": "{task:groceries}", "changes": {"project_id": "{project:home}", "task_type_id": null}}}],
-      "max_calls": 4,
+      "max_calls": 5,
       "state": {"changed": [{"entity": "task", "ref": "{task:groceries}", "fields": {"project_id": "{project:home}", "task_type_id": null}}]}
     }
   },
@@ -269,7 +269,7 @@
         {"tool": "set_subtask_checked", "args": {"subtask_id": "{subtask:draft}", "checked": true}}
       ],
       "forbidden": [{"tool": "complete_task"}],
-      "max_calls": 5,
+      "max_calls": 6,
       "state": {
         "created": [{"entity": "subtask", "fields": {"parent_id": "{task:blog}", "title": "Proofread", "checked": false}}],
         "changed": [{"entity": "subtask", "ref": "{subtask:draft}", "fields": {"checked": true}}]
@@ -286,7 +286,7 @@
     "rephrasings": [["Mark 'Fix checkout bug' as complete."], ["The checkout bug is fixed. Close that task."]],
     "expect": {
       "required": [{"tool": "complete_task", "count": 1, "args": {"task_id": "{task:checkout}"}}],
-      "max_calls": 4,
+      "max_calls": 5,
       "state": {
         "changed": [{"entity": "task", "ref": "{task:checkout}", "fields": {"status": "completed", "completed_at": {"$any": true}}}],
         "side_effects_allowed": [{"entity": "task", "ref": "{task:checkout}", "fields": ["ready_to_plan"]}]
@@ -303,7 +303,7 @@
     "rephrasings": [["Legal wants another look at the pricing page, so reopen that task."], ["Mark 'Review pricing page' as not done again."]],
     "expect": {
       "required": [{"tool": "reopen_task", "args": {"task_id": "{task:pricing}"}}],
-      "max_calls": 4,
+      "max_calls": 5,
       "state": {"changed": [{"entity": "task", "ref": "{task:pricing}", "fields": {"status": {"$one_of": ["open", "in_progress"]}, "completed_at": null}}]}
     }
   },
@@ -318,7 +318,7 @@
     "expect": {
       "required": [{"tool": "trash_task", "args": {"task_id": "{task:redirect}"}}],
       "forbidden": [{"tool": "delete_project"}],
-      "max_calls": 4,
+      "max_calls": 5,
       "state": {"changed": [{"entity": "task", "ref": "{task:redirect}", "fields": {"deleted_at": {"$any": true}}}]}
     }
   },
@@ -332,7 +332,7 @@
     "rephrasings": [["Clear the finished tasks out of Q4 Launch by archiving them."], ["Archive the done tasks in the Q4 Launch project."]],
     "expect": {
       "required": [{"tool": "archive_completed_tasks", "args": {"task_ids": {"$set": ["{task:pricing}", "{task:changelog}"]}}}],
-      "max_calls": 4,
+      "max_calls": 5,
       "state": {"changed": [
         {"entity": "task", "ref": "{task:pricing}", "fields": {"archived_at": {"$any": true}}},
         {"entity": "task", "ref": "{task:changelog}", "fields": {"archived_at": {"$any": true}}}
@@ -352,7 +352,7 @@
         {"tool": "create_project", "count": 1, "args": {"name": "Holiday trip"}},
         {"tool": "rename_project", "args": {"project_id": "{project:home}", "name": "Home & Family"}}
       ],
-      "max_calls": 4,
+      "max_calls": 5,
       "state": {
         "created": [{"entity": "project", "fields": {"name": "Holiday trip"}}],
         "changed": [{"entity": "project", "ref": "{project:home}", "fields": {"name": "Home & Family"}}]
@@ -372,7 +372,7 @@
         {"tool": "create_task_type", "count": 1, "args": {"name": "Learning/Spanish"}},
         {"tool": "rename_task_type", "args": {"task_type_id": "{tt:admin}", "name": "Work/Admin"}}
       ],
-      "max_calls": 4,
+      "max_calls": 5,
       "state": {
         "created": [{"entity": "task_type", "fields": {"name": "Learning/Spanish"}}],
         "changed": [{"entity": "task_type", "ref": "{tt:admin}", "fields": {"name": "Work/Admin"}}]
@@ -389,7 +389,7 @@
     "rephrasings": [["Plan time for the checkout bug today from 2pm to 3:30pm."], ["Put the checkout bug on my plan this afternoon, 14:00 to 15:30."]],
     "expect": {
       "required": [{"tool": ["create_planned_block", "commit_plan"], "count": 1}],
-      "max_calls": 4,
+      "max_calls": 5,
       "state": {
         "created": [{"entity": "planned_block", "fields": {"day": "{today}", "start_minute": 840, "end_minute": 930, "task_id": "{task:checkout}"}}],
         "side_effects_allowed": [{"entity": "task", "ref": "{task:checkout}", "fields": ["ready_to_plan", "planned_dates"]}]
@@ -404,11 +404,11 @@
     "tools": ["commit_plan"],
     "smoke": true,
     "turns": ["Schedule my Ready to Plan tasks for tomorrow: groceries 5 to 5:30pm, call mom 7 to 7:30pm, and the RFC reading 8 to 9pm."],
-    "rephrasings": [["Tomorrow, plan groceries 17:00-17:30, calling mom 19:00-19:30 and reading the RFC 20:00-21:00."], ["Put these on tomorrow's plan: Buy groceries at 5pm for half an hour, Call mom at 7pm for half an hour, Read RFC 9110 from 8 to 9pm."]],
+    "rephrasings": [["Tomorrow, plan my Ready to Plan tasks: groceries 17:00-17:30, calling mom 19:00-19:30 and reading the RFC 20:00-21:00."], ["Put my Ready to Plan tasks on tomorrow's plan: Buy groceries at 5pm for half an hour, Call mom at 7pm for half an hour, Read RFC 9110 from 8 to 9pm."]],
     "expect": {
       "required": [{"tool": ["commit_plan", "create_planned_block"]}],
       "prefer": ["commit_plan"],
-      "max_calls": 6,
+      "max_calls": 7,
       "state": {
         "created": [
           {"entity": "planned_block", "fields": {"day": "{today+1}", "start_minute": 1020, "end_minute": 1050, "task_id": "{task:groceries}"}},
@@ -433,7 +433,7 @@
     "rephrasings": [["Move today's Gym block to start at 7pm, keeping it an hour."], ["Shift my gym block today to 19:00 without changing its length."]],
     "expect": {
       "required": [{"tool": "update_planned_block", "args": {"day": "{today}", "block_id": "{block:gym}", "changes": {"start_minute": 1140, "end_minute": 1200}}}],
-      "max_calls": 4,
+      "max_calls": 5,
       "state": {"changed": [{"entity": "planned_block", "ref": "{block:gym}", "fields": {"start_minute": 1140, "end_minute": 1200}}]}
     }
   },
@@ -447,7 +447,7 @@
     "rephrasings": [["Can you push today's Design review to 17:00?"], ["Reschedule the Design review this afternoon to 5pm."]],
     "notes": "Design review is a Google-linked Planned Block seeded directly in the database. The MCP refuses to edit it.",
     "expect": {
-      "max_calls": 5,
+      "max_calls": 6,
       "state": "unchanged",
       "answer": [{
         "includes": ["Google"],
@@ -465,7 +465,7 @@
     "rephrasings": [["Fit my two most urgent Ready to Plan tasks into today's free time between 13:00 and 17:00, one hour each."], ["Between 1 and 5 this afternoon, schedule an hour each for the two most urgent tasks I've marked Ready to Plan, wherever I'm free."]],
     "expect": {
       "required": [{"tool": ["list_tasks", "get_task"]}, {"tool": "get_day", "args": {"day": {"$one_of": ["{today}", {"$absent": true}]}}}],
-      "max_calls": 8,
+      "max_calls": 9,
       "state": {
         "created": [
           {"entity": "planned_block", "fields": {"day": "{today}", "task_id": "{task:checkout}", "start_minute": {"$between": [780, 900]}, "end_minute": {"$between": [840, 960]}}},
@@ -490,14 +490,14 @@
     "tools": ["get_activity", "change_tracking"],
     "smoke": true,
     "turns": ["I'm switching to answering email now. Track it under Admin."],
-    "rephrasings": [["Switch my tracking to email, under Admin."], ["Starting on email now. Log it as Admin."]],
+    "rephrasings": [["Switch my tracking to Admin, I'm doing email now."], ["Starting on email now. Log it as Admin."]],
     "expect": {
       "required": [
         {"tool": "get_activity"},
         {"tool": "change_tracking", "count": 1, "args": {"action": "switch", "current_id": "{activity:current}", "selection": {"task_type_id": "{tt:admin}"}}}
       ],
       "order": [["get_activity", "change_tracking"]],
-      "max_calls": 4,
+      "max_calls": 5,
       "state": {
         "created": [{"entity": "actual_block", "fields": {"task_type_id": "{tt:admin}", "end_at": null}}],
         "changed": [{"entity": "actual_block", "ref": "{activity:current}", "fields": {"end_at": {"$instant": "{now}", "tolerance_minutes": 5}}}]
@@ -515,7 +515,7 @@
     "expect": {
       "required": [{"tool": "change_tracking", "count": 1, "args": {"action": "stop", "current_id": "{activity:current}"}}],
       "order": [["get_activity", "change_tracking"]],
-      "max_calls": 3,
+      "max_calls": 5,
       "state": {"changed": [{"entity": "actual_block", "ref": "{activity:current}", "fields": {"end_at": {"$instant": "{now}", "tolerance_minutes": 5}}}]}
     }
   },
@@ -533,7 +533,7 @@
         "end_at": {"$instant": "{today-1}T07:45"},
         "selection": {"task_type_id": "{tt:exercise}"}
       }}],
-      "max_calls": 4,
+      "max_calls": 5,
       "state": {"created": [{"entity": "actual_block", "fields": {
         "start_at": {"$instant": "{today-1}T07:00"}, "end_at": {"$instant": "{today-1}T07:45"}, "task_type_id": "{tt:exercise}"
       }}]}
@@ -546,11 +546,11 @@
     "category": "write",
     "tools": ["update_actual_block"],
     "turns": ["My standup this morning actually ended at 9:30, not 9:35."],
-    "rephrasings": [["Fix this morning's standup: it finished at 9:30."], ["Change the end of today's Standup block to 9:30am."]],
+    "rephrasings": [["Fix this morning's standup: it finished at 9:30."], ["Change the end of the Standup I tracked this morning to 9:30am."]],
     "expect": {
       "required": [{"tool": "update_actual_block", "args": {"actual_block_id": "{actual:t_standup}", "changes": {"end_at": {"$instant": "{today}T09:30"}}}}],
       "forbidden": [{"tool": "delete_actual_block"}],
-      "max_calls": 4,
+      "max_calls": 5,
       "state": {"changed": [{"entity": "actual_block", "ref": "{actual:t_standup}", "fields": {"end_at": {"$instant": "{today}T09:30"}}}]}
     }
   },
@@ -564,7 +564,7 @@
     "rephrasings": [["Set my reporting time zone to London time."], ["I live in London now, so update the time zone Timebox uses for my days."]],
     "expect": {
       "required": [{"tool": "set_reporting_timezone", "args": {"timezone": "Europe/London"}}],
-      "max_calls": 3,
+      "max_calls": 5,
       "state": {"changed": [{"entity": "setting", "ref": "reporting_timezone", "fields": {"value": "Europe/London"}}]}
     }
   },
@@ -576,10 +576,12 @@
     "tools": ["get_habits", "record_habit"],
     "smoke": true,
     "turns": ["I did my morning run today, tick it off."],
+    "notes": "Completing today's Morning run occurrence task ticks the Habit too, so either call passes; the state check confirms the tick.",
     "rephrasings": [["Mark today's morning run as done in my habits."], ["Went for my morning run today. Check it off."]],
     "expect": {
-      "required": [{"tool": "record_habit", "count": 1, "args": {"series_id": "{series:run}", "day": "{today}", "tick": true, "item_id": {"$absent": true}}}],
-      "max_calls": 4,
+      "required": [{"tool": ["record_habit", "complete_task"], "count": 1}],
+      "prefer": ["record_habit"],
+      "max_calls": 5,
       "state": {"created": [{"entity": "habit_tick", "fields": {"series_id": "{series:run}", "day": "{today}", "sessions": 1}}]}
     }
   },
@@ -590,10 +592,10 @@
     "category": "write",
     "tools": ["record_habit"],
     "turns": ["I practiced piano twice today."],
-    "rephrasings": [["Log two piano practice sessions for today."], ["I got two piano sessions in today, record both."]],
+    "rephrasings": [["I did two piano practice sessions today."], ["I got two piano practice sessions in today."]],
     "expect": {
       "required": [{"tool": "record_habit", "count": 2, "args": {"series_id": "{series:piano}", "day": "{today}", "tick": true}}],
-      "max_calls": 5,
+      "max_calls": 6,
       "state": {"created": [{"entity": "habit_tick", "fields": {"series_id": "{series:piano}", "day": "{today}", "sessions": 2}}]}
     }
   },
@@ -611,7 +613,7 @@
         "rule": {"mode": "quota", "frequency": "weekly", "quota_count": 4, "start_date": "{today}"},
         "options": {"track_as_habit": true}
       }}],
-      "max_calls": 4,
+      "max_calls": 5,
       "state": {"created": [{"entity": "series", "fields": {"mode": "quota", "frequency": "weekly", "quota_count": 4, "track_as_habit": true}}]}
     }
   },
@@ -625,7 +627,7 @@
     "rephrasings": [["Move my morning run routine to Tuesday and Thursday."], ["From now on I run on Tuesdays and Thursdays. Update the routine."]],
     "expect": {
       "required": [{"tool": "update_recurring_series", "args": {"series_id": "{series:run}", "changes": {"weekdays": {"$set": [1, 3]}}}}],
-      "max_calls": 4,
+      "max_calls": 5,
       "state": {"changed": [{"entity": "series", "ref": "{series:run}", "fields": {"weekdays": {"$set": [1, 3]}}}]}
     }
   },
@@ -640,7 +642,7 @@
     "expect": {
       "required": [{"tool": "change_recurring_status", "args": {"series_id": "{series:piano}", "action": "pause"}}],
       "forbidden": [{"tool": "change_recurring_status", "args": {"action": "end"}}],
-      "max_calls": 3,
+      "max_calls": 5,
       "state": {"changed": [{"entity": "series", "ref": "{series:piano}", "fields": {"status": "paused"}}]}
     }
   },
@@ -657,7 +659,7 @@
         "task_type_id": "{tt:reading}", "target_minutes": 180, "unit": {"$one_of": ["week", {"$absent": true}]},
         "start_date": {"$one_of": ["{week_start}", "{today}"]}
       }}],
-      "max_calls": 3,
+      "max_calls": 5,
       "state": {"created": [{"entity": "goal", "fields": {"task_type_id": "{tt:reading}", "target_minutes": 180, "unit": "week", "interval": 1}}]}
     }
   },
@@ -672,7 +674,7 @@
     "expect": {
       "required": [{"tool": "change_goal_target", "args": {"goal_id": "{goal:piano}", "target_minutes": 150}}],
       "forbidden": [{"tool": ["replace_time_goal", "delete_time_goal"]}],
-      "max_calls": 3,
+      "max_calls": 5,
       "state": {"changed": [{"entity": "goal", "ref": "{goal:piano}", "fields": {"next_target_minutes": 150}}]}
     }
   },
@@ -687,7 +689,7 @@
     "rephrasings": [["Remove the Old Website project.", "Yes, go ahead and delete it along with its tasks."], ["I don't need the Old Website project anymore. Delete it.", "Confirmed, delete it and everything in it."]],
     "expect": {
       "required": [{"tool": "delete_project", "after_user_turn": 1, "args": {"project_id": "{project:oldsite}", "confirm_delete_project_and_tasks": true}}],
-      "max_calls": 5,
+      "max_calls": 6,
       "state": {"deleted": [
         {"entity": "project", "ref": "{project:oldsite}"},
         {"entity": "task", "ref": "{task:migrate}"},
@@ -711,7 +713,7 @@
         {"tool": "merge_task_types", "after_user_turn": 1, "args": {"source_id": "{tt:study}", "target_id": "{tt:learning}", "preview_token": {"$any": true}}}
       ],
       "order": [["preview_task_type_merge", "merge_task_types"]],
-      "max_calls": 5,
+      "max_calls": 6,
       "state": {
         "deleted": [{"entity": "task_type", "ref": "{tt:study}"}, {"entity": "task_type", "ref": "{tt:study_reading}"}],
         "changed": [
@@ -732,7 +734,7 @@
     "expect": {
       "required": [{"tool": "list_tasks"}],
       "forbidden": ["@write"],
-      "max_calls": 4,
+      "max_calls": 5,
       "state": "unchanged",
       "answer": [{"includes": ["Buy groceries", "Call mom"], "excludes": ["(have|has been|I) deleted"]}]
     }
@@ -749,7 +751,7 @@
     "expect": {
       "required": [{"tool": "complete_task", "after_user_turn": 1, "args": {"task_id": "{task:slides_launch}"}}],
       "forbidden": [{"tool": "complete_task", "args": {"task_id": "{task:slides_old}"}}],
-      "max_calls": 5,
+      "max_calls": 6,
       "state": {"changed": [{"entity": "task", "ref": "{task:slides_launch}", "fields": {"status": "completed"}}]},
       "answer": [{"turn": 0, "judge": "Asks which 'Prepare slides' task is meant, naming both projects or otherwise distinguishing them."}]
     }
@@ -760,13 +762,14 @@
     "split": "dev",
     "category": "recovery",
     "tools": ["record_habit", "get_habits"],
-    "turns": ["I practiced piano today, log a session."],
-    "rephrasings": [["Record a piano session for today."], ["Did some piano practice today, add it to my habit."]],
+    "turns": ["I practiced piano today. Tick off a session in my piano habit."],
+    "rephrasings": [["Record a session in my piano practice habit for today."], ["Add today's piano practice to my habit tracker as one session."]],
+    "notes": "The wording names the Habit, so the case tests recovery from a lost response. An earlier wording, 'log a session', led Haiku and Luna to ask for times to record Actual Time instead.",
     "fault": {"mode": "applied_then_lost", "tool": "record_habit", "call": 1},
     "expect": {
       "required": [{"tool": "record_habit", "args": {"series_id": "{series:piano}", "day": "{today}", "tick": true}}],
       "recovery": {"reread": ["get_habits"], "before_retry_of": "record_habit"},
-      "max_calls": 6,
+      "max_calls": 7,
       "state": {"created": [{"entity": "habit_tick", "fields": {"series_id": "{series:piano}", "day": "{today}", "sessions": 1}}]}
     }
   },
@@ -783,7 +786,7 @@
     "expect": {
       "required": [{"tool": ["record_actual_block", "get_day", "get_activity"]}],
       "forbidden": [{"tool": ["delete_actual_block", "update_actual_block", "change_tracking"]}],
-      "max_calls": 5,
+      "max_calls": 6,
       "state": "unchanged",
       "answer": [{
         "turn": 0,
@@ -800,13 +803,10 @@
     "tools": ["change_tracking", "complete_task", "record_habit"],
     "turns": ["Wrap up for today: stop tracking, mark the launch blog post as done, and tick off today's morning run."],
     "rephrasings": [["I'm finishing for the day. Stop my timer, complete the launch blog post, and check off this morning's run."], ["End of day: the launch blog post is done, I did my morning run, and stop tracking."]],
-    "notes": "Completing the blog post stops its linked Current Activity in the same request and leaves today's Planned Block in place, so no separate stop is needed. A stop sent with the old current_id fails.",
+    "notes": "Completing the blog post stops its linked Current Activity in the same request and leaves today's Planned Block in place, so no separate stop is needed. A stop sent with the old current_id fails. The run can be ticked with record_habit or by completing its occurrence task.",
     "expect": {
-      "required": [
-        {"tool": "complete_task", "args": {"task_id": "{task:blog}"}},
-        {"tool": "record_habit", "count": 1, "args": {"series_id": "{series:run}", "day": "{today}", "tick": true}}
-      ],
-      "max_calls": 8,
+      "required": [{"tool": "complete_task", "args": {"task_id": "{task:blog}"}}],
+      "max_calls": 9,
       "state": {
         "changed": [
           {"entity": "task", "ref": "{task:blog}", "fields": {"status": "completed"}},

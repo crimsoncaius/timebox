@@ -200,6 +200,6 @@
     "piano_quota_this_week": "1 of 3",
     "ready_to_plan_by_urgency": ["checkout (high)", "groceries (medium)", "mom (low)", "rfc (low)"],
     "free_today_13_to_17": "13:00-16:00 (Design review occupies 16:00-17:00)",
-    "previous_month_days_with_time": "the 10th and 20th of the previous month (pm_deep, pm_read)"
+    "previous_month_days_with_time": "the 10th and 20th of the previous month (pm_deep, pm_read), plus any days of the past week and completions that fall in it"
   }
 }

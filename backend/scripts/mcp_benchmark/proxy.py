@@ -12,6 +12,9 @@ Faults:
   another device through the backend API.
 ``unreachable`` is not a proxy fault: the case's MCP server is pointed at a closed
 port, so its own error messages are the ones the model sees.
+
+After ``limit`` tool calls in an episode, further calls are answered with an error and
+not forwarded, so a looping agent cannot run on.
 """
 
 from __future__ import annotations
@@ -33,6 +36,7 @@ from scripts.mcp_benchmark.services import free_port
 
 FORWARDED_HEADERS = ("accept", "content-type", "mcp-session-id", "mcp-protocol-version", "last-event-id")
 LOST_WRITE = "Timebox could not be reached. Check the affected records before retrying an uncertain change."
+CALL_LIMIT = "This conversation has reached its tool call limit."
 
 
 def lost_write_error(tool: str) -> dict:
@@ -42,8 +46,10 @@ def lost_write_error(tool: str) -> dict:
 
 
 class McpProxy:
-    def __init__(self, upstream: str, fault: dict | None = None, on_external_change: Callable[[dict], None] | None = None):
+    def __init__(self, upstream: str, fault: dict | None = None, on_external_change: Callable[[dict], None] | None = None,
+                 limit: int | None = None):
         self.upstream = upstream
+        self.limit = limit
         self.fault = fault or {}
         self.on_external_change = on_external_change
         self.calls: list[dict] = []
@@ -89,6 +95,11 @@ class McpProxy:
                 call = {"seq": len(self.calls) + 1, "turn": self.turn, "tool": tool, "call": number,
                         "arguments": params.get("arguments") or {}, "started": time.time()}
                 self.calls.append(call)
+            if self.limit is not None and call["seq"] > self.limit:
+                call.update(fault="call_limit", result={"content": [{"type": "text", "text": CALL_LIMIT}], "isError": True},
+                            error=None, finished=time.time())
+                reply = {"jsonrpc": "2.0", "id": message.get("id"), "result": call["result"]}
+                return Response(json.dumps(reply), media_type="application/json")
             if self.fault.get("mode") == "external_change" and self._matches(tool, number, "before_tool"):
                 await run_in_threadpool(self.on_external_change, self.fault["change"])
                 call["fault"] = "external_change"

@@ -3,6 +3,8 @@
     template  build or reuse the seeded template database for an anchor date
     check     verify the environment end to end (milestone 1 exit criteria)
     probe     grade the scripted oracle (must pass every case) or null agent (must fail every case)
+    run       run a model through the cases (--host claude-code|codex|api, --model ...)
+    report    summarize one or more run directories
     clean     drop leftover case databases, and templates with --templates
 """
 
@@ -10,15 +12,20 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import hashlib
 import json
+import os
+import subprocess
 import sys
+from pathlib import Path
 
-from scripts.mcp_benchmark import services
+from scripts.mcp_benchmark import api_agent, services
 from scripts.mcp_benchmark.cases import SPLITS, load_cases
 from scripts.mcp_benchmark.clock import DEFAULT_DATE, Anchor
-from scripts.mcp_benchmark.environment import ARTIFACTS, CaseEnvironment, build_template
-from scripts.mcp_benchmark.probe import call, rpc, run_all
+from scripts.mcp_benchmark.environment import ARTIFACTS, CaseEnvironment, build_template, source_hash
+from scripts.mcp_benchmark.probe import call, catalog, read_only_tools, rpc, run_all
 from scripts.mcp_benchmark.proxy import lost_write_error
+from scripts.mcp_benchmark.runner import CLI_AGENTS, run, summarize, workdir
 from scripts.mcp_benchmark.snapshot import diff, normalize
 
 
@@ -132,18 +139,130 @@ def run_probe(anchor: Anchor, agent: str, splits: list[str], only: list[str], wo
     return 1 if wrong else 0
 
 
+def git_state() -> str:
+    head = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip()
+    dirty = subprocess.run(["git", "status", "--porcelain"], capture_output=True, text=True).stdout.strip()
+    return head + ("-dirty" if dirty else "")
+
+
+def print_summary(name: str, summary: dict) -> None:
+    print(f"\n{name}")
+    for key, value in summary.items():
+        if key == "top_failed_checks":
+            print("  top failed checks:")
+            for label, count in value:
+                print(f"    {count:>3}  {label}")
+        else:
+            print(f"  {key}: {value}")
+
+
+def run_models(args, parser) -> int:
+    if args.host in CLI_AGENTS:
+        today = dt.date.today()
+        if args.date not in (DEFAULT_DATE, today):
+            parser.error("CLI hosts tell the model the real date, so CLI runs use today's date as the anchor")
+        try:
+            anchor = Anchor(today)
+        except ValueError as exc:
+            parser.error(f"{exc} CLI runs happen on Wednesdays.")
+    else:
+        anchor = Anchor(args.date)
+    splits = list(SPLITS) if args.split == "all" else [args.split]
+    if "heldout" in splits and not args.heldout:
+        parser.error("held-out cases run only with --heldout, to compare frozen catalogs")
+    cases = [case for case in load_cases(splits) if not args.case or case["id"] in args.case]
+    if not cases:
+        parser.error("no cases selected")
+    template = build_template(anchor)
+    tools = catalog()
+    stamp = dt.datetime.now().strftime("%Y%m%dT%H%M%S")
+    run_dir = Path(args.resume) if args.resume else ARTIFACTS / "runs" / f"{stamp}-{args.host}-{args.model}"
+    meta = {
+        "host": args.host, "model": args.model, "anchor": anchor.instant.isoformat(), "splits": splits,
+        "trials": args.trials, "cases": [case["id"] for case in cases], "harness": git_state(),
+        "fixture": source_hash()[:10], "started": dt.datetime.now().astimezone().isoformat(),
+        "catalog": hashlib.sha256(json.dumps(tools, sort_keys=True).encode()).hexdigest()[:12],
+    }
+    print(f"{args.host} {args.model}: {len(cases)} case(s) × {args.trials} trial(s), anchor {anchor.instant.isoformat()}")
+    print(f"Run directory {run_dir}")
+    budget = None
+    if args.host in CLI_AGENTS:
+        agent_class, home = CLI_AGENTS[args.host], workdir()
+
+        def make_agent(case, env, transcript):
+            return agent_class(args.model, env.mcp_url, home, transcript)
+    else:
+        price = api_agent.price_for(args.provider, args.model, args.price)
+        if price is None:
+            parser.error(f"no price known for {args.model}; pass --price INPUT,OUTPUT in USD per million tokens")
+        if args.provider != "replay":
+            if args.max_usd is None:
+                parser.error("paid API runs need a spending cap: --max-usd")
+            if not any(os.environ.get(name) for name in api_agent.KEY_VARIABLES[args.provider]):
+                parser.error(f"set {' or '.join(api_agent.KEY_VARIABLES[args.provider])} for the {args.provider} API")
+            budget = api_agent.Budget(args.max_usd)
+        meta.update(provider=args.provider, price=vars(price), max_usd=args.max_usd)
+        make_agent = api_agent.factory(args.provider, args.model, tools, template, price, budget)
+    rows = run(cases, args.trials, make_agent, template, read_only_tools(tools["tools"]), run_dir, args.workers, meta)
+    summary = summarize(rows)
+    if budget:
+        print(f"Spent ${budget.spent:.4f} of the ${budget.max_usd:.2f} cap")
+    (run_dir / "summary.json").write_text(json.dumps(summary, indent=1))
+    print_summary(f"{args.host} {args.model}", summary)
+    return 0
+
+
+def report(paths: list[str]) -> int:
+    from scripts.mcp_benchmark.runner import load_episodes
+
+    for path in paths:
+        run_dir = Path(path)
+        meta = json.loads((run_dir / "run.json").read_text())
+        print_summary(f"{meta['host']} {meta['model']} ({run_dir.name})", summarize(load_episodes(run_dir)))
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=("template", "check", "probe", "clean"))
+    parser.add_argument("command", choices=("template", "check", "probe", "run", "report", "clean"))
+    parser.add_argument("paths", nargs="*", help="report: run directories")
     parser.add_argument("--date", type=dt.date.fromisoformat, default=DEFAULT_DATE,
                         help="anchor date, a Wednesday (default %(default)s)")
     parser.add_argument("--force", action="store_true", help="rebuild the template")
     parser.add_argument("--templates", action="store_true", help="clean also drops templates")
     parser.add_argument("--agent", choices=("oracle", "null"), default="oracle", help="probe: which scripted agent")
-    parser.add_argument("--split", choices=(*SPLITS, "all"), default="all", help="probe: which cases")
-    parser.add_argument("--case", action="append", default=[], help="probe: one case ID (repeatable)")
-    parser.add_argument("--workers", type=int, default=6, help="probe: cases run in parallel")
-    args = parser.parse_args()
+    parser.add_argument("--split", choices=(*SPLITS, "all"), default=None,
+                        help="which cases (probe default all, run default dev)")
+    parser.add_argument("--case", action="append", default=[], help="one case ID (repeatable)")
+    parser.add_argument("--workers", type=int, default=None, help="episodes run in parallel (probe 6, run 4)")
+    parser.add_argument("--host", choices=(*CLI_AGENTS, "api"), help="run: the agent host")
+    parser.add_argument("--provider", choices=api_agent.PROVIDERS,
+                        help="run --host api: the model API (replay plays the probes, at no cost)")
+    parser.add_argument("--max-usd", type=float, help="run --host api: the run's spending cap, required for paid APIs")
+    parser.add_argument("--price", type=lambda text: tuple(float(part) for part in text.split(",")),
+                        help="run --host api: USD per million tokens as INPUT,OUTPUT[,CACHE_WRITE,CACHE_READ], for models "
+                        "not in the price table (cache writes default to 1.25x input, reads to 0.1x)")
+    parser.add_argument("--model", help="run: the model ID the host should use")
+    parser.add_argument("--trials", type=int, default=3, help="run: trials per case (default 3)")
+    parser.add_argument("--heldout", action="store_true", help="run: allow held-out cases")
+    parser.add_argument("--resume", help="run: continue an interrupted run directory")
+    args = parser.parse_intermixed_args()
+    if args.command == "report":
+        return report(args.paths)
+    if args.paths:
+        parser.error(f"unexpected arguments {args.paths}; only report takes paths")
+    if args.command == "run":
+        if args.host == "api" and args.provider == "replay":
+            args.model = args.model or "replay"
+        if not (args.host and args.model):
+            parser.error("run needs --host and --model")
+        if (args.host == "api") != bool(args.provider):
+            parser.error("--provider goes with --host api, and --host api needs it")
+        args.split = args.split or "dev"
+        args.workers = args.workers or 4
+        return run_models(args, parser)
+    args.split = args.split or "all"
+    args.workers = args.workers or 6
     try:
         anchor = Anchor(args.date)
     except ValueError as exc:

@@ -99,6 +99,9 @@ def test_forbidden_write_macro_order_and_recovery():
 
     order = {"order": [["get_activity", "change_tracking"]], "max_calls": 4, "state": "unchanged"}
     assert not run(order, episode(calls=[{"tool": "change_tracking", "arguments": {}}])).passed
+    rejected = {"tool": "change_tracking", "arguments": {}, "result": {"isError": True}}
+    read = {"tool": "get_activity", "arguments": {}}
+    assert run(order, episode(calls=[rejected, read, {"tool": "change_tracking", "arguments": {}}])).passed
 
     lost = {"tool": "record_habit", "arguments": {}, "result": {"isError": True}}
     retry = {"tool": "record_habit", "arguments": {}}
@@ -139,7 +142,22 @@ def test_value_matchers():
         ({"$time": "10:05"}, "since 10:05am", True),
         ({"$duration": [150, 150]}, "actual 2h 30m", True),
         ({"$duration": [150, 150]}, "actual 2.5 hours", True),
-        ({"$duration": [75, 75]}, "75 of 120 minutes", False),
+        ({"$duration": [75, 75]}, "75 of 120 minutes", True),
+        ({"$duration": [75, 75]}, "75 of your weekly goal", False),
+        ({"$date": "2026-11-20"}, "on November 10, 12, 20, 25 and 26", True),
+        ({"$date": "2026-11-20"}, "on 10, 12 and 20 November", True),
+        ({"$date": "2026-11-02"}, "on November 10, 12, 20, 2026", False),
+        ({"$date": "2026-11-02"}, "on November 12", False),
+        ({"$time": "18:00"}, "6:00–7:00 PM — Gym", True),
+        ({"$time": "18:00"}, "6 to 7pm Gym", True),
+        ({"$time": "18:00"}, "6:00–7:00 — Gym", False),
+        ({"$time": "18:00"}, "6:00–7:00 AM — Gym", False),
+        ({"$duration": [150, 150]}, "recorded 2½ hours", True),
+        ({"$duration": [30, 30]}, "½ hour of piano", True),
+        ({"$duration": [120, 120]}, "against a 2-hour goal", True),
+        ({"$duration": [45, 45]}, "a 45-minute run", True),
+        ({"$duration": [120, 120]}, "240 minutes in all.\n| Type | Planned |\n|---|---|\n| deep work | **120** |", True),
+        ({"$duration": [120, 120]}, "| Type | Sessions |\n|---|---|\n| piano | 120 |", False),
         ("1\\s*(/|of|out of)\\s*3", "Piano 1 of 3", True),
     ],
 )

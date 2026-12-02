@@ -38,6 +38,7 @@ eval = [
 ]
 # MCP benchmark harness: pins the backend clock to the benchmark anchor.
 benchmark = [
+    "anthropic>=2.16.0",
     "time-machine>=2.16,<4",
 ]
 

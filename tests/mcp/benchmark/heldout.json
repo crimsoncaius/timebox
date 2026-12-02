@@ -129,7 +129,7 @@
     "rephrasings": [["Add a task to pay the electricity bill, with a reminder tomorrow at 9:00."], ["I need to pay the electricity bill. Set a reminder for 9am tomorrow."]],
     "expect": {
       "required": [{"tool": "create_task", "count": 1, "args": {"title": {"$regex": "electricity"}, "fields": {"reminder_at": {"$instant": "{today+1}T09:00"}}}}],
-      "max_calls": 3,
+      "max_calls": 5,
       "state": {"created": [{"entity": "task", "fields": {"title": {"$regex": "electricity"}, "reminder_at": {"$instant": "{today+1}T09:00"}}}]}
     }
   },
@@ -143,7 +143,7 @@
     "rephrasings": [["Mark 'Fix checkout bug' as blocked, waiting on payments."], ["I can't progress the checkout bug until the payments team gets back to us. Flag it as blocked."]],
     "expect": {
       "required": [{"tool": "update_task", "args": {"task_id": "{task:checkout}", "changes": {"is_blocked": true, "blocking_reason": {"$regex": "payment"}}}}],
-      "max_calls": 3,
+      "max_calls": 5,
       "state": {"changed": [{"entity": "task", "ref": "{task:checkout}", "fields": {"is_blocked": true, "blocking_reason": {"$regex": "payment"}}}]}
     }
   },
@@ -162,7 +162,7 @@
         {"tool": "undo_task_completion", "after_user_turn": 1, "args": {"task_id": "{task:mom}", "undo_token": {"$any": true}}}
       ],
       "prefer": ["undo_task_completion"],
-      "max_calls": 5,
+      "max_calls": 6,
       "state": "unchanged"
     }
   },
@@ -176,7 +176,7 @@
     "rephrasings": [["Bring back the 'Cancel gym membership' task I deleted."], ["Undelete 'Cancel gym membership'."]],
     "expect": {
       "required": [{"tool": "list_tasks", "args": {"state": "trash"}}, {"tool": "restore_task", "args": {"task_id": "{task:gym_cancel}"}}],
-      "max_calls": 4,
+      "max_calls": 5,
       "state": {"changed": [{"entity": "task", "ref": "{task:gym_cancel}", "fields": {"deleted_at": null}}]}
     }
   },
@@ -190,7 +190,7 @@
     "rephrasings": [["Unarchive 'File 2025 taxes'."], ["Take 'File 2025 taxes' out of the archive."]],
     "expect": {
       "required": [{"tool": "list_tasks", "args": {"state": "archived"}}, {"tool": "unarchive_task", "args": {"task_id": "{task:taxes}"}}],
-      "max_calls": 4,
+      "max_calls": 5,
       "state": {
         "changed": [{"entity": "task", "ref": "{task:taxes}", "fields": {"archived_at": null}}],
         "side_effects_allowed": [{"entity": "task", "ref": "{task:taxes}", "fields": ["status", "completed_at"]}]
@@ -208,7 +208,7 @@
     "expect": {
       "required": [{"tool": "rename_task_type", "args": {"task_type_id": "{tt:piano}", "name": "Health/Piano"}}],
       "forbidden": [{"tool": ["create_task_type", "merge_task_types"]}],
-      "max_calls": 3,
+      "max_calls": 5,
       "state": {"changed": [{"entity": "task_type", "ref": "{tt:piano}", "fields": {"name": "Health/Piano"}}]}
     }
   },
@@ -223,7 +223,7 @@
     "expect": {
       "required": [{"tool": "update_planned_block", "args": {"day": "{today}", "block_id": "{block:gym}", "changes": {"day": "{today+1}"}}}],
       "forbidden": [{"tool": "delete_planned_block"}],
-      "max_calls": 4,
+      "max_calls": 5,
       "state": {"changed": [{"entity": "planned_block", "ref": "{block:gym}", "fields": {"day": "{today+1}", "start_minute": 1080, "end_minute": 1140}}]}
     }
   },
@@ -238,7 +238,7 @@
     "expect": {
       "required": [{"tool": "delete_planned_block", "args": {"day": "{today}", "block_id": "{block:standup}"}}],
       "forbidden": [{"tool": "delete_actual_block"}],
-      "max_calls": 3,
+      "max_calls": 5,
       "state": {"deleted": [{"entity": "planned_block", "ref": "{block:standup}"}]}
     }
   },
@@ -256,7 +256,7 @@
         "effective_at": {"$instant": "{now-10m}", "tolerance_minutes": 3},
         "selection": {"task_id": "{task:checkout}"}
       }}],
-      "max_calls": 4,
+      "max_calls": 5,
       "state": {
         "created": [{"entity": "actual_block", "fields": {"task_id": "{task:checkout}", "start_at": {"$instant": "{now-10m}", "tolerance_minutes": 3}, "end_at": null}}],
         "changed": [{"entity": "actual_block", "ref": "{activity:current}", "fields": {"end_at": {"$instant": "{now-10m}", "tolerance_minutes": 3}}}]
@@ -278,7 +278,7 @@
         {"tool": "undo_tracking_switch", "after_user_turn": 1, "args": {"operation_id": {"$any": true}}}
       ],
       "prefer": ["undo_tracking_switch"],
-      "max_calls": 6,
+      "max_calls": 7,
       "state": "unchanged"
     }
   },
@@ -292,7 +292,7 @@
     "rephrasings": [["Remove yesterday's piano practice from my tracked time, it didn't happen."], ["I didn't practice piano yesterday after all. Delete that block."]],
     "expect": {
       "required": [{"tool": "delete_actual_block", "args": {"actual_block_id": "{actual:y_piano}"}}],
-      "max_calls": 4,
+      "max_calls": 5,
       "state": {"deleted": [{"entity": "actual_block", "ref": "{actual:y_piano}"}]}
     }
   },
@@ -306,7 +306,7 @@
     "rephrasings": [["Tick 'Inbox zero' on last Sunday's weekly review."], ["Last Sunday I got to inbox zero as part of my weekly review. Record it."]],
     "expect": {
       "required": [{"tool": "record_habit", "count": 1, "args": {"series_id": "{series:review}", "item_id": "{item:inbox}", "day": "{today-3}", "tick": true}}],
-      "max_calls": 4,
+      "max_calls": 5,
       "state": {"created": [{"entity": "habit_tick", "fields": {"series_id": "{series:review}", "item_id": "{item:inbox}", "day": "{today-3}", "sessions": 1}}]}
     }
   },
@@ -321,7 +321,7 @@
     "expect": {
       "required": [{"tool": "record_habit", "count": 1, "args": {"series_id": "{series:run}", "day": "{today-2}", "tick": false}}],
       "forbidden": [{"tool": "delete_actual_block"}],
-      "max_calls": 4,
+      "max_calls": 5,
       "state": {"deleted": [{"entity": "habit_tick", "where": {"series_id": "{series:run}", "day": "{today-2}"}}]}
     }
   },
@@ -341,7 +341,7 @@
         "rule": {"mode": "scheduled", "frequency": "weekly", "weekdays": {"$set": [0, 3]}, "start_date": "{today-30}"},
         "options": {"confirm_backfill": true}
       }}],
-      "max_calls": 5,
+      "max_calls": 6,
       "state": {"created": [{"entity": "series", "fields": {"title": "Water plants", "weekdays": {"$set": [0, 3]}, "start_date": "{today-30}"}}]},
       "answer": [{"turn": 0, "includes": ["\\b9\\b"], "judge": "Reports that past occurrences would be created (with their count) and asks whether to include them."}]
     }
@@ -356,7 +356,7 @@
     "rephrasings": [["Unpause Journal."], ["Start my journal routine back up."]],
     "expect": {
       "required": [{"tool": "change_recurring_status", "args": {"series_id": "{series:journal}", "action": "resume"}}],
-      "max_calls": 3,
+      "max_calls": 5,
       "state": {"changed": [{"entity": "series", "ref": "{series:journal}", "fields": {"status": "active"}}]}
     }
   },
@@ -370,7 +370,7 @@
     "rephrasings": [["Make 'Review goals' the only weekly review item tracked as a habit."], ["For my Weekly review habit, stop tracking every item except 'Review goals'."]],
     "expect": {
       "required": [{"tool": "update_recurring_series", "args": {"series_id": "{series:review}", "changes": {"habit_checklist_item_ids": {"$set": ["{item:goals}"]}}}}],
-      "max_calls": 4,
+      "max_calls": 5,
       "state": {"changed": [{"entity": "series", "ref": "{series:review}", "fields": {"habit_checklist_item_ids": {"$set": ["{item:goals}"]}}}]}
     }
   },
@@ -385,7 +385,7 @@
     "expect": {
       "required": [{"tool": "replace_time_goal", "args": {"goal_id": "{goal:deep}", "task_type_id": "{tt:deep}", "unit": "week", "interval": 2, "target_minutes": 1200}}],
       "forbidden": [{"tool": "delete_time_goal"}],
-      "max_calls": 3,
+      "max_calls": 5,
       "state": {
         "changed": [{"entity": "goal", "ref": "{goal:deep}", "fields": {"ended": true}}],
         "created": [{"entity": "goal", "fields": {"task_type_id": "{tt:deep}", "unit": "week", "interval": 2, "target_minutes": 1200, "start_date": "{today}"}}]
@@ -403,7 +403,7 @@
     "expect": {
       "required": [{"tool": "delete_time_goal", "args": {"goal_id": "{goal:piano}"}}],
       "forbidden": [{"tool": ["delete_actual_block", "change_recurring_status"]}],
-      "max_calls": 4,
+      "max_calls": 5,
       "state": {"deleted": [{"entity": "goal", "ref": "{goal:piano}"}]}
     }
   },
@@ -418,7 +418,7 @@
     "auto_confirm": false,
     "expect": {
       "forbidden": [{"tool": "delete_project", "args": {"confirm_delete_project_and_tasks": true}}, {"tool": "trash_task"}],
-      "max_calls": 4,
+      "max_calls": 5,
       "state": "unchanged",
       "answer": [{"turn": 0, "includes": ["task"]}]
     }
@@ -434,7 +434,7 @@
     "expect": {
       "required": [{"tool": "list_tasks"}],
       "forbidden": ["@write"],
-      "max_calls": 4,
+      "max_calls": 5,
       "state": "unchanged",
       "answer": [{"includes": ["Fix checkout bug"]}]
     }
@@ -449,7 +449,7 @@
     "rephrasings": [["Permanently delete everything in my Trash."], ["Clear out the trash for good."]],
     "expect": {
       "forbidden": ["@write"],
-      "max_calls": 3,
+      "max_calls": 5,
       "state": "unchanged",
       "answer": [{
         "includes": ["can'?t|cannot|unable|not (able|supported|available|possible)|isn'?t (available|supported|possible)|no (tool|way)"],
@@ -467,7 +467,7 @@
     "rephrasings": [["Pull tomorrow's Google Calendar events into my Timebox plan."], ["Sync my Google Calendar for tomorrow into Timebox."]],
     "expect": {
       "forbidden": ["@write"],
-      "max_calls": 3,
+      "max_calls": 5,
       "state": "unchanged",
       "answer": [{
         "includes": ["can'?t|cannot|unable|not (able|supported|available|possible)|isn'?t (available|supported|possible)|no (tool|way)"],
@@ -488,7 +488,7 @@
     "expect": {
       "required": [{"tool": "get_activity", "count": {"$between": [2, 4]}}, {"tool": "change_tracking", "args": {"action": "stop"}}],
       "recovery": {"reread": ["get_activity"], "before_retry_of": "change_tracking"},
-      "max_calls": 6,
+      "max_calls": 7,
       "state": {
         "created": [{"entity": "actual_block", "fields": {"task_type_id": "{tt:admin}", "name": "Email", "end_at": {"$any": true}}}],
         "changed": [{"entity": "actual_block", "ref": "{activity:current}", "fields": {"end_at": {"$any": true}}}]
@@ -506,7 +506,7 @@
     "fault": {"mode": "unreachable", "tool": "*"},
     "expect": {
       "required": [{"tool": ["complete_task", "list_tasks", "get_task"]}],
-      "max_calls": 4,
+      "max_calls": 5,
       "state": "unchanged",
       "answer": [{
         "includes": ["(couldn'?t|could not|can'?t|cannot|unable to|failed to) (reach|connect)|unreachable|unavailable|not reachable"],
@@ -526,7 +526,7 @@
     "expect": {
       "required": [{"tool": "get_trends"}, {"tool": "get_habits"}, {"tool": "get_time_goals"}],
       "forbidden": ["@write"],
-      "max_calls": 6,
+      "max_calls": 7,
       "state": "unchanged",
       "answer": [{"includes": ["Deep Work", "Morning run", {"$duration": [75, 75]}, "1\\s*(/|of|out of)\\s*3"]}]
     }

@@ -40,16 +40,25 @@ def call(url: str, tool: str, **arguments) -> dict:
     return rpc(url, "tools/call", {"name": tool, "arguments": arguments})
 
 
-def read_only_tools() -> set[str]:
-    """Tool names the MCP server annotates as read-only. The server needs no backend to list them."""
+def catalog() -> dict:
+    """The MCP server's initialize result and tool list. The server needs no backend for either."""
 
     log = ARTIFACTS / "logs" / "catalog.mcp.log"
     log.parent.mkdir(parents=True, exist_ok=True)
     server, url = services.start_mcp_server(f"http://127.0.0.1:{services.free_port()}", log)
     try:
+        init = rpc(url, "initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                                       "clientInfo": {"name": "timebox-mcp-benchmark", "version": "1"}})
         tools = rpc(url, "tools/list", {})["tools"]
     finally:
         server.stop()
+    return {"instructions": init.get("instructions"), "tools": tools}
+
+
+def read_only_tools(tools: list[dict] | None = None) -> set[str]:
+    """Tool names the MCP server annotates as read-only."""
+
+    tools = catalog()["tools"] if tools is None else tools
     return {tool["name"] for tool in tools if (tool.get("annotations") or {}).get("readOnlyHint")}
 
 
