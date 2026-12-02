@@ -1,6 +1,6 @@
 # Timebox MCP benchmark
 
-**Status:** scoped, and the environment is verified (see [Readiness](#readiness-verified-2026-12-02)). Not yet run. The cases and the fixture are in [`tests/mcp/benchmark/`](../../tests/mcp/benchmark/). [`tests/mcp/test_benchmark_dataset.py`](../../tests/mcp/test_benchmark_dataset.py) checks the cases against the live tool catalog. Nothing here calls a model.
+**Status:** milestone 1 (environment) is built and its check passes (see [Readiness](#readiness-verified-2026-12-02)). No model has been run. The cases and the fixture are in [`tests/mcp/benchmark/`](../../tests/mcp/benchmark/). [`tests/mcp/test_benchmark_dataset.py`](../../tests/mcp/test_benchmark_dataset.py) checks the cases against the live tool catalog. Nothing here calls a model.
 
 ## What it answers
 
@@ -49,17 +49,18 @@ The existing [`test_connector.py`](../../tests/mcp/test_connector.py) covers OAu
 
 - **Isolated backend per case.** Seed a template Postgres database once. Before each case, clone it with `CREATE DATABASE … TEMPLATE …` and point a fresh backend at the clone. Cases can then run in parallel with one backend and database per worker.
 - **Pinned clock.** The backend reads the wall clock directly (`app/core/time.py` and direct `datetime.now` calls). The harness therefore starts uvicorn in its own process under `time-machine` travel to the anchor, with time still advancing. Before each case it checks that `/health` reports the anchor date. Postgres-side `now()` defaults are not shifted, so no graded field may depend on them. This also avoids the date-dependent failures already present on `master`.
-- **Anchor date equals the run date.** Claude Code and Codex tell the model the real date. When that disagreed with the pinned backend, both models made an extra call to check, and Codex then answered for the wrong day. So the anchor is the run's real date at 10:30 in the Reporting Time Zone. Hosts state only the date, so the time can stay fixed. The fixture therefore becomes weekday-relative in milestone 1:
-  - Series weekdays are derived from the anchor's weekday.
-  - Turn text that names a weekday ("Monday", "last Sunday", "next Monday") uses weekday tokens.
-  - The current dates in `fixture.json` describe the Wednesday layout.
+- **The anchor is always a Wednesday at 10:30 local time.** The fixture's week has data on Monday and Tuesday, a Monday/Wednesday/Friday schedule, and last Sunday's review. A weekday-relative fixture would change what the cases mean from day to day: on a Monday "this week so far" would have no earlier days. Runs from different days would then not be comparable, so other weekdays are refused.
+  - **API runner.** Defaults to Wednesday 2026-12-02 and can run on any day, because the harness writes the date into the model's prompt.
+  - **CLI runner.** Claude Code and Codex tell the model the real date. When that disagreed with the pinned backend, both models made an extra call to check, and Codex then answered for the wrong day. So CLI runs use the real date and happen on Wednesdays. Hosts state only the date, so 10:30 can stay fixed.
+  - **Month positions.** Data and expectations are written relative to the anchor's month, for example the 10th and 20th of the previous month for Chronicle. The check passes for 2026-12-02, for 2026-12-30 (late in the month), and for 2027-01-06 (across a year boundary).
 - **Activity Tracking enabled.** Set `ACTIVITY_TRACKING_DEV=true` on the benchmark backend. The tracking and Reporting Time Zone tools require it.
 - **Real server.** `plugins/timebox/server.py` runs over local Streamable HTTP, using the same code as the hosted connector except OAuth.
-- **Fault proxy.** `TIMEBOX_API_URL` points at a small proxy in front of the backend. The harness runs each tool call, so before each call it tells the proxy which tool and which call number is starting. Three faults are supported:
-  - `applied_then_lost`: forward the write, then drop the response.
-  - `unreachable`: refuse every connection.
-  - `external_change`: apply a change from another device just before the tool's first request.
-- **Fixture.** [`fixture.json`](../../tests/mcp/benchmark/fixture.json) is seeded through the public API, so it follows backend validation. A few facts the API cannot set are written to the database after seeding: backdated `completed_at`, archive and Trash timestamps, and the Google-linked Planned Block. Symbolic keys resolve to IDs after seeding, and the model never sees them. `derived_facts` lists the totals the cases grade against, so a fixture edit that changes them shows up in review.
+- **MCP proxy.** Every client under test connects to a recording proxy in front of the real MCP server, not to the server itself. The API runner's MCP client, Claude Code and Codex all do, so every runner gets the same call log (tool, call number, arguments, result, timing) and the same faults:
+  - `applied_then_lost`: forward the Nth call of a tool, then return the error the server itself produces when Timebox cannot be reached during a write. The check confirms the two errors are byte-identical.
+  - `external_change`: apply another device's change through the backend just before forwarding the Nth call of a tool.
+  - `unreachable`: not a proxy fault. The case's MCP server is pointed at a closed port, so the model sees the server's own errors while snapshots still read the backend.
+- **Fixture.** [`fixture.json`](../../tests/mcp/benchmark/fixture.json) is seeded through the public API, so it follows backend validation. A few facts the API cannot set are written to the database after seeding: backdated completion, archive and Trash times, and the Google-linked Planned Block. Symbolic keys resolve to IDs after seeding, and the model never sees them. `derived_facts` lists the totals the cases grade against, so a fixture edit that changes them shows up in review.
+- **Templates.** The seeded database is kept as a template named after a hash of the fixture and migration set, plus the anchor date. Its ID map and baseline snapshot are stored inside it, so every clone carries them. An interrupted build is never reused, because that metadata is written last.
 
 #### Agent harness
 
@@ -79,7 +80,14 @@ Two runners share the environment, the simulated user and the grader.
 
 An episode **passes** only when every hard check passes:
 
-1. **State.** A normalized snapshot of domain records is taken before and after the episode, read from the backend's database through its models so Trash, archives and Habit ticks are included. Expected `created`, `changed` and `deleted` records must match. Any other difference fails unless `side_effects_allowed` lists it. IDs of new rows, audit timestamps and ordering are ignored. Task Type Paths are compared after canonicalization, because the backend stores them lowercased (`work/deep work`), and the same applies to `name` arguments in call matchers. An Actual Block linked to a task reports the task's title as its name, so answer checks match on words both forms share. The first build milestone fixes the entity vocabulary (`task`, `subtask`, `project`, `task_type`, `planned_block`, `actual_block`, `series`, `checklist_item`, `habit_tick`, `goal`, `setting`) and derived fields such as `sessions` and `next_target_minutes`.
+1. **State.** A normalized snapshot of domain records is taken before and after the episode. It is read from the backend's database, so Trash and archives are included. Habit ticks come from the backend's Habits view for the anchor's week and the week before, because that view owns their meaning. Expected `created`, `changed` and `deleted` records must match. Any other difference fails unless `side_effects_allowed` lists it. IDs of new rows, audit timestamps and ordering are ignored. Task Type Paths are compared after canonicalization, because the backend stores them lowercased (`work/deep work`), and the same applies to `name` arguments in call matchers. An Actual Block linked to a task reports the task's title as its name, so answer checks match on words both forms share. The entity vocabulary is defined in [`snapshot.py`](../../backend/scripts/mcp_benchmark/snapshot.py):
+   - `task` and `subtask`. A subtask is a child task outside a Recurring Task Series.
+   - `project`, and `task_type`. Merged Task Types are absent, so a merge reads as deletion.
+   - `planned_block` (with `day`, minutes and `google_linked`) and `actual_block` (with instants).
+   - `series` (with `weekdays` and `habit_checklist_item_ids`) and `checklist_item`.
+   - `habit_tick` (`series_id`, `item_id`, `day`, `sessions`).
+   - `goal`, with derived `target_minutes` (in effect on the anchor date), `next_target_minutes` (the latest target) and `ended`.
+   - `setting` (`reporting_timezone`).
 2. **Calls.** These rules check the tool calls:
    - `required` matchers must appear, matching a subset of arguments, with an optional exact `count`.
    - `after_user_turn: n` means every matching call happens only after user turn `n`. This is how asking before acting is graded.
@@ -159,7 +167,7 @@ Proposed: `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`, and the cu
 
 | Milestone | Delivers | Done when |
 | --- | --- | --- |
-| 1. Environment | Seeder, template-clone reset, pinned clock, snapshotter, fault proxy | Seeding twice gives identical snapshots, and `/health` reports the anchor |
+| 1. Environment ✅ | Seeder, template-clone reset, pinned clock, snapshotter, MCP proxy with faults | Seeding twice gives identical snapshots, and `/health` reports the anchor. Done 2026-12-02: `check` passes for three anchors. |
 | 2. Grader and probes | State diff, call and answer matchers; a scripted *oracle* that replays each case's expected calls, and a *null* agent that answers with no calls | Oracle passes all 78 cases. Null agent fails every case that expects a state change or answer content |
 | 3. Runners | API runner (Claude and OpenAI adapters) and CLI runner (Claude Code and Codex transcript parsers), with token and latency accounting | Each runner completes the dev split with one model and no `harness_error` |
 | 4. Baseline | Variant A on dev for all models | First report published under `docs/experiments/mcp-benchmark/` |
@@ -179,13 +187,21 @@ Milestone 2 is also when cases get two more wordings per family, so results do n
 | Tool lockdown | Claude Code's `init` event listed exactly the 53 `mcp__timebox__*` tools. Codex emitted only `mcp_tool_call` items. |
 | Multi-turn | Resuming a session worked on both CLIs, including writes. |
 
-The pinned launcher used for the check runs from `backend/` with `uv run --extra dev --with time-machine`:
+The harness lives in [`backend/scripts/mcp_benchmark/`](../../backend/scripts/mcp_benchmark/). From `backend/`:
 
-```python
-with time_machine.travel(anchor, tick=True):
-    from app.main import app
-    uvicorn.run(app, host="127.0.0.1", port=port)
+```sh
+uv run --extra dev --extra benchmark python -m scripts.mcp_benchmark check            # verify the environment
+uv run --extra dev --extra benchmark python -m scripts.mcp_benchmark template --date 2026-12-09
+uv run --extra dev --extra benchmark python -m scripts.mcp_benchmark clean            # drop leftover case databases
 ```
+
+`check` does the following:
+- Seeds the fixture twice and compares the two snapshots.
+- Checks the fixture's key facts.
+- Starts a case environment and confirms the anchor date, the 53 tools and the call log through the proxy.
+- Exercises all three fault modes.
+
+Postgres defaults to `postgresql://127.0.0.1:5432/postgres` as the current user. Set `MCP_BENCHMARK_PG` to use another server. Logs go to the ignored `artifacts/mcp-benchmark/logs/`.
 
 **Observed cost of one read case ("What's on my plan for today?")**
 
@@ -209,4 +225,4 @@ Runs on subscription accounts are bounded by plan usage limits rather than a bil
   - whether an overlapping `record_actual_block` is rejected,
   - the exact 409 body for backfill,
   - whether completing a task stops its linked Current Activity in the same request.
-- **Location.** Cases live under `tests/mcp/benchmark/` so they stay out of the packaged plugin directory. The harness can go there too or under `backend/studies/`, beside the presentation study, because it needs the backend in the same process for the pinned clock.
+- **Location (decided).** Cases live under `tests/mcp/benchmark/`, out of the packaged plugin directory. The harness lives in `backend/scripts/mcp_benchmark/`, beside the presentation study's scripts, because it needs the backend environment for the pinned clock and the database snapshots.

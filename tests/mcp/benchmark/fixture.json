@@ -116,11 +116,11 @@
     "taxes": {
       "title": "File 2025 taxes",
       "completed_at": "{today-20}T12:00",
-      "archived": true
+      "archived_at": "{today-19}T09:00"
     },
     "gym_cancel": {
       "title": "Cancel gym membership",
-      "trashed": true
+      "trashed_at": "{today-2}T18:00"
     }
   },
   "subtasks": {
@@ -138,6 +138,8 @@
     "weekly_sync": {"day": "{today+1}", "start": "09:00", "end": "10:00", "name": "Weekly sync", "task_type": "meetings"}
   },
   "actual_blocks": {
+    "pm_deep": {"start": "{month-1}-10T09:00", "end": "{month-1}-10T11:00", "name": "Quarterly planning", "task_type": "deep"},
+    "pm_read": {"start": "{month-1}-20T21:00", "end": "{month-1}-20T21:30", "name": "Reading", "task_type": "reading"},
     "lw_deep": {"start": "{today-7}T09:00", "end": "{today-7}T12:00", "name": "Launch planning", "task_type": "deep"},
     "lw_read": {"start": "{today-6}T21:00", "end": "{today-6}T21:45", "name": "Reading", "task_type": "study_reading"},
     "m_run": {"start": "{today-2}T07:00", "end": "{today-2}T07:40", "name": "Morning run", "task_type": "exercise"},
@@ -197,6 +199,7 @@
     "yesterday_deep_work": {"planned_minutes": 120, "actual_minutes": 150},
     "piano_quota_this_week": "1 of 3",
     "ready_to_plan_by_urgency": ["checkout (high)", "groceries (medium)", "mom (low)", "rfc (low)"],
-    "free_today_13_to_17": "13:00-16:00 (Design review occupies 16:00-17:00)"
+    "free_today_13_to_17": "13:00-16:00 (Design review occupies 16:00-17:00)",
+    "previous_month_days_with_time": "the 10th and 20th of the previous month (pm_deep, pm_read)"
   }
 }

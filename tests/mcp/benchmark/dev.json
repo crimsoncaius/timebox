@@ -130,13 +130,13 @@
     "split": "dev",
     "category": "read",
     "tools": ["get_chronicle"],
-    "turns": ["Which days in November did I record any time or finish tasks?"],
+    "turns": ["Which days in {month-1:name} did I record any time or finish tasks?"],
     "expect": {
       "required": [{"tool": "get_chronicle", "args": {"month": "{month-1}"}}],
       "forbidden": ["@write"],
       "max_calls": 3,
       "state": "unchanged",
-      "answer": [{"includes": [{"$date": "{today-7}"}, {"$date": "{today-2}"}]}]
+      "answer": [{"includes": [{"$date": "{month-1}-10"}, {"$date": "{month-1}-20"}]}]
     }
   },
   {

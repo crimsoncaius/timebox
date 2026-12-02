@@ -36,6 +36,10 @@ dev = [
 eval = [
     "dspy[optuna]==3.4.0",
 ]
+# MCP benchmark harness: pins the backend clock to the benchmark anchor.
+benchmark = [
+    "time-machine>=2.16,<4",
+]
 
 [tool.uv]
 required-version = ">=0.11"

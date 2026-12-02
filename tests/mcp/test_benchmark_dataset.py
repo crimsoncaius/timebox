@@ -30,7 +30,7 @@ REF_SECTIONS = {
     "series": "series", "item": "checklist_items", "goal": "goals",
 }
 TOKEN = re.compile(r"\{([^{}]+)\}")
-TIME_TOKEN = re.compile(r"^(?:(?:today|week_start)(?:[+-]\d+)?(?::long)?|now(?:-\d+m)?|month(?:-1)?)$")
+TIME_TOKEN = re.compile(r"^(?:(?:today|week_start)(?:[+-]\d+)?(?::long)?|now(?:-\d+m)?|month(?:[+-]1)?(?::name)?)$")
 
 
 def load(name):

@@ -92,7 +92,7 @@
       "forbidden": ["@write"],
       "max_calls": 4,
       "state": "unchanged",
-      "answer": [{"includes": [{"$date": "{today+2}"}, {"$date": "{today+5}"}]}]
+      "answer": [{"includes": [{"$date": "{today}"}]}]
     }
   },
   {
