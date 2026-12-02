@@ -5,6 +5,8 @@ import com.timebox.android.data.TaskSubmission
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.*
 import java.time.Instant
 import java.util.UUID
@@ -23,6 +25,13 @@ class AssistantTaskRecovery(
 ) {
     private val mutableState = MutableStateFlow(TaskRecoveryState())
     val state = mutableState.asStateFlow()
+    private val closureLock = Mutex()
+    internal suspend fun closePendingConversation(api: AssistantTransport, conversation: String) = closureLock.withLock {
+        if (conversation in journal.closures(api.serverIdentity)) {
+            api.delete(conversation)
+            journal.closed(api.serverIdentity, conversation)
+        }
+    }
     fun connectionChanged(online: Boolean) { mutableState.value = state.value.copy(online = online) }
     private fun publish(identity: String, results: Map<String, TaskOperationResult> = emptyMap()) {
         mutableState.value = state.value.copy(items = journal.records(identity).map { record ->
@@ -44,7 +53,7 @@ class AssistantTaskRecovery(
         publish(api.serverIdentity)
         // Closure is durable too. A fresh local view never implies server cancellation.
         journal.closures(api.serverIdentity).forEach { old ->
-            try { api.delete(old); journal.closed(api.serverIdentity, old) } catch (_: Exception) { /* Retry next foreground cycle. */ }
+            try { closePendingConversation(api, old) } catch (_: Exception) { /* Retry next foreground cycle. */ }
         }
         recover(api)
     }

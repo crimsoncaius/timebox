@@ -26,6 +26,11 @@ class AssistantHttpException(val statusCode: Int, message: String) : IOException
 interface AssistantTransport {
     suspend fun interpretQuick(body: JsonObject): com.timebox.android.data.QuickInterpretation = error("Quick Tracking unavailable")
     suspend fun reviewRequest(path: String, body: JsonObject? = null): JsonObject = error("Review unavailable")
+    suspend fun conversationHistory(before: String?): AssistantHistoryPage =
+        AssistantHistoryPage.parse(reviewRequest(if (before == null) "conversations" else "conversations?before=$before"))
+    suspend fun openConversation(id: String, resume: Boolean): AssistantTranscript = AssistantTranscript.parse(
+        if (resume) reviewRequest("conversations/$id/resume", JsonObject(emptyMap())) else reviewRequest("conversations/$id"),
+    )
     fun stream(conversation: String, run: String, message: String, reviewLater: Boolean): Flow<AssistantEvent> = stream(conversation, run, message)
     val serverIdentity: String get() = "test"
     suspend fun taskStatuses(records: List<com.timebox.android.data.TaskSubmission>): List<TaskOperationResult> = error("Task recovery unavailable")
@@ -117,6 +122,12 @@ class HttpAssistantTransport(
     }
 
     override suspend fun create(): String = create(null)
+    override suspend fun openConversation(id: String, resume: Boolean): AssistantTranscript =
+        super.openConversation(id, resume).also {
+            supportsActivityCards = "activity_cards_v1" in it.capabilities
+            supportsTrackingProposals = "tracking_proposal_v1" in it.capabilities
+        }
+
     override suspend fun create(previousConversation: String?): String = kotlinx.coroutines.withContext(Dispatchers.IO) { execute(request("conversations", body = buildJsonObject {
         previousConversation?.let { put("previous_conversation_id", it) }
         putJsonArray("capabilities") { add("activity_cards_v1"); add("tracking_proposal_v1"); add("tracking_proposal_v2"); add("planning_proposal_v1"); add("domain_proposals_v1") }

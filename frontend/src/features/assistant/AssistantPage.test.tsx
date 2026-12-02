@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { AssistantPage } from './AssistantPage'
-import { fetchJson } from '../../lib/api/client'
+import { fetchJson, fetchVoid } from '../../lib/api/client'
 vi.mock('../../components/Layout', () => ({ Layout: ({ children }: { children: React.ReactNode }) => <main>{children}</main> }))
 vi.mock('../../lib/api/client', () => ({ fetchJson: vi.fn(), fetchVoid: vi.fn(), protocolHeaders: () => ({}) }))
 vi.mock('../activity/activityRepository', () => ({ getActivityRepository: () => ({ refresh: vi.fn() }) }))
@@ -13,8 +13,66 @@ const page = { items: [row], next_before: null, unchecked_count: 1, timezone: 'U
 beforeEach(() => {
   vi.clearAllMocks()
   vi.unstubAllGlobals()
+  sessionStorage.clear()
   HTMLDialogElement.prototype.showModal = function () { this.setAttribute('open', '') }
   vi.mocked(fetchJson).mockImplementation(async path => String(path).includes('quick-failures') ? { items: [], next_before: null } : page)
+})
+it('opens paginated history, restores it after reload, and sends follow-ups to the same conversation', async () => {
+  const user = userEvent.setup()
+  const entry = (id: string, title: string) => ({
+    conversation_id: id, title, preview: title, created_at: record.start_at, updated_at: record.start_at, closed_at: null,
+  })
+  const saved = {
+    ...entry('earlier', 'Earlier question'), attempts: [{
+      run_id: 'earlier-run', question: 'Earlier question', answer: 'Saved answer', status: 'completed', acknowledged: false, error: null,
+      cards: [{
+        schema_version: 1, snapshot_id: 'plan', read_at: record.start_at, reporting_timezone: 'UTC', date: '2026-10-23',
+        planned_blocks: [{ name: 'Saved block', task_type: 'Work', start_minute: 600, end_minute: 660 }],
+      }],
+      task_proposals: [{
+        review: { proposal_id: 'proposal', status: 'applied', review_targets: [{ before: null, after: { title: 'Saved task' } }] },
+        result: { undo_result: null },
+      }],
+      tracking_proposal: null, tracking_proposal_status: null, tracking_result: null,
+    }],
+  }
+  vi.mocked(fetchJson).mockImplementation(async path => {
+    if (path === '/assistant/conversations') return { items: [entry('latest', 'Latest question')], next_before: 'latest' }
+    if (path === '/assistant/conversations?before=latest') return { items: [entry('earlier', 'Earlier question')], next_before: null }
+    if (path === '/assistant/conversations/earlier/resume' || path === '/assistant/conversations/earlier') return saved
+    throw new Error(`Unexpected request: ${path}`)
+  })
+  const stream = vi.fn(async (url: string, options: RequestInit) => {
+    expect(url).toContain('/assistant/conversations/earlier/messages')
+    const body = JSON.parse(String(options.body))
+    expect(body.message).toBe('Follow up')
+    return new Response([
+      `event: text_delta\ndata: ${JSON.stringify({ run_id: body.run_id, sequence: 1, text: 'Follow-up answer' })}\n\n`,
+      `event: completed\ndata: ${JSON.stringify({ run_id: body.run_id, sequence: 2 })}\n\n`,
+    ].join(''))
+  })
+  vi.stubGlobal('fetch', stream)
+  const first = render(<MemoryRouter><AssistantPage /></MemoryRouter>)
+  await user.click(screen.getByRole('button', { name: 'Conversation history' }))
+  expect(await screen.findByRole('button', { name: 'Latest question' })).toBeVisible()
+  await user.click(screen.getByRole('button', { name: 'Earlier conversations' }))
+  await user.click(await screen.findByRole('button', { name: 'Earlier question' }))
+  expect(await screen.findByText('Saved answer')).toBeVisible()
+  expect(screen.getByText(/Saved block/)).toBeVisible()
+  expect(screen.getByText('Task changes · Applied')).toBeVisible()
+  expect(fetchJson).toHaveBeenCalledWith('/assistant/conversations/earlier/resume', { method: 'POST' })
+  first.unmount()
+
+  render(<MemoryRouter><AssistantPage /></MemoryRouter>)
+  expect(await screen.findByText('Saved answer')).toBeVisible()
+  await user.type(screen.getByLabelText('Message Assistant'), 'Follow up')
+  await user.click(screen.getByRole('button', { name: 'Send →' }))
+  expect(await screen.findByText('Follow-up answer')).toBeVisible()
+  expect(fetchVoid).toHaveBeenCalledWith('/assistant/conversations/earlier/runs/earlier-run/ack', { method: 'POST', body: '{}' })
+  expect(stream).toHaveBeenCalledTimes(1)
+  await user.click(screen.getByRole('button', { name: 'New conversation' }))
+  expect(await screen.findByRole('heading', { name: 'What’s on your mind?' })).toBeVisible()
+  expect(fetchVoid).toHaveBeenCalledWith('/assistant/conversations/earlier', { method: 'DELETE' })
 })
 it('sends conversation messages in confirmation mode and explains how to confirm tracking', async () => {
   const user = userEvent.setup()

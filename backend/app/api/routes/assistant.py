@@ -15,13 +15,14 @@ from opentelemetry import trace
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.exc import SQLAlchemyError
 
-from app.api.routes import assistant_planning
+from app.api.routes import assistant_history, assistant_planning
 from app.core.config import get_settings
 from app.services import (
     assistant_changes,
     assistant_domain_proposals,
     assistant_reviews,
     assistant_storage,
+    assistant_summary,
     assistant_task_operations,
     quick_tracking,
     quick_tracking_failures,
@@ -43,6 +44,7 @@ from app.services.assistant_tracking_v2 import validate_proposal
 
 router = APIRouter(prefix="/assistant", tags=["assistant"])
 router.include_router(assistant_planning.router)
+router.include_router(assistant_history.router)
 
 @router.post("/quick-tracking")
 async def quick_track(body: quick_tracking.QuickRequest):
@@ -196,7 +198,10 @@ async def send(conversation_id: str, body: MessageRequest):
                     except TimeoutError:
                         task_refresh = unverified(conversation.snapshots, sent_at, "preflight_timeout")
                         outcomes = {"status": "unverified", "operations": [], "reason": "preflight_timeout"}
+                    summary = await assistant_summary.context_for_response(conversation_id)
                     context = list(conversation.messages)
+                    if summary is not None:
+                        context.insert(0, summary)
                     if read_context[assistant_changes.CAPABILITY]:
                         planning_outcomes = await asyncio.to_thread(assistant_changes.recent_outcomes, conversation_id)
                         if planning_outcomes:

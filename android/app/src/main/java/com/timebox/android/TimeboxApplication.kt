@@ -61,7 +61,7 @@ class TimeboxApplication : Application() {
         )
     val assistant by lazy {
         com.timebox.android.ui.assistant.AssistantController(
-            assistantScope, taskRecovery,
+            assistantScope, taskRecovery, com.timebox.android.ui.assistant.AndroidAssistantConversationSelection(this),
         ) {
             com.timebox.android.ui.assistant.HttpAssistantTransport(repository.settings.first(),
                 deviceSettings = { com.timebox.android.ui.assistant.AndroidDeviceSettings(this).snapshot() })

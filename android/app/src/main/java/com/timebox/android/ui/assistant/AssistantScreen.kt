@@ -46,6 +46,7 @@ fun AssistantScreen(
     onOpenTrends: (LocalDate, LocalDate) -> Unit = { _, _ -> },
 ) {
     val state by controller.state.collectAsState()
+    LaunchedEffect(controller) { controller.restoreConversation() }
     val application = LocalContext.current.applicationContext as TimeboxApplication
     LaunchedEffect(state.planningChanges.filterValues { it.status == "applied" }.keys) {
         if (state.planningChanges.values.any { it.status == "applied" }) application.activityRepository.refresh()
@@ -99,7 +100,8 @@ fun AssistantScreen(
             Column(Modifier.weight(1f)) {
                 Text("Conversation", Modifier.semantics { heading() }, style = TimeboxTheme.type.screenTitle, color = colors.on)
             }
-            OutlinedIconButton(onClick = ::reset, shape = CircleShape, colors = IconButtonDefaults.outlinedIconButtonColors(containerColor = colors.card), border = BorderStroke(1.dp, colors.hairline)) {
+            AssistantHistoryButton(controller, enabled = !state.busy && !state.historyLoading) { draft = ""; follow = true }
+            OutlinedIconButton(onClick = ::reset, enabled = !state.historyLoading, shape = CircleShape, colors = IconButtonDefaults.outlinedIconButtonColors(containerColor = colors.card), border = BorderStroke(1.dp, colors.hairline)) {
                 Icon(Icons.Outlined.Add, contentDescription = "New conversation")
             }
         }
@@ -125,7 +127,10 @@ fun AssistantScreen(
                         Icon(Icons.Outlined.AutoAwesome, null, Modifier.size(16.dp), tint = colors.onVariant)
                         Text("Assistant", style = TimeboxTheme.type.bodySmall, color = colors.onVariant)
                     }
-                    exchange.proposal?.let { proposal -> tracking?.Card(proposal) }
+                    exchange.proposal?.let { proposal ->
+                        val savedStatus = exchange.historicalTrackingStatus
+                        if (savedStatus != null) HistoricalTrackingProposal(proposal, savedStatus) else tracking?.Card(proposal)
+                    }
                     exchange.planningProposal?.let { proposal ->
                         PlanningProposalCard(proposal, state.planningChanges[proposal.id] ?: PlanningProposalState(), exchange.status) {
                             controller.planningAction(proposal, it)
@@ -136,7 +141,8 @@ fun AssistantScreen(
                         val current = state.taskChanges[proposal.operationId] ?: TaskChangeState()
                         val localCreation = proposal.creationOnly && saved?.record?.resolved == true && saved.result?.receipt == null && current.status in setOf("pending", "suspended", "replaced", "cancelled")
                         val shown = if (saved == null || localCreation) current else current.copy(status = if (!saved.record.resolved) "unknown" else saved.result?.status ?: current.status, result = saved.result ?: current.result)
-                        TaskChangeCard(proposal, shown.copy(busy = shown.busy || recoveryState.busy, status = if (recoveryState.operationId == proposal.operationId) recoveryState.phase ?: shown.status else shown.status), onOpenTask,
+                        if (state.historyClosed || state.historyRunning) HistoricalTaskProposal(proposal, shown, onOpenTask)
+                        else TaskChangeCard(proposal, shown.copy(busy = shown.busy || recoveryState.busy, status = if (recoveryState.operationId == proposal.operationId) recoveryState.phase ?: shown.status else shown.status), onOpenTask,
                             { controller.descriptionReview(proposal) }, { if (saved != null) recovery?.foreground() else controller.checkTask(proposal) },
                             { controller.dismissTask(proposal) }, { controller.refreshTask(proposal) },
                             onConfirm = if (recovery != null) ({ controller.confirmTask(proposal) }) else null,
@@ -147,6 +153,7 @@ fun AssistantScreen(
                     DomainProposalSlot(controller, exchange)
                     AssistantReadCards(exchange, onOpenTask, onOpenDay, onOpenTrends)
                     if (exchange.answer.isNotEmpty()) SelectionContainer { AssistantMarkdown(exchange.answer) }
+                    if (exchange.status == "Response in progress") Text(exchange.status, style = TimeboxTheme.type.bodySmall)
                     if (index == state.exchanges.lastIndex && state.busy) Text(
                         if (state.readingPlan) "Reading saved data…" else if (exchange.answer.isEmpty() && exchange.cards.isEmpty() && exchange.taskCards.isEmpty()) "Thinking…" else "Writing response…",
                         Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -155,7 +162,7 @@ fun AssistantScreen(
                             Text(exchange.status, style = MaterialTheme.typography.labelLarge)
                             exchange.error?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
                             Text("This attempt won’t be used in later answers.", style = MaterialTheme.typography.bodySmall)
-                            if (index == state.exchanges.lastIndex && !state.busy && state.ended == null) TextButton(onClick = { follow = true; controller.retry() }) { Text("Retry response") }
+                            if (index == state.exchanges.lastIndex && !state.busy && !state.historyClosed && !state.historyLoading && state.ended == null) TextButton(onClick = { follow = true; controller.retry() }) { Text("Retry response") }
                         }
                     }
 
@@ -171,7 +178,14 @@ fun AssistantScreen(
             }
         }
         }
+        state.historyError?.let { Text(it, Modifier.padding(horizontal = 20.dp), color = MaterialTheme.colorScheme.error) }
         if (state.ended != null) Button(onClick = ::reset, modifier = Modifier.fillMaxWidth().padding(12.dp)) { Text("New conversation") }
+        else if (state.historyLoading) Text("Loading conversation…", Modifier.padding(20.dp))
+        else if (state.historyClosed || state.historyRunning || state.historyRestoreFailed) {
+            TextButton(onClick = { controller.refreshConversation(resume = state.historyClosed) }, modifier = Modifier.fillMaxWidth()) {
+                Text(if (state.historyClosed) "Resume conversation" else "Refresh conversation")
+            }
+        }
         else AssistantComposer(draft, { if (it.length <= 4000) draft = it }, composerFocus, speech, state.busy,
             if (state.exchanges.isEmpty()) "What’s on your mind?" else "Ask a follow-up…",
             controller::stop, { follow = true; controller.send(draft); draft = "" })

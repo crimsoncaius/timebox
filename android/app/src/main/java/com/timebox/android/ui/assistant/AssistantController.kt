@@ -11,7 +11,8 @@ data class AssistantExchange(val question: String, val answer: String = "", val 
                              val taskProposal: TaskChangeProposal? = null, val taskCards: List<AssistantTaskCard> = emptyList(),
                              val cardOrder: List<String> = emptyList(), val reviewLater: Boolean = false, val runId: String = "", val trackingResult: JsonObject? = null,
                              val planningProposal: PlanningProposal? = null,
-                             val domainProposal: DomainProposal? = null) {
+                             val domainProposal: DomainProposal? = null,
+                             val historicalTrackingStatus: String? = null) {
     fun acceptsProposal() = cards.isEmpty() && taskCards.isEmpty() && proposal == null && taskProposal == null && planningProposal == null && domainProposal == null && answer.isEmpty()
 }
 data class AssistantState(val exchanges: List<AssistantExchange> = emptyList(), val busy: Boolean = false, val readingPlan: Boolean = false, val ended: String? = null,
@@ -19,12 +20,16 @@ data class AssistantState(val exchanges: List<AssistantExchange> = emptyList(), 
                           val proposals: Map<String, ProposalState> = emptyMap(),
                           val taskChanges: Map<String, TaskChangeState> = emptyMap(),
                           val refreshedTaskProposals: List<TaskChangeProposal> = emptyList(),
-                          val planningChanges: Map<String, PlanningProposalState> = emptyMap())
+                          val planningChanges: Map<String, PlanningProposalState> = emptyMap(),
+                          val historyLoading: Boolean = false, val historyClosed: Boolean = false,
+                          val historyRunning: Boolean = false, val historyError: String? = null,
+                          val historyRestoreFailed: Boolean = false)
 
 /** Process-owned: tab navigation and activity recreation do not cancel a response. */
 class AssistantController(
     private val scope: CoroutineScope,
     val taskRecovery: AssistantTaskRecovery? = null,
+    private val historySelection: AssistantConversationSelection? = null,
     private val transportFactory: suspend () -> AssistantTransport,
 ) {
     private val mutableState = MutableStateFlow(AssistantState())
@@ -32,7 +37,9 @@ class AssistantController(
     private var conversation: String? = null
     private var transport: AssistantTransport? = null
     private var run: String? = null
-    private var completedRun: String? = null
+    private val completedRuns = mutableListOf<String>()
+    private var restored = false
+    private var historyServer: String? = null
     private var job: Job? = null
     private var generation = 0
     /** Habit, Goal or Setting Proposal card states for this conversation (ADR 0023). */
@@ -44,7 +51,8 @@ class AssistantController(
     }
 
     fun send(message: String, reviewLater: Boolean = false) {
-        if (state.value.busy || state.value.ended != null || message.isBlank() || message.length > 4000) return
+        if (state.value.let { it.busy || it.ended != null || it.historyLoading || it.historyClosed || it.historyRunning || it.historyRestoreFailed } ||
+            message.isBlank() || message.length > 4000) return
         val epoch = generation
         val runId = UUID.randomUUID().toString()
         run = runId
@@ -65,10 +73,16 @@ class AssistantController(
                     if (previous != null) taskRecovery?.journal?.closed(api.serverIdentity, previous)
                     if (epoch != generation) { api.delete(it); return@launch }
                     conversation = it
+                    historyServer = api.serverIdentity
+                    historySelection?.write(api.serverIdentity, it)
                 }
                 // Confirm the previous terminal event before starting another turn.
                 // A lost acknowledgement is safe to repeat; generation is never retried.
-                completedRun?.let { api.acknowledge(id, it); completedRun = null }
+                while (completedRuns.isNotEmpty()) {
+                    api.acknowledge(id, completedRuns.first())
+                    if (epoch != generation) return@launch
+                    completedRuns.removeAt(0)
+                }
                 var sequence = 0
                 api.stream(id, runId, message, reviewLater).collect { event ->
                     if (epoch != generation || run != runId) return@collect
@@ -141,7 +155,7 @@ class AssistantController(
                     }
                 }
                 if (!completed) throw java.io.IOException("Connection lost before the response finished. Please retry.")
-                completedRun = runId
+                completedRuns += runId
                 updateLast { it.copy(status = "Complete") }
                 state.value.exchanges.last().taskProposal?.let { proposal ->
                     // Only a saved terminal response activates a draft. HTTP owns later execution state.
@@ -196,6 +210,58 @@ class AssistantController(
                 throw error
             } catch (_: Exception) {
                 update(PlanningProposalState("unknown", "The result could not be checked. Check it again when connected."))
+            }
+        }
+    }
+
+    suspend fun conversationHistory(before: String?) = transportFactory().conversationHistory(before)
+
+    fun restoreConversation() {
+        if (restored || historySelection == null) return
+        restored = true
+        loadConversation()
+    }
+
+    fun refreshConversation(resume: Boolean) = loadConversation(conversation, resume, transport?.serverIdentity)
+
+    fun openConversation(id: String, onResult: (Boolean) -> Unit) = loadConversation(id, resume = true, onResult = onResult)
+
+    private fun loadConversation(id: String? = null, resume: Boolean = false, expectedServer: String? = null,
+                                 onResult: (Boolean) -> Unit = {}) {
+        if (state.value.busy || state.value.historyLoading) { onResult(false); return }
+        mutableState.value = state.value.copy(historyLoading = true, historyError = null)
+        scope.launch {
+            try {
+                val api = transportFactory()
+                check(expectedServer == null || api.serverIdentity == expectedServer) { "Server changed. Open conversation history for this server." }
+                if (id == null) historyServer = api.serverIdentity
+                val key = id ?: historySelection?.read(api.serverIdentity) ?: return@launch
+                taskRecovery?.closePendingConversation(api, key)
+                val saved = api.openConversation(key, resume)
+                check(saved.id == key)
+                generation++
+                domainProposals.clear()
+                transport = api
+                conversation = key
+                historyServer = api.serverIdentity
+                completedRuns.clear()
+                completedRuns += saved.unacknowledged
+                historySelection?.write(api.serverIdentity, key)
+                mutableState.value = saved.state
+                onResult(true)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                if (id == null && error is ReviewRejectedException && error.status == 404) {
+                    historyServer?.let { historySelection?.write(it, null) }
+                    mutableState.value = state.value.copy(historyRestoreFailed = false)
+                } else {
+                    mutableState.value = state.value.copy(historyError = error.message ?: "Could not open the conversation.",
+                        historyRestoreFailed = id == null || state.value.historyRestoreFailed)
+                }
+                onResult(false)
+            } finally {
+                mutableState.value = state.value.copy(historyLoading = false)
             }
         }
     }
@@ -323,6 +389,7 @@ class AssistantController(
     }
 
     fun newConversation() {
+        if (state.value.historyLoading) return
         val previousApi = transport
         val previousId = conversation
         if (previousApi != null && previousId != null) {
@@ -333,9 +400,13 @@ class AssistantController(
         job?.cancel()
         val old = conversation
         val api = transport
-        conversation = null; transport = null; run = null; completedRun = null
+        conversation = null; transport = null; run = null; completedRuns.clear()
+        historyServer?.let { historySelection?.write(it, null) }
+        historyServer = null
         domainProposals.clear()
         mutableState.value = AssistantState()
-        if (old != null && api != null) scope.launch { runCatching { api.delete(old); taskRecovery?.journal?.closed(api.serverIdentity, old) } }
+        if (old != null && api != null) scope.launch {
+            runCatching { if (taskRecovery == null) api.delete(old) else taskRecovery.closePendingConversation(api, old) }
+        }
     }
 }

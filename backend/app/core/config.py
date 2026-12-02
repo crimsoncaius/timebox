@@ -46,6 +46,8 @@ class Settings(BaseSettings):
     # Independent reads in one round run concurrently up to this limit.
     # SQLite databases always run them one at a time.
     assistant_read_concurrency: int = Field(default=4, ge=1, le=16)
+    # Rolling-summary model for long conversations; defaults to the chat model.
+    assistant_summary_model: str | None = None
 
 
 @lru_cache

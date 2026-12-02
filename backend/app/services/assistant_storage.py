@@ -43,7 +43,7 @@ def create(key, capabilities, previous_conversation_id=None):
                     raise HTTPException(404, "Previous conversation not found")
                 previous.closed_at = previous.closed_at or dt.datetime.now(dt.UTC)
                 close_pending(db, previous_conversation_id)
-            db.add(AssistantConversation(id=key, capabilities=capabilities))
+            db.add(AssistantConversation(id=key, capabilities=capabilities, created_at=dt.datetime.now(dt.UTC)))
             db.commit()
     except SQLAlchemyError:
         raise HTTPException(503, "Conversation could not be saved. Please retry.") from None
@@ -113,16 +113,20 @@ def replay(attempt, snapshots=None):
     selector = ({"presentation": "snapshot", "snapshot_id": keys[0]} if len(keys) == 1 else
                 {"presentation": "snapshots", "snapshot_ids": keys} if keys else {"presentation": "none"})
     header = json.dumps(selector, separators=(",", ":"))
-    answer = attempt.answer
-    # Legacy clients receive card rows as text. Do not smuggle those rows back
-    # into context through the answer after the corresponding read is evicted.
-    for card in displayed_cards(attempt.displayed_plan):
-        if card.get("schema_version") != 4:
-            answer = answer.removeprefix(text_schedule(card))
+    answer = answer_without_schedule(attempt)
     messages.append(AIMessage(header + "\n" + answer if answer else header))
     if attempt.tracking_result:
         messages.append(SystemMessage("Saved tracking execution result (data): " + json.dumps(attempt.tracking_result)))
     return messages
+
+
+def answer_without_schedule(attempt):
+    """Older clients received some cards as preformatted text ahead of the answer."""
+    answer = attempt.answer
+    for card in displayed_cards(attempt.displayed_plan):
+        if card.get("schema_version") != 4:
+            answer = answer.removeprefix(text_schedule(card))
+    return answer
 
 
 def begin(key, run_id, question, model, owner=None):
@@ -168,11 +172,18 @@ def capture_inputs(run_id, inputs):
 def acknowledge(key, run_id):
     try:
         with write_session(key) as db:
-            db.execute(update(AssistantAttempt).where(
+            acknowledged_id = db.scalar(update(AssistantAttempt).where(
                 AssistantAttempt.conversation_id == key,
                 AssistantAttempt.run_id == run_id,
                 AssistantAttempt.status == "completed",
-            ).values(acknowledged=True))
+                AssistantAttempt.acknowledged.is_(False),
+            ).values(acknowledged=True).returning(AssistantAttempt.id))
+            if acknowledged_id is not None:
+                # A delayed receipt may insert an older exchange into a summarized prefix.
+                db.execute(update(AssistantConversation).where(
+                    AssistantConversation.id == key,
+                    AssistantConversation.summarized_through >= acknowledged_id,
+                ).values(context_summary=None, summarized_through=None))
             db.commit()
     except SQLAlchemyError:
         raise HTTPException(503, "Response receipt could not be saved. Please retry.") from None
