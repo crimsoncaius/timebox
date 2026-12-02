@@ -94,7 +94,7 @@ class ConversationRequest(BaseModel):
 
 @router.post("/conversations")
 async def create(body: ConversationRequest | None = Body(default=None)):
-    offered = ("plan_card_v1", "tracking_proposal_v1", "activity_cards_v1")
+    offered = ("plan_card_v1", "tracking_proposal_v1", "activity_cards_v1", "answer_reset_v1")
     capabilities = [c for c in offered if body and c in body.capabilities]
     return {"conversation_id": conversations.create(capabilities, str(body.previous_conversation_id) if body and body.previous_conversation_id else None), "capabilities": capabilities}
 
@@ -117,6 +117,8 @@ async def acknowledge(conversation_id: str, run_id: str):
 def public_error(error):
     if isinstance(error, assistant_storage.CaptureError):
         return str(error)
+    if isinstance(getattr(error, "public_message", None), str):
+        return error.public_message
     status = getattr(error, "status_code", None)
     if status == 401 or status == 403:
         return "OpenRouter authentication failed. Check the backend API key."
@@ -213,7 +215,15 @@ async def send(conversation_id: str, body: MessageRequest):
                         "messages": [m.model_dump(mode="json") for m in [*context, HumanMessage(body.message)]], "read_errors": []}
                     assistant_storage.capture_inputs(run_id, captured_inputs)
                     async for kind, data in agent_events([*context, HumanMessage(body.message)], conversation.snapshots,
-                                                        **({"tracking": tracking} if tracking else {})):
+                                                        **({"tracking": tracking} if tracking else {}),
+                                                        **({"live": True} if "answer_reset_v1" in conversation.capabilities else {})):
+                        if kind == "answer_reset":
+                            # The streamed answer and its cards were retracted; proposals remain.
+                            output, answer_started = "", False
+                            cards.clear()
+                            queue.put_nowait((kind, {}))
+                            assistant_storage.capture(run_id, output, reads, cards, proposal=proposal)
+                            continue
                         if kind == "read_error":
                             captured_inputs["read_errors"].append(data)
                             assistant_storage.capture_inputs(run_id, captured_inputs)

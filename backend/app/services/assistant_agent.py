@@ -8,14 +8,14 @@ from contextlib import AsyncExitStack, aclosing
 from contextvars import ContextVar
 
 from langchain_core.callbacks.manager import adispatch_custom_event
-from langchain_core.messages import SystemMessage, ToolMessage, message_chunk_to_message
+from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage, message_chunk_to_message
 from langchain_core.tools import tool
-from langchain_openrouter import ChatOpenRouter
 from langgraph.graph import END, START, MessagesState, StateGraph
 from openinference.instrumentation.langchain import get_current_span as get_langchain_span
 from opentelemetry import trace
 
 from app.core.config import get_settings
+from app.services import assistant_proposal_guard as proposal_guard
 from app.services import assistant_task_operations
 from app.services.assistant_limits import (
     MAX_CARDS,
@@ -24,8 +24,16 @@ from app.services.assistant_limits import (
     MAX_READ_ROUNDS,
     TASK_READ_TIMEOUT,
 )
+from app.services.assistant_model import (
+    EmptyModelResponse,
+    call_with_fallback,
+    chat_model_ids,
+    create_chat_model,
+    model_name,
+)
 from app.services.assistant_plan import ReadActivityArgs, read_activity, read_today_plan
-from app.services.assistant_presentation import PresentationParser, snapshot
+from app.services.assistant_presentation import PresentationParser, snapshot, wants_card
+from app.services.assistant_reads import ReadOrder, run_round
 from app.services.assistant_task_intents import ProposeTaskChangesArgs
 from app.services.assistant_tasks import ReadTaskChoicesArgs, ReadTasksArgs, read_tasks
 from app.services.assistant_tracking import ProposeTrackingArgs, arguments_schema, model_result, propose
@@ -33,7 +41,8 @@ from app.services.assistant_tracking import ProposeTrackingArgs, arguments_schem
 task_read_context = ContextVar("task_read_context", default=None)
 
 
-MODEL = "z-ai/glm-5.3-flash"
+# Primary configured chat model (ASSISTANT_CHAT_MODEL); fallbacks follow in create_models().
+MODEL = chat_model_ids()[0]
 PROMPT = """You are Timebox's Assistant. Be concise; paragraphs, emphasis and lists are supported.
 Use read_tasks for saved ordinary Tasks, occurrences, Quota Trackers and Session Tasks.
 read_tasks search accepts query, search_in, scope, kinds, filters and cursor only. To read a description by title,
@@ -187,38 +196,49 @@ for read_tool in (read_tasks_tool, read_task_choices_tool):
 
 
 def create_model():
-    model = ChatOpenRouter(model=MODEL, api_key=get_settings().openrouter_api_key,
-                           max_tokens=4096, max_retries=0, timeout=115000)
-    # Adapter 0.2.8 leaves the SDK's retry setting UNSET at max_retries=0,
-    # which otherwise enables its hour-long default retry policy.
-    model.client.sdk_configuration.retry_config = None
-    return model
+    return create_chat_model(MODEL)
+
+
+def create_models():
+    """The configured chat model followed by its ordered fallbacks."""
+    return [create_chat_model(model_id) for model_id in chat_model_ids()]
 
 
 async def call_model(model, messages):
     # LangChain may not deliver an LLM end callback on cancellation. This boundary
     # always closes, records the attempted input, and never invents token usage.
+    # `model` may be one runnable or an ordered list of fallbacks.
+    candidates = list(model) if isinstance(model, (list, tuple)) else [model]
     with trace.get_tracer(__name__).start_as_current_span("assistant.model_call", record_exception=False) as span:
-        span.set_attributes({"openinference.span.kind": "CHAIN", "llm.model_name": MODEL,
+        span.set_attributes({"openinference.span.kind": "CHAIN", "llm.model_name": model_name(candidates[0]) or MODEL,
                              "input.value": json.dumps([m.model_dump(mode="json") for m in messages]),
                              "input.mime_type": "application/json"})
-        try:
+        attempts = []
+
+        async def once(candidate, progress):
             combined = None
             # Direct astream guarantees the model's error callback on cancellation;
             # ainvoke's internal gather can leave an unfinished instrumented LLM span.
-            async with aclosing(model.astream(messages)) as chunks:
+            async with aclosing(candidate.astream(messages)) as chunks:
                 async for chunk in chunks:
+                    progress.produced = True
                     combined = chunk if combined is None else combined + chunk
             if combined is None:
-                raise RuntimeError("The model returned no response.")
-            result = message_chunk_to_message(combined)
-            span.set_attribute("output.value", result.model_dump_json())
+                raise EmptyModelResponse()
+            return message_chunk_to_message(combined)
+
+        try:
+            result = await call_with_fallback(candidates, once, on_attempt=lambda candidate, *_: attempts.append(
+                model_name(candidate) or MODEL))
+            span.set_attributes({"output.value": result.model_dump_json(), "llm.model_name": attempts[-1],
+                                 "assistant.model_attempts": len(attempts)})
             span.set_status(trace.Status(trace.StatusCode.OK))
             return result
         except asyncio.CancelledError:
             span.set_attribute("assistant.outcome", "stopped")
             raise
         except Exception:
+            span.set_attributes({"assistant.model_attempts": len(attempts)})
             span.set_status(trace.Status(trace.StatusCode.ERROR, "Model request failed"))
             raise
 
@@ -260,7 +280,7 @@ propose_task_changes_tool.handle_validation_error = lambda error: json.dumps(
     {"error": "Invalid task change arguments: " + "; ".join(e["msg"] for e in error.errors())})
 
 
-def build_agent(model=None, tracking=None, *, presentation_prompt=None):
+def build_agent(model=None, tracking=None, *, presentation_prompt=None, fallbacks=()):
     model = model or create_model()
     tools = {t.name: t for t in (read_activity_tool, read_tasks_tool, read_task_choices_tool, propose_task_changes_tool)}
     prompt = PROMPT + (PRESENTATION_PROMPT if presentation_prompt is None else presentation_prompt) + "\n" + PROMPT_SUFFIX
@@ -271,17 +291,28 @@ def build_agent(model=None, tracking=None, *, presentation_prompt=None):
     prompt += (f"\nMake at most {MAX_READ_ROUNDS} read rounds, then at most {MAX_PROPOSALS} proposal, "
                f"then a tool-free answer. Select at most {MAX_CARDS} cards, at most one per read. "
                "A read round may request any number of independent read calls, mixing read tools as needed. "
-               "Calls execute sequentially in request order; each result carries its original call ID. "
+               "Calls may run concurrently; results return in request order, each with its original call ID. "
                "Wait for the next round for calls that depend on earlier results. Rejected batches consume a round. "
                "Request a proposal alone, never together with reads or another proposal; no reads after a proposal. "
                "Read failures do not invalidate other results. Retry only when useful and rounds remain; "
                "explain incomplete coverage and never invent missing evidence.")
-    tool_model = model.bind_tools(list(tools.values()))
+    models = [model, *fallbacks]
+
+    def bound(selected=None, **kwargs):
+        selected = list(tools.values()) if selected is None else selected
+        return [m.bind_tools(selected, **kwargs) for m in models] if selected else list(models)
+
+    tool_model = bound()
 
     class ResponseState(MessagesState):
         read_rounds: int
         proposals: int
         model_calls: int
+        # A proposal tool returned a valid proposal in this response.
+        proposal_ready: bool
+        # Issue #299: at most one corrective call after an unbacked proposal claim.
+        corrections: int
+        correction: dict | None
 
     def available(state):
         if state.get("proposals", 0) >= MAX_PROPOSALS:
@@ -289,14 +320,45 @@ def build_agent(model=None, tracking=None, *, presentation_prompt=None):
         return {name: value for name, value in tools.items()
                 if name in {"propose_tracking", "propose_task_changes"} or state.get("read_rounds", 0) < MAX_READ_ROUNDS}
 
+    async def guarded(state, result, allowed):
+        """Accept a tool-free answer, or reject an unbacked proposal claim and arrange one correction."""
+        if result.tool_calls or state.get("proposal_ready"):
+            return None
+        offered = {name for name in proposal_guard.PROPOSAL_TOOLS if name in tools}
+        violation = proposal_guard.check(result.text, offered)
+        if violation is None:
+            return None
+        trace.get_current_span().set_attribute("assistant.proposal_guard", violation.reason)
+        await adispatch_custom_event("answer_rejected", {"reason": violation.reason})
+        if state.get("corrections", 0) >= 1:
+            raise proposal_guard.MissingProposalError()
+        proposable = {name for name in allowed if name in proposal_guard.PROPOSAL_TOOLS}
+        tool = violation.tool if violation.tool in proposable else None
+        return {"messages": [result, HumanMessage(proposal_guard.correction(violation, proposable))],
+                "corrections": state.get("corrections", 0) + 1, "model_calls": state.get("model_calls", 0) + 1,
+                "correction": {"tool": tool, "forced": bool(tool and violation.structured), "proposable": sorted(proposable)}}
+
     async def respond(state):
         allowed = available(state)
-        target = tool_model if len(allowed) == len(tools) else model.bind_tools(list(allowed.values())) if allowed else model
+        correction = state.get("correction")
+        if correction:
+            # The corrective call offers only the proposal tools, forcing one when
+            # the reply contained its arguments or name.
+            allowed = {name: allowed[name] for name in correction["proposable"] if name in allowed}
+            if correction["forced"] and correction["tool"] in allowed:
+                target = bound([allowed[correction["tool"]]], tool_choice=correction["tool"])
+            else:
+                target = bound(list(allowed.values()))
+        else:
+            target = tool_model if len(allowed) == len(tools) else bound(list(allowed.values()))
         remaining = MAX_READ_ROUNDS - state.get("read_rounds", 0)
         result = await call_model(target, [SystemMessage(prompt + f"\nRead rounds remaining: {remaining}."), *state["messages"]])
         if result.tool_calls and not allowed:
             raise RuntimeError("The model did not finish its response.")
-        return {"messages": [result], "model_calls": state.get("model_calls", 0) + 1}
+        rejected = await guarded(state, result, allowed)
+        if rejected:
+            return rejected
+        return {"messages": [result], "model_calls": state.get("model_calls", 0) + 1, "correction": None}
 
     async def read_error(call, message):
         value = {"error": message}
@@ -314,37 +376,38 @@ def build_agent(model=None, tracking=None, *, presentation_prompt=None):
                 "or request one proposal alone. Respect the remaining read rounds.") for call in calls]
         elif calls[0]["name"] in proposals:
             result = await allowed[calls[0]["name"]].ainvoke(calls[0])
-            return {"messages": [result], "proposals": state.get("proposals", 0) + 1}
+            artifact = getattr(result, "artifact", None)
+            ready = isinstance(artifact, dict) and ("proposal" in artifact or "proposal_id" in artifact)
+            return {"messages": [result], "proposals": state.get("proposals", 0) + 1, "proposal_ready": ready}
         else:
-            results = []
-            for call in calls:
-                try:
-                    results.append(await allowed[call["name"]].ainvoke(call))
-                except Exception:
-                    # Cancellation is a BaseException and must terminate the batch.
-                    results.append(await read_error(call, "This read failed. Its data could not be verified; "
-                        "other reads may still succeed."))
+            # Independent reads run concurrently; results keep request order (ADR 0023).
+            results = await run_round(calls, allowed, read_error)
         return {"messages": results, "read_rounds": min(MAX_READ_ROUNDS, state.get("read_rounds", 0) + 1)}
 
     async def finish(state):
-        result = await call_model(model, [SystemMessage(prompt), *state["messages"]])
+        result = await call_model(models, [SystemMessage(prompt), *state["messages"]])
         if result.tool_calls:
             raise RuntimeError("The model did not finish its response.")
-        return {"messages": [result], "model_calls": state.get("model_calls", 0) + 1}
+        rejected = await guarded(state, result, {})
+        if rejected:
+            return rejected
+        return {"messages": [result], "model_calls": state.get("model_calls", 0) + 1, "correction": None}
 
     graph = StateGraph(ResponseState)
     graph.add_node("respond", respond)
     graph.add_node("use_tool", use_tool)
     graph.add_node("finish", finish)
     graph.add_edge(START, "respond")
-    graph.add_conditional_edges("respond", lambda state: "use_tool" if state["messages"][-1].tool_calls else END)
+    graph.add_conditional_edges("respond", lambda state: "use_tool" if getattr(state["messages"][-1], "tool_calls", None)
+                                else "respond" if state.get("correction") else END)
     graph.add_conditional_edges("use_tool", lambda state: "respond" if available(state)
                                and state.get("model_calls", 0) < MAX_MODEL_CALLS - 1 else "finish")
-    graph.add_edge("finish", END)
+    graph.add_conditional_edges("finish", lambda state: "finish" if state.get("correction") else END)
     return graph.compile()
 
 
-async def agent_events(messages, snapshots=None, tracking=None, *, model=None, presentation_prompt=None, event_sink=None):
+async def agent_events(messages, snapshots=None, tracking=None, *, model=None, presentation_prompt=None, event_sink=None,
+                       live=False):
     from app.services.assistant_policy import NativeProgram, load_policy
 
     if isinstance(presentation_prompt, NativeProgram):
@@ -356,22 +419,26 @@ async def agent_events(messages, snapshots=None, tracking=None, *, model=None, p
     else:
         policy = NativeProgram()
 
-    model = model or create_model()
+    models = [model] if model else create_models()
+    request = messages[-1].content if messages and isinstance(messages[-1], HumanMessage) else None
+    card_request = wants_card(request if isinstance(request, str) else None)
 
     async def execute(prompt):
         async with AsyncExitStack() as clients:
-            if getattr(model, "client", None) is not None:
-                clients.enter_context(model.client)
-                await clients.enter_async_context(model.client)
+            for candidate in models:
+                if getattr(candidate, "client", None) is not None:
+                    clients.enter_context(candidate.client)
+                    await clients.enter_async_context(candidate.client)
             async def observed():
-                graph = build_agent(model, tracking, presentation_prompt=prompt)
+                graph = build_agent(models[0], tracking, presentation_prompt=prompt,
+                                    **({"fallbacks": models[1:]} if models[1:] else {}))
                 async with aclosing(graph.astream_events({"messages": messages}, version="v2")) as events:
                     async for event in events:
                         if event_sink:
                             event_sink(event)
                         yield event
             async with aclosing(observed()) as events:
-                async for item in translate_events(events, snapshots):
+                async for item in translate_events(events, snapshots, live=live, card_request=card_request):
                     yield item
 
     async with aclosing(policy.stream(json.dumps([m.model_dump(mode="json") for m in messages]), execute)) as events:
@@ -379,22 +446,103 @@ async def agent_events(messages, snapshots=None, tracking=None, *, model=None, p
             yield item
 
 
-async def translate_events(events, snapshots=None):
+ANSWER_EVENTS = {"text_delta", "plan_card", "task_card", "answer_reset"}
+
+
+def tool_events(event):
+    """Data events for one finished tool call, before ordering."""
+    result = event["data"]["output"]
+    value = json.loads(result.content) if hasattr(result, "content") else result
+    if event.get("name") == "propose_task_changes":
+        value = getattr(result, "artifact", None)
+        return [("task_proposal", value)] if isinstance(value, dict) and "proposal_id" in value else []
+    if event.get("name") == "propose_tracking":
+        value = getattr(result, "artifact", None)
+        # An invalid request reaches only the model, which explains it; no card.
+        return [("tracking_proposal", value["proposal"])] if isinstance(value, dict) and "proposal" in value else []
+    if "snapshot_id" in value:
+        return [("snapshot_read", value)]
+    if isinstance(value, dict) and "error" in value:
+        return [("read_error", {"tool": event.get("name"), "result": value})]
+    return []
+
+
+async def translate_events(events, snapshots=None, *, live=False, card_request=False):
+    """Translate graph events into Assistant events.
+
+    live: the client negotiated answer_reset, so text from tool-capable model
+    calls streams immediately and is retracted with answer_reset if the call
+    then requests a tool or its answer is rejected (issue #287). Otherwise that
+    text is held until its terminal confirms a tool-free answer; the forced
+    tool-free finish call always streams.
+    card_request: the user explicitly asked to see the schedule or Tasks, so an
+    omitted selector shows this response's single displayable read.
+    """
     eligible = dict(snapshots or {})
-    parser = PresentationParser(eligible)
+    fresh = []
+    # proposal_failed: a proposal tool ran without producing a proposal, so the
+    # finish answer may still be rejected and is held for clients without reset.
+    flags = {"allow_empty": False, "text_only": False, "proposal_failed": False}
+    order = ReadOrder()
+    issues = []
+
+    def new_parser():
+        value = PresentationParser(eligible, can_reset=live)
+        value.allow_empty, value.text_only = flags["allow_empty"], flags["text_only"]
+        if card_request:
+            value.fallback_cards = lambda: list(fresh) if len(fresh) == 1 else []
+        return value
+
+    parser = new_parser()
     pending_text = ""
-    finished = False
+    shown = False
+    held = None  # Events of a tool-free terminal, released once the graph accepts it.
+
+    def emit(items):
+        nonlocal shown
+        shown = shown or any(kind in ANSWER_EVENTS for kind, _ in items)
+        return items
+
+    def retract(rejected=False):
+        nonlocal parser, pending_text, shown, held
+        if rejected and shown and not live:
+            # A rejected answer already streamed to a client that cannot retract it.
+            raise proposal_guard.MissingProposalError()
+        issues.extend(parser.issues)
+        items = [("answer_reset", {})] if shown and live else []
+        parser, pending_text, shown, held = new_parser(), "", False, None
+        return items
+
+    def release(items):
+        for kind, data in items:
+            if kind == "snapshot_read":
+                eligible[data["snapshot_id"]] = data
+                if data.get("kind") != "choices":
+                    fresh.append(data["snapshot_id"])
+            elif kind == "task_proposal":
+                flags["allow_empty"] = parser.allow_empty = True
+            elif kind == "tracking_proposal" and not eligible:
+                flags["text_only"] = True
+                parser.expect_text_only()
+        return items
+
     async for event in events:
         kind = event["event"]
         if kind == "on_custom_event" and event.get("name") == "read_error":
-            yield "read_error", event["data"]
+            for item in release(order.add(event["data"].get("tool_call_id"), [("read_error", event["data"])])):
+                yield item
+        elif kind == "on_custom_event" and event.get("name") == "answer_rejected":
+            for item in retract(rejected=True):
+                yield item
+        elif kind == "on_chat_model_start":
+            for item in release(order.flush()) + (retract() if held is not None else []):
+                yield item
         elif kind == "on_chat_model_stream":
             chunk = event["data"]["chunk"]
             if chunk.text:
-                # Every tool-capable call can contain discarded preliminary prose.
-                # Buffer until its terminal confirms a tool-free answer.
-                if event.get("metadata", {}).get("langgraph_node") == "finish":
-                    for item in parser.feed(chunk.text):
+                node = event.get("metadata", {}).get("langgraph_node")
+                if live or (node == "finish" and not flags["proposal_failed"]):
+                    for item in emit(parser.feed(chunk.text)):
                         yield item
                 else:
                     pending_text += chunk.text
@@ -403,39 +551,33 @@ async def translate_events(events, snapshots=None):
         elif kind == "on_tool_error":
             yield "tool_completed", {}
         elif kind == "on_tool_end":
-            result = event["data"]["output"]
-            value = json.loads(result.content) if hasattr(result, "content") else result
-            if event.get("name") == "propose_task_changes":
-                value = getattr(result, "artifact", None)
-                if isinstance(value, dict) and "proposal_id" in value:
-                    yield "task_proposal", value
-                    parser.allow_empty = True
-            elif event.get("name") == "propose_tracking":
-                value = getattr(result, "artifact", None)
-                # An invalid request reaches only the model, which explains it; no card.
-                if isinstance(value, dict) and "proposal" in value:
-                    yield "tracking_proposal", value["proposal"]
-                    if not eligible:
-                        parser.expect_text_only()
-            elif "snapshot_id" in value:
-                eligible[value["snapshot_id"]] = value
-                yield "snapshot_read", value
-            elif isinstance(value, dict) and "error" in value:
-                yield "read_error", {"tool": event.get("name"), "result": value}
+            call_id = getattr(event["data"]["output"], "tool_call_id", None)
+            items = tool_events(event)
+            if event.get("name") in proposal_guard.PROPOSAL_TOOLS and not items:
+                flags["proposal_failed"] = True
+            for item in release(order.add(call_id, items)):
+                yield item
             yield "tool_completed", {}
         elif kind == "on_chat_model_end":
+            for item in release(order.flush()):
+                yield item
             result = event["data"]["output"]
             if result.response_metadata.get("finish_reason") not in ("stop", "tool_calls"):
                 raise RuntimeError("The model response was incomplete.")
             if result.tool_calls:
-                pending_text = ""
+                # Preliminary prose before a tool request is never part of the answer.
+                for item in retract():
+                    yield item
+                order.start([call["id"] for call in result.tool_calls])
             else:
                 if result.response_metadata.get("finish_reason") != "stop":
                     raise RuntimeError("The model response was incomplete.")
-                for item in parser.feed(pending_text):
-                    yield item
-                for item in parser.finish(successful_terminal=True):
-                    yield item
-                finished = True
-    if not finished:
+                held = parser.feed(pending_text) + parser.finish(successful_terminal=True)
+                pending_text = ""
+    if held is None:
         raise RuntimeError("The model response was incomplete.")
+    for item in emit(held):
+        yield item
+    issues.extend(parser.issues)
+    if issues:
+        trace.get_current_span().set_attribute("assistant.presentation_issues", sorted(set(issues)))
