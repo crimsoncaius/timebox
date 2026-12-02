@@ -2,6 +2,7 @@
 
     template  build or reuse the seeded template database for an anchor date
     check     verify the environment end to end (milestone 1 exit criteria)
+    probe     grade the scripted oracle (must pass every case) or null agent (must fail every case)
     clean     drop leftover case databases, and templates with --templates
 """
 
@@ -12,26 +13,13 @@ import datetime as dt
 import json
 import sys
 
-import httpx
-
 from scripts.mcp_benchmark import services
+from scripts.mcp_benchmark.cases import SPLITS, load_cases
 from scripts.mcp_benchmark.clock import DEFAULT_DATE, Anchor
-from scripts.mcp_benchmark.environment import CaseEnvironment, build_template
+from scripts.mcp_benchmark.environment import ARTIFACTS, CaseEnvironment, build_template
+from scripts.mcp_benchmark.probe import call, rpc, run_all
 from scripts.mcp_benchmark.proxy import lost_write_error
 from scripts.mcp_benchmark.snapshot import diff, normalize
-
-RPC_HEADERS = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
-
-
-def rpc(url: str, method: str, params: dict) -> dict:
-    response = httpx.post(url, headers=RPC_HEADERS, timeout=60,
-                          json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
-    response.raise_for_status()
-    return response.json()["result"]
-
-
-def call(url: str, tool: str, **arguments) -> dict:
-    return rpc(url, "tools/call", {"name": tool, "arguments": arguments})
 
 
 class Check:
@@ -109,13 +97,52 @@ def run_check(anchor: Anchor) -> int:
     return 1 if check.failures else 0
 
 
+def run_probe(anchor: Anchor, agent: str, splits: list[str], only: list[str], workers: int) -> int:
+    cases = [case for case in load_cases(splits) if not only or case["id"] in only]
+    if only and len(cases) != len(set(only)):
+        print(f"Unknown case: {sorted(set(only) - {case['id'] for case in cases})}")
+        return 2
+    template = build_template(anchor)
+    print(f"{agent} agent, {len(cases)} case(s), anchor {anchor.instant.isoformat()}, template {template.name}")
+    outcomes = run_all(agent, cases, template, workers)
+    want_pass = agent == "oracle"
+    wrong = []
+    for outcome in outcomes:
+        g = outcome.grade
+        ok = g.passed == want_pass
+        wrong += [] if ok else [g.case]
+        status = ("PASS" if g.passed else "FAIL") + ("" if ok else " (unexpected)")
+        pending = f" [{len(g.pending)} judge rubric(s) pending]" if g.pending and g.passed else ""
+        print(f"  {status:<18} {g.case}{pending}")
+        if not ok and want_pass:
+            for failure in g.failures:
+                print(f"      {failure}")
+        if not ok and not want_pass:
+            print("      every deterministic check passed with no calls and an empty answer")
+    stamp = dt.datetime.now().strftime("%Y%m%dT%H%M%S")
+    out = ARTIFACTS / "runs" / f"probe-{agent}-{stamp}.json"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps([{
+        "case": o.grade.case, "passed": o.grade.passed, "failures": o.grade.failures, "pending": o.grade.pending,
+        "soft": o.grade.soft, "seconds": round(o.seconds, 1), "answers": o.answers,
+        "calls": [{k: c.get(k) for k in ("turn", "tool", "arguments", "result", "fault")} for c in o.calls],
+    } for o in outcomes], indent=1, default=str))
+    expected = "pass" if want_pass else "fail"
+    print(f"{len(outcomes) - len(wrong)}/{len(outcomes)} cases {expected} as expected; results in {out}")
+    return 1 if wrong else 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=("template", "check", "clean"))
+    parser.add_argument("command", choices=("template", "check", "probe", "clean"))
     parser.add_argument("--date", type=dt.date.fromisoformat, default=DEFAULT_DATE,
                         help="anchor date, a Wednesday (default %(default)s)")
     parser.add_argument("--force", action="store_true", help="rebuild the template")
     parser.add_argument("--templates", action="store_true", help="clean also drops templates")
+    parser.add_argument("--agent", choices=("oracle", "null"), default="oracle", help="probe: which scripted agent")
+    parser.add_argument("--split", choices=(*SPLITS, "all"), default="all", help="probe: which cases")
+    parser.add_argument("--case", action="append", default=[], help="probe: one case ID (repeatable)")
+    parser.add_argument("--workers", type=int, default=6, help="probe: cases run in parallel")
     args = parser.parse_args()
     try:
         anchor = Anchor(args.date)
@@ -126,6 +153,9 @@ def main() -> int:
         return 0
     if args.command == "check":
         return run_check(anchor)
+    if args.command == "probe":
+        splits = list(SPLITS) if args.split == "all" else [args.split]
+        return run_probe(anchor, args.agent, splits, args.case, args.workers)
     for name in services.list_databases():
         if name.startswith("timebox_bench_case_") or args.templates:
             services.drop_database(name)

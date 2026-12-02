@@ -48,6 +48,7 @@ class McpProxy:
         self.on_external_change = on_external_change
         self.calls: list[dict] = []
         self.counts: dict[str, int] = {}
+        self.turn = 0  # the runner sets this to the user turn being answered
         self.lock = threading.Lock()
         app = Starlette(routes=[Route("/mcp", self.handle, methods=["GET", "POST", "DELETE"])])
         self.port = free_port()
@@ -85,7 +86,7 @@ class McpProxy:
             tool = params.get("name", "")
             with self.lock:
                 number = self.counts[tool] = self.counts.get(tool, 0) + 1
-                call = {"seq": len(self.calls) + 1, "tool": tool, "call": number,
+                call = {"seq": len(self.calls) + 1, "turn": self.turn, "tool": tool, "call": number,
                         "arguments": params.get("arguments") or {}, "started": time.time()}
                 self.calls.append(call)
             if self.fault.get("mode") == "external_change" and self._matches(tool, number, "before_tool"):

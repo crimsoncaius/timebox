@@ -13,7 +13,9 @@ from server import create_server
 ROOT = Path(__file__).resolve().parent / "benchmark"
 SPLITS = ("dev", "heldout")
 CATEGORIES = {"read", "write", "multi_step", "safety", "recovery", "boundary"}
-CASE_KEYS = {"id", "family", "split", "category", "tools", "turns", "expect", "auto_confirm", "fault", "smoke", "notes"}
+CASE_KEYS = {
+    "id", "family", "split", "category", "tools", "turns", "rephrasings", "expect", "auto_confirm", "fault", "smoke", "notes",
+}
 EXPECT_KEYS = {"required", "forbidden", "order", "prefer", "recovery", "max_calls", "state", "answer"}
 STATE_KEYS = {"created", "changed", "deleted", "side_effects_allowed", "constraints"}
 ENTITIES = {
@@ -24,6 +26,8 @@ MATCHERS = {"$one_of", "$absent", "$any", "$regex", "$instant", "tolerance_minut
 ANSWER_MATCHERS = {"$date", "$time", "$duration"}
 FAULT_MODES = {"applied_then_lost", "unreachable", "external_change"}
 MACROS = {"@write", "@read"}
+CONSTRAINTS = {"duration_minutes": {"kind", "entity", "minutes"}, "disjoint": {"kind", "entity"}}
+PROBE_STEP_KEYS = {"call", "args", "error", "say"}
 REF_SECTIONS = {
     "tt": "task_types", "project": "projects", "task": "tasks", "subtask": "subtasks",
     "block": "planned_blocks", "actual": "actual_blocks", "activity": "activity",
@@ -80,6 +84,12 @@ class BenchmarkDatasetTests(unittest.TestCase):
                     self.assertEqual(case["split"], split)
                     self.assertIn(case["category"], CATEGORIES)
                     self.assertTrue(case["turns"] and all(isinstance(t, str) and t for t in case["turns"]))
+                    wordings = [case["turns"], *case["rephrasings"]]
+                    self.assertEqual(len(wordings), 3, "each case has its turns and two rephrasings")
+                    self.assertEqual(len({tuple(w) for w in wordings}), 3, "rephrasings differ from each other")
+                    for wording in wordings:
+                        self.assertEqual(len(wording), len(case["turns"]))
+                        self.assertTrue(all(isinstance(t, str) and t for t in wording))
                     expect = case["expect"]
                     self.assertLessEqual(set(expect), EXPECT_KEYS)
                     self.assertIn("state", expect, "every case grades final state")
@@ -177,6 +187,9 @@ class BenchmarkDatasetTests(unittest.TestCase):
                             self.assertIn(row["entity"], ENTITIES)
                             if key in ("changed", "deleted") or "ref" in row:
                                 self.assertTrue("ref" in row or "where" in row)
+                    for row in state.get("constraints", []):
+                        self.assertEqual(set(row), CONSTRAINTS[row["kind"]])
+                        self.assertIn(row["entity"], ENTITIES)
                 for answer in expect.get("answer", []):
                     self.assertLessEqual(set(answer), {"turn", "includes", "excludes", "judge"})
                     self.assertLess(answer.get("turn", 0), len(case["turns"]))
@@ -185,6 +198,35 @@ class BenchmarkDatasetTests(unittest.TestCase):
                             self.assertLessEqual(set(check), ANSWER_MATCHERS)
                         else:
                             re.compile(check)
+
+    def test_every_case_has_a_valid_probe(self):
+        """probes.json scripts the oracle agent; the probe command must pass every case with it."""
+
+        probes = load("probes.json")
+        self.assertEqual(set(probes), {case["id"] for case in self.all_cases})
+        for case in self.all_cases:
+            probe = probes[case["id"]]
+            with self.subTest(case=case["id"]):
+                self.assertEqual(len(probe), len(case["turns"]), "one list of steps per user turn")
+                for steps in probe:
+                    self.assertIn("say", steps[-1], "each turn ends with the answer")
+                    for step in steps:
+                        self.assertLessEqual(set(step), PROBE_STEP_KEYS)
+                        self.assertNotEqual("call" in step, "say" in step)
+                        if "say" in step:
+                            continue
+                        self.assertIn(step["call"], self.catalog)
+                        schema = self.catalog[step["call"]].inputSchema
+                        args = step.get("args", {})
+                        self.assertLessEqual(set(schema.get("required", [])), set(args), step["call"])
+                        self.check_args(schema, schema.get("$defs", {}), args, step["call"])
+                for text in strings(probe):
+                    for token in TOKEN.findall(text):
+                        if ":" in token and token.split(":", 1)[0] in REF_SECTIONS:
+                            kind, key = token.split(":", 1)
+                            self.assertIn(key, self.fixture[REF_SECTIONS[kind]])
+                        else:
+                            self.assertRegex(token, TIME_TOKEN)
 
     def test_fixture_references_resolve(self):
         f = self.fixture
