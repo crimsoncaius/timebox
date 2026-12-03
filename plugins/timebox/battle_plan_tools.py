@@ -60,7 +60,7 @@ def register(server, request, task_details):
 
     @server.tool(annotations=CHANGE)
     async def complete_task(task_id: Id) -> dict[str, Any]:
-        """Complete a task now. If multiple tasks match, ask which project or task the user means first.
+        """Complete a task now. For duplicate titles, ask which Project and use the task ID from the matching row.
         May stop linked tracking and remove future plans. Returns an undo token.
         """
         result = await request("POST", f"/tasks/{task_id}/complete")
@@ -135,9 +135,9 @@ def register(server, request, task_details):
         preview["confirmation_location"] = "timebox_app"
         preview["next_step"] = (
             "Keep the whole branch intact for review, including descendants listed as moves. Only the user can "
-            "apply this preview, with a single confirmation in the app. The merge is permanent and has no undo. In the "
-            "Timebox app, open Task Types and "
-            f"rename {preview['source_name']} to {preview['target_name']}. "
+            "apply this preview. A chat confirmation still requires the user to finish in Timebox. "
+            "The merge is permanent and has no undo. In the Timebox app, open Task Types, "
+            f"open the path editor for {preview['source_name']}, and enter {preview['target_name']}. "
             "Choose Review merge, check the affected work, then choose Confirm merge to apply it."
         )
         return preview

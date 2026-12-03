@@ -142,6 +142,7 @@ def task_details(task):
         "recurring_series_id": task.get("recurring_template_id"),
         "occurrence_key": task.get("occurrence_key"),
         "project_id": task["project_id"],
+        "project_name": (task.get("project") or {}).get("name"),
         "archived_at": task["archived_at"],
         "deleted_at": task["deleted_at"],
         "task_type_id": task["task_type_id"],
@@ -259,7 +260,7 @@ def create_server(*, port=8765, hosted=False):
         project_id: Id | None = None,
         planning_date: date | None = None,
     ) -> dict[str, Any]:
-        """Read Battle Plan Tasks with their Subtasks, deadlines, planning state and recurring Series IDs."""
+        """Read Battle Plan Tasks with their project names and IDs, Subtasks, deadlines and recurring Series IDs."""
         result = await request("GET", "/tasks", params={"state": state, "planning_date": planning_date})
         tasks = result["items"]
         if project_id is not None:

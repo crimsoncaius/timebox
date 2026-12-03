@@ -100,7 +100,9 @@ def register(server, request):
 
     @server.tool(annotations=READ)
     async def get_habits(week: date | None = None) -> dict[str, Any]:
-        """Read weekly Habit completions, eligible days and IDs. A Habit counts sessions independently of tracked time."""
+        """Read weekly Habit completions, eligible days and IDs. Report each Habit in its own unit (days or sessions).
+        A session count is independent of tracked time.
+        """
         result = await request("GET", "/habits", params={"week": week})
         return {
             **result,
