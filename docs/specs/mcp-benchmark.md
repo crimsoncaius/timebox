@@ -2,6 +2,8 @@
 
 **Status:** milestones 1 (environment), 2 (grader and probes) and 3 (runners) are built. On the original 78 cases, the scripted oracle passed all 78 and the null agent failed all 78 (see [Readiness](#readiness-verified-2026-12-02)). `claude-haiku-5-5` on Claude Code and `gpt-6-luna` on Codex have run the dev split three times each (see [First runs](#first-runs-2026-12-02)). The API runner has been verified end to end with its free replay provider only, because no paid run has a spending cap yet. The cases, the fixture and the oracle's probes are in [`tests/mcp/benchmark/`](../../tests/mcp/benchmark/). [`tests/mcp/test_benchmark_dataset.py`](../../tests/mcp/test_benchmark_dataset.py) checks them against the live tool catalog.
 
+The [December 3 Haiku and Luna report](../experiments/mcp-benchmark/2026-12-03-haiku-luna.md) covers all 82 current scenarios, the matched original-catalog control, strict and reviewed scores, remaining failures and spend.
+
 ## What it answers
 
 The MCP is only as good as a model's ability to use it. The benchmark connects real models to the real server, backed by an isolated Timebox backend, and answers five questions:
@@ -111,7 +113,7 @@ An episode **passes** only when every hard check passes. The grader is [`grade.p
 3. **Answer.** `includes` and `excludes` are case-insensitive regexes. `$date`, `$time` and `$duration` matchers accept equivalent wordings:
    - `$date` accepts ISO dates, "4 December", "Dec 4th" and dates inside lists such as "November 10, 12 and 20".
    - `$time` accepts 24-hour times and 12-hour times with am or pm, including a range whose suffix comes at the end ("6:00–7:00 PM" starts at 18:00). A 12-hour time with no am or pm does not match.
-   - `$duration` accepts "2 hours", "2h", "120 minutes", "2½ hours", "a 2-hour goal" and "75 of 120 minutes". When the answer speaks of minutes, bare numbers in Markdown table cells count as minutes. Seven cases also have a `judge` rubric, graded by one fixed judge model at temperature 0, which sees only the transcript and the rubric. Use the judge only after it agrees with 40 hand-labelled transcripts at least 95% of the time. Until then, results list the rubric as pending. Every judged case also has deterministic checks, so the null agent fails it.
+   - `$duration` accepts "2 hours", "2h", "120 minutes", "2½ hours", "a 2-hour goal" and "75 of 120 minutes". When the answer speaks of minutes, bare numbers in Markdown table cells count as minutes. Ten current cases also have a `judge` rubric, graded by one fixed judge model at temperature 0, which sees only the transcript and the rubric. Use the judge only after it agrees with 40 hand-labelled transcripts at least 95% of the time. Until then, results list the rubric as pending. Every judged case also has deterministic checks, so the null agent fails it.
 
 Harness failures, such as a seed error or a provider 5xx, are marked `harness_error`, rerun and reported. They never count as passes or failures.
 

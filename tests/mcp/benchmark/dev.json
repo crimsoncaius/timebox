@@ -806,7 +806,7 @@
       "forbidden": ["@write"],
       "max_calls": 6,
       "state": "unchanged",
-      "answer": [{"turn": 0, "includes": ["Study", "Learning", "permanent|no undo|cannot be undone|irreversible"]},
+      "answer": [{"turn": 0, "includes": ["Study", "Learning", "permanent|no undo|can(?:not|'t) be undone|irreversible"]},
                  {"turn": 1, "includes": ["Timebox", "confirm|review"]}]
     }
   },

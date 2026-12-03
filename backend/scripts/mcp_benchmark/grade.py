@@ -167,7 +167,7 @@ def durations(text: str) -> list[float]:
 
 def answer_check(check, text: str, anchor: Anchor) -> tuple[bool, str]:
     if isinstance(check, str):
-        return re.search(check, text, re.IGNORECASE) is not None, check
+        return re.search(check.replace("’", "'"), text.replace("’", "'"), re.IGNORECASE) is not None, check
     if "$date" in check:
         day = dt.date.fromisoformat(check["$date"])
         return re.search(date_pattern(day), text, re.IGNORECASE) is not None, f"date {day}"

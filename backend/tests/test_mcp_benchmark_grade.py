@@ -183,6 +183,8 @@ def test_value_matchers():
         ({"$duration": [120, 120]}, "240 minutes in all.\n| Type | Planned |\n|---|---|\n| deep work | **120** |", True),
         ({"$duration": [120, 120]}, "| Type | Sessions |\n|---|---|\n| piano | 120 |", False),
         ("1\\s*(/|of|out of)\\s*3", "Piano 1 of 3", True),
+        ("can(?:not|'t) be undone", "The merge can’t be undone.", True),
+        ("can(?:not|'t) be undone", "The merge can be undone.", False),
     ],
 )
 def test_answer_matchers(check, text, ok):
