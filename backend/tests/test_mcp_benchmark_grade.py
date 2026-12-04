@@ -144,6 +144,19 @@ def test_now_relative_instants_accept_the_episode_window_only():
     assert not run(expect, episode(stopped("2026-12-02T02:20:00+00:00"), elapsed=600)).passed
 
 
+def test_relative_day_arguments_match_only_the_expected_calendar_day():
+    expect = {"required": [
+        {"tool": "get_day", "args": {"day": "{today-1}"}},
+        {"tool": "record_actual_block", "args": {"start_at": {"$instant": "{today-1}T07:00"}}},
+    ], "max_calls": 2, "state": "unchanged"}
+    read = {"tool": "get_day", "arguments": {"day": {"day_offset": -1}}}
+    write = {"tool": "record_actual_block", "arguments": {"start_at": {"day_offset": -1, "local_time": "07:00"}}}
+    assert run(expect, episode(calls=[read, write])).passed
+    assert not run(expect, episode(calls=[{**read, "arguments": {"day": {"day_offset": 0}}}, write])).passed
+    assert not run(expect, episode(calls=[read, {**write, "arguments": {
+        "start_at": {"day_offset": 0, "local_time": "07:00"}}}])).passed
+
+
 def test_value_matchers():
     assert match({"$one_of": ["2026-12-02", {"$absent": True}]}, None, ANCHOR)
     assert match({"$set": [1, 3]}, [3, 1], ANCHOR) and not match({"$set": [1, 3]}, [1, 3, 5], ANCHOR)

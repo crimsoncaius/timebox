@@ -122,7 +122,7 @@ class CaseEnvironment:
         try:
             backend, self.api_url = services.start_backend(self.name, self.anchor, self.logs / f"{self.name}.backend.log")
             self.services.append(backend)
-            self.now = dt.datetime.fromisoformat(self.api("GET", "/activity")["server_at"]).astimezone(self.anchor.zone)
+            self.now = self.server_time().astimezone(self.anchor.zone)
             target = self.api_url
             if self.fault.get("mode") == "unreachable":
                 target = f"http://127.0.0.1:{services.free_port()}"
@@ -155,6 +155,13 @@ class CaseEnvironment:
             response = client.request(method, path, **kwargs)
             response.raise_for_status()
             return response.json()
+
+    def server_time(self) -> dt.datetime:
+        return dt.datetime.fromisoformat(self.api("GET", "/activity")["server_at"]).astimezone(dt.UTC)
+
+    def backend_elapsed(self) -> float:
+        # The pinned backend's clock keeps ticking during host sleep.
+        return (self.server_time() - self.now.astimezone(dt.UTC)).total_seconds()
 
     def snapshot(self) -> dict:
         return take(self.name, self.api_url, self.anchor)

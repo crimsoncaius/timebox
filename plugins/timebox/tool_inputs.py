@@ -1,5 +1,6 @@
 """Shared input types and effects advertised by the Timebox tools."""
 
+from datetime import date, timedelta
 from typing import Annotated, Literal
 
 from mcp.types import ToolAnnotations
@@ -23,3 +24,18 @@ class Fields(BaseModel):
     def body(self):
         """Forward explicit nulls, leaving omitted fields under backend control."""
         return self.model_dump(mode="json", exclude_unset=True)
+
+
+class DayOffset(Fields):
+    """A calendar day relative to Today in Timebox's Reporting Time Zone."""
+
+    day_offset: int = Field(strict=True, description="Calendar days from Today: -1 yesterday, 0 today, 1 tomorrow.")
+
+    def resolve(self, today: date) -> date:
+        try:
+            return today + timedelta(days=self.day_offset)
+        except OverflowError:
+            raise ValueError("The day offset falls outside the supported calendar.") from None
+
+
+Day = date | DayOffset

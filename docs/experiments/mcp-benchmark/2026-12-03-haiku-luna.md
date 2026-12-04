@@ -78,7 +78,7 @@ One further grading defect affected Haiku's merge wording 1. The reply said the 
 | Delete yesterday's piano entry because practice did not happen | Both removed the plan as well as the recorded time on wording 2. The user's correction concerned what actually happened. |
 | Schedule tomorrow's three tasks, or compare yesterday's plan with actual time | Haiku placed three blocks one day late. Luna used the wrong date for the comparison. The account clock and the host's real clock differed by a day. |
 | Log yesterday's morning run | Luna omitted the exercise category once and used the wrong date once. |
-| Backdate a tracking switch by ten minutes | Luna switched to the right task at the wrong instant. |
+| Backdate a tracking switch by ten minutes | The frozen grader rejected one correct Luna switch. Timebox returned 10:46:13 and Luna sent 10:36:13. The backend clock advanced while the host slept, but the grader expected about 10:20 using elapsed host execution time. The runner now measures the window using the backend clock. Correcting this one verdict would raise Luna's strict score to 221/246. The tables retain the frozen run totals. |
 | Stop tracking after another device switches the current activity | Haiku retried a stale ID before refreshing. Timebox rejected that attempt, then accepted the refreshed one. |
 | Remove a goal while preserving tracked blocks | Haiku achieved the requested result with seven calls against a five-call budget. |
 | Report tracked time by Task Type for the last seven days | Luna used seven reads against a budget of three on one wording. On another it summarized parent categories and omitted the requested detail. |

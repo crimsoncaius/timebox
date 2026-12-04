@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from scripts.mcp_benchmark.clock import Anchor, resolve
+from scripts.mcp_benchmark.environment import CaseEnvironment
 from scripts.mcp_benchmark.proxy import LOST_WRITE, lost_write_error
 from scripts.mcp_benchmark.runner import Turn, run_episode
 from scripts.mcp_benchmark.snapshot import diff, normalize
@@ -92,7 +93,8 @@ def test_simulated_user_clarifies_an_open_choice_and_stops_after_completion(tmp_
             "expect": {"max_calls": 0, "state": {"created": [{"entity": "habit_tick", "fields": {"sessions": 2}}]}}}
     done = {"habit_tick": {"2": {"series_id": 2, "sessions": 2}}}
     snapshots = iter([{}, done if completed_on_first_turn else {}, done])
-    env = SimpleNamespace(now=ANCHOR.instant, proxy=SimpleNamespace(turn=0), calls=[], snapshot=lambda: next(snapshots))
+    env = SimpleNamespace(now=ANCHOR.instant, proxy=SimpleNamespace(turn=0), calls=[], snapshot=lambda: next(snapshots),
+                          backend_elapsed=lambda: 0.0)
     monkeypatch.setattr("scripts.mcp_benchmark.runner.CaseEnvironment", lambda *args, **kwargs: nullcontext(env))
     first = "Habit counted. Log time too?" if completed_on_first_turn else "Count the habit or log time?"
     replies = iter([first, "Counted it."])
@@ -102,3 +104,26 @@ def test_simulated_user_clarifies_an_open_choice_and_stops_after_completion(tmp_
     assert result["passed"] and not result["soft"]["auto_confirmed"]
     assert result["user_turns"][0].endswith("I practiced twice on Wednesday 2 December.")
     assert result["user_turns"][1:] == ([] if completed_on_first_turn else ["Count the habit."])
+
+
+def test_backdated_switch_uses_elapsed_backend_time_after_host_sleep(tmp_path, monkeypatch):
+    start = dt.datetime.fromisoformat("2026-12-02T10:30:03+08:00")
+    case = {"id": "switch", "family": "tracking", "split": "dev", "category": "write",
+            "turns": ["Switch to the checkout bug starting ten minutes ago."],
+            "expect": {"max_calls": 1, "state": {"created": [{"entity": "actual_block", "fields": {
+                "start_at": {"$instant": "{now-10m}", "tolerance_minutes": 3}}}]}}}
+    seen = dt.datetime.fromisoformat("2026-12-02T10:46:13+08:00")
+    applied = seen - dt.timedelta(minutes=10)
+    end = dt.datetime.fromisoformat("2026-12-02T02:46:22+00:00")
+    template = SimpleNamespace(anchor=ANCHOR, ids=IDS)
+    env = CaseEnvironment(template)
+    env.now = start
+    env.proxy = SimpleNamespace(turn=0, calls=[])
+    snapshots = iter([{}, {"actual_block": {"1": {"start_at": applied.isoformat()}}}])
+    monkeypatch.setattr(env, "snapshot", lambda: next(snapshots))
+    monkeypatch.setattr(env, "api", lambda method, path: {"server_at": end.isoformat()})
+    monkeypatch.setattr("scripts.mcp_benchmark.runner.CaseEnvironment", lambda *args, **kwargs: nullcontext(env))
+    agent = SimpleNamespace(send=lambda text, deadline: Turn(text="Switched tracking."))
+    result = run_episode(case, 0, lambda *args: agent, template, set(), tmp_path)
+    assert result["passed"], result["failures"]
+    assert result["backend_clock"]["elapsed_seconds"] == 979

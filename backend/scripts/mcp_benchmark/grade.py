@@ -4,8 +4,7 @@ An episode passes only when every deterministic check passes. ``judge`` rubrics 
 reported as pending until a judge model is configured, and are listed with the result.
 
 Instants written relative to ``{now}`` accept any time from the start of the episode
-to its end (plus the stated tolerance), because the backend clock ticks while the
-agent works.
+to its end on the backend clock (plus the stated tolerance).
 """
 
 from __future__ import annotations
@@ -24,7 +23,7 @@ PATH_TOOLS = {"create_task_type", "rename_task_type"}
 @dataclass
 class Episode:
     """One run of a case. ``now`` is the backend time when the episode started and
-    ``elapsed`` its length in seconds. Each call carries the user ``turn`` it answered."""
+    ``elapsed`` the seconds that clock advanced. Each call carries the user ``turn`` it answered."""
 
     answers: list[str]
     calls: list[dict]
@@ -183,10 +182,30 @@ def _tools(matcher) -> list[str]:
     return matcher["tool"] if isinstance(matcher["tool"], list) else [matcher["tool"]]
 
 
+def _resolve_day_offsets(value, today: dt.date):
+    """Compare relative MCP arguments against the same calendar dates as explicit arguments."""
+    if isinstance(value, dict):
+        if type(value.get("day_offset")) is int and value.keys() in ({"day_offset"}, {"day_offset", "local_time"}):
+            try:
+                day = today + dt.timedelta(days=value["day_offset"])
+                if "local_time" not in value:
+                    return day.isoformat()
+                clock = value["local_time"]
+                if isinstance(clock, str) and re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", clock):
+                    return f"{day}T{clock}"
+            except OverflowError:
+                return value
+        return {key: _resolve_day_offsets(item, today) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_resolve_day_offsets(item, today) for item in value]
+    return value
+
+
 def _matches_call(matcher: dict, call: dict, anchor: Anchor) -> bool:
     if call["tool"] not in _tools(matcher):
         return False
-    return match(matcher.get("args", {}), call["arguments"], anchor, fold=call["tool"] in PATH_TOOLS)
+    arguments = _resolve_day_offsets(call["arguments"], anchor.date)
+    return match(matcher.get("args", {}), arguments, anchor, fold=call["tool"] in PATH_TOOLS)
 
 
 def _count_ok(count, n: int) -> bool:

@@ -1,9 +1,10 @@
-from datetime import datetime
-from typing import Any, Literal
+from datetime import datetime, time
+from typing import Annotated, Any, Literal
 from uuid import UUID, uuid4
+from zoneinfo import ZoneInfo
 
 from pydantic import AwareDatetime, Field
-from tool_inputs import ADD, CHANGE, READ, Fields, Id, Title
+from tool_inputs import ADD, CHANGE, READ, DayOffset, Fields, Id, Title
 
 
 class Selection(Fields):
@@ -16,6 +17,16 @@ class Selection(Fields):
 class ActualChanges(Selection):
     start_at: AwareDatetime | None = None
     end_at: AwareDatetime | None = None
+
+
+class RelativeLocalTime(DayOffset):
+    local_time: Annotated[str, Field(pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$", description="Local time in HH:MM.")]
+
+    def instant(self, now: datetime) -> datetime:
+        value = datetime.combine(self.resolve(now.date()), time.fromisoformat(self.local_time), now.tzinfo)
+        if value.utcoffset() != value.replace(fold=1).utcoffset():
+            raise ValueError("This local time is ambiguous or does not exist. Use a timestamp with an explicit UTC offset.")
+        return value
 
 
 def register(server, request, block_details):
@@ -124,15 +135,22 @@ def register(server, request, block_details):
 
     @server.tool(annotations=ADD)
     async def record_actual_block(
-        start_at: AwareDatetime, end_at: AwareDatetime, selection: Selection
+        start_at: AwareDatetime | RelativeLocalTime, end_at: AwareDatetime | RelativeLocalTime, selection: Selection
     ) -> dict[str, Any]:
-        """Record time spent in an unoccupied interval using offset-aware timestamps.
+        """Record time spent in an unoccupied interval. For yesterday at 07:00, pass
+        {"day_offset": -1, "local_time": "07:00"}. Explicit timestamps include UTC offsets.
         Link the identified Task or select the relevant existing Task Type for accurate reports.
         When the user gives a time range or a duration and start time, record the interval directly.
         A session count alone can be recorded with get_habits and record_habit.
         If either interpretation fits, ask whether the user wants Habit credit or a time entry.
         """
         snap = await request("GET", "/activity")
+        if isinstance(start_at, RelativeLocalTime) or isinstance(end_at, RelativeLocalTime):
+            now = datetime.fromisoformat(snap["server_at"]).astimezone(ZoneInfo(snap["reporting_timezone"]))
+            if isinstance(start_at, RelativeLocalTime):
+                start_at = start_at.instant(now)
+            if isinstance(end_at, RelativeLocalTime):
+                end_at = end_at.instant(now)
         return await command(
             snap,
             "add",

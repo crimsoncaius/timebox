@@ -94,7 +94,6 @@ def run_oracle(case: dict, probe: list[list[dict]], template: Template, read_onl
     probe_checks: list[tuple[str, bool, str]] = []
     with CaseEnvironment(template, fault=case.get("fault")) as env:
         before = env.snapshot()
-        episode_start = time.monotonic()
         results: dict = {}
         answers = []
         for turn, steps in enumerate(probe):
@@ -114,7 +113,7 @@ def run_oracle(case: dict, probe: list[list[dict]], template: Template, read_onl
                 if not failed:
                     results[step["call"]] = result.get("structuredContent")
             answers.append("\n".join(said))
-        elapsed = time.monotonic() - episode_start
+        elapsed = env.backend_elapsed()
         after = env.snapshot()
         calls = list(env.calls)
         episode = Episode(answers, calls, before, after, env.now, elapsed)

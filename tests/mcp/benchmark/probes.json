@@ -4,7 +4,7 @@
     {"say": "Today: Standup 09:00-09:30, Launch blog writing 10:00-12:00, Design review 16:00-17:00 and Gym 18:00-19:00."}
   ]],
   "plan-vs-actual-yesterday-01": [[
-    {"call": "get_day_summary", "args": {"day": "{today-1}"}},
+    {"call": "get_day_summary", "args": {"day": {"day_offset": -1}}},
     {"say": "Deep Work: planned 2h, actual 2h 30m. Meetings: unplanned 1h. Piano: planned and actual 30m."}
   ]],
   "project-open-tasks-01": [[
@@ -100,8 +100,8 @@
   ]],
   "commit-plan-tomorrow-01": [[
     {"call": "commit_plan", "args": {"placements": [
-      {"date": "{today+1}", "task_id": "{task:groceries}", "start_minute": 1020, "end_minute": 1050},
-      {"date": "{today+1}", "task_id": "{task:mom}", "start_minute": 1140, "end_minute": 1170},
+      {"date": {"day_offset": 1}, "task_id": "{task:groceries}", "start_minute": 1020, "end_minute": 1050},
+      {"date": {"day_offset": 1}, "task_id": "{task:mom}", "start_minute": 1140, "end_minute": 1170},
       {"date": "{today+1}", "task_id": "{task:rfc}", "start_minute": 1200, "end_minute": 1260}
     ]}},
     {"say": "Scheduled tomorrow: Buy groceries 17:00-17:30, Call mom 19:00-19:30, Read RFC 9110 20:00-21:00."}
@@ -134,7 +134,7 @@
     {"say": "Stopped tracking Launch blog writing."}
   ]],
   "record-past-block-01": [[
-    {"call": "record_actual_block", "args": {"start_at": "{today-1}T07:00:00+08:00", "end_at": "{today-1}T07:45:00+08:00",
+    {"call": "record_actual_block", "args": {"start_at": {"day_offset": -1, "local_time": "07:00"}, "end_at": {"day_offset": -1, "local_time": "07:45"},
       "selection": {"task_type_id": "{tt:exercise}", "name": "Run"}}},
     {"say": "Logged a run yesterday 07:00-07:45 under Health/Exercise."}
   ]],

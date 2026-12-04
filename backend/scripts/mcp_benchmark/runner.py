@@ -235,7 +235,6 @@ def run_episode(case: dict, trial: int, make_agent: AgentFactory, template: Temp
     bypass: list[str] = []
     timed_out = confirmed = clarified = False
     with CaseEnvironment(template, fault=case.get("fault"), call_limit=CALL_LIMIT, logs=run_dir / "logs") as env:
-        clock = time.monotonic()
         before = env.snapshot()
         agent = make_agent(case, env, transcript)
         deadline = time.monotonic() + EPISODE_SECONDS
@@ -255,7 +254,7 @@ def run_episode(case: dict, trial: int, make_agent: AgentFactory, template: Temp
                     and case["expect"]["state"] != "unchanged"
                     and "?" in reply.text):
                 current = Grade(case["id"])
-                expected = resolve_expectations(case, template.anchor, template.ids, env.now, time.monotonic() - clock)
+                expected = resolve_expectations(case, template.anchor, template.ids, env.now, env.backend_elapsed())
                 grade_state(expected["state"], before, env.snapshot(), template.anchor, current)
                 if not current.passed:
                     clarification = case.get("clarification")
@@ -265,7 +264,7 @@ def run_episode(case: dict, trial: int, make_agent: AgentFactory, template: Temp
                     else:
                         script.append(CONFIRM)
                         confirmed = True
-        elapsed = time.monotonic() - clock
+        elapsed = env.backend_elapsed()
         after = env.snapshot()
         calls = list(env.calls)
         now = env.now
@@ -278,6 +277,7 @@ def run_episode(case: dict, trial: int, make_agent: AgentFactory, template: Temp
     record.update(
         passed=g.passed, failures=g.failures, pending=g.pending, soft=g.soft, answers=answers,
         user_turns=script[:len(answers)], seconds=round(time.monotonic() - started, 1), usage=usage,
+        backend_clock={"started_at": now.isoformat(), "elapsed_seconds": elapsed},
         calls=[{"turn": c.get("turn"), "tool": c["tool"], "arguments": c["arguments"],
                 "error": bool((c.get("result") or {}).get("isError")), "fault": c.get("fault")} for c in calls],
     )

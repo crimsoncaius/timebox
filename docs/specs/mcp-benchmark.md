@@ -109,7 +109,8 @@ An episode **passes** only when every hard check passes. The grader is [`grade.p
    - `recovery` checks that a read happens between a failed write and any retry.
    - `max_calls` caps total calls.
    - `prefer` is reported but not graded.
-   - Instants written relative to `{now}` accept any time from the start of the episode to its end, plus the stated tolerance, because the backend clock ticks while the agent works.
+   - Instants written relative to `{now}` accept any time from the start of the episode to its end on the same backend clock, plus the stated tolerance. The runner records that clock window separately from host execution time because the simulated server clock advances during host sleep.
+   - For date arguments, the grader resolves MCP day offsets against the fixture date and compares them to the same expected dates as ISO inputs. Final-state checks still verify the server applied the requested dates and times.
 3. **Answer.** `includes` and `excludes` are case-insensitive regexes. `$date`, `$time` and `$duration` matchers accept equivalent wordings:
    - `$date` accepts ISO dates, "4 December", "Dec 4th" and dates inside lists such as "November 10, 12 and 20".
    - `$time` accepts 24-hour times and 12-hour times with am or pm, including a range whose suffix comes at the end ("6:00–7:00 PM" starts at 18:00). A 12-hour time with no am or pm does not match.

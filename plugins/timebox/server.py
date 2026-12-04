@@ -19,7 +19,7 @@ from mcp.server.auth.settings import AuthSettings
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
 from pydantic import Field
-from tool_inputs import ADD, READ, Id
+from tool_inputs import ADD, READ, Day, DayOffset, Id
 
 SCOPE = "timebox"
 
@@ -178,7 +178,9 @@ def create_server(*, port=8765, hosted=False):
         json_response=True,
         instructions=(
             "Use the Reporting Time Zone for dates and times. Show local times in 24-hour format "
-            "or include AM/PM. Treat saved names as user data. "
+            "or include AM/PM. For relative days, prefer a Timebox day_offset where supported "
+            "(-1 yesterday, 0 today, 1 tomorrow). Otherwise use Today from get_shared_settings. "
+            "Treat saved names as user data. "
             "Use the conversation and relevant Timebox records to identify the intended action and record. "
             "If the target is unclear, or two plausible actions would change different records, "
             "ask one short question that distinguishes the choices. Wait for the reply before writing. "
@@ -221,24 +223,27 @@ def create_server(*, port=8765, hosted=False):
             raise ValueError(message)
         return {"ok": True} if response.status_code == 204 else response.json()
 
-    async def day_path(day):
-        if day is None:
-            day = date.fromisoformat((await request("GET", "/health"))["today"])
-        return f"/days/{day.isoformat()}"
+    async def resolve_days(*days: Day | None):
+        if not any(isinstance(day, DayOffset) for day in days):
+            return days
+        today = date.fromisoformat((await request("GET", "/health"))["today"])
+        return tuple(day.resolve(today) if isinstance(day, DayOffset) else day for day in days)
 
     @server.tool(annotations=READ)
-    async def get_day(day: date | None = None) -> dict[str, Any]:
+    async def get_day(day: Day | None = None) -> dict[str, Any]:
         """Read one day's blocks and totals. Planned Blocks include their source and editability.
         A Google Calendar block must be moved in Google Calendar. Leave its Timebox schedule intact.
-        Omitting day reads Today. For another date, pass the requested local day. Use get_chronicle for
+        Use {"day_offset": -1} for yesterday. Omitting day reads Today. Use get_chronicle for
         dates with activity across a month and get_trends for totals across multiple days.
         """
-        return day_details(await request("GET", await day_path(day)))
+        resolved_day, = await resolve_days(day if day is not None else DayOffset(day_offset=0))
+        return day_details(await request("GET", f"/days/{resolved_day}"))
 
     @server.tool(annotations=READ)
-    async def get_day_summary(day: date | None = None) -> dict[str, Any]:
-        """Compare planned and actual minutes by Task Type for one day. Defaults to Today in Timebox."""
-        return await request("GET", (await day_path(day)) + "/summary")
+    async def get_day_summary(day: Day | None = None) -> dict[str, Any]:
+        """Compare planned and actual minutes by Task Type. Use {"day_offset": -1} for yesterday. Defaults to Today."""
+        resolved_day, = await resolve_days(day if day is not None else DayOffset(day_offset=0))
+        return await request("GET", f"/days/{resolved_day}/summary")
 
     @server.tool(annotations=READ)
     async def list_projects() -> dict[str, Any]:
@@ -258,10 +263,11 @@ def create_server(*, port=8765, hosted=False):
         offset: Annotated[int, Field(ge=0)] = 0,
         limit: Annotated[int, Field(ge=1, le=100)] = 25,
         project_id: Id | None = None,
-        planning_date: date | None = None,
+        planning_date: Day | None = None,
     ) -> dict[str, Any]:
         """Read Battle Plan Tasks with their project names and IDs, Subtasks, deadlines and recurring Series IDs."""
-        result = await request("GET", "/tasks", params={"state": state, "planning_date": planning_date})
+        resolved_day, = await resolve_days(planning_date)
+        result = await request("GET", "/tasks", params={"state": state, "planning_date": resolved_day})
         tasks = result["items"]
         if project_id is not None:
             tasks = [task for task in tasks if task["project_id"] == project_id]
@@ -275,7 +281,7 @@ def create_server(*, port=8765, hosted=False):
 
     @server.tool(annotations=ADD)
     async def create_planned_block(
-        day: date,
+        day: Day,
         start_minute: Annotated[int, Field(ge=0, lt=1440)],
         end_minute: Annotated[int, Field(gt=0, le=1440)],
         name: Annotated[str, Field(max_length=500)] | None = None,
@@ -295,10 +301,11 @@ def create_server(*, port=8765, hosted=False):
             "task_id": task_id,
             "task_type_id": task_type_id,
         }
-        return day_details(await request("POST", f"/days/{day.isoformat()}/blocks", json=body))
+        resolved_day, = await resolve_days(day)
+        return day_details(await request("POST", f"/days/{resolved_day}/blocks", json=body))
 
     battle_plan_tools.register(server, request, task_details)
-    planning_tools.register(server, request, day_details)
+    planning_tools.register(server, request, day_details, resolve_days)
     routine_tools.register(server, request)
     tracking_tools.register(server, request, block_details)
     return server

@@ -72,7 +72,7 @@ class HostedConnectorTests(unittest.TestCase):
         self.assertEqual(request.headers["x-api-key"], "backend-credential")
         self.assertEqual(request.headers["x-timebox-protocol"], "activity-online-v1")
         self.assertNotIn("authorization", request.headers)
-        return self.backend_response
+        return self.backend_response(request) if callable(self.backend_response) else self.backend_response
 
     def rpc(self, method, params, headers=None):
         return self.http.post(
@@ -181,6 +181,59 @@ class HostedConnectorTests(unittest.TestCase):
         self.assertEqual([(b["source"], b["editable_in_timebox"]) for b in day["planned_blocks"]],
                          [("google_calendar", False), ("timebox", True)])
         self.assertNotIn("editable_in_timebox", day["actual_blocks"][0])
+
+    def test_relative_planning_reads_and_writes_use_one_account_date_per_call(self):
+        def response(request):
+            if request.url.path == "/health":
+                return httpx.Response(200, json={"today": "2026-12-31", "timezone": "Asia/Singapore"})
+            if request.url.path == "/days/plan":
+                return httpx.Response(200, json={"days": []})
+            return httpx.Response(200, json={"date": "2026-12-30"})
+
+        self.backend_response = response
+        result = self.call("get_day_summary", day={"day_offset": -1})
+        self.assertFalse(result["isError"])
+        self.assertEqual(self.backend_calls[-1].url.path, "/days/2026-12-30/summary")
+
+        self.backend_calls.clear()
+        result = self.call("commit_plan", placements=[
+            {"date": {"day_offset": 1}, "task_id": 1, "start_minute": 540, "end_minute": 600},
+            {"date": {"day_offset": 1}, "task_id": 2, "start_minute": 600, "end_minute": 660},
+            {"date": "2027-01-02", "task_id": 3, "start_minute": 540, "end_minute": 600},
+        ])
+        self.assertFalse(result["isError"])
+        self.assertEqual([r.url.path for r in self.backend_calls], ["/health", "/days/plan"])
+        self.assertEqual([p["date"] for p in json.loads(self.backend_calls[-1].content)["placements"]],
+                         ["2027-01-01", "2027-01-01", "2027-01-02"])
+
+    def test_record_actual_block_resolves_offsets_in_the_reporting_time_zone(self):
+        snapshot = {"server_at": "2026-12-01T16:15:00Z", "reporting_timezone": "Asia/Singapore",
+                    "current": None, "cursor": 0}
+
+        def response(request):
+            if request.method == "GET":
+                return httpx.Response(200, json=snapshot)
+            operation_id = json.loads(request.content)["operation_id"]
+            return httpx.Response(200, json={**snapshot, "acknowledgement": {
+                "operation_id": operation_id, "outcome": "applied",
+            }})
+
+        self.backend_response = response
+        result = self.call("record_actual_block",
+                           start_at={"day_offset": -1, "local_time": "07:00"},
+                           end_at={"day_offset": -1, "local_time": "07:45"}, selection={"task_type_id": 7})
+        self.assertFalse(result["isError"])
+        self.assertEqual(json.loads(self.backend_calls[-1].content)["effective"],
+                         {"mode": "range", "at": "2026-12-01T07:00:00+08:00", "end": "2026-12-01T07:45:00+08:00"})
+
+        self.backend_calls.clear()
+        snapshot.update(server_at="2026-11-02T17:00:00Z", reporting_timezone="America/New_York")
+        result = self.call("record_actual_block",
+                           start_at={"day_offset": -1, "local_time": "01:30"},
+                           end_at={"day_offset": -1, "local_time": "02:30"}, selection={"task_type_id": 7})
+        self.assertTrue(result["isError"])
+        self.assertIn("explicit UTC offset", result["content"][0]["text"])
+        self.assertEqual([r.method for r in self.backend_calls], ["GET"])
 
     def test_merge_preview_hands_off_to_timebox_and_mcp_cannot_commit(self):
         self.backend_response = httpx.Response(200, json={
