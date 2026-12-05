@@ -9,6 +9,7 @@ import { formatMinuteLabel24, zonedLocalDateTimeToIso } from '../lib/time'
 import { TaskTypePathCombobox } from './TaskTypePathCombobox'
 import { Link } from 'react-router-dom'
 import { errorMessage } from '../lib/errors'
+import { GoogleEventMove } from '../features/calendar/GoogleEventMove'
 
 export type TimeBlockInspectorVariant = 'rail' | 'sheet'
 
@@ -44,6 +45,7 @@ function LegacyTimeBlockInspectorContent({
   onCreateTaskTypePath,
   onDirtyChange,
   onBusyChange,
+  onCalendarChanged,
 }: {
   block: TimeBlock | null
   draft: BlockDraftPlacement | null
@@ -59,6 +61,7 @@ function LegacyTimeBlockInspectorContent({
   onCreateTaskTypePath: (path: string) => Promise<TaskType>
   onDirtyChange?: (dirty: boolean) => void
   onBusyChange?: (busy: boolean) => void
+  onCalendarChanged?: (message?: string) => void
 }) {
   const [taskTypeId, setTaskTypeId] = useState(() => block?.task_type_id ?? draft?.task_type_id ?? 0)
   const [name, setName] = useState(() => block?.name ?? '')
@@ -376,6 +379,7 @@ function LegacyTimeBlockInspectorContent({
 
       {block?.start_at && block.end_at && <p className="text-sm">{new Date(block.start_at).toLocaleString(undefined, { timeZone: day.meta.timezone })} – {new Date(block.end_at).toLocaleString(undefined, { timeZone: day.meta.timezone })}</p>}
       {block?.google_calendar ? <p className="text-sm">Google Calendar · {block.google_calendar.calendar_id} {block.google_calendar.url && <a className="underline" href={block.google_calendar.url} target="_blank" rel="noreferrer">Open source event</a>}</p> : block && <BlockTimeFields key={`${block.lane}-${block.id}-${block.start_minute}-${block.end_minute}`} block={block} onSave={onSave} />}
+      {block?.google_calendar && onCalendarChanged && <GoogleEventMove block={block} zone={day.meta.timezone} onChanged={onCalendarChanged} />}
 
       {!isCreateMode && block && !block.google_calendar && <ContextualHelp title="Adjust block time">Drag the block edges on the timeline to adjust.</ContextualHelp>}
       {/* Helper text */}

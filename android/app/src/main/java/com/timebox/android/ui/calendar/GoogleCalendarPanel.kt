@@ -125,12 +125,12 @@ fun GoogleCalendarPanel(date: String? = null, onChanged: () -> Unit = {}) {
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
-    fun connect() {
+    fun connect(enableMoves: Boolean = false) {
         if (operation != null) return
         scope.launch {
             operation = "Opening Google…"; error = null
             try {
-                val result = repository.googleCalendarAction("connect")
+                val result = repository.googleCalendarAction("connect", moves = true.takeIf { enableMoves })
                 context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(result.s("url"))))
                 awaitingGoogle = true
             } catch (e: CancellationException) { throw e }
@@ -152,7 +152,7 @@ fun GoogleCalendarPanel(date: String? = null, onChanged: () -> Unit = {}) {
             GoogleCalendarSettings(
                 state = current, busy = operation, loadError = loadError, actionError = error,
                 awaitingGoogle = awaitingGoogle, selected = selected, onSelect = { selected = it },
-                onConnect = ::connect, onRefresh = { retry(true) }, onRetry = { retry() },
+                onConnect = { connect() }, onEnableMoves = { connect(true) }, onRefresh = { retry(true) }, onRetry = { retry() },
                 onReview = { action(command("select") { put("selected", JsonArray((selected ?: current?.strings("selected").orEmpty()).map(::JsonPrimitive))) }) },
                 onDisconnect = { action(command("disconnect")) }, onForget = { action(command("forget")) },
                 onDismissError = { error = null },
@@ -191,7 +191,7 @@ fun GoogleCalendarPanel(date: String? = null, onChanged: () -> Unit = {}) {
 }
 
 @Composable
-private fun CalendarDialog(onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+internal fun CalendarDialog(onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
     Dialog(onDismissRequest = onDismiss) { Surface(shape = MaterialTheme.shapes.large) {
         Column(Modifier.fillMaxWidth().heightIn(max = 640.dp).verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp), content = content)
     } }

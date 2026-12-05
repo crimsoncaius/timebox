@@ -22,6 +22,7 @@ from app.services import (
     assistant_plan_changes,
     assistant_taxonomy_changes,
     google_calendar,
+    google_calendar_move,
 )
 from app.services.assistant_limits import TASK_ADMISSION_SECONDS, TASK_PROPOSAL_SECONDS
 from app.services.assistant_task_operations import gate
@@ -174,6 +175,21 @@ def confirm(proposal_id, protocol, *, dismiss=False):
                 return False
 
         action = row.command["action"]
+        if action == "move_planned_block" and google_calendar.linked(db, row.command["block_id"]):
+            try:
+                review = prepare(db, row.command, now)
+            except ValueError as exc:
+                row.receipt = result(row, "stale", str(exc))
+                return row.receipt
+            if google_calendar.digest(review.guard) != row.guard:
+                row.receipt = result(row, "stale", google_calendar_move.STALE)
+                return row.receipt
+            expires = dt.datetime.fromisoformat(row.proposal["expires_at"])
+            state, message = google_calendar_move.confirm(db, review.guard, expires=expires)
+            receipt = result(row, state, message, utc_now().isoformat() if state == "applied" else None)
+            if state != "pending":
+                row.receipt = receipt
+            return receipt
         unchanged = verify(now)
         if unchanged and action in {"resolve_calendar_conflict", "refresh_calendar"}:
             settings, _ = assistant_calendar.require_connection(db)

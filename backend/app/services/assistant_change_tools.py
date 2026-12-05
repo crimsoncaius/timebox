@@ -24,7 +24,7 @@ Use move_planned_block to preserve duration. edit_planned_block changes only spe
 Use append_note when asked to add to the note and note when asked to replace or clear it. Preserve new note wording verbatim.
 Omit fields the user did not mention. Only read existing notes on explicit request.
 For make_room, use the fresh calendar read; get a decision for each blocking Planned Block or competing occurrence before proposing.
-Do not move Google-linked blocks locally. Leaving out a future Google-linked block excludes that occurrence at its current interval.
+Use move_planned_block for a requested Google-linked move. The proposal checks eligibility and requires online confirmation to update the source event in Google Calendar. If event moves require consent, direct the user to Google Calendar in Timebox Settings. Leaving out a future Google-linked block excludes that occurrence at its current interval.
 Projects are flat. Reparent a Task Type by renaming to the full destination path. An existing destination requires explicit intent to merge permanently.
 For Task Type deletion, ask how to handle referencing Blocks, and whether referencing Tasks and series should become Unset.
 A valid proposal only offers online confirmation. Never claim success unless planning_outcomes_v1 has an applied receipt.

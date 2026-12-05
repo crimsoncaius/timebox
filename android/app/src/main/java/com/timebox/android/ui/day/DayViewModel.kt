@@ -269,6 +269,11 @@ class DayViewModel(
         _state.update { it.copy(draft = null, selectedBlockId = null) }
     }
 
+    fun googleMoveChanged(message: String?) {
+        _state.update { it.copy(message = message) }
+        load(showSpinner = false)
+    }
+
     fun load(date: LocalDate = _state.value.date, showSpinner: Boolean = true) {
         val requestVersion = nextRequestVersion(date)
         _state.update { state ->

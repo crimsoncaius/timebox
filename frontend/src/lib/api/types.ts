@@ -134,7 +134,7 @@ export type BattleTaskWrite = {
 }
 
 export interface TimeBlock {
-  google_calendar?: { id: string; url: string | null; calendar_id: string | null; frozen: boolean } | null
+  google_calendar?: { id: string; url: string | null; calendar_id: string | null; frozen: boolean; move?: 'ready' | 'needs_consent' | 'unavailable' } | null
   start_position?: number | null
   end_position?: number | null
   duration_minutes?: number | null

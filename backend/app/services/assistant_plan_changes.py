@@ -147,7 +147,19 @@ def prepare(db, command, now, *, apply=False):
             if apply:
                 day.delete_time_block(db, block.day, block.id)
             return ChangeReview(title, details, "Leave out meeting" if future_import else "Delete Planned Block", [zone, current])
-        if source and (action == "move_planned_block" or "date" in command or {"start_minute", "end_minute", "name"} & data.keys()):
+        if source and action == "move_planned_block":
+            from app.services import google_calendar_move
+
+            original = old_a.astimezone(timezone)
+            date = dt.date.fromisoformat(command["date"]) if "date" in command else original.date()
+            minute = command.get("start_minute")
+            if minute is None:
+                start = local_minute(date, original.hour * 60 + original.minute, timezone)
+                start += dt.timedelta(seconds=original.second, microseconds=original.microsecond)
+            else:
+                start = local_minute(date, minute, timezone)
+            return google_calendar_move.prepare(db, block, source, start, now)
+        if source and ("date" in command or {"start_minute", "end_minute", "name"} & data.keys()):
             raise ValueError("Change Google meeting names and times in Google Calendar")
     else:
         current = None

@@ -56,9 +56,26 @@ Design agreement for [#321](https://github.com/crimsoncaius/timebox/issues/321) 
 35. Forget retained Google import data requires disconnection. When connected, offer a combined Disconnect and forget flow with one impact preview, preventing active sync from restoring forgotten data. Reconnection starts fresh except for minimal historical identity protection.
 36. Pending and excluded occurrence details allow editing Task Type, Supporting Note, and Task linkage independently of placement or Include again. Choices persist for later placement; metadata editing itself creates no Planned Block or recorded activity.
 
+## Confirmed event moves from Timebox
+
+Day on web and Android and the Assistant can move a future Google-linked
+Planned Block after explicit online confirmation. The preferred source copy must
+be the organizer's copy on a calendar owned by the connected Google account.
+Review the old and new intervals in the Reporting Time Zone. A move preserves
+duration, updates a single occurrence, and asks Google to notify any guests.
+Choose an unoccupied slot in Timebox before confirming. The connection initially
+uses read-only consent. Enabling moves requires the additional Google grant
+described in [the setup guide](../google-calendar-setup.md).
+
+Google remains authoritative. Timebox updates the original event, including
+its version in the request, and reconciles Google's response into the existing
+Planned Block. If Google changed the event first, Timebox shows the latest state
+and requires a new review. Permission and connection failures retain the
+existing plan until a successful read establishes Google's current schedule.
+
 ## Existing constraints
 
-The integration is one way, Google to Timebox. Imported blocks appear in the existing planned lane and obey the no-overlap rule. Import creates no Actual Blocks, Battle Plan Tasks, or Task Completion. Web and Android share the backend behavior.
+Imported blocks appear in the existing planned lane and obey the no-overlap rule. Import creates no Actual Blocks, Battle Plan Tasks, or Task Completion. Web and Android share the backend behavior.
 
 Every Day already spans midnight to midnight (ADR-0020); there is no configurable visible-day-window policy to settle. Exact intervals already support Planned Blocks crossing midnight (ADR-0019).
 

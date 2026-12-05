@@ -49,6 +49,7 @@ internal fun GoogleCalendarSettings(
     selected: List<String>?,
     onSelect: (List<String>) -> Unit,
     onConnect: () -> Unit,
+    onEnableMoves: () -> Unit = {},
     onRefresh: () -> Unit,
     onRetry: () -> Unit,
     onReview: () -> Unit,
@@ -142,6 +143,13 @@ internal fun GoogleCalendarSettings(
             }
         }
         if (connected && configured) {
+            if (state?.b("moves_enabled") == true) {
+                CalendarHelp("Google event moves enabled")
+            } else {
+                TextButton(onClick = onEnableMoves, enabled = enabled && loadError == null && !awaitingGoogle) {
+                    Text("Enable Google event moves")
+                }
+            }
             HorizontalDivider(color = colors.hairline)
             Row(
                 Modifier.fillMaxWidth().heightIn(min = 48.dp)

@@ -198,6 +198,11 @@ private fun NavGraphBuilder.dayRoute(dependencies: TimeboxNavigationDependencies
                     onCreateDraft = dayViewModel::createTasklessPlannedDraft,
                     onPlannedTimesInput = dayViewModel::onTimesInput,
                     onSavePlanned = dayViewModel::saveSelected,
+                    onGoogleMoveChanged = dayViewModel::googleMoveChanged,
+                    onOpenGoogleSettings = {
+                        dayViewModel.closeSheet()
+                        navController.navigate(AppRoutes.Settings)
+                    },
                     onDeleteSelected = dayViewModel::deleteSelected,
                     onRecordPlanned = dayViewModel::recordPlanned,
                     onCancelRecording = dayViewModel::cancelRecordingPreview,

@@ -26,7 +26,13 @@ data class LinkedTaskDto(
 )
 
 @Serializable
-data class GoogleBlockDto(val id: String, val url: String? = null, @SerialName("calendar_id") val calendarId: String? = null, val frozen: Boolean = false)
+data class GoogleBlockDto(
+    val id: String,
+    val url: String? = null,
+    @SerialName("calendar_id") val calendarId: String? = null,
+    val frozen: Boolean = false,
+    val move: String? = null,
+)
 
 @Serializable
 data class TimeBlockDto(
