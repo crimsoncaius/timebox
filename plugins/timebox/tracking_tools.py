@@ -9,9 +9,10 @@ from tool_inputs import ADD, CHANGE, READ, DayOffset, Fields, Id, Title
 
 class Selection(Fields):
     task_type_id: Id | None = Field(default=None, description="ID of the existing category for this activity. "
-                                    "Use the matching Task Type from past records or the user's routines.")
+                                    "Look it up with list_task_types unless a past record or routine already shows it.")
     task_id: Id | None = Field(default=None, description="Link an identified Battle Plan Task by its ID.")
-    name: Title | None = Field(default=None, description="Optional block name. A name alone leaves the time unclassified.")
+    name: Title | None = Field(default=None, description="Optional block name. A name alone records the time under "
+                               "'unspecified'; unless the user wants no category, also pass task_type_id or task_id.")
 
 
 class ActualChanges(Selection):
@@ -29,17 +30,26 @@ class RelativeLocalTime(DayOffset):
         return value
 
 
+def overlaps(records, start, end):
+    """Recorded Actual Blocks that share time with [start, end), by the backend's rule."""
+    return [
+        row for row in records
+        if datetime.fromisoformat(row["start_at"]) < end
+        and (row["end_at"] is None or start < datetime.fromisoformat(row["end_at"]))
+    ]
+
+
 def register(server, request, block_details):
     def summary(snapshot):
         current = snapshot["current"]
         return {
-            "current": block_details(current) if current else None,
+            "current": block_details(current, snapshot["reporting_timezone"]) if current else None,
             "cursor": snapshot["cursor"],
             "server_at": snapshot["server_at"],
             "timezone": snapshot["reporting_timezone"],
         }
 
-    async def command(snapshot, kind, effective, **fields):
+    async def submit(snapshot, kind, effective, **fields):
         # The cursor advances on every accepted command. Concurrent MCP submissions
         # from the same snapshot contend for one sequence rather than applying twice.
         server_at = snapshot["server_at"]
@@ -59,13 +69,30 @@ def register(server, request, block_details):
         ack = result["acknowledgement"]
         if not ack or ack["operation_id"] != operation_id or ack["outcome"] != "applied":
             raise ValueError("The activity change was not applied. Read the current state before retrying.")
-        return {**summary(result), "acknowledgement": ack}
+        return result
+
+    async def command(snapshot, kind, effective, **fields):
+        result = await submit(snapshot, kind, effective, **fields)
+        return {**summary(result), "acknowledgement": result["acknowledgement"]}
 
     @server.tool(annotations=READ)
     async def get_shared_settings() -> dict[str, Any]:
-        """Read the shared Reporting Time Zone and Today."""
+        """Read the shared Reporting Time Zone, Today, and whether Google Calendar is connected and syncing.
+        Timebox syncs Google Calendar itself; these tools cannot import or refresh it.
+        """
         result = await request("GET", "/health")
-        return {"reporting_timezone": result["timezone"], "today": result["today"]}
+        settings = {"reporting_timezone": result["timezone"], "today": result["today"]}
+        try:  # Older backends lack the status route; the settings stay readable without it.
+            calendar = await request("GET", "/google-calendar/status")
+            settings["google_calendar"] = {
+                "connected": calendar["connected"],
+                "last_synced_at": calendar["last_success"],
+                "error": calendar["error"],
+                "sync": "Automatic in the Timebox app. Not available through these tools.",
+            }
+        except (ValueError, KeyError, TypeError):
+            pass
+        return settings
 
     @server.tool(annotations=CHANGE)
     async def set_reporting_timezone(timezone: str) -> dict[str, Any]:
@@ -135,11 +162,16 @@ def register(server, request, block_details):
 
     @server.tool(annotations=ADD)
     async def record_actual_block(
-        start_at: AwareDatetime | RelativeLocalTime, end_at: AwareDatetime | RelativeLocalTime, selection: Selection
+        start_at: AwareDatetime | RelativeLocalTime,
+        end_at: AwareDatetime | RelativeLocalTime,
+        selection: Selection,
+        check_only: bool = False,
     ) -> dict[str, Any]:
         """Record time spent in an unoccupied interval. For yesterday at 07:00, pass
         {"day_offset": -1, "local_time": "07:00"}. Explicit timestamps include UTC offsets.
-        Link the identified Task or select the relevant existing Task Type for accurate reports.
+        Link the identified Task, or pass a Task Type from list_task_types, for accurate reports.
+        An interval that overlaps an existing Actual Block is refused with that block named; tell the
+        user which block it is and ask before changing it. check_only lists conflicts without writing.
         When the user gives a time range or a duration and start time, record the interval directly.
         A session count alone can be recorded with get_habits and record_habit.
         If either interpretation fits, ask whether the user wants Habit credit or a time entry.
@@ -151,12 +183,39 @@ def register(server, request, block_details):
                 start_at = start_at.instant(now)
             if isinstance(end_at, RelativeLocalTime):
                 end_at = end_at.instant(now)
-        return await command(
+        timezone = snap["reporting_timezone"]
+        if end_at <= start_at:
+            raise ValueError("Choose an end after the start.")
+        conflicts = [block_details(row, timezone) for row in overlaps(snap["records"], start_at, end_at)]
+        if check_only:
+            return {"conflicts": conflicts, "timezone": timezone}
+        if conflicts:
+            named = "; ".join(
+                f"Actual Block {row['id']} '{row['name'] or row['task'] or row['task_type']}' "
+                f"{row['start_local']}-{row['end_local']}" for row in conflicts
+            )
+            raise ValueError(
+                f"This interval overlaps recorded time ({timezone}): {named}. Nothing was recorded. "
+                "Ask the user whether to change that block or record a different interval."
+            )
+        result = await submit(
             snap,
             "add",
             {"mode": "range", "at": start_at.isoformat(), "end": end_at.isoformat()},
             **selection.body(),
         )
+        response = {**summary(result), "acknowledgement": result["acknowledgement"]}
+        recorded = next((
+            row for row in result.get("records", [])
+            if row["end_at"] and datetime.fromisoformat(row["start_at"]) == start_at
+            and datetime.fromisoformat(row["end_at"]) == end_at
+        ), None)
+        if recorded:
+            response["recorded"] = block_details(recorded, timezone)
+            if response["recorded"]["task_type"] == "unspecified":
+                response["note"] = ("Recorded without a Task Type. If one fits, set it with update_actual_block "
+                                    "using a task_type_id from list_task_types.")
+        return response
 
     async def correct(actual_block_id, kind, fields):
         snap = await request("GET", "/activity")
@@ -182,7 +241,9 @@ def register(server, request, block_details):
 
     @server.tool(annotations=CHANGE)
     async def update_actual_block(actual_block_id: Id, changes: ActualChanges) -> dict[str, Any]:
-        """Correct supplied fields on an ended Actual Block. Use get_day to read the corrected history."""
+        """Correct supplied fields on an ended Actual Block, such as its times or Task Type.
+        Use get_day to read the corrected history.
+        """
         return await correct(actual_block_id, "edit", changes.body())
 
     @server.tool(annotations=CHANGE)

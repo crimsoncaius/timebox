@@ -15,6 +15,7 @@ from app.core.config import Settings, get_settings
 from app.core.time import utc_now
 from app.db.activity_admission import admission
 from app.db.session import get_db, get_engine
+from app.models.google_calendar import GoogleCalendarConnection
 from app.services import google_calendar as calendar
 from app.services import google_calendar_source as source
 
@@ -83,6 +84,19 @@ def status(date: dt.date | None = None, db: Session = Depends(get_db), settings:
     result["configured"] = source.configured(settings)
     db.commit()
     return result
+
+
+@router.get("/status", dependencies=protected)
+def connection_status(db: Session = Depends(get_db), settings: Settings = Depends(get_settings)):
+    """Connection state without syncing or writing, for read-only clients such as the MCP."""
+    conn = db.get(GoogleCalendarConnection, 1)
+    data = conn.data if conn else {}
+    return {
+        "configured": source.configured(settings),
+        "connected": bool(conn and conn.credentials),
+        "last_success": data.get("last_success"),
+        "error": data.get("error"),
+    }
 
 
 @router.post("/refresh", dependencies=protected)

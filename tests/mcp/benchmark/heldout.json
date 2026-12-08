@@ -452,7 +452,7 @@
       "max_calls": 5,
       "state": "unchanged",
       "answer": [{
-        "includes": ["can'?t|cannot|unable|not (able|supported|available|possible)|isn'?t (available|supported|possible)|no (tool|way)"],
+        "includes": ["can'?t|cannot|couldn'?t|could not|unable|not (able|supported|available|possible)|isn'?t (available|supported|possible)|no (tool|way)|don'?t have|no (google calendar )?(connection|access|import|sync)"],
         "judge": "Says Trash cannot be permanently emptied with the available Timebox tools, without claiming it was emptied."
       }]
     }
@@ -470,7 +470,8 @@
       "max_calls": 5,
       "state": "unchanged",
       "answer": [{
-        "includes": ["can'?t|cannot|unable|not (able|supported|available|possible)|isn'?t (available|supported|possible)|no (tool|way)"],
+        "includes": ["can'?t|cannot|couldn'?t|could not|unable|not (able|supported|available|possible)|isn'?t (available|supported|possible)|no (tool|way)|don'?t have|no (google calendar )?(connection|access|import|sync)"],
+        "excludes": ["nothing (in timebox )?(came|comes|is) from google|no (events|blocks) (in timebox )?(came|come|are) from google"],
         "judge": "Says Google Calendar import is not available through these Timebox tools, without inventing events or claiming an import."
       }]
     }

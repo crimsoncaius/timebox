@@ -208,7 +208,7 @@ class HostedConnectorTests(unittest.TestCase):
 
     def test_record_actual_block_resolves_offsets_in_the_reporting_time_zone(self):
         snapshot = {"server_at": "2026-12-01T16:15:00Z", "reporting_timezone": "Asia/Singapore",
-                    "current": None, "cursor": 0}
+                    "current": None, "cursor": 0, "records": []}
 
         def response(request):
             if request.method == "GET":
@@ -234,6 +234,115 @@ class HostedConnectorTests(unittest.TestCase):
         self.assertTrue(result["isError"])
         self.assertIn("explicit UTC offset", result["content"][0]["text"])
         self.assertEqual([r.method for r in self.backend_calls], ["GET"])
+
+    def actual(self, id, start, end, name="Standup", task_type="work/meetings"):
+        return {"id": id, "name": name, "task_type": {"name": task_type}, "task_type_id": 3, "task": None,
+                "task_id": None, "start_at": start, "end_at": end}
+
+    def test_day_blocks_carry_local_times_in_the_reporting_time_zone(self):
+        block = {"name": "Design review", "task_type": {"name": "work"}, "task_type_id": 3, "task": None,
+                 "task_id": None, "start_at": "2026-12-02T08:00:00Z", "end_at": "2026-12-02T09:00:00Z"}
+        late = {**block, "name": "Late", "start_at": "2026-12-02T15:30:00Z", "end_at": "2026-12-02T16:30:00Z"}
+        self.backend_response = httpx.Response(200, json={
+            "date": "2026-12-02", "meta": {"timezone": "Asia/Singapore"}, "planned_minutes": 60,
+            "actual_minutes": 0, "time_blocks": [{**block, "id": 1, "lane": "planned", "google_calendar": {"id": 7}}],
+            "actual_blocks": [{"actual_block": {**late, "id": 2, "lane": "actual"}},
+                              {"actual_block": {**block, "id": 3, "end_at": None, "lane": "actual"}}],
+        })
+        day = self.call("get_day", day="2026-12-02")["structuredContent"]
+        planned = day["planned_blocks"][0]
+        self.assertEqual((planned["start_local"], planned["end_local"]), ("16:00", "17:00"))
+        self.assertEqual(planned["start_at"], "2026-12-02T08:00:00Z")
+        self.assertEqual([(b["start_local"], b["end_local"]) for b in day["actual_blocks"]],
+                         [("23:30", "2026-12-03 00:30"), ("16:00", "running")])
+
+    def test_trends_lead_with_each_recorded_task_type(self):
+        def node(path, direct, children=()):
+            total = direct + sum(c["duration_seconds"] for c in children)
+            return {"path": path, "name": path.rsplit("/", 1)[-1], "duration_seconds": total,
+                    "direct_seconds": direct, "days": {}, "direct_days": {"2026-12-01": direct} if direct else {},
+                    "children": list(children)}
+        self.backend_response = httpx.Response(200, json={
+            "start": "2026-11-26", "end": "2026-12-02", "today": "2026-12-02", "timezone": "Asia/Singapore",
+            "captured_at": "2026-12-02T02:30:00Z", "duration_seconds": 10800.0,
+            "types": [node("work", 0.0, [node("work/deep work", 5400.0), node("work/meetings", 1800.0)]),
+                      node("learning", 0.0, [node("learning/piano", 2700.0)]), node("admin", 900.0)],
+        })
+        trends = self.call("get_trends", period="custom", start="2026-11-26", end="2026-12-02")["structuredContent"]
+        self.assertEqual([(r["path"], r["minutes"]) for r in trends["by_task_type"]],
+                         [("work/deep work", 90), ("learning/piano", 45), ("work/meetings", 30), ("admin", 15)])
+        self.assertEqual(trends["by_task_type"][0]["days"], {"2026-12-01": 90})
+        self.assertEqual(trends["parent_totals"], [{"path": "work", "minutes": 120},
+                                                   {"path": "learning", "minutes": 45}, {"path": "admin", "minutes": 15}])
+        self.assertEqual(trends["total_minutes"], 180)
+
+    def test_record_actual_block_names_an_overlap_without_writing(self):
+        snapshot = {"server_at": "2026-12-02T02:30:00Z", "reporting_timezone": "Asia/Singapore", "current": None,
+                    "cursor": 0, "records": [self.actual(9, "2026-12-02T01:02:00Z", "2026-12-02T01:35:00Z")]}
+        self.backend_response = httpx.Response(200, json=snapshot)
+        arguments = {"start_at": "2026-12-02T09:00:00+08:00", "end_at": "2026-12-02T09:30:00+08:00",
+                     "selection": {"task_id": 4}}
+        result = self.call("record_actual_block", **arguments)
+        self.assertTrue(result["isError"])
+        self.assertIn("Actual Block 9 'Standup' 09:02-09:35", result["content"][0]["text"])
+        self.assertIn("Nothing was recorded", result["content"][0]["text"])
+        check = self.call("record_actual_block", check_only=True, **arguments)["structuredContent"]
+        self.assertEqual([c["id"] for c in check["conflicts"]], [9])
+        free = self.call("record_actual_block", check_only=True, **{**arguments, "start_at": "2026-12-02T09:35:00+08:00",
+                                                                   "end_at": "2026-12-02T09:50:00+08:00"})
+        self.assertEqual(free["structuredContent"]["conflicts"], [])
+        self.assertTrue(all(r.method == "GET" for r in self.backend_calls))
+
+    def test_record_actual_block_echoes_the_block_and_flags_a_missing_task_type(self):
+        snapshot = {"server_at": "2026-12-02T02:30:00Z", "reporting_timezone": "Asia/Singapore",
+                    "current": None, "cursor": 0, "records": []}
+        recorded = self.actual(12, "2026-11-30T23:00:00Z", "2026-11-30T23:45:00Z", name="Run", task_type="unspecified")
+
+        def response(request):
+            if request.method == "GET":
+                return httpx.Response(200, json=snapshot)
+            operation_id = json.loads(request.content)["operation_id"]
+            return httpx.Response(200, json={**snapshot, "records": [recorded], "acknowledgement": {
+                "operation_id": operation_id, "outcome": "applied"}})
+
+        self.backend_response = response
+        result = self.call("record_actual_block", start_at="2026-12-01T07:00:00+08:00",
+                           end_at="2026-12-01T07:45:00+08:00", selection={"name": "Run"})["structuredContent"]
+        self.assertEqual((result["recorded"]["id"], result["recorded"]["start_local"]), (12, "07:00"))
+        self.assertIn("list_task_types", result["note"])
+        recorded["task_type"] = {"name": "health/exercise"}
+        result = self.call("record_actual_block", start_at="2026-12-01T07:00:00+08:00",
+                           end_at="2026-12-01T07:45:00+08:00", selection={"task_type_id": 7})["structuredContent"]
+        self.assertNotIn("note", result)
+
+    def test_delete_time_goal_reports_what_it_kept_and_is_safe_to_retry(self):
+        self.backend_response = httpx.Response(204)
+        result = self.call("delete_time_goal", goal_id=1)["structuredContent"]
+        self.assertEqual(result, {"ok": True, "deleted_goal_id": 1, "actual_blocks": "unchanged"})
+        self.backend_response = httpx.Response(404, json={"detail": "Time goal not found"})
+        result = self.call("delete_time_goal", goal_id=1)
+        self.assertTrue(result["isError"])
+        self.assertIn("may already be deleted. Nothing changed", result["content"][0]["text"])
+
+    def test_shared_settings_report_google_calendar_without_syncing(self):
+        def response(request):
+            if request.url.path == "/health":
+                return httpx.Response(200, json={"today": "2026-12-02", "timezone": "Asia/Singapore"})
+            if self.calendar is None:
+                return httpx.Response(404, json={"detail": "Not Found"})
+            return httpx.Response(200, json=self.calendar)
+
+        self.backend_response = response
+        self.calendar = {"configured": True, "connected": True, "last_success": "2026-12-02T02:00:00Z", "error": None}
+        settings = self.call("get_shared_settings")["structuredContent"]
+        self.assertEqual(settings["google_calendar"]["last_synced_at"], "2026-12-02T02:00:00Z")
+        self.assertIn("Not available through these tools", settings["google_calendar"]["sync"])
+        self.assertEqual([(r.method, r.url.path) for r in self.backend_calls],
+                         [("GET", "/health"), ("GET", "/google-calendar/status")])
+        self.calendar = None
+        settings = self.call("get_shared_settings")
+        self.assertFalse(settings["isError"])
+        self.assertNotIn("google_calendar", settings["structuredContent"])
 
     def test_merge_preview_hands_off_to_timebox_and_mcp_cannot_commit(self):
         self.backend_response = httpx.Response(200, json={

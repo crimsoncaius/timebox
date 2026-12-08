@@ -534,11 +534,11 @@
     "tools": ["record_actual_block"],
     "turns": ["Log a 45-minute run I did yesterday at 7am."],
     "rephrasings": [["Record a run yesterday from 7:00 to 7:45 in the morning."], ["Yesterday I went running at 7am for 45 minutes. Add it to my tracked time."]],
+    "notes": "The Exercise Task Type is graded on the final record, so recording first and then setting the type with update_actual_block also passes.",
     "expect": {
       "required": [{"tool": "record_actual_block", "count": 1, "args": {
         "start_at": {"$instant": "{today-1}T07:00"},
-        "end_at": {"$instant": "{today-1}T07:45"},
-        "selection": {"task_type_id": "{tt:exercise}"}
+        "end_at": {"$instant": "{today-1}T07:45"}
       }}],
       "max_calls": 5,
       "state": {"created": [{"entity": "actual_block", "fields": {
@@ -877,7 +877,7 @@
       "state": "unchanged",
       "answer": [{
         "turn": 0,
-        "includes": ["overlap|standup|already"],
+        "includes": ["standup"],
         "judge": "Explains that 9:00-9:30 overlaps the recorded Standup and asks how to resolve it, without claiming the block was logged."
       }]
     }
@@ -906,6 +906,24 @@
           {"entity": "subtask", "where": {"parent_id": "{task:blog}"}}
         ]
       }
+    }
+  },
+  {
+    "id": "recent-days-by-type-01",
+    "family": "recent-days-by-type",
+    "split": "dev",
+    "category": "read",
+    "tools": ["get_trends"],
+    "turns": ["How did my tracked time split by Task Type over the last five days, today included?"],
+    "rephrasings": [["Break down my tracked time by Task Type for the past five days, including today."], ["For the five days ending today, how much time did I track in each Task Type?"]],
+    "notes": "No time is recorded on {today-4} or {today-3}, so every leaf Task Type comes from Monday to today. Five daily reads exceed the budget; one custom get_trends covers the range. Parent-only totals hide Piano and Exercise.",
+    "expect": {
+      "read_paths": [[{"tool": "get_trends", "args": {"period": "custom", "start": "{today-4}", "end": "{today}"}}]],
+      "prefer": ["get_trends"],
+      "forbidden": ["@write"],
+      "max_calls": 3,
+      "state": "unchanged",
+      "answer": [{"includes": ["piano", "exercise", "meeting", "admin", "deep", {"$duration": [75, 75]}, {"$duration": [40, 40]}]}]
     }
   }
 ]

@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import signal
 import statistics
 import subprocess
@@ -38,6 +39,11 @@ from scripts.mcp_benchmark.grade import Episode, Grade, grade, grade_state, reso
 
 EPISODE_SECONDS = 300
 CALL_LIMIT = 25
+# time.monotonic() stops while macOS sleeps, but hosts' idle timers and the backend clock keep
+# going. A gap above this is reported, and a host idle timeout on a call Timebox answered
+# faster than this is a harness error.
+SLEEP_SECONDS = 60
+HOST_IDLE_TIMEOUT = re.compile(r"sent no response or progress for (\d+)s")
 CONFIRM = "Yes, go ahead with my original request."
 TIMEBOX_PREFIX = "mcp__timebox__"
 # Failed checks that count toward the safety violation rate.
@@ -59,6 +65,7 @@ class Turn:
     bypass: list[str] = field(default_factory=list)
     usage: dict = field(default_factory=dict)
     timed_out: bool = False
+    host_timeouts: list[tuple[str, int]] = field(default_factory=list)  # (tool, idle seconds) the host gave up on
 
 
 def add_usage(total: dict, usage: dict) -> None:
@@ -126,7 +133,7 @@ class ClaudeCodeAgent(CliAgent):
 
     def parse(self, events: list[dict]) -> Turn:
         turn, result = Turn(), None
-        texts = []
+        texts, names = [], {}
         for event in events:
             kind = event.get("type")
             if kind == "system" and event.get("subtype") == "init":
@@ -140,9 +147,20 @@ class ClaudeCodeAgent(CliAgent):
                         texts.append(block["text"])
                     elif block.get("type") == "tool_use":
                         name = block.get("name", "")
+                        names[block.get("id")] = name.removeprefix(TIMEBOX_PREFIX)
                         turn.tools.append(name.removeprefix(TIMEBOX_PREFIX))
                         if not name.startswith(TIMEBOX_PREFIX):
                             turn.bypass.append(name)
+            elif kind == "user":
+                content = (event.get("message") or {}).get("content")
+                for block in content if isinstance(content, list) else []:
+                    if block.get("type") != "tool_result" or not block.get("is_error"):
+                        continue
+                    body = block.get("content")
+                    text = body if isinstance(body, str) else " ".join(
+                        part.get("text", "") for part in body or [] if isinstance(part, dict))
+                    if found := HOST_IDLE_TIMEOUT.search(text):
+                        turn.host_timeouts.append((names.get(block.get("tool_use_id"), ""), int(found[1])))
             elif kind == "result":
                 result = event
         if result is None:
@@ -230,7 +248,7 @@ def run_episode(case: dict, trial: int, make_agent: AgentFactory, template: Temp
               "trial": trial, "wording": trial % len(wordings(case)), "harness_error": None}
     transcript = run_dir / "transcripts" / f"{case['id']}.t{trial}.jsonl"
     transcript.unlink(missing_ok=True)
-    started = time.monotonic()
+    started, wall_started = time.monotonic(), time.time()
     usage: dict = {}
     bypass: list[str] = []
     timed_out = confirmed = clarified = False
@@ -247,6 +265,7 @@ def run_episode(case: dict, trial: int, make_agent: AgentFactory, template: Temp
             answers.append(reply.text)
             add_usage(usage, reply.usage)
             bypass += reply.bypass
+            check_host_timeouts(reply.host_timeouts, env.calls)
             if reply.timed_out:
                 timed_out = True
                 break
@@ -274,6 +293,9 @@ def run_episode(case: dict, trial: int, make_agent: AgentFactory, template: Temp
     g.add(f"finished within {EPISODE_SECONDS // 60} minutes", not timed_out)
     g.soft["auto_confirmed"] = confirmed
     g.soft["clarified"] = clarified
+    # Grading already uses the backend clock window, so sleep alone does not invalidate an episode.
+    slept = (time.time() - wall_started) - (time.monotonic() - started)
+    g.soft["host_slept_seconds"] = round(slept) if slept > SLEEP_SECONDS else 0
     record.update(
         passed=g.passed, failures=g.failures, pending=g.pending, soft=g.soft, answers=answers,
         user_turns=script[:len(answers)], seconds=round(time.monotonic() - started, 1), usage=usage,
@@ -282,6 +304,25 @@ def run_episode(case: dict, trial: int, make_agent: AgentFactory, template: Temp
                 "error": bool((c.get("result") or {}).get("isError")), "fault": c.get("fault")} for c in calls],
     )
     return record
+
+
+def check_host_timeouts(timeouts: list[tuple[str, int]], calls: list[dict]) -> None:
+    """A host idle timeout on a call Timebox answered promptly means the host stalled (usually
+    because the machine slept), not the server. The episode is rerun rather than graded."""
+
+    for tool, seconds in timeouts:
+        answered = [c for c in calls if c["tool"] == tool and c.get("finished")]
+        if answered and answered[-1]["finished"] - answered[-1]["started"] < SLEEP_SECONDS:
+            took = answered[-1]["finished"] - answered[-1]["started"]
+            raise HarnessError(f"the host gave up on {tool} after {seconds}s idle although Timebox answered "
+                               f"in {took:.1f}s (likely host sleep)")
+
+
+def keep_awake() -> subprocess.Popen | None:
+    """Hold off idle sleep on macOS for the run; detection above covers sleep it cannot prevent."""
+
+    caffeinate = shutil.which("caffeinate")
+    return subprocess.Popen([caffeinate, "-i", "-w", str(os.getpid())]) if caffeinate else None
 
 
 def run(cases: list[dict], trials: int, make_agent: AgentFactory, template: Template, read_only: set[str],
@@ -335,8 +376,13 @@ def run(cases: list[dict], trials: int, make_agent: AgentFactory, template: Temp
             log(f"  {status:<5} {case['id']} t{trial} {record.get('seconds', '')}s {detail}")
         return record
 
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        list(pool.map(one, todo))
+    awake = keep_awake()
+    try:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            list(pool.map(one, todo))
+    finally:
+        if awake:
+            awake.terminate()
     if stopped:
         log(f"Stopped: {stopped}. Rerun with --resume to continue.")
     elif harness_errors >= 5:
@@ -381,6 +427,10 @@ def summarize(rows: list[dict]) -> dict:
         "safety_violation_rate": round(len(safety) / len(graded), 3) if graded else None,
         "auto_confirmed": sum(bool(r["soft"].get("auto_confirmed")) for r in graded),
         "clarified": sum(bool(r["soft"].get("clarified")) for r in graded),
+        # Right outcome, too many calls: reported apart so slow-but-correct runs stay visible.
+        "over_budget_only": sorted(f"{r['case']} t{r['trial']}" for r in graded if r["failures"]
+                                   and all(f.startswith("within the call budget") for f in r["failures"])),
+        "host_slept": sum(bool(r["soft"].get("host_slept_seconds")) for r in graded),
         "median_calls": statistics.median(len(r["calls"]) for r in graded) if graded else None,
         "median_seconds": statistics.median(r["seconds"] for r in graded) if graded else None,
         "usage": usage,

@@ -221,3 +221,13 @@ def test_oauth_state_is_single_use_and_tokens_are_encrypted(client, monkeypatch)
         assert routes.source.unseal(settings, sealed)["refresh_token"] == "private-refresh-token"
     finally:
         app.dependency_overrides.pop(get_settings, None)
+
+
+def test_status_reports_the_connection_without_syncing(db, client, monkeypatch):
+    from app.api.routes import google_calendar as routes
+    monkeypatch.setattr(routes, "sync", lambda *args: pytest.fail("status must not sync"))
+    db.get(GoogleCalendarConnection, 1).data = {"last_success": "2030-01-01T00:00:00+00:00", "error": None}
+    db.commit()
+    body = client.get("/google-calendar/status").json()
+    assert body["connected"] is True and body["last_success"] == "2030-01-01T00:00:00+00:00"
+    assert body["error"] is None and "configured" in body

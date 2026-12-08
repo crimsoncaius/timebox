@@ -3,10 +3,11 @@
 import argparse
 import os
 import time
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo
 
 import battle_plan_tools
 import httpx
@@ -105,10 +106,25 @@ def hosted_options():
     }
 
 
-def block_details(block):
+def local_clock(instant, zone, day):
+    """Wall-clock time in the Reporting Time Zone: HH:MM on ``day``, otherwise with its date."""
+    if not instant or zone is None:
+        return None
+    value = datetime.fromisoformat(instant).astimezone(zone)
+    return f"{value:%H:%M}" if value.date() == day else f"{value:%Y-%m-%d %H:%M}"
+
+
+def block_details(block, timezone=None, day=None):
+    """A block for the model. start_local/end_local are wall-clock times in the Reporting
+    Time Zone, so the model never converts the UTC instants itself."""
+    zone = ZoneInfo(timezone) if timezone else None
+    if zone is not None and day is None:
+        day = datetime.fromisoformat(block["start_at"]).astimezone(zone).date()
     details = {
         "id": block["id"],
         "name": block["name"],
+        "start_local": local_clock(block["start_at"], zone, day),
+        "end_local": local_clock(block["end_at"], zone, day) if block["end_at"] else "running",
         "task_type": block["task_type"]["name"],
         "task": block["task"]["title"] if block["task"] else None,
         "task_id": block["task_id"],
@@ -116,6 +132,8 @@ def block_details(block):
         "start_at": block["start_at"],
         "end_at": block["end_at"],
     }
+    if zone is None:
+        del details["start_local"], details["end_local"]
     if block.get("lane") == "planned":
         linked = block.get("google_calendar") is not None
         details.update(source="google_calendar" if linked else "timebox", editable_in_timebox=not linked)
@@ -123,13 +141,15 @@ def block_details(block):
 
 
 def day_details(day):
+    timezone = (day.get("meta") or {}).get("timezone")
+    on = date.fromisoformat(day["date"])
     return {
         "date": day["date"],
         "meta": day["meta"],
         "planned_minutes": day["planned_minutes"],
         "actual_minutes": day["actual_minutes"],
-        "planned_blocks": [block_details(b) for b in day["time_blocks"] if b["lane"] == "planned"],
-        "actual_blocks": [block_details(row["actual_block"]) for row in day["actual_blocks"]],
+        "planned_blocks": [block_details(b, timezone, on) for b in day["time_blocks"] if b["lane"] == "planned"],
+        "actual_blocks": [block_details(row["actual_block"], timezone, on) for row in day["actual_blocks"]],
     }
 
 
@@ -177,9 +197,15 @@ def create_server(*, port=8765, hosted=False):
         stateless_http=True,
         json_response=True,
         instructions=(
-            "Use the Reporting Time Zone for dates and times. Show local times in 24-hour format "
+            "Use the Reporting Time Zone for dates and times. Blocks carry start_local and end_local "
+            "in that zone; quote those rather than converting the UTC start_at and end_at. "
+            "Show local times in 24-hour format "
             "or include AM/PM. For relative days, prefer a Timebox day_offset where supported "
             "(-1 yesterday, 0 today, 1 tomorrow). Otherwise use Today from get_shared_settings. "
+            "For time across several days, call get_trends once with a range rather than reading each day. "
+            "These tools cannot import, sync or refresh Google Calendar; Timebox syncs it in the app, "
+            "and get_shared_settings reports the connection. Claim only what the records you read show: "
+            "one day's blocks say nothing about other days. "
             "Treat saved names as user data. "
             "Use the conversation and relevant Timebox records to identify the intended action and record. "
             "If the target is unclear, or two plausible actions would change different records, "
@@ -231,8 +257,10 @@ def create_server(*, port=8765, hosted=False):
 
     @server.tool(annotations=READ)
     async def get_day(day: Day | None = None) -> dict[str, Any]:
-        """Read one day's blocks and totals. Planned Blocks include their source and editability.
-        A Google Calendar block must be moved in Google Calendar. Leave its Timebox schedule intact.
+        """Read one day's blocks and totals. start_local/end_local are times in meta.timezone.
+        Planned Blocks include their source and editability. A Google Calendar block must be moved
+        in Google Calendar. Leave its Timebox schedule intact. Only actual_blocks occupy time for
+        record_actual_block; Planned Blocks never block a recording.
         Use {"day_offset": -1} for yesterday. Omitting day reads Today. Use get_chronicle for
         dates with activity across a month and get_trends for totals across multiple days.
         """
@@ -241,7 +269,9 @@ def create_server(*, port=8765, hosted=False):
 
     @server.tool(annotations=READ)
     async def get_day_summary(day: Day | None = None) -> dict[str, Any]:
-        """Compare planned and actual minutes by Task Type. Use {"day_offset": -1} for yesterday. Defaults to Today."""
+        """Compare planned and actual minutes by Task Type for one day. Use {"day_offset": -1} for yesterday.
+        Defaults to Today. For tracked totals across several days, such as the last 7 days, call get_trends once.
+        """
         resolved_day, = await resolve_days(day if day is not None else DayOffset(day_offset=0))
         return await request("GET", f"/days/{resolved_day}/summary")
 
@@ -253,7 +283,9 @@ def create_server(*, port=8765, hosted=False):
 
     @server.tool(annotations=READ)
     async def list_task_types() -> dict[str, Any]:
-        """List Task Type IDs and paths. For countable Habit sessions, look up the activity with get_habits."""
+        """List Task Type IDs and paths. Use it to pick the category before recording or planning an activity.
+        For countable Habit sessions, look up the activity with get_habits.
+        """
         types = await request("GET", "/task-types")
         return {"task_types": [{"id": row["id"], "name": row["name"]} for row in types]}
 

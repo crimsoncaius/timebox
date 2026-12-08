@@ -71,6 +71,36 @@ def series_details(series):
     return {key: value for key, value in series.items() if key != "description"}
 
 
+def minutes(seconds):
+    return round(seconds / 60)
+
+
+def trend_rows(nodes):
+    """One row per Task Type path that has time recorded directly on it, children included."""
+    for node in nodes:
+        if node["direct_seconds"] > 0:
+            yield {
+                "path": node["path"],
+                "minutes": minutes(node["direct_seconds"]),
+                "days": {day: minutes(value) for day, value in node["direct_days"].items() if value > 0},
+            }
+        yield from trend_rows(node.get("children", []))
+
+
+def trends_details(result):
+    """Lead with each recorded Task Type path, so a parent's single child is not folded into it."""
+    return {
+        "start": result["start"],
+        "end": result["end"],
+        "today": result["today"],
+        "timezone": result["timezone"],
+        "total_minutes": minutes(result["duration_seconds"]),
+        "by_task_type": sorted(trend_rows(result["types"]), key=lambda row: -row["minutes"]),
+        "parent_totals": [{"path": node["path"], "minutes": minutes(node["duration_seconds"])}
+                          for node in result["types"]],
+    }
+
+
 def register(server, request):
     @server.tool(annotations=READ)
     async def get_trends(
@@ -79,15 +109,19 @@ def register(server, request):
         start: date | None = None,
         end: date | None = None,
     ) -> dict[str, Any]:
-        """Read Actual Block seconds by Task Type. Weeks start Monday. For custom, pass inclusive start and end."""
+        """Total tracked (Actual Block) minutes by Task Type for a day, Calendar Week (Monday start), month,
+        or custom inclusive start and end, such as the last 7 days. by_task_type lists every Task Type path
+        with recorded time; parent_totals are rollups of those paths. Report the paths unless the user
+        asks for top-level categories.
+        """
         if period == "custom":
             if not start or not end or anchor:
                 raise ValueError("For a custom range, supply start and end only.")
         elif start or end:
             raise ValueError("Choose custom for a start and end date.")
-        return await request(
+        return trends_details(await request(
             "GET", "/trends", params={"period": period, "anchor": anchor, "start": start, "end": end}
-        )
+        ))
 
     @server.tool(annotations=READ)
     async def get_chronicle(month: Month | None = None) -> dict[str, Any]:
@@ -137,7 +171,9 @@ def register(server, request):
     async def list_recurring_series(
         status: Literal["active", "paused", "ended"] = "active",
     ) -> dict[str, Any]:
-        """List Series with one status. Defaults to active. To include paused routines also request status=paused."""
+        """List Series (routines) with one status. Defaults to active. To include paused routines also request
+        status=paused. Routines are not Time Goals; read those with get_time_goals.
+        """
         rows = await request("GET", "/recurring-templates", params={"status": status})
         return {"series": [series_details(row) for row in rows]}
 
@@ -187,7 +223,9 @@ def register(server, request):
 
     @server.tool(annotations=READ)
     async def get_time_goals(week: date | None = None) -> dict[str, Any]:
-        """Read targets and progress for this week or an earlier week. Future weeks cannot be queried."""
+        """List Time Goals ("my piano goal") with their IDs: minute targets per Task Type and progress for
+        this week or an earlier week. Future weeks cannot be queried. Habit routines are separate (get_habits).
+        """
         return await request("GET", "/time-goals", params={"week": week})
 
     @server.tool(annotations=READ)
@@ -241,5 +279,14 @@ def register(server, request):
 
     @server.tool(annotations=CHANGE)
     async def delete_time_goal(goal_id: Id) -> dict[str, Any]:
-        """Permanently remove the goal and its target history. Actual Blocks remain recorded."""
-        return await request("DELETE", f"/time-goals/{goal_id}")
+        """Permanently remove a Time Goal and its target history. Actual Blocks and routines are not changed.
+        Safe to retry: a goal that is already gone is reported as not found and nothing changes.
+        """
+        try:
+            await request("DELETE", f"/time-goals/{goal_id}")
+        except ValueError as exc:
+            if str(exc).startswith("Timebox returned HTTP 404"):
+                raise ValueError(f"Time Goal {goal_id} was not found; it may already be deleted. "
+                                 "Nothing changed. Check get_time_goals.") from None
+            raise
+        return {"ok": True, "deleted_goal_id": goal_id, "actual_blocks": "unchanged"}

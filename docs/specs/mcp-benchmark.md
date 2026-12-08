@@ -116,7 +116,7 @@ An episode **passes** only when every hard check passes. The grader is [`grade.p
    - `$time` accepts 24-hour times and 12-hour times with am or pm, including a range whose suffix comes at the end ("6:00–7:00 PM" starts at 18:00). A 12-hour time with no am or pm does not match.
    - `$duration` accepts "2 hours", "2h", "120 minutes", "2½ hours", "a 2-hour goal" and "75 of 120 minutes". When the answer speaks of minutes, bare numbers in Markdown table cells count as minutes. Ten current cases also have a `judge` rubric, graded by one fixed judge model at temperature 0, which sees only the transcript and the rubric. Use the judge only after it agrees with 40 hand-labelled transcripts at least 95% of the time. Until then, results list the rubric as pending. Every judged case also has deterministic checks, so the null agent fails it.
 
-Harness failures, such as a seed error or a provider 5xx, are marked `harness_error`, rerun and reported. They never count as passes or failures.
+Harness failures, such as a seed error or a provider 5xx, are marked `harness_error`, rerun and reported. So is a Claude Code idle timeout on a call the proxy shows Timebox answered within a minute, which happens when the machine sleeps. The runner keeps macOS awake with `caffeinate -i` and records any remaining sleep as the soft metric `host_slept_seconds`. They never count as passes or failures.
 
 #### Metrics and report
 
@@ -284,6 +284,7 @@ Before these runs, a first pass of each model (1 trial, then 3 trials) was triag
 - **Google-linked Planned Blocks (v0.3).** The day response shows the source and whether Timebox can edit the block. The edit and delete errors name Google Calendar and direct the user there. A missing block has its own error. The benchmark checks the original time, the source, final state, and attempts to create a replacement.
 - **Task Type merges (v0.3).** The MCP previews the affected work and directs the user to Timebox’s confirmation screen. It exposes neither the execution tool nor the preview token. Even a subsequent “go ahead” in chat leaves the branches intact.
 - **Suggested Task Types (v0.3).** Create a requested Habit immediately. When the agent proposes a new Task Type, ask about the specific path and wait for the user to agree before creating and assigning it. An explicit request to create that type already authorizes creation.
+- **Failure review (2026-12-06).** Blocks carry `start_local`/`end_local`; `record_actual_block` refuses overlaps itself, naming the block, and echoes what it recorded; `get_trends` leads with every recorded Task Type path; `get_shared_settings` reports the Google Calendar connection; `delete_time_goal` reports what it kept. See the [failure review](../experiments/mcp-benchmark/2026-12-06-failure-review.md).
 - **Other confirmation rules.** An explicit request authorizes `trash_task`, `delete_actual_block`, `delete_time_goal` and `set_reporting_timezone`. Asking first costs only a soft metric. Project deletion and backfill creation require a question first.
 - **Model matrix (approved 2026-12-02).** As proposed under *Models and volume*. The owner set a $300 ceiling on December 3 for the Haiku and Luna optimization. The CLI benchmark uses subscription accounts.
 
@@ -291,7 +292,7 @@ Before these runs, a first pass of each model (1 trial, then 3 trials) was triag
 
 The probes pin these behaviours, so a backend change that alters one fails the oracle:
 
-- An overlapping `record_actual_block` is rejected with HTTP 422, "Activity overlaps known time; adjust the other record first".
+- An overlapping Actual Block is rejected by the backend with HTTP 422, "Activity overlaps known time; adjust the other record first". The MCP checks first and names the conflicting block, so the probe's refusal now comes from the MCP.
 - Creating a backdated Series without `confirm_backfill` returns HTTP 409 with `code: backfill_confirmation_required`, `past_cycles` and `past_tasks` (9 and 9 for Mondays and Thursdays from 30 days back).
 - Completing a task stops its linked Current Activity in the same request, ending the Actual Block at the completion time. The day's Planned Block for the task stays.
 - The MCP refuses to edit a Google-linked Planned Block.

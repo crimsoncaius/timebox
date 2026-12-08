@@ -9,7 +9,7 @@ import pytest
 from scripts.mcp_benchmark.clock import Anchor, resolve
 from scripts.mcp_benchmark.environment import CaseEnvironment
 from scripts.mcp_benchmark.proxy import LOST_WRITE, lost_write_error
-from scripts.mcp_benchmark.runner import Turn, run_episode
+from scripts.mcp_benchmark.runner import ClaudeCodeAgent, HarnessError, Turn, check_host_timeouts, run_episode
 from scripts.mcp_benchmark.snapshot import diff, normalize
 
 ANCHOR = Anchor(dt.date(2026, 12, 2))
@@ -127,3 +127,22 @@ def test_backdated_switch_uses_elapsed_backend_time_after_host_sleep(tmp_path, m
     result = run_episode(case, 0, lambda *args: agent, template, set(), tmp_path)
     assert result["passed"], result["failures"]
     assert result["backend_clock"]["elapsed_seconds"] == 979
+
+
+def test_host_idle_timeout_on_an_answered_call_is_a_harness_error(tmp_path):
+    agent = ClaudeCodeAgent("model", "http://mcp.test", tmp_path, tmp_path / "t.jsonl")
+    message = 'MCP server "timebox" tool "delete_time_goal" sent no response or progress for 1022s; aborting'
+    turn = agent.parse([
+        {"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": "u1", "name": "mcp__timebox__delete_time_goal", "input": {}}]}},
+        {"type": "user", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "u1", "is_error": True, "content": [{"type": "text", "text": message}]}]}},
+        {"type": "result", "session_id": "s", "usage": {}},
+    ])
+    assert turn.host_timeouts == [("delete_time_goal", 1022)]
+    answered = [{"tool": "delete_time_goal", "started": 100.0, "finished": 100.4}]
+    with pytest.raises(HarnessError, match="likely host sleep"):
+        check_host_timeouts(turn.host_timeouts, answered)
+    # A server that really hung is the model's environment, so the episode is still graded.
+    check_host_timeouts(turn.host_timeouts, [{"tool": "delete_time_goal", "started": 100.0, "finished": 1200.0}])
+    check_host_timeouts(turn.host_timeouts, [{"tool": "delete_time_goal", "started": 100.0}])

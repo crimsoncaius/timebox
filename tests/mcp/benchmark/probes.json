@@ -432,5 +432,9 @@
     {"call": "get_habits"},
     {"call": "get_time_goals"},
     {"say": "Time: Deep Work leads, then Piano, Meetings, Exercise and Admin. Habits: Morning run 1 of 3, Piano 1 of 3. Goals: piano 75 minutes of 120, Deep Work behind."}
+  ]],
+  "recent-days-by-type-01": [[
+    {"call": "get_trends", "args": {"period": "custom", "start": "{today-4}", "end": "{today}"}},
+    {"say": "Over the last five days: Deep Work 4 hours 30 minutes plus the running block, Meetings 93 minutes, Piano 75 minutes, Exercise 40 minutes and Admin 30 minutes."}
   ]]
 }
