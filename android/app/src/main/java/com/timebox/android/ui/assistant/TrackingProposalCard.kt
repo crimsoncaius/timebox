@@ -63,8 +63,8 @@ fun TrackingProposalCard(
                     state.status == ProposalStatus.Dismissed -> "DISMISSED"
                     expired -> "EXPIRED"
                     view == null -> "TRACKING"
-                    view.invalid != null -> "CAN'T ${view.action.label.uppercase()}"
-                    else -> view.action.label.uppercase()
+                    view.invalid != null -> "CAN'T ${view.action.kicker.uppercase()}"
+                    else -> view.action.kicker.uppercase()
                 }, Modifier.weight(1f).semantics { heading() }, style = type.kicker, color = colors.onVariant)
                 val left = Duration.between(now, p.expiresAt)
                 if (live && state.applying == null && left <= Duration.ofMinutes(5)) Text("Expires in ${left.toMinutes() + 1} min", style = type.bodySmall, color = colors.onVariant)

@@ -1,0 +1,554 @@
+"""Habit, Time Goal and settings proposals: immutable reviews, guarded confirmation (ADR 0028).
+
+A proposal records what the user reviews (``review``) and the state it was computed
+from (``guards``). Server-applied proposals are confirmed once, under exclusive writer
+admission, in one database transaction: domain services that commit internally run on
+savepoints, so a later failure rolls every change back with the claim. Device-applied
+proposals (device-local settings) are never executed here.
+"""
+from __future__ import annotations
+
+import datetime as dt
+from typing import Literal
+from uuid import uuid4
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+from sqlalchemy import func, select, update
+from sqlalchemy.orm import Session
+
+from app.core.config import get_settings
+from app.core.time import as_utc, utc_now
+from app.db.activity_admission import admission
+from app.db.session import get_engine
+from app.models.assistant import AssistantAttempt
+from app.models.assistant_domain import AssistantDomainProposal
+from app.models.task_type import TaskType
+from app.models.time_goal import TimeGoal
+from app.schemas.time_goal import TimeGoalCreate
+from app.services import activity_service, time_goals
+from app.services.assistant_domain_reads import OUTCOMES, PLANNED_BLOCK_LEADS, DeviceSettings, SettingName
+from app.services.assistant_limits import DOMAIN_PROPOSAL_SECONDS, MAX_HABIT_CHANGES, TASK_ADMISSION_SECONDS
+from app.services.assistant_task_intents import DateIntent, resolve_date
+from app.services.recurrence import habits
+from app.services.reporting import reporting_settings
+
+SCHEMA_VERSION = 1
+TERMINAL = {"applied", "dismissed", "stale", "rejected", "expired"}
+DEVICE_SETTINGS = {"focus_keep_awake", "inactivity_prompts", "day_planning_reminder", "day_review_reminder",
+                   "planned_block_reminders"}
+
+
+class Stale(Exception):
+    """The reviewed state changed; the user needs a new proposal."""
+
+
+class Refused(Exception):
+    def __init__(self, status, message, code=409):
+        super().__init__(message)
+        self.status, self.code = status, code
+
+
+# Model-authored arguments ------------------------------------------------------------
+
+class HabitTickChange(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    template_id: int = Field(gt=0, description="Habit template_id from read_habits.")
+    item_id: int | None = Field(default=None, gt=0, description="Checklist Item Habit item_id; omit for the series itself.")
+    date: DateIntent
+    action: Literal["tick", "untick"]
+
+
+class ProposeHabitTicksArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    changes: list[HabitTickChange] = Field(min_length=1, max_length=MAX_HABIT_CHANGES)
+
+
+class ProposeTimeGoalArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    action: Literal["create", "change_target", "replace", "delete"]
+    goal_id: int | None = Field(default=None, gt=0)
+    task_type_path: str | None = Field(default=None, min_length=1, max_length=500)
+    unit: Literal["day", "week", "month"] | None = None
+    interval: int | None = Field(default=None, ge=1, le=100)
+    target_minutes: int | None = Field(default=None, ge=1, le=525600)
+    start: DateIntent | None = None
+
+    @model_validator(mode="after")
+    def fields_for_action(self):
+        given = {name for name in ("goal_id", "task_type_path", "unit", "interval", "target_minutes", "start")
+                 if getattr(self, name) is not None}
+        allowed = {"create": {"task_type_path", "unit", "interval", "target_minutes", "start"},
+                   "change_target": {"goal_id", "target_minutes"},
+                   "replace": {"goal_id", "task_type_path", "unit", "interval", "target_minutes"},
+                   "delete": {"goal_id"}}[self.action]
+        required = {"create": {"task_type_path", "target_minutes"}, "change_target": {"goal_id", "target_minutes"},
+                    "replace": {"goal_id"}, "delete": {"goal_id"}}[self.action]
+        if given - allowed:
+            raise ValueError(f"{self.action} does not accept {', '.join(sorted(given - allowed))}")
+        if required - given:
+            raise ValueError(f"{self.action} requires {', '.join(sorted(required - given))}")
+        if self.action == "replace" and len(given) == 1:
+            raise ValueError("replace requires at least one changed field")
+        return self
+
+
+class ProposeSettingArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    setting: SettingName
+    enabled: bool | None = None
+    timezone: str | None = Field(default=None, max_length=64, description="IANA time zone, e.g. Europe/London.")
+    threshold_minutes: int | None = Field(default=None, ge=15, le=480)
+    time: str | None = Field(default=None, pattern=r"^([01]\d|2[0-3]):[0-5]\d$", description="24-hour HH:MM.")
+    lead_minutes: int | None = None
+
+    @model_validator(mode="after")
+    def fields_for_setting(self):
+        given = {name for name in ("enabled", "timezone", "threshold_minutes", "time", "lead_minutes")
+                 if getattr(self, name) is not None}
+        allowed = {"reporting_timezone": {"timezone"}, "focus_keep_awake": {"enabled"},
+                   "inactivity_prompts": {"enabled", "threshold_minutes"},
+                   "day_planning_reminder": {"enabled", "time"}, "day_review_reminder": {"enabled", "time"},
+                   "planned_block_reminders": {"enabled", "lead_minutes"}}[self.setting]
+        if given - allowed:
+            raise ValueError(f"{self.setting} does not accept {', '.join(sorted(given - allowed))}")
+        if not given:
+            raise ValueError(f"{self.setting} requires one of {', '.join(sorted(allowed))}")
+        if self.lead_minutes is not None and self.lead_minutes not in PLANNED_BLOCK_LEADS:
+            raise ValueError(f"lead_minutes must be one of {', '.join(map(str, PLANNED_BLOCK_LEADS))}")
+        return self
+
+
+# Shared helpers -----------------------------------------------------------------------
+
+def date_label(day: dt.date) -> str:
+    return f"{day:%a} {day.day} {day:%b}"
+
+
+def minutes_label(minutes: int) -> str:
+    hours, rest = divmod(minutes, 60)
+    return f"{hours} h {rest} min" if hours and rest else f"{hours} h" if hours else f"{minutes} min"
+
+
+def period_label(unit: str, interval: int) -> str:
+    return f"per {unit}" if interval == 1 else f"every {interval} {unit}s"
+
+
+def reporting(db):
+    return reporting_settings(db, get_settings())
+
+
+def today_for(settings, now) -> dt.date:
+    return as_utc(now).astimezone(ZoneInfo(settings.app_timezone)).date()
+
+
+def public(row: AssistantDomainProposal) -> dict:
+    return {"schema_version": SCHEMA_VERSION, "proposal_id": row.id, "conversation_id": row.conversation_id,
+            "run_id": row.run_id, "kind": row.kind, "applier": row.applier, "status": row.status,
+            **row.review, "proposed_at": as_utc(row.created_at).isoformat(),
+            "expires_at": as_utc(row.expires_at).isoformat(), "receipt": row.receipt}
+
+
+def _save(db, conversation_id, run_id, kind, applier, review, guards, now):
+    row = AssistantDomainProposal(id=str(uuid4()), conversation_id=conversation_id, run_id=run_id, kind=kind,
+                                  applier=applier, status="pending", review=review, guards=guards,
+                                  created_at=now, expires_at=now + dt.timedelta(seconds=DOMAIN_PROPOSAL_SECONDS))
+    db.add(row)
+    db.flush()
+    return public(row)
+
+
+# Habits ---------------------------------------------------------------------------------
+
+def habit_cell(db, settings, today, template_id, item_id, day):
+    result = habits.read_week(db, day, settings, today=today)
+    habit = next((h for h in result.habits if h.template_id == template_id), None)
+    if habit is None:
+        raise ValueError(f"No Habit {template_id} has a Habit Period in the week of {day}. Use read_habits for IDs.")
+    if item_id is None:
+        if not habit.tracked:
+            raise ValueError(f"{habit.title} is not itself a Habit; tick one of its Checklist Item Habits.")
+        title, cells = habit.title, habit.days
+    else:
+        item = next((i for i in habit.items if i.item_id == item_id), None)
+        if item is None:
+            raise ValueError(f"Checklist Item Habit {item_id} is not tracked under {habit.title} that week.")
+        title, cells = f"{habit.title} · {item.title}", item.days
+    cell = next((c for c in cells if c.date == day), None)
+    if cell is None:
+        raise ValueError(f"{title} has no Habit Period on {day}.")
+    return habit, title, cell
+
+
+def habit_guard(change, cell):
+    return {"template_id": change["template_id"], "item_id": change["item_id"], "date": change["date"],
+            "state": cell.state, "count": cell.count}
+
+
+def habit_transition(habit, item_id, title, cell, action, day, today):
+    if day > today:
+        raise ValueError(f"{title}: future days cannot be recorded.")
+    if not cell.tickable:
+        raise ValueError(f"{title}: {date_label(day)} has no recordable Habit Period ({OUTCOMES.get(cell.state, cell.state)}).")
+    before = {"state": cell.state, "outcome": OUTCOMES.get(cell.state, cell.state), "count": cell.count}
+    if habit.mode.value == "quota" and item_id is None:
+        if action == "untick" and cell.count == 0:
+            raise ValueError(f"{title}: no session is recorded on {date_label(day)}.")
+        count = cell.count + (1 if action == "tick" else -1)
+        return before, {"count": count}, f"{title} · {date_label(day)}: sessions {cell.count} → {count}"
+    if action == "tick":
+        if cell.state == "met":
+            raise ValueError(f"{title} is already Met on {date_label(day)}.")
+        if cell.state not in {"missed", "open"}:
+            raise ValueError(f"{title}: {date_label(day)} cannot be ticked.")
+        after = "met"
+    else:
+        if cell.state != "met":
+            raise ValueError(f"{title} is not ticked on {date_label(day)}.")
+        after = "open" if day == today else "missed"
+    return before, {"state": after, "outcome": OUTCOMES[after]}, \
+        f"{title} · {date_label(day)}: {before['outcome']} → {OUTCOMES[after]}"
+
+
+def propose_habit_ticks(db, args: ProposeHabitTicksArgs, anchor, now):
+    settings = reporting(db)
+    today = today_for(settings, now)
+    changes, guards, seen = [], [], set()
+    notes = set()
+    for requested in args.changes:
+        day = resolve_date(requested.date.model_dump(), anchor, settings.app_timezone)
+        key = (requested.template_id, requested.item_id, day)
+        if key in seen:
+            raise ValueError("Each Habit day may appear only once in a proposal.")
+        seen.add(key)
+        if day > today:
+            raise ValueError("Future days cannot be recorded.")
+        habit, title, cell = habit_cell(db, settings, today, requested.template_id, requested.item_id, day)
+        before, after, summary = habit_transition(habit, requested.item_id, title, cell, requested.action, day, today)
+        change = {"template_id": requested.template_id, "item_id": requested.item_id, "date": day.isoformat(),
+                  "date_label": date_label(day), "action": requested.action, "label": title,
+                  "before": before, "after": after, "summary": summary}
+        changes.append(change)
+        guards.append(habit_guard(change, cell))
+        if requested.item_id is not None:
+            notes.add("Checking a Checklist Item never completes its Task Occurrence or reverses a skip.")
+        elif requested.action == "tick" and day < today:
+            notes.add("A backdated tick records a Task Completion dated that day and can reverse a Skipped Task Occurrence.")
+        elif requested.action == "tick":
+            notes.add("Ticking today completes today's Task Occurrence or Session Task, as in Battle Plan.")
+    ticks = sum(c["action"] == "tick" for c in changes)
+    title = (f"Tick {ticks} Habit day{'s' * (ticks != 1)}" if ticks == len(changes)
+             else f"Untick {len(changes)} Habit day{'s' * (len(changes) != 1)}" if ticks == 0
+             else f"Change {len(changes)} Habit days")
+    review = {"title": title, "changes": changes, "notes": sorted(notes)}
+    return review, {"today": today.isoformat(), "habits": guards}
+
+
+def apply_habit_ticks(db, row, now):
+    settings = reporting(db)
+    today = today_for(settings, now)
+    if row.guards["today"] != today.isoformat():
+        raise Stale("Today changed since this proposal was made.")
+    for guard, change in zip(row.guards["habits"], row.review["changes"], strict=True):
+        day = dt.date.fromisoformat(guard["date"])
+        try:
+            _, _, cell = habit_cell(db, settings, today, guard["template_id"], guard["item_id"], day)
+        except ValueError as error:
+            raise Stale(str(error)) from None
+        if (cell.state, cell.count) != (guard["state"], guard["count"]):
+            raise Stale(f"{change['label']} changed on {change['date_label']}.")
+        if guard["item_id"] is not None:
+            habits.set_item_checked(db, guard["template_id"], guard["item_id"], day, change["action"] == "tick",
+                                    settings, today=today)
+        elif change["action"] == "tick":
+            habits.tick(db, guard["template_id"], day, settings, today=today, now=now)
+        else:
+            habits.untick(db, guard["template_id"], day, settings, today=today)
+    return {"changes": [c["summary"] for c in row.review["changes"]]}
+
+
+# Time Goals -----------------------------------------------------------------------------
+
+def task_type_by_path(db, path):
+    row = db.scalar(select(TaskType).where(func.lower(TaskType.name) == path.strip().lower(),
+                                           TaskType.is_merged.is_(False)))
+    if row is None:
+        raise ValueError(f"No existing Task Type matches {path}. Ask which existing Task Type to use.")
+    return row
+
+
+def goal_guard(goal: TimeGoal):
+    return {"id": goal.id, "task_type_id": goal.task_type_id, "unit": goal.unit, "interval": goal.interval,
+            "start_date": goal.start_date.isoformat(), "end_date": goal.end_date.isoformat() if goal.end_date else None,
+            "targets": [[t.effective_date.isoformat(), t.minutes] for t in goal.targets]}
+
+
+def goal_label(goal: TimeGoal, minutes: int | None = None):
+    target = minutes_label(minutes) + " " if minutes else ""
+    return f"{target}{period_label(goal.unit, goal.interval)} of {goal.task_type.name}"
+
+
+def propose_time_goal(db, args: ProposeTimeGoalArgs, anchor, now):
+    settings = reporting(db)
+    today = today_for(settings, now)
+    guards = {"today": today.isoformat()}
+    notes = ["Progress counts Actual Blocks of the Task Type and its descendants."]
+    if args.action == "create":
+        kind = task_type_by_path(db, args.task_type_path)
+        start = resolve_date(args.start.model_dump(), anchor, settings.app_timezone) if args.start else today
+        unit, interval = args.unit or "week", args.interval or 1
+        body = TimeGoalCreate(task_type_id=kind.id, unit=unit, interval=interval, start_date=start,
+                              target_minutes=args.target_minutes)
+        summary = (f"New Time Goal: {minutes_label(args.target_minutes)} {period_label(unit, interval)} of {kind.name}, "
+                   f"starting {date_label(start)}")
+        change = {"action": "create", "summary": summary, "task_type": kind.name, "task_type_id": kind.id,
+                  "unit": unit, "interval": interval, "target_minutes": args.target_minutes,
+                  "start_date": start.isoformat()}
+        guards |= {"create": body.model_dump(mode="json")}
+        return {"title": "Create Time Goal", "changes": [change], "notes": notes}, guards
+    goal = db.get(TimeGoal, args.goal_id)
+    if goal is None:
+        raise ValueError(f"Time Goal {args.goal_id} was not found. Use read_time_goals for IDs.")
+    guards |= {"goal": goal_guard(goal)}
+    current_start, current_end = time_goals.period_bounds(goal, today)
+    current = time_goals.target_at(goal, current_start)
+    if args.action == "delete":
+        change = {"action": "delete", "goal_id": goal.id, "summary": f"Delete Time Goal: {goal_label(goal, current)}",
+                  "task_type": goal.task_type.name, "lifecycle": "ended" if goal.end_date else "active"}
+        notes = ["Deleting removes the goal and its target history from every week. Actual Blocks are unaffected.",
+                 *([] if goal.end_date else ["To keep past results, replace the goal instead."])]
+        return {"title": "Delete Time Goal", "changes": [change], "notes": notes}, guards
+    time_goals.require_active(goal)
+    if args.action == "change_target":
+        effective = current_end + dt.timedelta(days=1)
+        if args.target_minutes == current and not any(t.effective_date == effective for t in goal.targets):
+            raise ValueError(f"The target is already {minutes_label(current)}.")
+        change = {"action": "change_target", "goal_id": goal.id, "task_type": goal.task_type.name,
+                  "before_target_minutes": current, "target_minutes": args.target_minutes,
+                  "effective_date": effective.isoformat(),
+                  "summary": (f"{goal.task_type.name} target: {minutes_label(current)} → "
+                              f"{minutes_label(args.target_minutes)} from {date_label(effective)}")}
+        notes.append("Target changes take effect next period; earlier periods keep their targets.")
+        return {"title": "Change Time Goal target", "changes": [change], "notes": notes}, guards
+    if today < goal.start_date:
+        raise ValueError("This Time Goal has not started; delete it and create a new one instead.")
+    kind = task_type_by_path(db, args.task_type_path) if args.task_type_path else goal.task_type
+    unit, interval = args.unit or goal.unit, args.interval or goal.interval
+    target = args.target_minutes or current
+    if (kind.id, unit, interval, target) == (goal.task_type_id, goal.unit, goal.interval, current):
+        raise ValueError("The replacement is identical to the current Time Goal.")
+    change = {"action": "replace", "goal_id": goal.id, "summary": (
+        f"Replace {goal_label(goal, current)} with {minutes_label(target)} {period_label(unit, interval)} "
+        f"of {kind.name}, from {date_label(today)}"),
+        "task_type": kind.name, "task_type_id": kind.id, "unit": unit, "interval": interval,
+        "target_minutes": target, "start_date": today.isoformat()}
+    notes.append("The current goal ends today and stays in past weeks as an Ended Time Goal.")
+    guards |= {"replace": {"task_type_id": kind.id, "unit": unit, "interval": interval, "target_minutes": target}}
+    return {"title": "Replace Time Goal", "changes": [change], "notes": notes}, guards
+
+
+def apply_time_goal(db, row, now):
+    settings = reporting(db)
+    today = today_for(settings, now)
+    guards, change = row.guards, row.review["changes"][0]
+    if guards["today"] != today.isoformat():
+        raise Stale("Today changed since this proposal was made.")
+    if change["action"] == "create":
+        goal = time_goals.create(db, TimeGoalCreate.model_validate(guards["create"]))
+        return {"goal_id": goal.id, "summary": change["summary"]}
+    goal = db.get(TimeGoal, guards["goal"]["id"])
+    if goal is None or goal_guard(goal) != guards["goal"]:
+        raise Stale("The Time Goal changed since this proposal was made.")
+    if change["action"] == "delete":
+        db.delete(goal)
+        db.flush()
+        return {"goal_id": goal.id, "summary": change["summary"]}
+    if change["action"] == "change_target":
+        time_goals.change_target(db, goal, change["target_minutes"], today)
+        return {"goal_id": goal.id, "summary": change["summary"], "effective_date": change["effective_date"]}
+    time_goals.end_goal(goal, today)
+    created = time_goals.create(db, TimeGoalCreate(**guards["replace"], start_date=today))
+    return {"ended_goal_id": goal.id, "goal_id": created.id, "summary": change["summary"]}
+
+
+# Settings -------------------------------------------------------------------------------
+
+def _reminder_text(enabled, time):
+    if enabled is False:
+        return "Off"
+    return ("On" if enabled else "") + (f" at {time}" if time else "") or "unchanged"
+
+
+def propose_setting(db, args: ProposeSettingArgs, device: dict | None):
+    if args.setting == "reporting_timezone":
+        try:
+            ZoneInfo(args.timezone)
+        except (ZoneInfoNotFoundError, ValueError):
+            raise ValueError("Choose a valid IANA time zone, such as Europe/London.") from None
+        current = reporting(db).app_timezone
+        if current == args.timezone:
+            raise ValueError(f"The Reporting Time Zone is already {current}.")
+        change = {"setting": "reporting_timezone", "scope": "all devices", "before": current, "after": args.timezone,
+                  "summary": f"Reporting Time Zone: {current} → {args.timezone}"}
+        notes = ["Changes which day recorded time belongs to on every device; elapsed time is unchanged."]
+        return "server", {"title": "Change Reporting Time Zone", "changes": [change], "notes": notes}, {"timezone": current}
+    report = DeviceSettings.model_validate(device or {})
+    requested = args.model_dump(exclude_none=True, exclude={"setting"})
+    names = {"focus_keep_awake": "Keep display awake in Focus", "inactivity_prompts": "Inactivity check-ins",
+             "day_planning_reminder": "Day planning reminder", "day_review_reminder": "Day review reminder",
+             "planned_block_reminders": "Planned Block Reminders"}
+    before = None
+    if args.setting == "focus_keep_awake":
+        before = {"enabled": report.focus_keep_awake} if report.focus_keep_awake is not None else None
+        after_text = "On" if args.enabled else "Off"
+    elif args.setting == "inactivity_prompts":
+        before = report.inactivity_prompts.model_dump() if report.inactivity_prompts else None
+        after_text = "Off" if args.enabled is False else " ".join(filter(None, [
+            "On" if args.enabled else None,
+            f"after {minutes_label(args.threshold_minutes)} idle" if args.threshold_minutes else None]))
+    elif args.setting == "planned_block_reminders":
+        before = report.planned_block_reminders.model_dump() if report.planned_block_reminders else None
+        after_text = "Off" if args.enabled is False else " ".join(filter(None, [
+            "On" if args.enabled else None,
+            f"{args.lead_minutes} min before" if args.lead_minutes is not None else None]))
+    else:
+        which = "planning" if args.setting == "day_planning_reminder" else "review"
+        reminder = getattr(report.daily_reminders, which, None) if report.daily_reminders else None
+        before = {"enabled": reminder.enabled, "time": reminder.time[:5]} if reminder else None
+        after_text = _reminder_text(args.enabled, args.time)
+    if before is not None and all(before.get(key) == value for key, value in requested.items()):
+        raise ValueError(f"{names[args.setting]} already has that value on this device.")
+    summary = f"{names[args.setting]}: " + (f"{_describe(args.setting, before)} → " if before else "") + after_text
+    change = {"setting": args.setting, "scope": "this device", "label": names[args.setting], "before": before,
+              "after": requested, "summary": summary}
+    notes = ["Applies only on the device where you confirm it; other devices keep their own setting."]
+    return "device", {"title": f"Change {names[args.setting]}", "changes": [change], "notes": notes,
+                      "device_change": {"setting": args.setting, **requested}}, {"device_before": before}
+
+
+def _describe(setting, before):
+    if setting == "focus_keep_awake":
+        return "On" if before["enabled"] else "Off"
+    if setting == "inactivity_prompts":
+        return f"On after {minutes_label(before['threshold_minutes'])} idle" if before["enabled"] else "Off"
+    if setting == "planned_block_reminders":
+        return f"On {before['lead_minutes']} min before" if before["enabled"] else "Off"
+    return f"On at {before['time']}" if before["enabled"] else "Off"
+
+
+def apply_setting(db, row, now):
+    current = reporting(db).app_timezone
+    if current != row.guards["timezone"]:
+        raise Stale("The Reporting Time Zone changed since this proposal was made.")
+    after = row.review["changes"][0]["after"]
+    activity_service.set_reporting_timezone(db, after, get_settings().app_timezone, initialize=False)
+    return {"summary": row.review["changes"][0]["summary"], "reporting_timezone": after}
+
+
+APPLY = {"habit_ticks": apply_habit_ticks, "time_goal": apply_time_goal, "setting": apply_setting}
+
+
+# Proposal lifecycle ----------------------------------------------------------------------
+
+def propose(kind, args, conversation_id, run_id, anchor, *, device=None, now=None):
+    """Validate against current state and save an immutable pending proposal."""
+    now = now or utc_now()
+    with admission(get_engine()) as connection, Session(bind=connection, autoflush=False, expire_on_commit=False) as db:
+        if kind == "habit_ticks":
+            applier, (review, guards) = "server", propose_habit_ticks(db, args, anchor, now)
+        elif kind == "time_goal":
+            applier, (review, guards) = "server", propose_time_goal(db, args, anchor, now)
+        else:
+            applier, review, guards = propose_setting(db, args, device)
+        # Habit reads synchronize recurring occurrences like the Habits view; keep that work.
+        db.commit()
+        result = _save(db, conversation_id, run_id, kind, applier, review, guards, now)
+        db.commit()
+        return result
+
+
+def validate_event(data, conversation_id, run_id):
+    with Session(get_engine()) as db:
+        row = db.get(AssistantDomainProposal, data.get("proposal_id"))
+        if row is None or row.conversation_id != conversation_id or row.run_id != run_id or public(row) != data:
+            raise RuntimeError("Invalid domain proposal")
+        return public(row)
+
+
+def get(proposal_id):
+    with Session(get_engine()) as db:
+        row = db.get(AssistantDomainProposal, proposal_id)
+        if row is None:
+            raise Refused("missing", "Proposal not found.", 404)
+        return public(row)
+
+
+def _decide(connection, proposal_id, status, receipt=None, now=None):
+    connection.execute(update(AssistantDomainProposal).where(AssistantDomainProposal.id == proposal_id,
+                                                             AssistantDomainProposal.status == "pending")
+                       .values(status=status, receipt=receipt, decided_at=now or utc_now()))
+    connection.commit()
+
+
+def dismiss(proposal_id):
+    with admission(get_engine(), exclusive=True, timeout=TASK_ADMISSION_SECONDS) as connection:
+        with Session(bind=connection) as db:
+            if db.get(AssistantDomainProposal, proposal_id) is None:
+                raise Refused("missing", "Proposal not found.", 404)
+        connection.rollback()
+        _decide(connection, proposal_id, "dismissed")
+    return get(proposal_id)
+
+
+def confirm(proposal_id, *, now=None):
+    """Apply a pending server proposal once; repeating returns the saved outcome."""
+    now = now or utc_now()
+    with admission(get_engine(), exclusive=True, timeout=TASK_ADMISSION_SECONDS) as connection:
+        with Session(bind=connection, autoflush=False, expire_on_commit=False) as db:
+            row = db.get(AssistantDomainProposal, proposal_id)
+            if row is None:
+                raise Refused("missing", "Proposal not found.", 404)
+            attempt = db.scalar(select(AssistantAttempt.status).where(AssistantAttempt.run_id == row.run_id))
+            snapshot = public(row)
+        connection.rollback()
+        if row.status == "applied":
+            return snapshot
+        if row.status in TERMINAL:
+            raise Refused(row.status, "This proposal is no longer pending. Ask the Assistant again.")
+        if row.applier != "server":
+            raise Refused("pending", "Apply this change on the device that received it.")
+        if attempt != "completed":
+            raise Refused("pending", "The response that proposed this did not finish. Ask the Assistant again.")
+        if as_utc(row.expires_at) <= now:
+            _decide(connection, proposal_id, "expired", now=now)
+            raise Refused("expired", "This proposal expired. Ask the Assistant again.")
+        try:
+            # The claim begins the outer transaction; service commits only release savepoints.
+            claimed = connection.execute(update(AssistantDomainProposal).where(
+                AssistantDomainProposal.id == proposal_id, AssistantDomainProposal.status == "pending")
+                .values(status="applying")).rowcount
+            if claimed != 1:
+                connection.rollback()
+                return snapshot
+            with Session(bind=connection, join_transaction_mode="create_savepoint", autoflush=False,
+                         expire_on_commit=False) as db:
+                fresh = db.get(AssistantDomainProposal, proposal_id)
+                result = APPLY[fresh.kind](db, fresh, now)
+                db.flush()
+                db.commit()
+            receipt = {"outcome": "applied", "committed_at": now.isoformat(), **result}
+            connection.execute(update(AssistantDomainProposal).where(AssistantDomainProposal.id == proposal_id)
+                               .values(status="applied", receipt=receipt, decided_at=now))
+            connection.commit()
+        except Stale as error:
+            connection.rollback()
+            _decide(connection, proposal_id, "stale", {"outcome": "stale", "message": str(error)}, now)
+            raise Refused("stale", f"{error} Nothing was changed; ask the Assistant again.") from None
+        except (ValueError, OverflowError) as error:
+            connection.rollback()
+            _decide(connection, proposal_id, "rejected", {"outcome": "rejected", "message": str(error)}, now)
+            raise Refused("rejected", f"{error} Nothing was changed.", 422) from None
+        except BaseException:
+            connection.rollback()
+            raise
+    return get(proposal_id)

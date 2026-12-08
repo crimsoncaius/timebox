@@ -1,6 +1,8 @@
 """Immutable reviews and admitted synchronous atomic task execution.
 
-No provider work runs here. Admission spans the durable claim and domain commit.
+No provider work runs here. A conversation scope lock spans the durable claim and
+domain commit; exclusive writer admission covers only review-sensitive domain
+sections (ADR 0023).
 """
 from __future__ import annotations
 
@@ -11,6 +13,7 @@ import re
 import time
 from contextlib import contextmanager
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
 from sqlalchemy import case, event, func, or_, select, text
@@ -19,6 +22,7 @@ from sqlalchemy.orm import Session, defer
 from app.core.config import get_settings
 from app.core.time import as_utc, utc_now
 from app.db.activity_admission import admission
+from app.db.scoped_admission import conversation_scope, scoped_admission
 from app.db.session import get_engine
 from app.models.activity import ActivityState
 from app.models.assistant import (
@@ -27,12 +31,14 @@ from app.models.assistant import (
     AssistantTaskProposal,
     AssistantTaskSubmission,
 )
-from app.models.battle_plan import Project, Task
+from app.models.battle_plan import Project, RecurrenceOccurrence, RecurringTemplate, Task, TaskStatus
 from app.models.day import Day
 from app.models.task_type import TaskType
 from app.models.time_block import BlockLane, TimeBlock
 from app.schemas.battle_plan import TaskCreate, TaskPatch
-from app.services import activity_journal
+from app.services import activity_journal, assistant_task_undo
+from app.services import assistant_ordinary_task_changes as ordinary
+from app.services import assistant_series_changes as series
 from app.services import task_completion_service as completion
 from app.services.activity_service import reporting_settings
 from app.services.assistant_limits import (
@@ -48,11 +54,13 @@ from app.services.assistant_limits import (
 from app.services.assistant_task_intents import canonical_operations
 from app.services.assistant_tasks import encoded
 from app.services.battle_plan.tasks import create_task, patch_task
+from app.services.recurrence.synchronization import _has_future_planned_block
 
 FLAGS = ("ready_to_plan", "is_blocked", "blocking_reason", "reminder_at", "reminder_delivered_at",
          "reminder_skipped_at", "reminder_claim_token", "reminder_claim_until")
 BASE = ("id", "parent_id", "recurrence_kind", "recurring_template_id", "title", "status", "archived_at", "deleted_at")
 COMPLETION = ("completed_at", "completion_precision", "completion_local_date", "completion_timezone", "last_non_completed_status")
+COMPLETION_ACTIONS = {"complete_now", "complete_at", "reopen_task"}
 
 
 def wire(value):
@@ -68,13 +76,20 @@ def digest(value):
 
 
 @contextmanager
-def transaction(*, recovery=False, engine=None):
+def transaction(*, recovery=False, engine=None, scope=None):
+    """Exclusive writer admission, or with ``scope`` (ADR 0023) shared admission
+    plus per-conversation locks; ``db.info["escalate"]()`` then upgrades to the
+    exclusive boundary for a review-sensitive section."""
     started = time.monotonic()
-    with admission(engine or get_engine(), exclusive=True, timeout=TASK_ADMISSION_SECONDS) as connection:
-        deadline = min(started + TASK_REQUEST_SECONDS, time.monotonic() + TASK_TRANSACTION_SECONDS)
+    engine = engine or get_engine()
+    gatekeeper = (admission(engine, exclusive=True, timeout=TASK_ADMISSION_SECONDS) if scope is None
+                  else scoped_admission(engine, scope, timeout=TASK_ADMISSION_SECONDS))
+    with gatekeeper as admitted:
+        connection = admitted if scope is None else admitted.connection
+        window = {"deadline": min(started + TASK_REQUEST_SECONDS, time.monotonic() + TASK_TRANSACTION_SECONDS)}
 
         def budget(conn, cursor, statement, parameters, context, executemany):
-            remaining = deadline - time.monotonic()
+            remaining = window["deadline"] - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError("Task transaction deadline exceeded")
             if conn.dialect.name == "postgresql":
@@ -85,6 +100,17 @@ def transaction(*, recovery=False, engine=None):
         try:
             with Session(connection, autoflush=False, expire_on_commit=False) as db:
                 db.info["stop_budget"] = lambda: event.remove(connection, "before_cursor_execute", budget) if event.contains(connection, "before_cursor_execute", budget) else None
+
+                def escalate():
+                    if scope is None:
+                        return
+                    db.info["stop_budget"]()
+                    remaining = started + TASK_REQUEST_SECONDS - time.monotonic()
+                    admitted.escalate(max(0, min(TASK_ADMISSION_SECONDS, remaining)))
+                    window["deadline"] = min(started + TASK_REQUEST_SECONDS, time.monotonic() + TASK_TRANSACTION_SECONDS)
+                    event.listen(connection, "before_cursor_execute", budget)
+
+                db.info["escalate"] = escalate
                 yield db
         finally:
             if event.contains(connection, "before_cursor_execute", budget):
@@ -137,11 +163,20 @@ def suspend_creations(db, conversation_id):
             transition(row, "suspended")
 
 
+def proposal_scope(proposal_id):
+    """Proposals belong to one conversation; its scope lock serializes their lifecycle."""
+    with Session(get_engine()) as db:
+        conversation_id = db.scalar(select(AssistantTaskProposal.conversation_id).where(AssistantTaskProposal.id == proposal_id))
+    return [conversation_scope(conversation_id)] if conversation_id else []
+
+
 def keep_proposal(proposal_id, protocol=None):
-    with transaction() as db:
+    from app.services import assistant_runs
+    with transaction(scope=proposal_scope(proposal_id)) as db:
         gate(db, protocol, write=False)
         row = _get(db, proposal_id)
         conversation = db.get(AssistantConversation, row.conversation_id, with_for_update=True)
+        assistant_runs.reap(db, row.conversation_id)  # A dead worker's run no longer blocks.
         running = db.scalar(select(AssistantAttempt.run_id).where(
             AssistantAttempt.conversation_id == row.conversation_id, AssistantAttempt.status == "running"))
         if running or conversation is None or conversation.closed_at is not None:
@@ -233,26 +268,39 @@ def effects_for(db, task_id, now, settings, *, dated):
 def build_review(db, operations, anchor, now, zone):
     """Simulate ordered intent in plain values, without changing ORM rows."""
     settings = reporting_settings(db, get_settings())
+    if any(op["op"] in series.ACTIONS for op in operations):
+        if operations[0]["op"] not in series.ACTIONS:
+            raise ValueError("Review a Recurring Task Series change on its own")
+        return series.review(db, operations, now, zone, settings, wire, digest)
     originals, states, guards, targets, effects, parents = {}, {}, {}, {}, {}, set()
-    transitions = {}
+    transitions, lifecycle_trees, subtask_trees, quota_counts = {}, set(), set(), {}
     reference_guards = {}
+    changes_subtask_positions = any(op["op"] == "move_subtask" for op in operations)
 
-    def saved(task_id, *, parent_id=None):
+    def saved(task_id, *, parent_id=None, for_completion=False, inactive=False):
         if task_id not in states:
             row = db.scalar(select(Task).options(defer(Task.description)).where(Task.id == task_id))
-            if row is None or row.archived_at or row.deleted_at or row.recurrence_kind is not None or row.recurring_template_id is not None:
-                raise ValueError("Target is unavailable or is not ordinary saved work")
+            if row is None:
+                raise ValueError("Target is unavailable")
             state = {c.key: wire(getattr(row, c.key)) for c in Task.__table__.columns if c.key != "description"}
             originals[task_id] = row
             states[task_id] = state
             guards[str(task_id)] = {name: state[name] for name in BASE}
-        if states[task_id]["parent_id"] != parent_id:
+        state = states[task_id]
+        if state.get("removed") or (not inactive and (state["archived_at"] or state["deleted_at"])):
+            raise ValueError("Target is inactive")
+        if state["recurrence_kind"] is not None or state["recurring_template_id"] is not None:
+            if not for_completion or state["recurrence_kind"] not in {"scheduled", "quota_session"}:
+                raise ValueError("Target must be ordinary saved work or a completable saved occurrence or session")
+            if state["recurrence_kind"] == "quota_session":
+                return task_id
+        if state["parent_id"] != parent_id:
             raise ValueError("Target parent relationship does not match")
         return task_id
 
-    def target(value, *, parent_id=None):
+    def target(value, *, parent_id=None, for_completion=False):
         if "id" in value:
-            return saved(value["id"], parent_id=parent_id)
+            return saved(value["id"], parent_id=parent_id, for_completion=for_completion)
         ref = value["ref"]
         if ref not in states or states[ref]["parent_id"] != parent_id:
             raise ValueError("Reference must name an earlier create of the expected kind")
@@ -271,9 +319,11 @@ def build_review(db, operations, anchor, now, zone):
                     states[key][name] = val
 
     def review_fields(key, fields):
+        state = states[key]
+        kind = {"scheduled": "occurrence", "quota_session": "session"}.get(state.get("recurrence_kind"))
         entry = targets.setdefault(str(key), {"target": {"id": key} if isinstance(key, int) else {"ref": key},
-            "kind": "subtask" if states[key]["parent_id"] is not None else "ordinary", "title": states[key]["title"],
-            "parent": states[key]["parent_id"], "before": {}, "after": {}, "transitions": []})
+            "kind": kind or ("subtask" if state["parent_id"] is not None else "ordinary"), "title": state["title"],
+            "parent": state["parent_id"], "before": {}, "after": {}, "transitions": []})
         if entry["before"] is not None:
             for name, value in values(states[key], fields).items():
                 entry["before"].setdefault(name, value)
@@ -288,8 +338,70 @@ def build_review(db, operations, anchor, now, zone):
                 raise ValueError("Reference unavailable; choose an existing Project or Task Type")
             reference_guards[f"{name}:{row.id}"] = {"id": row.id, "name" if name == "project_id" else "path": row.name}
 
+    def use_parent(key, *, subtask=False):
+        if subtask:
+            if key in lifecycle_trees:
+                raise ValueError("Review a Task's lifecycle separately from its Subtask changes")
+            subtask_trees.add(key)
+        parents.add(key)
+
     for op in operations:
         action = op["op"]
+        if action in ordinary.LIFECYCLE_ACTIONS:
+            key = saved(op["target"]["id"], inactive=True)
+            if action == "delete_task" and originals[key].deleted_at is None:
+                raise ValueError("Permanent deletion requires a Task already in Trash")
+            if key in subtask_trees:
+                raise ValueError("Review a Task's lifecycle separately from its Subtask changes")
+            parents.add(key)
+            lifecycle_trees.add(key)
+            before, after, children, effect = ordinary.lifecycle_review(db, action, key, states[key], now, wire)
+            guards[str(key)].setdefault("lifecycle_children", {})[action] = children
+            if action == "delete_task":
+                guard_fields(key, ("version",))
+            if action == "trash_task":
+                guard_fields(key, ("reminder_claim_token", "reminder_claim_until"))
+            entry = review_fields(key, [])
+            entry["before"].setdefault("state", before)
+            entry["after"]["state"] = after
+            entry["transitions"].append(action)
+            if action == "delete_task":
+                states[key]["removed"] = True
+            else:
+                states[key][ordinary.LIFECYCLE_ACTIONS[action]] = (
+                    wire(now) if action in {"trash_task", "archive_task"} else None)
+            if effect:
+                effects[str(key)] = effect
+            continue
+        if action in {"remove_subtask", "move_subtask"}:
+            source = saved(op["parent_id"])
+            use_parent(source, subtask=True)
+            require_open(source)
+            key = saved(op["subtask_id"], parent_id=source)
+            entry = review_fields(key, [])
+            entry["transitions"].append(action)
+            if action == "remove_subtask":
+                guard_fields(key, ("reminder_claim_token", "reminder_claim_until"))
+                entry["before"]["state"] = "active"
+                entry["after"]["state"] = "trash"
+                states[key]["deleted_at"] = now.isoformat()
+            else:
+                destination = saved(op["destination_parent_id"])
+                use_parent(destination, subtask=True)
+                require_open(destination)
+                guard_fields(destination, ("project_id",))
+                for parent in {source, destination}:
+                    guards[str(parent)]["subtask_order"] = [list(item) for item in db.execute(
+                        select(Task.id, Task.position).where(Task.parent_id == parent, Task.deleted_at.is_(None),
+                            Task.archived_at.is_(None)).order_by(Task.position, Task.id))]
+                guard_fields(key, ("position", "project_id"))
+                review_fields(key, ("parent_id", "position", "project_id"))
+                fields = {"parent_id": destination, "position": op["position"], "project_id": states[destination]["project_id"]}
+                references(values(states[key], ["project_id"]))
+                references(fields)
+                states[key].update(fields)
+                entry["after"].update(fields)
+            continue
         if action == "create_task":
             key = op["ref"]
             if key in states:
@@ -307,13 +419,13 @@ def build_review(db, operations, anchor, now, zone):
             if "description" in fields:
                 visible.append("description")
             entry["after"] = values(states[key], visible)
-            parents.add(key)
+            use_parent(key)
             continue
         if action in {"add_subtask", "set_subtask_checked"}:
             parent = target(op["parent"])
             require_open(parent)
             review_fields(parent, [])
-            parents.add(parent)
+            use_parent(parent, subtask=True)
             if action == "add_subtask":
                 key = op["ref"]
                 if key in states:
@@ -333,14 +445,23 @@ def build_review(db, operations, anchor, now, zone):
             parent = saved(op["parent_id"])
             require_open(parent)
             review_fields(parent, [])
-            parents.add(parent)
+            use_parent(parent, subtask=True)
             key = saved(op["subtask_id"], parent_id=parent)
             entry = review_fields(key, ["title"])
             states[key]["title"] = op["title"]
             entry["after"]["title"] = op["title"]
             continue
-        key = target(op["target"])
-        parents.add(key)
+        key = target(op["target"], for_completion=action in COMPLETION_ACTIONS)
+        kind = states[key].get("recurrence_kind")
+        tracker_id = states[key]["parent_id"] if kind == "quota_session" else None
+        use_parent(tracker_id or key)
+        if action == "set_task_position":
+            require_open(key)
+            guard_fields(key, ("position",))
+            entry = review_fields(key, ("position",))
+            states[key]["position"] = op["position"]
+            entry["after"]["position"] = op["position"]
+            continue
         if action == "patch_task":
             require_open(key)
             fields = op["set"]
@@ -350,6 +471,16 @@ def build_review(db, operations, anchor, now, zone):
             entry = review_fields(key, fields)
             simulate_patch(states[key], fields, now)
             entry["after"].update(values(states[key], fields))
+            if "project_id" in fields:
+                if changes_subtask_positions and isinstance(key, int):
+                    guards[str(key)]["project_children"] = list(db.scalars(
+                        select(Task.id).where(Task.parent_id == key).order_by(Task.id)))
+                for child, state in states.items():
+                    if state["parent_id"] == key:
+                        state["project_id"] = fields["project_id"]
+                        child_after = targets.get(str(child), {}).get("after", {})
+                        if "project_id" in child_after:
+                            child_after["project_id"] = fields["project_id"]
             continue
         if key in transitions:
             raise ValueError("Contradictory or repeated completion/reopen transitions")
@@ -377,6 +508,37 @@ def build_review(db, operations, anchor, now, zone):
                 effects[str(key)] = {"running_actual": None, "removed_plans": [], "detached_actual_ids": [], "tracking": "unchanged", "cleared_fields": ["ready_to_plan", "blocked", "blocking_reason", "reminder_at"]}
             states[key].update(status="completed", ready_to_plan=False, is_blocked=False, blocking_reason=None, reminder_at=None)
             entry["after"].update(status="completed", completion=op.get("completion") or {"precision": "instant", "at": "confirmation"}, ready_to_plan=False, blocked=False, blocking_reason=None, reminder_at=None)
+        if kind:
+            root_id = tracker_id or key
+            period = db.scalar(select(RecurrenceOccurrence).where(RecurrenceOccurrence.task_id == root_id))
+            if period is None or period.suppressed:
+                raise ValueError("A saved recurrence period is required")
+            guards[str(key)]["recurrence_period"] = [period.id, wire(period.cycle_start), wire(period.cycle_end), period.skipped]
+            if action != "reopen_task":
+                instant = dt.datetime.fromisoformat(op["completion"]["instant"]) if action == "complete_at" else now
+                date = instant.astimezone(ZoneInfo(zone)).date()
+                if date < period.cycle_start or (tracker_id and date > period.cycle_end):
+                    raise ValueError("Completion date is outside the eligible recurrence period")
+                if kind == "scheduled" and date > period.cycle_end:
+                    keeps_overdue = db.scalar(select(RecurringTemplate.keep_unfinished_overdue)
+                        .where(RecurringTemplate.id == period.template_id))
+                    has_future_plan = _has_future_planned_block(db, key, now.astimezone(ZoneInfo(zone)).date())
+                    if period.skipped or not (keeps_overdue or has_future_plan):
+                        raise ValueError("Record a completion dated within the Skipped Task Occurrence's period")
+                    guards[str(key)]["carry"] = [keeps_overdue, has_future_plan]
+            if tracker_id:
+                tracker = db.get(Task, tracker_id)
+                if tracker is None or tracker.recurrence_kind != "quota_parent" or tracker.archived_at or tracker.deleted_at:
+                    raise ValueError("Session Task's Quota Tracker is unavailable")
+                if tracker_id not in quota_counts:
+                    count = db.scalar(select(func.count()).select_from(Task).where(Task.parent_id == tracker_id,
+                        Task.deleted_at.is_(None), Task.status == TaskStatus.completed))
+                    guards[str(key)]["quota"] = [tracker.expected_sessions, count]
+                    quota_counts[tracker_id] = count
+                before = quota_counts[tracker_id]
+                after = before + (-1 if action == "reopen_task" else 1)
+                quota_counts[tracker_id] = after
+                effects[str(key)]["quota_progress"] = {"required": tracker.expected_sessions, "before": before, "after": after}
     if len(parents) > MAX_TASK_PARENTS:
         raise ValueError("Narrow to at most five parent Tasks")
     has_dates = any(op["op"] in {"complete_at", "complete_now"} or any(k in (op.get("set") or op) for k in ("deadline", "reminder_at")) for op in operations)
@@ -389,20 +551,23 @@ def build_review(db, operations, anchor, now, zone):
 
 
 def description_marker(value):
+    if isinstance(value, dict):
+        return value  # Oversized current description is represented by its saved Task.
     return {"sha256": digest(value or ""), "characters": len(value or ""), "bytes": len((value or "").encode("utf-8")), "separate_review": True}
 
 
-def public_review(review):
-    """No private full text, guard or token leaks into SSE/model input."""
+def public_review(review, *, full=False):
+    """Only the dedicated review returns description text, once per target."""
     result = copy.deepcopy(review)
     for op in result["operations"]:
         fields = op.get("set", op)
         if "description" in fields:
             fields["description"] = description_marker(fields["description"])
-    for target in result["review_targets"]:
-        for key in ("before", "after"):
-            if target[key] and "description" in target[key]:
-                target[key]["description"] = description_marker(target[key]["description"])
+    if not full:
+        for target in result["review_targets"]:
+            for key in ("before", "after"):
+                if target[key] and "description" in target[key]:
+                    target[key]["description"] = description_marker(target[key]["description"])
     result.pop("request_intent", None)
     return result
 
@@ -418,7 +583,8 @@ def _new_proposal(db, conversation_id, run_id, operations, anchor, zone, *, inte
     # edits within a lifecycle segment, never completion/reopen transitions.
     canonical = copy.deepcopy(operations)
     seen = {}
-    for op in reversed(canonical):
+    structural = any(op["op"] in ordinary.LIFECYCLE_ACTIONS or op["op"] in ordinary.ORDER_ACTIONS or op["op"] in series.ACTIONS for op in operations)
+    for op in reversed(canonical if not structural else []):
         if op["op"] in {"complete_now", "complete_at", "reopen_task"}:
             seen.pop(str(op["target"]), None)
         elif op["op"] == "patch_task":
@@ -452,9 +618,18 @@ def _new_proposal(db, conversation_id, run_id, operations, anchor, zone, *, inte
         review["creation_fields"] = {ref: sorted(fields) for ref, fields in explicit.items()}
     if supersedes:
         review["supersedes_proposal_id"] = supersedes.id
-    review["content_hash"] = digest(review)
-    if max(len(encoded(review)), len(encoded(public_review(review)))) > MAX_TASK_REVIEW_BYTES - 1024:
+    # A large existing value should not consume the budget for the proposed
+    # replacement. Its original hash still participates in the stale check.
+    limit = MAX_TASK_REVIEW_BYTES - 1024
+    current = [t for t in targets if t["before"] and isinstance(t["before"].get("description"), str)]
+    current.sort(key=lambda t: len(encoded(t["before"]["description"])), reverse=True)
+    for target in current:
+        if len(encoded(public_review(review, full=True))) <= limit:
+            break
+        target["before"]["description"] = description_marker(target["before"]["description"])
+    if max(len(encoded(public_review(review, full=True))), len(encoded(public_review(review)))) > limit:
         raise ValueError("Complete review exceeds 64 KiB; narrow the request or use Task Detail")
+    review["content_hash"] = digest(review)
     row = AssistantTaskProposal(id=proposal_id, operation_id=operation_id, conversation_id=conversation_id,
         run_id=run_id, created_at=now, status="draft", review=review, guards=guards, events=[])
     db.add(row)
@@ -472,7 +647,8 @@ def _new_proposal(db, conversation_id, run_id, operations, anchor, zone, *, inte
 
 def propose(args, conversation_id, run_id, anchor, zone):
     operations = canonical_operations(args, anchor, zone)
-    with transaction() as db:
+    # Shared admission is enough: confirmation rebuilds every guard under its own boundary.
+    with transaction(scope=[conversation_scope(conversation_id)]) as db:
         attempt = db.scalar(select(AssistantAttempt).where(AssistantAttempt.run_id == run_id))
         if attempt is None or attempt.status != "running":
             raise ValueError("A running saved response is required")
@@ -534,11 +710,11 @@ def review(proposal_id, protocol=None):
             if stale:
                 transition(row, "stale", now)
         db.commit()
-        return {**row.review, "status": row.status, "source_completed_at": wire(row.source_completed_at)}
+        return {**public_review(row.review, full=True), "status": row.status, "source_completed_at": wire(row.source_completed_at)}
 
 
 def dismiss(proposal_id, protocol=None):
-    with transaction() as db:
+    with transaction(scope=proposal_scope(proposal_id)) as db:
         gate(db, protocol, write=False)
         row = _get(db, proposal_id)
         if row.status in {"pending", "draft", "suspended"}:
@@ -567,10 +743,26 @@ def refresh_proposal(proposal_id, protocol=None):
         return {**public_review(new.review), "status": new.status, "source_completed_at": wire(new.source_completed_at)}
 
 
-def lock_domain(db, row):
+def row_scoped(row):
+    """Creation-only sets guard no saved Task, plan or tracking state: only the
+    referenced Project/Task Type rows and the Reporting Time Zone, which row
+    locks fence. Everything else needs exclusive writer admission (ADR 0023)."""
+    return creation_review(row.review) and not row.guards["tasks"]
+
+
+def lock_references(db, row):
+    """Hold reviewed references unchanged until commit, in a fixed order."""
+    db.scalar(select(ActivityState).where(ActivityState.id == 1).with_for_update(read=True))
+    for key in sorted(row.guards["references"]):
+        name, value = key.split(":")
+        model = Project if name == "project_id" else TaskType
+        db.scalar(select(model).where(model.id == int(value)).with_for_update(read=True))
+
+
+def lock_domain(db, row, *, extra_task_ids=()):
     """Acquire all set-wide locks first, in the established global order."""
     activity_journal.lock(db)
-    ids = [int(i) for i in row.guards["tasks"]]
+    ids = {int(i) for i in row.guards["tasks"]} | set(row.review["parent_ids"]) | set(extra_task_ids)
     tasks = list(db.scalars(select(Task).where(or_(Task.id.in_(ids), Task.parent_id.in_(ids))).order_by(Task.id).with_for_update()))
     task_ids = [t.id for t in tasks]
     plans = list(db.scalars(select(TimeBlock).where(TimeBlock.task_id.in_(task_ids), TimeBlock.lane == BlockLane.planned)))
@@ -593,20 +785,30 @@ def patch_body(fields):
 
 
 def apply_operations(db, row, now, settings):
-    created, effects, token = {}, {"completion_instants": [], "stopped_actual_ids": [], "removed_plan_ids": [], "detached_actual_links": [], "cleared_fields": []}, None
+    created, completion_tokens = {}, []
+    effects = {"completion_instants": [], "stopped_actual_ids": [], "removed_plan_ids": [], "detached_actual_links": [], "cleared_fields": []}
+    operations = row.review["operations"]
+    inverse = assistant_task_undo.capture(db, operations, field_names=field_names, flags=FLAGS,
+                                         completed_fields=COMPLETION, wire=wire)
 
     def target(value):
-        return value["id"] if "id" in value else created[value["ref"]]
+        if "id" in value:
+            return value["id"]
+        if "series_id" in value:
+            return value["series_id"]
+        return created[value["ref"]]
 
-    for op in row.review["operations"]:
+    for op in operations:
         action = op["op"]
         if action == "create_task":
-            task = create_task(db, TaskCreate.model_validate(patch_body({k: v for k, v in op.items() if k not in {"op", "ref"}})), settings, commit=False)
+            task = create_task(db, TaskCreate.model_validate(patch_body({k: v for k, v in op.items() if k not in {"op", "ref"}})),
+                               settings, commit=False, created_at=now)
             created[op["ref"]] = task.id
         elif action == "patch_task":
             patch_task(db, target(op["target"]), TaskPatch.model_validate(patch_body(op["set"])), settings, commit=False)
         elif action == "add_subtask":
-            task = create_task(db, TaskCreate(title=op["title"], parent_id=target(op["parent"])), settings, commit=False)
+            task = create_task(db, TaskCreate(title=op["title"], parent_id=target(op["parent"])),
+                               settings, commit=False, created_at=now)
             created[op["ref"]] = task.id
         elif action == "rename_subtask":
             patch_task(db, op["subtask_id"], TaskPatch(title=op["title"]), settings, commit=False)
@@ -618,6 +820,7 @@ def apply_operations(db, row, now, settings):
             task_id = target(op["target"])
             active, _ = completion._peek_active_actual(db, task_id)
             _, token, removed = completion.complete_task(db, task_id, now, settings, commit=False)
+            completion_tokens.append([task_id, token])
             effects["completion_instants"].append({"target_id": task_id, "precision": "instant", "instant": now.isoformat()})
             effects["stopped_actual_ids"].extend([active] if active else [])
             effects["removed_plan_ids"].extend(removed)
@@ -629,6 +832,26 @@ def apply_operations(db, row, now, settings):
             task.completion_timezone = intent["reporting_timezone"]
             db.flush()
             effects["completion_instants"].append({"target_id": task.id, **intent})
+        elif action in ordinary.LIFECYCLE_ACTIONS or action in ordinary.ORDER_ACTIONS:
+            status = db.get(Task, op["target"]["id"]).status if action == "set_task_position" else None
+            ordinary.apply(db, op, now, status=status)
+            if action in ordinary.LIFECYCLE_ACTIONS:
+                affected = row.review["side_effects"].get(str(op["target"]["id"]), {}).get("affected_subtask_ids", [])
+                if affected:
+                    effects["affected_subtask_ids"] = sorted(set(effects.get("affected_subtask_ids", [])) | set(affected))
+        elif action in series.ACTIONS:
+            series.apply(db, op, now, settings)
+            effect = row.review["side_effects"].get(f'series:{op["series_id"]}', {})
+            effects["removed_plan_ids"].extend(plan["id"] for plan in effect.get("removed_plans", []))
+            removed = [occurrence["task_id"] for occurrence in effect.get("removed_occurrences", [])]
+            if removed:
+                effects["removed_occurrence_ids"] = removed
+            rebuilt = [occurrence["task_id"] for occurrence in effect.get("rebuild_checklist_occurrences", [])]
+            if rebuilt:
+                effects["rebuilt_checklist_task_ids"] = rebuilt
+            unlinked = [item["id"] for item in effect.get("unlinked_checklist_items", [])]
+            if unlinked:
+                effects["removed_checklist_item_ids"] = unlinked
         if action in {"complete_now", "complete_at"}:
             key = str(op["target"].get("id", op["target"].get("ref")))
             effect = row.review["side_effects"][key]
@@ -646,15 +869,26 @@ def apply_operations(db, row, now, settings):
         "content_hash": row.review["content_hash"], "conversation_id": row.conversation_id,
         "originating_run_id": row.run_id, "committed_at": now.isoformat(), "outcome": "applied",
         "created": created, "changes": changes, "effects": effects}
-    if len(row.review["operations"]) == 1 and row.review["operations"][0]["op"] == "complete_now":
-        row.undo_operation_id, row.undo_token = str(uuid4()), token
+    if len(operations) == 1 and operations[0]["op"] == "complete_now":
+        undo_token = completion_tokens[0][1]
+    else:
+        undo_token = assistant_task_undo.record(db, inverse, created.values(), completion_tokens, wire, digest)
+    if undo_token is not None:
+        row.undo_operation_id, row.undo_token = str(uuid4()), undo_token
+        limits = []
+        if completion_tokens:
+            limits.append("Restores eligible Task state and plans. Tracking stays stopped.")
+        if created:
+            limits.append("Moves newly created Tasks and Subtasks to Trash.")
         receipt["undo"] = {"undo_operation_id": row.undo_operation_id, "eligible": True,
-                           "limitations": "Conflict-checked restoration of Task state/plans; tracking stays stopped."}
+                           "limitations": " ".join(limits) or "Restores prior Task values if the affected work is unchanged."}
     return receipt
 
 
 def execute(proposal_id, operation_id, submission_id, *, revision=1, protocol=None, undo=False):
-    with transaction() as db:
+    # The conversation lock spans claim and commit, so a duplicate or status
+    # request never sees this submission mid-flight (ADR 0023).
+    with transaction(scope=proposal_scope(proposal_id)) as db:
         row = _get(db, proposal_id)
         expected = row.undo_operation_id if undo else row.operation_id
         if revision != 1 or expected != operation_id:
@@ -674,9 +908,16 @@ def execute(proposal_id, operation_id, submission_id, *, revision=1, protocol=No
         now = utc_now()
         submission = AssistantTaskSubmission(id=submission_id, proposal_id=row.id, operation_id=operation_id,
             state="executing", created_at=now, updated_at=now)
+        exclusive = undo or not row_scoped(row)
         db.add(submission)
-        db.commit()  # Claim survives rollback; exclusive admission remains held.
+        db.commit()  # Claim survives rollback; the conversation scope remains held.
         try:
+            if exclusive:
+                # Review-sensitive guards (plans, tracking, saved fields) are not
+                # all row-lockable, so only this section excludes other writers.
+                db.info["escalate"]()
+                gate(db, protocol, write=True)
+            db.expire_all()  # Nothing read before the claim may be trusted now.
             row = _get(db, proposal_id)
             now = utc_now()
             if not undo:
@@ -684,7 +925,10 @@ def execute(proposal_id, operation_id, submission_id, *, revision=1, protocol=No
                 conversation = db.get(AssistantConversation, row.conversation_id, with_for_update=True)
                 if row.status != "pending" or row.source_completed_at is None or conversation.closed_at is not None:
                     raise HTTPException(410 if row.status == "expired" else 409, {"reason": row.status})
-                lock_domain(db, row)
+                if exclusive:
+                    lock_domain(db, row)
+                else:
+                    lock_references(db, row)
                 anchor = row.review["request_anchor"]
                 try:
                     _, _, guards, _ = build_review(db, row.review["operations"], dt.datetime.fromisoformat(anchor["received_at"]), now, anchor["reporting_timezone"])
@@ -701,14 +945,19 @@ def execute(proposal_id, operation_id, submission_id, *, revision=1, protocol=No
                     raise HTTPException(409, {"reason": "undo_unavailable"})
                 task_id = row.receipt["changes"][0]["target_id"]
                 try:
-                    completion.undo_task_completion(db, task_id, row.undo_token, commit=False)
+                    inverse_record = row.undo_token.startswith("{")
+                    if inverse_record:
+                        lock_domain(db, row, extra_task_ids=row.receipt["created"].values())
+                    targets = assistant_task_undo.apply(db, row.undo_token, task_id, now, wire, digest)
                 except ValueError:
                     raise HTTPException(409, {"reason": "undo_conflict"}) from None
                 record_event(row, "undone", now, operation_id)
                 row.undo_receipt = {"schema_version": 1, "operation_id": operation_id, "proposal_id": row.id,
                     "original_operation_id": row.operation_id, "conversation_id": row.conversation_id,
-                    "outcome": "applied", "committed_at": now.isoformat(), "target_id": task_id,
+                    "outcome": "applied", "committed_at": now.isoformat(), "target_id": targets[0],
                     "tracking_restarted": False, "status_events": row.events[-1:]}
+                if inverse_record:
+                    row.undo_receipt["target_ids"] = targets
                 receipt = row.undo_receipt
             if len(encoded(receipt)) > MAX_TASK_RECEIPT_BYTES:
                 raise ValueError("receipt_limit")
@@ -754,7 +1003,11 @@ def undo(operation_id, undo_operation_id, submission_id, protocol=None):
 
 
 def statuses(operations, protocol=None):
-    with transaction(recovery=True) as db:
+    ids = [request["operation_id"] for request in operations]
+    with Session(get_engine()) as db:
+        conversations = set(db.scalars(select(AssistantTaskProposal.conversation_id).where(or_(
+            AssistantTaskProposal.operation_id.in_(ids), AssistantTaskProposal.undo_operation_id.in_(ids)))))
+    with transaction(recovery=True, scope=[conversation_scope(c) for c in conversations]) as db:
         gate(db, protocol, write=False)
         output = []
         for request in operations:
@@ -805,6 +1058,8 @@ def outcome_context(conversation_id, explicit_ids=(), *, explicit_only=False, re
                 "operation_kinds": list(dict.fromkeys(op["op"] for op in row.review["operations"])),
                 "changed_fields": list(dict.fromkeys(field for target in row.review["review_targets"] for field in target["after"])),
                 "submission_state": submission.state if submission else "not_seen", "undone": row.undo_receipt is not None}
+            if row.guards.get("series"):
+                summary["series_ids"] = [item["target"]["series_id"] for item in row.review["review_targets"]]
             if len(output["operations"]) >= MAX_TASK_OUTCOMES:
                 output["omitted_count"] += 1
             else:

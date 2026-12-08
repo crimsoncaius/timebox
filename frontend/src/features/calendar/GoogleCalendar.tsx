@@ -7,7 +7,7 @@ import { zonedLocalDateTimeToIso } from '../../lib/time'
 
 type Plan = { id: number; name: string | null; start_at?: string; end_at?: string; start?: string; end?: string; occurrence_id?: string | null }
 type Occurrence = { id: string; block_id: number | null; name: string; start: string; end: string; status: string; previous: string[] | null; url: string | null; calendar_id: string; task_type_id: number | null; task_id: number | null; note: string | null; overlaps: Plan[]; competing_ids: string[]; updates: { kind: string; at: string; start: string; end: string }[] }
-type CalendarState = { configured: boolean; connected: boolean; account: string | null; selected: string[]; calendars: { id: string; name: string; primary?: boolean }[]; last_success: string | null; error: string | null; timezone: string; occurrences: Occurrence[] }
+type CalendarState = { configured: boolean; connected: boolean; moves_enabled?: boolean; account: string | null; selected: string[]; calendars: { id: string; name: string; primary?: boolean }[]; last_success: string | null; error: string | null; timezone: string; occurrences: Occurrence[] }
 type Command = { kind: string; id?: string; selected?: string[]; edits?: { id: number; action: string; start?: string; end?: string }[]; exclude_ids?: string[]; task_type_id?: number | null; task_id?: number | null; note?: string | null }
 type Preview = { fingerprint: string; before: Plan[]; after: Plan[]; state: CalendarState }
 const button = 'min-h-11 rounded-lg border border-outline-variant/40 px-4 py-2 text-sm hover:bg-surface-container-high disabled:opacity-50 dark:border-dark-outline-variant dark:hover:bg-dark-surface-container-high'
@@ -70,10 +70,23 @@ export function GoogleCalendar({ date, onChanged }: { date?: string; onChanged?:
   }
   const pending = state?.occurrences.filter(o => o.status === 'pending') ?? []
   const updates = state?.occurrences.filter(o => o.updates.length > 0) ?? []
+  const connect = async (enableMoves = false) => {
+    const popup = window.open('about:blank', '_blank')
+    if (popup) popup.opener = null
+    setBusy(true); setError(null)
+    try {
+      const { url } = await fetchJson<{ url: string }>(`/google-calendar/connect${enableMoves ? '?moves=true' : ''}`, { method: 'POST' })
+      if (popup) popup.location.href = url
+      else window.location.assign(url)
+    } catch (e) {
+      popup?.close()
+      setError((e as Error).message)
+    } finally { setBusy(false) }
+  }
   if (date && !pending.length && !updates.length && !state?.error && !error) return null
   return <section aria-label="Google Calendar" className="mb-6 space-y-4 text-on-surface dark:text-dark-on-surface">
     {!date && <>
-      <ContextualHelp title="Google Calendar">Import commitments into your plan. Google Calendar is never changed.</ContextualHelp>
+      <ContextualHelp title="Google Calendar">Import commitments into your plan. Enable event moves to reschedule eligible events from Timebox.</ContextualHelp>
       {!state && !error && <p role="status">Loading calendar connection…</p>}
       {state && !state.configured && <div className="space-y-2 text-sm">
         <p>Google Calendar connection is not available yet. You can keep planning in Timebox.</p>
@@ -82,17 +95,12 @@ export function GoogleCalendar({ date, onChanged }: { date?: string; onChanged?:
       </div>}
       {state?.account && <p className="text-sm">{state.connected ? 'Connected to' : 'Disconnected from'} {state.account}</p>}
       <div className="flex flex-wrap gap-2">
-        <button className={button} disabled={busy || !state?.configured} onClick={async () => {
-          const popup = window.open('about:blank', '_blank')
-          if (popup) popup.opener = null
-          setBusy(true); setError(null)
-          try { const { url } = await fetchJson<{ url: string }>('/google-calendar/connect', { method: 'POST' }); if (popup) popup.location.href = url; else window.location.assign(url) }
-          catch (e) { popup?.close(); setError((e as Error).message) }
-          finally { setBusy(false) }
-        }}>{state?.connected ? 'Reconnect Google' : 'Connect Google Calendar'}</button>
+        <button className={button} disabled={busy || !state?.configured} onClick={() => void connect()}>{state?.connected ? 'Reconnect Google' : 'Connect Google Calendar'}</button>
+        {state?.connected && !state.moves_enabled && <button className={button} disabled={busy || !state.configured} onClick={() => void connect(true)}>Enable Google event moves</button>}
         {state?.connected && <button className={button} disabled={busy} onClick={() => void run({ kind: 'disconnect' })}>Disconnect</button>}
         {state?.account && <button className={button} disabled={busy} onClick={() => void run({ kind: 'forget' })}>{state.connected ? 'Disconnect and forget' : 'Forget retained Google import data'}</button>}
       </div>
+      {state?.moves_enabled && <p className="text-sm">Google event moves enabled</p>}
       {state?.connected && <fieldset disabled={busy} className="space-y-3">
         <legend className="mb-2 text-sm font-medium">Calendars, in priority order</legend>
         <ContextualHelp title="Calendar priority">The first selected copy supplies a duplicated meeting’s details. Use Move up to change priority.</ContextualHelp>

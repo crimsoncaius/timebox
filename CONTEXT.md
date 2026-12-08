@@ -261,7 +261,7 @@ An explicit statement that no work remains for a Battle Plan Task. It is indepen
 _Avoid_: Time completion, session completion
 
 **Assistant Conversation**:
-A sequence of submitted messages and Assistant response attempts, including incomplete attempts and any displayed Assistant Cards or Tracking Proposals. Its retained record is distinct from the context used to generate a response.
+A resumable sequence of submitted messages and Assistant response attempts, including incomplete attempts, displayed Assistant Cards, and proposals. Its retained record is distinct from the context used to generate a response.
 _Avoid_: Temporary conversation, Assistant memory
 
 **Assistant Card**:
@@ -277,8 +277,16 @@ An Assistant Card of planned time, actual time, or both by Task Type over one da
 _Avoid_: Range Card, Summary Card, Trends card
 
 **Tracking Proposal**:
-An Assistant-suggested change to Activity Tracking: either tracking an activity from a given instant or stopping at a given instant. In confirmation mode it takes effect only when the user confirms it; in Review later mode it can execute after the completed response. Whether it starts or switches is determined from the current activity at execution, not by the Assistant. It expires fifteen minutes after it is proposed.
+An Assistant-suggested change to Activity Tracking: tracking an activity from a given instant (optionally linked to a Battle Plan Task or adopting a Planned Block), stopping at a given instant, recording a closed past interval, or editing, splitting or deleting a recorded Actual Block. In confirmation mode it takes effect only when the user confirms it; in Review later mode only tracking and stopping can execute after the completed response. Whether it starts or switches is determined from the current activity at execution, not by the Assistant. A change to a recorded Actual Block applies only while that block is unchanged. It expires fifteen minutes after it is proposed. A response has at most one, alongside at most one task change proposal.
 _Avoid_: Switch Proposal, tracking command, suggestion card
+
+**Assistant Planning Proposal**:
+A reviewable Planned Block, Google Calendar, Project, or Task Type change prepared in an Assistant Conversation. Explicit online confirmation applies the change against current saved data and records its outcome on the server.
+_Avoid_: Tracking Proposal, automatic planning
+
+**Habit, Goal or Setting Proposal**:
+An Assistant-suggested change to Habits, Time Goals or settings: ticking or unticking Habit days, creating, retargeting, replacing or deleting a Time Goal, or changing the Reporting Time Zone or a device-local setting. It takes effect only when the user confirms it and expires fifteen minutes after it is proposed. Habit, Time Goal and Reporting Time Zone changes apply on the server all together or not at all, and become stale if what was reviewed has since changed; a device-local setting changes only on the device where it is confirmed.
+_Avoid_: Settings command, habit check-in, Tracking Proposal
 
 **Task Card**:
 An Assistant Card listing saved Battle Plan Tasks and their details as of a particular read. Opening a Task shows its current details without changing the historical card; a Task Card is neither a proposed change nor confirmation that a change was saved.

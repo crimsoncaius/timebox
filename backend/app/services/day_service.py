@@ -578,7 +578,10 @@ def commit_planning_session(
     return committed
 
 
-def patch_time_block(db: Session, day: Day, block_id: int, patch: TimeBlockPatch) -> TimeBlock:
+def patch_time_block(
+    db: Session, day: Day, block_id: int, patch: TimeBlockPatch,
+    *, exact_interval: tuple[dt.datetime, dt.datetime] | None = None,
+) -> TimeBlock:
     activity_selection.lock_if_enabled(db)
     data = patch.model_dump(exclude_unset=True)
     target_date = data.pop("date", None) or day.date
@@ -596,7 +599,7 @@ def patch_time_block(db: Session, day: Day, block_id: int, patch: TimeBlockPatch
         raise ValueError("Only Planned Blocks can move to another Day")
     from app.services.google_calendar import linked
     google = linked(db, block.id)
-    if google and ("name" in data and data["name"] != block.name or target_date != day.date or "start_minute" in data or "end_minute" in data):
+    if google and (exact_interval is not None or "name" in data and data["name"] != block.name or target_date != day.date or "start_minute" in data or "end_minute" in data):
         raise ValueError("Change Google meeting names and times in Google Calendar.")
     target_day = day
     if target_date != day.date:
@@ -610,7 +613,18 @@ def patch_time_block(db: Session, day: Day, block_id: int, patch: TimeBlockPatch
         ).scalar_one()
     original_item = (block.task_type_id, block.task_id)
     exact = block.lane == BlockLane.planned and block.start_at is not None
-    if exact and (target_date != day.date or "start_minute" in data or "end_minute" in data):
+    if exact_interval is not None:
+        if not exact:
+            raise ValueError("Exact interval edits require an existing exact Planned Block")
+        timezone = planned_intervals.zone_name(db)
+        start_at, end_at = exact_interval
+        if end_at <= start_at:
+            raise ValueError("Planned Block end must be after its start")
+        planned_intervals.assert_no_overlap(db, start_at, end_at, timezone, {block.id})
+        planned_intervals.set_interval(db, block, start_at, end_at, timezone)
+        target_day = block.day
+        target_date = target_day.date
+    elif exact and (target_date != day.date or "start_minute" in data or "end_minute" in data):
         timezone = planned_intervals.zone_name(db)
         a, b = planned_intervals.interval(block, timezone)
         projection = planned_intervals.project(block, day.date, timezone)
@@ -655,7 +669,7 @@ def patch_time_block(db: Session, day: Day, block_id: int, patch: TimeBlockPatch
             target_task.ready_to_plan = False
             record_task_overrides(target_task, {"ready_to_plan"})
             protect_task_occurrence(db, target_task)
-    if (data or target_date != day.date) and block.lane == BlockLane.planned:
+    if (data or target_date != day.date or exact_interval is not None) and block.lane == BlockLane.planned:
         _mark_generated_planned_block(
             db, block, RecurringPlannedBlockState.customized
         )

@@ -95,6 +95,20 @@ Ignored `artifacts/presentation-experiment/` holds detailed transcripts and budg
 records. Historical results and their interpretation are indexed in
 `docs/experiments/assistant-presentation-315/README.md` (repository-relative).
 
+## Held-out status — 2026-12-02
+
+The held-out split is still unevaluated and `ASSISTANT_POLICY_PATH` stays unset.
+No compiled policy exists in the current native DSPy JSON format: the only
+compiled artifact is the archived custom-format export, which must not be
+evaluated or configured. Evaluating held-out requires, in order: a paid MIPROv2
+run (`scripts.presentation_optimize`, US$50 batch cap) to produce a native policy;
+a held-out runner, since current runners deliberately never load `test.json`; and
+user approval of both spends. The baseline itself also changed: the runtime now
+degrades malformed selectors instead of interrupting, so the grader scores
+selector problems and server-recovered cards from the raw final answer
+(`selector_report`) to keep the metric strict. Earlier pass rates are not
+directly comparable.
+
 ## Merge validation — 2026-10-09
 
 After integrating master `0b1577b8`, the full backend suite at `06491d7e` reported

@@ -205,6 +205,10 @@ def replay_proposal(proposal: dict, call_id: str) -> tuple[AIMessage, ToolMessag
 
     Prose in its place taught the model to imitate the card instead of calling the tool.
     """
+    if proposal.get("schema_version") == 2:
+        from app.services import assistant_tracking_v2
+
+        return assistant_tracking_v2.replay_proposal(proposal, call_id)
     args = {"action": proposal["action"]}
     if proposal["task_types"]:
         args["task_type_paths"] = [t["path"] for t in proposal["task_types"]]

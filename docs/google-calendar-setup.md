@@ -29,10 +29,16 @@ Keep the token encryption key with your deployment secrets and backups. Changing
 or losing it makes stored refresh tokens unreadable and requires reconnecting.
 Do not commit secrets or log OAuth callback query parameters.
 
-The consent flow requests only `calendar.calendarlist.readonly` and
-`calendar.events.readonly`. It cannot modify Google events. In Timebox Settings,
-connect Google, select calendars in priority order, and confirm the impact
-preview. Until calendars are selected, no events are imported.
+Initial consent requests `calendar.calendarlist.readonly` and
+`calendar.events.readonly`. In Timebox Settings, connect Google, select calendars
+in priority order, and confirm the impact preview. Until calendars are selected,
+no events are imported.
+
+**Enable Google event moves** in Timebox Settings requests
+`calendar.events.owned` for the connected account. Add that scope to the Google
+Cloud OAuth consent configuration. The move uses the same encrypted backend
+connection. Declining the extra permission keeps import working with the
+existing grant.
 
 ## Operation
 

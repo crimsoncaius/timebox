@@ -2,15 +2,124 @@
 
 Android streams a conversation from the existing FastAPI backend. Conversations
 and response attempts are captured in the application's database without
-automatic expiry. There is no conversation-history interface yet.
-The LangGraph graph allows up to three sequential read-only activity calls, then
-at most one `propose_tracking`, then a tool-free answer (at most five model calls).
-No reads can follow a proposal; tool validation failures also consume their call
-allowance. Each call is checked against the remaining tools on the server. LangChain's OpenRouter adapter uses `z-ai/glm-5.3-flash`;
-there is no model fallback or automatic retry. A response has a 120-second
-deadline. Only the latest 20 explicitly acknowledged completed exchanges enter later context.
+automatic expiry. Android and Web can reopen saved Assistant Conversations.
+The LangGraph graph allows up to five read rounds, then at most one proposal
+(`propose_tracking` or `propose_task_changes`), then a tool-free answer (ADR 0017).
+Independent reads in one round run concurrently (`ASSISTANT_READ_CONCURRENCY`,
+one at a time on SQLite); results keep request order (ADR 0024). No reads can
+follow a proposal; tool validation failures also consume their allowance. Each
+call is checked against the remaining tools on the server.
+
+LangChain's OpenRouter adapter uses `ASSISTANT_CHAT_MODEL` (default
+`z-ai/glm-5.3-flash`), then the comma-separated `ASSISTANT_CHAT_FALLBACK_MODELS`
+in order. A request that fails with a timeout, connection error, 429 or 5xx
+before producing any output is retried `ASSISTANT_MODEL_RETRIES` times (default
+one, short backoff honouring `Retry-After`) and then handed to the next model; a
+404 hands on directly. Once a request has produced output it is never retried, so
+streamed text is not duplicated. Authentication, credit and validation errors are
+not retried. Model spans record the model actually used and the attempt count.
+The stored attempt records the configured primary model. A response has a
+120-second deadline.
+
+Proposal wording is enforced structurally (issue #299, ADR 0024). A tool-free
+answer written while the response has no valid proposal is checked for
+invitations to confirm, claims of having proposed or prepared a change,
+proposal-shaped JSON or a proposal tool name. A violation discards that answer
+and makes one corrective call offering only the proposal tools (forcing the
+matching one when the reply contained its arguments); if no proposal tool remains
+it must answer without the claim. A second violation fails the attempt with "The
+Assistant described a proposal but did not create one" instead of completing.
+An attempt makes at most `MAX_MODEL_CALLS` (eight) model calls plus at most one corrective call. The latest 20 explicitly acknowledged completed exchanges enter later context verbatim;
+older acknowledged exchanges contribute a rolling summary (see Conversation history).
 Android acknowledges the previous completed response before sending the next
 message. A lost acknowledgement can be repeated without regenerating an answer.
+
+## Conversation history
+
+**Conversation history** opens saved conversations, newest first. It restores
+submitted messages, partial and stopped attempts, Assistant Cards, and proposal
+states. Android stores the selected conversation ID for its configured server
+and API key. Web restores the selection on reloading the same tab. Each client
+fetches the current transcript from the server.
+
+`GET /assistant/conversations` accepts `limit` (1–50, default 20) and a
+`before` conversation ID from the returned `next_before` value. Each entry has
+a title from the first message, a preview from the latest message, and timestamps.
+`GET /assistant/conversations/{id}` returns the transcript, including for closed
+conversations. `POST /assistant/conversations/{id}/resume` reopens the same
+conversation and returns its transcript. New conversation closes the old one and
+cancels its pending Task proposals. Reopening preserves that cancellation.
+
+Historical Tracking Proposals are read-only. History shows the saved Review later
+execution outcome when available. Android and Web restore Task, Planning, and
+Habit, Goal or Setting proposal reviews and their server results. Eligible
+server-applied proposals can still be confirmed in an open conversation. Saved
+device-setting proposals are informational because the server has no device
+execution receipt.
+
+When conversation context exceeds 20 acknowledged completed exchanges, the
+backend summarizes the older questions, answers and displayed read scope in
+batches of up to eight exchanges per turn. The summary is limited to 3,600
+characters and precedes the recent verbatim exchanges. A failed or timed-out
+summary leaves the previous summary in place and retries on later turns. Set
+`ASSISTANT_SUMMARY_MODEL` to choose an OpenRouter model for this tool-free call.
+It defaults to the chat model and has a ten-second limit within the shared
+response deadline. The summary is scoped to one conversation. See
+[ADR 0025](adr/0025-resume-assistant-conversations.md).
+
+The Android composer can dictate text into the draft. Review or edit the draft
+before tapping Send. Answers render Markdown headings, lists, inline and block
+code, web links, and simple tables.
+
+## Quick Tracking
+
+The Quick Settings tile and system assistant gesture start the same microphone-first
+overlay. **Type activity** cancels speech capture and opens a text field.
+Speaking submits a final transcript automatically. Typing uses **Record**.
+Both use the Quick Tracking interpretation endpoint and save through the
+activity journal. Assistant Review retains the command and its original result.
+
+Commands can name a Block with wording such as `block named "First draft"` or
+link a Battle Plan Task with wording such as `for task "Write release notes"`.
+A link requires one eligible existing Task with that exact title. A closed
+interval such as `Reading yesterday 3–4 pm` records one ended Actual Block
+where the timeline is vacant. Start, Switch and Stop commands that name a
+single effective time can reach back to Today. The success feedback offers
+Undo while the affected activity revision still matches. See
+[ADR 0030](adr/0030-quick-tracking-uses-the-journal-for-history-and-undo.md).
+
+Configure Quick Tracking independently with `QUICK_TRACKING_DECISION_MODEL`
+(default `liquid/d1-ultra`), `QUICK_TRACKING_EXTRACTION_MODEL` and
+`QUICK_TRACKING_FALLBACK_MODEL` (both default to `z-ai/glm-5.3-flash`).
+Large Task Type catalogs are ranked by Task Type Path matches and recent use,
+with space reserved for `unspecified` and the Current Activity's Task Type.
+Transient OpenRouter errors get one retry per call. If the decision endpoint
+fails or returns unusable output, structured Chat Completions can supply the
+decision. With Phoenix configured, interpretation and its OpenRouter calls
+share a trace with payloads and available token counts through the Assistant's
+credential-redacting exporter.
+
+## Web Conversation and Review
+
+Web displays Assistant Cards in the order received. It requests
+`activity_cards_v1` for Block and Task Type Cards and `plan_card_v1` for legacy
+Plan Cards. Task Cards are sent without a separate capability. Cards show the
+captured read time in the Reporting Time Zone. Open Task and Open Day go to
+current details. Open Trends selects the Task Type Card's date range when the
+range ends on or before Today. The transcript renders Markdown with tables,
+links, and code. Raw HTML and embedded images are disabled.
+
+Stop asks the server to stop the active response and keeps visible partial
+output. Retry appends a new attempt of the last interrupted or stopped message.
+Web acknowledges each displayed, unacknowledged completed run before sending the
+next message. It retries an acknowledgement after a lost reply. Refresh reloads
+a restored conversation whose latest response is still running. New conversation
+closes the existing server conversation and clears the transcript and the tab's
+saved selection. The server retains the captured record. Web requests
+`answer_reset_v1` for new conversations. A reset clears the current attempt's
+answer and read cards while preserving proposal cards and earlier attempts.
+Assistant Review appends earlier activity while preserving the selection. Each
+review acknowledgement can include up to 50 records.
 
 ## Quick Tracking failure recovery
 
@@ -20,9 +129,12 @@ Assistant Review shows these under **Needs attention** on Android and web;
 dismissed and resolved attempts remain in **History**. Only the originating
 installation on its original server can retry. Retry reconciles local operations
 and server receipts, then previews the interpreted activity and original time.
-Confirmation rechecks activity state. Commands older than fifteen minutes or
-from an earlier Reporting Day require correction in Day. Nothing executes merely
-because the connection returns. See [ADR 0022](adr/0022-quick-tracking-failure-recovery.md).
+Confirmation rechecks activity state. Commands outside the retry window or
+from an earlier Reporting Day require correction in Day. The server setting
+`QUICK_TRACKING_RETRY_WINDOW_MINUTES` defaults to 15 (range 1–1,440) to limit
+how long an original command can replace recorded time. Reconnection reconciles
+the journal, and the user confirms any retry. See
+[ADR 0022](adr/0022-quick-tracking-failure-recovery.md).
 
 `quick_tracking_failures` stores shared product history without expiry.
 `quick_tracking_diagnostics` stores technical events keyed by attempt and request
@@ -44,6 +156,66 @@ This is Quick Tracking diagnostics, not general crash reporting.
 
 Deploy migration `045_quick_failures` and the backend before updated clients.
 
+## Tracking Proposal schema 2 and Untracked Gaps
+
+See [ADR 0026](adr/0026-assistant-proposes-recorded-time-changes.md). A conversation created with
+`capabilities: ["tracking_proposal_v1", "tracking_proposal_v2"]` gets schema 2 tools; one with only
+`tracking_proposal_v1` keeps the live-only schema 1 tool and payload, and the route fails a response that
+would send it a schema 2 payload. Android offers both capabilities. New Web
+conversations offer only v1 because a split needs two journal writes and the
+Web journal cannot commit them together.
+
+The model has two tracking tools, both of the tracking kind (at most one Tracking Proposal per response):
+
+- `propose_tracking` — `action` `track` | `stop` | `backfill`. Schema 1 time fields (`minutes_ago`, or
+  `hour`/`minute`/`meridiem`), plus `task_id`, `planned_block_id`, and for backfill `date` (local start date),
+  `end_minutes_ago` or `end_hour`/`end_minute`/`end_meridiem` or `duration_minutes`, and an optional dictated `note`.
+  A backfill with only `planned_block_id` records that ended Planned Block's time. Live adoption needs a Planned
+  Block on Today that has not ended.
+- `propose_actual_block_change` — `action` `edit` | `split` | `delete` on `actual_block_id` from `read_activity`.
+  Edits take new `start_*`/`end_*` clock times (resolved nearest the block's original start, or on `date`),
+  `task_type_path`, `block_name`/`clear_block_name`, `task_id`, `note` with `note_mode` replace/append, or `clear_note`.
+  Splits take `at_*`; their Task Type, name and Task apply to the part after the split. The running block can be
+  renamed, reclassified, linked or re-noted, never split, deleted or given an end.
+
+The server resolves local times in the Reporting Time Zone (rejecting times daylight saving skips; ambiguous
+fall-back times use their first occurrence), rejects future times, overlaps with stored Actual Blocks, unknown
+or inactive Tasks, work after a Task Completion, and Planned Blocks whose Task Type differs. It never persists.
+
+The `tracking_proposal` SSE event carries this payload (all instants UTC, `...Z`):
+
+```json
+{"schema_version": 2, "proposal_id": "uuid", "action": "track|stop|backfill|edit|split|delete",
+ "task_types": [{"id": 1, "path": "Work"}],
+ "block_name": "string|null", "task": {"id": 7, "title": "Write report"} | null,
+ "planned_block": {"id": 4, "start_at": "...", "end_at": "...", "name": "string|null",
+                   "task_type": {"id": 1, "path": "Work"}, "task": {"id": 7, "title": "..."} | null} | null,
+ "at": "track/stop instant, or split instant | null", "start": "...|null", "end": "...|null",
+ "note": "string|null", "note_mode": "replace|append|null", "clear": ["block_name", "note"],
+ "target": {"id": 10, "start_at": "...", "end_at": "...|null", "name": "string|null",
+            "task_type": {"id": 1, "path": "Work"}, "task": {"id": 7, "title": "..."} | null} | null,
+ "proposed_at": "...", "expires_at": "...", "reporting_timezone": "Asia/Singapore"}
+```
+
+Shape rules: track/backfill have 1–4 `task_types` (choices when ambiguous); stop/delete none; edit/split at most
+one (the new type). `planned_block` only on track/backfill, with its own Task Type as the single choice. Backfill
+needs `start < end`; edit's `start`/`end` are new edges (null keeps the edge); `at` belongs to track, stop and split.
+`target` is present exactly for edit, split and delete. `note` needs `note_mode`; only edit appends or clears.
+
+Android applies a confirmed schema 2 proposal through the activity journal only while the observed `target` or
+`planned_block` still matches local state: Start/Switch with the Task or Planned Block, Count toward plan when the
+running activity already matches the adopted Planned Block, `Add` for backfill (carrying `planned_block_id`), `Edit`
+for edits (append composes the local note), `Edit` then `Add` for a split, and `Delete`. Review later executes
+only live track/stop (with links); recorded-time changes are reported as not recorded.
+
+A response may carry one Tracking Proposal and one task change proposal, each its own card, confirmed separately.
+They can be requested together in one batch or in successive calls; reads end at the first proposal.
+
+`read_untracked_gaps` returns Untracked Gaps for a date or range (up to 62 days; `when` as in `read_activity`),
+using Day's rule from Android `UntrackedGaps.kt`: 15+ minutes without an Actual Block after that date's first
+Actual Block, ending at its latest Actual Block's end or now on Today; future dates are excluded. It returns
+times only, never cards.
+
 ## Plan cards and compatibility
 
 Conversation creation accepts `capabilities: ["plan_card_v1"]` and echoes the
@@ -57,28 +229,54 @@ is `{"presentation":"snapshots","snapshot_ids":["id1","id2"]}`; the existing
 singular selector remains valid. Each read contributes at most one card, and the
 model chooses which reads to display and their order. A Tracking Proposal may
 precede these read cards. The backend validates and consumes the header before
-emitting ordered `plan_card` events followed by answer text. It buffers each
-tool-capable model call and discards preliminary prose when a tool is requested.
-The forced final call (no tools remaining) streams answer text incrementally;
-earlier tool-free answers are released after their successful terminal. Snapshot IDs,
+emitting ordered `plan_card` events followed by answer text.
+
+Streaming (issue #287) depends on the `answer_reset_v1` conversation capability.
+With it, text from every model call streams as it is generated. If that call then
+requests a tool, or its answer is rejected by proposal enforcement, the server
+emits `answer_reset` (payload: only the run/sequence envelope). The client must
+discard the answer text and Assistant Cards it has shown for this attempt;
+Tracking and Task Proposals are never retracted, and proposals and cards that
+follow a reset are valid in their usual order. The stored answer is reset the same
+way. Without the capability, the server keeps the earlier behaviour: each
+tool-capable call is held until its terminal confirms a tool-free answer, and only
+the forced final call streams (unless a proposal attempt failed, when it is held
+too). A rejected answer that already streamed to such a client fails the attempt.
+Snapshot IDs,
 read times, dates, time zones and rows come from the server. Reading a plan does
 not force a card. Completed reads, including undisplayed reads, join temporary
 response context only on acknowledgement; stopped and interrupted attempts never do.
 
 For text-only answers the selector is optional: ordinary prose selects no cards.
-A leading `{"presentation":"none"}` is still accepted and consumed. Explicit
-selectors remain validated; malformed selectors, duplicate/unknown snapshot IDs,
-and selectors appearing after answer text are errors. The streaming parser holds
-possible control-object prefixes across chunk boundaries so trailing selectors do
-not leak as answer text. An initial JSON object is reserved for the selector.
-Text may still be delivered when the user requested a card, but evaluation marks
-that missing card as unsuccessful. Proposal completion still requires a successful
+A leading `{"presentation":"none"}` is still accepted and consumed. Selector
+problems degrade instead of interrupting the response: control syntax never
+reaches the answer, and the problem is recorded in the
+`assistant.presentation_issues` span attribute.
+
+- Malformed, truncated, duplicate-field or over-long selectors are withheld; the
+  answer continues as text.
+- Unknown, duplicate, choice or excess (more than three) snapshot IDs are dropped;
+  valid IDs in the same selector are still shown. Extra fields are ignored.
+- A selector glued to text without a newline, or followed by a literal `\n`, is
+  accepted.
+- A selector after answer text is withheld. Its cards are moved ahead of the text
+  when nothing has been shown yet (a held call), or via `answer_reset` for
+  `answer_reset_v1` clients; otherwise the cards are dropped.
+- An answer that merely begins with `{` but is not a selector is plain text.
+- When the user explicitly asks to show their plan, schedule, day or Tasks and the
+  answer omits a valid selector, the single displayable read made in this
+  response is shown. An explicit `{"presentation":"none"}` or several reads
+  disable this recovery.
+
+The study grader stays strict: selector problems and server-recovered cards earn
+no credit (`selector_report` in `assistant_presentation.py`). Proposal completion still requires a successful
 model terminal; acknowledgement, confirmation and mutation rules are unchanged.
 
 Android uses the approved Conversation layout with a dated inline card, three
 initial rows and expansion for longer plans. Retry appends an attempt. Idle time
 and exchange count do not end a conversation. Malformed or out-of-order card events cannot become completed
-context. Card-only answers require a valid selector and confirmed completion.
+context. Card-only answers require a valid selector and confirmed completion; an
+empty answer with no card or proposal still fails.
 
 The implementation handoff is in `docs/specs/assistant-redesign-handoff.md`.
 Live card-only generations omitted the original mandatory trailing newline.
@@ -112,6 +310,91 @@ explicit request (including follow-ups), treats text as untrusted data, and keep
 it out of card/textual-schedule rendering. Included text goes to the provider,
 retained snapshots and Phoenix traces, as described in ADR 0018.
 
+## Day Planning, Google Calendar, Projects, and Task Types
+
+The Planned Block rows from `read_activity` may include `google_calendar`
+with `occurrence_id`, a calendar display name, and a `frozen` flag.
+`read_google_calendar` reads stored state only. It reports connection and
+sync status, selected calendar names, and paged Calendar Import Conflicts and
+Excluded Calendar Occurrences. Omit the date for upcoming notices or give an
+ISO date in the Reporting Time Zone to include expired conflicts on that Day.
+Calendar reads are retained as schema 5 snapshots for text answers. They do
+not contain credentials, Supporting Notes, or Google event descriptions.
+
+`propose_planning_change` prepares one Assistant Planning Proposal per response.
+Planned Blocks can be created, moved, resized, renamed, linked or unlinked,
+or deleted. Proposals can set, clear, or append to a Supporting Note.
+Ordinary intervals use the Day service's
+one-minute minimum and overlap rules. A whole move preserves the elapsed
+duration and seconds of an exact Planned Block. Linking uses the existing Task
+lifecycle rules and clears Ready to Plan when applicable. Google owns imported
+names and times. Deleting a future Google-linked Planned Block excludes that
+occurrence at its current interval.
+
+A Calendar Import Conflict can be resolved by leaving the meeting out or by
+reviewing each blocking Planned Block and competing occurrence before making
+room. The server rechecks Google before applying the confirmed edits. A refresh
+proposal reconciles the selected calendars after confirmation. Started plans
+follow the freeze rules in ADR 0021.
+
+Projects can be created, renamed, or deleted with their assigned Battle Plan
+Tasks. Task Types can be created, renamed or reparented by full path, merged into
+an existing branch, or deleted. Type deletion requires explicit handling of
+references and honors the existing activity journal and Time Goal restrictions.
+The review identifies Block, Task, and Recurring Task Series effects.
+
+### Proposal protocol
+
+Request `planning_proposal_v1` when creating the conversation. The
+`planning_proposal` SSE event uses the common `run_id` and `sequence`
+envelope. Its fields are `schema_version: 1`, `proposal_id`,
+`conversation_id`, `originating_run_id`, `expires_at` (ISO instant),
+`action`, `title`, `details` (ordered strings), and `confirm_label`.
+Render the review and wait for the stream's `completed` event before enabling
+confirmation. A new Supporting Note can appear in this review. Existing
+Supporting Notes stay private unless explicitly requested through a read.
+
+`POST /assistant/planning-proposals/{proposal_id}/confirm` and
+`POST /assistant/planning-proposals/{proposal_id}/dismiss` accept an empty
+body. `GET /assistant/planning-proposals/{proposal_id}` checks the outcome.
+All three return `schema_version: 1`, `proposal_id`, `status`, `message`
+and `committed_at` (present as an instant for `applied`). Status is one of
+`draft`, `pending`, `applied`, `stale`, `dismissed`, `cancelled`,
+`expired`, `replaced`, or `invalid`. A lost reply can be checked or
+confirmed again using the same proposal identity. An applied receipt survives
+backend restarts. Android and Web can check after a lost reply and show the
+saved result when reopening the conversation.
+
+Deploy migration `046_stream_F_assistant_changes` before enabling this
+capability. See [ADR 0027](adr/0027-assistant-planning-proposals-use-server-confirmation.md).
+
+## Habits, Time Goals and settings
+
+`read_habits` (one Calendar Week: `this_week`, `last_week` or a date) returns each Habit's
+Habit Periods (Met, Missed, Open, Excused, Upcoming; quota Habits carry session counts)
+and its Checklist Item Habits. It uses the Habits view's read, so it materializes due
+recurring occurrences as opening Habits does, and never changes an outcome.
+`read_time_goals` returns the week's goals with current and next targets, lifecycle
+(active, upcoming, ended) and period progress from Actual Blocks, plus every goal's target
+history. `read_settings` returns the Reporting Time Zone and the device-local settings the
+sending device reports in the message's optional `device_settings` object (Focus keep-awake,
+Inactivity Prompts, Daily Reminders, Planned Block Reminders). Web omits this object.
+
+Conversations that negotiate `domain_proposals_v1` (Android and Web) also get
+`propose_habit_ticks` (up to 14 tick/untick days, series or Checklist Item Habits),
+`propose_time_goal` (create, change target from next period, replace, delete) and
+`propose_setting`. The stream emits one `domain_proposal` event (schema version 1).
+Habit ticks, Time Goal changes and the Reporting Time Zone are confirmed on the server
+with `POST /assistant/domain-proposals/{id}/confirm`. Confirmation requires the
+originating response to have completed and the proposal to be pending and less than 15
+minutes old. The whole set applies in one transaction under writer admission, or the
+proposal becomes `stale` when its reviewed state changed. Repeats return the saved receipt;
+`GET` returns its status and `POST .../dismiss` dismisses it. Device-local settings are
+proposals with `applier: "device"`: Android applies `device_change` to its own preferences
+and the server never executes them. Web shows device proposals with an
+Android-only label and no action controls. See [ADR 0028](adr/0028-assistant-habit-goal-and-settings-proposals.md).
+Deploy migration `046_stream_G_domain_proposals` before the backend.
+
 ## Run
 
 From the repository root, start local Phoenix:
@@ -128,7 +411,7 @@ the backend from `backend/`:
 ```powershell
 cd backend
 uv sync --extra dev --locked
-uv run uvicorn app.main:app --host 127.0.0.1 --port 8001 --workers 1
+uv run uvicorn app.main:app --host 127.0.0.1 --port 8001
 ```
 
 Use the project's existing `DATABASE_URL` and Android API connection settings.
@@ -138,12 +421,43 @@ Provider credentials belong only on the backend. Android's optional Timebox API
 key is a separate existing setting.
 
 Run `uv run alembic upgrade head` before starting the updated backend; revision
-`033_assistant_conversations` adds `assistant_conversations` and `assistant_attempts`.
-This implementation still requires **one API worker** for active-run coordination.
-Restarting the backend retains captured conversations and marks unfinished runs
-interrupted. Restarting the Android process begins with a fresh view and context.
-New conversation cancels the old run and closes its conversation without deleting
-the captured record (the existing DELETE endpoint now means close).
+`033_assistant_conversations` adds `assistant_conversations` and `assistant_attempts`,
+`046_stream_J_assistant_run_leases` adds the run-lease columns, and
+`046_stream_D_assistant_summary` adds the rolling summary and its progress marker.
+
+### Multiple workers and replicas
+
+On PostgreSQL the API may run several workers (`--workers N`) or replicas
+([ADR 0023](adr/0023-assistant-runs-leased-across-workers.md)). SQLite stays
+single-process: its writer admission is a process-local lock.
+
+- A running response attempt is leased to the worker streaming it, which renews
+  the lease every 2 seconds. The one-active-response rule is checked in the
+  database when the message is saved, so it holds across workers.
+- Stop and New conversation may reach any worker. A run live on another worker
+  gets a stop request in the database, which its owner honours at its next
+  heartbeat (about 2 seconds), capturing the attempt as `stopped`.
+- A worker that dies mid-response leaves its lease to lapse after 45 seconds, or
+  15 seconds after an unhonoured Stop. The attempt is then ended with its partial
+  output kept (`interrupted`, or `stopped` if Stop was requested). This happens
+  when the next message is sent, a proposal is kept, or any worker starts.
+  Generation never resumes; retry is a new message.
+- Worker startup ends only runs no live worker owns. Other workers' streams continue.
+- Each response reloads its context from stored acknowledged exchanges, so an
+  acknowledgement or close handled by another worker is always seen.
+- Assistant writes (checkpoints, acknowledgement, Stop, proposal lifecycle) hold
+  shared writer admission and a per-conversation lock. They no longer serialize
+  other conversations or ordinary API requests. Task confirmation keeps the
+  per-conversation lock from claim to commit. Only sets that touch saved Tasks
+  take exclusive writer admission, and only for their domain commit.
+  Creation-only sets lock just their referenced Project/Task Type rows. If
+  exclusive admission times out after the claim, the submission is a conclusive
+  `rolled_back` that may be retried.
+
+Restarting the backend retains captured conversations and ends unfinished runs
+that no live worker owns. Restarting the Android process reloads the selected conversation. New conversation cancels the old run (on whichever worker streams it)
+and closes its conversation without deleting the captured record (the existing
+DELETE endpoint now means close).
 
 Each attempt stores the submitted message, model, timestamps, accumulated answer,
 read snapshots, ordered displayed cards, completion status, safe error message and receipt
@@ -155,16 +469,14 @@ context. Messages that never reach the server cannot be captured. A process cras
 can lose output since the most recent successful checkpoint.
 
 There are 4,000 characters per input and one active response per conversation.
-Only the most recent 20 acknowledged completed exchanges enter later context.
-Their read data is capped at 64 KiB of serialized JSON: whole snapshots drop
-out oldest-first, along with their replayed calls and card selectors. Even a
-single oversized read is excluded from later context. Stored reads and cards
-are never deleted by this pruning and remain available for rendering. The
+The most recent 20 acknowledged completed exchanges enter later context
+verbatim. Older acknowledged exchanges contribute the rolling summary. Stored
+reads and cards remain available for rendering. The
 legacy `displayed_plan` JSON column stores a dictionary for one card and an
 ordered list for multiple cards; no database migration is required. Response
-call/card counts, context bounds and the 120-second deadline are centralized
-in `backend/app/services/assistant_limits.py`. Idle context can be evicted from the bounded RAM cache
-and reloaded from the database. There is no cross-conversation memory or summary.
+call/card counts, the verbatim context window and the 120-second deadline are centralized
+in `backend/app/services/assistant_limits.py`. Idle context can be evicted from the bounded RAM cache;
+every response reloads it from the database. Summaries are per conversation; there is no cross-conversation memory.
 Stop closes the upstream stream where supported; provider billing cancellation
 is not guaranteed. Retry is always explicit.
 
@@ -200,28 +512,69 @@ See [Phoenix retention documentation](https://arize.com/docs/phoenix/settings/da
 
 ## Verification
 
-### Saved Task reads (task-access slice 1)
+### Task reads and confirmed changes
 
-The current backend exposes `read_tasks` and `read_task_choices` in the same
-three-read model budget as activity reads. Task reads use schema 4; schemas 1–3
-and retained conversations remain intact. Query manifests retain fixed membership
-and order, with 20-row pages and 15-minute opaque continuations. Their maximum
-1,000 saved identities and all partial/unavailable results are explicit. Reads
-never synchronize recurrence, purge Trash, or change domain records.
+`read_tasks` and `read_task_choices` share the activity read rounds. Task reads
+use schema 4. Query manifests retain fixed membership and order, with 20-row
+pages, 15-minute opaque continuations and up to 1,000 saved identities. Reads
+report unavailable results and partial coverage. Database reads have a
+five-second budget. Reads never synchronize recurrence, purge Trash or change
+domain records. Searches and saved Task details default to active work. Use
+`state: "archived"` or `state: "trash"` for explicitly requested ordinary
+Tasks in those collections. Trash reads respect the 30-day retention policy.
 
-Before each response, `task_refresh_v1` supplies bounded current evidence for
-known Tasks, including related labels, Subtasks and saved planned dates. It
-uses no provider call, fetches no descriptions, and leaves historical snapshots
-unchanged. Attempts retain the exact injected messages, refresh evidence and
-read-error markers. Historical reads and current evidence share 64 KiB; current
-tool results separately share 64 KiB. Individual task reads are bounded to 32 KiB,
-refresh to 40 identities/24 KiB, and database reads to five seconds.
+`read_tasks(mode: "series")` reads Recurring Task Series rules, Checklist
+Items and Recurring Pre-planning Schedules. An optional date range of up to
+366 days returns upcoming Task Occurrences or quota periods. Its start is
+inclusive and its end is exclusive. A null `saved_task_id` marks a computed
+period with no saved Task identity. Quota projections give the period and
+requirement, while saved Task reads give individual Session Tasks. Series and
+choice snapshots support textual answers. Saved Task Cards exclude Task
+Descriptions, source arguments and projection hashes.
 
-`task_card` uses the normal SSE run/sequence envelope and a separate public
-allowlist. Descriptions, source arguments and projection hashes never reach its
-payload. Choice snapshots are replayable data, not cards. The subsequent slices
-add task execution and Android presentation/recovery; task confirmation is not
-enabled by this read slice. Do not release the partial batch as a matched pair.
+Before each response, `task_refresh_v1` supplies current evidence for up to
+40 known Tasks, including related labels, Subtasks and saved planned dates.
+Refresh never fetches Task Descriptions. A description read still requires an
+explicit request and returns an excerpt of up to 2,000 characters.
+
+`propose_task_changes` supports Task Completion and reopening for saved Task
+Occurrences and Session Tasks, ordinary Task lifecycle, Task ordering, and
+removal, ordering and reparenting of first-level Subtasks. Subtask removal
+moves the item to Trash. Permanent deletion requires a Task already in Trash.
+Record a Task Completion within its recurrence period to resolve a Skipped Task
+Occurrence.
+Use Battle Plan for permanent deletion of work linked to Blocks. Task and
+Subtask placement uses stored positions, with tied positions sorted by ID.
+Parent Task lifecycle changes and changes to its Subtasks use separate reviews.
+
+Standalone Recurring Task Series proposals can pause or end a series and
+preview the generated work that the recurrence service will remove. They can
+edit Checklist Items on active or paused series. Rule and Recurring
+Pre-planning edits are available for paused series and for active series
+without work in the current generation window. Use Recurring Tasks for
+active rule or schedule changes that require immediate generation or
+rescheduling.
+
+The review limit remains five parent Tasks, 20 operations and 64 KiB.
+Proposed Task Descriptions remain limited to 8,000 characters and 16 KiB.
+The dedicated review shows the full replacement once, in the target's
+`after.description`. If the current text would exceed the review budget,
+`before.description` is a hash and size marker, and Android links to Task
+Detail to inspect it. A change to the current text still makes the proposal
+stale. Public events and receipts use description markers.
+
+Undo applies the entire reversible set. The receipt identifies which
+operation can be undone. Undo of creation moves the new work to Trash, and
+Undo of complete-now restores eligible Task state and plans while tracking
+stays stopped. A set with permanent deletion, a Recurring Task Series
+change, overlapping complete-now steps or a changed in-flight reminder
+claim has no Undo. Later changes to affected work or an elapsed prior
+reminder can cause Undo to conflict. Confirmation and Undo require a live
+connection. Android reconciles local writes before fetching the review and
+persists the submission identity before sending. After connection loss,
+Android checks status and offers an explicit retry when allowed.
+
+See [ADR 0029](adr/0029-assistant-task-coverage-and-undo.md).
 
 ```powershell
 cd backend
@@ -283,3 +636,51 @@ Without it, the current built-in presentation instructions are used. Optimizatio
 requires the optional `eval` extra, but inference does not. See the
 [study guide](../backend/studies/presentation/README.md) for evaluation and
 [historical reports](experiments/assistant-presentation-315/README.md).
+
+## Web proposals and Review
+
+**Tracking Proposals** (ADR 0014). The card is live: it re-derives Start, Switch or Stop,
+its impact and any invalid reason from local Activity Tracking each second, and refreshes
+activity every 15 seconds while pending. Confirmation calls the ordinary activity journal
+(`ActivityRepository.command`) with the observed current activity as target. Web therefore
+shares manual tracking's validation, offline queueing, server acknowledgement, conflict
+rejection and switch Undo. A backdated Start uses `start_history_ready` and offers the same
+Undo. Undo returns the card to pending until it expires 15 minutes after proposal. An
+applied card follows its record by journal provenance and links to Day. Android's
+**Change** hand-off to the Day tracking sheet is not on Web yet. A resumed Android
+conversation can already have schema 2 enabled. New proposals in that conversation
+can link a Task, adopt a Planned Block, add a closed interval, or edit or delete an
+Actual Block. Web rechecks the observed target against the local snapshot inside
+the journal lock. Split proposals are informational on Web.
+
+**Planning, Habit, Goal or Setting Proposals.** Web requests the planning and
+domain capabilities. It shows the review as the response streams, enables
+server confirmation after completion, and offers Check result when a reply is
+lost. A response can contain both a Tracking Proposal and a Task Proposal.
+It can also present one Planning or domain proposal on its own.
+
+**Task Proposals** (ADR 0019, [ADR 0031](adr/0031-web-assistant-task-confirmation.md)). A
+draft becomes confirmable only after its response completes. Sending another message
+suspends creation-only reviews, and a newer completed proposal replaces older open ones.
+Confirm first re-fetches the review and requires an unchanged `content_hash` and a pending
+status. It then saves a submission pointer to `localStorage` before calling
+`/task-proposals/{id}/confirm`. A lost or `checking` reply is established by polling
+`/task-operations/status` (immediately, then after 1 s and 2 s). Retry reuses the same
+submission ID and is offered only for `not_seen`. The card also offers Keep (suspended),
+Refresh (stale/expired), Dismiss, Check result, and a full description review before
+confirming description changes. The description review shows the full proposed
+replacement and links to Task Detail when the current description exceeds the
+review budget. Cards review Task lifecycle and ordering, Subtask removal and
+moves, saved Task Occurrences and Session Tasks, and supported Recurring Task
+Series changes. Reversible sets offer the server's conflict-checked Undo and
+display the affected Task identities from the receipt. Completing a Task that
+stops tracking first requires local activity to be synced. The Saved task
+results panel restores submission pointers from browser storage across reloads
+and conversations.
+
+**Review.** The correction dialog edits times in the Reporting Time Zone returned by
+`/assistant/reviews`, not the browser zone. A repeated wall-clock time requires choosing
+the earlier or later occurrence, and a nonexistent one is rejected. Unedited times keep
+their stored precision. Task Types can be created inline with the shared Task Type Path
+picker. **Details** opens Android's Day-sheet view of a row: current range, date, zone,
+duration, command, event time, the original recording, Open day and Adjust.

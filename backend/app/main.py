@@ -16,6 +16,7 @@ from app.api.routes import (
     activity,
     actual_blocks,
     assistant,
+    assistant_domain,
     battle_plan,
     days,
     google_calendar,
@@ -100,6 +101,7 @@ app.include_router(activity.router, dependencies=_protected)
 # Assistant lifecycle/confirmation routes admit their own short transactions.
 # Never hold admission/database dependencies over SSE (Stop must run concurrently).
 app.include_router(assistant.router, dependencies=[Depends(require_api_key)])
+app.include_router(assistant_domain.router, dependencies=[Depends(require_api_key)])
 app.include_router(trends.router, dependencies=_protected)
 
 

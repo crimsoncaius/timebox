@@ -36,6 +36,11 @@ def linked(db, block_id):
     return db.scalar(select(GoogleCalendarOccurrence).where(GoogleCalendarOccurrence.block_id == block_id))
 
 
+def preferred_copy(row, selected):
+    copies = row.data.get("copies", {})
+    return next((copies[c] for c in selected if c in copies), None)
+
+
 def digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, default=str).encode()).hexdigest()
 
@@ -83,9 +88,13 @@ def freeze(db, now):
             row.data = {**row.data, "frozen": True, "status": "frozen"}
 
 
-def reader(settings, conn):
+def reader(settings, conn, *, moves=False):
     credentials = source.unseal(settings, conn.credentials)
     access = source.token(settings, grant_type="refresh_token", refresh_token=credentials["refresh_token"])
+    if moves:
+        scopes = access.get("scope", " ".join(credentials.get("scopes", []))).split()
+        if source.MOVE_SCOPE not in scopes:
+            raise source.GoogleUnavailable("Reconnect Google Calendar with event moves enabled in Timebox Settings.")
     return source.GoogleReader(access["access_token"])
 
 
@@ -157,7 +166,7 @@ def reconcile(db, now):
             continue
         block = remember_metadata(db, row)
         selected = conn.data.get("selected", []) if conn.credentials and row.account == conn.data.get("account") else []
-        copy = next((row.data.get("copies", {}).get(c) for c in selected if c in row.data.get("copies", {})), None)
+        copy = preferred_copy(row, selected)
         old_interval = [row.data.get("start"), row.data.get("end")]
         old_status = row.data.get("status")
         if copy:
@@ -268,6 +277,7 @@ def snapshot(db, now, date=None):
                            calendar_id=data.get("calendar_id"), task_type_id=row.task_type_id, task_id=row.task_id,
                            note=row.note, overlaps=overlaps, competing_ids=peers, updates=data.get("updates", [])))
     return dict(connected=bool(conn.credentials), account=conn.data.get("account"),
+                moves_enabled=bool(conn.credentials and conn.data.get("moves_enabled")),
                 calendars=conn.data.get("calendars", []), selected=conn.data.get("selected", []),
                 last_success=conn.data.get("last_success"), error=conn.data.get("error"),
                 timezone=timezone, occurrences=result)
@@ -292,7 +302,7 @@ def apply_command(db, command, now):
         conn.data = {**conn.data, "selected": ids}
     elif kind in {"disconnect", "forget"}:
         conn.credentials = None
-        conn.data = {**conn.data, "selected": [], "oauth": None}
+        conn.data = {**conn.data, "selected": [], "oauth": None, "moves_enabled": False}
         reconcile(db, now)
         if kind == "forget":
             for row in occurrences(db):

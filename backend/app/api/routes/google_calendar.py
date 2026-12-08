@@ -16,7 +16,9 @@ from app.core.time import utc_now
 from app.db.activity_admission import admission
 from app.db.session import get_db, get_engine
 from app.models.google_calendar import GoogleCalendarConnection
+from app.models.time_block import TimeBlock
 from app.services import google_calendar as calendar
+from app.services import google_calendar_move as move_service
 from app.services import google_calendar_source as source
 
 router = APIRouter(prefix="/google-calendar", tags=["google-calendar"])
@@ -46,6 +48,13 @@ class Command(BaseModel):
 class Action(BaseModel):
     command: Command
     fingerprint: str | None = None
+
+
+class Move(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    block_id: int
+    start_at: AwareDatetime
+    preview: str | None = Field(None, max_length=4096)
 
 
 def sync(db, settings, now, additional=()):
@@ -106,11 +115,14 @@ def refresh(db: Session = Depends(get_db), settings: Settings = Depends(get_sett
 
 
 @router.post("/connect", dependencies=protected)
-def connect(db: Session = Depends(get_db), settings: Settings = Depends(get_settings)):
+def connect(moves: bool | None = None, db: Session = Depends(get_db), settings: Settings = Depends(get_settings)):
     if not source.configured(settings):
         raise HTTPException(503, "Configure authenticated Timebox access and Google OAuth on the backend first.")
-    url, oauth = source.authorize(settings, utc_now())
     conn = calendar.connection(db)
+    moves = bool(conn.data.get("moves_enabled")) if moves is None else moves
+    if moves and not conn.credentials:
+        raise HTTPException(409, "Connect Google Calendar before enabling event moves.")
+    url, oauth = source.authorize(settings, utc_now(), moves=moves)
     conn.data = {**conn.data, "oauth": source.seal(settings, oauth)}
     db.commit()
     return {"url": url}
@@ -132,8 +144,11 @@ def callback(state: str, code: str | None = None, error: str | None = None,
         return "<h1>Google connection cancelled</h1><p>Return to Timebox Settings to try again.</p>"
     credentials = source.token(settings, grant_type="authorization_code", code=code,
                                redirect_uri=settings.google_redirect_uri, code_verifier=oauth["verifier"])
-    if not credentials.get("refresh_token") or not set(source.SCOPES) <= set(credentials.get("scope", "").split()):
+    scopes = credentials.get("scope", "").split()
+    if not credentials.get("refresh_token") or not set(source.SCOPES) <= set(scopes):
         raise HTTPException(400, "Read-only calendar access was not granted. Reconnect and allow both requested permissions.")
+    if oauth.get("moves") and source.MOVE_SCOPE not in scopes:
+        return "<h1>Google event moves were not enabled</h1><p>Return to Timebox Settings to try again.</p>"
     google = source.GoogleReader(credentials["access_token"])
     try:
         calendars = google.calendars()
@@ -144,10 +159,46 @@ def callback(state: str, code: str | None = None, error: str | None = None,
         raise HTTPException(400, "Google did not return a primary calendar.")
     if conn.credentials and conn.data.get("account") != primary:
         raise HTTPException(409, "Disconnect the existing Google account before switching accounts.")
-    conn.credentials = source.seal(settings, {"refresh_token": credentials["refresh_token"]})
-    conn.data = {**conn.data, "account": primary, "calendars": calendars, "error": None}
+    moves_enabled = bool(oauth.get("moves"))
+    conn.credentials = source.seal(settings, {"refresh_token": credentials["refresh_token"], "scopes": scopes})
+    conn.data = {**conn.data, "account": primary, "calendars": calendars, "error": None,
+                 "moves_enabled": moves_enabled}
     db.commit()
-    return "<h1>Google Calendar connected</h1><p>Return to Timebox Settings to select calendars. Google events will not be edited.</p>"
+    if moves_enabled:
+        return "<h1>Google event moves enabled</h1><p>Return to Timebox to review a move.</p>"
+    return "<h1>Google Calendar connected</h1><p>Return to Timebox Settings to select calendars.</p>"
+
+
+@router.post("/move", dependencies=protected)
+def move(body: Move, db: Session = Depends(get_db), settings: Settings = Depends(get_settings)):
+    if not source.configured(settings):
+        raise HTTPException(503, "Google Calendar is unavailable.")
+    start = calendar.plans.utc(body.start_at)
+    if body.preview:
+        try:
+            preview = source.unseal(settings, body.preview)
+            guard = preview["move"]
+            expires = dt.datetime.fromisoformat(preview["expires"])
+            if guard["block_id"] != body.block_id or guard["start"] != start.isoformat():
+                raise ValueError
+        except (KeyError, TypeError, ValueError) as exc:
+            raise HTTPException(409, move_service.STALE) from exc
+        status, message = move_service.confirm(db, guard, settings=settings, expires=expires)
+        db.commit()
+        if status != "applied":
+            raise HTTPException(503 if status == "pending" else 409, message)
+        return {"message": message}
+    block = db.get(TimeBlock, body.block_id)
+    row = calendar.linked(db, block.id) if block else None
+    if not row:
+        raise HTTPException(404, "Google-linked Planned Block not found.")
+    now = utc_now()
+    try:
+        review = move_service.prepare(db, block, row, start, now)
+    except (ValueError, OverflowError) as exc:
+        raise HTTPException(409, str(exc)) from exc
+    preview = source.seal(settings, {"move": review.guard, "expires": (now + dt.timedelta(minutes=5)).isoformat()})
+    return {"preview": preview, "details": review.details}
 
 
 @router.post("/action", dependencies=protected)

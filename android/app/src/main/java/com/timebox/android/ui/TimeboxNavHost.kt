@@ -198,6 +198,11 @@ private fun NavGraphBuilder.dayRoute(dependencies: TimeboxNavigationDependencies
                     onCreateDraft = dayViewModel::createTasklessPlannedDraft,
                     onPlannedTimesInput = dayViewModel::onTimesInput,
                     onSavePlanned = dayViewModel::saveSelected,
+                    onGoogleMoveChanged = dayViewModel::googleMoveChanged,
+                    onOpenGoogleSettings = {
+                        dayViewModel.closeSheet()
+                        navController.navigate(AppRoutes.Settings)
+                    },
                     onDeleteSelected = dayViewModel::deleteSelected,
                     onRecordPlanned = dayViewModel::recordPlanned,
                     onCancelRecording = dayViewModel::cancelRecordingPreview,
@@ -540,7 +545,7 @@ private fun NavGraphBuilder.assistantRoute(dependencies: TimeboxNavigationDepend
     with(dependencies) {
         with(models) {
             screen(dependencies, AppRoutes.Assistant) {
-                AssistantScreen(onOpenReview = { navController.navigate(AppRoutes.Review) }, onOpenTask = { navController.navigate(AppRoutes.taskDetail(it)) }, onOpenDay = { navController.navigate(AppRoutes.day(it)) },
+                AssistantScreen(onOpenTask = { navController.navigate(AppRoutes.taskDetail(it)) }, onOpenDay = { navController.navigate(AppRoutes.day(it)) },
                     onOpenTrends = { start, end ->
                         models.chronicleViewModel.openRange(start, end)
                         navController.navigate(AppRoutes.Trends)

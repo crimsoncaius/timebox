@@ -14,17 +14,32 @@ import java.time.format.DateTimeFormatter
 
 data class ProposalTaskType(val id: Int, val path: String)
 
+/** What a Tracking Proposal changes. Schema 1 carries only [Track] and [Stop]. */
+enum class ProposalKind { Track, Stop, Backfill, Edit, Split, Delete }
+
 /** An Assistant-suggested tracking change. It takes effect only when the user confirms it (ADR 0014). */
 data class TrackingProposal(
     val id: String, val stop: Boolean, val taskTypes: List<ProposalTaskType>, val blockName: String?,
-    /** Start (track) or end (stop); null means the confirmation instant. */
+    /** Start (track), end (stop) or the dividing instant (split); null means the confirmation instant. */
     val at: Instant?, val proposedAt: Instant, val expiresAt: Instant,
+    val kind: ProposalKind = if (stop) ProposalKind.Stop else ProposalKind.Track,
+    /** Schema 2: the Battle Plan Task to link and the Planned Block to adopt, as seen when proposed. */
+    val task: ProposalTask? = null, val plan: ProposalPlan? = null,
+    /** Schema 2: a backfilled interval, or an edit's new edges (null keeps the edge). */
+    val start: Instant? = null, val end: Instant? = null,
+    val note: String? = null, val appendNote: Boolean = false, val clear: Set<String> = emptySet(),
+    /** Schema 2: the recorded Actual Block an edit, split or delete applies to, as observed. */
+    val target: ProposalTarget? = null,
 ) {
+    val changesRecordedTime: Boolean get() = kind in setOf(ProposalKind.Backfill, ProposalKind.Edit, ProposalKind.Split, ProposalKind.Delete)
+
     companion object {
         fun parse(data: JsonObject): TrackingProposal {
             fun JsonObject.text(key: String): String = getValue(key).jsonPrimitive.let { check(it.isString); it.content }
             fun JsonObject.optional(key: String): String? = if (getValue(key) == JsonNull) null else text(key)
-            check(data.getValue("schema_version").jsonPrimitive.let { !it.isString && it.int == 1 })
+            val version = data.getValue("schema_version").jsonPrimitive.let { check(!it.isString); it.int }
+            if (version == 2) return parseV2(data)
+            check(version == 1)
             val action = data.text("action")
             check(action == "track" || action == "stop")
             val types = data.getValue("task_types").jsonArray.map { value ->
@@ -49,7 +64,12 @@ data class ProposalState(
     val applying: ProposalView? = null,
 )
 
-enum class ProposalAction(val label: String, val progress: String) { Start("Start", "Starting…"), Switch("Switch", "Switching…"), Stop("Stop", "Stopping…") }
+enum class ProposalAction(val label: String, val progress: String, val kicker: String = label) {
+    Start("Start", "Starting…"), Switch("Switch", "Switching…"), Stop("Stop", "Stopping…"),
+    /** The running activity already matches the adopted Planned Block: count it toward the plan without switching. */
+    Link("Count toward", "Linking…", "Count toward plan"),
+    Add("Add", "Adding…"), Edit("Save", "Saving…", "Edit"), Split("Split", "Splitting…"), Delete("Delete", "Deleting…"),
+}
 
 /** What a pending card shows, computed from local tracking state each time it changes. */
 data class ProposalView(
@@ -77,8 +97,10 @@ fun deriveProposal(p: TrackingProposal, state: ProposalState, snapshot: Activity
     val action = if (running == null) ProposalAction.Start else ProposalAction.Switch
     val type = p.taskTypes.find { it.id == (state.chosen ?: p.taskTypes.singleOrNull()?.id) }
         ?: return ProposalView(action, null, null, emptyList(), false)
-    val title = activityIdentityText(p.blockName, null, type.path)
-    val sameActivity = running != null && running.taskTypeId == type.id && (p.blockName == null || p.blockName == running.name)
+    val title = activityIdentityText(p.blockName, p.task?.title, type.path)
+    linkedTrackView(p, snapshot, now, zone, action, title)?.let { return it }
+    val sameActivity = running != null && running.taskTypeId == type.id && (p.blockName == null || p.blockName == running.name) &&
+        (p.task == null || p.task.id == running.taskId)
     if (sameActivity && (p.at == null || p.at >= parseActivityInstant(running!!.startAt)))
         return ProposalView(action, title, "You're already tracking ${running!!.identityText()}.", emptyList(), false)
     if (p.at != null && p.at > now) return ProposalView(action, title, "That time is in the future.", emptyList(), false)
@@ -95,6 +117,7 @@ fun deriveProposal(p: TrackingProposal, state: ProposalState, snapshot: Activity
     val gap = Duration.between(at, now).toMinutes() - covered
     if (p.at != null && gap > 0) impact += "$gap min of unrecorded time filled"
     if (impact.isEmpty()) impact += "Starts at ${clockLabel(at, zone)}"
+    impact += linkLines(p, zone)
     val reachesBack = p.at != null && p.at < now &&
         (running == null || p.at < parseActivityInstant(running.startAt) || affected.any { it.id != running.id } || gap > 0)
     return ProposalView(action, title, null, impact, reachesBack)

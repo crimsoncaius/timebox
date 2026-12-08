@@ -126,12 +126,15 @@ class TimeBlock(Base):
         from sqlalchemy.orm import object_session
 
         from app.services.google_calendar import linked
+        from app.services.google_calendar_move import capability
         db = object_session(self)
         row = linked(db, self.id) if db is not None and self.lane == BlockLane.planned else None
         if row is None:
             return None
+        frozen = bool(row.data.get("frozen"))
+        started = self.start_at is not None and self.start_at.replace(tzinfo=self.start_at.tzinfo or dt.UTC) <= dt.datetime.now(dt.UTC)
         return {"id": row.id, "url": row.data.get("url"), "calendar_id": row.data.get("calendar_id"),
-                "frozen": bool(row.data.get("frozen"))}
+                "frozen": frozen, "move": capability(db, row, frozen or started)}
 
     @property
     def actual_block_id(self) -> int | None:

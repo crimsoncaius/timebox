@@ -21,6 +21,9 @@ type ChronicleView = 'calendar' | 'trends'
 export function HistoryPage() {
   const [searchParams, setSearchParams] = useSearchParams()
   const view: ChronicleView = searchParams.get('view') === 'trends' ? 'trends' : 'calendar'
+  const start = searchParams.get('start') ?? '', end = searchParams.get('end') ?? ''
+  const isoDay = /^\d{4}-\d{2}-\d{2}$/
+  const initialTrendRange = view === 'trends' && isoDay.test(start) && isoDay.test(end) && start <= end ? { start, end } : undefined
   const selectView = (next: ChronicleView) =>
     setSearchParams(next === 'trends' ? { view: 'trends' } : {}, { replace: true })
   const [highlight, setHighlight] = useState<Highlight | null>(null)
@@ -102,7 +105,7 @@ export function HistoryPage() {
       </div>
 
       <div hidden={view !== 'trends'}>
-        <TrendsPanel active={view === 'trends'} onDrill={(name, days, range) => {
+        <TrendsPanel active={view === 'trends'} initialRange={initialTrendRange} onDrill={(name, days, range) => {
           const latest = Object.keys(days).sort().at(-1)
           if (!latest) return
           setHighlight({ name, days, range })

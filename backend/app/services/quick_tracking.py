@@ -2,8 +2,10 @@
 import datetime as dt
 from typing import Literal
 from uuid import UUID, uuid4
+from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
+from opentelemetry import trace
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -13,10 +15,17 @@ from app.db.session import get_engine
 from app.models.activity import ActivityOperation
 from app.models.assistant import AssistantAttempt, AssistantConversation, AssistantTrackingReview
 from app.models.task_type import TaskType
-from app.schemas.time_block import ActualBlockRead
+from app.schemas.time_block import ActualBlockRead, LinkedTaskRead
 from app.services import activity_service
 from app.services import quick_tracking_interpretation as language
 from app.services.activity_reconciliation import instant
+from app.services.quick_tracking_selection import block_name, linked_task
+
+tracer = trace.get_tracer(__name__)
+
+
+def retry_window_seconds():
+    return get_settings().quick_tracking_retry_window_minutes * 60
 
 
 class CurrentActivity(BaseModel):
@@ -37,9 +46,21 @@ class QuickRequest(BaseModel):
 
 
 async def interpret(body: QuickRequest):
+    with tracer.start_as_current_span("quick_tracking.interpret", attributes={
+        "openinference.span.kind": "CHAIN",
+        "input.value": body.message,
+        "quick_tracking.source": body.source,
+        "quick_tracking.request_id": str(body.request_id),
+    }) as span:
+        result = await _interpret(body)
+        span.set_attribute("output.value", result["action"] or result["message"])
+        return result
+
+
+async def _interpret(body: QuickRequest):
     received = dt.datetime.now(dt.UTC)
     reference = body.reference_at or received
-    if not received - dt.timedelta(minutes=15) <= reference <= received + dt.timedelta(seconds=5):
+    if not received - dt.timedelta(seconds=retry_window_seconds()) <= reference <= received + dt.timedelta(seconds=5):
         raise HTTPException(409, "This command is too old to retry. Correct the activity in Day.")
     request = body.model_dump(mode="json")
     with Session(get_engine()) as db:
@@ -47,9 +68,8 @@ async def interpret(body: QuickRequest):
         if existing:
             if existing.tracking_mode != "quick" or existing.context_inputs["request"] != request:
                 raise HTTPException(409, "Request ID already used.")
-            return existing.context_inputs["result"]
+            return {**existing.context_inputs["result"], "retry_window_seconds": retry_window_seconds()}
         snapshot = activity_service.read(db, get_settings().app_timezone)
-    from zoneinfo import ZoneInfo
     if reference.astimezone(ZoneInfo(snapshot.reporting_timezone)).date() != received.astimezone(ZoneInfo(snapshot.reporting_timezone)).date():
         raise HTTPException(409, "This command is from an earlier day. Correct the activity in Day.")
     types = {t.id: t.name for t in snapshot.task_types}
@@ -58,11 +78,17 @@ async def interpret(body: QuickRequest):
         if body.current.task_type_id not in types:
             raise HTTPException(409, "Task Types changed. Refresh Activity Tracking and retry.")
         current = {"task_type": types[body.current.task_type_id], "block_name": body.current.name, "end": None}
-    state = {"timezone": snapshot.reporting_timezone, "task_types": list(types.values()), "blocks": [current] if current else []}
+    recent = dict.fromkeys(row.task_type.name for row in sorted(snapshot.records, key=lambda row: row.start_at, reverse=True))
+    state = {"timezone": snapshot.reporting_timezone, "task_types": list(types.values()),
+             "recent_types": list(recent), "blocks": [current] if current else []}
     decision, usage, validation = await language.interpret_workflow(state, body.message, reference)
+    task_type_id = next((i for i, name in types.items() if name == decision.task_type), None)
+    end = validation.get("effective_end")
     result = {"request_id": str(body.request_id), "question": body.message, "source": body.source,
-              "action": decision.action, "task_type_id": next((i for i, name in types.items() if name == decision.task_type), None),
+              "action": decision.action, "task_type_id": task_type_id,
               "effective_at": validation.get("effective_at"), "received_at": reference.isoformat(),
+              "effective_end": end, "retry_window_seconds": retry_window_seconds(),
+              "block_name": block_name(body.message) if decision.action == "track" else None,
               "timezone": snapshot.reporting_timezone, "timing": validation.get("timing"),
               "message": validation.get("rejection") or ("Ready to record." if decision.action else "No tracking change requested." if validation.get("choice") == "no_change" else "Please describe one activity to track."),
               "usage": usage}
@@ -72,12 +98,14 @@ async def interpret(body: QuickRequest):
         if existing:
             if existing.tracking_mode != "quick" or existing.context_inputs["request"] != request:
                 raise HTTPException(409, "Request ID already used.")
-            return existing.context_inputs["result"]
+            return {**existing.context_inputs["result"], "retry_window_seconds": retry_window_seconds()}
+        task = linked_task(db, body.message, task_type_id, instant(end) if end else None)
+        result.update(task_id=task.id if task else None, task=LinkedTaskRead.model_validate(task).model_dump(mode="json") if task else None)
         conversation = str(uuid4())
         db.add(AssistantConversation(id=conversation, capabilities=["quick_tracking_v1"], closed_at=received))
         db.flush()
         db.add(AssistantAttempt(run_id=str(body.request_id), conversation_id=conversation, question=body.message,
-            model=language.DECISION_MODEL, status="completed", tracking_mode="quick",
+            model=get_settings().quick_tracking_decision_model, status="completed", tracking_mode="quick",
             context_inputs={"request": request, "result": result, "validation": validation}))
         db.commit()
     return result
@@ -94,15 +122,24 @@ def validate(db, body, timezone):
         raise ValueError("Quick tracking must use its interpreted effective time.")
     if timezone != result["timezone"]:
         raise ValueError("Reporting Time Zone changed. Retry the command.")
-    language.validate_instant(body.effective.at, instant(result["received_at"]), timezone)
+    end = instant(result["effective_end"]) if result.get("effective_end") else None
+    if body.effective.end != end:
+        raise ValueError("Quick tracking must use its interpreted end time.")
     received = instant(result["received_at"])
-    if not received <= body.action_at <= received + dt.timedelta(minutes=15):
-        raise ValueError("Quick tracking must be saved within fifteen minutes of interpretation.")
-    if body.effective.mode != ("range" if body.kind == "edit" else "instant"):
+    language.validate_instant(body.effective.at, received, timezone, end)
+    zone = ZoneInfo(timezone)
+    if (not received <= body.action_at <= received + dt.timedelta(seconds=retry_window_seconds()) or
+            received.astimezone(zone).date() != body.action_at.astimezone(zone).date()):
+        raise ValueError("Quick tracking must be saved within the retry window on the original Reporting Day.")
+    if body.effective.mode != ("range" if body.kind in {"edit", "add"} else "instant"):
         raise ValueError("Quick tracking requires its original explicit time.")
-    if body.kind not in ({"stop"} if result["action"] == "stop" else {"start", "switch", "edit"}):
+    allowed = {"stop"} if result["action"] == "stop" else {"add"} if end else {"start", "switch", "edit"}
+    if body.kind not in allowed:
         raise ValueError("Quick tracking action does not match its interpretation.")
-    if body.task_type_id != result["task_type_id"] or body.effective.end is not None:
+    legacy_edit = body.kind == "edit" and "task_id" not in result
+    if (body.task_type_id != result["task_type_id"] or body.name != result.get("block_name") or
+            (not legacy_edit and body.task_id != result.get("task_id")) or body.clear_fields or not body.selection_snapshot or
+            (body.kind != "edit" and (body.note is not None or body.planned_block_id is not None))):
         raise ValueError("Quick tracking selection does not match its interpretation.")
     if body.kind == "edit" and result["timing"] != "extract":
         raise ValueError("Start correction requires explicit timing.")
@@ -111,6 +148,7 @@ def validate(db, body, timezone):
 
 def receipt(db, body, before, after, attempt):
     """Called before the journal transaction commits, including stopped/removed ranges."""
+    result = attempt.context_inputs["result"]
     source = str(body.operation_id)
     old = before.current
     if body.kind == "stop":
@@ -127,13 +165,12 @@ def receipt(db, body, before, after, attempt):
         part = db.get(ActivityOperation, str(body.operation_id)).intent["ranges"][-1]
         data = part["data"]
         record = ActualBlockRead.model_validate({**data, "start_at": part["start"], "end_at": part["end"],
-            "task_type": db.get(TaskType, data["task_type_id"])})
+            "task_type": db.get(TaskType, data["task_type_id"]), "task": result.get("task")})
     record = record or old
     if record is None:
         raise ValueError("No affected activity could be found.")
     saved = record.model_dump(mode="json")
     saved.pop("note", None)
-    result = attempt.context_inputs["result"]
     db.add(AssistantTrackingReview(run_id=attempt.run_id, operation_id=str(body.operation_id), receipt={
         "action": "correct_start" if body.kind == "edit" else body.kind, "question": attempt.question,
         "conversation_id": attempt.conversation_id, "source": result["source"],

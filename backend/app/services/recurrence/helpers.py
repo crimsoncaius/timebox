@@ -27,7 +27,7 @@ def _validate_refs(db: Session, task_type_id: int | None) -> None:
         raise ValueError("Task type not found")
 
 
-def _replace_checklist(db: Session, row: RecurringTemplate, titles: list[str]) -> None:
+def _checklist_assignment(row: RecurringTemplate, titles: list[str]):
     """Reconcile the checklist with edited titles, keeping each Checklist Item's identity.
 
     Clients edit a checklist as plain lines, so identity is inferred: a title that is
@@ -49,6 +49,11 @@ def _replace_checklist(db: Session, row: RecurringTemplate, titles: list[str]) -
         if assigned[index] is None and match is not None:
             assigned[index] = match
             unused.remove(match)
+    return cleaned, assigned, unused
+
+
+def _replace_checklist(db: Session, row: RecurringTemplate, titles: list[str]) -> None:
+    cleaned, assigned, unused = _checklist_assignment(row, titles)
     for item in unused:
         # Deleting an item ends its Habit; its Subtasks keep their titles but lose the link.
         row.checklist_items.remove(item)

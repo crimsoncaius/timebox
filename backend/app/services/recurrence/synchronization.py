@@ -293,7 +293,7 @@ def _materialize(
         return
 
 
-def _is_pristine(db: Session, task: Task) -> bool:
+def _is_pristine(db: Session, task: Task, *, excluding_blocks=()) -> bool:
     if occurrence_is_protected(db, task.id):
         return False
     if task.status != TaskStatus.open or task.archived_at is not None or task.deleted_at is not None:
@@ -301,7 +301,10 @@ def _is_pristine(db: Session, task: Task) -> bool:
     if _json_list(task.recurrence_overrides_json):
         return False
     ids = [task.id] + list(db.execute(select(Task.id).where(Task.parent_id == task.id)).scalars())
-    if db.execute(select(TimeBlock.id).where(TimeBlock.task_id.in_(ids)).limit(1)).scalar_one_or_none() is not None:
+    blocks = select(TimeBlock.id).where(TimeBlock.task_id.in_(ids))
+    if excluding_blocks:
+        blocks = blocks.where(TimeBlock.id.not_in(excluding_blocks))
+    if db.scalar(blocks.limit(1)) is not None:
         return False
     children = list(db.execute(select(Task).where(Task.parent_id == task.id)).scalars())
     return all(
@@ -312,37 +315,29 @@ def _is_pristine(db: Session, task: Task) -> bool:
     )
 
 
-def _remove_untouched_generated_planned_blocks(
-    db: Session, occurrence: RecurrenceOccurrence
-) -> None:
-    """Remove only the schedule-owned Planned Blocks for one occurrence.
+def _untouched_realizations(db: Session, occurrence: RecurrenceOccurrence):
+    return list(db.scalars(select(RecurringPlannedBlockRealization).where(
+        RecurringPlannedBlockRealization.occurrence_id == occurrence.id,
+        RecurringPlannedBlockRealization.state == RecurringPlannedBlockState.untouched,
+        RecurringPlannedBlockRealization.planned_block_id.is_not(None),
+    ).order_by(RecurringPlannedBlockRealization.id)))
 
-    Lifecycle actions may discard an untouched generated allocation even when a
-    sibling customized realization keeps the Task Occurrence itself durable.
-    """
 
-    realizations = list(db.execute(
-        select(RecurringPlannedBlockRealization).where(
-            RecurringPlannedBlockRealization.occurrence_id == occurrence.id,
-            RecurringPlannedBlockRealization.state == RecurringPlannedBlockState.untouched,
-            RecurringPlannedBlockRealization.planned_block_id.is_not(None),
-        )
-    ).scalars())
-    for realization in realizations:
-        if realization.planned_block is not None:
-            db.delete(realization.planned_block)
-        realization.planned_block = None
+def _future_ledgers(db, template_id, today):
+    return db.scalars(select(RecurrenceOccurrence).where(
+        RecurrenceOccurrence.template_id == template_id,
+        RecurrenceOccurrence.cycle_start >= today,
+    ).order_by(RecurrenceOccurrence.id))
 
 
 def _cleanup_future(db: Session, template: RecurringTemplate, today: dt.date, *, suppress: bool) -> None:
-    ledgers = list(db.execute(
-        select(RecurrenceOccurrence).where(
-            RecurrenceOccurrence.template_id == template.id,
-            RecurrenceOccurrence.cycle_start >= today,
-        )
-    ).scalars())
+    ledgers = list(_future_ledgers(db, template.id, today))
     for ledger in ledgers:
-        _remove_untouched_generated_planned_blocks(db, ledger)
+        # Discard only schedule-owned plans, even if the occurrence itself is protected.
+        for realization in _untouched_realizations(db, ledger):
+            if realization.planned_block is not None:
+                db.delete(realization.planned_block)
+            realization.planned_block = None
         db.flush()
         task = db.get(Task, ledger.task_id) if ledger.task_id is not None else None
         if task is not None and _is_pristine(db, task):
@@ -383,18 +378,12 @@ def _propagate_template_fields(db: Session, template: RecurringTemplate, today: 
             setattr(task, field, value)
 
 
-def _rebuild_unprotected_subtasks(
-    db: Session,
-    template: RecurringTemplate,
-    today: dt.date,
-) -> None:
-    """Replace complete Subtask snapshots without replacing Task Occurrences."""
-
-    rows = list(db.execute(
-        select(Task)
+def _checklist_rebuild_rows(db: Session, template_id: int, today: dt.date):
+    return list(db.execute(
+        select(Task, RecurrenceOccurrence.cycle_start)
         .join(RecurrenceOccurrence, RecurrenceOccurrence.task_id == Task.id)
         .where(
-            RecurrenceOccurrence.template_id == template.id,
+            RecurrenceOccurrence.template_id == template_id,
             RecurrenceOccurrence.cycle_start >= today,
             RecurrenceOccurrence.structurally_protected.is_(False),
             Task.recurrence_kind == "scheduled",
@@ -402,9 +391,18 @@ def _rebuild_unprotected_subtasks(
             Task.deleted_at.is_(None),
         )
         .order_by(Task.id)
-    ).scalars())
+    ))
+
+
+def _rebuild_unprotected_subtasks(
+    db: Session,
+    template: RecurringTemplate,
+    today: dt.date,
+) -> None:
+    """Replace complete Subtask snapshots without replacing Task Occurrences."""
+
     items = sorted(template.checklist_items, key=lambda value: value.position)
-    for task in rows:
+    for task, _ in _checklist_rebuild_rows(db, template.id, today):
         db.execute(delete(Task).where(Task.parent_id == task.id))
         for position, item in enumerate(items):
             db.add(Task(

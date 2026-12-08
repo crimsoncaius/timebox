@@ -83,7 +83,8 @@ private fun blockDescription(card: AssistantCard, block: AssistantBlock): String
     val times = "${block.start.atZone(card.zone).format(pattern)}–${block.end.atZone(card.zone).format(pattern)}"
     val duration = if (block.running) "running · ${durationShort(block.minutes)} at read" else durationShort(block.minutes)
     val crossing = if (block.minutes != block.minutesInDate) " total · ${durationShort(block.minutesInDate)} this day" else ""
-    return "$times · ${block.taskType} · $duration$crossing"
+    val source = block.googleCalendar?.let { " · $it" }.orEmpty()
+    return "$times · ${block.taskType} · $duration$crossing$source"
 }
 
 @Composable

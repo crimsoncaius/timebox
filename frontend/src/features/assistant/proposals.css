@@ -1,0 +1,79 @@
+.assistant-proposal{
+  margin-top:12px;
+  padding:14px;
+  border:1px solid color-mix(in srgb,currentColor 15%,transparent);
+  border-radius:12px;
+  display:flex;
+  flex-direction:column;
+  gap:8px}
+.assistant-proposal.is-live{
+  border-color:color-mix(in srgb,currentColor 45%,transparent)}
+.assistant-proposal header{
+  display:flex;
+  align-items:center;
+  gap:6px}
+.assistant-proposal header h3,.assistant-proposal header h4{
+  flex:1;
+  font-size:.72rem;
+  letter-spacing:.08em;
+  text-transform:uppercase;
+  opacity:.7}
+.assistant-proposal small{
+  opacity:.7}
+.assistant-proposal-dot{
+  width:6px;
+  height:6px;
+  border-radius:50%;
+  background:color-mix(in srgb,currentColor 40%,transparent)}
+.assistant-proposal.is-live .assistant-proposal-dot{
+  background:currentColor}
+.assistant-proposal-title{
+  font-size:1.1rem;
+  overflow-wrap:anywhere}
+.assistant-proposal-when{
+  font-family:var(--font-mono,ui-monospace,monospace);
+  font-size:.82rem}
+.assistant-proposal ul{
+  font-size:.85rem;
+  opacity:.8;
+  padding-left:1rem;
+  list-style:disc}
+.assistant-proposal-replace{
+  font-size:.85rem}
+.assistant-proposal-choices{
+  display:flex;
+  flex-wrap:wrap;
+  gap:8px}
+.assistant-proposal-choices button{
+  border:1px solid color-mix(in srgb,currentColor 25%,transparent)}
+.assistant-proposal-choices button[aria-pressed=true]{
+  background:color-mix(in srgb,currentColor 12%,transparent)}
+.assistant-proposal footer{
+  display:flex;
+  flex-wrap:wrap;
+  gap:8px;
+  justify-content:flex-end}
+.assistant-proposal-confirm{
+  background:var(--color-on-surface);
+  color:var(--color-surface)}
+.assistant-proposal dl{
+  display:grid;
+  grid-template-columns:minmax(0,max-content) minmax(0,1fr);
+  gap:4px 12px;
+  font-size:.85rem}
+.assistant-proposal dt{
+  opacity:.7}
+.assistant-proposal dd{
+  overflow-wrap:anywhere;
+  white-space:pre-line}
+.assistant-task-description {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.assistant-proposal hr{
+  border:0;
+  border-top:1px solid color-mix(in srgb,currentColor 12%,transparent)}
+.assistant-review-details dl{
+  display:grid;
+  grid-template-columns:minmax(0,max-content) minmax(0,1fr);
+  gap:4px 12px}

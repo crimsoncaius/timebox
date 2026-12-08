@@ -40,6 +40,7 @@ import com.timebox.android.ui.components.SheetValueField
 import com.timebox.android.ui.components.TimeboxDialog
 import com.timebox.android.ui.components.TimeboxSheet
 import com.timebox.android.ui.components.TransientFeedback
+import com.timebox.android.ui.calendar.GoogleEventMove
 import com.timebox.android.ui.elapsedDuration
 import com.timebox.android.ui.hhmm
 import com.timebox.android.ui.theme.TimeboxShapes
@@ -75,6 +76,8 @@ fun BlockSheet(
     onOpenActual: (Int) -> Unit = {},
     onUndoRecording: () -> Unit = {},
     onSave: () -> Unit = {},
+    onOpenGoogleSettings: () -> Unit = {},
+    onGoogleMoveChanged: (String?) -> Unit = {},
 ) {
     if (state.sheetLane == Lane.Actual) {
         ActivityActualEditor(state, onDismiss, onOpenLinkedTask = onOpenLinkedTask, onOpenPlanned = onOpenActual)
@@ -110,6 +113,8 @@ fun BlockSheet(
                 SheetHelp("Name and time follow Google Calendar. Local classification and notes save here.")
                 val context = LocalContext.current
                 block.googleCalendar.url?.let { url -> androidx.compose.material3.TextButton(onClick = { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))) }) { Text("Open source event") } }
+                GoogleEventMove(block, ZoneId.of(state.day?.timezone ?: "UTC"), !state.saving && allowComplete,
+                    onOpenGoogleSettings, onGoogleMoveChanged)
             }
             val now = produceState(Instant.now()) {
                 while (true) { kotlinx.coroutines.delay(1000); value = Instant.now() }

@@ -700,6 +700,11 @@ export function TodayPage() {
     onCreateTaskTypePath: createTaskTypePath,
     onDirtyChange: setInspectorDirty,
     onBusyChange: setInspectorBusy,
+    onCalendarChanged: (message?: string) => {
+      if (message) setDayNotice(message)
+      void load()
+      void activityRepository.refresh()
+    },
   }
 
   const inspectorOpen = selectedBlock != null || draft != null

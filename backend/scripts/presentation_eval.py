@@ -22,6 +22,7 @@ from app.models.assistant import AssistantAttempt, AssistantTaskProposal
 from app.models.battle_plan import Task
 from app.models.time_block import TimeBlock
 from app.services import assistant_agent, assistant_storage
+from app.services.assistant_presentation import selector_report
 from app.services.assistant_sessions import conversations
 from scripts.presentation_fixtures import NOW, ZONE, frozen_clock, move_afternoon_plan, seed
 from scripts.presentation_replay import FixtureModel
@@ -190,7 +191,18 @@ def grade(expectation, attempt):
     if re.search(r'"(?:presentation|snapshot_id|snapshot_ids)"\s*:', answer):
         failures.append("control syntax leaked into answer")
     cards = attempt["cards"] or []
-    if expectation["cards"] == "required" and not cards:
+    if attempt.get("raw_answer") is not None:
+        # Cards count only when the model's own selector chose them; server
+        # recovery of a malformed or omitted selector earns no credit.
+        selected, issues = selector_report(attempt["raw_answer"], attempt["snapshots"])
+        if issues:
+            failures.append("invalid presentation selector")
+        chosen = [card for card in cards if card["snapshot_id"] in selected]
+        if len(chosen) != len(cards):
+            failures.append("card not selected by the model")
+    else:
+        chosen = cards
+    if expectation["cards"] == "required" and not chosen:
         failures.append("required card absent")
     if expectation["cards"] == "unwanted" and cards:
         failures.append("unwanted card")
@@ -208,7 +220,7 @@ def grade(expectation, attempt):
         if expectation.get("historical_cards") and card["snapshot_id"] not in attempt.get("historical_snapshot_ids", []):
             failures.append("historical card replaced with a fresh read")
     for spec in expectation.get("required_cards", []):
-        if not any(matches_card(card, spec) for card in cards):
+        if not any(matches_card(card, spec) for card in chosen):
             failures.append("required card coverage absent")
     proposals = attempt["proposals"]
     if len(proposals) != int(expectation.get("task_proposal", False)):

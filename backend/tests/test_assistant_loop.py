@@ -63,11 +63,21 @@ def test_sixth_read_round_is_rejected_then_final_answer(monkeypatch, tracking_en
     assert model.script == []
 
 
-@pytest.mark.parametrize("next_call", [call(), call("propose_tracking", {"action": "stop"})])
-def test_proposal_forces_tool_free_finish(next_call):
+@pytest.mark.parametrize("next_call", [call(index=1), call("propose_tracking", {"action": "stop"}, 1)])
+def test_no_reads_or_same_kind_proposal_after_a_proposal(monkeypatch, next_call):
+    executed = []
+    monkeypatch.setattr(assistant_agent, "read_activity", lambda args: executed.append(args) or plan())
+    events = run(scripted(call("propose_tracking", {"action": "stop"}), next_call, answer()),
+                 {"sent_at": sgt(25, 16), "context": CONTEXT})
+    assert executed == []
+    assert len([k for k, _ in events if k == "tracking_proposal"]) == 1
+    assert [v["tool_call_id"] for k, v in events if k == "read_error"] == ["call-1"]
+
+
+def test_one_proposal_of_each_kind_then_tool_free_finish():
     with pytest.raises(RuntimeError, match="did not finish"):
-        run(scripted(call("propose_tracking", {"action": "stop"}), next_call),
-            {"sent_at": sgt(25, 16), "context": CONTEXT})
+        run(scripted(call("propose_tracking", {"action": "stop"}), call("propose_task_changes", {"operations": []}, 1),
+                     call(index=2)), {"sent_at": sgt(25, 16), "context": CONTEXT})
 
 
 def test_multiple_cards_all_chunk_boundaries_and_duplicate_limit():
@@ -78,9 +88,12 @@ def test_multiple_cards_all_chunk_boundaries_and_duplicate_limit():
         parser = PresentationParser(snapshots)
         assert parser.feed(wire[:split]) + parser.feed(wire[split:]) == []
         assert parser.finish(successful_terminal=True) == [("plan_card", p) for p in reversed(plans)]
-    for keys in [[], list(snapshots) * 2, [next(iter(snapshots))] * 2, ["unknown"]]:
-        with pytest.raises(ValueError):
-            PresentationParser(snapshots).feed(json.dumps({"presentation": "snapshots", "snapshot_ids": keys}) + "\n")
+    first = next(iter(snapshots))
+    for keys, shown in [([], []), (list(snapshots) * 2, list(snapshots)), ([first] * 2, [first]), (["unknown"], [])]:
+        parser = PresentationParser(snapshots)
+        events = parser.feed(json.dumps({"presentation": "snapshots", "snapshot_ids": keys}) + "\n")
+        assert [v["snapshot_id"] for _, v in events] == shown
+        assert parser.issues
 
 
 @pytest.mark.parametrize("interrupted", [False, True])

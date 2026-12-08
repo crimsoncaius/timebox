@@ -26,6 +26,11 @@ class AssistantHttpException(val statusCode: Int, message: String) : IOException
 interface AssistantTransport {
     suspend fun interpretQuick(body: JsonObject): com.timebox.android.data.QuickInterpretation = error("Quick Tracking unavailable")
     suspend fun reviewRequest(path: String, body: JsonObject? = null): JsonObject = error("Review unavailable")
+    suspend fun conversationHistory(before: String?): AssistantHistoryPage =
+        AssistantHistoryPage.parse(reviewRequest(if (before == null) "conversations" else "conversations?before=$before"))
+    suspend fun openConversation(id: String, resume: Boolean): AssistantTranscript = AssistantTranscript.parse(
+        if (resume) reviewRequest("conversations/$id/resume", JsonObject(emptyMap())) else reviewRequest("conversations/$id"),
+    )
     fun stream(conversation: String, run: String, message: String, reviewLater: Boolean): Flow<AssistantEvent> = stream(conversation, run, message)
     val serverIdentity: String get() = "test"
     suspend fun taskStatuses(records: List<com.timebox.android.data.TaskSubmission>): List<TaskOperationResult> = error("Task recovery unavailable")
@@ -33,6 +38,10 @@ interface AssistantTransport {
     suspend fun create(previousConversation: String?): String = create()
     val supportsActivityCards: Boolean get() = false
     val supportsTrackingProposals: Boolean get() = false
+    val supportsPlanningProposals: Boolean get() = false
+    val supportsDomainProposals: Boolean get() = false
+    /** Habit, Goal or Setting Proposal endpoints; returns the HTTP status with its JSON body. */
+    suspend fun domainRequest(path: String, body: JsonObject? = null): Pair<Int, JsonObject> = error("Domain proposals unavailable")
     suspend fun taskReview(id: String): TaskChangeProposal = error("Task review unavailable")
     suspend fun taskStatus(operation: String): TaskOperationResult? = error("Task status unavailable")
     suspend fun keepTask(id: String): TaskOperationResult? = error("Task recovery unavailable")
@@ -45,11 +54,18 @@ interface AssistantTransport {
     fun stream(conversation: String, run: String, message: String): Flow<AssistantEvent>
 }
 
-class HttpAssistantTransport(private val settings: AppSettings) : AssistantTransport {
+class HttpAssistantTransport(
+    private val settings: AppSettings,
+    /** Device-local settings reported with each message for read_settings (ADR 0028). */
+    private val deviceSettings: (suspend () -> JsonObject?)? = null,
+) : AssistantTransport {
     override val serverIdentity = settings.assistantIdentity()
     override var supportsTrackingProposals: Boolean = false
         private set
     override var supportsActivityCards: Boolean = false
+        private set
+    override var supportsPlanningProposals: Boolean = false
+    override var supportsDomainProposals: Boolean = false
         private set
     private val client = OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS).callTimeout(130, TimeUnit.SECONDS)
@@ -106,15 +122,23 @@ class HttpAssistantTransport(private val settings: AppSettings) : AssistantTrans
     }
 
     override suspend fun create(): String = create(null)
+    override suspend fun openConversation(id: String, resume: Boolean): AssistantTranscript =
+        super.openConversation(id, resume).also {
+            supportsActivityCards = "activity_cards_v1" in it.capabilities
+            supportsTrackingProposals = "tracking_proposal_v1" in it.capabilities
+        }
+
     override suspend fun create(previousConversation: String?): String = kotlinx.coroutines.withContext(Dispatchers.IO) { execute(request("conversations", body = buildJsonObject {
         previousConversation?.let { put("previous_conversation_id", it) }
-        putJsonArray("capabilities") { add("activity_cards_v1"); add("tracking_proposal_v1") }
+        putJsonArray("capabilities") { add("activity_cards_v1"); add("tracking_proposal_v1"); add("tracking_proposal_v2"); add("planning_proposal_v1"); add("domain_proposals_v1") }
     })).use {
         check(it)
         val result = ApiFactory.json.parseToJsonElement(it.body!!.string()).jsonObject
         val granted = result["capabilities"]?.jsonArray?.map { value -> value.jsonPrimitive.content }.orEmpty()
         supportsActivityCards = "activity_cards_v1" in granted
         supportsTrackingProposals = "tracking_proposal_v1" in granted
+        supportsPlanningProposals = "planning_proposal_v1" in granted
+        supportsDomainProposals = "domain_proposals_v1" in granted
         result.getValue("conversation_id").jsonPrimitive.content
     } }
     override suspend fun delete(conversation: String) = kotlinx.coroutines.withContext(Dispatchers.IO) { execute(request("conversations/$conversation", "DELETE")).use(::check) }
@@ -183,6 +207,15 @@ class HttpAssistantTransport(private val settings: AppSettings) : AssistantTrans
     }
     override suspend fun refreshTask(id: String) = TaskChangeProposal.parse(taskRequest("task-proposals/$id/refresh"))
 
+    override suspend fun domainRequest(path: String, body: JsonObject?): Pair<Int, JsonObject> = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        execute(request(path, if (body == null) "GET" else "POST", body ?: JsonObject(emptyMap())), taskClient).use { response ->
+            if (response.code == 401 || response.code == 403) check(response)
+            val data = runCatching { ApiFactory.json.parseToJsonElement(response.body!!.string()).jsonObject }
+                .getOrElse { throw IOException("Could not read the proposal result (${response.code}).") }
+            response.code to data
+        }
+    }
+
     override suspend fun reviewRequest(path: String, body: JsonObject?): JsonObject = kotlinx.coroutines.withContext(Dispatchers.IO) {
         execute(request(path, if (body == null) "GET" else "POST", body ?: JsonObject(emptyMap())), taskClient).use {
             try { check(it) } catch (e: IOException) {
@@ -195,8 +228,11 @@ class HttpAssistantTransport(private val settings: AppSettings) : AssistantTrans
 
     override fun stream(conversation: String, run: String, message: String) = stream(conversation, run, message, false)
     override fun stream(conversation: String, run: String, message: String, reviewLater: Boolean): Flow<AssistantEvent> = callbackFlow {
+        // A missing report only makes device settings unknown to the Assistant.
+        val reported = runCatching { deviceSettings?.invoke() }.getOrNull()
         val call = client.newCall(request("conversations/$conversation/messages", body = buildJsonObject {
             put("run_id", run); put("message", message); put("tracking_mode", if (reviewLater) "review_later" else "confirm")
+            reported?.let { put("device_settings", it) }
         }))
         val reader = launch(Dispatchers.IO) {
             try {

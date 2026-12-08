@@ -79,6 +79,50 @@ class AssistantTasksTest {
         assertEquals("applied", original.undo!!.text("status"))
     }
 
+    @Test fun `series review keeps a series identity and its removed work as separate targets`() {
+        val base = fixture("complete")
+        val row = buildJsonObject {
+            putJsonObject("target") { put("series_id", 1) }
+            put("kind", "series")
+            put("title", "Review notes")
+            put("parent", JsonNull)
+            putJsonObject("before") { put("status", "active") }
+            putJsonObject("after") { put("status", "paused") }
+            putJsonArray("transitions") { add("pause_series") }
+        }
+        val data = base.changed(
+            "operations" to buildJsonArray { add(buildJsonObject { put("op", "pause_series"); put("series_id", 1) }) },
+            "review_targets" to JsonArray(listOf(row)),
+            "side_effects" to buildJsonObject {
+                putJsonObject("series:1") {
+                    putJsonArray("removed_occurrences") {
+                        add(buildJsonObject { put("task_id", 5); put("title", "Review notes"); put("date", "2026-12-01") })
+                    }
+                }
+            }
+        )
+        val proposal = TaskChangeProposal.parse(data)
+        val target = proposal.targets.single()
+        assertNull(target.id)
+        assertEquals(1, target.seriesId)
+        assertEquals("series:1", target.effectKey)
+        assertEquals("Pause Recurring Task Series", taskConfirmationLabel(proposal))
+    }
+
+    @Test fun `large current description marker and exact replacement parse together only in full review`() {
+        val public = fixture("proposal")
+        val full = fixture("full")
+        val marker = public.getValue("review_targets").jsonArray.first().jsonObject.getValue("before").jsonObject.getValue("description")
+        val targets = full.getValue("review_targets").jsonArray.toMutableList()
+        val first = targets.first().jsonObject
+        targets[0] = first.changed("before" to first.getValue("before").jsonObject.changed("description" to marker))
+        val data = full.changed("review_targets" to JsonArray(targets), "operations" to public.getValue("operations"))
+        val parsed = TaskChangeProposal.parse(data, fullDescription = true)
+        assertEquals(marker, parsed.targets.first().before!!.getValue("description"))
+        assertTrue(parsed.targets.first().after.text("description").isNotEmpty())
+        assertTrue(runCatching { TaskChangeProposal.parse(data) }.isFailure)
+    }
+
     @Test fun `card rejects private text malformed identities enums and bounds`() {
         val data = fixture("card")
         val row = data.getValue("rows").jsonArray.first().jsonObject
@@ -144,6 +188,11 @@ class AssistantTasksTest {
                     "task_proposal" -> alter(fixture("proposal").changed("originating_run_id" to JsonPrimitive(run)))
                     "text_delta" -> buildJsonObject { put("text", "Visible answer") }
                     "failed" -> buildJsonObject { put("message", "Save failed") }
+                    "tracking_proposal" -> buildJsonObject {
+                        put("schema_version", 1); put("proposal_id", "track-$index"); put("action", "stop")
+                        putJsonArray("task_types") {}; put("block_name", JsonNull); put("at", JsonNull); put("reporting_timezone", "UTC")
+                        put("proposed_at", "2026-09-25T12:50:00Z"); put("expires_at", "2026-09-25T13:05:00Z")
+                    }
                     else -> buildJsonObject {}
                 }
                 data = data.changed("run_id" to JsonPrimitive(run), "sequence" to JsonPrimitive(index + 1))
@@ -167,10 +216,25 @@ class AssistantTasksTest {
         }
     }
 
+    @Test fun `one task proposal and one tracking proposal share a response and stay independent`() = runTest {
+        for (order in listOf(listOf("tracking_proposal", "task_proposal"), listOf("task_proposal", "tracking_proposal"))) {
+            val controller = AssistantController(backgroundScope) { Fake(listOf("started") + order + listOf("text_delta", "completed")) }
+            controller.send("Log it and mark it done"); runCurrent()
+            val exchange = controller.state.value.exchanges.single()
+            assertEquals(order.toString(), "Complete", exchange.status)
+            assertNotNull(exchange.proposal)
+            assertNotNull(exchange.taskProposal)
+            assertEquals("pending", controller.state.value.taskChanges.values.single().status)
+            controller.dismissProposal(exchange.proposal!!.id)
+            assertEquals(ProposalStatus.Dismissed, controller.state.value.proposals.getValue(exchange.proposal!!.id).status)
+            assertEquals("pending", controller.state.value.taskChanges.values.single().status)
+        }
+    }
+
     @Test fun `broken stream preserves valid partial output without eligibility`() = runTest {
         val streams = listOf(
             listOf("task_proposal", "task_proposal", "completed"),
-            listOf("task_proposal", "tracking_proposal", "completed"),
+            listOf("task_proposal", "tracking_proposal", "tracking_proposal", "completed"),
             listOf("task_proposal", "text_delta", "task_card", "completed"),
             listOf("task_proposal", "text_delta", "failed"),
             listOf("task_proposal", "unknown_required", "completed"),
