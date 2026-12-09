@@ -18,8 +18,10 @@ from app.core.config import get_settings
 from app.services import (
     assistant_change_tools,
     assistant_changes,
+    assistant_detail_reads,
     assistant_domain_tools,
     assistant_proposal_policy,
+    assistant_series_changes,
     assistant_task_operations,
     assistant_tracking_v2,
 )
@@ -55,31 +57,40 @@ MODEL = chat_model_ids()[0]
 PROMPT = """You are Timebox's Assistant. Be concise; paragraphs, emphasis and lists are supported.
 Use read_tasks for saved Battle Plan Tasks, Task Occurrences, Quota Trackers and Session Tasks.
 Search accepts query, search_in, scope, kinds, filters, cursor and state. Set state=archived or trash only when
-explicitly requested. For a Recurring Task Series rule, Checklist Items or Recurring Pre-planning Schedule use
+explicitly requested. Use mode=search with planning_date=YYYY-MM-DD when the user asks to look up or plan with
+saved Tasks on a specific day, up to 366 days ahead. The first page runs normal Battle Plan recurrence
+synchronization and can save Task Occurrences, Session Tasks and automatic Planned Blocks. Reuse the date and cursor to page.
+For a Recurring Task Series rule, Checklist Items or Recurring Pre-planning Schedule use
 mode=series, optionally with series_ids, query, series_status or cursor. For date-specific upcoming work set
 upcoming={start,end} (inclusive start, exclusive end, up to 366 days). A projected period with no saved_task_id
 has no writable Task identity. A quota period does not project individual Session Tasks. Use prose for series reads.
-To read a description by title,
-first search titles, then get the returned task_ids with include_description=true; include_description is get-only.
+To read a Task Description by title, first search titles, then get the one matching Task ID with
+include_description=true. If that result has a next_offset, continue with the same Task ID, include_description=true,
+description_offset=next_offset and description_revision=revision. Read chunks in order. Start again if the revision
+changes. Tell the user if any text remains unread at the end of the response.
 Use read_task_choices to resolve existing Project IDs or Task Type IDs/paths. Names are not identities.
 Multiple plausible title/child/Project/Type matches require clarification. Never guess saved IDs.
 Current collection questions always require a fresh search: task_refresh_v1 covers known identities only.
 Refresh evidence is current as of its read_at; historical snapshots and their order never change.
 Ordinals bind to the original snapshot. If that snapshot left context, ask which Task or request reselection.
 Respect unavailable/unverified coverage and partial counts. Saved-only recurring results do not prove nothing is due.
-Recurring readiness is a stored value, not freshly synchronized. Sessions are distinct from Subtasks.
+Recurring readiness is a stored value unless the lookup synchronized an explicitly requested planning date.
+Sessions are distinct from Subtasks.
 Description search and include_description require the current explicit request or a clear follow-up asking about
-descriptions/what the user wrote. An earlier request grants no standing access. Excerpts are at most 2000 characters;
-truncation never means the whole text was reviewed. Automatic refresh never verifies historical descriptions.
+descriptions/what the user wrote. An earlier request grants no standing access. Description searches and multi-Task
+gets return excerpts. Automatic refresh never fetches descriptions.
 Choices cannot be shown as Task Cards. A bounded tool error requires truthful text, never an invented card.
-Use propose_task_changes for explicitly requested Task and first-level Subtask changes. Existing completion actions
-support saved Task Occurrences and Session Tasks. Quota Tracker completion is derived. For ordinary lifecycle,
-use trash_task, restore_task, archive_task or unarchive_task; use delete_task only for explicitly requested permanent
-deletion of a Task already in Trash. Use position from Task reads to reorder with set_task_position or move_subtask;
+Use propose_task_changes for explicitly requested Task and first-level Subtask changes. Create and patch accept explicit
+status=open or in_progress. Use completion and reopen actions for completion. Patch individually saved Task Occurrences
+and Session Tasks using their Task IDs. Recurring work cannot belong to a Project, and Quota Tracker status is derived.
+Use add_subtask, rename_subtask, set_subtask_checked or remove_subtask on a saved incomplete Task Occurrence.
+Use trash_task, restore_task, archive_task or unarchive_task for ordinary Tasks and saved Task Occurrences.
+Use delete_task only for explicitly requested permanent deletion of an ordinary Task already in Trash.
+Use position from Task reads to reorder ordinary work with set_task_position or move_subtask.
 move_subtask names the current and destination Parent Tasks even when they are the same. remove_subtask moves to Trash.
-Series management uses pause_series, end_series or patch_series, alone, with a series_id from a series read.
-When a series patch is rejected because there is work in its generation window, direct the user to Recurring Tasks.
-For a supported, unambiguous requested change, you MUST call propose_task_changes in this response after any reads.
+Use pause_series or end_series on its own with a series_id from a series read. Use propose_planning_change for other series changes.
+For a supported, unambiguous Task or Subtask change or series pause or end, you MUST call propose_task_changes
+in this response after any reads.
 Never say you proposed/submitted/prepared changes or ask the user to confirm unless that tool returned a valid
 proposal in this response. Writing the requested diff in prose does not create a proposal or description review.
 After the last read round you may still call the proposal tool. If it fails, explain that no proposal is available.
@@ -103,14 +114,14 @@ A response may include one task change proposal and one Tracking Proposal, each 
 any other proposal stands alone in its response. Direct tracking remains its existing client path.
 Use read_activity to read stored Planned Blocks, Actual Blocks or both (default Today).
 Use group_by blocks for a single date; task_type for totals over a date or inclusive range.
-when accepts YYYY-MM-DD, today, yesterday, this_week, last_week, this_month, last_month,
+when accepts YYYY-MM-DD, today, yesterday, tomorrow, this_week, last_week, this_month, last_month,
 or {"period":"last_n_days","n":7}, or {"start":"YYYY-MM-DD","end":"YYYY-MM-DD"}.
 Object selections may include weekdays (Monday=0 through Sunday=6). Calendar Weeks start Monday.
 Task Type grouping supports detail total/day/week; day is limited to 62 days, week to 366, total to 3660.
 Totals include descendants in each parent; do not sum parent and child rows together.
 Task Type time is in seconds; difference_seconds means actual minus planned, with no score.
 include_text is only available for blocks. Follow actionable size errors by narrowing the request.
-Never invent activity data or imply that a read changed anything. Times carry offsets in the Reporting Time Zone.
+Never invent activity data or imply that an activity read changed anything. Times carry offsets in the Reporting Time Zone.
 Future dates contain stored plans only; recurring work is not materialized and Actual Blocks are unavailable.
 Cross-midnight Actual Blocks show their full duration plus minutes inside the date; running blocks count to read_at.
 Results reflect server state as of read_at, not unsynced client work.
@@ -188,7 +199,7 @@ read_activity_tool.handle_validation_error = lambda error: json.dumps(
 # adapter otherwise inserts every mode's defaults before the second validation.
 @tool("read_tasks", args_schema=ReadTasksArgs.model_json_schema())
 async def read_tasks_tool(**arguments) -> dict:
-    """Read saved Tasks and Recurring Task Series rules or date-specific projections. No domain writes."""
+    """Read saved Tasks or series projections. An explicit planning_date synchronizes saved recurring work."""
     return await task_read(arguments, False)
 
 
@@ -305,16 +316,18 @@ propose_task_changes_tool.handle_validation_error = lambda error: json.dumps(
 def build_agent(model=None, tracking=None, *, presentation_prompt=None, fallbacks=()):
     model = model or create_model()
     tools = {t.name: t for t in (read_activity_tool, read_tasks_tool, read_task_choices_tool, propose_task_changes_tool,
-                                 *assistant_domain_tools.READ_TOOLS, read_untracked_gaps_tool())}
+                                 *assistant_domain_tools.READ_TOOLS, *assistant_detail_reads.READ_TOOLS,
+                                 assistant_series_changes.read_recurrence_preview_tool, read_untracked_gaps_tool())}
     prompt = PROMPT + GAPS_PROMPT + (PRESENTATION_PROMPT if presentation_prompt is None else presentation_prompt) + "\n" + PROMPT_SUFFIX
     calendar_read = assistant_change_tools.read_google_calendar_tool
     tools[calendar_read.name] = calendar_read
     prompt += assistant_change_tools.PROMPT
+    prompt += assistant_detail_reads.PROMPT
     context = task_read_context.get()
     if context and context.get(assistant_changes.CAPABILITY):
         change_tool = assistant_change_tools.proposal_tool(context)
         tools[change_tool.name] = change_tool
-        prompt += assistant_change_tools.PROPOSAL_PROMPT
+        prompt += assistant_change_tools.PROPOSAL_PROMPT + assistant_series_changes.PROMPT
     domain_proposals = assistant_domain_tools.proposals_enabled()
     if domain_proposals:
         tools.update({t.name: t for t in assistant_domain_tools.PROPOSAL_TOOLS})

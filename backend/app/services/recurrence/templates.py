@@ -62,14 +62,15 @@ from app.services.reporting import reporting_settings
 
 
 def create_template(
-    db: Session, body: RecurringTemplateCreate, settings: Settings
+    db: Session, body: RecurringTemplateCreate, settings: Settings, *,
+    commit: bool = True, now: dt.datetime | None = None,
 ) -> RecurringTemplate:
     settings = reporting_settings(db, settings)
     _validate_refs(db, body.task_type_id)
     title = body.title.strip()
     if not title:
         raise ValueError("Template title is required")
-    today = today_in_tz(settings.app_timezone)
+    today = _date_in_tz(now, settings.app_timezone) if now is not None else today_in_tz(settings.app_timezone)
     past, _ = _windows_for_preview(body, today)
     if past and not body.confirm_backfill:
         task_count = len(past) * (
@@ -112,8 +113,12 @@ def create_template(
                 start_minute=slot.start_minute,
                 end_minute=slot.end_minute,
             ))
-    db.commit()
-    synchronize(db, settings, today=today)
+    if commit:
+        db.commit()
+        synchronize(db, settings, today=today)
+    else:
+        db.flush()
+        synchronize(db, settings, today=today, template_id=row.id, commit=False)
     return _load_template(db, row.id)
 
 
@@ -188,7 +193,7 @@ def _replace_preplanning_schedule(
 
 def patch_template(
     db: Session, template_id: int, body: RecurringTemplatePatch, settings: Settings, *,
-    commit: bool = True, now: dt.datetime | None = None,
+    commit: bool = True, now: dt.datetime | None = None, synchronize_series: bool = False,
 ) -> RecurringTemplate:
     settings = reporting_settings(db, settings)
     row = _load_template(db, template_id)
@@ -197,7 +202,6 @@ def patch_template(
         db, body.task_type_id if "task_type_id" in fields else row.task_type_id
     )
     today = _date_in_tz(now, settings.app_timezone) if now is not None else today_in_tz(settings.app_timezone)
-    next_mode = body.mode if "mode" in fields and body.mode is not None else row.mode
     next_keep_overdue = (
         body.keep_unfinished_overdue
         if "keep_unfinished_overdue" in fields
@@ -210,7 +214,7 @@ def patch_template(
     if "habit_checklist_item_ids" in fields and body.habit_checklist_item_ids is None:
         raise ValueError("Tracked checklist items must be a list")
     was_tracked = row.track_as_habit
-    if next_mode == RecurrenceMode.quota and next_keep_overdue:
+    if row.mode == RecurrenceMode.quota and next_keep_overdue:
         raise ValueError("Quota shortfalls cannot carry into the next period")
 
     def schedule_value_changed(field: str) -> bool:
@@ -240,6 +244,7 @@ def patch_template(
     )
     if cadence_changed:
         _cleanup_future(db, row, today, suppress=False)
+        db.flush()
     for field in fields - {"weekdays", "checklist_titles", "preplanning_schedule", "habit_checklist_item_ids"}:
         value = getattr(body, field)
         if field == "title" and value is not None:
@@ -306,7 +311,7 @@ def patch_template(
         end_date=row.end_date,
         cycle_limit=row.cycle_limit,
     )
-    if commit:
+    if commit or synchronize_series:
         _propagate_template_fields(db, row, today)
     if checklist_changed and row.mode == RecurrenceMode.scheduled:
         _rebuild_unprotected_subtasks(db, row, today)
@@ -314,9 +319,10 @@ def patch_template(
         db.commit()
         synchronize(db, settings, today=today)
     else:
-        # Assistant edits do not change inherited fields or synchronize
-        # recurrence. Any approved checklist rebuild is part of this write.
         db.flush()
+        if synchronize_series:
+            db.expire(row, ["preplanning_slots"])
+            synchronize(db, settings, today=today, template_id=row.id, commit=False)
     return _load_template(db, row.id)
 
 
@@ -336,13 +342,14 @@ def pause_template(
 
 
 def resume_template(
-    db: Session, template_id: int, settings: Settings
+    db: Session, template_id: int, settings: Settings, *,
+    commit: bool = True, now: dt.datetime | None = None,
 ) -> RecurringTemplate:
     settings = reporting_settings(db, settings)
     row = _load_template(db, template_id)
     if row.status != RecurrenceStatus.paused:
         raise ValueError("Only paused templates can be resumed")
-    today = today_in_tz(settings.app_timezone)
+    today = _date_in_tz(now, settings.app_timezone) if now is not None else today_in_tz(settings.app_timezone)
     paused = (
         _date_in_tz(row.paused_at, settings.app_timezone)
         if row.paused_at is not None
@@ -357,8 +364,12 @@ def resume_template(
         )
     row.status = RecurrenceStatus.active
     row.paused_at = None
-    db.commit()
-    synchronize(db, settings, today=today)
+    if commit:
+        db.commit()
+        synchronize(db, settings, today=today)
+    else:
+        db.flush()
+        synchronize(db, settings, today=today, template_id=row.id, commit=False)
     return _load_template(db, row.id)
 
 

@@ -1,23 +1,52 @@
 """Immutable previews for standalone Recurring Task Series management."""
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
+from collections import Counter
+from functools import partial
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import select
+from langchain_core.tools import tool
+from sqlalchemy import or_, select
+from sqlalchemy.orm import Session
 
-from app.models.battle_plan import RecurrenceOccurrence, RecurrenceStatus, Task
-from app.models.time_block import TimeBlock
+from app.core.config import get_settings
+from app.core.time import utc_now
+from app.db.session import get_engine
+from app.models.battle_plan import (
+    RecurrenceOccurrence,
+    RecurrenceStatus,
+    RecurringPlannedBlockRealization,
+    RecurringPlannedBlockState,
+    RecurringPreplanningSlot,
+    Task,
+)
+from app.models.day import Day
+from app.models.task_type import TaskType
+from app.models.time_block import BlockLane, TimeBlock
 from app.schemas.battle_plan import (
     RecurrencePreviewRequest,
     RecurringPreplanningScheduleWrite,
+    RecurringTemplateCreate,
     RecurringTemplatePatch,
     validate_preplanning_mode,
     validate_preplanning_schedule,
 )
+from app.services.assistant_change_review import ChangeReview
+from app.services.assistant_limits import TASK_READ_TIMEOUT
+from app.services.assistant_task_intents import (
+    CreateSeries,
+    EditSeries,
+    ResumeSeries,
+    SeriesRule,
+    resolve_date,
+)
+from app.services.assistant_tasks import Strict
 from app.services.recurrence import templates
-from app.services.recurrence.common import LEAD_DAYS, SCHEDULE_FIELDS, _json_list
+from app.services.recurrence.common import INHERITED_FIELDS, LEAD_DAYS, SCHEDULE_FIELDS, _json_list
 from app.services.recurrence.helpers import _checklist_assignment, _load_template
+from app.services.recurrence.preview import preview
 from app.services.recurrence.synchronization import (
     _checklist_rebuild_rows,
     _future_ledgers,
@@ -25,9 +54,80 @@ from app.services.recurrence.synchronization import (
     _untouched_realizations,
 )
 from app.services.recurrence.windows import iter_windows
+from app.services.reporting import reporting_settings
+from app.services.task_type_service import UNSPECIFIED_TASK_TYPE
 
 ACTIONS = {"pause_series", "end_series", "patch_series"}
 CADENCE_FIELDS = SCHEDULE_FIELDS - {"checklist_titles"}
+SeriesIntent = CreateSeries | EditSeries | ResumeSeries
+PLANNING_ACTIONS = {"create_series", "patch_series", "resume_series"}
+
+PROMPT = """
+Use read_recurrence_preview for upcoming dates and past cycle/task counts for a proposed Recurring Task Series rule.
+Use propose_planning_change with create_series, patch_series or resume_series for an explicit series change.
+Read matching series with read_tasks mode=series before patching or resuming. Resolve Task Types through read_task_choices.
+Supply DateIntent for start_date and end_date. Recurrence weekdays use Monday=0 through Sunday=6.
+Preview a backdated rule first and explain the past cycles and tasks. Confirming the creation card approves the stated backfill.
+Preserve omitted series fields. Checklist titles and habit_checklist_item_ids replace their entire lists.
+Keep slot keys from the series read for slots the user is retaining or moving. Submit the complete edited schedule.
+track_as_habit changes the series and all its Checklist Items on toggle. Use habit_checklist_item_ids to select which
+existing Checklist Items are tracked independently.
+Pause and end continue to use propose_task_changes. Propose one series change per response.
+"""
+
+
+def _resolve_rule_dates(fields, anchor, zone):
+    return {name: resolve_date(value, anchor, zone).isoformat() if name in {"start_date", "end_date"}
+            and value is not None else value for name, value in fields.items()}
+
+
+class PreviewRecurrenceArgs(Strict):
+    rule: SeriesRule
+
+
+def _read_preview(args):
+    now = utc_now()
+    with Session(get_engine()) as db:
+        zone = reporting_settings(db, get_settings()).app_timezone
+    fields = _resolve_rule_dates(args.rule.model_dump(exclude_unset=True), now, zone)
+    fields["weekdays"] = sorted(set(fields.get("weekdays", [])))
+    rule = RecurrencePreviewRequest.model_validate(fields)
+    today = now.astimezone(ZoneInfo(zone)).date()
+    return {"reporting_timezone": zone, **preview(rule, today).model_dump(mode="json")}
+
+
+@tool("read_recurrence_preview", args_schema=PreviewRecurrenceArgs.model_json_schema())
+async def read_recurrence_preview_tool(**arguments):
+    """Preview dates and backfill counts for a scheduled or quota recurrence rule."""
+    try:
+        args = PreviewRecurrenceArgs.model_validate(arguments)
+        async with asyncio.timeout(TASK_READ_TIMEOUT):
+            return await asyncio.to_thread(_read_preview, args)
+    except (ValueError, OverflowError) as exc:
+        return {"error": str(exc)}
+    except TimeoutError:
+        return {"error": "Recurrence preview timed out. Please retry."}
+
+
+def canonical(intent, anchor, zone):
+    fields = intent.model_dump(exclude_unset=True)
+    action = fields.pop("action")
+    command = {"action": action, "reporting_timezone": zone}
+    if action == "create_series":
+        body = _resolve_rule_dates(fields["rule"], anchor, zone) | fields.get("options", {})
+        body["title"] = fields["title"]
+    else:
+        command["series_id"] = fields["series_id"]
+        body = _resolve_rule_dates(fields.get("set", {}), anchor, zone)
+    if "weekdays" in body:
+        body["weekdays"] = sorted(set(body["weekdays"]))
+    if "checklist_titles" in body:
+        if any(not title.strip() for title in body["checklist_titles"]):
+            raise ValueError("Checklist Item titles must not be blank")
+        body["checklist_titles"] = [title.strip() for title in body["checklist_titles"]]
+    if "habit_checklist_item_ids" in body:
+        body["habit_checklist_item_ids"] = sorted(set(body["habit_checklist_item_ids"]))
+    return command | {"fields": body}
 
 
 def _slots(row, *, all_slots=False):
@@ -182,3 +282,240 @@ def apply(db, op, now, settings):
     else:
         mutate = templates.pause_template if action == "pause_series" else templates.end_template
         mutate(db, series_id, settings, commit=False, now=now)
+
+
+def _configuration(db, row):
+    items = sorted(row.checklist_items, key=lambda item: item.position)
+    values = {key: getattr(row, key) for key in CADENCE_FIELDS - {"weekdays"}}
+    values.update(weekdays=_json_list(row.weekdays_json), mode=row.mode, status=row.status,
+                  title=row.title, description=row.description, task_type_id=row.task_type_id,
+                  urgency=row.urgency, importance=row.importance, track_as_habit=row.track_as_habit,
+                  keep_unfinished_overdue=row.keep_unfinished_overdue, preplanning_mode=row.preplanning_mode,
+                  preplanning_schedule=[(s.weekday, s.start_minute, s.end_minute)
+                                        for s in row.preplanning_slots if s.removed_at is None],
+                  generation_start_date=row.generation_start_date,
+                  checklist_titles=[item.title for item in items],
+                  checklist_habits=[item.title for item in items if item.track_as_habit])
+    task_type = db.get(TaskType, row.task_type_id) if row.task_type_id is not None else None
+    return values | {"task_type": task_type.name if task_type else None}
+
+
+def _work(db, row, existing_items):
+    root_ids = select(RecurrenceOccurrence.task_id).where(RecurrenceOccurrence.template_id == row.id)
+    items = {item.id: item.id if existing_items.get(item.id) is item else f"new:{item.position}"
+             for item in row.checklist_items}
+    tasks = {}
+    for task in db.scalars(select(Task).where(or_(Task.recurring_template_id == row.id, Task.parent_id.in_(root_ids)))
+                           .execution_options(populate_existing=True).order_by(Task.id)):
+        values = {name: getattr(task, name) for name in (
+            "title", "description", "task_type_id", "urgency", "importance", "ready_to_plan", "status",
+            "recurrence_kind", "occurrence_key", "deadline_date", "expected_sessions", "session_index", "checked",
+        )}
+        values["checklist_link"] = items.get(task.checklist_item_id)
+        tasks[task.id] = (task, task.version, values)
+    periods = {key: (start, end, suppressed, skipped, protected) for key, start, end, suppressed, skipped, protected in
+               db.execute(select(RecurrenceOccurrence.occurrence_key, RecurrenceOccurrence.cycle_start,
+                                 RecurrenceOccurrence.cycle_end, RecurrenceOccurrence.suppressed,
+                                 RecurrenceOccurrence.skipped, RecurrenceOccurrence.structurally_protected)
+                          .where(RecurrenceOccurrence.template_id == row.id))}
+    realize = RecurringPlannedBlockRealization
+    scope = realize.occurrence_id.in_(select(RecurrenceOccurrence.id).where(RecurrenceOccurrence.template_id == row.id))
+    plans = {}
+    for block, date, task_type in db.execute(select(TimeBlock, Day.date, TaskType.name).join(Day, Day.id == TimeBlock.day_id)
+                                  .join(TaskType, TaskType.id == TimeBlock.task_type_id)
+                                  .join(realize, realize.planned_block_id == TimeBlock.id)
+                                  .where(scope).execution_options(populate_existing=True).order_by(TimeBlock.id)):
+        values = {name: getattr(block, name) for name in (
+            "start_minute", "end_minute", "start_at", "end_at", "name", "note", "task_type_id",
+        )}
+        if task_type == UNSPECIFIED_TASK_TYPE:
+            # The neutral Task Type can be inserted during a forecast. Its
+            # sequence value can change before confirmation.
+            values["task_type_id"] = task_type
+        plans[block.id] = (block, block.updated_at, values | {"date": date})
+    slot = RecurringPreplanningSlot
+    unavailable = set(db.execute(select(RecurrenceOccurrence.cycle_start, slot.weekday, slot.start_minute, slot.end_minute)
+                                 .join(realize, realize.occurrence_id == RecurrenceOccurrence.id)
+                                 .join(slot, slot.id == realize.slot_id)
+                                 .where(scope, realize.state == RecurringPlannedBlockState.untouched,
+                                        realize.planned_block_id.is_(None), slot.removed_at.is_(None))))
+    actual_links = dict(db.execute(select(TimeBlock.id, TimeBlock.planned_block_id).where(
+        TimeBlock.lane == BlockLane.actual,
+        TimeBlock.planned_block_id.in_(select(realize.planned_block_id).where(scope)),
+    )).tuples().all())
+    return tasks, periods, plans, unavailable, actual_links
+
+
+def _work_changes(before, after):
+    removed, added, changed = [], [], []
+    for identity, (record, version, fields) in before.items():
+        current = after.get(identity)
+        if current is None or current[0] is not record:
+            removed.append((identity, version, fields))
+        elif current[2] != fields:
+            changed.append((identity, version, fields, current[2]))
+    for identity, (record, _, fields) in after.items():
+        previous = before.get(identity)
+        if previous is None or previous[0] is not record:
+            added.append(fields)
+    return removed, added, changed
+
+
+def _minutes(value):
+    return f"{value // 60:02}:{value % 60:02}"
+
+
+def _slot_label(slot):
+    weekday, start, end = slot
+    day = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")[weekday] if weekday is not None else "Occurrence date"
+    return f"{day} {_minutes(start)}–{_minutes(end)}"
+
+
+def _plan_label(plan):
+    return f'{plan["date"]} {_minutes(plan["start_minute"])}–{_minutes(plan["end_minute"])}'
+
+
+def _effects(before, after):
+    tasks_before, periods_before, plans_before, unavailable_before, actual_links = before
+    tasks_after, periods_after, plans_after, unavailable_after, _ = after
+    removed, added, changed = _work_changes(tasks_before, tasks_after)
+    removed_plans, added_plans, changed_plans = _work_changes(plans_before, plans_after)
+    details = []
+    labels = {"scheduled": "Task Occurrences", "quota_parent": "Quota Trackers", "quota_session": "Session Tasks",
+              "checklist": "Checklist Item Subtasks"}
+    for action, items in (("Create", added), ("Remove", [item for _, _, item in removed])):
+        counts = Counter(item["recurrence_kind"] for item in items)
+        details.extend(f"{action} {count} {labels.get(kind, 'Tasks')}" for kind, count in counts.items())
+        deadlines = sorted({item["deadline_date"] for item in items if item["deadline_date"]
+                            and item["recurrence_kind"] in {"scheduled", "quota_parent"}})
+        if deadlines:
+            span = str(deadlines[0]) if len(deadlines) == 1 else f"{deadlines[0]} through {deadlines[-1]}"
+            details.append(f"{action} work from periods ending {span}")
+    propagated_fields = Counter(key for _, _, old, new in changed for key in sorted(INHERITED_FIELDS)
+                                if old[key] != new[key])
+    if propagated_fields:
+        count = sum(any(old[key] != new[key] for key in propagated_fields) for _, _, old, new in changed)
+        details.append(f"Update inherited fields on {count} existing Tasks or Subtasks")
+        labels = {"title": "Title", "description": "Description", "task_type_id": "Task Type",
+                  "urgency": "Urgency", "importance": "Importance"}
+        details.append("Inherited changes · " + ", ".join(f"{labels[key]} ({count})"
+                                                        for key, count in sorted(propagated_fields.items())))
+    quota_updates = sum(old["status"] != new["status"] and new["recurrence_kind"] == "quota_parent"
+                        for _, _, old, new in changed)
+    if quota_updates:
+        details.append(f"Recalculate progress for {quota_updates} Quota Trackers")
+    for direction, ready in (("Enter", True), ("Leave", False)):
+        count = sum(old["ready_to_plan"] != new["ready_to_plan"] and new["ready_to_plan"] == ready
+                    for _, _, old, new in changed)
+        if ready:
+            count += sum(item["ready_to_plan"] for item in added)
+        if count:
+            details.append(f"{count} Tasks {direction.lower()} Ready to Plan")
+    unlinked = sum(old["checklist_link"] is not None and new["checklist_link"] is None for _, _, old, new in changed)
+    if unlinked:
+        details.append(f"Remove the Checklist Item link from {unlinked} existing Subtasks")
+    period_changes = {key: (periods_before.get(key), periods_after.get(key))
+                      for key in periods_before.keys() | periods_after.keys() if periods_before.get(key) != periods_after.get(key)}
+    for flag, label in ((2, "Excuse due to pause"), (3, "Mark skipped")):
+        dates = sorted(new[0] for old, new in period_changes.values() if new and new[flag] and (not old or not old[flag]))
+        if dates:
+            details.append(f"{label} {len(dates)} periods from {dates[0]} through {dates[-1]}")
+    if set(actual_links.values()) & {identity for identity, _, _ in removed_plans}:
+        raise ValueError("A generated Planned Block is linked to recorded activity. Review this change in Recurring Tasks.")
+    details.extend(f"Remove generated Planned Block · {_plan_label(plan)}" for _, _, plan in removed_plans)
+    details.extend(f"Create generated Planned Block · {_plan_label(plan)}" for plan in added_plans)
+    details.extend(f"Move generated Planned Block · {_plan_label(old)} → {_plan_label(new)}"
+                   for _, _, old, new in changed_plans)
+    unavailable = sorted(unavailable_after - unavailable_before)
+    details.extend(f"Occupied slot · {date} {_minutes(start)}–{_minutes(end)}"
+                   for date, _, start, end in unavailable)
+    moved_ids = {identity for identity, *_ in changed_plans}
+    guards = [removed, added, changed, sorted(period_changes.items()), removed_plans, added_plans, changed_plans,
+              unavailable, sorted((actual, plan) for actual, plan in actual_links.items() if plan in moved_ids)]
+    return details, guards
+
+
+def _configuration_details(before, after, requested):
+    fields = (("title", "Title"), ("mode", "Mode"), ("status", "Status"), ("frequency", "Frequency"),
+              ("interval", "Repeat interval"), ("start_date", "Starts"), ("end_date", "Ends"),
+              ("cycle_limit", "Cycle limit"), ("month_day", "Day of month"), ("quota_count", "Sessions per period"),
+              ("generation_start_date", "Generation starts"), ("task_type", "Task Type"), ("urgency", "Urgency"),
+              ("importance", "Importance"), ("track_as_habit", "Track series as a Habit"),
+              ("keep_unfinished_overdue", "Keep unfinished work overdue"), ("preplanning_mode", "Pre-planning"))
+    def compact(value):
+        if value is None:
+            return "Unset"
+        if isinstance(value, bool):
+            return "Yes" if value else "No"
+        return str(getattr(value, "value", value))
+
+    requested_keys = set(requested)
+    if "task_type_id" in requested_keys:
+        requested_keys.add("task_type")
+    details = [f"{label} · {compact(after[key])}" for key, label in fields
+               if (key != "title" or before) and (key in requested_keys or before.get(key) != after[key])]
+    if "description" in requested:
+        details.append(f'Description · {after["description"]}' if after["description"] else "Clear description")
+    if before.get("weekdays", []) != after["weekdays"]:
+        days = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+        details.append("Weekdays · " + (", ".join(days[d] for d in after["weekdays"]) or "None"))
+    for key, label in (("checklist_titles", "Checklist Items"), ("checklist_habits", "Track Checklist Items as Habits")):
+        if before.get(key, []) != after[key] or (key == "checklist_habits" and "habit_checklist_item_ids" in requested):
+            details.append(f"{label} · " + (", ".join(after[key]) or "None"))
+    if before.get("preplanning_schedule", []) != after["preplanning_schedule"]:
+        details.extend(f"Pre-planning slot · {_slot_label(slot)}" for slot in after["preplanning_schedule"])
+    return details
+
+
+def prepare(db, command, now, *, apply=False):
+    settings = reporting_settings(db, get_settings())
+    zone = settings.app_timezone
+    if zone != command["reporting_timezone"]:
+        raise ValueError("Reporting Time Zone changed. Review the recurrence dates again.")
+    today = now.astimezone(ZoneInfo(zone)).date()
+    action, fields = command["action"], command["fields"]
+    row = _load_template(db, command["series_id"]) if "series_id" in command else None
+    backfill = None
+    write = {"commit": False, "now": now}
+    if action == "create_series":
+        body = RecurringTemplateCreate.model_validate(fields | {"confirm_backfill": True})
+        if body.mode.value == "quota" and body.checklist_titles:
+            raise ValueError("Checklist Items require a scheduled Recurring Task Series")
+        if not apply:
+            backfill = preview(body, today)
+        label, title = "Create series", f"Create Recurring Task Series · {body.title}"
+        mutate = partial(templates.create_template, db, body, settings, **write)
+    elif action == "patch_series":
+        body = RecurringTemplatePatch.model_validate(fields)
+        if row.mode.value == "quota" and body.checklist_titles:
+            raise ValueError("Checklist Items require a scheduled Recurring Task Series")
+        label, title = "Update series", f"Update Recurring Task Series · {row.title}"
+        mutate = partial(templates.patch_template, db, row.id, body, settings, synchronize_series=True, **write)
+    else:
+        label, title = "Resume series", f"Resume Recurring Task Series · {row.title}"
+        mutate = partial(templates.resume_template, db, row.id, settings, **write)
+    if apply:
+        mutate()
+        return
+    before = _configuration(db, row) if row else {}
+    items = {item.id: item for item in row.checklist_items} if row else {}
+    saved = [row.id, row.paused_at, row.updated_at,
+             [(item.id, item.position, item.title, item.track_as_habit) for item in row.checklist_items],
+             [(slot.slot_key, slot.position, slot.weekday, slot.start_minute, slot.end_minute, slot.removed_at)
+              for slot in row.preplanning_slots]] if row else None
+    work_before = _work(db, row, items) if row else ({}, {}, {}, set(), {})
+    # Forecast using the same series-scoped transaction as confirmation. Revert
+    # every domain change before saving the review, including generated work.
+    savepoint = db.begin_nested()
+    try:
+        forecast = mutate()
+        after = _configuration(db, forecast)
+        work = _work(db, forecast, items)
+        details, effects = _effects(work_before, work)
+    finally:
+        savepoint.rollback()
+    configuration = _configuration_details(before, after, fields)
+    if backfill and backfill.past_cycles:
+        configuration.append(f"Backfill {backfill.past_cycles} past periods and {backfill.past_tasks} past Tasks")
+    guard = [today, saved, before, after, effects]
+    return ChangeReview(title, configuration + details, label, guard)

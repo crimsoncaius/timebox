@@ -20,7 +20,11 @@ from app.models.time_goal import TimeGoal
 from app.services import assistant_domain_proposals as proposals
 from app.services import assistant_storage
 from app.services.assistant_agent import build_agent, task_read_context, translate_events
-from app.services.assistant_domain_proposals import ProposeHabitTicksArgs, ProposeSettingArgs, ProposeTimeGoalArgs
+from app.services.assistant_domain_proposals import (
+    ProposeHabitTicksArgs,
+    ProposeSettingArgs,
+    ProposeTimeGoalArgs,
+)
 from app.services.assistant_domain_reads import (
     ReadHabitsArgs,
     ReadTimeGoalsArgs,
@@ -32,7 +36,7 @@ from app.services.recurrence import habits
 from tests.test_assistant import decode, isolated_assistant  # noqa: F401
 from tests.test_assistant_tracking import scripted
 from tests.test_checklist_item_habits import create_routine, items
-from tests.test_habits import create, day, row, states, week
+from tests.test_habits import create, day, occurrence_for, row, states, week
 
 TODAY = today_in_tz("UTC")
 
@@ -52,10 +56,11 @@ def draft(kind, args, *, completed=True, device=None, now=None):
     return result
 
 
-def ticks(*changes):
+def ticks(*changes, count=None):
     return ProposeHabitTicksArgs.model_validate({"changes": [
         {"template_id": key, "date": {"kind": "absolute", "date": on.isoformat()}, "action": action,
-         **({"item_id": item} if item else {})} for key, on, action, item in changes]})
+         **({"item_id": item} if item else {}), **({"count": count} if count is not None else {})}
+        for key, on, action, item in changes]})
 
 
 def confirm(client, proposal):
@@ -100,6 +105,96 @@ def test_habit_tick_needs_completed_response_then_applies_once(client):
     repeated = confirm(client, proposal)
     assert repeated.status_code == 200 and repeated.json()["receipt"] == first.json()["receipt"]
     assert completions() == 1
+
+
+@pytest.mark.parametrize(("frequency", "on"), [("daily", TODAY), ("weekly", day(0)), ("monthly", day(1))])
+def test_quota_proposal_adds_and_removes_same_day_sessions_once(client, frequency, on):
+    key = create(client, title="Read", mode="quota", frequency=frequency, weekdays=[], quota_count=2)
+    path = f"/habits/{key}/days/{on.isoformat()}"
+    assert client.post(path).status_code == 200  # One session from the endpoint MCP uses.
+
+    def count_on_day():
+        return row(week(client, on), key)["days"][on.weekday()]["count"]
+
+    for action, initial, final, title in [("tick", 1, 4, "Add"), ("untick", 4, 1, "Remove")]:
+        proposal = draft("habit_ticks", ticks((key, on, action, None), count=3))
+        assert proposal["title"] == f"{title} 3 Habit sessions"
+        change, = proposal["changes"]
+        assert change["before"]["count"] == initial and change["after"] == {"count": final}
+        assert change["summary"].endswith(f"sessions {initial} → {final}")
+        assert count_on_day() == initial
+
+        response = confirm(client, proposal)
+        assert response.status_code == 200, response.text
+        assert response.json()["receipt"]["changes"] == [change["summary"]]
+        assert count_on_day() == final
+        assert confirm(client, proposal).json()["receipt"] == response.json()["receipt"]
+        assert count_on_day() == final
+
+
+@pytest.mark.parametrize("count", [0, -1, 15, True, 1.0, "2"])
+def test_habit_repeat_counts_must_be_bounded_integers(count):
+    with pytest.raises(ValidationError, match="count"):
+        ticks((1, day(0), "tick", None), count=count)
+
+
+def test_habit_repeat_counts_share_the_proposal_limit():
+    changes = ((1, day(0), "tick", None), (1, day(1), "tick", None))
+    ticks(*changes, count=7)
+    with pytest.raises(ValidationError, match="at most 14"):
+        ticks(*changes, count=8)
+
+
+def test_habit_repeat_counts_require_a_quota_series_and_one_entry_per_day(client):
+    scheduled = create(client)
+    routine = create_routine(client)
+    stretch = items(client, routine)["Stretch"]["id"]
+    quota = create(client, mode="quota", weekdays=[], quota_count=2)
+    checklist_tick = routine, day(1), "tick", stretch
+    quota_tick = quota, day(0), "tick", None
+    for change in [(scheduled, day(0), "tick", None), checklist_tick]:
+        with pytest.raises(ValueError, match="Only quota Habits"):
+            draft("habit_ticks", ticks(change, count=2))
+    for change in [checklist_tick, quota_tick]:
+        with pytest.raises(ValueError, match="only once"):
+            draft("habit_ticks", ticks(change, change))
+
+    assert client.post(f"/habits/{quota}/days/{day(0).isoformat()}").status_code == 200
+    assert client.post(f"/habits/{quota}/days/{day(1).isoformat()}").status_code == 200
+    with pytest.raises(ValueError, match=r"removals \(2\) exceed the recorded session count \(1\)"):
+        draft("habit_ticks", ticks((quota, day(0), "untick", None), count=2))
+
+
+def test_quota_proposal_is_stale_when_its_same_day_count_changed(client):
+    key = create(client, mode="quota", weekdays=[], quota_count=4)
+    changes = ((key, day(0), "tick", None), (key, day(1), "untick", None))
+    path = f"/habits/{key}/days/{day(1).isoformat()}"
+    for _ in range(2):
+        assert client.post(path).status_code == 200
+    proposal = draft("habit_ticks", ticks(*changes, count=2))
+    assert proposal["title"] == "Change 4 Habit sessions"
+    assert client.post(path).status_code == 200  # The day still has enough sessions to remove two.
+
+    response = confirm(client, proposal)
+    assert response.status_code == 409 and response.json()["status"] == "stale"
+    assert [cell["count"] for cell in row(week(client), key)["days"][:2]] == [0, 3]
+
+
+def test_daily_quota_untick_targets_the_tracker_shown_in_the_review(client):
+    key = create(client, mode="quota", frequency="daily", weekdays=[], quota_count=3)
+    for i, count in [(0, 3), (1, 2)]:
+        for _ in range(count):
+            assert client.post(f"/habits/{key}/days/{day(i).isoformat()}").status_code == 200
+    with Session(get_engine()) as db:
+        previous = occurrence_for(db, key, day(0))
+        late = db.scalar(select(Task).where(Task.parent_id == previous.task_id, Task.session_index == 3))
+        late.completed_at = dt.datetime.combine(day(1), dt.time(12), tzinfo=dt.UTC)
+        db.commit()
+
+    proposal = draft("habit_ticks", ticks((key, day(1), "untick", None), count=2))
+    response = confirm(client, proposal)
+    assert response.status_code == 200 and response.json()["status"] == "applied"
+    assert [cell["count"] for cell in row(week(client), key)["days"][:2]] == [3, 0]
 
 
 def test_untick_and_checklist_item_tick(client):
@@ -148,9 +243,17 @@ def test_changed_habit_is_stale_and_nothing_is_applied(client):
     assert completions() == 1
 
 
-def test_later_failure_rolls_back_every_tick_and_the_claim(client, monkeypatch):
-    key = create(client)
-    proposal = draft("habit_ticks", ticks((key, day(0), "tick", None), (key, day(2), "tick", None)))
+@pytest.mark.parametrize("mode", ["scheduled", "quota"])
+def test_later_failure_rolls_back_every_tick_and_the_claim(client, monkeypatch, mode):
+    if mode == "quota":
+        key = create(client, mode="quota", weekdays=[], quota_count=2)
+        args = ticks((key, day(0), "tick", None), count=2)
+        initial_states = ["empty", "empty", "empty"]
+    else:
+        key = create(client)
+        args = ticks((key, day(0), "tick", None), (key, day(2), "tick", None))
+        initial_states = ["missed", "not_due", "missed"]
+    proposal = draft("habit_ticks", args)
     original, calls = habits.tick, []
 
     def failing(*args, **kwargs):
@@ -175,7 +278,7 @@ def test_later_failure_rolls_back_every_tick_and_the_claim(client, monkeypatch):
     response = confirm(client, proposal)
     assert response.status_code == 422 and response.json()["status"] == "rejected"
     assert completions() == 0
-    assert states(row(week(client), key))[:3] == ["missed", "not_due", "missed"]
+    assert states(row(week(client), key))[:3] == initial_states
 
 
 def test_dismissed_and_expired_proposals_cannot_be_confirmed(client):
@@ -302,6 +405,21 @@ def run_graph(model, context):
         finally:
             task_read_context.reset(token)
     return asyncio.run(collect())
+
+
+def test_proposal_tool_streams_the_reviewed_session_count(client):
+    quota = create(client, mode="quota", weekdays=[], quota_count=2)
+    key, run = conversation()
+    context = {"conversation_id": key, "run_id": run, "sent_at": utc_now(), "domain_proposals": True}
+    model = scripted(tool_call("propose_habit_ticks", {"changes": [
+        {"template_id": quota, "date": {"kind": "day_offset", "days": -1}, "action": "tick", "count": 3}
+    ]}), AIMessage(content="Confirm below.", response_metadata={"finish_reason": "stop"}))
+    events = run_graph(model, context)
+    proposal = next(value for kind, value in events if kind == "domain_proposal")
+    assert proposal["title"] == "Add 3 Habit sessions"
+    change, = proposal["changes"]
+    assert change["date"] == (TODAY - dt.timedelta(days=1)).isoformat() and change["after"] == {"count": 3}
+    assert completions() == 0
 
 
 @pytest.mark.parametrize("enabled", [True, False])

@@ -89,19 +89,18 @@ def _resolve_planned_block_task_type(
     with one canonical fallback for untyped tasks.
     """
 
-    if requested_task_type_id is not None:
-        task_type = task_type_service.get_task_type(db, requested_task_type_id)
-        if task_type is None:
-            raise ValueError("Task type not found")
-        return task_type
-    if task is None:
-        return task_type_service.get_or_create_unspecified(db)
-    if task.task_type_id is not None:
-        task_type = task_type_service.get_task_type(db, task.task_type_id)
-        if task_type is None:
-            raise ValueError("Task type not found")
-        return task_type
-    return task_type_service.get_or_create_unspecified(db)
+    return _requested_planned_type(db, task, requested_task_type_id) or task_type_service.get_or_create_unspecified(db)
+
+
+def _requested_planned_type(db: Session, task: Task | None, type_id: int | None) -> TaskType | None:
+    if type_id is None and task is not None:
+        type_id = task.task_type_id
+    if type_id is None:
+        return None
+    task_type = task_type_service.get_task_type(db, type_id)
+    if task_type is None:
+        raise ValueError("Task type not found")
+    return task_type
 
 
 def _validate_recurrence_schedule(task: Task | None, day: Day) -> None:
@@ -484,58 +483,35 @@ def create_time_block(db: Session, day: Day, body: PlannedBlockCreate) -> TimeBl
     return block
 
 
-def commit_planning_session(
-    db: Session,
-    placements: list[PlanningPlacementCreate],
-) -> list[Day]:
-    """Atomically turn one Plan-mode session into linked Planned blocks."""
-
+def _planning_session_tasks(db, placements, *, lock=False):
     task_ids = [placement.task_id for placement in placements]
     if len(task_ids) != len(set(task_ids)):
         raise ValueError("Each task can only be planned once per session")
 
-    locked_tasks = {
-        task.id: task
-        for task in db.execute(
-            select(Task)
-            .where(Task.id.in_(sorted(task_ids)))
-            .order_by(Task.id)
-            .with_for_update()
-        ).scalars()
-    }
-    if len(locked_tasks) != len(task_ids):
+    query = select(Task).where(Task.id.in_(task_ids)).order_by(Task.id)
+    tasks = {task.id: task for task in db.scalars(query.with_for_update() if lock else query)}
+    if len(tasks) != len(task_ids):
         raise ValueError("Task not found")
-    for task in locked_tasks.values():
+    for task in tasks.values():
         _assert_schedulable_task(task, allow_completed=False)
+    return tasks
 
-    days: dict[dt.date, Day] = {}
+
+def _validate_planning_session(db, placements, tasks):
+    zone = planned_intervals.zone_name(db)
     staged_intervals: dict[dt.date, list[tuple[int, int]]] = {}
-    resolved: list[tuple[PlanningPlacementCreate, Day, Task, TaskType]] = []
-
-    for date in sorted({placement.date for placement in placements}):
-        day = db.execute(
-            select(Day).where(Day.date == date).with_for_update()
-        ).scalar_one_or_none()
-        days[date] = day or create_day(db, date)
-
+    resolved: list[tuple[PlanningPlacementCreate, Task, TaskType | None]] = []
     for placement in placements:
         _validate_minutes(placement.start_minute, placement.end_minute)
-        day = days[placement.date]
-        task = locked_tasks[placement.task_id]
+        task = tasks[placement.task_id]
         if not task.ready_to_plan:
             raise ValueError(f"Task {task.id} is no longer ready to plan")
-        _validate_recurrence_schedule(task, day)
-
-        task_type = _resolve_planned_block_task_type(
-            db,
-            task=task,
-            requested_task_type_id=placement.task_type_id,
-        )
-        _assert_no_overlap(
-            day,
-            BlockLane.planned,
-            placement.start_minute,
-            placement.end_minute,
+        _validate_recurrence_schedule(task, Day(date=placement.date))
+        task_type = _requested_planned_type(db, task, placement.task_type_id)
+        midnight = dt.datetime.combine(placement.date, dt.time(), get_zone(zone))
+        planned_intervals.assert_no_overlap(
+            db, (midnight + dt.timedelta(minutes=placement.start_minute)).astimezone(dt.UTC),
+            (midnight + dt.timedelta(minutes=placement.end_minute)).astimezone(dt.UTC), zone,
         )
         for other_start, other_end in staged_intervals.setdefault(placement.date, []):
             if _intervals_overlap(
@@ -546,10 +522,33 @@ def commit_planning_session(
             ):
                 raise ValueError("Planned tasks overlap each other")
         staged_intervals[placement.date].append((placement.start_minute, placement.end_minute))
-        resolved.append((placement, day, task, task_type))
+        resolved.append((placement, task, task_type))
+    return resolved
+
+
+def preview_planning_session(db, placements):
+    """Validate and resolve placements without creating Days or the neutral Task Type."""
+    return _validate_planning_session(db, placements, _planning_session_tasks(db, placements))
+
+
+def commit_planning_session(
+    db: Session,
+    placements: list[PlanningPlacementCreate],
+) -> list[Day]:
+    """Atomically turn one Plan-mode session into linked Planned blocks."""
+    tasks = _planning_session_tasks(db, placements, lock=True)
+    days: dict[dt.date, Day] = {}
+    for date in sorted({placement.date for placement in placements}):
+        day = db.execute(
+            select(Day).where(Day.date == date).with_for_update()
+        ).scalar_one_or_none()
+        days[date] = day or create_day(db, date)
 
     try:
-        for placement, day, task, task_type in resolved:
+        for placement, task, task_type in _validate_planning_session(db, placements, tasks):
+            day = days[placement.date]
+            if task_type is None:
+                task_type = task_type_service.get_or_create_unspecified(db)
             db.add(
                 TimeBlock(
                     day_id=day.id,

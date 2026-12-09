@@ -79,6 +79,30 @@ class AssistantTasksTest {
         assertEquals("applied", original.undo!!.text("status"))
     }
 
+    @Test fun `Session Task status review displays the change to its Quota Tracker`() {
+        val base = fixture("complete")
+        val review = base.getValue("review_targets").jsonArray.single().jsonObject
+        val sessionReview = review.changed(
+            "kind" to JsonPrimitive("session"),
+            "before" to buildJsonObject { put("status", "open"); put("quota_tracker_status", "open") },
+            "after" to buildJsonObject { put("status", "in_progress"); put("quota_tracker_status", "in_progress") },
+            "transitions" to JsonArray(emptyList()),
+        )
+        val data = base.changed(
+            "operations" to buildJsonArray {
+                add(buildJsonObject {
+                    put("op", "patch_task")
+                    put("target", review.getValue("target"))
+                    putJsonObject("set") { put("status", "in_progress") }
+                })
+            },
+            "review_targets" to JsonArray(listOf(sessionReview)),
+        )
+        val target = TaskChangeProposal.parse(data).targets.single()
+        assertEquals("Quota Tracker status", taskFieldLabel("quota_tracker_status"))
+        assertEquals("In progress", taskValue(target.after["quota_tracker_status"], "quota_tracker_status"))
+    }
+
     @Test fun `series review keeps a series identity and its removed work as separate targets`() {
         val base = fixture("complete")
         val row = buildJsonObject {

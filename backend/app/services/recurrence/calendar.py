@@ -52,12 +52,12 @@ def _last_cycle_date(row) -> dt.date:
 
 
 def read_calendar(
-    db: Session, template_id: int, month: dt.date | None, settings: Settings
+    db: Session, template_id: int, month: dt.date | None, settings: Settings, *, today: dt.date | None = None,
 ) -> RoutineCalendarRead:
     """Read completion facts and projected dates without materializing future work."""
     settings = reporting_settings(db, settings)
     row = _load_template(db, template_id)
-    today = today_in_tz(settings.app_timezone)
+    today = today or today_in_tz(settings.app_timezone)
     tasks = db.scalars(
         select(Task).where(
             Task.recurring_template_id == row.id,

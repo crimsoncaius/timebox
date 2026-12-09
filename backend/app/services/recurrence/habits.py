@@ -472,6 +472,7 @@ def untick(
     settings: Settings,
     *,
     today: dt.date | None = None,
+    match_daily_tracker: bool = False,
 ) -> None:
     """Remove the Habit's record on ``day``: reopen the occurrence, or one session."""
 
@@ -482,14 +483,16 @@ def untick(
         if _done(root):
             task_completion_service.reopen_task(db, root.id)
     else:
-        completed = [
-            task
-            for children in habit.sessions.values()
-            for task in children
-            if _done(task) and task.completed_at is not None and _date_in_tz(task.completed_at, tz) == day
-        ]
-        if not completed and habit.template.frequency == RecurrenceFrequency.daily:
+        daily = habit.template.frequency == RecurrenceFrequency.daily
+        if daily and match_daily_tracker:
             completed = habit.completed_sessions(root)
+        else:
+            completed = [
+                task for children in habit.sessions.values() for task in children
+                if _done(task) and task.completed_at is not None and _date_in_tz(task.completed_at, tz) == day
+            ]
+            if not completed and daily:
+                completed = habit.completed_sessions(root)
         if completed:
             def is_extra(task: Task) -> bool:
                 parent = habit.tasks.get(task.parent_id) if task.parent_id else None

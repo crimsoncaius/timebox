@@ -24,7 +24,7 @@ private val seriesFields = setOf("frequency", "interval", "weekdays", "month_day
     "preplanning_schedule", "generation_start_date")
 internal val taskLifecycles = setOf("draft", "pending", "applied", "stale", "cancelled", "replaced", "expired", "invalid", "suspended")
 private val reviewFields = setOf("title", "description", "project_id", "task_type_id", "urgency", "importance", "deadline", "reminder_at", "blocked", "blocking_reason", "ready_to_plan", "status", "completed_at", "completion_precision", "completion_local_date", "completion_timezone", "completion", "checked")
-private val proposalFields = reviewFields + seriesFields + setOf("state", "position", "parent_id")
+private val proposalFields = reviewFields + seriesFields + setOf("state", "position", "parent_id", "quota_tracker_status")
 
 private fun JsonElement.descriptionMarker() = jsonObject.apply {
     only("sha256", "characters", "bytes", "separate_review")
@@ -278,6 +278,7 @@ internal fun taskFieldLabel(field: String): String = when (field) {
     "parent_id" -> "Parent Task"; "series" -> "Recurring Task Series"
     "preplanning_mode" -> "Recurring Pre-planning"; "preplanning_schedule" -> "Recurring Pre-planning Schedule"
     "checklist_titles" -> "Checklist Items"
+    "quota_tracker_status" -> "Quota Tracker status"
     "completed_at" -> "Completed"; "completion" -> "Completion"; else -> field.replace('_', ' ').replaceFirstChar { it.titlecase() }
 }
 
@@ -285,6 +286,10 @@ internal fun taskFieldLabel(field: String): String = when (field) {
 internal fun taskValue(value: JsonElement?, field: String = "", references: JsonObject = JsonObject(emptyMap())): String {
     if (field == "description") return "Description changed · separate review"
     if (value == null || value == JsonNull) return "None"
+    if (field == "status" || field == "quota_tracker_status") {
+        if (value == JsonPrimitive("in_progress")) return "In progress"
+        if (value == JsonPrimitive("open")) return "Open"
+    }
     if (field == "parent_id") return "Task #${value.jsonPrimitive.content}"
     if (field in setOf("project_id", "task_type_id")) {
         val ref = references["$field:${value.jsonPrimitive.content}"]?.jsonObject

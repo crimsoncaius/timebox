@@ -323,7 +323,9 @@ not contain credentials, Supporting Notes, or Google event descriptions.
 
 `propose_planning_change` prepares one Assistant Planning Proposal per response.
 Planned Blocks can be created, moved, resized, renamed, linked or unlinked,
-or deleted. Proposals can set, clear, or append to a Supporting Note.
+reclassified, or deleted. Proposals can set, clear, or append to a Supporting Note.
+`commit_plan` reviews up to 20 Ready to Plan placements across one or more days
+and confirms the whole set together.
 Ordinary intervals use the Day service's
 one-minute minimum and overlap rules. A whole move preserves the elapsed
 duration and seconds of an exact Planned Block. Linking uses the existing Task
@@ -368,6 +370,26 @@ saved result when reopening the conversation.
 Deploy migration `046_stream_F_assistant_changes` before enabling this
 capability. See [ADR 0027](adr/0027-assistant-planning-proposals-use-server-confirmation.md).
 
+## Recurring Task Series and reports
+
+`read_recurrence_preview` calculates upcoming periods and backfill counts from
+a proposed rule. The Assistant can review and confirm creation of a scheduled or
+quota series, resumption of a paused series, and changes to series details,
+rules, pre-planning and Habit tracking. Creation confirmation includes any
+backfill shown on the proposal. Pause and end use Task Proposals.
+
+`read_routine_calendar` reads the month for a saved series, with saved completions
+and projected upcoming dates. It reports the displayed month when the calendar
+range clamps the requested month. `read_chronicle_month` indexes days with plans,
+recorded time, or Task Completions. Use `read_activity` for individual blocks on
+those days. `read_time_goal_period` lists contributing Actual Blocks and the time
+each contributed, with continuation offsets for longer lists.
+
+`read_current_activity` reports the saved Current Activity and server clock.
+`check_recording_overlap` checks a past interval against Actual Blocks without
+writing or reserving time. Actual Blocks touching an interval boundary do not
+overlap it.
+
 ## Habits, Time Goals and settings
 
 `read_habits` (one Calendar Week: `this_week`, `last_week` or a date) returns each Habit's
@@ -381,7 +403,8 @@ sending device reports in the message's optional `device_settings` object (Focus
 Inactivity Prompts, Daily Reminders, Planned Block Reminders). Web omits this object.
 
 Conversations that negotiate `domain_proposals_v1` (Android and Web) also get
-`propose_habit_ticks` (up to 14 tick/untick days, series or Checklist Item Habits),
+`propose_habit_ticks` (up to 14 ticks, unticks or quota sessions in total, with
+multiple quota sessions on a single date),
 `propose_time_goal` (create, change target from next period, replace, delete) and
 `propose_setting`. The stream emits one `domain_proposal` event (schema version 1).
 Habit ticks, Time Goal changes and the Reporting Time Zone are confirmed on the server
@@ -518,10 +541,12 @@ See [Phoenix retention documentation](https://arize.com/docs/phoenix/settings/da
 use schema 4. Query manifests retain fixed membership and order, with 20-row
 pages, 15-minute opaque continuations and up to 1,000 saved identities. Reads
 report unavailable results and partial coverage. Database reads have a
-five-second budget. Reads never synchronize recurrence, purge Trash or change
-domain records. Searches and saved Task details default to active work. Use
-`state: "archived"` or `state: "trash"` for explicitly requested ordinary
-Tasks in those collections. Trash reads respect the 30-day retention policy.
+five-second budget. Ordinary reads do not synchronize recurrence or purge
+Trash. A title search with an explicit `planning_date` can materialize eligible
+recurring work for that date using the Battle Plan scheduling lookup. Searches
+and saved Task details default to active work. Use `state: "archived"` or
+`state: "trash"` for explicitly requested ordinary Tasks and Task Occurrences
+in those collections. Trash reads respect the 30-day retention policy.
 
 `read_tasks(mode: "series")` reads Recurring Task Series rules, Checklist
 Items and Recurring Pre-planning Schedules. An optional date range of up to
@@ -535,11 +560,14 @@ Descriptions, source arguments and projection hashes.
 Before each response, `task_refresh_v1` supplies current evidence for up to
 40 known Tasks, including related labels, Subtasks and saved planned dates.
 Refresh never fetches Task Descriptions. A description read still requires an
-explicit request and returns an excerpt of up to 2,000 characters.
+explicit request. A detail read for a single Task can read the full Task Description
+in bounded chunks. Searches and multi-Task detail reads provide excerpts of up to
+2,000 characters.
 
-`propose_task_changes` supports Task Completion and reopening for saved Task
-Occurrences and Session Tasks, ordinary Task lifecycle, Task ordering, and
-removal, ordering and reparenting of first-level Subtasks. Subtask removal
+`propose_task_changes` supports Task Completion, reopening and field edits for
+saved Task Occurrences and Session Tasks, and explicit Open or In progress status.
+It supports ordinary Task lifecycle and ordering, and removal, ordering and
+reparenting of first-level Subtasks. Subtask removal
 moves the item to Trash. Permanent deletion requires a Task already in Trash.
 Record a Task Completion within its recurrence period to resolve a Skipped Task
 Occurrence.
@@ -547,13 +575,9 @@ Use Battle Plan for permanent deletion of work linked to Blocks. Task and
 Subtask placement uses stored positions, with tied positions sorted by ID.
 Parent Task lifecycle changes and changes to its Subtasks use separate reviews.
 
-Standalone Recurring Task Series proposals can pause or end a series and
-preview the generated work that the recurrence service will remove. They can
-edit Checklist Items on active or paused series. Rule and Recurring
-Pre-planning edits are available for paused series and for active series
-without work in the current generation window. Use Recurring Tasks for
-active rule or schedule changes that require immediate generation or
-rescheduling.
+Standalone series proposals to pause or end a series preview the generated work
+the recurrence service will remove. Use the planning proposal for new series,
+resuming a series, and reviewed edits that may generate or reschedule work.
 
 The review limit remains five parent Tasks, 20 operations and 64 KiB.
 Proposed Task Descriptions remain limited to 8,000 characters and 16 KiB.
@@ -647,11 +671,11 @@ shares manual tracking's validation, offline queueing, server acknowledgement, c
 rejection and switch Undo. A backdated Start uses `start_history_ready` and offers the same
 Undo. Undo returns the card to pending until it expires 15 minutes after proposal. An
 applied card follows its record by journal provenance and links to Day. Android's
-**Change** hand-off to the Day tracking sheet is not on Web yet. A resumed Android
-conversation can already have schema 2 enabled. New proposals in that conversation
-can link a Task, adopt a Planned Block, add a closed interval, or edit or delete an
-Actual Block. Web rechecks the observed target against the local snapshot inside
-the journal lock. Split proposals are informational on Web.
+**Change** hand-off to the Day tracking sheet is not on Web yet. New Web
+conversations negotiate schema 2, as do new Android conversations. With schema
+2, Web can link a Task, adopt a Planned Block, add a closed interval, or edit or
+delete an Actual Block. Web rechecks the observed target against the local
+snapshot inside the journal lock. Split proposals are informational on Web.
 
 **Planning, Habit, Goal or Setting Proposals.** Web requests the planning and
 domain capabilities. It shows the review as the response streams, enables

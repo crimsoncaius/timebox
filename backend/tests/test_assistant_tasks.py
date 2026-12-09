@@ -7,6 +7,7 @@ from pydantic import ValidationError
 from sqlalchemy import event, select
 from sqlalchemy.orm import Session
 
+from app.core.time import utc_now
 from app.db.session import get_engine
 from app.models.assistant import AssistantAttempt, AssistantConversation, AssistantQuery
 from app.models.battle_plan import Project, RecurrenceOccurrence, RecurringTemplate, Task, TaskStatus
@@ -114,6 +115,93 @@ def test_manifest_lower_bound_large_unicode_results_and_description_excerpts(con
     available = [r for r in result["rows"] if r["availability"] == "available"]
     assert available and all(len(r["description"]["text"]) == 2000 and r["description"]["truncated"] for r in available)
     assert len(available) == 20
+
+
+def test_explicit_single_description_reads_full_text_and_stable_bounded_chunks(conversation):
+    full_text = " \n" + "🦊" * 5200 + "line\n end  "
+    with Session(get_engine()) as db:
+        short = Task(title="Short", description="Private text\n" * 320)
+        long = Task(title="Long", description=full_text)
+        db.add_all([short, long]); db.commit()
+        short_id, long_id, short_text = short.id, long.id, short.description
+    explicit = {"mode": "get", "include_description": True}
+    short_read = read(conversation, **explicit, task_ids=[short_id])
+    assert short_read["rows"][0]["description"] == {"text": short_text, "truncated": False}
+    assert "Private text" not in json.dumps(task_card(short_read))
+    assert "description" not in read(conversation, mode="get", task_ids=[short_id])["rows"][0]
+    multi = read(conversation, **explicit, task_ids=[short_id, long_id])
+    assert all(len(row["description"]["text"]) == 2000 for row in multi["rows"])
+
+    first = read(conversation, **explicit, task_ids=[long_id])["rows"][0]["description"]
+    assert first["truncated"] and first["offset"] == 0
+    assert first["next_offset"] == len(first["text"].encode("utf-8")) <= 16 * 1024
+    continuation = dict(explicit, task_ids=[long_id], description_offset=first["next_offset"],
+                        description_revision=first["revision"])
+    last = read(conversation, **continuation)["rows"][0]["description"]
+    assert not last["truncated"] and last["next_offset"] is None
+    assert first["text"] + last["text"] == full_text
+    with Session(get_engine()) as db:
+        db.get(Task, long_id).description = full_text + "changed"; db.commit()
+    with pytest.raises(ValueError, match="read it again from the start"):
+        read(conversation, **continuation)
+    with pytest.raises(ValidationError, match="Continue a single Task Description"):
+        ReadTasksArgs.model_validate(continuation | {"include_description": False})
+
+
+def test_planning_date_materializes_the_same_identifiable_occurrence_as_battle_plan(conversation, client, monkeypatch):
+    now = utc_now()
+    date = now.date() + dt.timedelta(days=15)
+    response = client.post("/recurring-templates", json={"title": "Daily routine", "mode": "scheduled", "frequency": "daily",
+        "start_date": date.isoformat(), "checklist_titles": ["Open book"],
+        "preplanning_schedule": {"slots": [{"start_minute": 480, "end_minute": 510}]}})
+    assert response.status_code == 201, response.text
+    series_id = response.json()["id"]
+    quota = client.post("/recurring-templates", json={"title": "Training", "mode": "quota", "frequency": "daily",
+        "start_date": date.isoformat(), "quota_count": 2})
+    assert quota.status_code == 201, quota.text
+    quota_id = quota.json()["id"]
+    with Session(get_engine()) as db:
+        db.add_all([Task(title="Task", position=-1) for _ in range(20)]); db.commit()
+    projected = read_tasks(ReadTasksArgs(mode="series", series_ids=[series_id],
+        upcoming={"start": date.isoformat(), "end": (date + dt.timedelta(days=1)).isoformat()}), conversation, now=now)
+    assert projected["rows"][0]["upcoming"][0]["saved_task_id"] is None
+
+    args = {"mode": "search", "planning_date": date.isoformat()}
+    page = read_tasks(ReadTasksArgs(**args), conversation, now=now)
+    assert page["matching_count"] == 22 and page["next_cursor"]
+    with Session(get_engine()) as db:
+        saved_id = db.scalar(select(RecurrenceOccurrence.task_id).where(RecurrenceOccurrence.template_id == series_id,
+                                                                       RecurrenceOccurrence.cycle_start == date))
+        tracker_id = db.scalar(select(RecurrenceOccurrence.task_id).where(RecurrenceOccurrence.template_id == quota_id,
+                                                                          RecurrenceOccurrence.cycle_start == date))
+        assert saved_id is not None and tracker_id is not None
+
+    def unexpected_sync(*args, **kwargs):
+        pytest.fail("A planning-date continuation must not synchronize again")
+
+    monkeypatch.setattr("app.services.assistant_tasks.synchronize", unexpected_sync)
+    following = read_tasks(ReadTasksArgs(**args, cursor=page["next_cursor"]), conversation, now=now)
+    row, tracker = following["rows"]
+    assert row["id"] == saved_id and row["kind"] == "occurrence"
+    assert row["relevance"] == "saved_future" and row["status"] == "open"
+    assert row["subtasks"][0]["title"] == "Open book"
+    assert row["planned_dates"] == [date.isoformat()]
+    assert tracker["id"] == tracker_id and tracker["kind"] == "quota_tracker"
+    assert len(tracker["sessions"]) == 2 and all(session["kind"] == "session" for session in tracker["sessions"])
+    api_rows = client.get("/tasks", params={"planning_date": date.isoformat()}).json()["items"]
+    assert [task["id"] for task in api_rows] == [r["id"] for r in page["rows"]] + [saved_id, tracker_id]
+
+
+def test_failed_planning_date_lookup_rolls_back_materialization(conversation):
+    date = NOW.date() + dt.timedelta(days=15)
+    with Session(get_engine()) as db:
+        db.add(RecurringTemplate(title="Routine", mode="scheduled", frequency="daily",
+                                start_date=date, generation_start_date=date)); db.commit()
+    with pytest.raises(ValueError, match="Choose an existing Project"):
+        read(conversation, mode="search", planning_date=date.isoformat(), filters={"project_id": 123})
+    with Session(get_engine()) as db:
+        assert db.scalar(select(Task.id)) is None
+        assert db.scalar(select(RecurrenceOccurrence.id)) is None
 
 
 def test_saved_recurrence_uses_day_carry_oldest_and_never_generates(conversation):

@@ -7,7 +7,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.config import Settings
-from app.core.time import as_utc, get_zone, today_in_tz, utc_now
+from app.core.time import as_utc, get_zone, utc_now
 from app.models.battle_plan import Task, TaskStatus
 from app.models.day import Day
 from app.models.time_block import BlockLane, TimeBlock
@@ -15,22 +15,23 @@ from app.schemas.day import ChronicleDayRead, ChronicleMonthRead
 from app.services import actual_block_service, planned_intervals
 
 
-def read_month(db: Session, first: dt.date, settings: Settings) -> ChronicleMonthRead:
+def read_month(
+    db: Session, first: dt.date, settings: Settings, *, now: dt.datetime | None = None,
+) -> ChronicleMonthRead:
     """Return every date with saved activity in one reporting-zone month."""
-    today = today_in_tz(settings.app_timezone)
+    zone = get_zone(settings.app_timezone)
+    now = now or utc_now()
+    today = now.astimezone(zone).date()
     next_month = (first.replace(day=28) + dt.timedelta(days=4)).replace(day=1)
     last_visible = min(today, next_month - dt.timedelta(days=1))
     result = ChronicleMonthRead(month=first.strftime("%Y-%m"), today=today, days=[])
     if last_visible < first:
         return result
 
-    zone = get_zone(settings.app_timezone)
     start_utc = dt.datetime.combine(first, dt.time.min, tzinfo=zone).astimezone(dt.UTC)
     end_utc = dt.datetime.combine(
         last_visible + dt.timedelta(days=1), dt.time.min, tzinfo=zone
     ).astimezone(dt.UTC)
-    now = utc_now()
-
     counts: dict[dt.date, list[int]] = defaultdict(lambda: [0, 0])
     days = db.scalars(
         select(Day)

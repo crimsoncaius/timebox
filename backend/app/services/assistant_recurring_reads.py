@@ -44,6 +44,8 @@ class SeriesProjection(ReadModel):
     availability: Literal["available", "unavailable"]
     title: str | None = None
     task_type_id: int | None = None
+    urgency: Literal["low", "medium", "high"] | None = None
+    importance: Literal["low", "medium", "high"] | None = None
     status: Literal["active", "paused", "ended"] | None = None
     mode: Literal["scheduled", "quota"] | None = None
     frequency: Literal["daily", "weekly", "monthly"] | None = None
@@ -56,6 +58,7 @@ class SeriesProjection(ReadModel):
     end_date: str | None = None
     cycle_limit: int | None = None
     keep_unfinished_overdue: bool | None = None
+    track_as_habit: bool | None = None
     preplanning_mode: str | None = None
     checklist_items: list[ChecklistItem] | None = None
     preplanning_slots: list[PreplanningSlot] | None = None
@@ -105,6 +108,7 @@ def project_series(db, identities, args, today, title_pattern):
     series_by_id = {row.id: row for row in db.scalars(
         select(RecurringTemplate).where(RecurringTemplate.id.in_(eligible))
         .options(load_only(RecurringTemplate.id, RecurringTemplate.title, RecurringTemplate.task_type_id,
+                           RecurringTemplate.urgency, RecurringTemplate.importance, RecurringTemplate.track_as_habit,
                            RecurringTemplate.mode, RecurringTemplate.status, RecurringTemplate.frequency,
                            RecurringTemplate.interval, RecurringTemplate.weekdays_json, RecurringTemplate.month_day,
                            RecurringTemplate.quota_count, RecurringTemplate.start_date, RecurringTemplate.generation_start_date,
@@ -119,6 +123,8 @@ def project_series(db, identities, args, today, title_pattern):
             rows.append({"id": identity, "kind": "recurring_series", "availability": "unavailable"})
             continue
         item = {"id": row.id, "kind": "recurring_series", "availability": "available", "title": row.title, "task_type_id": row.task_type_id,
+                "urgency": row.urgency.value if row.urgency else None,
+                "importance": row.importance.value if row.importance else None, "track_as_habit": row.track_as_habit,
                 "status": row.status.value, "mode": row.mode.value, "frequency": row.frequency.value,
                 "interval": row.interval, "weekdays": _json_list(row.weekdays_json), "month_day": row.month_day,
                 "quota_count": row.quota_count, "start_date": row.start_date.isoformat(),

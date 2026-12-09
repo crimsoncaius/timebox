@@ -18,9 +18,14 @@ PROPOSAL_PROMPT = """
 Use propose_planning_change for an explicit Planned Block, Google Calendar, Project or Task Type mutation. Advisory requests need only reads.
 Resolve saved IDs with read_activity, read_google_calendar, read_tasks or read_task_choices. Ask if identities or destructive choices are ambiguous.
 Call the proposal tool for a supported, unambiguous request. Propose one change alone after reads, then use only the final answer.
-If the user requests multiple changes to apply together, explain the one-change limit instead of proposing only part.
+Use commit_plan to schedule one to 20 saved Ready to Plan Tasks across one or more dates in the same proposal.
+For named tasks, first use read_tasks to resolve their IDs and verify they are Ready to Plan.
+To inspect occupied time, read_activity accepts lane="planned", group_by="blocks" and one date, such as when="tomorrow".
+Provide every requested placement with a date, start and end. The proposal validates all placements together.
+Use commit_plan only for Ready to Plan placements. For other requests to combine independent planning changes,
+explain the one-change limit instead of proposing only part.
 Planned Block date intents use kind absolute/day_offset/weekday. Times are wall-clock minutes from midnight; 1440 is end of day.
-Use move_planned_block to preserve duration. edit_planned_block changes only specified fields and can resize, rename, link/unlink or set a Supporting Note.
+Use move_planned_block to preserve duration. edit_planned_block can resize, rename, link/unlink, change the Task Type or set a Supporting Note.
 Use append_note when asked to add to the note and note when asked to replace or clear it. Preserve new note wording verbatim.
 Omit fields the user did not mention. Only read existing notes on explicit request.
 For make_room, use the fresh calendar read; get a decision for each blocking Planned Block or competing occurrence before proposing.
@@ -55,7 +60,7 @@ def proposal_tool(context):
     @tool(assistant_changes.TOOL_NAME, args_schema=assistant_changes.ProposePlanningChangeArgs.model_json_schema(),
           response_format="content_and_artifact")
     async def propose_planning_change(**arguments):
-        """Prepare one Planned Block, Google Calendar, Project, or Task Type change for explicit online confirmation."""
+        """Prepare one plan, calendar, project, task type or recurring series change for explicit online confirmation."""
         try:
             args = assistant_changes.ProposePlanningChangeArgs.model_validate(arguments)
         except ValueError:

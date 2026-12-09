@@ -39,7 +39,7 @@ def test_blocks_snapshot_read_only_overlap_future_and_text(monkeypatch):
     assert len(text['blocks'][0]['task_description']) == 2000
     assert 'NNNN' not in text_schedule(text)
     for lane in ('planned','actual','both'):
-        future = reads.read_activity(reads.ReadActivityArgs(when='2026-09-28',lane=lane))
+        future = reads.read_activity(reads.ReadActivityArgs(when='tomorrow',lane=lane))
         assert len(future['blocks']) == (0 if lane=='actual' else 1)
         assert future['recurring_not_materialized']
     assert 'error' in reads.read_activity(reads.ReadActivityArgs(task_type='unknown'))

@@ -2,7 +2,7 @@ import { creationOnly, type TaskOperationResult, type TaskProposal, type TaskRev
 
 /** Literal Task Proposal presentation shared with Android's wording. */
 export function taskFieldLabel(field: string) {
-  return ({ ready_to_plan: 'Ready to Plan', task_type_id: 'Task Type', project_id: 'Project', reminder_at: 'Reminder', completed_at: 'Completed', completion: 'Completion' } as Record<string, string>)[field]
+  return ({ ready_to_plan: 'Ready to Plan', task_type_id: 'Task Type', project_id: 'Project', reminder_at: 'Reminder', completed_at: 'Completed', completion: 'Completion', quota_tracker_status: 'Quota Tracker status' } as Record<string, string>)[field]
     ?? field.replace(/_/g, ' ').replace(/^./, c => c.toUpperCase())
 }
 export const formatInstant = (value: string, zone: string) => `${new Intl.DateTimeFormat(undefined, { timeZone: zone, dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value))} · ${zone}`
@@ -11,6 +11,10 @@ export const formatInstant = (value: string, zone: string) => `${new Intl.DateTi
 export function taskDisplayValue(value: unknown, field: string, zone: string, references: TaskProposal['references'] = {}): string {
   if (field === 'description') return 'Description changed · separate review'
   if (value == null) return 'None'
+  if (field === 'status' || field === 'quota_tracker_status') {
+    if (value === 'in_progress') return 'In progress'
+    if (value === 'open') return 'Open'
+  }
   if (field === 'project_id' || field === 'task_type_id') {
     const ref = references[`${field}:${value}`]
     return ref ? `${field === 'project_id' ? ref.name : ref.path} (#${value})` : `#${value}`

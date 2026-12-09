@@ -80,7 +80,7 @@ function changeLabel(receipt: TaskReceipt, change: NonNullable<TaskReceipt['chan
   if (change.kind === 'series') return values.status === 'paused' ? 'Recurring Task Series paused'
     : values.status === 'ended' ? 'Recurring Task Series ended' : 'Recurring Task Series updated'
   if (values.status === 'completed' || 'completion' in values) return 'Task completed'
-  if (values.status === 'incomplete' || values.status === 'open') return 'Task reopened'
+  if (values.status === 'incomplete' || (values.completed_at === null && 'completion_precision' in values)) return 'Task reopened'
   return change.kind === 'subtask' ? 'Subtask updated' : 'Task updated'
 }
 
@@ -100,7 +100,9 @@ export function TaskResult({ result, proposal, onUndo, busy }: { result: TaskOpe
     <header><h4>{changes.length > 1 ? `${changes.length} changes saved together` : 'Saved'}</h4></header>
     {changes.map(change => {
       const values = change.approved_after_values
-      const shown = Object.entries(values).filter(([f]) => !['title', 'status', ...hidden].includes(f))
+      const created = Object.values(receipt.created ?? {}).includes(change.target_id)
+      const showStatus = values.status === 'in_progress' || (values.status === 'open' && !created && !('completed_at' in values))
+      const shown = Object.entries(values).filter(([f]) => f !== 'title' && !hidden.has(f) && (f !== 'status' || showStatus))
       return <div key={change.kind + ':' + change.target_id}>
         <p className="assistant-proposal-title">{String(values.title ?? target(change.target_id)?.title ?? `${taskKindLabel[change.kind]} #${change.target_id}`)}</p>
         <p role="status"><small>{changeLabel(receipt, change)}</small></p>

@@ -511,13 +511,15 @@ internal fun TaskResultCard(result: TaskOperationResult, onOpenTask: (Int) -> Un
                 }
                 val title = fields.optionalText("title") ?: target?.title ?: "$kindLabel #$id"
                 val created = (receipt["created"] as? JsonObject)?.values?.any { it.jsonPrimitive.intOrNull == id } == true
+                val savedStatus = fields.optionalText("status")
+                val showStatus = savedStatus == "in_progress" || (savedStatus == "open" && !created && "completed_at" !in fields)
                 if (index > 0) HorizontalDivider(color = TimeboxTheme.colors.hairline)
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     AssistantTaskTitle(title)
                     Text(when {
                         created -> "$kindLabel created"
                         fields.optionalText("status") == "completed" || "completion" in fields -> "$kindLabel completed"
-                        fields.optionalText("status") in setOf("incomplete", "open") -> "$kindLabel reopened"
+                        savedStatus == "incomplete" || (fields["completed_at"] == JsonNull && "completion_precision" in fields) -> "$kindLabel reopened"
                         fields.optionalText("status") == "paused" -> "$kindLabel paused"
                         fields.optionalText("status") == "ended" -> "$kindLabel ended"
                         fields.optionalText("state") == "trash" -> "$kindLabel moved to Trash"
@@ -532,8 +534,8 @@ internal fun TaskResultCard(result: TaskOperationResult, onOpenTask: (Int) -> Un
                     val compactCreation = created && target != null && matchedProposal?.creationOnly == true
                     val visible = if (compactCreation) creationVisibleFields(matchedProposal!!, target!!, fields) else emptySet()
                     fields.forEach { (field, value) ->
-                        if (field in setOf("title", "status", "completion_precision", "completion_local_date", "completion_timezone")) return@forEach
-                        if (details || if (compactCreation) field in visible else field in setOf("deadline", "ready_to_plan", "description", "checked", "completion", "completed_at", "parent_id", "position")) {
+                        if (field in setOf("title", "completion_precision", "completion_local_date", "completion_timezone") || (field == "status" && !showStatus)) return@forEach
+                        if (field in setOf("status", "quota_tracker_status") || details || if (compactCreation) field in visible else field in setOf("deadline", "ready_to_plan", "description", "checked", "completion", "completed_at", "parent_id", "position")) {
                             if (compactCreation && field == "description") {
                                 CreationDescription(target!!.after["description"])
                                 return@forEach
@@ -544,7 +546,7 @@ internal fun TaskResultCard(result: TaskOperationResult, onOpenTask: (Int) -> Un
                         }
                     }
                     if (compactCreation && details && "description" !in fields) Text("Description: None", style = TimeboxTheme.type.body)
-                    val otherFields = fields.keys - setOf("title", "status", "completion_precision", "completion_local_date", "completion_timezone", "deadline", "ready_to_plan", "description", "checked", "completion", "completed_at", "state", "parent_id", "position")
+                    val otherFields = fields.keys - setOf("title", "status", "quota_tracker_status", "completion_precision", "completion_local_date", "completion_timezone", "deadline", "ready_to_plan", "description", "checked", "completion", "completed_at", "state", "parent_id", "position")
                     if (!compactCreation && !details && otherFields.isNotEmpty()) Text("Also saved: ${otherFields.joinToString { taskFieldLabel(it) }}", style = TimeboxTheme.type.bodySmall)
                 }
                 if (details) Text("${taskFieldLabel(change.text("kind"))} #$id", style = TimeboxTheme.type.bodySmall)

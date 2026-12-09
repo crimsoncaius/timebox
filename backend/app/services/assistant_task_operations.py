@@ -274,10 +274,20 @@ def build_review(db, operations, anchor, now, zone):
         return series.review(db, operations, now, zone, settings, wire, digest)
     originals, states, guards, targets, effects, parents = {}, {}, {}, {}, {}, set()
     transitions, lifecycle_trees, subtask_trees, quota_counts = {}, set(), set(), {}
+    quota_statuses, quota_patches, periods = {}, {}, {}
     reference_guards = {}
     changes_subtask_positions = any(op["op"] == "move_subtask" for op in operations)
 
-    def saved(task_id, *, parent_id=None, for_completion=False, inactive=False):
+    def period_for(task_id, root_id):
+        if root_id not in periods:
+            periods[root_id] = db.scalar(select(RecurrenceOccurrence).where(RecurrenceOccurrence.task_id == root_id))
+        period = periods[root_id]
+        if period is None or period.suppressed:
+            raise ValueError("A saved recurrence period is required for recurring work")
+        guards[str(task_id)]["recurrence_period"] = [period.id, wire(period.cycle_start), wire(period.cycle_end), period.skipped]
+        return period
+
+    def saved(task_id, *, parent_id=None, allow_session=False, inactive=False):
         if task_id not in states:
             row = db.scalar(select(Task).options(defer(Task.description)).where(Task.id == task_id))
             if row is None:
@@ -289,18 +299,27 @@ def build_review(db, operations, anchor, now, zone):
         state = states[task_id]
         if state.get("removed") or (not inactive and (state["archived_at"] or state["deleted_at"])):
             raise ValueError("Target is inactive")
-        if state["recurrence_kind"] is not None or state["recurring_template_id"] is not None:
-            if not for_completion or state["recurrence_kind"] not in {"scheduled", "quota_session"}:
-                raise ValueError("Target must be ordinary saved work or a completable saved occurrence or session")
-            if state["recurrence_kind"] == "quota_session":
-                return task_id
+        kind = state["recurrence_kind"]
+        if kind == "quota_parent" and allow_session:
+            raise ValueError("A Quota Tracker is not an independently completable or editable Task")
+        if kind == "quota_session" and allow_session:
+            if state["parent_id"] is None:
+                raise ValueError("Session Task's Quota Tracker is unavailable")
+            period_for(task_id, state["parent_id"])
+            return task_id
+        if kind == "scheduled" and parent_id is None:
+            period_for(task_id, task_id)
+        elif kind == "checklist" and parent_id is not None:
+            guards[str(task_id)]["checklist_item_id"] = state["checklist_item_id"]
+        elif kind is not None or state["recurring_template_id"] is not None:
+            raise ValueError("Target must be ordinary saved work or supported individually saved recurring work")
         if state["parent_id"] != parent_id:
             raise ValueError("Target parent relationship does not match")
         return task_id
 
-    def target(value, *, parent_id=None, for_completion=False):
+    def target(value, *, parent_id=None, allow_session=False):
         if "id" in value:
-            return saved(value["id"], parent_id=parent_id, for_completion=for_completion)
+            return saved(value["id"], parent_id=parent_id, allow_session=allow_session)
         ref = value["ref"]
         if ref not in states or states[ref]["parent_id"] != parent_id:
             raise ValueError("Reference must name an earlier create of the expected kind")
@@ -349,6 +368,8 @@ def build_review(db, operations, anchor, now, zone):
         action = op["op"]
         if action in ordinary.LIFECYCLE_ACTIONS:
             key = saved(op["target"]["id"], inactive=True)
+            if action == "delete_task" and states[key]["recurrence_kind"] is not None:
+                raise ValueError("Permanently delete recurring work in Battle Plan")
             if action == "delete_task" and originals[key].deleted_at is None:
                 raise ValueError("Permanent deletion requires a Task already in Trash")
             if key in subtask_trees:
@@ -387,6 +408,8 @@ def build_review(db, operations, anchor, now, zone):
                 states[key]["deleted_at"] = now.isoformat()
             else:
                 destination = saved(op["destination_parent_id"])
+                if states[source]["recurrence_kind"] or states[destination]["recurrence_kind"]:
+                    raise ValueError("Recurring Subtasks cannot be moved with this proposal")
                 use_parent(destination, subtask=True)
                 require_open(destination)
                 guard_fields(destination, ("project_id",))
@@ -451,11 +474,13 @@ def build_review(db, operations, anchor, now, zone):
             states[key]["title"] = op["title"]
             entry["after"]["title"] = op["title"]
             continue
-        key = target(op["target"], for_completion=action in COMPLETION_ACTIONS)
+        key = target(op["target"], allow_session=action in COMPLETION_ACTIONS or action == "patch_task")
         kind = states[key].get("recurrence_kind")
         tracker_id = states[key]["parent_id"] if kind == "quota_session" else None
         use_parent(tracker_id or key)
         if action == "set_task_position":
+            if kind:
+                raise ValueError("Reordering recurring work changes its series. Use Recurring Tasks")
             require_open(key)
             guard_fields(key, ("position",))
             entry = review_fields(key, ("position",))
@@ -465,6 +490,23 @@ def build_review(db, operations, anchor, now, zone):
         if action == "patch_task":
             require_open(key)
             fields = op["set"]
+            if kind and "project_id" in fields and (tracker_id is not None or fields["project_id"] is not None):
+                raise ValueError("Recurring work cannot belong to a Project")
+            if tracker_id:
+                tracker = db.get(Task, tracker_id)
+                if tracker is None or tracker.recurrence_kind != "quota_parent" or tracker.archived_at or tracker.deleted_at:
+                    raise ValueError("Session Task's Quota Tracker is unavailable")
+                siblings = list(db.execute(select(Task.id, Task.status).where(
+                    Task.parent_id == tracker_id, Task.deleted_at.is_(None)).order_by(Task.id)))
+                guards[str(key)]["quota_patch"] = [tracker_id, wire(tracker.status), tracker.expected_sessions,
+                                                  [[sid, wire(status)] for sid, status in siblings]]
+                statuses = {sid: states.get(sid, {}).get("status", wire(status)) for sid, status in siblings}
+                before = quota_statuses.get(tracker_id, wire(tracker.status))
+                if before == "completed":
+                    raise ValueError("Completed Tasks and their Subtasks are read-only until reopen")
+                statuses[key] = fields.get("status", statuses[key])
+                quota_statuses[tracker_id] = "in_progress" if any(status != "open" for status in statuses.values()) else "open"
+                quota_patches.setdefault(tracker_id, (key, wire(tracker.status)))
             references(values(states[key], [name for name in fields if name in {"project_id", "task_type_id"}]))
             references(fields)
             guard_fields(key, field_names(fields))
@@ -510,10 +552,7 @@ def build_review(db, operations, anchor, now, zone):
             entry["after"].update(status="completed", completion=op.get("completion") or {"precision": "instant", "at": "confirmation"}, ready_to_plan=False, blocked=False, blocking_reason=None, reminder_at=None)
         if kind:
             root_id = tracker_id or key
-            period = db.scalar(select(RecurrenceOccurrence).where(RecurrenceOccurrence.task_id == root_id))
-            if period is None or period.suppressed:
-                raise ValueError("A saved recurrence period is required")
-            guards[str(key)]["recurrence_period"] = [period.id, wire(period.cycle_start), wire(period.cycle_end), period.skipped]
+            period = period_for(key, root_id)
             if action != "reopen_task":
                 instant = dt.datetime.fromisoformat(op["completion"]["instant"]) if action == "complete_at" else now
                 date = instant.astimezone(ZoneInfo(zone)).date()
@@ -538,7 +577,20 @@ def build_review(db, operations, anchor, now, zone):
                 before = quota_counts[tracker_id]
                 after = before + (-1 if action == "reopen_task" else 1)
                 quota_counts[tracker_id] = after
+                if 0 < (tracker.expected_sessions or 0) <= after:
+                    quota_statuses[tracker_id] = "completed"
+                else:
+                    other_sessions = db.execute(select(Task.id, Task.status).where(Task.parent_id == tracker_id,
+                        Task.deleted_at.is_(None)))
+                    quota_statuses[tracker_id] = "in_progress" if any(
+                        states.get(sid, {}).get("status", wire(status)) != "open" for sid, status in other_sessions) else "open"
                 effects[str(key)]["quota_progress"] = {"required": tracker.expected_sessions, "before": before, "after": after}
+    for tracker_id, (key, before) in quota_patches.items():
+        after = quota_statuses[tracker_id]
+        if before != after:
+            entry = targets[str(key)]
+            entry["before"]["quota_tracker_status"] = before
+            entry["after"]["quota_tracker_status"] = after
     if len(parents) > MAX_TASK_PARENTS:
         raise ValueError("Narrow to at most five parent Tasks")
     has_dates = any(op["op"] in {"complete_at", "complete_now"} or any(k in (op.get("set") or op) for k in ("deadline", "reminder_at")) for op in operations)

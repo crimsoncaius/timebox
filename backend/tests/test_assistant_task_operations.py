@@ -141,6 +141,9 @@ def test_description_private_full_review_and_oversize_before_referenced():
     {"op": "create_task", "ref": "p", "title": " "},
     {"op": "create_task", "ref": "p", "title": "x", "description": "長" * 8000},
     {"op": "patch_task", "target": {"id": 1}, "set": {"ready_to_plan": None}},
+    {"op": "patch_task", "target": {"id": 1}, "set": {"status": None}},
+    {"op": "patch_task", "target": {"id": 1}, "set": {"status": "completed"}},
+    {"op": "create_task", "ref": "p", "title": "x", "status": "blocked"},
     {"op": "patch_task", "target": {"id": 1}, "set": {"blocked": False, "blocking_reason": "why"}},
     {"op": "patch_task", "target": {"id": 1}, "set": {"subtasks": []}},
     {"op": "delete_task", "target": {"ref": "unconfirmed"}},
@@ -163,14 +166,40 @@ def test_subtasks_parent_completion_reopen_and_recurring_boundaries():
     with Session(get_engine()) as db:
         assert db.get(Task, cid).checked
         assert db.get(Task, cid).title == "Still checked"
-    for kind in ("scheduled", "quota_parent", "quota_session"):
+    for kind, message in {"scheduled": "saved recurrence period", "quota_parent": "Quota Tracker",
+                          "quota_session": "Quota Tracker is unavailable"}.items():
         rid = task(recurrence_kind=kind)
-        with pytest.raises(ValueError, match="ordinary"):
+        with pytest.raises(ValueError, match=message):
             draft([patch(rid, title="wrong")])
     with pytest.raises(ValueError, match="earlier create"):
         draft([{"op": "add_subtask", "parent": {"ref": "future"}, "ref": "c", "title": "x"}])
     with pytest.raises(ValueError, match="five"):
         draft([{"op": "create_task", "ref": str(i), "title": str(i)} for i in range(6)])
+
+
+def test_explicit_task_status_create_patch_guard_and_undo():
+    create = draft([{"op": "create_task", "ref": "p", "title": "Started", "status": "in_progress"}])
+    assert create["review_targets"][0]["after"]["status"] == "in_progress"
+    assert "status" in create["creation_fields"]["p"]
+    code, result = confirm(create)
+    assert code == 200, result
+    task_id = result["receipt"]["created"]["p"]
+    patch_proposal = draft([patch(task_id, status="open")])
+    row, = patch_proposal["review_targets"]
+    assert row["before"]["status"] == "in_progress" and row["after"]["status"] == "open"
+    with Session(get_engine()) as db:
+        task_row = db.get(Task, task_id)
+        task_row.status = TaskStatus.open
+        db.commit()
+    assert confirm(patch_proposal)[1]["status"] == "stale"
+
+    new_proposal = draft([patch(task_id, status="in_progress")])
+    code, result = confirm(new_proposal)
+    assert code == 200 and result["receipt"]["changes"][0]["approved_after_values"] == {"status": "in_progress"}
+    undo_id = result["receipt"]["undo"]["undo_operation_id"]
+    assert ops.undo(new_proposal["operation_id"], undo_id, str(uuid4()))[0] == 200
+    with Session(get_engine()) as db:
+        assert db.get(Task, task_id).status == TaskStatus.open
 
 
 def test_date_intents_earlier_completion_and_reopen_metadata():

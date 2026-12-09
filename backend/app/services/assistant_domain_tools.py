@@ -11,7 +11,11 @@ import json
 from langchain_core.tools import tool
 
 from app.services import assistant_domain_proposals as proposals
-from app.services.assistant_domain_proposals import ProposeHabitTicksArgs, ProposeSettingArgs, ProposeTimeGoalArgs
+from app.services.assistant_domain_proposals import (
+    ProposeHabitTicksArgs,
+    ProposeSettingArgs,
+    ProposeTimeGoalArgs,
+)
 from app.services.assistant_domain_reads import (
     ReadHabitsArgs,
     ReadSettingsArgs,
@@ -38,9 +42,12 @@ PROPOSAL_PROMPT = """
 Habit ticks: call propose_habit_ticks with template_id (plus item_id for a Checklist Item Habit) from read_habits,
 action tick or untick, and date as a DateIntent: {"kind":"absolute","date":"YYYY-MM-DD"}, {"kind":"day_offset","days":-1}
 for yesterday, or {"kind":"weekday","weekday":1,"week_offset":0} (Monday=1 to Sunday=7). Read habits first for IDs.
-Never tick future days. Backdated ticks record Task Completions dated that day.
-Habit ticks are the supported way to record Habit days of recurring series; the rule against writing recurring work
-applies to propose_task_changes, not to propose_habit_ticks.
+For a quota Habit, set count to the number of sessions to add (tick) or remove (untick) on that date. Count defaults
+to 1. "I did three sessions yesterday" is one tick entry with count 3. Use one entry per Habit and date and include
+all requested dates in one proposal. Scheduled and Checklist Item Habits use count 1.
+Never record future days. Backdated ticks record Task Completions dated that day.
+Use Habit ticks for Habit credit. If an ambiguous request to log an activity could mean either Habit credit or
+recorded time, clarify which the user wants before proposing either change.
 Time Goals: call propose_time_goal with action create (task_type_path, target_minutes, optional unit day/week/month,
 interval, start DateIntent), change_target (goal_id, target_minutes; it takes effect next period), replace (goal_id plus
 changed fields; the current goal ends today and a new one starts today) or delete (goal_id; removes its history, so
@@ -123,7 +130,7 @@ def proposal_tool(name, args_model, kind, description):
 READ_TOOLS = (read_habits_tool, read_time_goals_tool, read_settings_tool)
 PROPOSAL_TOOLS = (
     proposal_tool("propose_habit_ticks", ProposeHabitTicksArgs, "habit_ticks",
-                  "Propose ticking or unticking Habit days (series or Checklist Item Habits). The user must confirm."),
+                  "Propose ticking or unticking Habit days, including multiple quota sessions on one date. The user must confirm."),
     proposal_tool("propose_time_goal", ProposeTimeGoalArgs, "time_goal",
                   "Propose creating, retargeting, replacing or deleting one Time Goal. The user must confirm."),
     proposal_tool("propose_setting", ProposeSettingArgs, "setting",

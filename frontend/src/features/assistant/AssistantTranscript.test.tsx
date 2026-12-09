@@ -60,14 +60,14 @@ beforeEach(() => {
   vi.mocked(fetchVoid).mockResolvedValue(undefined)
 })
 
-it('negotiates activity and legacy plan support and renders a card-only Task answer', async () => {
+it('negotiates version 2 tracking and renders a card-only Task answer', async () => {
   vi.stubGlobal('fetch', vi.fn(reply(['started'], ['task_card', taskCard], ['future_event', { note: 'extra' }], ['completed'])))
   await view().send('What tasks can I plan?')
   expect(await screen.findByRole('heading', { name: 'Saved Tasks' })).toBeVisible()
   expect(screen.getByText('Ready to Plan')).toBeVisible()
   expect(screen.getByRole('link', { name: 'Open current Task Prepare slides' })).toHaveAttribute('href', '/battle-plan?task=7')
   expect(fetchJson).toHaveBeenCalledWith('/assistant/conversations', expect.objectContaining({
-    body: JSON.stringify({ capabilities: ['tracking_proposal_v1', 'activity_cards_v1', 'plan_card_v1', 'answer_reset_v1', 'planning_proposal_v1', 'domain_proposals_v1'] }),
+    body: JSON.stringify({ capabilities: ['tracking_proposal_v1', 'tracking_proposal_v2', 'activity_cards_v1', 'plan_card_v1', 'answer_reset_v1', 'planning_proposal_v1', 'domain_proposals_v1'] }),
   }))
   expect(screen.queryByRole('alert')).not.toBeInTheDocument()
 })

@@ -57,11 +57,19 @@ class HabitTickChange(BaseModel):
     item_id: int | None = Field(default=None, gt=0, description="Checklist Item Habit item_id; omit for the series itself.")
     date: DateIntent
     action: Literal["tick", "untick"]
+    count: int = Field(default=1, strict=True, ge=1, le=MAX_HABIT_CHANGES,
+                       description="Number of sessions to add or remove on this date for a quota Habit. Use 1 for other Habits.")
 
 
 class ProposeHabitTicksArgs(BaseModel):
     model_config = ConfigDict(extra="forbid")
     changes: list[HabitTickChange] = Field(min_length=1, max_length=MAX_HABIT_CHANGES)
+
+    @model_validator(mode="after")
+    def bound_total_changes(self):
+        if sum(change.count for change in self.changes) > MAX_HABIT_CHANGES:
+            raise ValueError(f"A proposal can add or remove at most {MAX_HABIT_CHANGES} Habit ticks or sessions in total.")
+        return self
 
 
 class ProposeTimeGoalArgs(BaseModel):
@@ -180,22 +188,23 @@ def habit_cell(db, settings, today, template_id, item_id, day):
     return habit, title, cell
 
 
-def habit_guard(change, cell):
+def habit_guard(change, habit, cell):
     return {"template_id": change["template_id"], "item_id": change["item_id"], "date": change["date"],
-            "state": cell.state, "count": cell.count}
+            "state": cell.state, "count": cell.count, "mode": habit.mode.value, "target": cell.target}
 
 
-def habit_transition(habit, item_id, title, cell, action, day, today):
-    if day > today:
-        raise ValueError(f"{title}: future days cannot be recorded.")
+def habit_transition(habit, title, cell, requested, day, today):
+    action, count = requested.action, requested.count
     if not cell.tickable:
         raise ValueError(f"{title}: {date_label(day)} has no recordable Habit Period ({OUTCOMES.get(cell.state, cell.state)}).")
     before = {"state": cell.state, "outcome": OUTCOMES.get(cell.state, cell.state), "count": cell.count}
-    if habit.mode.value == "quota" and item_id is None:
-        if action == "untick" and cell.count == 0:
-            raise ValueError(f"{title}: no session is recorded on {date_label(day)}.")
-        count = cell.count + (1 if action == "tick" else -1)
-        return before, {"count": count}, f"{title} · {date_label(day)}: sessions {cell.count} → {count}"
+    if habit.mode.value == "quota" and requested.item_id is None:
+        if action == "untick" and count > cell.count:
+            raise ValueError(f"{title} on {date_label(day)}: requested removals ({count}) exceed the recorded session count ({cell.count}).")
+        after_count = cell.count + (count if action == "tick" else -count)
+        return before, {"count": after_count}, f"{title} · {date_label(day)}: sessions {cell.count} → {after_count}"
+    if count != 1:
+        raise ValueError("Only quota Habits can add or remove more than one session per day.")
     if action == "tick":
         if cell.state == "met":
             raise ValueError(f"{title} is already Met on {date_label(day)}.")
@@ -224,22 +233,32 @@ def propose_habit_ticks(db, args: ProposeHabitTicksArgs, anchor, now):
         if day > today:
             raise ValueError("Future days cannot be recorded.")
         habit, title, cell = habit_cell(db, settings, today, requested.template_id, requested.item_id, day)
-        before, after, summary = habit_transition(habit, requested.item_id, title, cell, requested.action, day, today)
+        before, after, summary = habit_transition(habit, title, cell, requested, day, today)
         change = {"template_id": requested.template_id, "item_id": requested.item_id, "date": day.isoformat(),
-                  "date_label": date_label(day), "action": requested.action, "label": title,
+                  "date_label": date_label(day), "action": requested.action, "count": requested.count, "label": title,
                   "before": before, "after": after, "summary": summary}
         changes.append(change)
-        guards.append(habit_guard(change, cell))
+        guards.append(habit_guard(change, habit, cell))
         if requested.item_id is not None:
             notes.add("Checking a Checklist Item never completes its Task Occurrence or reverses a skip.")
         elif requested.action == "tick" and day < today:
             notes.add("A backdated tick records a Task Completion dated that day and can reverse a Skipped Task Occurrence.")
         elif requested.action == "tick":
-            notes.add("Ticking today completes today's Task Occurrence or Session Task, as in Battle Plan.")
-    ticks = sum(c["action"] == "tick" for c in changes)
-    title = (f"Tick {ticks} Habit day{'s' * (ticks != 1)}" if ticks == len(changes)
-             else f"Untick {len(changes)} Habit day{'s' * (len(changes) != 1)}" if ticks == 0
-             else f"Change {len(changes)} Habit days")
+            notes.add("Ticks for today complete Task Occurrences or Session Tasks as in Battle Plan.")
+    days = sum("state" in c["after"] for c in changes)
+    sessions = sum(c["count"] for c in changes if "count" in c["after"])
+    day_label = f"{days} Habit day{'s' if days != 1 else ''}"
+    session_label = f"{sessions} Habit session{'s' if sessions != 1 else ''}"
+    action = changes[0]["action"]
+    same_action = all(c["action"] == action for c in changes)
+    if not sessions:
+        verb = action.capitalize() if same_action else "Change"
+        title = f"{verb} {day_label}"
+    elif not days:
+        verb = {"tick": "Add", "untick": "Remove"}[action] if same_action else "Change"
+        title = f"{verb} {session_label}"
+    else:
+        title = f"Change {day_label} and {session_label}"
     review = {"title": title, "changes": changes, "notes": sorted(notes)}
     return review, {"today": today.isoformat(), "habits": guards}
 
@@ -251,19 +270,28 @@ def apply_habit_ticks(db, row, now):
         raise Stale("Today changed since this proposal was made.")
     for guard, change in zip(row.guards["habits"], row.review["changes"], strict=True):
         day = dt.date.fromisoformat(guard["date"])
+        template_id, item_id = guard["template_id"], guard["item_id"]
         try:
-            _, _, cell = habit_cell(db, settings, today, guard["template_id"], guard["item_id"], day)
+            habit, _, cell = habit_cell(db, settings, today, template_id, item_id, day)
         except ValueError as error:
             raise Stale(str(error)) from None
-        if (cell.state, cell.count) != (guard["state"], guard["count"]):
+        current = habit_guard(change, habit, cell)
+        if not cell.tickable or any(current[key] != value for key, value in guard.items()):
             raise Stale(f"{change['label']} changed on {change['date_label']}.")
-        if guard["item_id"] is not None:
-            habits.set_item_checked(db, guard["template_id"], guard["item_id"], day, change["action"] == "tick",
-                                    settings, today=today)
-        elif change["action"] == "tick":
-            habits.tick(db, guard["template_id"], day, settings, today=today, now=now)
-        else:
-            habits.untick(db, guard["template_id"], day, settings, today=today)
+        tick = change["action"] == "tick"
+        if item_id is not None:
+            habits.set_item_checked(db, template_id, item_id, day, tick, settings, today=today)
+            continue
+        # Pending proposals saved before counted ticks represent one write per Habit day.
+        for _ in range(change.get("count", 1)):
+            if tick:
+                habits.tick(db, template_id, day, settings, today=today, now=now)
+            else:
+                habits.untick(db, template_id, day, settings, today=today, match_daily_tracker=True)
+        if "count" in change["after"]:
+            _, _, updated = habit_cell(db, settings, today, template_id, item_id, day)
+            if updated.count != change["after"]["count"]:
+                raise ValueError(f"{change['label']} did not reach the reviewed session count on {change['date_label']}.")
     return {"changes": [c["summary"] for c in row.review["changes"]]}
 
 

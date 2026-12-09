@@ -121,6 +121,82 @@ def test_skipped_occurrence_requires_completion_within_its_period(client):
     assert result["receipt"]["effects"]["completion_instants"][0]["local_date"] == date.isoformat()
 
 
+def test_saved_occurrence_edit_and_subtask_undo_restore_overrides(client):
+    series = routine(client, checklist_titles=["Original item"])
+    with Session(get_engine()) as db:
+        root = db.scalar(select(Task).where(Task.recurring_template_id == series["id"],
+                         Task.recurrence_kind == "scheduled").order_by(Task.id))
+        root_id, child_id = root.id, root.subtasks[0].id
+        original_title, original_description, original_overrides = root.title, root.description, root.recurrence_overrides_json
+        child_overrides = root.subtasks[0].recurrence_overrides_json
+    with pytest.raises(ValueError, match="cannot belong to a Project"):
+        draft([patch(root_id, project_id=10)])
+    with pytest.raises(ValueError, match="changes its series"):
+        draft([action("set_task_position", root_id) | {"position": 3}])
+    parent = {"id": root_id}
+    proposal = draft([patch(root_id, title="One instance", description="Private replacement", status="in_progress"),
+        {"op": "rename_subtask", "parent_id": root_id, "subtask_id": child_id, "title": "Renamed instance item"},
+        {"op": "set_subtask_checked", "parent": parent, "target": {"id": child_id}, "checked": True},
+        {"op": "add_subtask", "parent": parent, "ref": "local", "title": "Local item"}])
+    assert "Private replacement" not in str(proposal)
+    code, result = confirm(proposal)
+    assert code == 200, result
+    local_id = result["receipt"]["created"]["local"]
+    with Session(get_engine()) as db:
+        root, child, local = [db.get(Task, i) for i in (root_id, child_id, local_id)]
+        assert (root.title, root.status) == ("One instance", TaskStatus.in_progress)
+        assert (child.title, child.checked) == ("Renamed instance item", True)
+        assert child.checklist_item_id and local.checklist_item_id is None
+        assert root.occurrence.structurally_protected
+        assert root.recurrence_overrides_json != original_overrides
+    assert undo(proposal, result["receipt"])[0] == 200
+    with Session(get_engine()) as db:
+        root, child, local = [db.get(Task, i) for i in (root_id, child_id, local_id)]
+        assert (root.title, root.description, root.status) == (original_title, original_description, TaskStatus.open)
+        assert root.recurrence_overrides_json == original_overrides
+        assert (child.title, child.checked, child.recurrence_overrides_json) == ("Original item", False, child_overrides)
+        assert local.deleted_at and root.occurrence.structurally_protected
+
+    removed = draft([{"op": "remove_subtask", "parent_id": root_id, "subtask_id": child_id}])
+    code, result = confirm(removed)
+    assert code == 200, result
+    assert undo(removed, result["receipt"])[0] == 200
+
+
+def test_occurrence_lifecycle_and_session_edit_follow_saved_task_rules(client):
+    scheduled = routine(client, checklist_titles=["First item"])
+    quota = routine(client, title="Quota", mode="quota", frequency="daily", quota_count=2)
+    with Session(get_engine()) as db:
+        occurrence = db.scalar(select(Task).where(Task.recurring_template_id == scheduled["id"],
+                             Task.recurrence_kind == "scheduled").order_by(Task.id))
+        root_id, child_id = occurrence.id, occurrence.subtasks[0].id
+        session = db.scalar(select(Task).where(Task.recurring_template_id == quota["id"],
+                          Task.recurrence_kind == "quota_session").order_by(Task.id))
+        session_id, tracker_id = session.id, session.parent_id
+    trash = draft([action("trash_task", root_id)])
+    assert trash["side_effects"][str(root_id)]["affected_subtask_ids"] == [child_id]
+    code, result = confirm(trash)
+    assert code == 200, result
+    assert read(mode="search", state="trash")["rows"][0]["id"] == root_id
+    assert confirm(draft([action("restore_task", root_id)]))[0] == 200
+    for kind in ("complete_now", "archive_task", "unarchive_task"):
+        assert confirm(draft([action(kind, root_id)]))[0] == 200
+
+    p = draft([patch(session_id, title="Named session", status="in_progress")])
+    target, = p["review_targets"]
+    assert target["kind"] == "session" and target["after"]["quota_tracker_status"] == "in_progress"
+    code, result = confirm(p)
+    assert code == 200, result
+    with Session(get_engine()) as db:
+        assert db.get(Task, session_id).title == "Named session"
+        assert db.get(Task, tracker_id).status == TaskStatus.in_progress
+    assert undo(p, result["receipt"])[0] == 200
+    with Session(get_engine()) as db:
+        assert db.get(Task, tracker_id).status == TaskStatus.open
+    with pytest.raises(ValueError, match="Quota Tracker"):
+        draft([patch(tracker_id, status="in_progress")])
+
+
 def test_lifecycle_reads_and_undo_use_current_children():
     root = task(status=TaskStatus.completed, completed_at=utc_now())
     child = task(parent_id=root)

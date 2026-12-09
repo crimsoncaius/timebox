@@ -59,12 +59,13 @@ def _clear_implicit_occurrence_ready(db: Session, task: Task) -> None:
             candidate.ready_to_plan = False
 
 
-def _close_expired_occurrences(db: Session, today: dt.date) -> None:
+def _close_expired_occurrences(db: Session, today: dt.date, template_id: int | None = None) -> None:
     rows = db.execute(
         select(RecurrenceOccurrence, RecurringTemplate, Task)
         .join(RecurringTemplate, RecurringTemplate.id == RecurrenceOccurrence.template_id)
         .join(Task, Task.id == RecurrenceOccurrence.task_id)
         .where(
+            RecurrenceOccurrence.template_id == template_id if template_id is not None else True,
             RecurrenceOccurrence.cycle_end < today,
             RecurrenceOccurrence.skipped.is_(False),
             Task.deleted_at.is_(None),
@@ -92,6 +93,7 @@ def _set_period_availability(
     today: dt.date,
     *,
     planning_date: dt.date | None = None,
+    template_id: int | None = None,
 ) -> None:
     rows = db.execute(
         select(RecurrenceOccurrence, Task, RecurringTemplate)
@@ -99,6 +101,7 @@ def _set_period_availability(
         .join(RecurringTemplate, RecurringTemplate.id == RecurrenceOccurrence.template_id)
         .where(
             RecurrenceOccurrence.template_id.is_not(None),
+            RecurrenceOccurrence.template_id == template_id if template_id is not None else True,
             RecurrenceOccurrence.skipped.is_(False),
             Task.deleted_at.is_(None),
             Task.archived_at.is_(None),
@@ -178,6 +181,8 @@ def _materialize_preplanning(
     updated_block_ids = day_service.try_update_generated_planned_blocks(
         db, planned_updates
     )
+    if planned_updates:
+        db.flush()
     for slot in applicable_slots:
         existing = by_key.get(slot.slot_key)
         if existing is not None:
@@ -423,9 +428,12 @@ def _rebuild_unprotected_subtasks(
             ))
 
 
-def _derive_quota_parents(db: Session) -> None:
+def _derive_quota_parents(db: Session, template_id: int | None = None) -> None:
     parents = list(db.execute(
-        select(Task).where(Task.recurrence_kind == "quota_parent", Task.deleted_at.is_(None))
+        select(Task).where(
+            Task.recurrence_kind == "quota_parent", Task.deleted_at.is_(None),
+            Task.recurring_template_id == template_id if template_id is not None else True,
+        )
     ).scalars())
     for parent in parents:
         children = list(db.execute(select(Task).where(Task.parent_id == parent.id)).scalars())
@@ -463,16 +471,22 @@ def synchronize(
     *,
     today: dt.date | None = None,
     planning_date: dt.date | None = None,
+    template_id: int | None = None,
+    commit: bool = True,
 ) -> None:
     settings = reporting_settings(db, settings)
     today = today or today_in_tz(settings.app_timezone)
     templates = list(db.execute(
         select(RecurringTemplate)
-        .where(RecurringTemplate.status == RecurrenceStatus.active)
+        .where(
+            RecurringTemplate.status == RecurrenceStatus.active,
+            RecurringTemplate.id == template_id if template_id is not None else True,
+        )
         .options(
             selectinload(RecurringTemplate.checklist_items),
             selectinload(RecurringTemplate.preplanning_slots),
         )
+        .execution_options(populate_existing=template_id is not None)
     ).scalars().unique())
     horizon = max(today + dt.timedelta(days=LEAD_DAYS), planning_date or today)
     for template in templates:
@@ -485,7 +499,9 @@ def synchronize(
                 window,
                 preplanning_eligible=window.end >= today,
             )
-    _close_expired_occurrences(db, today)
-    _set_period_availability(db, today, planning_date=planning_date)
-    _derive_quota_parents(db)
-    db.commit()
+    _close_expired_occurrences(db, today, template_id)
+    if not commit:
+        db.flush()
+    _set_period_availability(db, today, planning_date=planning_date, template_id=template_id)
+    _derive_quota_parents(db, template_id)
+    db.commit() if commit else db.flush()

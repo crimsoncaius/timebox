@@ -55,6 +55,65 @@ def connect(db):
     db.flush()
 
 
+def test_commit_plan_reviews_every_ready_task_and_confirms_atomically(client):
+    with Session(get_engine()) as db:
+        writing = TaskType(name="writing")
+        db.add(writing)
+        db.flush()
+        first = Task(title="Draft", ready_to_plan=True, task_type_id=writing.id)
+        second = Task(title="Review", ready_to_plan=True)
+        db.add_all([first, second])
+        db.commit()
+        first_id, second_id = first.id, second.id
+    placements = [
+        dict(date=DAY, task_id=first_id, start_minute=540, end_minute=600),
+        dict(date={"kind": "day_offset", "days": 2}, task_id=second_id, start_minute=600, end_minute=630),
+    ]
+    command = dict(action="commit_plan", placements=placements)
+    draft = stage(command, completed=False)
+    assert draft["title"] == "Schedule 2 Tasks"
+    assert "Draft" in draft["details"][0] and "writing" in draft["details"][0]
+    assert "Review" in draft["details"][1] and "unspecified" in draft["details"][1]
+    assert confirm(client, draft)["status"] == "draft"
+    with Session(get_engine()) as db:
+        assert db.scalar(select(Day)) is None
+        assert db.scalar(select(TaskType).where(TaskType.name == "unspecified")) is None
+        db.get(Task, second_id).ready_to_plan = False
+        db.commit()
+    assistant_storage.capture(draft["originating_run_id"], "", {}, [], "completed")
+    assert confirm(client, draft)["status"] == "stale"
+    with Session(get_engine()) as db:
+        assert db.scalar(select(TimeBlock)) is None
+        assert db.get(Task, first_id).ready_to_plan
+        db.get(Task, second_id).ready_to_plan = True
+        db.commit()
+    with pytest.raises(ValueError, match="overlap"):
+        stage(dict(action="commit_plan", placements=[
+            placements[0], placements[1] | {"date": DAY, "start_minute": 570},
+        ]))
+    proposal = stage(command)
+    outcome = confirm(client, proposal)
+    assert outcome["status"] == "applied"
+    assert confirm(client, proposal) == outcome
+    with Session(get_engine()) as db:
+        blocks = db.scalars(select(TimeBlock).order_by(TimeBlock.id)).all()
+        assert [(b.task_id, b.day.date, b.task_type.name) for b in blocks] == [
+            (first_id, NOW.date() + dt.timedelta(days=1), "writing"),
+            (second_id, NOW.date() + dt.timedelta(days=2), "unspecified"),
+        ]
+        assert not any(b.task.ready_to_plan for b in blocks)
+        category = TaskType(name="reading")
+        db.add(category)
+        db.commit()
+        block_id, type_id = blocks[0].id, category.id
+    edit = stage(dict(action="edit_planned_block", block_id=block_id, task_type_id=type_id))
+    assert "New Task Type · reading" in edit["details"]
+    assert confirm(client, edit)["status"] == "applied"
+    with Session(get_engine()) as db:
+        assert db.get(TimeBlock, block_id).task_type_id == type_id
+        assert db.get(Task, first_id).task_type.name == "writing"
+
+
 def test_planned_lifecycle_uses_existing_validation_privacy_and_ready_to_plan(client):
     with Session(get_engine()) as db:
         category = TaskType(name="writing")

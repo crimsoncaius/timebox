@@ -27,7 +27,9 @@ TEXT_LIMIT = 2000
 
 class ReadWhen(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    period: Literal["today", "yesterday", "this_week", "last_week", "this_month", "last_month", "last_n_days"] | None = None
+    period: Literal[
+        "today", "yesterday", "tomorrow", "this_week", "last_week", "this_month", "last_month", "last_n_days"
+    ] | None = None
     start: dt.date | None = None
     end: dt.date | None = None
     n: int | None = Field(default=None, ge=1, le=3660)
@@ -50,7 +52,9 @@ def resolve_when(value, today):
     weekdays = selection.weekdays if selection else None
     monday = today - dt.timedelta(days=today.weekday())
     month = today.replace(day=1)
+    tomorrow = today + dt.timedelta(days=1)
     named = {"today": (today, today), "yesterday": (today-dt.timedelta(days=1), today-dt.timedelta(days=1)),
+             "tomorrow": (tomorrow, tomorrow),
              "this_week": (monday, monday+dt.timedelta(days=6)),
              "last_week": (monday-dt.timedelta(days=7), monday-dt.timedelta(days=1)),
              "this_month": (month, (month+dt.timedelta(days=32)).replace(day=1)-dt.timedelta(days=1)),

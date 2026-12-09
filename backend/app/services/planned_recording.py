@@ -26,11 +26,16 @@ def lock(db):
     return db.get(ActivityState, 1, populate_existing=True)
 
 
-def rows(db, start, end):
-    return list(db.scalars(select(TimeBlock).where(
+def overlapping_actuals(start, end):
+    """Definitive Actual Blocks intersecting [start, end), including an open block."""
+    return select(TimeBlock).where(
         TimeBlock.lane == BlockLane.actual, TimeBlock.start_at < end,
         (TimeBlock.end_at.is_(None)) | (TimeBlock.end_at > start),
-    ).order_by(TimeBlock.start_at, TimeBlock.id).with_for_update(of=TimeBlock)))
+    ).order_by(TimeBlock.start_at, TimeBlock.id)
+
+
+def rows(db, start, end):
+    return list(db.scalars(overlapping_actuals(start, end).with_for_update(of=TimeBlock)))
 
 
 def facts(row):

@@ -63,6 +63,7 @@ Target = IdTarget | RefTarget
 
 class Patch(Strict):
     title: str | None = Field(default=None, min_length=1, max_length=500)
+    status: Literal["open", "in_progress"] | None = None
     description: str | None = Field(default=None, max_length=MAX_DESCRIPTION_CHARACTERS)
     project_id: SavedId | None = None
     task_type_id: SavedId | None = None
@@ -76,7 +77,7 @@ class Patch(Strict):
 
     @model_validator(mode="after")
     def valid_fields(self):
-        for name in ("title", "blocked", "ready_to_plan"):
+        for name in ("title", "status", "blocked", "ready_to_plan"):
             if name in self.model_fields_set and getattr(self, name) is None:
                 raise ValueError(name + " cannot be null")
         if self.title is not None and not self.title.strip():
@@ -216,7 +217,7 @@ class SeriesPatchFields(Strict):
             if getattr(self, name) is None:
                 raise ValueError(name + " cannot be null")
         for value in (self.start_date, self.end_date):
-            if value is not None:
+            if isinstance(value, str):
                 dt.date.fromisoformat(value)
         if self.checklist_titles and any(not title.strip() for title in self.checklist_titles):
             raise ValueError("Checklist Item titles must not be blank")
@@ -227,6 +228,72 @@ class PatchSeries(Strict):
     op: Literal["patch_series"]
     series_id: SavedId
     set: SeriesPatchFields
+
+
+class SeriesRule(Strict):
+    mode: Literal["scheduled", "quota"]
+    frequency: Literal["daily", "weekly", "monthly"]
+    start_date: DateIntent
+    interval: int = Field(default=1, ge=1, le=365)
+    weekdays: list[Annotated[int, Field(ge=0, le=6)]] = Field(default_factory=list, max_length=7)
+    month_day: int | None = Field(default=None, ge=1, le=31)
+    quota_count: int | None = Field(default=None, ge=1, le=100)
+    end_date: DateIntent | None = None
+    cycle_limit: int | None = Field(default=None, ge=1, le=10000)
+
+
+class SeriesDetails(Strict):
+    description: str = Field(default="", max_length=MAX_DESCRIPTION_CHARACTERS)
+    task_type_id: SavedId | None = None
+    urgency: Literal["low", "medium", "high"] | None = None
+    importance: Literal["low", "medium", "high"] | None = None
+    track_as_habit: bool = False
+
+    @field_validator("description")
+    @classmethod
+    def description_size(cls, value):
+        if len(value.encode("utf-8")) > MAX_DESCRIPTION_BYTES:
+            raise ValueError("Description exceeds the byte limit")
+        return value
+
+
+class SeriesCreateOptions(SeriesDetails):
+    checklist_titles: list[Annotated[str, Field(min_length=1, max_length=500)]] = Field(default_factory=list)
+    keep_unfinished_overdue: bool = False
+    preplanning_mode: Literal["none", "ready_to_plan", "planned_time"] = "none"
+    preplanning_schedule: SeriesSchedule | None = None
+
+
+class CreateSeries(Strict):
+    action: Literal["create_series"]
+    title: str = Field(min_length=1, max_length=500)
+    rule: SeriesRule
+    options: SeriesCreateOptions = Field(default_factory=SeriesCreateOptions)
+
+    _title = field_validator("title")(AddSubtask.title_valid.__func__)
+
+
+class EditSeriesFields(SeriesPatchFields, SeriesDetails):
+    title: str | None = Field(default=None, min_length=1, max_length=500)
+    start_date: DateIntent | None = None
+    end_date: DateIntent | None = None
+    habit_checklist_item_ids: list[SavedId] = Field(default_factory=list)
+
+    @field_validator("title")
+    @classmethod
+    def title_valid(cls, value):
+        return AddSubtask.title_valid(value or "")
+
+
+class EditSeries(Strict):
+    action: Literal["patch_series"]
+    series_id: SavedId
+    set: EditSeriesFields
+
+
+class ResumeSeries(Strict):
+    action: Literal["resume_series"]
+    series_id: SavedId
 
 
 Operation = Annotated[

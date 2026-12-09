@@ -11,11 +11,14 @@ from sqlalchemy import select
 
 from app.models.task_type import TaskType
 from app.models.time_block import BlockLane, TimeBlock
+from app.schemas.day import PlanningPlacementCreate
 from app.schemas.time_block import PlannedBlockCreate, TimeBlockPatch
 from app.services import day_service as day
 from app.services import google_calendar as calendar
 from app.services import planned_intervals as plans
+from app.services import task_type_service
 from app.services.assistant_change_review import ChangeReview
+from app.services.assistant_limits import MAX_TASK_OPERATIONS
 from app.services.assistant_task_intents import DateIntent, resolve_date
 from app.services.assistant_tasks import SavedId, Strict
 from app.services.task_type_service import UNSPECIFIED_TASK_TYPE
@@ -36,6 +39,19 @@ class CreatePlannedBlock(Strict):
     note: SupportingNote | None = None
 
 
+class ReadyPlacement(Strict):
+    date: DateIntent
+    task_id: SavedId
+    start_minute: Minute
+    end_minute: Minute
+    task_type_id: SavedId | None = None
+
+
+class CommitPlan(Strict):
+    action: Literal["commit_plan"]
+    placements: list[ReadyPlacement] = Field(min_length=1, max_length=MAX_TASK_OPERATIONS)
+
+
 class EditPlannedBlock(Strict):
     action: Literal["edit_planned_block"]
     block_id: SavedId
@@ -44,14 +60,15 @@ class EditPlannedBlock(Strict):
     end_minute: Minute | None = None
     name: BlockName | None = None
     task_id: SavedId | None = None
+    task_type_id: SavedId | None = None
     note: SupportingNote | None = None
     append_note: SupportingNote | None = None
 
     @model_validator(mode="after")
     def validate_changes(self):
         changed = self.model_fields_set - {"action", "block_id"}
-        if not changed or any(getattr(self, key) is None for key in changed & {"date", "start_minute", "end_minute"}):
-            raise ValueError("Provide changed fields and use positive intervals")
+        if not changed or any(getattr(self, key) is None for key in changed & {"date", "start_minute", "end_minute", "task_type_id"}):
+            raise ValueError("Provide changed fields, positive intervals and an existing Task Type when reclassifying")
         if "append_note" in changed and (not (self.append_note or "").strip() or "note" in changed):
             raise ValueError("Provide text to append or replace the Supporting Note")
         return self
@@ -77,6 +94,8 @@ class DeletePlannedBlock(Strict):
 
 def canonical(intent, anchor, zone):
     command = intent.model_dump(exclude_unset=True, exclude_none=isinstance(intent, MovePlannedBlock))
+    for placement in command.get("placements", []):
+        placement["date"] = resolve_date(placement["date"], anchor, zone).isoformat()
     if command.get("date") is not None:
         command["date"] = resolve_date(command["date"], anchor, zone).isoformat()
     return command
@@ -116,6 +135,27 @@ def local_minute(date, minute, timezone):
     return candidate
 
 
+def prepare_commit_plan(db, command, *, apply=False):
+    placements = [PlanningPlacementCreate.model_validate(row) for row in command["placements"]]
+    if apply:
+        day.commit_planning_session(db, placements)
+        return
+    zone = plans.zone_name(db)
+    timezone = ZoneInfo(zone)
+    details, guard = [], []
+    for placement, task, task_type in day.preview_planning_session(db, placements):
+        start = local_minute(placement.date, placement.start_minute, timezone)
+        end = local_minute(placement.date, placement.end_minute, timezone)
+        type_name = task_type.name if task_type else UNSPECIFIED_TASK_TYPE
+        title = f"{task.title} ({task.project.name})" if task.project else task.title
+        details.append(f"{title} · {span(start, end, zone)} · {type_name}")
+        guard.append([task_facts(task), task.project_id, task_type.id if task_type else None])
+    count = len(placements)
+    details.append(f"{'This Task leaves' if count == 1 else 'These Tasks leave'} Ready to Plan.")
+    return ChangeReview(f"Schedule {count} {'Task' if count == 1 else 'Tasks'}", details, "Save plan",
+                        [zone, guard, details])
+
+
 def prepare(db, command, now, *, apply=False):
     action = command["action"]
     zone = plans.zone_name(db)
@@ -129,7 +169,7 @@ def prepare(db, command, now, *, apply=False):
         block_name = block_title(block)
         source = calendar.linked(db, block.id)
         old_a, old_b = plans.interval(block, zone)
-        actuals = correspondence(db, block.id) if action == "delete_planned_block" or "task_id" in data else []
+        actuals = correspondence(db, block.id) if action == "delete_planned_block" or {"task_id", "task_type_id"} & data.keys() else []
         source_state = None
         future_import = source is not None and old_a > now and not source.data.get("frozen")
         if source is not None:
@@ -207,6 +247,13 @@ def prepare(db, command, now, *, apply=False):
 
     if block:
         body = TimeBlockPatch(date=date, **data) if "date" in command and not exact else TimeBlockPatch(**data)
+        type_changed = False
+        if "task_type_id" in data:
+            task_type = task_type_service.get_task_type(db, body.task_type_id)
+            if task_type is None:
+                raise ValueError("Choose an existing Task Type")
+            type_changed = task_type.id != block.task_type_id
+            current.append(task_type.id)
         title = f"{'Move' if action == 'move_planned_block' else 'Edit'} Planned Block {block_name}"
         details = [span(a, b, zone)]
         if timing_changed:
@@ -217,8 +264,10 @@ def prepare(db, command, now, *, apply=False):
             details.append(f"Link to {task.title}." if task else "Remove the Task link.")
             if task and task.ready_to_plan:
                 details.append("The Task will leave Ready to Plan.")
-            if actuals and block.task_id != body.task_id:
-                details.append(f"This detaches {len(actuals)} linked Actual Blocks and keeps their recorded time.")
+        if "task_type_id" in data:
+            details.append(f"New Task Type · {task_type.name}")
+        if actuals and (type_changed or (task_changed and block.task_id != body.task_id)):
+            details.append(f"This detaches {len(actuals)} linked Actual Blocks and keeps their recorded time.")
         if apply:
             day.patch_time_block(db, block.day, block.id, body, exact_interval=(a, b) if exact and timing_changed else None)
     else:

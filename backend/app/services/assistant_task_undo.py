@@ -44,7 +44,7 @@ def capture(db, operations, *, field_names, flags, completed_fields, wire):
             return None
         if action == "patch_task":
             names = field_names(op["set"])
-            track(task_id, names)
+            track(task_id, {*names, "recurrence_overrides_json"})
             if task_id is not None and "project_id" in names:
                 cascade(task_id, {"project_id"})
         elif action in ordinary.LIFECYCLE_ACTIONS:
@@ -64,7 +64,7 @@ def capture(db, operations, *, field_names, flags, completed_fields, wire):
             if action == "move_subtask":
                 track(op["destination_parent_id"])
                 parents.update((op["parent_id"], op["destination_parent_id"]))
-            names = {"rename_subtask": {"title"}, "remove_subtask": {"deleted_at", *CLAIM_FIELDS},
+            names = {"rename_subtask": {"title", "recurrence_overrides_json"}, "remove_subtask": {"deleted_at", *CLAIM_FIELDS},
                      "move_subtask": {"parent_id", "project_id", "position"}}
             track(op["subtask_id"], names[action])
         elif action == "complete_now":

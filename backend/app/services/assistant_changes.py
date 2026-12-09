@@ -20,6 +20,7 @@ from app.models.assistant_change import AssistantChange
 from app.services import (
     assistant_calendar,
     assistant_plan_changes,
+    assistant_series_changes,
     assistant_taxonomy_changes,
     google_calendar,
     google_calendar_move,
@@ -35,7 +36,8 @@ EVENT = "planning_proposal"
 
 PlannedIntent = (
     assistant_plan_changes.CreatePlannedBlock | assistant_plan_changes.EditPlannedBlock |
-    assistant_plan_changes.MovePlannedBlock | assistant_plan_changes.DeletePlannedBlock
+    assistant_plan_changes.MovePlannedBlock | assistant_plan_changes.DeletePlannedBlock |
+    assistant_plan_changes.CommitPlan
 )
 CalendarIntent = assistant_calendar.RefreshCalendar | assistant_calendar.ResolveCalendarConflict
 TaxonomyIntent = (
@@ -46,10 +48,15 @@ TaxonomyIntent = (
 
 
 class ProposePlanningChangeArgs(Strict):
-    change: Annotated[PlannedIntent | CalendarIntent | TaxonomyIntent, Field(discriminator="action")]
+    change: Annotated[
+        PlannedIntent | CalendarIntent | TaxonomyIntent | assistant_series_changes.SeriesIntent,
+        Field(discriminator="action"),
+    ]
 
 
 def canonical(intent, anchor, zone):
+    if isinstance(intent, assistant_series_changes.SeriesIntent):
+        return assistant_series_changes.canonical(intent, anchor, zone)
     if isinstance(intent, PlannedIntent):
         return assistant_plan_changes.canonical(intent, anchor, zone)
     if isinstance(intent, CalendarIntent):
@@ -59,6 +66,10 @@ def canonical(intent, anchor, zone):
 
 def prepare(db, command, now, *, apply=False):
     action = command["action"]
+    if action in assistant_series_changes.PLANNING_ACTIONS:
+        return assistant_series_changes.prepare(db, command, now, apply=apply)
+    if action == "commit_plan":
+        return assistant_plan_changes.prepare_commit_plan(db, command, apply=apply)
     if action.endswith("_planned_block"):
         return assistant_plan_changes.prepare(db, command, now, apply=apply)
     if action in {"refresh_calendar", "resolve_calendar_conflict"}:
