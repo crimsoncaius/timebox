@@ -43,6 +43,7 @@ class QuickRequest(BaseModel):
     reference_at: AwareDatetime | None = None
     attempt_id: UUID | None = None
     device_id: UUID | None = None
+    allow_assistant: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 async def interpret(body: QuickRequest):
@@ -80,8 +81,10 @@ async def _interpret(body: QuickRequest):
         current = {"task_type": types[body.current.task_type_id], "block_name": body.current.name, "end": None}
     recent = dict.fromkeys(row.task_type.name for row in sorted(snapshot.records, key=lambda row: row.start_at, reverse=True))
     state = {"timezone": snapshot.reporting_timezone, "task_types": list(types.values()),
-             "recent_types": list(recent), "blocks": [current] if current else []}
+             "recent_types": list(recent), "blocks": [current] if current else [],
+             "allow_assistant": body.allow_assistant}
     decision, usage, validation = await language.interpret_workflow(state, body.message, reference)
+    assistant = body.allow_assistant and validation.get("choice") == "assistant"
     task_type_id = next((i for i, name in types.items() if name == decision.task_type), None)
     end = validation.get("effective_end")
     result = {"request_id": str(body.request_id), "question": body.message, "source": body.source,
@@ -92,6 +95,9 @@ async def _interpret(body: QuickRequest):
               "timezone": snapshot.reporting_timezone, "timing": validation.get("timing"),
               "message": validation.get("rejection") or ("Ready to record." if decision.action else "No tracking change requested." if validation.get("choice") == "no_change" else "Please describe one activity to track."),
               "usage": usage}
+    if assistant:
+        result.update(action=None, task_type_id=None, effective_at=None, effective_end=None,
+                      block_name=None, assistant=True, message="Continue in Assistant.")
     with Session(get_engine()) as db:
         activity_service._lock(db)
         existing = db.scalar(select(AssistantAttempt).where(AssistantAttempt.run_id == str(body.request_id)))
@@ -99,7 +105,7 @@ async def _interpret(body: QuickRequest):
             if existing.tracking_mode != "quick" or existing.context_inputs["request"] != request:
                 raise HTTPException(409, "Request ID already used.")
             return {**existing.context_inputs["result"], "retry_window_seconds": retry_window_seconds()}
-        task = linked_task(db, body.message, task_type_id, instant(end) if end else None)
+        task = None if assistant else linked_task(db, body.message, task_type_id, instant(end) if end else None)
         result.update(task_id=task.id if task else None, task=LinkedTaskRead.model_validate(task).model_dump(mode="json") if task else None)
         conversation = str(uuid4())
         db.add(AssistantConversation(id=conversation, capabilities=["quick_tracking_v1"], closed_at=received))

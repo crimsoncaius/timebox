@@ -5,10 +5,10 @@ import datetime
 import json
 import time
 from contextlib import suppress
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Body, HTTPException, Request
+from fastapi import APIRouter, Body, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from langchain_core.messages import HumanMessage, SystemMessage
 from opentelemetry import trace
@@ -28,12 +28,12 @@ from app.services import (
     quick_tracking_failures,
 )
 from app.services.assistant_agent import MODEL, agent_events, task_read_context
+from app.services.assistant_domain_reads import DeviceSettings
 from app.services.assistant_limits import (
     MAX_CARDS,
     RESPONSE_TIMEOUT,
     TASK_READ_TIMEOUT,
 )
-from app.services.assistant_domain_reads import DeviceSettings
 from app.services.assistant_plan import reporting_timezone
 from app.services.assistant_presentation import text_schedule, validate_snapshot
 from app.services.assistant_sessions import conversations
@@ -47,9 +47,12 @@ router.include_router(assistant_planning.router)
 router.include_router(assistant_history.router)
 
 @router.post("/quick-tracking")
-async def quick_track(body: quick_tracking.QuickRequest):
+async def quick_track(body: quick_tracking.QuickRequest,
+                      allow_assistant: Annotated[bool, Header(alias="X-Timebox-Voice-Assistant")] = False):
     try:
         quick_tracking_failures.capture_request(body)
+        if allow_assistant:
+            body = body.model_copy(update={"allow_assistant": True})
         return await quick_tracking.interpret(body)
     except Exception as error:
         with suppress(Exception):

@@ -71,6 +71,7 @@ class TimeboxApplication : Application() {
     /** Assistant ↔ Day: prefilled tracking sheets, their results, and View in Day landings. */
     val trackingHandoff by lazy { com.timebox.android.ui.day.TrackingHandoff() }
     val reviewRequested = kotlinx.coroutines.flow.MutableStateFlow(false)
+    internal val assistantVoiceRequests = kotlinx.coroutines.flow.MutableStateFlow(emptyList<com.timebox.android.quicktracking.VoiceAssistantRequest>())
     val quickTracking by lazy { com.timebox.android.quicktracking.QuickTrackingController(this, repository, activityRepository) }
     val quickSpeech by lazy { com.timebox.android.quicktracking.QuickTrackingSpeech(this, quickTracking) }
     val checkIns by lazy { com.timebox.android.checkin.AndroidCheckIns(this, activityRepository) }

@@ -11,7 +11,7 @@ def words(text):
     return " ".join(re.findall(r"[^\W_]+", text.casefold()))
 
 
-def ranked_types(state, message):
+def ranked_types(state, message, *, limit=252):
     request = f" {words(message)} "
     request_words = set(request.split())
     recent = {name: -index for index, name in enumerate(state.get("recent_types", ()), start=1)}
@@ -25,7 +25,7 @@ def ranked_types(state, message):
                 phrase_match, len(set(phrase.split()) & request_words), recent.get(path, -len(recent) - 1))
 
     # ponytail: lexical ranking with recent use as a tie breaker. Revisit semantic retrieval if large catalogs miss synonyms.
-    return sorted(sorted(state["task_types"], key=str.casefold), key=rank, reverse=True)[:252]
+    return sorted(sorted(state["task_types"], key=str.casefold), key=rank, reverse=True)[:limit]
 
 
 QUOTED_BLOCK_NAME = re.compile(r'\b(?:named|called|block name(?: is)?)\s*:?\s*(?:"([^"\n]+)"|“([^”\n]+)”)', re.IGNORECASE)

@@ -75,7 +75,10 @@ class HttpAssistantTransport(
     private val quickClient = client.newBuilder().readTimeout(115, TimeUnit.SECONDS).callTimeout(120, TimeUnit.SECONDS).build()
 
     override suspend fun interpretQuick(body: JsonObject): com.timebox.android.data.QuickInterpretation = kotlinx.coroutines.withContext(Dispatchers.IO) {
-        execute(request("quick-tracking", body = body), quickClient).use {
+        val request = request("quick-tracking", body = JsonObject(body - "allow_assistant")).newBuilder().apply {
+            if (body["allow_assistant"]?.jsonPrimitive?.booleanOrNull == true) header("X-Timebox-Voice-Assistant", "true")
+        }
+        execute(request.build(), quickClient).use {
             check(it)
             ApiFactory.json.decodeFromString<com.timebox.android.data.QuickInterpretation>(it.body!!.string())
         }

@@ -37,6 +37,7 @@ import com.timebox.android.ui.theme.TimeboxTheme
 import java.time.LocalDate
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.update
 
 @Composable
 fun AssistantScreen(
@@ -70,6 +71,19 @@ fun AssistantScreen(
     val composerFocus = remember { FocusRequester() }
     val colors = TimeboxTheme.colors
     var follow by rememberSaveable { mutableStateOf(true) }
+    val voiceRequests by application.assistantVoiceRequests.collectAsState()
+    val voiceRequest = voiceRequests.firstOrNull()
+    val lifecycleState by lifecycleOwner.lifecycle.currentStateFlow.collectAsState()
+    LaunchedEffect(voiceRequest, state.canSendMessage, lifecycleState) {
+        if (voiceRequest != null && controller.state.value.canSendMessage &&
+            lifecycleState == androidx.lifecycle.Lifecycle.State.RESUMED &&
+            !application.getSystemService(android.app.KeyguardManager::class.java).isDeviceLocked) {
+            follow = true
+            speech.cancel()
+            controller.send(voiceRequest.text, expectedServer = voiceRequest.endpoint)
+            application.assistantVoiceRequests.update { it.drop(1) }
+        }
+    }
     LaunchedEffect(list) {
         snapshotFlow { list.isScrollInProgress to list.canScrollForward }.collect { (scrolling, more) ->
             if (scrolling) follow = !more
@@ -179,6 +193,9 @@ fun AssistantScreen(
         }
         }
         state.historyError?.let { Text(it, Modifier.padding(horizontal = 20.dp), color = MaterialTheme.colorScheme.error) }
+        if (voiceRequest != null && !state.canSendMessage) {
+            TextButton(onClick = { application.assistantVoiceRequests.update { it.drop(1) } }) { Text("Dismiss queued voice request") }
+        }
         if (state.ended != null) Button(onClick = ::reset, modifier = Modifier.fillMaxWidth().padding(12.dp)) { Text("New conversation") }
         else if (state.historyLoading) Text("Loading conversation…", Modifier.padding(20.dp))
         else if (state.historyClosed || state.historyRunning || state.historyRestoreFailed) {

@@ -41,13 +41,16 @@ internal fun QuickTrackingOverlay(
     onSpeak: () -> Unit = {},
     onSubmitText: (String) -> Unit = {},
     onUndo: () -> Unit = {},
+    onAssistant: () -> Unit = {},
 ) {
     var draft by rememberSaveable { mutableStateOf("") }
-    val showEditor = typing && !capture.busy && !capture.saved
-    val error = if (!listening && !capture.busy && !capture.saved) speechStatus ?: capture.message else null
+    val assistantReady = capture.assistantRequest != null
+    val showEditor = typing && !capture.busy && !capture.saved && !assistantReady
+    val error = if (!listening && !capture.busy && !capture.saved && !assistantReady) speechStatus ?: capture.message else null
     val state = when {
+        assistantReady -> "Assistant request ready"
         capture.saved -> capture.message ?: "Activity recorded"
-        capture.busy -> capture.message ?: "Recording activity"
+        capture.busy -> capture.message ?: "Checking request"
         listening -> "Listening"
         error != null -> "Quick Tracking needs attention"
         else -> "Preparing microphone"
@@ -85,7 +88,11 @@ internal fun QuickTrackingOverlay(
                 }
                 return@Column
             }
-            if (capture.saved) {
+            if (assistantReady) {
+                TextButton(onClick = onAssistant, colors = ButtonDefaults.textButtonColors(contentColor = Color.White)) {
+                    Text("Open Assistant")
+                }
+            } else if (capture.saved) {
                 capture.message?.let { Text(it, color = Color.White, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
                 if (capture.undoId != null) TextButton(onClick = onUndo, colors = ButtonDefaults.textButtonColors(contentColor = Color.White)) { Text("Undo") }
             } else if (error != null) {
@@ -99,7 +106,7 @@ internal fun QuickTrackingOverlay(
                     }
                 }
             }
-            if (!typing && !capture.busy && !capture.saved) {
+            if (!typing && !capture.busy && !capture.saved && !assistantReady) {
                 TextButton(onClick = onType, colors = ButtonDefaults.textButtonColors(contentColor = Color.White)) { Text("Type activity") }
             }
             Box(Modifier.fillMaxWidth().height(144.dp).padding(horizontal = 24.dp), contentAlignment = Alignment.Center) {

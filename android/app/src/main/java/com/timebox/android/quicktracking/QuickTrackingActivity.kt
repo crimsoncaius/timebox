@@ -30,11 +30,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
 import com.timebox.android.R
 import com.timebox.android.TimeboxApplication
 import com.timebox.android.data.AppSettings
 import com.timebox.android.ui.theme.TimeboxTheme
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.update
 
 class QuickTrackingActivity : ComponentActivity() {
     private val app get() = application as TimeboxApplication
@@ -73,6 +75,13 @@ class QuickTrackingActivity : ComponentActivity() {
         setContent {
             val settings by app.repository.settings.collectAsState(AppSettings("", "", null))
             val capture by app.quickTracking.state.collectAsState()
+            val lifecycleState by lifecycle.currentStateFlow.collectAsState()
+            LaunchedEffect(capture.assistantRequest, lifecycleState, setup) {
+                val request = capture.assistantRequest ?: return@LaunchedEffect
+                if (!setup && lifecycleState == Lifecycle.State.RESUMED && !getSystemService(KeyguardManager::class.java).isDeviceLocked) {
+                    openAssistant(request)
+                }
+            }
             TimeboxTheme(darkTheme = settings.darkTheme ?: isSystemInDarkTheme()) {
                 if (!setup) {
                     QuickTrackingOverlay(capture, speech.listening, speech.status, speech.settings != null,
@@ -100,7 +109,8 @@ class QuickTrackingActivity : ComponentActivity() {
                             if (app.quickTracking.replaceCurrent()) requestListen()
                         },
                         onSubmitText = { app.quickTracking.submit(it, source) },
-                        onUndo = app.quickTracking::undo)
+                        onUndo = app.quickTracking::undo,
+                        onAssistant = { capture.assistantRequest?.let(::unlockAssistant) })
                 } else Surface(color = TimeboxTheme.colors.bg, modifier = Modifier.fillMaxSize()) {
                     Column(Modifier.safeDrawingPadding().imePadding().fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -108,7 +118,7 @@ class QuickTrackingActivity : ComponentActivity() {
                             TextButton(onClick = { finish() }) { Text("Close") }
                         }
                         if (setup) {
-                            Text("Speak an activity to record it automatically, or choose Type activity to write it. Correct the result later in Assistant → Review.")
+                            Text("Speak an activity to record it automatically. Say “Ask Timebox” followed by a question or another request to open the Assistant.")
                             Text(if (assistantAssigned) "Timebox is your default digital assistant." else "Timebox is not your default digital assistant.")
                             Button(onClick = ::chooseAssistant) { Text(if (assistantAssigned) "Assistant settings" else "Choose default assistant") }
                             Button(onClick = ::addTile) { Text("Add Quick Settings tile") }
@@ -177,6 +187,24 @@ class QuickTrackingActivity : ComponentActivity() {
             speech.settings = appSettingsIntent()
             app.quickTracking.captureFailed(speech.status!!, source)
         } else permission.launch(Manifest.permission.RECORD_AUDIO)
+    }
+
+    private fun unlockAssistant(request: VoiceAssistantRequest) {
+        val keyguard = getSystemService(KeyguardManager::class.java)
+        if (!keyguard.isDeviceLocked) openAssistant(request)
+        else keyguard.requestDismissKeyguard(this, object : KeyguardManager.KeyguardDismissCallback() {
+            override fun onDismissSucceeded() { openAssistant(request) }
+        })
+    }
+
+    private fun openAssistant(request: VoiceAssistantRequest) {
+        if (isFinishing || app.quickTracking.state.value.assistantRequest !== request ||
+            getSystemService(KeyguardManager::class.java).isDeviceLocked) return
+        app.quickTracking.edit("")
+        app.assistantVoiceRequests.update { it + request }
+        startActivity(Intent(this, com.timebox.android.MainActivity::class.java).addFlags(
+            Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+        finish()
     }
 
     private fun updateRole() {

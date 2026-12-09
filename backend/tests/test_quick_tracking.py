@@ -66,6 +66,24 @@ def test_interpretation_does_not_mutate_and_retry_returns_same_time(monkeypatch)
     assert len(assistant_reviews.listing()["items"]) == 1
 
 
+def test_voice_route_negotiates_and_replays_without_a_tracking_receipt(client, monkeypatch):
+    async def route(state, message, now):
+        assert state["allow_assistant"]
+        return quick.language.Decision(action=None), {}, {"choice": "assistant"}
+
+    monkeypatch.setattr(quick.language, "interpret_workflow", route)
+    request = {"request_id": str(uuid4()), "message": "What is on my plan tomorrow?", "source": "assistant"}
+    headers = {"X-Timebox-Voice-Assistant": "true"}
+    response = client.post("/assistant/quick-tracking", json=request, headers=headers)
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["assistant"] and result["action"] is None and result["effective_at"] is None
+    assert client.post("/assistant/quick-tracking", json=request, headers=headers).json() == result
+    with Session(get_engine()) as db:
+        assert db.scalar(select(func.count()).select_from(ActivityOperation)) == 0
+        assert db.scalar(select(func.count()).select_from(AssistantTrackingReview)) == 0
+
+
 def test_start_correction_leaves_gap_then_earlier_stop_removes_later_history(monkeypatch):
     first, _ = execute(interpreted(monkeypatch, minutes=30), "start", 1)
     switched, _ = execute(interpreted(monkeypatch, minutes=20, task_type="Meals"), "switch", 2)

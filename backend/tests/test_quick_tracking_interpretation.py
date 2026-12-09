@@ -137,6 +137,26 @@ def test_explicit_yesterday_range_uses_reporting_time_zone():
         lab.resolve_time(value.model_copy(update={"local_end_datetime": "2026-10-25T15:00:00"}), NOW, "Asia/Singapore")
 
 
+def test_assistant_route_ignores_tracking_timing_and_emits_no_activity(monkeypatch):
+    async def choose(payload, name):
+        assert "assistant" in payload["questions"][name]["criteria"]
+        return "assistant", {"model_calls": 1}, {"confidence": 1}
+
+    async def unavailable_timing(*args):
+        raise TimeoutError()
+
+    monkeypatch.setattr(lab, "choose", choose)
+    monkeypatch.setattr(lab, "interpret_timing", unavailable_timing)
+    ordinary = state()
+    assert "assistant" not in lab.choice_payload(ordinary, "plan tomorrow", NOW)["questions"]["outcome"]["criteria"]
+    decision, _, validation = asyncio.run(lab.interpret_workflow(
+        ordinary | {"allow_assistant": True}, "Stop tracking and plan tomorrow", NOW,
+    ))
+    assert decision.action is None
+    assert validation["choice"] == "assistant"
+    assert "effective_at" not in validation
+
+
 def test_large_task_catalog_admits_exact_match_and_keeps_neutral_fallback(monkeypatch):
     paths = [f"Other {n}" for n in range(300)] + ["Exercise / Cycling", "unspecified", "Reading"]
     settings = {**state(), "task_types": paths, "recent_types": ["Reading"]}

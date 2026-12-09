@@ -2,6 +2,7 @@ package com.timebox.android.ui.assistant
 
 import com.timebox.android.data.*
 import com.timebox.android.data.remote.*
+import com.timebox.android.quicktracking.explicitAssistantRequest
 import com.timebox.android.ui.day.TrackingHandoff
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
@@ -12,6 +13,25 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class AssistantControllerTest {
+    @Test fun `explicit voice routing keeps the whole request and ordinary tracking stays eligible`() {
+        assertEquals("Stop tracking and plan tomorrow", explicitAssistantRequest("Ask Timebox, Stop tracking and plan tomorrow"))
+        assertEquals("Show my Time Goal", explicitAssistantRequest("ask the assistant: Show my Time Goal"))
+        assertEquals("", explicitAssistantRequest("Ask Timebox"))
+        assertNull(explicitAssistantRequest("Start tracking writing"))
+        assertNull(explicitAssistantRequest("Ask Timeboxes for help"))
+    }
+
+    @Test fun `voice request stays bound to the server where it was captured`() = runTest {
+        val api = Fake()
+        val controller = AssistantController(backgroundScope) { api }
+        controller.send("What is on my plan?", expectedServer = "another-server")
+        runCurrent()
+        val exchange = controller.state.value.exchanges.single()
+        assertEquals("Interrupted", exchange.status)
+        assertTrue(exchange.error.orEmpty().contains("original server"))
+        assertEquals(0, api.streams)
+    }
+
     @Test fun `retired payloads preserve text and all three supported cards in a completed response`() = runTest {
         val api = Fake()
         val controller = AssistantController(backgroundScope) { api }

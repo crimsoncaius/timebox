@@ -6,6 +6,7 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import com.timebox.android.quicktracking.QuickCaptureState
 import com.timebox.android.quicktracking.QuickTrackingOverlay
+import com.timebox.android.quicktracking.VoiceAssistantRequest
 import com.timebox.android.ui.theme.TimeboxTheme
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -27,7 +28,7 @@ class QuickTrackingOverlayTest {
                     { closes++ }, { retries++ }, { settings++ }, { speaks++ })
             }
         }
-        compose.onNodeWithContentDescription("Recording activity").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Checking request").assertIsDisplayed()
         compose.onNodeWithText("private spoken activity").assertDoesNotExist()
         compose.onAllNodes(hasSetTextAction()).assertCountEquals(0)
         compose.onNodeWithText("Retry").assertDoesNotExist()
@@ -46,5 +47,20 @@ class QuickTrackingOverlayTest {
         compose.onNodeWithContentDescription("Activity recorded").assertIsDisplayed()
         compose.onNodeWithText("Microphone unavailable").assertDoesNotExist()
         compose.onNodeWithText("private spoken activity").assertDoesNotExist()
+    }
+
+    @Test fun assistantHandoffOffersToOpenConversationWithoutShowingTheUtterance() {
+        var opens = 0
+        val request = VoiceAssistantRequest("private question", "test")
+        compose.setContent {
+            TimeboxTheme {
+                QuickTrackingOverlay(QuickCaptureState(text = request.text, assistantRequest = request), false,
+                    null, false, {}, {}, {}, typing = true, onAssistant = { opens++ })
+            }
+        }
+        compose.onNodeWithText(request.text).assertDoesNotExist()
+        compose.onNodeWithText("Record").assertDoesNotExist()
+        compose.onNodeWithText("Open Assistant").performClick()
+        compose.runOnIdle { assertEquals(1, opens) }
     }
 }

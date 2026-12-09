@@ -76,8 +76,23 @@ code, web links, and simple tables.
 The Quick Settings tile and system assistant gesture start the same microphone-first
 overlay. **Type activity** cancels speech capture and opens a text field.
 Speaking submits a final transcript automatically. Typing uses **Record**.
-Both use the Quick Tracking interpretation endpoint and save through the
-activity journal. Assistant Review retains the command and its original result.
+Say **“Ask Timebox”** followed by a request to go directly to Conversation.
+On a compatible backend, the overlay can also route questions, broader changes,
+and mixed requests to Conversation automatically.
+
+| Voice request | Where it goes |
+| --- | --- |
+| “Start tracking writing” or “Record reading yesterday from 3 to 4 pm” | Quick Tracking records one activity through the journal. Assistant Review retains the command and result. |
+| “What am I tracking?”, “What overlaps that interval?”, or “What counted toward my writing goal?” | Conversation reads saved activity and reports the answer. Chronicle and routine calendar questions work the same way. |
+| “Schedule both Ready to Plan tasks tomorrow” or “Change that Planned Block to writing” | Conversation prepares a Planning Proposal for confirmation. |
+| “Mark the draft in progress” or “Read the draft’s full description” | Conversation uses the same Battle Plan reads and Task Proposals as typed requests. |
+| “Create a weekly gym routine” or “Count two training sessions today” | Conversation reviews recurrence, backfill, Habit, or Time Goal changes using the ordinary proposal cards. |
+| “Stop tracking and complete the draft” | Conversation handles the whole request and presents the relevant confirmations. |
+
+A routed request opens in the main app, after unlocking when necessary. Replies
+and confirmation controls are shown in Conversation. Activity Tracking continues
+while the Assistant handles broader requests unless the user confirms a change
+to it.
 
 Commands can name a Block with wording such as `block named "First draft"` or
 link a Battle Plan Task with wording such as `for task "Write release notes"`.

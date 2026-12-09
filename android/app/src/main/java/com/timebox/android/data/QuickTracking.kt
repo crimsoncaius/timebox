@@ -24,6 +24,7 @@ internal const val DEFAULT_QUICK_RETRY_WINDOW_SECONDS = 900L
     @SerialName("task_id") val taskId: Int? = null,
     val task: LinkedTaskDto? = null,
     @SerialName("retry_window_seconds") val retryWindowSeconds: Long = DEFAULT_QUICK_RETRY_WINDOW_SECONDS,
+    val assistant: Boolean = false,
 )
 
 data class QuickLocalReview(val interpretation: QuickInterpretation, val rejected: Boolean)

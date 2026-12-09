@@ -17,7 +17,18 @@ import java.util.UUID
 data class QuickCaptureState(
     val text: String = "", val busy: Boolean = false, val message: String? = null, val saved: Boolean = false,
     val recorded: Boolean = false, val failureId: String? = null, val undoId: String? = null, val undoFeedback: Boolean = false,
+    val assistantRequest: VoiceAssistantRequest? = null,
 )
+
+data class VoiceAssistantRequest(val text: String, val endpoint: String)
+
+private val askAssistant = Regex("^ask (?:timebox|the assistant)\\b[\\s,:]*", RegexOption.IGNORE_CASE)
+
+internal fun explicitAssistantRequest(text: String): String? {
+    val request = text.trim()
+    val prefix = askAssistant.find(request) ?: return null
+    return request.substring(prefix.range.last + 1).trim()
+}
 
 /** Save before submission. Uploading history and diagnostics never executes a command. */
 class QuickTrackingController(context: Context, private val repository: TimeboxRepository, private val activity: ActivityRepository,
@@ -145,6 +156,16 @@ class QuickTrackingController(context: Context, private val repository: TimeboxR
     fun submit(text: String, source: String) {
         if (text.isBlank()) return
         run(null, text) {
+            if (text.length > 4000) {
+                mutableState.value = QuickCaptureState(message = "Use at most 4,000 characters.")
+                return@run
+            }
+            val assistantText = explicitAssistantRequest(text)
+            if (assistantText != null) {
+                mutableState.value = if (assistantText.isEmpty()) QuickCaptureState(message = "Say what you want to ask the Assistant.")
+                    else QuickCaptureState(assistantRequest = VoiceAssistantRequest(assistantText, repository.settings.first().assistantIdentity()))
+                return@run
+            }
             val record = create(text, source); save(record); active = record.id
             val (result, fingerprint) = interpret(record.id)
             if (result.action == null) noAction(record.id, result) else apply(record.id, result, fingerprint)
@@ -191,6 +212,7 @@ class QuickTrackingController(context: Context, private val repository: TimeboxR
             put("request_id", UUID.randomUUID().toString()); put("attempt_id", id)
             put("device_id", deviceId)
             put("message", record.command); put("source", record.source); put("reference_at", record.occurredAt)
+            put("allow_assistant", true)
             activity.state.value.snapshot?.current?.let { current ->
                 putJsonObject("current") { put("task_type_id", current.taskTypeId); put("name", current.name) }
             }
@@ -205,9 +227,13 @@ class QuickTrackingController(context: Context, private val repository: TimeboxR
     }
 
     private fun noAction(id: String, result: QuickInterpretation) {
-        val information = result.message == "No tracking change requested."
-        update(id) { it.copy(status = if (information) "information" else "failed", reason = result.message, retryable = false) }
-        mutableState.value = QuickCaptureState(entry(id).command.orEmpty(), message = result.message, failureId = if (information) null else id)
+        val record = entry(id)
+        val message = if (result.assistant) "Continue in Assistant." else result.message
+        val information = result.assistant || message == "No tracking change requested."
+        update(id) { it.copy(status = if (information) "information" else "failed", reason = message, retryable = false) }
+        val command = record.command.orEmpty()
+        val request = if (result.assistant && command.isNotBlank()) VoiceAssistantRequest(command, record.endpoint) else null
+        mutableState.value = QuickCaptureState(command, message = message, failureId = if (information) null else id, assistantRequest = request)
     }
     private suspend fun apply(id: String, result: QuickInterpretation, fingerprint: String) {
         check(repository.settings.first().assistantIdentity() == entry(id).endpoint) { "Return to the original server to recover this command." }

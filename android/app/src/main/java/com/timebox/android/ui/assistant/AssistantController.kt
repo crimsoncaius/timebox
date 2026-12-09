@@ -26,6 +26,9 @@ data class AssistantState(val exchanges: List<AssistantExchange> = emptyList(), 
                           val historyRunning: Boolean = false, val historyError: String? = null,
                           val historyRestoreFailed: Boolean = false)
 
+internal val AssistantState.canSendMessage: Boolean
+    get() = !busy && ended == null && !historyLoading && !historyClosed && !historyRunning && !historyRestoreFailed
+
 /** Process-owned: tab navigation and activity recreation do not cancel a response. */
 class AssistantController(
     private val scope: CoroutineScope,
@@ -51,9 +54,8 @@ class AssistantController(
         mutableState.value = current.copy(exchanges = current.exchanges.dropLast(1) + change(current.exchanges.last()))
     }
 
-    fun send(message: String, reviewLater: Boolean = false) {
-        if (state.value.let { it.busy || it.ended != null || it.historyLoading || it.historyClosed || it.historyRunning || it.historyRestoreFailed } ||
-            message.isBlank() || message.length > 4000) return
+    fun send(message: String, reviewLater: Boolean = false, expectedServer: String? = null) {
+        if (!state.value.canSendMessage || message.isBlank() || message.length > 4000) return
         val epoch = generation
         val runId = UUID.randomUUID().toString()
         run = runId
@@ -67,6 +69,9 @@ class AssistantController(
             var skippedRetiredCard = false
             try {
                 val fresh = transportFactory()
+                if (expectedServer != null && fresh.serverIdentity != expectedServer) {
+                    throw java.io.IOException("Return to the original server to send the voice request.")
+                }
                 check(transport == null || transport?.serverIdentity == fresh.serverIdentity) { "Server changed. Start a new conversation." }
                 val api = transport ?: fresh.also { transport = it }
                 val previous = taskRecovery?.journal?.closures(api.serverIdentity)?.lastOrNull()

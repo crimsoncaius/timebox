@@ -167,6 +167,16 @@ fun TimeboxApp(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
+    val voiceRequests by application.assistantVoiceRequests.collectAsState()
+    val voiceRequest = voiceRequests.firstOrNull()
+    LaunchedEffect(voiceRequest, appResumed) {
+        if (voiceRequest != null && appResumed) {
+            if (focused) focusController?.exit()
+            if (route != AppRoutes.Assistant) {
+                navController.navigate(AppRoutes.Assistant) { launchSingleTop = true }
+            }
+        }
+    }
     val routeDateArgument = backStackEntry?.arguments?.getString(AppRoutes.DateArg)
     val routeDate = routeDateArgument?.let {
         runCatching { LocalDate.parse(it) }.getOrNull()
