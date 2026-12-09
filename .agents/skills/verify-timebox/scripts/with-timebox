@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd "$(dirname "$0")/../../../.."
+export TIMEBOX_VERIFY_REPO="$PWD"
+if [[ $# -eq 0 ]]; then
+  echo 'Usage: with-timebox command [argument ...]' >&2
+  exit 2
+fi
+
+api_port=${TIMEBOX_VERIFY_API_PORT:-18002}
+web_port=${TIMEBOX_VERIFY_WEB_PORT:-15175}
+pg_bin=${PG_BIN:-$(pg_config --bindir)}
+for port in "$api_port" "$web_port"; do
+  if lsof -nP -iTCP:"$port" -sTCP:LISTEN >/dev/null; then
+    echo "Port $port already has a listener. Choose a free verification port." >&2
+    exit 1
+  fi
+done
+
+mkdir -p artifacts/verify-timebox
+export TIMEBOX_VERIFY_EVIDENCE
+TIMEBOX_VERIFY_EVIDENCE=$(mktemp -d "$PWD/artifacts/verify-timebox/run.XXXXXXXX")
+scratch=$(mktemp -d /tmp/timebox-verify.XXXXXXXX)
+api_pid=
+web_pid=
+
+cleanup() {
+  local status=$?
+  trap - EXIT
+  for pid in "$web_pid" "$api_pid"; do
+    if [[ -n $pid ]]; then
+      kill "$pid" 2>/dev/null || true
+      wait "$pid" 2>/dev/null || true
+    fi
+  done
+  if [[ -f $scratch/db/postmaster.pid ]] &&
+    ! "$pg_bin/pg_ctl" -D "$scratch/db" -m fast -w stop >> "$TIMEBOX_VERIFY_EVIDENCE/postgres.log" 2>&1; then
+    echo "Postgres shutdown failed. Scratch data remains at $scratch." >&2
+    exit 1
+  fi
+  rm -rf -- "$scratch"
+  printf 'Stopped verification stack. Evidence: %s\n' "$TIMEBOX_VERIFY_EVIDENCE"
+  exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+export TIMEBOX_VERIFY_URL="http://127.0.0.1:$web_port"
+export VITE_API_PROXY_TARGET="http://127.0.0.1:$api_port"
+export VITE_API_BASE_URL= VITE_ACTIVITY_TRACKING_DEV=0
+export DATABASE_URL="postgresql://timebox@/postgres?host=$scratch&port=5432"
+export APP_TIMEZONE=UTC API_KEY= CORS_ORIGINS="$TIMEBOX_VERIFY_URL" CORS_ORIGIN_REGEX=
+export AUTO_CREATE_TABLES=0 ACTIVITY_TRACKING_DEV=False
+export GOOGLE_CLIENT_ID= GOOGLE_CLIENT_SECRET= GOOGLE_REDIRECT_URI= GOOGLE_TOKEN_KEY=
+export OPENROUTER_API_KEY= JEV_API_KEY= ASSISTANT_TRACE_ENDPOINT= ASSISTANT_TRACE_API_KEY= ASSISTANT_POLICY_PATH=
+
+git rev-parse HEAD > "$TIMEBOX_VERIFY_EVIDENCE/git-head.txt"
+git status --short > "$TIMEBOX_VERIFY_EVIDENCE/git-status.txt"
+printf 'Evidence: %s\n' "$TIMEBOX_VERIFY_EVIDENCE"
+"$pg_bin/initdb" --auth=trust --username=timebox -D "$scratch/db" > "$TIMEBOX_VERIFY_EVIDENCE/initdb.log" 2>&1
+"$pg_bin/pg_ctl" -D "$scratch/db" -l "$TIMEBOX_VERIFY_EVIDENCE/postgres.log" \
+  -o "-h '' -k $scratch -p 5432" -w start
+(cd backend && .venv/bin/alembic upgrade head) > "$TIMEBOX_VERIFY_EVIDENCE/alembic.log" 2>&1
+(cd backend && exec .venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port "$api_port") \
+  > "$TIMEBOX_VERIFY_EVIDENCE/api.log" 2>&1 &
+api_pid=$!
+(cd frontend && exec node node_modules/vite/bin/vite.js --mode review --host 127.0.0.1 --port "$web_port" --strictPort) \
+  > "$TIMEBOX_VERIFY_EVIDENCE/web.log" 2>&1 &
+web_pid=$!
+
+for attempt in {1..30}; do
+  if lsof -nP -a -p "$api_pid" -iTCP:"$api_port" -sTCP:LISTEN >/dev/null &&
+    lsof -nP -a -p "$web_pid" -iTCP:"$web_port" -sTCP:LISTEN >/dev/null &&
+    curl -fsS --noproxy '*' --max-time 2 "$TIMEBOX_VERIFY_URL/api/ready" > "$TIMEBOX_VERIFY_EVIDENCE/ready.json" 2>/dev/null &&
+    curl -fsS --noproxy '*' --max-time 2 "$TIMEBOX_VERIFY_URL/api/projects" > "$TIMEBOX_VERIFY_EVIDENCE/baseline-projects.json" 2>/dev/null; then
+    printf 'Ready: %s (web PID %s, API PID %s)\n' "$TIMEBOX_VERIFY_URL" "$web_pid" "$api_pid"
+    "$@"
+    exit
+  fi
+  kill -0 "$api_pid" "$web_pid" 2>/dev/null || break
+  sleep 1
+done
+echo 'Verification stack did not become usable. See the logs in the evidence directory.' >&2
+exit 1

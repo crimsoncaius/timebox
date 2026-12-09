@@ -30,6 +30,8 @@ frontend/dist/
 .agents/skills/*
 !.agents/skills/launch-timebox/
 !.agents/skills/launch-timebox/**
+!.agents/skills/verify-timebox/
+!.agents/skills/verify-timebox/**
 .claude/
 
 # IDE
