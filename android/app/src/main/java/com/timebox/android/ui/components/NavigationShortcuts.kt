@@ -54,22 +54,33 @@ internal fun NavigationDock(
     shortcuts: List<String>, currentRoute: String, onSelect: (String) -> Unit,
     modifier: Modifier = Modifier,
     resetScroll: Boolean = false,
+    trailingAction: (@Composable () -> Unit)? = null,
 ) {
-    if (shortcuts.isEmpty()) return
-    Column(modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 8.dp)) {
-        ShortcutDockItems(shortcuts, currentRoute, onSelect, resetScroll)
+    if (shortcuts.isEmpty() && trailingAction == null) return
+    Row(
+        modifier.fillMaxWidth().navigationBarsPadding().padding(start = 12.dp, end = 12.dp, bottom = 8.dp),
+        horizontalArrangement = if (shortcuts.isEmpty()) Arrangement.End
+            else Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (shortcuts.isNotEmpty()) {
+            ShortcutDockItems(shortcuts, currentRoute, onSelect, resetScroll, Modifier.weight(1f, fill = false))
+        }
+        trailingAction?.invoke()
     }
 }
 
 @Composable
-private fun ShortcutDockItems(shortcuts: List<String>, currentRoute: String, onSelect: (String) -> Unit, resetScroll: Boolean = false) {
+private fun ShortcutDockItems(
+    shortcuts: List<String>, currentRoute: String, onSelect: (String) -> Unit, resetScroll: Boolean,
+    modifier: Modifier,
+) {
     val colors = TimeboxTheme.colors
     val entries = navigationShortcutRoutes(shortcuts).map { route -> navigationDestinations.first { it.route == route } }
-    if (entries.isEmpty()) return
-    val scroll = rememberScrollState()
     val density = LocalDensity.current
-    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
-        contentAlignment = Alignment.Center) {
+    BoxWithConstraints(modifier.padding(vertical = 6.dp)) {
+        if (entries.isEmpty()) return@BoxWithConstraints
+        val scroll = rememberScrollState()
         val availableWidth = (maxWidth - 12.dp).coerceAtLeast(1.dp)
         // Four destinations fit before the strip scrolls; small selections stay compact.
         val visibleItems = 4

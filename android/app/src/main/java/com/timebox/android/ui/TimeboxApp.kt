@@ -16,6 +16,13 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -54,6 +61,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.timebox.android.TimeboxApplication
 import com.timebox.android.data.TimeboxRepository
+import com.timebox.android.quicktracking.QuickTrackingActivity
 import com.timebox.android.ui.undo.UndoNoticeHost
 import com.timebox.android.ui.battleplan.BattlePlanViewModel
 import com.timebox.android.ui.battleplan.RecurringEditorViewModel
@@ -452,7 +460,25 @@ fun TimeboxApp(
             (route == AppRoutes.DayPattern && (dayState.sheetOpen || dayState.isPlanningMode))
         val showNavigation = !focused && navigationDestinations.any { it.route == route } &&
             shouldShowBottomNavigation(editing, isImeVisible, route == AppRoutes.TaskDetailPattern)
-        val dockAvailable = showNavigation && route != AppRoutes.Settings && shortcuts?.isNotEmpty() == true
+        val voiceAction: (@Composable () -> Unit)? = if (route == AppRoutes.Habits) {
+            {
+                FilledIconButton(
+                    onClick = {
+                        context.startActivity(QuickTrackingActivity.voiceTriggerIntent(context))
+                    },
+                    modifier = Modifier.size(48.dp),
+                    shape = CircleShape,
+                    colors = IconButtonDefaults.filledIconButtonColors(
+                        containerColor = colors.accent,
+                        contentColor = colors.onAccent,
+                    ),
+                ) {
+                    Icon(Icons.Outlined.AutoAwesome, contentDescription = "Start voice assistant")
+                }
+            }
+        } else null
+        val dockAvailable = showNavigation && route != AppRoutes.Settings &&
+            (shortcuts?.isNotEmpty() == true || voiceAction != null)
         val showDock = dockAvailable && !shelfOpen
         val feedbackBottom = if (showDock) navigationHeight + 12.dp else 24.dp
         LaunchedEffect(showNavigation) { if (!showNavigation) shelfOpen = false }
@@ -478,10 +504,11 @@ fun TimeboxApp(
                     TimeboxNavHost(navigation, startDestination)
                 }
 
-                if (showDock) shortcuts?.let { pins ->
-                    NavigationDock(pins, route, { selectDestination(it, fromShortcut = true) },
+                if (showDock) {
+                    NavigationDock(shortcuts.orEmpty(), route, { selectDestination(it, fromShortcut = true) },
                         Modifier.align(Alignment.BottomCenter).onSizeChanged { navigationHeight = with(density) { it.height.toDp() } },
-                        resetScroll = shortcutEditorOpen)
+                        resetScroll = shortcutEditorOpen,
+                        trailingAction = voiceAction)
                 }
 
             }

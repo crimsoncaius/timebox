@@ -6,6 +6,7 @@ import android.app.KeyguardManager
 import android.app.StatusBarManager
 import android.app.role.RoleManager
 import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.drawable.Icon as AndroidIcon
@@ -39,6 +40,15 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.update
 
 class QuickTrackingActivity : ComponentActivity() {
+    companion object {
+        private const val EXTRA_VOICE_TRIGGER = "com.timebox.android.quicktracking.VOICE_TRIGGER"
+
+        internal fun voiceTriggerIntent(context: Context): Intent =
+            Intent(context, QuickTrackingActivity::class.java)
+                .putExtra("source", "app")
+                .putExtra(EXTRA_VOICE_TRIGGER, true)
+    }
+
     private val app get() = application as TimeboxApplication
     private val speech get() = app.quickSpeech
     private var setup by mutableStateOf(false)
@@ -149,7 +159,12 @@ class QuickTrackingActivity : ComponentActivity() {
         updateRole()
         if (!started) {
             started = true
-            if (!setup && !typing && !speech.listening && !app.quickTracking.state.value.busy && app.quickTracking.state.value.message == null) requestListen()
+            val capture = app.quickTracking.state.value
+            val newVoiceAttempt = intent.getBooleanExtra(EXTRA_VOICE_TRIGGER, false) &&
+                capture.text.isBlank() && capture.assistantRequest == null
+            if (!setup && !typing && !speech.listening && !capture.busy && (capture.message == null || newVoiceAttempt)) {
+                requestListen()
+            }
         }
     }
 
