@@ -179,3 +179,29 @@ def test_history_includes_planning_and_domain_reviews_without_private_guards(cli
     assert stopped["domain_proposals"][0]["status"] == "invalid"
     assert client.delete(uri).status_code == 204
     assert client.get(uri).json()["attempts"][0]["planning_proposal"]["result"]["status"] == "cancelled"
+
+
+def test_current_conversation_survives_restart_quick_capture_and_reset(client):
+    current = '/assistant/current'
+    assert client.get(current).json() == {'id': None}
+    previous = client.post('/assistant/conversations').json()['conversation_id']
+    key = client.post(current, json={'capabilities': ['domain_proposals_v1']}).json()['id']
+    assert key == previous
+    assistant.conversations.items.clear()
+    quick = assistant.conversations.create(['quick_tracking_v1'])
+    assistant_storage.begin(quick, str(uuid4()), 'Track work', 'fake')
+    assistant_storage.close(quick)
+    assert client.post(current).json()['id'] == key
+    assert client.get(current).json()['id'] == key
+    assert 'domain_proposals_v1' in client.get(f'/assistant/conversations/{key}').json()['capabilities']
+    assert client.delete(f'/assistant/conversations/{key}').status_code == 204
+    assert client.get(current).json() == {'id': None}
+    assert client.post(current).json()['id'] != key
+
+
+def test_resume_selects_older_thread_for_other_clients(client):
+    first = client.post('/assistant/current').json()['id']
+    second = client.post('/assistant/conversations').json()['conversation_id']
+    assert client.get('/assistant/current').json()['id'] == second
+    assert client.post(f'/assistant/conversations/{first}/resume').is_success
+    assert client.post('/assistant/current').json()['id'] == first

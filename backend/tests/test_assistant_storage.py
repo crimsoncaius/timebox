@@ -226,6 +226,7 @@ def test_migration_can_store_records_and_survive_engine_reopen(tmp_path, monkeyp
         load_migration("042_assistant_tracking_review").upgrade()
         load_migration("046_stream_J_assistant_run_leases").upgrade()
         summary.upgrade()
+        load_migration("047_assistant_resume").upgrade()
     monkeypatch.setattr(assistant_storage, "get_engine", lambda: engine)
     key = Conversations().create(["plan_card_v1"])
     run = str(uuid4())
@@ -244,6 +245,7 @@ def test_migration_can_store_records_and_survive_engine_reopen(tmp_path, monkeyp
         assert db.scalar(select(func.count()).select_from(AssistantAttempt)) == 1
         assert db.get(AssistantConversation, key).context_summary == "Persisted summary"
     with engine.begin() as connection, Operations.context(MigrationContext.configure(connection)):
+        load_migration("047_assistant_resume").downgrade()
         summary.downgrade()
         assert "context_summary" not in {c["name"] for c in inspect(connection).get_columns("assistant_conversations")}
         load_migration("046_stream_J_assistant_run_leases").downgrade()

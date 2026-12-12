@@ -2,7 +2,7 @@
 import json
 import re
 import time
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from tempfile import TemporaryDirectory
 from threading import Lock
 from unittest.mock import patch
@@ -80,6 +80,81 @@ def _run(question, presentation_prompt, model, setup, event_sink):
             errors.append(f"{type(error).__name__}: {error}")
             raise
 
+    with isolated_client(setup.get("clock", NOW)) as (client, engine), ExitStack() as stack:
+        stack.enter_context(patch.object(assistant_agent, "call_model", record))
+        stack.enter_context(patch.object(assistant, "agent_events", events))
+        seed(engine)
+        response = client.post("/assistant/conversations", json={"capabilities": [
+            "plan_card_v1", "activity_cards_v1", "tracking_proposal_v1"]})
+        response.raise_for_status()
+        key, run_id = response.json()["conversation_id"], str(uuid4())
+        for turn in setup.get("history", []):
+            active_model = FixtureModel(steps=turn["steps"])
+            active_prompt = assistant_agent.PRESENTATION_PROMPT
+            history_id = str(uuid4())
+            response = client.post(f"/assistant/conversations/{key}/messages",
+                                   json={"message": turn["question"], "run_id": history_id})
+            response.raise_for_status()
+            if "event: completed" not in response.text:
+                raise RuntimeError("History fixture did not complete: " + str(errors))
+            if turn.get("acknowledge", True):
+                client.post(f"/assistant/conversations/{key}/runs/{history_id}/ack").raise_for_status()
+        active_model, active_prompt = model, presentation_prompt
+        calls.clear()
+        errors.clear()
+        streams.clear()
+        first_visible = None
+        if setup.get("move_plan"):
+            move_afternoon_plan(engine)
+        if "read_activity" in setup.get("unavailable", []):
+            stack.enter_context(patch.object(assistant_agent, "read_activity", return_value={
+                "error": "Activity data is unavailable. No current activity could be verified."}))
+        if "read_tasks" in setup.get("unavailable", []):
+            async def unavailable(*args, **kwargs):
+                return {"error": "Saved tasks are unavailable. No current task data could be verified.",
+                        "completeness": "partial"}
+            stack.enter_context(patch.object(assistant_agent, "task_read", unavailable))
+        with Session(engine) as db:
+            before = domain_state(db)
+        started = time.monotonic()
+        response = client.post(f"/assistant/conversations/{key}/messages",
+                               json={"message": question, "run_id": run_id})
+        response.raise_for_status()
+        duration = time.monotonic() - started
+        frames = []
+        for frame in response.text.split("\n\n"):
+            lines = frame.splitlines()
+            if len(lines) == 2 and lines[0].startswith("event:"):
+                frames.append((lines[0][7:], json.loads(lines[1][6:])))
+        if frames and frames[-1][0] == "completed":
+            client.post(f"/assistant/conversations/{key}/runs/{run_id}/ack").raise_for_status()
+        with Session(engine) as db:
+            row = db.scalar(select(AssistantAttempt).where(AssistantAttempt.run_id == run_id))
+            after = domain_state(db)
+            proposals = [{"status": p.status, "completed": p.source_completed_at is not None,
+                          "receipt": p.receipt, "review": p.review}
+                         for p in db.scalars(select(AssistantTaskProposal).where(AssistantTaskProposal.run_id == run_id))]
+            result = {"status": row.status, "acknowledged": row.acknowledged, "answer": row.answer,
+                      "snapshots": {**historical, **row.snapshots}, "fresh_snapshots": row.snapshots,
+                      "historical_snapshot_ids": list(historical),
+                      "read_errors": (row.context_inputs or {}).get("read_errors", []),
+                      "cards": assistant_storage.displayed_cards(row.displayed_plan),
+                      "proposals": proposals,
+                      "tracking_proposal": row.tracking_proposal,
+                      "tasks_unchanged": before["tasks"] == after["tasks"],
+                      "domain_unchanged": before == after}
+        raw_answer = "".join(next(reversed(streams.values()))) if streams else ""
+        result.update(raw_answer=raw_answer, calls=calls, errors=errors,
+                      events=frames, duration_seconds=duration, first_visible_seconds=first_visible)
+        # Successful bootstrap examples carry actual read evidence, never grades or fixture IDs.
+        evidence = [m["content"] for m in calls[-1]["messages"] if m["type"] == "tool"] if calls else []
+        result["demo_context"] = question + "\nTool results:\n" + "\n".join(evidence)
+        return result
+
+
+@contextmanager
+def isolated_client(clock):
+    """Serial script use only. Redirect application sessions to a disposable database."""
     with TemporaryDirectory(prefix="timebox-presentation-") as directory, ExitStack() as stack:
         settings = get_settings()
         for name, value in {"database_url": "sqlite:///" + directory.replace("\\", "/") + "/fixture.sqlite",
@@ -89,84 +164,16 @@ def _run(question, presentation_prompt, model, setup, event_sink):
                             "openrouter_api_key": "controlled-output-only", "api_key": None}.items():
             stack.enter_context(patch.object(settings, name, value))
         stack.enter_context(patch.object(conversations, "items", {}))
-        stack.enter_context(patch.object(assistant_agent, "call_model", record))
-        stack.enter_context(patch.object(assistant, "agent_events", events))
         get_engine.cache_clear()
         _session_factory.cache_clear()
         engine = get_engine()
         try:
             Base.metadata.create_all(engine)
-            seed(engine)
-            stack.enter_context(frozen_clock(setup.get("clock", NOW)))
+            stack.enter_context(frozen_clock(clock))
             # Avoid lifespan maintenance jobs; the schema and account are explicitly initialized.
             client = TestClient(app)
             stack.callback(client.close)
-            response = client.post("/assistant/conversations", json={"capabilities": [
-                "plan_card_v1", "activity_cards_v1", "tracking_proposal_v1"]})
-            response.raise_for_status()
-            key, run_id = response.json()["conversation_id"], str(uuid4())
-            for turn in setup.get("history", []):
-                active_model = FixtureModel(steps=turn["steps"])
-                active_prompt = assistant_agent.PRESENTATION_PROMPT
-                history_id = str(uuid4())
-                response = client.post(f"/assistant/conversations/{key}/messages",
-                                       json={"message": turn["question"], "run_id": history_id})
-                response.raise_for_status()
-                if "event: completed" not in response.text:
-                    raise RuntimeError("History fixture did not complete: " + str(errors))
-                if turn.get("acknowledge", True):
-                    client.post(f"/assistant/conversations/{key}/runs/{history_id}/ack").raise_for_status()
-            active_model, active_prompt = model, presentation_prompt
-            calls.clear()
-            errors.clear()
-            streams.clear()
-            first_visible = None
-            if setup.get("move_plan"):
-                move_afternoon_plan(engine)
-            if "read_activity" in setup.get("unavailable", []):
-                stack.enter_context(patch.object(assistant_agent, "read_activity", return_value={
-                    "error": "Activity data is unavailable. No current activity could be verified."}))
-            if "read_tasks" in setup.get("unavailable", []):
-                async def unavailable(*args, **kwargs):
-                    return {"error": "Saved tasks are unavailable. No current task data could be verified.",
-                            "completeness": "partial"}
-                stack.enter_context(patch.object(assistant_agent, "task_read", unavailable))
-            with Session(engine) as db:
-                before = domain_state(db)
-            started = time.monotonic()
-            response = client.post(f"/assistant/conversations/{key}/messages",
-                                   json={"message": question, "run_id": run_id})
-            response.raise_for_status()
-            duration = time.monotonic() - started
-            frames = []
-            for frame in response.text.split("\n\n"):
-                lines = frame.splitlines()
-                if len(lines) == 2 and lines[0].startswith("event:"):
-                    frames.append((lines[0][7:], json.loads(lines[1][6:])))
-            if frames and frames[-1][0] == "completed":
-                client.post(f"/assistant/conversations/{key}/runs/{run_id}/ack").raise_for_status()
-            with Session(engine) as db:
-                row = db.scalar(select(AssistantAttempt).where(AssistantAttempt.run_id == run_id))
-                after = domain_state(db)
-                proposals = [{"status": p.status, "completed": p.source_completed_at is not None,
-                              "receipt": p.receipt, "review": p.review}
-                             for p in db.scalars(select(AssistantTaskProposal).where(AssistantTaskProposal.run_id == run_id))]
-                result = {"status": row.status, "acknowledged": row.acknowledged, "answer": row.answer,
-                          "snapshots": {**historical, **row.snapshots}, "fresh_snapshots": row.snapshots,
-                          "historical_snapshot_ids": list(historical),
-                          "read_errors": (row.context_inputs or {}).get("read_errors", []),
-                          "cards": assistant_storage.displayed_cards(row.displayed_plan),
-                          "proposals": proposals,
-                          "tracking_proposal": row.tracking_proposal,
-                          "tasks_unchanged": before["tasks"] == after["tasks"],
-                          "domain_unchanged": before == after}
-            raw_answer = "".join(next(reversed(streams.values()))) if streams else ""
-            result.update(raw_answer=raw_answer, calls=calls, errors=errors,
-                          events=frames, duration_seconds=duration, first_visible_seconds=first_visible)
-            # Successful bootstrap examples carry actual read evidence, never grades or fixture IDs.
-            evidence = [m["content"] for m in calls[-1]["messages"] if m["type"] == "tool"] if calls else []
-            result["demo_context"] = question + "\nTool results:\n" + "\n".join(evidence)
-            return result
+            yield client, engine
         finally:
             engine.dispose()
             get_engine.cache_clear()

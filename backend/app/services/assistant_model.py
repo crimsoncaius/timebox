@@ -28,6 +28,8 @@ class EmptyModelResponse(RuntimeError):
 
 def chat_model_ids() -> list[str]:
     settings = get_settings()
+    if settings.openai_api_key:
+        return [settings.openai_assistant_model]
     ids = [settings.assistant_chat_model.strip()]
     ids += [value.strip() for value in settings.assistant_chat_fallback_models.split(",")]
     return list(dict.fromkeys(value for value in ids if value))
@@ -37,6 +39,9 @@ def create_chat_model(model_id: str):
     from langchain_openrouter import ChatOpenRouter
 
     settings = get_settings()
+    if settings.openai_api_key:
+        from app.services.assistant_openai import OpenAIChat
+        return OpenAIChat(model=model_id, key=settings.openai_api_key, timeout=settings.assistant_model_timeout_seconds)
     model = ChatOpenRouter(model=model_id, api_key=settings.openrouter_api_key,
                            max_tokens=4096, max_retries=0, timeout=int(settings.assistant_model_timeout_seconds * 1000))
     # Adapter 0.2.8 leaves the SDK's retry setting UNSET at max_retries=0,

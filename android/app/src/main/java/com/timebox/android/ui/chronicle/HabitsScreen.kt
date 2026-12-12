@@ -139,7 +139,7 @@ fun HabitsScreen(viewModel: HabitsViewModel, state: HabitsUiState, onCreateRouti
     val colors = TimeboxTheme.colors
     val haptics = LocalHapticFeedback.current
     LaunchedEffect(viewModel) {
-        viewModel.refresh()
+        viewModel.refreshOnEntry()
         while (true) { delay(60_000); viewModel.refresh() }
     }
     var sessionSheet by remember { mutableStateOf<Pair<Int, LocalDate>?>(null) }

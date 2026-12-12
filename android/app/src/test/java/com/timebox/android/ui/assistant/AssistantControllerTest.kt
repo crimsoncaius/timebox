@@ -10,9 +10,87 @@ import kotlinx.coroutines.test.*
 import kotlinx.serialization.json.*
 import org.junit.Assert.*
 import org.junit.Test
+import okio.buffer
+import okio.source
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.time.LocalDate
+import java.util.concurrent.CopyOnWriteArrayList
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class AssistantControllerTest {
+    @Test fun `first voice send restores the current transcript and navigates after completion`() = runBlocking {
+        val id = "00000000-0000-0000-0000-000000000001"
+        val previousRun = "00000000-0000-0000-0000-000000000002"
+        val requests = CopyOnWriteArrayList<String>()
+        val messages = CopyOnWriteArrayList<JsonObject>()
+        val server = ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"))
+        val responder = launch(Dispatchers.IO) {
+            repeat(4) {
+                server.accept().use { socket ->
+                    val source = socket.source().buffer()
+                    val (method, path) = source.readUtf8LineStrict().split(' ')
+                    val headers = generateSequence { source.readUtf8LineStrict().takeIf(String::isNotEmpty) }.toList()
+                    val length = headers.firstOrNull { it.startsWith("Content-Length:", ignoreCase = true) }
+                        ?.substringAfter(':')?.trim()?.toLong() ?: 0L
+                    val body = source.readUtf8(length)
+                    requests += "$method $path"
+                    val reply = when (path) {
+                        "/assistant/current" -> """{"id":"$id"}"""
+                        "/assistant/conversations/$id" -> """{"conversation_id":"$id","capabilities":[],"attempts":[
+                            {"run_id":"$previousRun","status":"completed","acknowledged":false,"cards":[],"task_proposals":[],
+                            "question":"Prior question","answer":"Prior answer","tracking_mode":"confirm"}]}"""
+                        "/assistant/conversations/$id/messages" -> {
+                            val message = Json.parseToJsonElement(body).jsonObject
+                            messages += message
+                            val runId = message.getValue("run_id").jsonPrimitive.content
+                            "event: started\ndata: {\"run_id\":\"$runId\",\"sequence\":1}\n\n" +
+                                "event: navigation\ndata: {\"run_id\":\"$runId\",\"sequence\":2,\"page\":\"day\",\"date\":\"2026-12-11\"}\n\n" +
+                                "event: completed\ndata: {\"run_id\":\"$runId\",\"sequence\":3}\n\n"
+                        }
+                        else -> ""
+                    }
+                    val data = reply.toByteArray()
+                    val status = if (reply.isEmpty()) "204 No Content" else "200 OK"
+                    socket.getOutputStream().apply {
+                        write("HTTP/1.1 $status\r\nContent-Length: ${data.size}\r\nConnection: close\r\n\r\n".toByteArray())
+                        write(data)
+                        flush()
+                    }
+                }
+            }
+        }
+        val scope = CoroutineScope(coroutineContext + SupervisorJob())
+        try {
+            val controller = AssistantController(scope) {
+                HttpAssistantTransport(AppSettings("http://127.0.0.1:${server.localPort}/", "", null))
+            }
+            controller.send("Open yesterday", voice = true, screen = AssistantScreenContext(AssistantPage.habits,
+                date = "2026-12-12", habits = List(201) { AssistantScreenContext.Row(it, "🌱".repeat(501)) },
+                tasks = List(201) { AssistantScreenContext.Row(it, "Task $it") }, selected_ids = (200 downTo 0).map(Int::toString)))
+            assertEquals(AssistantNavigation(AssistantPage.day, LocalDate.parse("2026-12-11")),
+                withTimeout(5_000) { controller.navigation.first() })
+            assertEquals(listOf("POST /assistant/current", "GET /assistant/conversations/$id",
+                "POST /assistant/conversations/$id/runs/$previousRun/ack", "POST /assistant/conversations/$id/messages"), requests)
+            assertEquals(listOf("Prior question", "Open yesterday"), controller.state.value.exchanges.map { it.question })
+            assertEquals("Complete", controller.state.value.exchanges.last().status)
+            val message = messages.single()
+            assertEquals("voice", message.getValue("input_mode").jsonPrimitive.content)
+            val screen = message.getValue("screen").jsonObject
+            assertEquals("habits", screen.getValue("page").jsonPrimitive.content)
+            assertEquals("2026-12-12", screen.getValue("date").jsonPrimitive.content)
+            val habits = screen.getValue("habits").jsonArray
+            assertEquals((0 until 200).map(Int::toString), habits.map { it.jsonObject.getValue("id").jsonPrimitive.content })
+            assertEquals("🌱".repeat(500), habits.first().jsonObject.getValue("label").jsonPrimitive.content)
+            assertEquals((0 until 200).map(Int::toString), screen.getValue("tasks").jsonArray.map { it.jsonObject.getValue("id").jsonPrimitive.content })
+            assertEquals((200 downTo 1).map(Int::toString), screen.getValue("selected_ids").jsonArray.map { it.jsonPrimitive.content })
+        } finally {
+            scope.cancel()
+            responder.cancel()
+            server.close()
+        }
+    }
+
     @Test fun `explicit voice routing keeps the whole request and ordinary tracking stays eligible`() {
         assertEquals("Stop tracking and plan tomorrow", explicitAssistantRequest("Ask Timebox, Stop tracking and plan tomorrow"))
         assertEquals("Show my Time Goal", explicitAssistantRequest("ask the assistant: Show my Time Goal"))

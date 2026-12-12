@@ -2,15 +2,18 @@
 
 import datetime as dt
 import json
+from uuid import uuid4
 
 from fastapi import HTTPException
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
-from sqlalchemy import or_, select, update
+from sqlalchemy import String, cast, func, or_, select, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from app.core.time import as_utc
 from app.db.session import get_engine
 from app.models.assistant import AssistantAttempt, AssistantConversation
+from app.models.assistant_domain import AssistantDomainProposal
 from app.services import assistant_runs
 from app.services.assistant_limits import MAX_CONTEXT_EXCHANGES
 from app.services.assistant_presentation import text_schedule
@@ -33,9 +36,41 @@ def conversation_of(run_id):
         return db.scalar(select(AssistantAttempt.conversation_id).where(AssistantAttempt.run_id == run_id))
 
 
+def latest_conversation(db, *, lock=False):
+    # Quick captures have their own closed audit rows. Closing the latest chat
+    # explicitly must never cause an older thread to resurface.
+    query = (select(AssistantConversation)
+             .where(~cast(AssistantConversation.capabilities, String).contains('"quick_tracking_v1"', autoescape=True))
+             .order_by(func.coalesce(AssistantConversation.resumed_at, AssistantConversation.created_at).desc(), AssistantConversation.id.desc()).limit(1))
+    row = db.scalar(query.with_for_update() if lock else query)
+    return row if row and row.closed_at is None else None
+
+
+def current_id():
+    with Session(get_engine()) as db:
+        row = latest_conversation(db)
+        return row.id if row else None
+
+
+def ensure_current(capabilities):
+    try:
+        with write_session("current") as db:
+            row = latest_conversation(db, lock=True)
+            if row is None:
+                row = AssistantConversation(id=str(uuid4()), capabilities=capabilities, created_at=dt.datetime.now(dt.UTC))
+                db.add(row)
+            else:
+                row.capabilities = list(dict.fromkeys([*row.capabilities, *capabilities]))
+            key = row.id
+            db.commit()
+            return key
+    except (SQLAlchemyError, TimeoutError):
+        raise HTTPException(503, "Conversation could not be opened. Please retry.") from None
+
+
 def create(key, capabilities, previous_conversation_id=None):
     try:
-        with write_session(key, previous_conversation_id) as db:
+        with write_session("current", key, previous_conversation_id) as db:
             if previous_conversation_id:
                 from app.services.assistant_task_operations import close_pending
                 previous = db.get(AssistantConversation, previous_conversation_id, with_for_update=True)
@@ -70,6 +105,23 @@ def load(key):
             return row.capabilities, messages, snapshots
     except SQLAlchemyError:
         raise HTTPException(503, "Conversation could not be loaded. Please retry.") from None
+
+
+def recent_habit_reviews(key, now):
+    with Session(get_engine()) as db:
+        rows = db.scalars(select(AssistantDomainProposal).join(
+            AssistantAttempt, AssistantAttempt.run_id == AssistantDomainProposal.run_id,
+        ).where(
+            AssistantDomainProposal.conversation_id == key,
+            AssistantDomainProposal.kind == "habit_ticks",
+            AssistantAttempt.status == "completed",
+            AssistantAttempt.acknowledged.is_(True),
+        ).order_by(AssistantAttempt.id.desc()).limit(5))
+        return [{
+            "status": "expired" if row.status == "pending" and as_utc(row.expires_at) <= now else row.status,
+            "changes": [{k: change.get(k) for k in ("template_id", "item_id", "label", "date", "action", "count")}
+                        for change in row.review["changes"]],
+        } for row in rows]
 
 
 def displayed_cards(value):
@@ -129,12 +181,15 @@ def answer_without_schedule(attempt):
     return answer
 
 
-def begin(key, run_id, question, model, owner=None):
+def begin(key, run_id, question, model, owner=None, capabilities=None):
     """Save the question; with an ``owner`` the attempt is a leased run that
     excludes any other live run of the conversation on every worker."""
     try:
         with write_session(key) as db:
             lease = assistant_runs.admit(db, key, owner, dt.datetime.now(dt.UTC)) if owner else {}
+            if capabilities:
+                row = db.get(AssistantConversation, key, with_for_update=True)
+                row.capabilities = list(dict.fromkeys([*row.capabilities, *capabilities]))
             db.add(AssistantAttempt(conversation_id=key, run_id=run_id, question=question, model=model, **lease))
             from app.services.assistant_task_operations import suspend_creations
             suspend_creations(db, key)

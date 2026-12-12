@@ -56,19 +56,21 @@ beforeEach(() => {
   sessionStorage.clear()
   vi.clearAllMocks()
   vi.unstubAllGlobals()
-  vi.mocked(fetchJson).mockResolvedValue({ conversation_id: 'conversation', capabilities: ['activity_cards_v1', 'plan_card_v1', 'tracking_proposal_v1'] })
+  vi.mocked(fetchJson).mockImplementation(async (_path, init) => ({ attempts: [], id: init?.method === 'POST' ? 'conversation' : null }))
   vi.mocked(fetchVoid).mockResolvedValue(undefined)
 })
 
 it('negotiates version 2 tracking and renders a card-only Task answer', async () => {
-  vi.stubGlobal('fetch', vi.fn(reply(['started'], ['task_card', taskCard], ['future_event', { note: 'extra' }], ['completed'])))
+  const capabilities = ['tracking_proposal_v1', 'tracking_proposal_v2', 'activity_cards_v1', 'plan_card_v1', 'answer_reset_v1', 'planning_proposal_v1', 'domain_proposals_v1']
+  const request = vi.fn(reply(['started'], ['task_card', taskCard], ['future_event', { note: 'extra' }], ['completed']))
+  vi.stubGlobal('fetch', request)
   await view().send('What tasks can I plan?')
   expect(await screen.findByRole('heading', { name: 'Saved Tasks' })).toBeVisible()
   expect(screen.getByText('Ready to Plan')).toBeVisible()
   expect(screen.getByRole('link', { name: 'Open current Task Prepare slides' })).toHaveAttribute('href', '/battle-plan?task=7')
-  expect(fetchJson).toHaveBeenCalledWith('/assistant/conversations', expect.objectContaining({
-    body: JSON.stringify({ capabilities: ['tracking_proposal_v1', 'tracking_proposal_v2', 'activity_cards_v1', 'plan_card_v1', 'answer_reset_v1', 'planning_proposal_v1', 'domain_proposals_v1'] }),
-  }))
+  expect(fetchJson).toHaveBeenCalledWith('/assistant/current', { method: 'POST', body: JSON.stringify({ capabilities }) })
+  expect(request.mock.calls[0][0]).toMatch(/\/assistant\/conversations\/conversation\/messages$/)
+  expect(JSON.parse(String(request.mock.calls[0][1].body)).capabilities).toEqual(capabilities)
   expect(screen.queryByRole('alert')).not.toBeInTheDocument()
 })
 
@@ -158,6 +160,7 @@ it('repeats a lost acknowledgement before sending again and closes the old conve
   expect(fetchVoid).toHaveBeenLastCalledWith('/assistant/conversations/conversation', { method: 'DELETE' })
   vi.mocked(fetchJson).mockResolvedValueOnce({ conversation_id: 'replacement' })
   await send('A new question')
+  expect(fetchJson).toHaveBeenLastCalledWith('/assistant/conversations', expect.objectContaining({ method: 'POST' }))
   expect(request.mock.calls[2][0]).toMatch(/\/assistant\/conversations\/replacement\/messages$/)
 })
 
@@ -193,7 +196,7 @@ a block of code
 
 it('resets an attempt\'s text and cards while keeping its proposal', async () => {
   const stream = openStream()
-  vi.mocked(fetchJson).mockResolvedValueOnce({ conversation_id: ids.conversation })
+  vi.mocked(fetchJson).mockImplementation(async (_path, init) => ({ attempts: [], id: init?.method === 'POST' ? ids.conversation : null }))
   vi.spyOn(crypto, 'randomUUID').mockReturnValueOnce(ids.run as ReturnType<typeof crypto.randomUUID>)
   vi.stubGlobal('fetch', stream.request)
   await view().send('Review my tasks')
@@ -209,4 +212,24 @@ it('resets an attempt\'s text and cards while keeping its proposal', async () =>
   expect(screen.queryByRole('heading', { name: 'Saved Tasks' })).toBeNull()
   expect(screen.getByText('Final answer')).toBeVisible()
   expect(screen.getByRole('button', { name: 'Confirm completion' })).toBeEnabled()
+})
+
+it('acknowledges an unseen voice turn and retires its review on cancellation', async () => {
+  const voice = {
+    run_id: 'voice', status: 'completed', acknowledged: false, question: 'Tick Walk', answer: 'Review the Habit change.',
+    cards: [], task_proposals: [], domain_proposals: [{
+      schema_version: 1, proposal_id: ids.refreshed, conversation_id: ids.conversation, run_id: 'voice',
+      kind: 'habit_ticks', applier: 'server', status: 'pending', title: 'Tick Walk', changes: [{ summary: 'Walk today' }],
+      proposed_at: snapshot.read_at, expires_at: '2099-01-01T00:00:00Z',
+    }],
+  }
+  const saved = { conversation_id: ids.conversation, closed_at: null, attempts: [] }
+  vi.mocked(fetchJson).mockResolvedValueOnce({ id: ids.conversation }).mockResolvedValueOnce(saved)
+    .mockResolvedValueOnce({ ...saved, attempts: [voice] })
+  vi.stubGlobal('fetch', reply(['started'], ['text_delta', { text: 'Habit review dismissed.', dismissed_proposal_id: ids.refreshed }], ['completed']))
+  await view().send('Cancel that')
+  expect(await screen.findByText('Habit review dismissed.')).toBeVisible()
+  expect(fetchVoid).toHaveBeenCalledWith(`/assistant/conversations/${ids.conversation}/runs/voice/ack`, { method: 'POST', body: '{}' })
+  expect(screen.getByText('Dismissed.')).toBeVisible()
+  expect(screen.queryByRole('button', { name: 'Confirm' })).toBeNull()
 })

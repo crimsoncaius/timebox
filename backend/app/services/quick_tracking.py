@@ -110,8 +110,10 @@ async def _interpret(body: QuickRequest):
         conversation = str(uuid4())
         db.add(AssistantConversation(id=conversation, capabilities=["quick_tracking_v1"], closed_at=received))
         db.flush()
+        settings = get_settings()
+        model = settings.openai_assistant_model if settings.openai_api_key else settings.quick_tracking_decision_model
         db.add(AssistantAttempt(run_id=str(body.request_id), conversation_id=conversation, question=body.message,
-            model=get_settings().quick_tracking_decision_model, status="completed", tracking_mode="quick",
+            model=model, status="completed", tracking_mode="quick",
             context_inputs={"request": request, "result": result, "validation": validation}))
         db.commit()
     return result

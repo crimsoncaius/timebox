@@ -110,6 +110,8 @@ def choice_payload(state, message, now):
 async def choose(payload, name):
     question = payload["questions"][name]
     criteria = question["criteria"]
+    if get_settings().openai_api_key:
+        return await structured_choice(payload, name, {"model_calls": 0, "cost_usd": 0}, [])
     usage = {"model_calls": 1, "cost_usd": None}
     attempts = []
     try:
@@ -129,6 +131,12 @@ async def choose(payload, name):
 
     if attempts:
         attempts[-1]["errors"] = [{"field": name, "code": "invalid_output"}]
+    return await structured_choice(payload, name, usage, attempts)
+
+
+async def structured_choice(payload, name, usage, attempts):
+    question = payload["questions"][name]
+    criteria = question["criteria"]
     fallback = structured_payload(
         get_settings().quick_tracking_fallback_model,
         question["instructions"] + " Return the selected choice key in the choice field.",

@@ -1,4 +1,4 @@
-"""OpenRouter transport and Phoenix spans for Quick Tracking."""
+"""Model transport and Phoenix spans for Quick Tracking."""
 import asyncio
 import json
 import math
@@ -27,7 +27,14 @@ def reported_cost(value):
 
 
 async def provider_request(payload, endpoint=DECISIONS):
-    key = get_settings().openrouter_api_key
+    settings = get_settings()
+    key = settings.openrouter_api_key
+    if settings.openai_api_key:
+        from app.services.assistant_openai import URL
+        endpoint = URL
+        key = settings.openai_api_key
+        payload = dict(model=settings.openai_assistant_model, messages=payload["messages"],
+                       response_format=payload["response_format"], reasoning_effort="none", max_completion_tokens=2048)
     if not key:
         raise HTTPException(503, "OpenRouter credentials are missing.")
     started = time.perf_counter()
@@ -58,21 +65,23 @@ async def provider_request(payload, endpoint=DECISIONS):
 
 
 async def _post(client, endpoint, payload, key):
-    with tracer.start_as_current_span("quick_tracking.openrouter", attributes={
+    url = httpx.URL(endpoint)
+    provider = "openrouter" if endpoint in (CHAT, DECISIONS) else "openai"
+    with tracer.start_as_current_span(f"quick_tracking.{provider}", attributes={
         "openinference.span.kind": "LLM",
-        "llm.provider": "openrouter",
+        "llm.provider": provider,
         "llm.model_name": payload["model"],
         "input.value": json.dumps(payload),
         "input.mime_type": "application/json",
-        "server.address": "openrouter.ai",
-        "url.path": endpoint.removeprefix("https://openrouter.ai"),
+        "server.address": url.host,
+        "url.path": url.path,
     }) as span:
         response = await client.post(endpoint, json=payload, headers={"Authorization": f"Bearer {key}"})
         span.set_attribute("http.response.status_code", response.status_code)
         response.raise_for_status()
         data = response.json()
         if not isinstance(data, dict):
-            raise ValueError("Invalid OpenRouter response")
+            raise ValueError("Invalid provider response")
         span.set_attribute("output.value", json.dumps(data))
         span.set_attribute("output.mime_type", "application/json")
         usage = data.get("usage")

@@ -1,8 +1,10 @@
 package com.timebox.android.ui.assistant
 
 import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.serialization.json.*
 import java.util.UUID
 
@@ -13,8 +15,13 @@ data class AssistantExchange(val question: String, val answer: String = "", val 
                              val planningProposal: PlanningProposal? = null,
                              val domainProposal: DomainProposal? = null,
                              val historicalDomain: Boolean = false,
-                             val historicalTrackingStatus: String? = null) {
-    fun acceptsProposal() = cards.isEmpty() && taskCards.isEmpty() && proposal == null && taskProposal == null && planningProposal == null && domainProposal == null && answer.isEmpty()
+                             val historicalTrackingStatus: String? = null,
+                             val screen: AssistantScreenContext? = null, val voice: Boolean = false,
+                             val expectedServer: String? = null) {
+    internal val hasProposal: Boolean
+        get() = proposal != null || taskProposal != null || planningProposal != null || domainProposal != null
+
+    fun acceptsProposal() = cards.isEmpty() && taskCards.isEmpty() && !hasProposal && answer.isEmpty()
 }
 data class AssistantState(val exchanges: List<AssistantExchange> = emptyList(), val busy: Boolean = false, val readingPlan: Boolean = false, val ended: String? = null,
                           /** Tracking Proposal card states by proposal id, retained with the conversation. */
@@ -38,7 +45,10 @@ class AssistantController(
 ) {
     private val mutableState = MutableStateFlow(AssistantState())
     val state = mutableState.asStateFlow()
+    private val navigationRequests = Channel<AssistantNavigation>(Channel.UNLIMITED)
+    val navigation = navigationRequests.receiveAsFlow()
     private var conversation: String? = null
+    private var startNew = false
     private var transport: AssistantTransport? = null
     private var run: String? = null
     private val completedRuns = mutableListOf<String>()
@@ -54,33 +64,70 @@ class AssistantController(
         mutableState.value = current.copy(exchanges = current.exchanges.dropLast(1) + change(current.exchanges.last()))
     }
 
-    fun send(message: String, reviewLater: Boolean = false, expectedServer: String? = null) {
+    private fun AssistantState.begin(exchange: AssistantExchange): AssistantState {
+        val drafts = exchanges.mapNotNull { it.taskProposal } + refreshedTaskProposals
+        return copy(exchanges = exchanges + exchange, busy = true,
+            taskChanges = taskChanges.mapValues { (operation, value) ->
+                if (value.status == "pending" && drafts.any { it.operationId == operation && it.creationOnly })
+                    value.copy(status = "suspended") else value
+            })
+    }
+
+    fun send(message: String, reviewLater: Boolean = false, expectedServer: String? = null,
+             screen: AssistantScreenContext? = null, voice: Boolean = false) {
         if (!state.value.canSendMessage || message.isBlank() || message.length > 4000) return
         val epoch = generation
         val runId = UUID.randomUUID().toString()
         run = runId
-        mutableState.value = state.value.copy(exchanges = state.value.exchanges + AssistantExchange(message, reviewLater = reviewLater, runId = runId), busy = true,
-            taskChanges = state.value.taskChanges.mapValues { (operation, value) ->
-                val proposal = (state.value.exchanges.mapNotNull { it.taskProposal } + state.value.refreshedTaskProposals).find { it.operationId == operation }
-                if (value.status == "pending" && proposal?.creationOnly == true) value.copy(status = "suspended") else value
-            })
+        val exchange = AssistantExchange(message, reviewLater = reviewLater, runId = runId, screen = screen,
+            voice = voice, expectedServer = expectedServer)
+        mutableState.value = state.value.begin(exchange)
         job = scope.launch {
             var completed = false
             var skippedRetiredCard = false
+            var destination: AssistantNavigation? = null
             try {
                 val fresh = transportFactory()
                 if (expectedServer != null && fresh.serverIdentity != expectedServer) {
                     throw java.io.IOException("Return to the original server to send the voice request.")
                 }
                 check(transport == null || transport?.serverIdentity == fresh.serverIdentity) { "Server changed. Start a new conversation." }
-                val api = transport ?: fresh.also { transport = it }
+                val api = transport ?: fresh
                 val previous = taskRecovery?.journal?.closures(api.serverIdentity)?.lastOrNull()
-                val id = conversation ?: api.create(previous).also {
-                    if (previous != null) taskRecovery?.journal?.closed(api.serverIdentity, previous)
-                    if (epoch != generation) { api.delete(it); return@launch }
-                    conversation = it
-                    historyServer = api.serverIdentity
-                    historySelection?.write(api.serverIdentity, it)
+                val existing = conversation
+                val id = existing ?: run {
+                    if (!startNew && previous != null) taskRecovery?.closePendingConversation(api, previous)
+                    val saved = if (startNew) null else api.currentConversation()
+                    if (epoch != generation || run != runId) return@launch
+                    if (saved != null) {
+                        restoreTranscript(api, saved)
+                        mutableState.value = saved.state.begin(exchange)
+                        if (saved.state.historyRunning || saved.state.historyClosed) {
+                            throw java.io.IOException("Refresh the conversation before sending another message.")
+                        }
+                        saved.id
+                    } else {
+                        val created = api.create(previous)
+                        if (previous != null) taskRecovery?.journal?.closed(api.serverIdentity, previous)
+                        if (epoch != generation || run != runId) { api.delete(created); return@launch }
+                        selectConversation(api, created)
+                        startNew = false
+                        created
+                    }
+                }
+                if (existing != null) {
+                    val saved = api.refreshTranscript(id)
+                    if (epoch != generation || run != runId) return@launch
+                    if (saved != null) {
+                        check(saved.id == id && !saved.state.historyClosed && !saved.state.historyRunning) {
+                            "Refresh the conversation before sending another message."
+                        }
+                        val known = state.value.exchanges.mapTo(mutableSetOf()) { it.runId }
+                        if (saved.state.exchanges.any { it.runId !in known }) {
+                            restoreTranscript(api, saved)
+                            mutableState.value = saved.state.begin(exchange)
+                        }
+                    }
                 }
                 // Confirm the previous terminal event before starting another turn.
                 // A lost acknowledgement is safe to repeat; generation is never retried.
@@ -90,7 +137,9 @@ class AssistantController(
                     completedRuns.removeAt(0)
                 }
                 var sequence = 0
-                api.stream(id, runId, message, reviewLater).collect { event ->
+                val events = if (screen == null && !voice) api.stream(id, runId, message, reviewLater)
+                    else api.stream(id, runId, message, reviewLater, screen, voice)
+                events.collect { event ->
                     if (epoch != generation || run != runId) return@collect
                     if (event.data["run_id"]?.jsonPrimitive?.content != runId) return@collect
                     val next = event.data.integer("sequence")
@@ -148,11 +197,17 @@ class AssistantController(
                             check(event.data["status"]?.jsonPrimitive?.content in setOf("recorded", "not_recorded")) { "Invalid tracking result" }
                             updateLast { it.copy(trackingResult = event.data) }
                         }
-                        "text_delta" -> updateLast { it.copy(answer = it.answer + event.data.getValue("text").jsonPrimitive.content) }
+                        "text_delta" -> {
+                            event.data["dismissed_proposal_id"]?.jsonPrimitive?.content?.let(domainProposals::dismissed)
+                            updateLast { it.copy(answer = it.answer + event.data.getValue("text").jsonPrimitive.content) }
+                        }
                         "tool_started" -> mutableState.value = state.value.copy(readingPlan = true)
                         "tool_completed" -> mutableState.value = state.value.copy(readingPlan = false)
+                        "navigation" -> destination = AssistantNavigation.parse(event.data)
                         "completed" -> {
-                            check(skippedRetiredCard || state.value.exchanges.last().let { it.answer.isNotBlank() || it.cards.isNotEmpty() || it.taskCards.isNotEmpty() || it.proposal != null || it.taskProposal != null || it.planningProposal != null || it.domainProposal != null }) { "Empty response" }
+                            check(destination != null || skippedRetiredCard || state.value.exchanges.last().let {
+                                it.answer.isNotBlank() || it.cards.isNotEmpty() || it.taskCards.isNotEmpty() || it.hasProposal
+                            }) { "Empty response" }
                             completed = true
                         }
                         "failed" -> throw java.io.IOException(event.data.getValue("message").jsonPrimitive.content)
@@ -170,6 +225,7 @@ class AssistantController(
                     })
                     updateTask(proposal.operationId, TaskChangeState(status = "pending", sourceCompleted = true))
                 }
+                destination?.let { navigationRequests.trySend(it) }
             } catch (cancelled: CancellationException) { throw cancelled
             } catch (error: Exception) {
                 if (epoch == generation && run == runId) {
@@ -223,7 +279,7 @@ class AssistantController(
     suspend fun conversationHistory(before: String?) = transportFactory().conversationHistory(before)
 
     fun restoreConversation() {
-        if (restored || historySelection == null) return
+        if (restored || historySelection == null || state.value.exchanges.isNotEmpty()) return
         restored = true
         loadConversation()
     }
@@ -231,6 +287,20 @@ class AssistantController(
     fun refreshConversation(resume: Boolean) = loadConversation(conversation, resume, transport?.serverIdentity)
 
     fun openConversation(id: String, onResult: (Boolean) -> Unit) = loadConversation(id, resume = true, onResult = onResult)
+
+    private fun selectConversation(api: AssistantTransport, id: String) {
+        transport = api
+        conversation = id
+        historyServer = api.serverIdentity
+        historySelection?.write(api.serverIdentity, id)
+    }
+
+    private fun restoreTranscript(api: AssistantTransport, saved: AssistantTranscript) {
+        domainProposals.restore(saved.domainChanges)
+        selectConversation(api, saved.id)
+        completedRuns.clear()
+        completedRuns += saved.unacknowledged
+    }
 
     private fun loadConversation(id: String? = null, resume: Boolean = false, expectedServer: String? = null,
                                  onResult: (Boolean) -> Unit = {}) {
@@ -241,18 +311,13 @@ class AssistantController(
                 val api = transportFactory()
                 check(expectedServer == null || api.serverIdentity == expectedServer) { "Server changed. Open conversation history for this server." }
                 if (id == null) historyServer = api.serverIdentity
-                val key = id ?: historySelection?.read(api.serverIdentity) ?: return@launch
+                val key = id ?: api.selectedConversation(historySelection?.read(api.serverIdentity)) ?: return@launch
                 taskRecovery?.closePendingConversation(api, key)
                 val saved = api.openConversation(key, resume)
                 check(saved.id == key)
                 generation++
-                domainProposals.restore(saved.domainChanges)
-                transport = api
-                conversation = key
-                historyServer = api.serverIdentity
-                completedRuns.clear()
-                completedRuns += saved.unacknowledged
-                historySelection?.write(api.serverIdentity, key)
+                restoreTranscript(api, saved)
+                startNew = false
                 mutableState.value = saved.state
                 onResult(true)
             } catch (error: CancellationException) {
@@ -391,7 +456,7 @@ class AssistantController(
         if (state.value.busy || state.value.ended != null) return
         val last = state.value.exchanges.lastOrNull() ?: return
         if (last.status !in listOf("Stopped", "Interrupted")) return
-        send(last.question)
+        send(last.question, last.reviewLater, last.expectedServer, last.screen, last.voice)
     }
 
     fun newConversation() {
@@ -404,6 +469,8 @@ class AssistantController(
         }
         generation++
         job?.cancel()
+        restored = true
+        startNew = true
         val old = conversation
         val api = transport
         conversation = null; transport = null; run = null; completedRuns.clear()

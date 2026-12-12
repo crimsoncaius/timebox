@@ -14,6 +14,7 @@ class AssistantConversation(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
     capabilities: Mapped[list] = mapped_column(JSON, nullable=False)
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    resumed_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
     closed_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
     context_summary: Mapped[str | None] = mapped_column(Text)
     summarized_through: Mapped[int | None] = mapped_column(Integer)

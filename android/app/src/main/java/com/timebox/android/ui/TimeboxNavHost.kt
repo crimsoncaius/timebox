@@ -61,9 +61,6 @@ import com.timebox.android.ui.chronicle.HabitsScreen
 import com.timebox.android.ui.chronicle.TimeGoalsViewModel
 import com.timebox.android.ui.chronicle.TimeGoalsScreen
 import com.timebox.android.ui.chronicle.HabitsViewModel
-import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.lifecycle.viewmodel.initializer
-import androidx.lifecycle.viewmodel.viewModelFactory
 import com.timebox.android.ui.components.TransientFeedback
 import com.timebox.android.ui.day.DayScreen
 import com.timebox.android.ui.day.DayViewModel
@@ -87,6 +84,8 @@ internal class TimeboxScreenModels(
     val taskDetailViewModel: TaskDetailViewModel,
     val recurringViewModel: RecurringViewModel,
     val recurringEditorViewModel: RecurringEditorViewModel,
+    val habitsViewModel: HabitsViewModel,
+    val goalsViewModel: TimeGoalsViewModel,
 )
 
 internal data class TimeboxNavigationOptions(
@@ -250,18 +249,10 @@ private fun NavGraphBuilder.chronicleRoute(dependencies: TimeboxNavigationDepend
                         onClearHighlights = chronicleViewModel::clearHighlights,
                         trendsContent = { TrendsScreen(chronicleState, chronicleViewModel, onOpenCalendar = { navController.navigate(AppRoutes.Chronicle) }) },
                         timeGoalsContent = {
-                            val repository = rememberRepository()
-                            val goalsViewModel: TimeGoalsViewModel = viewModel(
-                                factory = viewModelFactory { initializer { TimeGoalsViewModel(repository) } },
-                            )
                             val goalsState by goalsViewModel.state.collectAsState()
                             TimeGoalsScreen(goalsViewModel, goalsState)
                         },
                         habitsContent = {
-                            val repository = rememberRepository()
-                            val habitsViewModel: HabitsViewModel = viewModel(
-                                factory = viewModelFactory { initializer { HabitsViewModel(repository) } },
-                            )
                             val habitsState by habitsViewModel.state.collectAsState()
                             HabitsScreen(habitsViewModel, habitsState, onCreateRoutine = { navController.navigate(AppRoutes.RecurringNew) }) { templateId ->
                                 navController.navigate(AppRoutes.recurringDetail(templateId))

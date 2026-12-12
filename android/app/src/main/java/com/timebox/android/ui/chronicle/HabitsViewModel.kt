@@ -56,6 +56,10 @@ class HabitsViewModel(private val repository: TimeboxRepository) : ViewModel() {
     private var confirmations = 0
 
     /** Reloads the shown week, or the current week on first open. */
+    fun refreshOnEntry() {
+        if (loadJob?.isActive != true) refresh()
+    }
+
     fun refresh() = load(_state.value.week?.weekStart)
 
     fun load(week: LocalDate?) {

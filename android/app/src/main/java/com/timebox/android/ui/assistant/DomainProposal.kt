@@ -91,6 +91,10 @@ class DomainProposals(private val scope: CoroutineScope, private val transport: 
     private val mutable = MutableStateFlow<Map<String, DomainProposalState>>(emptyMap())
     val states = mutable.asStateFlow()
 
+    internal fun dismissed(id: String) = mutable.update { states ->
+        if (id in states) states + (id to DomainProposalState(DomainProposalStatus.Dismissed)) else states
+    }
+
     fun add(proposal: DomainProposal) = mutable.update { it + (proposal.id to DomainProposalState()) }
     fun clear() = restore(emptyMap())
     internal fun restore(states: Map<String, DomainProposalState>) { mutable.value = states }

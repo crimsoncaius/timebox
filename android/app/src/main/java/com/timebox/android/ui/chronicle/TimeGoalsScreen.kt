@@ -24,7 +24,7 @@ import java.util.Locale
 @Composable
 fun TimeGoalsScreen(viewModel: TimeGoalsViewModel, state: TimeGoalsUiState) {
     LaunchedEffect(viewModel) {
-        viewModel.refresh()
+        viewModel.refreshOnEntry()
         while (true) { delay(60_000); viewModel.refresh() }
     }
 

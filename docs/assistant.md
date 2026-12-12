@@ -1,4 +1,4 @@
-# Android Assistant
+# Timebox Assistant
 
 Android streams a conversation from the existing FastAPI backend. Conversations
 and response attempts are captured in the application's database without
@@ -10,7 +10,9 @@ one at a time on SQLite); results keep request order (ADR 0024). No reads can
 follow a proposal; tool validation failures also consume their allowance. Each
 call is checked against the remaining tools on the server.
 
-LangChain's OpenRouter adapter uses `ASSISTANT_CHAT_MODEL` (default
+With `OPENAI_API_KEY`, Assistant and Quick Tracking use direct OpenAI chat
+completions. `OPENAI_ASSISTANT_MODEL` defaults to `gpt-6.1-terra`. Quick Tracking
+uses structured choices. With only `OPENROUTER_API_KEY`, LangChain's OpenRouter adapter uses `ASSISTANT_CHAT_MODEL` (default
 `z-ai/glm-5.3-flash`), then the comma-separated `ASSISTANT_CHAT_FALLBACK_MODELS`
 in order. A request that fails with a timeout, connection error, 429 or 5xx
 before producing any output is retried `ASSISTANT_MODEL_RETRIES` times (default
@@ -34,13 +36,32 @@ older acknowledged exchanges contribute a rolling summary (see Conversation hist
 Android acknowledges the previous completed response before sending the next
 message. A lost acknowledgement can be repeated without regenerating an answer.
 
+## Voice commands
+
+The Android dock microphone captures the page, date and ordered Habit or Task
+rows when listening starts. The client sends `input_mode=voice` and `screen`
+with the message. Commands give visual feedback. Navigation takes effect after
+the completed stream event. Habit changes open a review for confirmation.
+A correction can replace a single pending Habit review. Undo can propose an
+untick for a verified single completion made on its Habit date.
+
+With direct OpenAI configured, `SUBQ_API_KEY` enables a bounded decision for
+simple navigation and single-Habit commands. Confidence below 0.8, an invalid
+choice or a provider failure sends the command to the configured OpenAI model.
+Complex commands go directly to that model. The full Assistant handles requests
+outside the command router's scope. Timebox validates Habit changes against
+live records and stores the result of confirmation.
+
 ## Conversation history
 
 **Conversation history** opens saved conversations, newest first. It restores
 submitted messages, partial and stopped attempts, Assistant Cards, and proposal
-states. Android stores the selected conversation ID for its configured server
-and API key. Web restores the selection on reloading the same tab. Each client
-fetches the current transcript from the server.
+states. `GET /assistant/current` returns the selected conversation ID or null.
+`POST /assistant/current` creates a conversation if needed and negotiates client
+capabilities. Web and Android load the server selection on open and check the
+transcript before a follow-up. Resuming a conversation selects it across devices.
+Quick Tracking audit entries are excluded from this selection. Each message can
+specify the capabilities supported by its sending client.
 
 `GET /assistant/conversations` accepts `limit` (1–50, default 20) and a
 `before` conversation ID from the returned `next_before` value. Each entry has
@@ -62,7 +83,7 @@ backend summarizes the older questions, answers and displayed read scope in
 batches of up to eight exchanges per turn. The summary is limited to 3,600
 characters and precedes the recent verbatim exchanges. A failed or timed-out
 summary leaves the previous summary in place and retries on later turns. Set
-`ASSISTANT_SUMMARY_MODEL` to choose an OpenRouter model for this tool-free call.
+`ASSISTANT_SUMMARY_MODEL` to choose a model for the configured provider for this tool-free call.
 It defaults to the chat model and has a ten-second limit within the shared
 response deadline. The summary is scoped to one conversation. See
 [ADR 0025](adr/0025-resume-assistant-conversations.md).

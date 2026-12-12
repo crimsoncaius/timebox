@@ -17,6 +17,8 @@ import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -33,6 +35,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.timebox.android.ui.components.TransientFeedback
 import com.timebox.android.ui.theme.TimeboxTheme
 
 /** Like Quick Tracking, consumes only a final free-form recognition result. */
@@ -146,7 +149,8 @@ internal fun rememberAssistantSpeech(busy: Boolean): AssistantSpeech {
 }
 
 @Composable
-internal fun AssistantMic(speech: AssistantSpeech, enabled: Boolean, onText: (String) -> Unit) {
+internal fun AssistantMic(speech: AssistantSpeech, enabled: Boolean, command: Boolean = false,
+                          onCapture: () -> Unit = {}, onText: (String) -> Unit) {
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
     val currentEnabled by rememberUpdatedState(enabled)
@@ -157,24 +161,52 @@ internal fun AssistantMic(speech: AssistantSpeech, enabled: Boolean, onText: (St
             else speech.fail("Allow microphone access to use voice input.")
         }
     }
-    IconButton(
-        onClick = {
-            when {
-                speech.listening -> speech.stop()
-                ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED ->
-                    speech.listen { currentOnText(it) }
-                else -> permission.launch(Manifest.permission.RECORD_AUDIO)
-            }
-        },
-        enabled = enabled && !speech.finishing,
-        modifier = Modifier.size(48.dp),
-    ) {
+    val onClick = {
+        if (speech.listening) speech.stop()
+        else {
+            onCapture()
+            if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
+                speech.listen { currentOnText(it) }
+            else permission.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+    val active = enabled && !speech.finishing
+    val icon: @Composable () -> Unit = {
         Icon(if (speech.listening) Icons.Outlined.Stop else Icons.Outlined.Mic,
-            contentDescription = if (speech.listening) "Finish voice input" else "Dictate message",
-            tint = if (enabled && !speech.finishing) TimeboxTheme.colors.onVariant else TimeboxTheme.colors.disabledContent,
+            contentDescription = when {
+                speech.listening -> "Finish voice input"
+                command -> "Start voice assistant"
+                else -> "Dictate message"
+            },
             modifier = Modifier.size(20.dp))
     }
+    val colors = TimeboxTheme.colors
+    if (command) FilledIconButton(onClick, Modifier.size(48.dp), enabled = active,
+        colors = IconButtonDefaults.filledIconButtonColors(containerColor = colors.accent, contentColor = colors.onAccent),
+        content = icon)
+    else IconButton(onClick, Modifier.size(48.dp), enabled = active,
+        colors = IconButtonDefaults.iconButtonColors(contentColor = colors.onVariant, disabledContentColor = colors.disabledContent),
+        content = icon)
 }
 
 internal fun appendAssistantDictation(draft: String, transcript: String): String =
     listOf(draft.trimEnd(), transcript.trim()).filter { it.isNotEmpty() }.joinToString(" ").take(4000)
+
+@Composable
+internal fun AssistantVoiceFeedback(exchange: AssistantExchange, onOpen: () -> Unit, onDismiss: () -> Unit) {
+    val preview = exchange.answer.lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty()
+    val review = exchange.status == "Complete" && exchange.hasProposal
+    val message = when (exchange.status) {
+        "Complete" -> when {
+            review -> "Review the proposed changes."
+            preview.length > 144 -> preview.take(144).trimEnd() + "…"
+            preview.isNotEmpty() -> preview
+            else -> "Response ready."
+        }
+        "Interrupted" -> exchange.error ?: "Assistant response interrupted."
+        "Stopped" -> "Assistant stopped."
+        else -> "Assistant is working…"
+    }
+    TransientFeedback(message, actionLabel = if (review) "Review" else "Open", onAction = onOpen,
+        onDismiss = onDismiss, isError = exchange.status == "Interrupted")
+}

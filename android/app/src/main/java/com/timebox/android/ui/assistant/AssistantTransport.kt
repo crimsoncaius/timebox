@@ -31,6 +31,11 @@ interface AssistantTransport {
     suspend fun openConversation(id: String, resume: Boolean): AssistantTranscript = AssistantTranscript.parse(
         if (resume) reviewRequest("conversations/$id/resume", JsonObject(emptyMap())) else reviewRequest("conversations/$id"),
     )
+    suspend fun selectedConversation(localId: String?): String? = localId
+    suspend fun refreshTranscript(id: String): AssistantTranscript? = null
+    suspend fun currentConversation(): AssistantTranscript? = null
+    fun stream(conversation: String, run: String, message: String, reviewLater: Boolean,
+               screen: AssistantScreenContext?, voice: Boolean): Flow<AssistantEvent> = stream(conversation, run, message, reviewLater)
     fun stream(conversation: String, run: String, message: String, reviewLater: Boolean): Flow<AssistantEvent> = stream(conversation, run, message)
     val serverIdentity: String get() = "test"
     suspend fun taskStatuses(records: List<com.timebox.android.data.TaskSubmission>): List<TaskOperationResult> = error("Task recovery unavailable")
@@ -72,7 +77,12 @@ class HttpAssistantTransport(
         .retryOnConnectionFailure(false).build()
 
     private val taskClient = client.newBuilder().callTimeout(30, TimeUnit.SECONDS).build()
+    private val readClient = taskClient.newBuilder().retryOnConnectionFailure(true).build()
     private val quickClient = client.newBuilder().readTimeout(115, TimeUnit.SECONDS).callTimeout(120, TimeUnit.SECONDS).build()
+    private val capabilities = buildJsonArray {
+        add("activity_cards_v1"); add("tracking_proposal_v1"); add("tracking_proposal_v2")
+        add("planning_proposal_v1"); add("domain_proposals_v1")
+    }
 
     override suspend fun interpretQuick(body: JsonObject): com.timebox.android.data.QuickInterpretation = kotlinx.coroutines.withContext(Dispatchers.IO) {
         val request = request("quick-tracking", body = JsonObject(body - "allow_assistant")).newBuilder().apply {
@@ -126,22 +136,37 @@ class HttpAssistantTransport(
 
     override suspend fun create(): String = create(null)
     override suspend fun openConversation(id: String, resume: Boolean): AssistantTranscript =
-        super.openConversation(id, resume).also {
-            supportsActivityCards = "activity_cards_v1" in it.capabilities
-            supportsTrackingProposals = "tracking_proposal_v1" in it.capabilities
-        }
+        super.openConversation(id, resume).also { readCapabilities(it.capabilities) }
 
-    override suspend fun create(previousConversation: String?): String = kotlinx.coroutines.withContext(Dispatchers.IO) { execute(request("conversations", body = buildJsonObject {
-        previousConversation?.let { put("previous_conversation_id", it) }
-        putJsonArray("capabilities") { add("activity_cards_v1"); add("tracking_proposal_v1"); add("tracking_proposal_v2"); add("planning_proposal_v1"); add("domain_proposals_v1") }
-    })).use {
-        check(it)
-        val result = ApiFactory.json.parseToJsonElement(it.body!!.string()).jsonObject
-        val granted = result["capabilities"]?.jsonArray?.map { value -> value.jsonPrimitive.content }.orEmpty()
+    override suspend fun selectedConversation(localId: String?): String? =
+        reviewRequest("current")["id"]?.jsonPrimitive?.contentOrNull
+
+    override suspend fun refreshTranscript(id: String) = openConversation(id, resume = false)
+
+    override suspend fun currentConversation(): AssistantTranscript {
+        val id = reviewRequest("current", conversationRequest()).text("id")
+        val saved = openConversation(id, resume = false)
+        check(saved.id == id)
+        return saved
+    }
+
+    private fun readCapabilities(granted: Collection<String>) {
         supportsActivityCards = "activity_cards_v1" in granted
         supportsTrackingProposals = "tracking_proposal_v1" in granted
         supportsPlanningProposals = "planning_proposal_v1" in granted
         supportsDomainProposals = "domain_proposals_v1" in granted
+    }
+
+    private fun conversationRequest(previousConversation: String? = null) = buildJsonObject {
+        previousConversation?.let { put("previous_conversation_id", it) }
+        put("capabilities", capabilities)
+    }
+
+    override suspend fun create(previousConversation: String?): String = kotlinx.coroutines.withContext(Dispatchers.IO) { execute(request("conversations", body = conversationRequest(previousConversation))).use {
+        check(it)
+        val result = ApiFactory.json.parseToJsonElement(it.body!!.string()).jsonObject
+        val granted = result["capabilities"]?.jsonArray?.map { value -> value.jsonPrimitive.content }.orEmpty()
+        readCapabilities(granted)
         result.getValue("conversation_id").jsonPrimitive.content
     } }
     override suspend fun delete(conversation: String) = kotlinx.coroutines.withContext(Dispatchers.IO) { execute(request("conversations/$conversation", "DELETE")).use(::check) }
@@ -220,7 +245,8 @@ class HttpAssistantTransport(
     }
 
     override suspend fun reviewRequest(path: String, body: JsonObject?): JsonObject = kotlinx.coroutines.withContext(Dispatchers.IO) {
-        execute(request(path, if (body == null) "GET" else "POST", body ?: JsonObject(emptyMap())), taskClient).use {
+        val request = request(path, if (body == null) "GET" else "POST", body ?: JsonObject(emptyMap()))
+        execute(request, if (body == null) readClient else taskClient).use {
             try { check(it) } catch (e: IOException) {
                 if (it.code in 400..499) throw ReviewRejectedException(it.code, e.message ?: "Review request was rejected.")
                 throw e
@@ -230,12 +256,20 @@ class HttpAssistantTransport(
     }
 
     override fun stream(conversation: String, run: String, message: String) = stream(conversation, run, message, false)
-    override fun stream(conversation: String, run: String, message: String, reviewLater: Boolean): Flow<AssistantEvent> = callbackFlow {
+    override fun stream(conversation: String, run: String, message: String, reviewLater: Boolean) =
+        stream(conversation, run, message, reviewLater, screen = null, voice = false)
+
+    override fun stream(conversation: String, run: String, message: String, reviewLater: Boolean,
+                        screen: AssistantScreenContext?, voice: Boolean): Flow<AssistantEvent> = callbackFlow {
+        readCapabilities(capabilities.map { it.jsonPrimitive.content })
         // A missing report only makes device settings unknown to the Assistant.
         val reported = runCatching { deviceSettings?.invoke() }.getOrNull()
         val call = client.newCall(request("conversations/$conversation/messages", body = buildJsonObject {
             put("run_id", run); put("message", message); put("tracking_mode", if (reviewLater) "review_later" else "confirm")
+            put("capabilities", capabilities)
             reported?.let { put("device_settings", it) }
+            screen?.let { put("screen", Json.encodeToJsonElement(AssistantScreenContext.serializer(), it.bounded())) }
+            if (voice) put("input_mode", "voice")
         }))
         val reader = launch(Dispatchers.IO) {
             try {

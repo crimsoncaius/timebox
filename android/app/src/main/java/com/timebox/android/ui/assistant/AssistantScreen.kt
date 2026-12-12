@@ -66,6 +66,7 @@ fun AssistantScreen(
     val speech = rememberAssistantSpeech(state.busy || state.ended != null)
     var showTaskResults by rememberSaveable { mutableStateOf(false) }
     var draft by rememberSaveable { mutableStateOf("") }
+    var dictated by rememberSaveable { mutableStateOf(false) }
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val composerFocus = remember { FocusRequester() }
@@ -73,17 +74,6 @@ fun AssistantScreen(
     var follow by rememberSaveable { mutableStateOf(true) }
     val voiceRequests by application.assistantVoiceRequests.collectAsState()
     val voiceRequest = voiceRequests.firstOrNull()
-    val lifecycleState by lifecycleOwner.lifecycle.currentStateFlow.collectAsState()
-    LaunchedEffect(voiceRequest, state.canSendMessage, lifecycleState) {
-        if (voiceRequest != null && controller.state.value.canSendMessage &&
-            lifecycleState == androidx.lifecycle.Lifecycle.State.RESUMED &&
-            !application.getSystemService(android.app.KeyguardManager::class.java).isDeviceLocked) {
-            follow = true
-            speech.cancel()
-            controller.send(voiceRequest.text, expectedServer = voiceRequest.endpoint)
-            application.assistantVoiceRequests.update { it.drop(1) }
-        }
-    }
     LaunchedEffect(list) {
         snapshotFlow { list.isScrollInProgress to list.canScrollForward }.collect { (scrolling, more) ->
             if (scrolling) follow = !more
@@ -107,14 +97,14 @@ fun AssistantScreen(
         jumpVisible = canJump
         if (canJump && !list.isScrollInProgress) { delay(2500); jumpVisible = false }
     }
-    fun reset() { speech.cancel(); showTaskResults = false; controller.newConversation(); draft = ""; follow = true }
+    fun reset() { speech.cancel(); showTaskResults = false; controller.newConversation(); draft = ""; dictated = false; follow = true }
     Column(Modifier.fillMaxSize().statusBarsPadding().padding(bottom = LocalNavigationDockInset.current)) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             com.timebox.android.ui.components.ScreenBackButton()
             Column(Modifier.weight(1f)) {
                 Text("Conversation", Modifier.semantics { heading() }, style = TimeboxTheme.type.screenTitle, color = colors.on)
             }
-            AssistantHistoryButton(controller, enabled = !state.busy && !state.historyLoading) { draft = ""; follow = true }
+            AssistantHistoryButton(controller, enabled = !state.busy && !state.historyLoading) { draft = ""; dictated = false; follow = true }
             OutlinedIconButton(onClick = ::reset, enabled = !state.historyLoading, shape = CircleShape, colors = IconButtonDefaults.outlinedIconButtonColors(containerColor = colors.card), border = BorderStroke(1.dp, colors.hairline)) {
                 Icon(Icons.Outlined.Add, contentDescription = "New conversation")
             }
@@ -203,14 +193,21 @@ fun AssistantScreen(
                 Text(if (state.historyClosed) "Resume conversation" else "Refresh conversation")
             }
         }
-        else AssistantComposer(draft, { if (it.length <= 4000) draft = it }, composerFocus, speech, state.busy,
+        else AssistantComposer(draft, {
+            if (it.length <= 4000) { draft = it; if (it.isBlank()) dictated = false }
+        }, { draft = appendAssistantDictation(draft, it); dictated = true }, composerFocus, speech, state.busy,
             if (state.exchanges.isEmpty()) "What’s on your mind?" else "Ask a follow-up…",
-            controller::stop, { follow = true; controller.send(draft); draft = "" })
+            controller::stop, {
+                follow = true
+                controller.send(draft, screen = AssistantScreenContext(AssistantPage.assistant), voice = dictated)
+                draft = ""
+                dictated = false
+            })
     }
 }
 
 @Composable
-private fun AssistantComposer(draft: String, onDraft: (String) -> Unit, focus: FocusRequester,
+private fun AssistantComposer(draft: String, onDraft: (String) -> Unit, onDictation: (String) -> Unit, focus: FocusRequester,
     speech: AssistantSpeech, busy: Boolean, placeholder: String, onStop: () -> Unit, onSend: () -> Unit) {
     val colors = TimeboxTheme.colors
     speech.status?.let { message ->
@@ -228,7 +225,7 @@ private fun AssistantComposer(draft: String, onDraft: (String) -> Unit, focus: F
                     decorationBox = { field -> Box { if (draft.isEmpty()) Text(placeholder, style = TimeboxTheme.type.body, color = colors.onVariant, maxLines = 1); field() } })
                 if (draft.length >= 3600) Text("${draft.length}/4000", Modifier.padding(bottom = 6.dp), style = TimeboxTheme.type.bodySmall, color = colors.onVariant)
             }
-            AssistantMic(speech, enabled = !busy) { onDraft(appendAssistantDictation(draft, it)) }
+            AssistantMic(speech, enabled = !busy, onText = onDictation)
             FilledIconButton(onClick = if (busy) onStop else ({ speech.cancel(); onSend() }), enabled = busy || draft.isNotBlank(),
                 modifier = Modifier.padding(bottom = 6.dp).size(36.dp), shape = CircleShape,
                 colors = IconButtonDefaults.filledIconButtonColors(containerColor = colors.on, contentColor = colors.bg, disabledContainerColor = colors.disabledContainer, disabledContentColor = colors.disabledContent)) {

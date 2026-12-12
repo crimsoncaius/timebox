@@ -5,7 +5,7 @@ import { applyAssistantEvent, hasAssistantReply, type Exchange } from './assista
 import { MarkdownAnswer } from './MarkdownAnswer'
 import { assistantCapabilities, assistantError, post, streamAssistant } from './assistantStream'
 import { ConversationHistory, SavedProposalStates, SavedReadCards } from './ConversationHistory'
-import { endpoint, restoreServerProposals, useConversationHistory, type SavedAttempt } from './useConversationHistory'
+import { currentEndpoint, endpoint, restoreServerProposals, useConversationHistory, type SavedAttempt, type Transcript } from './useConversationHistory'
 import { TaskProposalCard } from './TaskProposalCard'
 import { TaskProposalStore } from './taskProposals'
 import { TrackingProposalCard } from './TrackingProposalCard'
@@ -48,6 +48,7 @@ export function AssistantTranscript({ savedTaskResults, submissions }: { savedTa
   const composerBlocked = history.loading || history.closed || history.running || history.restoreFailed || closing
   const active = useRef<ActiveRun | null>(null)
   const closingRef = useRef(false)
+  const freshConversation = useRef(false)
   const input = useRef<HTMLInputElement>(null)
   useEffect(() => () => {
     active.current?.controller.abort()
@@ -69,14 +70,33 @@ export function AssistantTranscript({ savedTaskResults, submissions }: { savedTa
     let exchange = initial
     setExchanges(all => [...all, initial])
     try {
+      const fresh = freshConversation.current
       if (!conversation.current) {
-        const created = await fetchJson<{ conversation_id: string }>(endpoint, post({ capabilities: assistantCapabilities }))
+        const request = post({ capabilities: assistantCapabilities })
+        const id = freshConversation.current
+          ? (await fetchJson<{ conversation_id: string }>(endpoint, request)).conversation_id
+          : (await fetchJson<{ id: string }>(currentEndpoint, request)).id
         if (active.current !== run) return
-        history.remember(created.conversation_id)
+        conversation.current = id
+        freshConversation.current = false
         setCanClose(true)
       }
       const conversationId = conversation.current!
       const path = `${endpoint}/${conversationId}`
+      if (!fresh) {
+        const saved = await fetchJson<Transcript>(path, { signal: run.controller.signal })
+        if (active.current !== run) return
+        const known = new Set(exchanges.map(item => item.run))
+        const blocked = saved.closed_at || saved.attempts.some(item => item.status === 'running')
+        if (blocked || saved.attempts.some(item => !known.has(item.run_id))) {
+          history.show(saved)
+          if (blocked) {
+            setDraft(question)
+            return
+          }
+          setExchanges(all => [...all, initial])
+        }
+      }
       while (active.current === run && !run.stopBeforeMessages && previous.current.length) {
         await fetchVoid(`${path}/runs/${previous.current[0]}/ack`, post({}))
         if (active.current === run) previous.current.shift()
@@ -91,6 +111,12 @@ export function AssistantTranscript({ savedTaskResults, submissions }: { savedTa
       run.messagesStarted = true
       const status = await streamAssistant(`${path}/messages`, run.id, question, run.controller.signal, (kind, data) => {
         if (active.current !== run) return
+        if (kind === 'text_delta' && typeof data.dismissed_proposal_id === 'string') {
+          setExchanges(all => all.map(item => ({ ...item,
+            serverProposals: item.serverProposals?.map(proposal => proposal.id === data.dismissed_proposal_id
+              ? { ...proposal, state: { status: 'dismissed' } } : proposal),
+          })))
+        }
         if (kind === 'tool_started' || kind === 'tool_completed') setReading(kind === 'tool_started')
         const next = applyAssistantEvent(exchange, kind, data, conversationId, tasks)
         if (next !== exchange) {
@@ -157,6 +183,7 @@ export function AssistantTranscript({ savedTaskResults, submissions }: { savedTa
       await history.startNew(() => {
         active.current?.controller.abort()
         active.current = null
+        freshConversation.current = true
         setBusy(false)
         setReading(false)
         setStopping(false)
@@ -175,8 +202,9 @@ export function AssistantTranscript({ savedTaskResults, submissions }: { savedTa
       {(exchanges.length > 0 || conversation.current) && <button type="button" disabled={closing || history.loading || stopping || (busy && !canClose)} onClick={() => void newConversation()}>
         {closing ? 'Closing conversation…' : 'New conversation'}
       </button>}
-      {(history.closed || history.running || history.restoreFailed) && conversation.current &&
-        <button type="button" disabled={history.loading} onClick={() => void history.open(conversation.current!, history.closed)}>
+      {(history.closed || history.running || history.restoreFailed) &&
+        <button type="button" disabled={history.loading} onClick={() => void (conversation.current
+          ? history.open(conversation.current, history.closed) : history.loadCurrent())}>
           {history.closed ? 'Resume conversation' : 'Refresh conversation'}
         </button>}
     </div>
@@ -189,7 +217,7 @@ export function AssistantTranscript({ savedTaskResults, submissions }: { savedTa
       {exchange.saved && <SavedProposalStates attempt={exchange.saved} />}
       {exchange.tracking && <TrackingProposalCard proposal={exchange.tracking} sourceStatus={exchange.status} />}
       {exchange.taskOperation && <TaskProposalCard store={tasks} operationId={exchange.taskOperation} conversationBusy={busy || closing} />}
-      {exchange.serverProposals?.map(proposal => <ServerProposalCard key={proposal.id} proposal={proposal}
+      {exchange.serverProposals?.map(proposal => <ServerProposalCard key={proposal.id + proposal.state.status} proposal={proposal}
         sourceStatus={exchange.status} readOnly={history.closed || history.loading || closing} />)}
       {exchange.saved ? <SavedReadCards cards={exchange.saved.cards} /> : <AssistantCards key={exchange.cardRevision} cards={exchange.cards} />}
       {exchange.answer && <MarkdownAnswer answer={exchange.answer} />}

@@ -18,7 +18,7 @@ export async function streamAssistant(
   onEvent: (kind: string, data: Record<string, unknown>) => void,
 ): Promise<'complete' | 'stopped'> {
   const response = await fetch(`${import.meta.env.VITE_API_BASE_URL || '/api'}${path}`, {
-    ...post({ run_id: run, message: question, tracking_mode: 'confirm' }),
+    ...post({ run_id: run, message: question, tracking_mode: 'confirm', capabilities: assistantCapabilities }),
     signal: AbortSignal.any([signal, AbortSignal.timeout(135_000)]),
     headers: { 'Content-Type': 'application/json', ...protocolHeaders() },
   })

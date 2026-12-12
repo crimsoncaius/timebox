@@ -26,6 +26,7 @@ def test_export_authentication_and_redaction(monkeypatch, key):
 
     monkeypatch.setattr(assistant_tracing, "get_settings", lambda: SimpleNamespace(
         assistant_trace_endpoint="http://collector/v1/traces",
+        openai_api_key="direct-secret", subq_api_key="snap-secret",
         assistant_trace_api_key=key, openrouter_api_key="provider-secret", jev_api_key="jev-secret", api_key="app-secret",
     ))
     monkeypatch.setattr(assistant_tracing, "OTLPSpanExporter", Exporter)
@@ -34,11 +35,11 @@ def test_export_authentication_and_redaction(monkeypatch, key):
     provider = assistant_tracing.setup_tracing()
     try:
         with provider.get_tracer(__name__).start_as_current_span("response") as span:
-            span.set_attribute("input.value", "provider-secret app-secret jev-secret " + (key or "local"))
+            span.set_attribute("input.value", "provider-secret app-secret jev-secret direct-secret snap-secret " + (key or "local"))
         assert provider.force_flush()
         assert options == {"endpoint": "http://collector/v1/traces", "timeout": 3,
                            "headers": {"Authorization": "Bearer phoenix-secret"} if key else None}
-        assert exported[0].attributes["input.value"] == "[redacted] [redacted] [redacted] " + ("[redacted]" if key else "local")
+        assert exported[0].attributes["input.value"] == "[redacted] [redacted] [redacted] [redacted] [redacted] " + ("[redacted]" if key else "local")
     finally:
         provider.shutdown()
 

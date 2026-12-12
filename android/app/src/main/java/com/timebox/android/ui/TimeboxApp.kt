@@ -1,6 +1,7 @@
 package com.timebox.android.ui
 
 import android.provider.Settings
+import android.app.KeyguardManager
 import androidx.compose.runtime.saveable.rememberSaveable
 import com.timebox.android.ui.components.LocalNavigationBlockers
 import com.timebox.android.ui.components.LocalNavigationDockInset
@@ -10,19 +11,14 @@ import com.timebox.android.ui.components.navigationShortcutRoutes
 import com.timebox.android.ui.components.navigationDestinations
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.AutoAwesome
-import androidx.compose.material3.FilledIconButton
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -33,6 +29,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -53,6 +50,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
 import com.timebox.android.ui.components.NavigationShelf
 import com.timebox.android.ui.components.LocalOpenNavigationShelf
 import kotlinx.coroutines.flow.first
@@ -60,8 +59,14 @@ import androidx.compose.runtime.produceState
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.timebox.android.TimeboxApplication
+import com.timebox.android.data.AppPreferences
 import com.timebox.android.data.TimeboxRepository
-import com.timebox.android.quicktracking.QuickTrackingActivity
+import com.timebox.android.ui.assistant.AssistantMic
+import com.timebox.android.ui.assistant.AssistantPage
+import com.timebox.android.ui.assistant.AssistantScreenContext
+import com.timebox.android.ui.assistant.AssistantVoiceFeedback
+import com.timebox.android.ui.assistant.canSendMessage
+import com.timebox.android.ui.assistant.rememberAssistantSpeech
 import com.timebox.android.ui.undo.UndoNoticeHost
 import com.timebox.android.ui.battleplan.BattlePlanViewModel
 import com.timebox.android.ui.battleplan.RecurringEditorViewModel
@@ -69,6 +74,8 @@ import com.timebox.android.ui.battleplan.RecurringViewModel
 import com.timebox.android.ui.battleplan.TaskDetailViewModel
 import com.timebox.android.ui.chronicle.ChronicleView
 import com.timebox.android.ui.chronicle.ChronicleViewModel
+import com.timebox.android.ui.chronicle.HabitsViewModel
+import com.timebox.android.ui.chronicle.TimeGoalsViewModel
 import com.timebox.android.ui.components.TransientFeedback
 import com.timebox.android.ui.day.DayViewModel
 import com.timebox.android.ui.focus.FocusMode
@@ -80,8 +87,11 @@ import com.timebox.android.ui.theme.TimeboxTheme
 import com.timebox.android.ui.types.TypesViewModel
 import java.time.LocalDate
 import java.time.ZoneId
+import java.time.temporal.ChronoUnit
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 
 @Composable
 @OptIn(ExperimentalLayoutApi::class)
@@ -127,6 +137,13 @@ fun TimeboxApp(
     val taskDetailViewModel: TaskDetailViewModel = viewModel(factory = factory)
     val recurringViewModel: RecurringViewModel = viewModel(factory = factory)
     val recurringEditorViewModel: RecurringEditorViewModel = viewModel(factory = factory)
+    val weekModels = remember(repository) {
+        viewModelFactory { initializer { HabitsViewModel(repository) }; initializer { TimeGoalsViewModel(repository) } }
+    }
+    val habitsViewModel: HabitsViewModel = viewModel(factory = weekModels)
+    val goalsViewModel: TimeGoalsViewModel = viewModel(factory = weekModels)
+    val habitsState by habitsViewModel.state.collectAsState()
+    val goalsState by goalsViewModel.state.collectAsState()
     val dayState by dayViewModel.state.collectAsState()
     val focusController = if (activityRepository != null) application.focusController else null
     val focusState = focusController?.state?.collectAsState()?.value
@@ -177,14 +194,8 @@ fun TimeboxApp(
     }
     val voiceRequests by application.assistantVoiceRequests.collectAsState()
     val voiceRequest = voiceRequests.firstOrNull()
-    LaunchedEffect(voiceRequest, appResumed) {
-        if (voiceRequest != null && appResumed) {
-            if (focused) focusController?.exit()
-            if (route != AppRoutes.Assistant) {
-                navController.navigate(AppRoutes.Assistant) { launchSingleTop = true }
-            }
-        }
-    }
+    val assistant = application.assistant
+    val assistantState by assistant.state.collectAsState()
     val routeDateArgument = backStackEntry?.arguments?.getString(AppRoutes.DateArg)
     val routeDate = routeDateArgument?.let {
         runCatching { LocalDate.parse(it) }.getOrNull()
@@ -192,6 +203,40 @@ fun TimeboxApp(
     val routeTaskId = backStackEntry?.arguments?.getInt(AppRoutes.TaskIdArg)
     val routeBlockId = backStackEntry?.arguments?.getInt(AppRoutes.BlockIdArg)?.takeIf { it >= 0 }
     val routeTemplateId = backStackEntry?.arguments?.getInt(AppRoutes.TemplateIdArg)
+    val context = LocalContext.current
+    LaunchedEffect(voiceRequest, appResumed, assistantState.canSendMessage, assistantState.busy, assistantState.historyLoading, route, backStackEntry?.id) {
+        if (voiceRequest == null || !appResumed || backStackEntry == null ||
+            context.getSystemService(KeyguardManager::class.java).isDeviceLocked) return@LaunchedEffect
+        if (assistant.state.value.canSendMessage) {
+            if (focused) focusController?.exit()
+            assistant.send(voiceRequest.text, expectedServer = voiceRequest.endpoint, voice = true)
+            application.assistantVoiceRequests.update { it.drop(1) }
+        } else if (!assistant.state.value.busy && !assistant.state.value.historyLoading && route != AppRoutes.Assistant) {
+            if (focused) focusController?.exit()
+            navController.navigate(AppRoutes.Assistant) { launchSingleTop = true }
+        }
+    }
+    LaunchedEffect(assistant, appResumed, backStackEntry != null) {
+        if (!appResumed || backStackEntry == null) return@LaunchedEffect
+        assistant.navigation.collect { destination ->
+            if (focusController?.state?.value?.active == true) focusController.exit()
+            val date = destination.date
+            val target = if (destination.page == AssistantPage.day) {
+                AppRoutes.day(date ?: dayViewModel.state.value.today ?: dayViewModel.state.value.date)
+            } else destination.page.route
+            if (navController.currentDestination?.route != destination.page.route || destination.page == AssistantPage.day) {
+                navController.navigate(target) { launchSingleTop = true }
+            }
+            if (date != null) when (destination.page) {
+                AssistantPage.day -> dayViewModel.goToDate(date)
+                AssistantPage.habits -> habitsViewModel.load(date.minusDays((date.dayOfWeek.value - 1).toLong()))
+                AssistantPage.goals -> goalsViewModel.load(date.minusDays((date.dayOfWeek.value - 1).toLong()))
+                AssistantPage.chronicle -> chronicleViewModel.shiftMonth(ChronoUnit.MONTHS.between(
+                    chronicleViewModel.state.value.monthStart, date.withDayOfMonth(1)))
+                else -> Unit
+            }
+        }
+    }
     val snackbarHostState = remember { SnackbarHostState() }
     val openedDayEntryIds = remember { mutableSetOf<String>() }
     val openedBattlePlanEntryIds = remember { mutableSetOf<String>() }
@@ -389,7 +434,6 @@ fun TimeboxApp(
         containsControls = true,
     ) ?: 3_000L
     val trackingScope = rememberCoroutineScope()
-    val context = LocalContext.current
     val reducedMotion = Settings.Global.getFloat(
         context.contentResolver,
         Settings.Global.ANIMATOR_DURATION_SCALE,
@@ -424,10 +468,12 @@ fun TimeboxApp(
     val screenModels = remember(
         dayViewModel, chronicleViewModel, typesViewModel, settingsViewModel,
         battlePlanViewModel, taskDetailViewModel, recurringViewModel, recurringEditorViewModel,
+        habitsViewModel, goalsViewModel,
     ) {
         TimeboxScreenModels(
             dayViewModel, chronicleViewModel, typesViewModel, settingsViewModel,
             battlePlanViewModel, taskDetailViewModel, recurringViewModel, recurringEditorViewModel,
+            habitsViewModel, goalsViewModel,
         )
     }
     val navigationOptions = rememberUpdatedState(TimeboxNavigationOptions(
@@ -454,31 +500,67 @@ fun TimeboxApp(
         )
     }
 
+    val speech = rememberAssistantSpeech(assistantState.busy)
+    var capturedScreen by remember { mutableStateOf<AssistantScreenContext?>(null) }
+    LaunchedEffect(route) { capturedScreen = null; speech.cancel() }
+    val page = AssistantPage.entries.firstOrNull { it.route == route }
+        ?: AssistantPage.chronicle.takeIf { route == AppRoutes.Trends }
+    val collapsedHabitGroups by remember(context.applicationContext) {
+        AppPreferences(context.applicationContext).collapsedHabitGroups
+    }.collectAsState(initial = emptySet())
+    fun captureScreen(page: AssistantPage): AssistantScreenContext {
+        val habitWeek = habitsState.week
+        return when (page) {
+            AssistantPage.day -> AssistantScreenContext(page, dayState.date.toString(),
+                tasks = dayState.readyTasks.map { AssistantScreenContext.Row(it.id, it.title) },
+                selected_ids = listOfNotNull(dayState.accessibilityPlanningTaskId?.toString()))
+            AssistantPage.habits -> AssistantScreenContext(page,
+                habitWeek?.let { (it.today.takeIf { today -> today >= it.weekStart && today < it.weekStart.plusDays(7) } ?: it.weekStart).toString() },
+                habits = habitWeek?.habits.orEmpty().flatMap { habit ->
+                    buildList {
+                        if (habit.tracked) add(AssistantScreenContext.Row(habit.templateId, habit.title))
+                        if (habit.templateId !in collapsedHabitGroups) habit.items.forEach { item ->
+                            add(AssistantScreenContext.Row("${habit.templateId}:${item.itemId}", item.title))
+                        }
+                    }
+                })
+            AssistantPage.battle_plan -> AssistantScreenContext(page,
+                tasks = battlePlanState.visibleTasks.map { AssistantScreenContext.Row(it.id, it.title) })
+            AssistantPage.chronicle -> AssistantScreenContext(page,
+                (if (route == AppRoutes.Trends) chronicleState.anchor else chronicleState.monthStart)?.toString())
+            AssistantPage.goals -> AssistantScreenContext(page, goalsState.goals?.weekStart?.toString())
+            else -> AssistantScreenContext(page)
+        }.bounded()
+    }
+    val latestVoice = assistantState.exchanges.lastOrNull()?.takeIf { it.voice }
+    var dismissedVoiceRun by rememberSaveable { mutableStateOf<String?>(null) }
+    val voiceFeedbackTimeout = accessibilityManager?.calculateRecommendedTimeoutMillis(7_000L,
+        containsText = true, containsControls = true) ?: 7_000L
+    LaunchedEffect(latestVoice?.runId, latestVoice?.status, voiceFeedbackTimeout) {
+        if (latestVoice?.status == "Complete" && !latestVoice.hasProposal) {
+            delay(voiceFeedbackTimeout)
+            dismissedVoiceRun = latestVoice.runId
+        }
+    }
+
     CompositionLocalProvider(LocalReadyToPlanRetry provides readinessCoordinator::retry, LocalNavigationBlockers provides navigationBlockers) {
     Box(modifier = Modifier.fillMaxSize().background(colors.bg)) {
         val editing = navigationBlockers.value > 0 || battlePlanState.showComposer || battlePlanState.projectEditor != null || typesState.renaming != null ||
             (route == AppRoutes.DayPattern && (dayState.sheetOpen || dayState.isPlanningMode))
         val showNavigation = !focused && navigationDestinations.any { it.route == route } &&
             shouldShowBottomNavigation(editing, isImeVisible, route == AppRoutes.TaskDetailPattern)
-        val voiceAction: (@Composable () -> Unit)? = if (route == AppRoutes.Habits) {
+        val voiceAction: (@Composable () -> Unit)? = if (page != null && page != AssistantPage.assistant) {
             {
-                FilledIconButton(
-                    onClick = {
-                        context.startActivity(QuickTrackingActivity.voiceTriggerIntent(context))
-                    },
-                    modifier = Modifier.size(48.dp),
-                    shape = CircleShape,
-                    colors = IconButtonDefaults.filledIconButtonColors(
-                        containerColor = colors.accent,
-                        contentColor = colors.onAccent,
-                    ),
-                ) {
-                    Icon(Icons.Outlined.AutoAwesome, contentDescription = "Start voice assistant")
+                key(route) {
+                    AssistantMic(speech, enabled = assistantState.canSendMessage, command = true,
+                        onCapture = { capturedScreen = captureScreen(page); dismissedVoiceRun = latestVoice?.runId }) { text ->
+                        capturedScreen?.let { screen -> assistant.send(text.take(4000), screen = screen, voice = true) }
+                    }
                 }
             }
         } else null
-        val dockAvailable = showNavigation && route != AppRoutes.Settings &&
-            (shortcuts?.isNotEmpty() == true || voiceAction != null)
+        val dockShortcuts = if (route == AppRoutes.Settings) emptyList() else shortcuts.orEmpty()
+        val dockAvailable = showNavigation && (dockShortcuts.isNotEmpty() || voiceAction != null)
         val showDock = dockAvailable && !shelfOpen
         val feedbackBottom = if (showDock) navigationHeight + 12.dp else 24.dp
         LaunchedEffect(showNavigation) { if (!showNavigation) shelfOpen = false }
@@ -505,7 +587,7 @@ fun TimeboxApp(
                 }
 
                 if (showDock) {
-                    NavigationDock(shortcuts.orEmpty(), route, { selectDestination(it, fromShortcut = true) },
+                    NavigationDock(dockShortcuts, route, { selectDestination(it, fromShortcut = true) },
                         Modifier.align(Alignment.BottomCenter).onSizeChanged { navigationHeight = with(density) { it.height.toDp() } },
                         resetScroll = shortcutEditorOpen,
                         trailingAction = voiceAction)
@@ -516,17 +598,32 @@ fun TimeboxApp(
         }
 
         if (route != AppRoutes.TaskDetailPattern) {
-            SnackbarHost(snackbarHostState, Modifier.align(Alignment.BottomCenter).padding(horizontal = 16.dp, vertical = if (undoNotice == null) feedbackBottom else feedbackBottom + 80.dp)) { data ->
-                TransientFeedback(
-                    message = data.visuals.message,
-                    modifier = Modifier.semantics {
-                        paneTitle = "Feedback"
-                        dismiss { data.dismiss(); true }
-                    },
-                    actionLabel = data.visuals.actionLabel,
-                    onAction = data::performAction,
-                    onDismiss = if (data.visuals.withDismissAction) data::dismiss else null,
-                )
+            Column(Modifier.align(Alignment.BottomCenter).padding(horizontal = 16.dp,
+                vertical = if (undoNotice == null) feedbackBottom else feedbackBottom + 80.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                if (!focused && route != AppRoutes.Assistant) {
+                    val exchange = latestVoice?.takeUnless { it.runId == dismissedVoiceRun }
+                    val captureStatus = speech.status
+                    if (captureStatus != null) TransientFeedback(captureStatus, onDismiss = speech::cancel)
+                    else if (exchange != null) {
+                        AssistantVoiceFeedback(exchange, onOpen = {
+                            dismissedVoiceRun = exchange.runId
+                            navController.navigate(AppRoutes.Assistant) { launchSingleTop = true }
+                        }, onDismiss = { dismissedVoiceRun = exchange.runId })
+                    }
+                }
+                SnackbarHost(snackbarHostState) { data ->
+                    TransientFeedback(
+                        message = data.visuals.message,
+                        modifier = Modifier.semantics {
+                            paneTitle = "Feedback"
+                            dismiss { data.dismiss(); true }
+                        },
+                        actionLabel = data.visuals.actionLabel,
+                        onAction = data::performAction,
+                        onDismiss = if (data.visuals.withDismissAction) data::dismiss else null,
+                    )
+                }
             }
         }
 

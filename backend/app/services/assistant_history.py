@@ -12,7 +12,12 @@ from app.db.session import get_engine
 from app.models.assistant import AssistantAttempt, AssistantConversation, AssistantTaskProposal
 from app.models.assistant_change import AssistantChange
 from app.models.assistant_domain import AssistantDomainProposal
-from app.services import assistant_changes, assistant_domain_proposals, assistant_storage, assistant_task_operations
+from app.services import (
+    assistant_changes,
+    assistant_domain_proposals,
+    assistant_storage,
+    assistant_task_operations,
+)
 from app.services.assistant_presentation import BlockSnapshot
 from app.services.assistant_tasks import task_card
 
@@ -169,7 +174,7 @@ def read_conversation(key):
 
 def resume_conversation(key):
     try:
-        with assistant_storage.write_session(key) as db:
+        with assistant_storage.write_session("current", key) as db:
             row = get_conversation(db, key, lock=True)
             if row.closed_at is not None:
                 stopping = db.scalar(select(AssistantAttempt.id).where(
@@ -179,6 +184,7 @@ def resume_conversation(key):
                 if stopping is not None:
                     raise HTTPException(409, "Wait for the previous response to finish stopping.")
                 row.closed_at = None
+            row.resumed_at = dt.datetime.now(dt.UTC)
             db.commit()
         return read_conversation(key)
     except (SQLAlchemyError, TimeoutError):

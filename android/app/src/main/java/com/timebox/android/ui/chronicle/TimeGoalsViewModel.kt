@@ -34,6 +34,10 @@ class TimeGoalsViewModel(private val repository: TimeboxRepository) : ViewModel(
     private var selectionJob: Job? = null
     private val goalAnchors = mutableMapOf<Int, LocalDate>()
 
+    fun refreshOnEntry() {
+        if (loadJob?.isActive != true) refresh()
+    }
+
     fun refresh() {
         if (_state.value.goalSaving) return
         load(_state.value.goals?.weekStart)

@@ -13,6 +13,7 @@ vi.mock('../activity/activityRepository', () => ({ getActivityRepository: () => 
 const record = { id: 7, name: 'Workout', task_type_id: 2, task_type: { name: 'Gym' }, start_at: '2026-10-23T10:00:37Z', end_at: null }
 const row = { id: 1, revision: 'saved-revision', record, receipt: { question: 'Gym now', action: 'start', record }, reviewed: false }
 const page = { items: [row], next_before: null, unchecked_count: 1, timezone: 'UTC', task_types: [{ id: 2, name: 'Gym' }] }
+const emptyConversation = async (_path: string, init?: RequestInit) => ({ attempts: [], id: init?.method === 'POST' ? ids.conversation : null })
 const planningReview = (conversation: string, run: string) => ({
   schema_version: 1, proposal_id: ids.proposal, conversation_id: conversation, originating_run_id: run,
   action: 'create_planned_block', title: 'Plan a workout', details: ['Tomorrow, 9:00 to 10:00'], confirm_label: 'Create Planned Block',
@@ -32,9 +33,12 @@ beforeEach(async () => {
   fake.repo = fakeActivityRepository({ protocol: 'activity-online-v1', cursor: 1, server_at: '2026-10-23T12:00:00Z', reporting_timezone: 'UTC', current: null, records: [],
     offline_ready: true, start_history_ready: true, switch_history_ready: true }, Date.parse('2026-10-23T12:00:00Z'))
   HTMLDialogElement.prototype.showModal = function () { this.setAttribute('open', '') }
-  vi.mocked(fetchJson).mockImplementation(async path => String(path).includes('quick-failures') ? { items: [], next_before: null } : page)
+  vi.mocked(fetchJson).mockImplementation(async path => {
+    if (path === '/assistant/current') return { id: null }
+    return path.includes('quick-failures') ? { items: [], next_before: null } : page
+  })
 })
-it('opens paginated history, restores it after reload, and sends follow-ups to the same conversation', async () => {
+it('opens paginated history and restores the server’s current conversation on a fresh visit', async () => {
   const user = userEvent.setup()
   const entry = (id: string, title: string) => ({
     conversation_id: id, title, preview: title, created_at: record.start_at, updated_at: record.start_at, closed_at: null,
@@ -61,7 +65,9 @@ it('opens paginated history, restores it after reload, and sends follow-ups to t
       domain_proposals: [domainReview('earlier', 'goal-run')],
     }],
   }
+  let current: string | null = null
   vi.mocked(fetchJson).mockImplementation(async path => {
+    if (path === '/assistant/current') return { id: current }
     if (path === '/assistant/conversations') return { items: [entry('latest', 'Latest question')], next_before: 'latest' }
     if (path === '/assistant/conversations?before=latest') return { items: [entry('earlier', 'Earlier question')], next_before: null }
     if (path === '/assistant/conversations/earlier/resume' || path === '/assistant/conversations/earlier') return saved
@@ -88,6 +94,8 @@ it('opens paginated history, restores it after reload, and sends follow-ups to t
   expect(fetchJson).toHaveBeenCalledWith('/assistant/conversations/earlier/resume', { method: 'POST' })
   first.unmount()
 
+  current = 'earlier'
+  sessionStorage.setItem('timebox.assistant.conversation:/api', 'latest')
   render(<MemoryRouter><AssistantPage /></MemoryRouter>)
   expect(await screen.findByText('Saved answer')).toBeVisible()
   expect(within(screen.getByRole('region', { name: 'Planning proposal' })).getByText('Applied.')).toBeVisible()
@@ -101,7 +109,7 @@ it('opens paginated history, restores it after reload, and sends follow-ups to t
   await user.click(screen.getByRole('button', { name: 'New conversation' }))
   expect(await screen.findByRole('heading', { name: 'What’s on your mind?' })).toBeVisible()
   expect(fetchVoid).toHaveBeenCalledWith('/assistant/conversations/earlier', { method: 'DELETE' })
-  expect(sessionStorage.getItem('timebox.assistant.conversation:/api')).toBeNull()
+  expect(fetchJson).not.toHaveBeenCalledWith('/assistant/current', expect.objectContaining({ method: 'POST' }))
 })
 
 it('loads durable task results on the Assistant page after a reload', async () => {
@@ -117,15 +125,27 @@ it('loads durable task results on the Assistant page after a reload', async () =
   expect(screen.getByRole('button', { name: 'Check result' })).toBeVisible()
 })
 
+it('lets the user retry a failed current-conversation lookup', async () => {
+  vi.mocked(fetchJson).mockRejectedValueOnce(new Error('Could not load the shared conversation'))
+  const user = userEvent.setup()
+  render(<MemoryRouter><AssistantPage /></MemoryRouter>)
+  expect(await screen.findByRole('alert')).toHaveTextContent('Could not load the shared conversation')
+  await user.type(screen.getByLabelText('Message Assistant'), 'What’s next?')
+  expect(screen.getByRole('button', { name: 'Send →' })).toBeDisabled()
+  await user.click(screen.getByRole('button', { name: 'Refresh conversation' }))
+  expect(screen.getByRole('button', { name: 'Send →' })).toBeEnabled()
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+})
+
 it('blocks a follow-up while a restored run is active and resumes a closed conversation', async () => {
-  sessionStorage.setItem('timebox.assistant.conversation:/api', ids.conversation)
   const uri = '/assistant/conversations/' + ids.conversation
   const saved = {
     conversation_id: ids.conversation, closed_at: null,
     attempts: [{ run_id: ids.run, question: 'Still thinking', answer: '', status: 'running',
       cards: [], task_proposals: [], tracking_proposal: null, tracking_result: null }],
   }
-  vi.mocked(fetchJson).mockResolvedValueOnce(saved)
+  vi.mocked(fetchJson).mockResolvedValueOnce({ id: ids.conversation })
+    .mockResolvedValueOnce(saved)
     .mockResolvedValueOnce({ ...saved, closed_at: record.start_at, attempts: [{ ...saved.attempts[0], status: 'stopped' }] })
     .mockResolvedValueOnce({ ...saved, attempts: [{ ...saved.attempts[0], status: 'stopped' }] })
   const user = userEvent.setup()
@@ -134,9 +154,9 @@ it('blocks a follow-up while a restored run is active and resumes a closed conve
   await user.type(screen.getByLabelText('Message Assistant'), 'Follow up')
   expect(screen.getByRole('button', { name: /Send/ })).toBeDisabled()
   await user.click(refresh)
-  expect(fetchJson).toHaveBeenNthCalledWith(2, uri)
+  expect(fetchJson).toHaveBeenCalledWith(uri)
   await user.click(await screen.findByRole('button', { name: 'Resume conversation' }))
-  expect(fetchJson).toHaveBeenNthCalledWith(3, uri + '/resume', { method: 'POST' })
+  expect(fetchJson).toHaveBeenCalledWith(uri + '/resume', { method: 'POST' })
   await waitFor(() => expect(screen.getByRole('button', { name: 'Retry' })).toBeEnabled())
 })
 
@@ -167,7 +187,7 @@ async function ask(text: string) {
 }
 
 it('reviews Planning Proposals and checks the same proposal after a lost confirmation', async () => {
-  vi.mocked(fetchJson).mockResolvedValue({ conversation_id: ids.conversation })
+  vi.mocked(fetchJson).mockImplementation(emptyConversation)
   const path = 'planning-proposals/' + ids.proposal
   const { calls } = serve(run => [['planning_proposal', planningReview(ids.conversation, run)], ['completed', {}]], {
     [path + '/confirm']: [() => { throw new TypeError('Connection lost') }],
@@ -183,7 +203,7 @@ it('reviews Planning Proposals and checks the same proposal after a lost confirm
 })
 
 it('confirms a server-applied domain proposal using its saved identity', async () => {
-  vi.mocked(fetchJson).mockResolvedValue({ conversation_id: ids.conversation })
+  vi.mocked(fetchJson).mockImplementation(emptyConversation)
   const path = 'domain-proposals/' + ids.refreshed + '/confirm'
   const { request, calls } = serve(run => [['domain_proposal', domainReview(ids.conversation, run)], ['completed', {}]], {
     [path]: [() => json({ status: 'stale', message: 'The reviewed goal changed.' }, 409)],
@@ -198,7 +218,7 @@ it('confirms a server-applied domain proposal using its saved identity', async (
 })
 
 it('shows Android device proposals without confirmation controls', async () => {
-  vi.mocked(fetchJson).mockResolvedValue({ conversation_id: ids.conversation })
+  vi.mocked(fetchJson).mockImplementation(emptyConversation)
   const { request } = serve(run => [['domain_proposal', {
     ...domainReview(ids.conversation, run), kind: 'setting', applier: 'device', title: 'Day Review reminder',
     changes: [{ summary: 'Enable the Day Review reminder' }], device_change: { setting: 'day_review_reminder', enabled: true },
@@ -211,7 +231,7 @@ it('shows Android device proposals without confirmation controls', async () => {
 })
 
 it('sends conversation messages in confirmation mode and previews the Tracking Proposal for confirmation', async () => {
-  vi.mocked(fetchJson).mockResolvedValue({ conversation_id: 'conversation' })
+  vi.mocked(fetchJson).mockImplementation(emptyConversation)
   const proposal = { schema_version: 1, proposal_id: 'p1', action: 'track', task_types: [{ id: 2, path: 'Gym' }], block_name: null, at: null,
     proposed_at: '2026-10-23T11:59:00Z', expires_at: '2026-10-23T12:14:00Z', reporting_timezone: 'UTC' }
   const { request } = serve(() => [['tracking_proposal', proposal], ['completed', {}]])
@@ -222,11 +242,11 @@ it('sends conversation messages in confirmation mode and previews the Tracking P
   await user.click(screen.getByRole('button', { name: 'Start' }))
   expect(fake.repo.command).toHaveBeenCalledWith('start', 2, undefined, false, undefined, undefined, expect.any(Function))
   expect(request).toHaveBeenCalledTimes(1)
-  expect(fetchJson).toHaveBeenCalledWith('/assistant/conversations', { method: 'POST', body: expect.stringContaining('tracking_proposal_v1') })
+  expect(fetchJson).toHaveBeenCalledWith('/assistant/current', { method: 'POST', body: expect.stringContaining('tracking_proposal_v1') })
 })
 
 it('confirms a completed Task Proposal, shows the saved receipt and undoes the completion', async () => {
-  vi.mocked(fetchJson).mockResolvedValue({ conversation_id: ids.conversation })
+  vi.mocked(fetchJson).mockImplementation(emptyConversation)
   const applied = (submission: unknown, extra = {}) => json({ ...taskResult(extra), submission: { submission_id: submission, operation_id: ids.operation, state: 'applied' } })
   const { calls } = serve(run => [['task_proposal', { ...taskProposalPayload(), originating_run_id: run }], ['completed', {}]], {
     [`task-proposals/${ids.proposal}`]: [() => json({ ...taskProposalPayload(), status: 'pending', source_completed_at: '2026-10-23T12:00:05Z' })],
@@ -252,7 +272,7 @@ it('confirms a completed Task Proposal, shows the saved receipt and undoes the c
 })
 
 it('shows a full proposed description beside a link to the current oversized description', async () => {
-  vi.mocked(fetchJson).mockResolvedValue({ conversation_id: ids.conversation })
+  vi.mocked(fetchJson).mockImplementation(emptyConversation)
   const marker = { sha256: 'a'.repeat(64), characters: 7100, bytes: 7100, separate_review: true }
   const base = taskProposalPayload({
     operations: [{ op: 'patch_task', target: { id: 9 }, set: { description: marker } }],
@@ -276,7 +296,7 @@ it('shows a full proposed description beside a link to the current oversized des
 })
 
 it('shows both a Tracking Proposal and a Task Proposal from the same response', async () => {
-  vi.mocked(fetchJson).mockResolvedValue({ conversation_id: ids.conversation })
+  vi.mocked(fetchJson).mockImplementation(emptyConversation)
   serve(run => [['tracking_proposal', {
     schema_version: 1, proposal_id: 'tracking', action: 'track', task_types: [{ id: 2, path: 'Gym' }], block_name: null, at: null,
     proposed_at: '2026-10-23T11:59:00Z', expires_at: '2026-10-23T12:14:00Z', reporting_timezone: 'UTC',
@@ -287,7 +307,7 @@ it('shows both a Tracking Proposal and a Task Proposal from the same response', 
 })
 
 it('shows a stale confirmation as unsaved and offers a refreshed review', async () => {
-  vi.mocked(fetchJson).mockResolvedValue({ conversation_id: ids.conversation })
+  vi.mocked(fetchJson).mockImplementation(emptyConversation)
   serve(run => [['task_proposal', { ...taskProposalPayload(), originating_run_id: run }], ['completed', {}]], {
     [`task-proposals/${ids.proposal}`]: [() => json({ ...taskProposalPayload(), status: 'pending', source_completed_at: '2026-10-23T12:00:05Z' })],
     [`task-proposals/${ids.proposal}/confirm`]: [body => json({ ...taskResult({ status: 'stale', receipt: null, undo_result: null }),
