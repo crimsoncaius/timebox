@@ -38,6 +38,11 @@ message. A lost acknowledgement can be repeated without regenerating an answer.
 
 ## Voice commands
 
+Both Android microphones use the [voice capture settings](quick-tracking.md#android-capture),
+including optional cloud transcription and personal vocabulary. If the readings
+disagree about a time, negation or start/stop action, the dock asks you to repeat
+instead of sending. Dictation inside the conversation stays an editable draft.
+
 Tap the microphone beside the Android shortcuts to start the Ambient Assistant.
 Dock captions show interim words when the speech service provides them. Tap Stop
 to finish or × to cancel before sending. Only the final transcript is sent with

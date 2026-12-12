@@ -5,6 +5,7 @@ import com.timebox.android.auth.AccountAuth
 import com.timebox.android.data.assistantIdentity
 import kotlinx.coroutines.runBlocking
 import com.timebox.android.data.AppPreferences
+import com.timebox.android.data.AppSettings
 import com.timebox.android.data.TimeboxRepository
 import com.timebox.android.reminders.AndroidReminderNotifier
 import com.timebox.android.reminders.DailyReminderNotifier
@@ -35,6 +36,8 @@ class TimeboxApplication : Application() {
 
     private val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private lateinit var preferences: AppPreferences
+    @Volatile internal lateinit var voiceSettings: AppSettings
+        private set
     internal lateinit var accountAuth: AccountAuth
         private set
     private val activePlanner = MutableStateFlow<AccountPlanner?>(null)
@@ -136,8 +139,14 @@ class TimeboxApplication : Application() {
         }
         taskJournal = com.timebox.android.data.AssistantTaskJournal(com.timebox.android.data.AndroidTaskJournalStorage(this))
         repository = TimeboxRepository(preferences).also { it.assistantTaskJournal = taskJournal }
-        assistantServerIdentity = runBlocking { repository.settings.first().assistantIdentity() }
-        applicationScope.launch { repository.settings.collect { assistantServerIdentity = it.assistantIdentity() } }
+        voiceSettings = runBlocking { repository.settings.first() }
+        assistantServerIdentity = voiceSettings.assistantIdentity()
+        applicationScope.launch {
+            repository.settings.collect {
+                voiceSettings = it
+                assistantServerIdentity = it.assistantIdentity()
+            }
+        }
         readinessCoordinator = createReadyToPlanCoordinator(repository, applicationScope)
         readinessCoordinator.taskRecoveryBlocked = { taskJournal.blocked(assistantServerIdentity, listOf(it)) }
         taskCompletion = TaskCompletion(RepositoryTaskCompletionTransport(repository))

@@ -13,11 +13,67 @@ affected time, inspect it in **Day**. Undo preserves the original receipt in
 ## Android capture
 
 The Quick Settings tile and default digital assistant open the same voice capture.
-The microphone starts automatically; final speech recognition submits immediately.
+The microphone starts automatically; an undisputed final transcript submits immediately.
 Text is secondary. Permission denial, unavailable recognition, and model failures
-keep an explicit retry/text path. Leaving capture cancels listening, while an
-already-submitted command continues in the application. A retained draft never
+keep an explicit retry/text path. Leaving capture stops the mic and requests a
+final result; switching to typing or rotating cancels capture. A retained draft never
 executes automatically after restart or reconnect.
+
+Quick Tracking and both Assistant microphones use Android speech recognition by
+default. Android's default service may process audio and vocabulary online. With
+no network, Timebox prefers an installed on-device recognizer where available.
+Transcription alone does not make command interpretation work offline.
+
+On single-user Android 13+ devices, **Settings → Quick tracking → Cloud
+transcription** opts in to English transcription through your Timebox server.
+Configure `API_KEY` and `OPENROUTER_API_KEY` on the backend, then save the HTTPS
+server address and **Timebox** API key on Android. Never enter the OpenRouter key
+on the phone. The authenticated `POST /assistant/transcribe` route sends audio
+and hints to Microsoft MAI-Transcribe 2.5 via OpenRouter. This may incur charges. It requests
+providers that deny data collection, not a guarantee of zero retention.
+
+Timebox captures one in-memory recording (16 kHz mono PCM16), finishes after
+two seconds of quiet or an explicit stop, and rejects recordings that reach 30
+seconds rather than executing a truncated command. Neither app nor backend saves
+an audio file. Where supported, Android's on-device recognizer receives the same
+frames in parallel. Its final result is the backup if the cloud request fails.
+If neither returns usable text, retry explicitly with Android or type instead.
+No recording is queued for later upload. Existing history rules still apply to
+submitted text.
+
+Timebox suggests built-in terms such as “Timebox” and “Battle Plan” on Android
+13+. **Personal voice hints** optionally adds recent activity names, Task Types,
+linked task titles and, for dock commands, visible task or Habit titles. Up to
+40 terms go to the selected services, never notes or descriptions. Both switches
+default off and reset on server or key changes. Enabling cloud transcription
+resets personal hints so you can opt in again for the new recipient.
+
+For Android's up to five alternatives, the first transcript wins unless a close-scoring alternative joins
+two words into a known name (such as “time box” → “Timebox”). Personal names
+require an explicit cue like “task” or “called”. Missing scores keep the first
+result. Before auto-send, Timebox checks the cloud and on-device readings for
+conflicting start/stop verbs, negation and times (for example, 15 vs 50 minutes).
+With Android alone it checks plausible alternatives and suspicious stop commands.
+A conflict prompts you to repeat or type instead of changing your day. This is a
+guardrail, not a guarantee: a second reading may be unavailable or both can be
+wrong. The Assistant composer still lets you edit the preferred transcript.
+See the [recording sheet and offline benchmark](experiments/voice-benchmark.md).
+
+For clients that support Assistant routing, standalone “Open Battle Plan” and
+“Open Chronicle” go straight to Conversation without a tracking model call.
+This hands off the request; it does not directly open the named screen.
+For a command like “Track writing blog named Weekly Wrap”, Quick Tracking
+accepts “blog” as “block” only immediately after the selected activity name
+in an explicit tracking command. It keeps the original transcript for review.
+A simple “since 11:40 PM” later than the request's local time is rejected as
+future rather than being moved to yesterday. For simple commands like
+“I’ve been reading since 3:30 PM” or “Start tracking writing at 2:05 PM”,
+if the selected activity matches and the timing step requests extraction,
+Timebox reads the AM/PM clock directly and validates it in the Reporting
+Time Zone. When the interpreter identifies a relative time and the command
+has one clear numeric duration such as
+“10 minutes ago”, Timebox calculates the seconds from the transcript.
+Multiple durations, dated requests and intervals use the normal interpreter.
 
 Results live in Assistant → Review alongside conversation results.
 Unsynced local actions appear separately until the

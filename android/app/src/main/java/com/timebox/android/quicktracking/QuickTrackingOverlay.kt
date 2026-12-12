@@ -51,7 +51,7 @@ internal fun QuickTrackingOverlay(
         assistantReady -> "Assistant request ready"
         capture.saved -> capture.message ?: "Activity recorded"
         capture.busy -> capture.message ?: "Checking request"
-        listening -> "Listening"
+        listening -> speechStatus ?: "Listening"
         error != null -> "Quick Tracking needs attention"
         else -> "Preparing microphone"
     }

@@ -128,8 +128,8 @@ class QuickTrackingActivity : ComponentActivity() {
                             }
                             speech.status?.let { Text(it) }
                             TextButton(onClick = {
-                                startActivity(Intent(this@QuickTrackingActivity, QuickTrackingActivity::class.java).putExtra("source", "app").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK))
                                 finish()
+                                startActivity(Intent(this@QuickTrackingActivity, QuickTrackingActivity::class.java).putExtra("source", "app"))
                             }) { Text("Try voice tracking") }
                         }
                     }

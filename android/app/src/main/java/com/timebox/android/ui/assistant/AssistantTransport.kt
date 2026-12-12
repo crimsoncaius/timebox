@@ -1,5 +1,6 @@
 package com.timebox.android.ui.assistant
 
+import com.timebox.android.canUploadVoice
 import com.timebox.android.data.assistantIdentity
 import com.timebox.android.data.AppSettings
 import com.timebox.android.data.remote.ApiFactory
@@ -79,6 +80,21 @@ class HttpAssistantTransport(
     private val taskClient = client.newBuilder().callTimeout(30, TimeUnit.SECONDS).build()
     private val readClient = taskClient.newBuilder().retryOnConnectionFailure(true).build()
     private val quickClient = client.newBuilder().readTimeout(115, TimeUnit.SECONDS).callTimeout(120, TimeUnit.SECONDS).build()
+    internal suspend fun transcribe(pcm: ByteArray, hints: List<String>): String = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        check(settings.cloudTranscription && settings.canUploadVoice())
+        val body = buildJsonObject {
+            put("pcm", java.util.Base64.getEncoder().encodeToString(pcm))
+            put("hints", buildJsonArray { hints.forEach { add(it) } })
+        }
+        val voiceClient = client.newBuilder().followRedirects(false).callTimeout(10, TimeUnit.SECONDS).build()
+        execute(request("transcribe", body = body), voiceClient).use { response ->
+            if (!response.isSuccessful) throw IOException("Transcription unavailable")
+            val text = ApiFactory.json.parseToJsonElement(response.body!!.string()).jsonObject["text"] as? JsonPrimitive
+            text?.takeIf { it.isString }?.content?.trim()?.takeIf { it.length in 1..4000 }
+                ?: throw IOException("No usable transcript")
+        }
+    }
+
     private val capabilities = buildJsonArray {
         add("activity_cards_v1"); add("tracking_proposal_v1"); add("tracking_proposal_v2")
         add("planning_proposal_v1"); add("domain_proposals_v1")

@@ -25,6 +25,8 @@ data class AppSettings(
     val apiKey: String,
     /** null follows the system setting. */
     val darkTheme: Boolean?,
+    val cloudTranscription: Boolean = false,
+    val personalSpeechHints: Boolean = false,
 ) {
     val isConfigured: Boolean get() = baseUrl.isNotBlank()
 }
@@ -82,6 +84,8 @@ class AppPreferences(context: Context, private val store: DataStore<Preferences>
     private object Keys {
         val lastMainDestination = stringPreferencesKey("last_main_destination")
         val navigationShortcuts = stringPreferencesKey("navigation_shortcuts")
+        val personalSpeechHints = booleanPreferencesKey("personal_speech_hints")
+        val cloudTranscription = booleanPreferencesKey("cloud_transcription")
         val baseUrl = stringPreferencesKey("base_url")
         val apiKey = stringPreferencesKey("api_key")
         val darkTheme = booleanPreferencesKey("dark_theme")
@@ -146,6 +150,8 @@ class AppPreferences(context: Context, private val store: DataStore<Preferences>
             baseUrl = prefs[Keys.baseUrl] ?: BuildConfig.DEFAULT_BASE_URL,
             apiKey = prefs[Keys.apiKey].orEmpty(),
             darkTheme = if (prefs[Keys.darkThemeSet] == true) prefs[Keys.darkTheme] else null,
+            cloudTranscription = prefs[Keys.cloudTranscription] ?: false,
+            personalSpeechHints = prefs[Keys.personalSpeechHints] ?: false,
         )
     }
 
@@ -196,9 +202,25 @@ class AppPreferences(context: Context, private val store: DataStore<Preferences>
 
     suspend fun setConnection(baseUrl: String, apiKey: String) {
         store.edit { prefs ->
+            if ((prefs[Keys.baseUrl] ?: BuildConfig.DEFAULT_BASE_URL) != baseUrl.trim() ||
+                prefs[Keys.apiKey].orEmpty() != apiKey.trim()) {
+                prefs.remove(Keys.personalSpeechHints)
+                prefs.remove(Keys.cloudTranscription)
+            }
             prefs[Keys.baseUrl] = baseUrl.trim()
             prefs[Keys.apiKey] = apiKey.trim()
         }
+    }
+
+    suspend fun setCloudTranscription(enabled: Boolean) {
+        store.edit { prefs ->
+            if (enabled && prefs[Keys.cloudTranscription] != true) prefs.remove(Keys.personalSpeechHints)
+            prefs[Keys.cloudTranscription] = enabled
+        }
+    }
+
+    suspend fun setPersonalSpeechHints(enabled: Boolean) {
+        store.edit { it[Keys.personalSpeechHints] = enabled }
     }
 
     suspend fun setDarkTheme(dark: Boolean) {

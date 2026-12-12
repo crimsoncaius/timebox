@@ -34,6 +34,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -65,6 +67,9 @@ import com.timebox.android.ui.components.SettingRow
 import com.timebox.android.ui.components.TimeboxSwitch
 import com.timebox.android.ui.day.CheckInSettingRows
 import com.timebox.android.ui.focus.FocusWakeSettingRow
+import com.timebox.android.ui.rememberPlannerPreferences
+import com.timebox.android.canUploadVoice
+import kotlinx.coroutines.launch
 import com.timebox.android.ui.theme.TimeboxDimens
 import com.timebox.android.ui.theme.TimeboxShapes
 import com.timebox.android.ui.theme.TimeboxTheme
@@ -167,6 +172,25 @@ fun SettingsScreen(
                     TextButton(onClick = {
                         context.startActivity(android.content.Intent(context, com.timebox.android.quicktracking.QuickTrackingActivity::class.java).putExtra("setup", true).putExtra("source", "app"))
                     }) { Text("Set up") }
+                }
+                if (android.os.Build.VERSION.SDK_INT >= 33) {
+                    val preferences = rememberPlannerPreferences()
+                    val connection by preferences.settings.collectAsState(initial = null)
+                    val cloud = connection?.cloudTranscription == true
+                    val available = connection?.canUploadVoice() == true
+                    val scope = rememberCoroutineScope()
+                    SettingRow(title = "Cloud transcription", description = if (!available)
+                        "Save an HTTPS server and Timebox API key to use cloud voice input."
+                    else "Send up to 30 seconds of audio per request through your server to Microsoft MAI-Transcribe 2.5 via OpenRouter for Quick Tracking and Assistant. Uses Android as backup. Enabling resets personal hints.") {
+                        if (available || cloud) TimeboxSwitch(checked = cloud, label = "Cloud transcription",
+                            onCheckedChange = { value -> scope.launch { preferences.setCloudTranscription(value) } })
+                        else Text("Off", color = TimeboxTheme.colors.onVariant)
+                    }
+                    val recipients = if (cloud) "Android and Microsoft MAI-Transcribe 2.5 via OpenRouter" else "Android’s speech service"
+                    SettingRow(title = "Personal voice hints", description = "Share task types, activity names and task and habit titles with $recipients. They may be processed online.") {
+                        TimeboxSwitch(checked = connection?.personalSpeechHints == true, label = "Personal voice hints",
+                            onCheckedChange = { value -> scope.launch { preferences.setPersonalSpeechHints(value) } })
+                    }
                 }
             }
         }

@@ -8,7 +8,12 @@ import android.os.Handler
 import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.SpeechRecognizer
+import com.timebox.android.VoiceInput
+import com.timebox.android.VoiceResult
+import com.timebox.android.nativeVoice
+import com.timebox.android.resolveVoice
 import com.timebox.android.voiceIntent
+import com.timebox.android.voiceTranscript
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material.icons.Icons
@@ -47,20 +52,24 @@ internal class AssistantSpeech(private val context: Context) {
         private set
 
     private var recognizer: SpeechRecognizer? = null
+    private val input = VoiceInput(context)
     private val handler = Handler(Looper.getMainLooper())
     private val timeout = Runnable { fail("Voice input did not finish. Try again.") }
 
-    fun listen(screen: AssistantScreenContext?, onText: (String) -> Unit) {
+    fun listen(screen: AssistantScreenContext?, command: Boolean, onText: (String) -> Unit) {
         if (listening || finishing) return
-        if (!SpeechRecognizer.isRecognitionAvailable(context)) {
-            fail("Voice input is unavailable.")
-            return
+        fun complete(result: VoiceResult) {
+            val message = result.prompt(command)
+            cancel()
+            if (message != null) status = message else onText(result.text)
         }
         try {
-            val active = SpeechRecognizer.createSpeechRecognizer(context)
-            recognizer = active
             listening = true
             status = "Listening…"
+            if (input.startCloud(screen, ::awaitResult, { if (command) partialTranscript = it }, ::complete)) return
+            val active = input.nativeRecognizer() ?: return fail("Voice input is unavailable.")
+            recognizer = active
+            val hints = input.hints
             active.setRecognitionListener(object : RecognitionListener {
                 override fun onReadyForSpeech(params: Bundle?) {}
                 override fun onBeginningOfSpeech() {}
@@ -68,9 +77,7 @@ internal class AssistantSpeech(private val context: Context) {
                 override fun onBufferReceived(buffer: ByteArray?) {}
                 override fun onPartialResults(partialResults: Bundle?) {
                     if (recognizer !== active || screen == null) return
-                    partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.let {
-                        partialTranscript = it.trim()
-                    }
+                    partialResults.voiceTranscript(hints)?.let { partialTranscript = it }
                 }
                 override fun onEvent(eventType: Int, params: Bundle?) {}
                 override fun onEndOfSpeech() {
@@ -86,12 +93,10 @@ internal class AssistantSpeech(private val context: Context) {
                 }
                 override fun onResults(results: Bundle?) {
                     if (recognizer !== active) return
-                    val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim()
-                    cancel()
-                    if (text.isNullOrBlank()) fail("No speech heard. Try again.") else onText(text)
+                    complete(resolveVoice(null, results.nativeVoice(hints), cloudAttempted = false))
                 }
             })
-            active.startListening(voiceIntent(partialResults = screen != null))
+            active.startListening(voiceIntent(hints, partialResults = screen != null))
         } catch (_: RuntimeException) {
             fail("Could not start voice input. Try again.")
         }
@@ -100,6 +105,7 @@ internal class AssistantSpeech(private val context: Context) {
     fun stop() {
         if (!listening) return
         awaitResult()
+        input.stop()
         try {
             recognizer?.stopListening()
         } catch (_: RuntimeException) {
@@ -118,6 +124,7 @@ internal class AssistantSpeech(private val context: Context) {
     fun cancel() {
         val active = recognizer
         recognizer = null
+        input.cancel()
         handler.removeCallbacks(timeout)
         active?.destroy()
         listening = false
@@ -160,7 +167,7 @@ internal fun AssistantMic(speech: AssistantSpeech, enabled: Boolean, command: Bo
     val capture by rememberUpdatedState(onCapture)
     fun start() {
         val screen = capture()
-        speech.listen(screen) { currentOnText(it, screen) }
+        speech.listen(screen, command) { currentOnText(it, screen) }
     }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (currentEnabled && owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {

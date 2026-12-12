@@ -29,9 +29,13 @@ def ranked_types(state, message, *, limit=252):
 
 
 QUOTED_BLOCK_NAME = re.compile(r'\b(?:named|called|block name(?: is)?)\s*:?\s*(?:"([^"\n]+)"|“([^”\n]+)”)', re.IGNORECASE)
-SPOKEN_BLOCK_NAME = re.compile(
-    r"\b(?:block named|block called|block name(?: is)?)\s*:?\s*(.+?)"
-    r"(?=\s+(?:from|at|since|for|on|yesterday|today)\b|[.,;!?]|$)", re.IGNORECASE,
+SPOKEN_NAME = (
+    r"\s+(?:named|called|name(?: is)?)\b\s*:?\s*(?P<name>.+?)"
+    r"(?=\s+(?:from|at|since|for|on|yesterday|today)\b|[.,;!?]|$)"
+)
+SPOKEN_BLOCK_NAME = re.compile(r"\bblock" + SPOKEN_NAME, re.IGNORECASE)
+MISHEARD_BLOCK_NAME = re.compile(
+    r"\s*(?:track|start tracking|record)\s+(?P<activity>.+?),?\s+blog" + SPOKEN_NAME, re.IGNORECASE,
 )
 TASK_TITLE = re.compile(
     r'\b(?:for (?:the )?task|on (?:the )?task|linked to (?:the )?task|work(?:ed|ing)? on)\s*:?\s*'
@@ -40,18 +44,26 @@ TASK_TITLE = re.compile(
 )
 
 
-def block_name(message):
+def block_name(message, task_type=None):
     match = QUOTED_BLOCK_NAME.search(message) or SPOKEN_BLOCK_NAME.search(message)
     name = next((group.strip() for group in match.groups() if group), "") if match else ""
+    if not match and task_type and task_type != "unspecified":
+        candidate = MISHEARD_BLOCK_NAME.match(message)
+        if candidate and candidate["activity"].strip().casefold() == task_type.rsplit("/", 1)[-1].strip().casefold():
+            name = candidate["name"].strip()
     return name if 0 < len(name) <= 500 else None
+
+
+def task_title(message):
+    match = TASK_TITLE.search(message)
+    return next(group for group in match.groups() if group).strip() if match else None
 
 
 def linked_task(db, message, task_type_id, end):
     # Exact case-insensitive saved title only. Duplicate eligible titles remain unlinked.
-    match = TASK_TITLE.search(message)
-    if not match or task_type_id is None:
+    title = task_title(message)
+    if title is None or task_type_id is None:
         return None
-    title = next(group for group in match.groups() if group).strip()
     tasks = db.scalars(select(Task).where(
         func.lower(func.trim(Task.title)) == title.lower(),
         Task.parent_id.is_(None), Task.archived_at.is_(None), Task.deleted_at.is_(None),

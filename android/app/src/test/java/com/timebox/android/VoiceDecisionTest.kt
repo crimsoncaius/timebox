@@ -1,0 +1,154 @@
+package com.timebox.android
+
+import com.timebox.android.data.AppSettings
+import com.timebox.android.ui.assistant.HttpAssistantTransport
+import java.io.IOException
+import java.net.InetAddress
+import java.net.ServerSocket
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.*
+import org.junit.Test
+
+class VoiceDecisionTest {
+    @Test fun prefersCloudNamesButDoesNotExecuteConflictingActions() {
+        val cloud = "Start programming on the task Timebox."
+        val result = resolveVoice(cloud, NativeVoice("start programming on the task time box"))
+        assertEquals(cloud, result.text)
+        assertNull(result.prompt(true))
+        for ((first, second) in listOf(
+            cloud to "stop programming on the task time box",
+            "Track reading" to "Stop tracking reading",
+            "Stop tracking" to "I'm reading",
+            "Don't stop tracking" to "stop tracking",
+            "Stop tracking" to "do not stop tracking",
+            "Start tracking writing at 2:05 PM" to "Stop tracking writing or 5 PM",
+        )) {
+            val disputed = resolveVoice(first, NativeVoice(second))
+            assertNotNull(disputed.prompt(true))
+            assertNull(disputed.prompt(false))
+            assertEquals(first, disputed.text)
+        }
+    }
+
+    @Test fun nativeOnlyGuardsSuspiciousStopsAndMixedCommands() {
+        for (text in listOf("stop tracking writing at 2 :05 p.m.", "stop programming on the task time box",
+            "stop tracking at start tracking writing at 2:50 p.m.")) {
+            assertNotNull(resolveVoice(null, NativeVoice(text)).prompt(true))
+        }
+        assertNull(resolveVoice(null, NativeVoice("Stop tracking now.")).prompt(true))
+        assertNotNull(resolveVoice("Start tracking, stop tracking", null).prompt(true))
+    }
+
+    @Test fun distinguishesSpokenTimesAndDirectionsWithoutPenalizingClockFormatting() {
+        for ((first, second) in listOf("15 minutes ago" to "fifty minutes ago", "11:40 PM" to "11:40 AM",
+            "3:30 pm" to "3:15 pm", "15 minutes ago" to "15 minutes later", "at 5 PM" to "now",
+            "1 PM to 2 PM" to "1 PM to 3 PM")) {
+            assertNotNull(first, resolveVoice(first, NativeVoice(second)).prompt(true))
+        }
+        for ((first, second) in listOf("2:05 PM" to "2 :05 p.m.", "11:40 PM" to "1140 PM",
+            "three thirty PM" to "3:30p.m.", "from 1 PM to 2 PM" to "from 1:00 p.m. to 2:00 p.m.",
+            "9 15 am to 9 50 a.m." to "9:15 A-M to 9:50 A-M", "twenty-five minutes ago" to "25 mins ago")) {
+            assertNull(first, resolveVoice(first, NativeVoice(second)).prompt(true))
+        }
+    }
+
+    @Test fun closeAlternativesRequireClarificationButWeakAlternativesDoNotVetoClearSpeech() {
+        val times = listOf("writing 15 minutes ago", "writing 50 minutes ago")
+        val close = nativeVoice(times, floatArrayOf(.917f, .887f), emptyList())
+        assertNotNull(resolveVoice(null, close).prompt(true))
+        assertNotNull(resolveVoice(times.last(), close).prompt(true))
+        assertNull(resolveVoice(times.first(), close).prompt(true))
+        assertNull(nativeVoice(times, floatArrayOf(.955f, .864f), emptyList())!!.conflict)
+        assertNotNull(nativeVoice(times, null, emptyList())!!.conflict)
+        assertNull(nativeVoice(listOf("stop tracking", "start tracking", "self-tracking"), floatArrayOf(.921f, .856f, .871f), emptyList())!!.conflict)
+    }
+
+    @Test fun failedProviderUsesSameRecordingOrRequiresExplicitRetry() = runTest {
+        val backup = NativeVoice("I'm reading")
+        val fallback = transcribeRecording({ true }, { backup }) { throw IOException() }
+        assertEquals(backup.text, fallback.text)
+        assertNull(fallback.prompt(true))
+        val timedOut = transcribeRecording({ true }, { awaitCancellation() }) { throw IOException() }
+        assertTrue(timedOut.retryWithAndroid)
+        assertNotNull(timedOut.prompt(false))
+        val success = transcribeRecording({ true }, { awaitCancellation() }) { "Track writing" }
+        assertEquals("Track writing", success.text)
+        assertNull(success.prompt(true))
+    }
+
+    @Test fun cancellationAndConsentChangesNeverReturnCommands() = runTest {
+        val backup = NativeVoice("Stop tracking")
+        assertEquals(settingsChanged, transcribeRecording({ false }, { backup }) { fail("Unexpected upload"); "" })
+        var enabled = true
+        assertEquals(settingsChanged, transcribeRecording({ enabled }, { backup }) { enabled = false; backup.text })
+        try {
+            transcribeRecording({ true }, { backup }) { throw CancellationException() }
+            fail("Cancellation must propagate")
+        } catch (_: CancellationException) {}
+    }
+
+    @Test fun silenceAndLongRecordingsAreBounded() {
+        val silence = ByteArray(frameBytes)
+        val speech = ByteArray(frameBytes) { 20 }
+        val window = SpeechWindow()
+        repeat(299) { assertFalse(window.accept(silence, 0)) }
+        assertTrue(window.accept(silence, 0))
+        assertFalse(window.heardSpeech)
+        val short = SpeechWindow()
+        repeat(5) { assertFalse(short.accept(speech, 0)) }
+        repeat(75) { assertFalse(short.accept(silence, 0)) }
+        assertFalse(short.accept(speech, 0))
+        repeat(99) { assertFalse(short.accept(silence, 0)) }
+        assertTrue(short.accept(silence, 0))
+        assertTrue(short.heardSpeech)
+        assertFalse(short.full)
+        val long = SpeechWindow()
+        repeat(maxFrames - 1) { assertFalse(long.accept(speech, 0)) }
+        assertTrue(long.accept(speech, 0))
+        assertTrue(long.full)
+        assertEquals(960000, maxFrames * frameBytes)
+    }
+
+    @Test fun uploadRequiresExplicitConsentAndAuthenticatedSecureConnection() = runBlocking {
+        val settings = AppSettings("https://example.org/", "fixture-key", null)
+        assertTrue(settings.canUploadVoice())
+        assertFalse(settings.cloudTranscription)
+        assertFalse(settings.personalSpeechHints)
+        assertFalse(settings.copy(apiKey = " ").canUploadVoice())
+        for (url in listOf("", "example.org", "http://example.org/", "https://key@example.org", "https://example.org/?key")) {
+            assertFalse(settings.copy(baseUrl = url).canUploadVoice())
+        }
+        try {
+            HttpAssistantTransport(settings).transcribe(byteArrayOf(1, 2), emptyList())
+            fail("Consent required")
+        } catch (_: IllegalStateException) {}
+    }
+
+    @Test fun sendsOnlyAudioAndHintsToTimeboxAndReadsFinalText() = runBlocking {
+        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
+            server.soTimeout = 5000
+            val request = async(Dispatchers.IO) {
+                server.accept().use { socket ->
+                    socket.soTimeout = 5000
+                    val reader = socket.getInputStream().bufferedReader()
+                    val headers = generateSequence { reader.readLine() }.takeWhile { it.isNotEmpty() }.toList()
+                    val size = headers.single { it.startsWith("Content-Length:", true) }.substringAfter(':').trim().toInt()
+                    val body = CharArray(size) { reader.read().toChar() }.concatToString()
+                    socket.getOutputStream().write("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"text\":\" Reading. \"}".toByteArray())
+                    headers to body
+                }
+            }
+            val settings = AppSettings("http://127.0.0.1:${server.localPort}/", "fixture-key", null, cloudTranscription = true)
+            assertEquals("Reading.", HttpAssistantTransport(settings).transcribe(byteArrayOf(1, 2, 3, 4), listOf("Timebox")))
+            val (headers, body) = request.await()
+            assertEquals("POST /assistant/transcribe HTTP/1.1", headers.first())
+            assertTrue(headers.contains("X-API-Key: fixture-key"))
+            assertEquals("""{"pcm":"AQIDBA==","hints":["Timebox"]}""", body)
+        }
+    }
+}

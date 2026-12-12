@@ -27,6 +27,7 @@ from app.services import (
     assistant_task_operations,
     quick_tracking,
     quick_tracking_failures,
+    voice_transcription,
 )
 from app.services.assistant_agent import MODEL, agent_events, task_read_context
 from app.services.assistant_domain_reads import DeviceSettings
@@ -46,6 +47,12 @@ from app.services.assistant_tracking_v2 import validate_proposal
 router = APIRouter(prefix="/assistant", tags=["assistant"])
 router.include_router(assistant_planning.router)
 router.include_router(assistant_history.router)
+
+
+@router.post("/transcribe")
+async def transcribe(request: Request):
+    return await voice_transcription.transcribe(request)
+
 
 @router.post("/quick-tracking")
 async def quick_track(body: quick_tracking.QuickRequest,

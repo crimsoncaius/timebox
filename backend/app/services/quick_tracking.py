@@ -91,7 +91,7 @@ async def _interpret(body: QuickRequest):
               "action": decision.action, "task_type_id": task_type_id,
               "effective_at": validation.get("effective_at"), "received_at": reference.isoformat(),
               "effective_end": end, "retry_window_seconds": retry_window_seconds(),
-              "block_name": block_name(body.message) if decision.action == "track" else None,
+              "block_name": block_name(body.message, decision.task_type) if decision.action == "track" else None,
               "timezone": snapshot.reporting_timezone, "timing": validation.get("timing"),
               "message": validation.get("rejection") or ("Ready to record." if decision.action else "No tracking change requested." if validation.get("choice") == "no_change" else "Please describe one activity to track."),
               "usage": usage}

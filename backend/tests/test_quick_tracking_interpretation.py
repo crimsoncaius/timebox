@@ -13,6 +13,112 @@ def state():
     return {"timezone": "Asia/Singapore", "task_types": ["Work", "Meals"], "blocks": []}
 
 
+@pytest.mark.parametrize("message,enabled", [
+    ("Open Battle Plan.", False), ("Don't open Chronicle.", True),
+    ("Open Battle Plan and stop tracking.", True), ("Track work block called Open Chronicle.", True),
+])
+def test_navigation_shortcut_requires_whole_request_and_capability(monkeypatch, message, enabled):
+    async def choose(payload, name):
+        return ("no_change" if name == "outcome" else "now"), {"model_calls": 1}, {}
+
+    monkeypatch.setattr(lab, "choose", choose)
+    decision, usage, validation = asyncio.run(lab.interpret_workflow(state() | {"allow_assistant": enabled}, message, NOW))
+    assert usage["model_calls"] == 2 and decision.action is None and validation["choice"] == "no_change"
+
+
+@pytest.mark.parametrize("clock", ["11:40 PM.", "11:40 p.m.", "4:01 P-M", "5 PM"])
+def test_future_since_clock_cannot_roll_back_to_yesterday(monkeypatch, clock):
+    async def choose(payload, name):
+        return ("track_0" if name == "outcome" else "extract"), {"model_calls": 1}, {}
+
+    monkeypatch.setattr(lab, "choose", choose)
+    monkeypatch.setattr(lab, "extract_time", lambda *_: pytest.fail("Must not infer a date for a future clock"))
+    decision, _, validation = asyncio.run(lab.interpret_workflow(state(), f"I've been coding since {clock}", NOW))
+    assert decision.action is None and "effective_at" not in validation
+    assert validation["timing"] == "future" and "Future times" in validation["rejection"]
+
+
+@pytest.mark.parametrize("phrase", [
+    "since 3:30 PM", "since 4:00 PM", "since 12:30 PM", "since 12 AM", "since 11:40 AM", "since 11:40",
+    "since 11:40 PM yesterday", "since yesterday at 11:40 PM", "since 11:40 PM, actually 2 PM",
+    "yesterday since 11:40 PM", "Monday since 5 PM", "a block called Since 5 PM",
+    "from 11:40 PM to midnight yesterday", "since 13:20 PM",
+])
+def test_other_timing_still_uses_interpreter(monkeypatch, phrase):
+    async def choose(payload, name):
+        return "extract", {"model_calls": 1}, {}
+
+    monkeypatch.setattr(lab, "choose", choose)
+    route, _, _ = asyncio.run(lab.interpret_timing(state(), f"I've been coding {phrase}", NOW))
+    assert route == "extract"
+
+
+@pytest.mark.parametrize("message,expected", [
+    ("I've been reading since 3:30 PM.", "2026-10-24T07:30:00+00:00"),
+    ("Start tracking reading at 2:05 P-M.", "2026-10-24T06:05:00+00:00"),
+    ("Track reading at 12 p.m.", "2026-10-24T04:00:00+00:00"),
+    ("I started reading at 12 AM.", "2026-10-23T16:00:00+00:00"),
+    ("Start tracking reading at 6 PM.", None),
+])
+def test_simple_selected_activity_clock_skips_extraction(monkeypatch, message, expected):
+    async def choose(payload, name):
+        return ("track_0" if name == "outcome" else "extract"), {"model_calls": 1}, {}
+
+    monkeypatch.setattr(lab, "choose", choose)
+    monkeypatch.setattr(lab, "extract_time", lambda *_: pytest.fail("Unnecessary time extraction"))
+    decision, usage, validation = asyncio.run(lab.interpret_workflow(
+        state() | {"task_types": ["Personal / Reading"]}, message, NOW,
+    ))
+    assert usage["model_calls"] == 2
+    assert validation.get("effective_at") == expected
+    if expected is None:
+        assert decision.action is None and "Future times" in validation["rejection"]
+    else:
+        assert decision.task_type == "Personal / Reading"
+
+
+@pytest.mark.parametrize("message", [
+    "Track reading at 2:05", "Track reading at 13 PM", "Track writing at 2 PM",
+    "Track reading yesterday at 2 PM", "Track reading block named At 2 PM",
+    "Track reading from noon to 2 PM", "Track reading at 3 PM, sorry, at 2 PM",
+    "Don't track reading at 2 PM", "Start tracking at start tracking reading at 2 PM",
+])
+def test_no_local_shortcut_for_unclear_or_mismatched_clock(message):
+    assert lab.activity_clock(message, "Reading", NOW, "Asia/Singapore") is None
+
+
+@pytest.mark.parametrize("month,day,clock", [(3, 8, "2:30 AM"), (11, 1, "1:30 AM")])
+def test_activity_clock_preserves_dst_checks(month, day, clock):
+    received = dt.datetime(2026, month, day, 18, tzinfo=dt.UTC)
+    timezone = "America/New_York"
+    value = lab.activity_clock(f"Track reading at {clock}", "Reading", received, timezone)
+    with pytest.raises(ValueError, match="ambiguous or does not exist"):
+        lab.resolve_time(value, received, timezone)
+
+
+@pytest.mark.parametrize("message,expected_seconds", [
+    ("Start tracking reading, actually writing, 10 minutes ago.", 600),
+    ("I finished 10 minutes ago. Stop tracking.", 600),
+    ("Started work 50 minutes ago.", 3000),
+    ("I started work 1 hour ago.", 3600),
+    ("Track work 45 seconds ago.", 45),
+    ("Stop tracking 5, sorry, 15 minutes ago.", 300),
+    ("I started an hour and 10 minutes ago.", 300),
+    ("I started 1.5 hours ago.", 300),
+    ("Track a block named 10 minutes ago.", 300),
+])
+def test_only_single_explicit_elapsed_quantity_overrides_model_arithmetic(message, expected_seconds):
+    value = lab.ExtractedTime(kind="relative", seconds_ago=300, local_datetime=None)
+    assert lab.resolve_time(value, NOW, "Asia/Singapore", message) == (NOW - dt.timedelta(seconds=expected_seconds), None)
+
+
+def test_elapsed_text_cannot_turn_ambiguous_or_future_into_an_action():
+    for kind, seconds in [("ambiguous", None), ("relative", -300), ("relative", None)]:
+        value = lab.ExtractedTime(kind=kind, seconds_ago=seconds, local_datetime=None)
+        with pytest.raises(ValueError):
+            lab.resolve_time(value, NOW, "Asia/Singapore", "Stop tracking 10 minutes ago.")
+
+
 @pytest.mark.parametrize("action", [None, "stop"])
 def test_extraction_requires_action_and_failed_model_never_defaults_to_now(monkeypatch, action):
     calls = []
