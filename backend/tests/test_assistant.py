@@ -122,7 +122,7 @@ def test_timeout_and_stop_release_session(client, monkeypatch):
 
 def test_input_limits_without_idle_expiry_or_exchange_cap(client):
     store = Conversations()
-    key = store.create()
+    key = asyncio.run(store.create())
     item = store.reserve(key, "first")
     with pytest.raises(HTTPException) as error:
         store.reserve(key, "second")
@@ -144,14 +144,14 @@ def test_input_limits_without_idle_expiry_or_exchange_cap(client):
 def test_stop_and_reset_cancel_work():
     async def scenario():
         store = Conversations()
-        key = store.create()
+        key = await store.create()
         item = store.reserve(key, "run")
         item.task = asyncio.create_task(asyncio.sleep(60))
-        store.stop(key, "other")
+        await store.stop(key, "other")
         assert not item.task.cancelling()
-        store.stop(key, "run")
+        await store.stop(key, "run")
         assert item.task.cancelling()
-        store.delete(key)
+        await store.delete(key)
         assert key not in store.items
         with pytest.raises(asyncio.CancelledError): await item.task
     asyncio.run(scenario())

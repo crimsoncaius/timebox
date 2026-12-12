@@ -1,3 +1,4 @@
+import asyncio
 import datetime as dt
 from uuid import uuid4
 
@@ -188,7 +189,7 @@ def test_current_conversation_survives_restart_quick_capture_and_reset(client):
     key = client.post(current, json={'capabilities': ['domain_proposals_v1']}).json()['id']
     assert key == previous
     assistant.conversations.items.clear()
-    quick = assistant.conversations.create(['quick_tracking_v1'])
+    quick = asyncio.run(assistant.conversations.create(['quick_tracking_v1']))
     assistant_storage.begin(quick, str(uuid4()), 'Track work', 'fake')
     assistant_storage.close(quick)
     assert client.post(current).json()['id'] == key

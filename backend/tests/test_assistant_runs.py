@@ -2,6 +2,7 @@
 
 import asyncio
 import datetime as dt
+from threading import Event
 from uuid import uuid4
 
 import pytest
@@ -42,6 +43,54 @@ def age(run_id, **fields):
         db.commit()
 
 
+@pytest.mark.parametrize("phase", ["begin", "checkpoint"])
+def test_cancellation_during_write_keeps_attempt_stopped(monkeypatch, phase):
+    run = str(uuid4())
+
+    async def reply(*args, **kwargs):
+        yield "text_delta", {"text": "Partial"}
+        yield "text_delta", {"text": "never"}
+
+    async def scenario():
+        key = await conversations.create()
+        loop = asyncio.get_running_loop()
+        entered = asyncio.Event()
+        release = Event()
+        name = "begin" if phase == "begin" else "capture"
+        original = getattr(assistant_storage, name)
+
+        def paused(*args, **kwargs):
+            if not entered.is_set():
+                loop.call_soon_threadsafe(entered.set)
+                assert release.wait(5)
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(assistant_storage, name, paused)
+        monkeypatch.setattr(assistant, "agent_events", reply)
+        request = asyncio.create_task(assistant.send(key, assistant.MessageRequest(run_id=run, message="Hi")))
+        try:
+            await asyncio.wait_for(entered.wait(), 5)
+            if phase == "begin":
+                request.cancel()
+            else:
+                await assistant.stop(key, run)
+        finally:
+            release.set()
+        if phase == "begin":
+            with pytest.raises(asyncio.CancelledError):
+                await request
+        else:
+            response = await request
+            frames = [event async for event in response.body_iterator]
+            assert frames[-1].startswith("event: stopped")
+        assert conversations.get(key).run_id is None
+
+    asyncio.run(scenario())
+    saved = attempt(run)
+    assert saved.status == "stopped"
+    assert saved.answer == ("" if phase == "begin" else "Partial")
+
+
 def test_stop_received_by_another_worker_stops_the_stream(client, monkeypatch):
     other = Conversations(worker_id="worker-b")
     stopped_remotely = []
@@ -50,7 +99,7 @@ def test_stop_received_by_another_worker_stops_the_stream(client, monkeypatch):
         yield "text_delta", {"text": "Partial"}
         run = running_run()
         # The stop lands on worker B; the stream lives on this worker.
-        other.stop(key, run)
+        await other.stop(key, run)
         row = attempt(run)
         stopped_remotely.append((row.status, row.stop_requested_at is not None))
         await asyncio.sleep(30)
@@ -72,7 +121,7 @@ def test_conversation_closed_on_another_worker_stops_the_stream(client, monkeypa
 
     async def slow(messages, snapshots=None):
         yield "text_delta", {"text": "Partial"}
-        other.delete(key)
+        await other.delete(key)
         await asyncio.sleep(30)
 
     monkeypatch.setattr(assistant, "agent_events", slow)
@@ -84,7 +133,7 @@ def test_conversation_closed_on_another_worker_stops_the_stream(client, monkeypa
 
 def test_one_live_run_per_conversation_across_workers_and_lease_expiry():
     a, b = Conversations(worker_id="worker-a"), Conversations(worker_id="worker-b")
-    key = a.create()
+    key = asyncio.run(a.create())
     first = str(uuid4())
     a.reserve(key, first)
     assistant_storage.begin(key, first, "First", "test-model", owner=a.worker_id)
@@ -109,10 +158,10 @@ def test_one_live_run_per_conversation_across_workers_and_lease_expiry():
 
 def test_stop_of_a_dead_workers_run_takes_effect_after_the_grace_period():
     a, b = Conversations(worker_id="worker-a"), Conversations(worker_id="worker-b")
-    key = a.create()
+    key = asyncio.run(a.create())
     run = str(uuid4())
     assistant_storage.begin(key, run, "Question", "test-model", owner=a.worker_id)
-    b.stop(key, run)
+    asyncio.run(b.stop(key, run))
     assert attempt(run).status == "running"  # A might still be alive to honour it.
     with pytest.raises(HTTPException):
         assistant_storage.begin(key, str(uuid4()), "Next", "test-model", owner=b.worker_id)
@@ -123,21 +172,21 @@ def test_stop_of_a_dead_workers_run_takes_effect_after_the_grace_period():
 
 def test_heartbeat_renews_the_lease_and_reports_stop_requests():
     a, b = Conversations(worker_id="worker-a"), Conversations(worker_id="worker-b")
-    key = a.create()
+    key = asyncio.run(a.create())
     run = str(uuid4())
     assistant_storage.begin(key, run, "Question", "test-model", owner=a.worker_id)
     age(run, lease_expires_at=utc_now() + dt.timedelta(seconds=1))
     assert assistant_runs.heartbeat(run, a.worker_id) is True
     assert as_utc(attempt(run).lease_expires_at) > utc_now() + dt.timedelta(seconds=30)
     assert assistant_runs.heartbeat(run, b.worker_id) is False  # Not B's run.
-    b.stop(key, run)
+    asyncio.run(b.stop(key, run))
     assert assistant_runs.heartbeat(run, a.worker_id) is False
 
 
 def test_watcher_cancels_its_task_when_another_worker_stops_the_run():
     async def scenario():
         a, b = Conversations(worker_id="worker-a"), Conversations(worker_id="worker-b")
-        key = a.create()
+        key = await a.create()
         run = str(uuid4())
         item = a.reserve(key, run)
         assistant_storage.begin(key, run, "Question", "test-model", owner=a.worker_id)
@@ -145,7 +194,7 @@ def test_watcher_cancels_its_task_when_another_worker_stops_the_run():
         a.watch(key, run, item.task)
         await asyncio.sleep(0.15)
         assert not item.task.done()  # Heartbeats alone never stop a run.
-        b.stop(key, run)
+        await b.stop(key, run)
         with pytest.raises(asyncio.CancelledError):
             await asyncio.wait_for(item.task, 5)
     asyncio.run(scenario())
@@ -153,12 +202,12 @@ def test_watcher_cancels_its_task_when_another_worker_stops_the_run():
 
 def test_startup_recovery_leaves_other_workers_live_runs_alone():
     a = Conversations(worker_id="worker-a")
-    key = a.create()
+    key = asyncio.run(a.create())
     live = str(uuid4())
     assistant_storage.begin(key, live, "Explicit change", "test-model", owner=a.worker_id)
     proposal = ops.propose(ProposeTaskChangesArgs.model_validate({"operations": [
         {"op": "create_task", "ref": "p", "title": "Draft"}]}), key, live, utc_now(), "UTC")
-    legacy_key = a.create()
+    legacy_key = asyncio.run(a.create())
     legacy = str(uuid4())
     assistant_storage.begin(legacy_key, legacy, "Old worker", "test-model")  # No lease.
     assistant_storage.recover_interrupted()  # Worker B starting up.
@@ -185,8 +234,8 @@ def test_each_run_reloads_context_written_by_another_worker(client, monkeypatch)
     key = client.post("/assistant/conversations").json()["conversation_id"]
     frames = decode(send(client, key))
     assert conversations.get(key).messages == []  # Cached on this worker before the ack.
-    b.acknowledge(key, frames[0][1]["run_id"])   # The ack lands on worker B.
+    asyncio.run(b.acknowledge(key, frames[0][1]["run_id"]))   # The ack lands on worker B.
     send(client, key)
     assert [m.content for m in seen[1] if m.type == "human"] == ["Today's plan?", "Today's plan?"]
-    b.delete(key)                                 # So does New conversation.
+    asyncio.run(b.delete(key))                                 # So does New conversation.
     assert send(client, key).status_code == 410

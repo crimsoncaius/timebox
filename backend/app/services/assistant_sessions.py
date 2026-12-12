@@ -31,13 +31,19 @@ class Conversation:
     touched: float = field(default_factory=time.monotonic)
     run_id: str | None = None
     task: asyncio.Task | None = None
+    stop_requested: bool = False
     snapshots: dict = field(default_factory=dict)
     capabilities: list[str] = field(default_factory=list)
     exchange_count: int = 0
 
-    def refresh(self, key):
-        self.capabilities, self.messages, self.snapshots = assistant_storage.load(key)
+    def refresh(self, context):
+        self.capabilities, self.messages, self.snapshots = context
         self.exchange_count = exchanges(self.messages)
+
+    def cancel(self):
+        self.stop_requested = True
+        if self.task and not self.task.cancelling():
+            self.task.cancel()
 
 
 class Conversations:
@@ -45,15 +51,15 @@ class Conversations:
         self.items: dict[str, Conversation] = {}
         self.worker_id = worker_id or assistant_runs.worker_identity()
 
-    def create(self, capabilities=None, previous_conversation_id=None) -> str:
+    async def create(self, capabilities=None, previous_conversation_id=None) -> str:
         self.prune()
         key = str(uuid4())
-        assistant_storage.create(key, capabilities or [], previous_conversation_id)
+        await asyncio.to_thread(assistant_storage.create, key, capabilities or [], previous_conversation_id)
         if previous_conversation_id:
             # Another worker's run notices the closed conversation at its next heartbeat.
             old = self.items.pop(previous_conversation_id, None)
-            if old and old.task:
-                old.task.cancel()
+            if old:
+                old.cancel()
         self.items[key] = Conversation(capabilities=capabilities or [])
         return key
 
@@ -74,18 +80,20 @@ class Conversations:
         if item is None:
             self.prune()
             item = Conversation()
-            item.refresh(key)
+            item.refresh(assistant_storage.load(key))
             self.items[key] = item
         return item
 
     def reserve(self, key, run_id) -> Conversation:
         """Reserve locally; ``assistant_storage.begin`` with this worker as owner
         then excludes runs on other workers."""
-        item = self.get(key)
+        item = self.items.get(key)
+        if item is None:
+            self.prune()
+            item = self.items[key] = Conversation()
         if item.run_id is not None:
             raise HTTPException(409, "A response is already running. Stop it or wait.")
-        # Context may have advanced on another worker (ack, close): reload it.
-        item.refresh(key)
+        item.stop_requested = False
         item.run_id = run_id
         item.touched = time.monotonic()
         return item
@@ -109,25 +117,26 @@ class Conversations:
                 task.cancel()
                 return
 
-    def stop(self, key, run_id):
+    async def stop(self, key, run_id):
         item = self.items.get(key)
-        if item and item.run_id == run_id and item.task:
-            item.task.cancel()
-        assistant_storage.stop(key, run_id, owner=self.worker_id)
+        if item and item.run_id == run_id:
+            item.cancel()
+        await asyncio.to_thread(assistant_storage.stop, key, run_id, owner=self.worker_id)
 
-    def acknowledge(self, key, run_id):
-        item = self.get(key)
-        assistant_storage.acknowledge(key, run_id)
-        _, item.messages, item.snapshots = assistant_storage.load(key)
-        item.exchange_count = exchanges(item.messages)
-        item.touched = time.monotonic()
+    async def acknowledge(self, key, run_id):
+        await asyncio.to_thread(assistant_storage.acknowledge, key, run_id)
+        context = await asyncio.to_thread(assistant_storage.load, key)
+        item = self.items.get(key)
+        if item and item.run_id is None:
+            item.refresh(context)
+            item.touched = time.monotonic()
 
-    def delete(self, key):
+    async def delete(self, key):
         # Compatibility endpoint: New conversation closes, never erases history.
-        assistant_storage.close(key)
+        await asyncio.to_thread(assistant_storage.close, key)
         item = self.items.pop(key, None)
-        if item and item.task:
-            item.task.cancel()
+        if item:
+            item.cancel()
 
 
 conversations = Conversations()

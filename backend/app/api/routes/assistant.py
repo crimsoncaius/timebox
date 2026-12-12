@@ -141,22 +141,23 @@ def open_current(body: ConversationRequest | None = None):
 @router.post("/conversations")
 async def create(body: ConversationRequest | None = Body(default=None)):
     capabilities = [c for c in OFFERED if body and c in body.capabilities]
-    return {"conversation_id": conversations.create(capabilities, str(body.previous_conversation_id) if body and body.previous_conversation_id else None), "capabilities": capabilities}
+    previous = str(body.previous_conversation_id) if body and body.previous_conversation_id else None
+    return {"conversation_id": await conversations.create(capabilities, previous), "capabilities": capabilities}
 
 
 @router.delete("/conversations/{conversation_id}", status_code=204)
 async def delete(conversation_id: str):
-    conversations.delete(conversation_id)
+    await conversations.delete(conversation_id)
 
 
 @router.post("/conversations/{conversation_id}/runs/{run_id}/stop", status_code=204)
 async def stop(conversation_id: str, run_id: str):
-    conversations.stop(conversation_id, run_id)
+    await conversations.stop(conversation_id, run_id)
 
 
 @router.post("/conversations/{conversation_id}/runs/{run_id}/ack", status_code=204)
 async def acknowledge(conversation_id: str, run_id: str):
-    conversations.acknowledge(conversation_id, run_id)
+    await conversations.acknowledge(conversation_id, run_id)
 
 
 def public_error(error):
@@ -174,6 +175,21 @@ def public_error(error):
     if isinstance(error, TimeoutError):
         return "The response exceeded two minutes. Please retry."
     return "The response was interrupted. The model or today's plan could not be read. Please retry."
+
+
+async def write(function, *args, terminal=False, **kwargs):
+    """Drain the in-flight write before Stop or timeout can save a terminal state."""
+    pending = asyncio.create_task(asyncio.to_thread(function, *args, **kwargs))
+    cancelled = None
+    while not pending.done():
+        try:
+            await asyncio.shield(pending)
+        except asyncio.CancelledError as error:
+            cancelled = error
+    result = pending.result()
+    if cancelled and not terminal:
+        raise cancelled
+    return result
 
 
 async def response_events(body, conversation_id, context, conversation, tracking, capabilities, sent_at):
@@ -212,26 +228,32 @@ async def send(conversation_id: str, body: MessageRequest):
     # A stated time ("10 minutes ago") is fixed when the message is sent.
     sent_at = datetime.datetime.now(datetime.UTC)
     conversation = conversations.reserve(conversation_id, run_id)
-    capabilities = conversation.capabilities
-    if body.capabilities is not None:
-        capabilities = [c for c in OFFERED if c in body.capabilities]
     try:
-        assistant_storage.begin(conversation_id, run_id, body.message, MODEL, owner=conversations.worker_id,
-                                capabilities=capabilities)
-        assistant_reviews.configure(run_id, body.tracking_mode)
+        conversation.refresh(await asyncio.to_thread(assistant_storage.load, conversation_id))
+        capabilities = conversation.capabilities
+        if body.capabilities is not None:
+            capabilities = [c for c in OFFERED if c in body.capabilities]
+        try:
+            await write(assistant_storage.begin, conversation_id, run_id, body.message, MODEL,
+                        owner=conversations.worker_id, capabilities=capabilities)
+            await write(assistant_reviews.configure, run_id, body.tracking_mode)
+        except asyncio.CancelledError:
+            await write(assistant_storage.capture, run_id, "", {}, None, "stopped", terminal=True)
+            raise
         if not (get_settings().openai_api_key or get_settings().openrouter_api_key):
             message = "Set OPENAI_API_KEY or OPENROUTER_API_KEY on the backend to use Assistant."
-            assistant_storage.capture(run_id, "", {}, None, "interrupted", message)
+            await write(assistant_storage.capture, run_id, "", {}, None, "interrupted", message)
             raise HTTPException(503, message)
     except assistant_storage.CaptureError as error:
         conversation.run_id = None
         raise HTTPException(503, str(error)) from None
-    except Exception:
+    except (asyncio.CancelledError, Exception):
         conversation.run_id = None
         raise
     queue = asyncio.Queue()
 
     async def produce():
+        conversation.task = asyncio.current_task()
         output = ""
         reads = {}
         cards = []
@@ -252,6 +274,8 @@ async def send(conversation_id: str, body: MessageRequest):
             queue.put_nowait(("started", {"trace_id": trace_id}))
             outcome = "interrupted"
             try:
+                if conversation.stop_requested:
+                    raise asyncio.CancelledError
                 async with asyncio.timeout(RESPONSE_TIMEOUT):
                     read_context = {"conversation_id": conversation_id, "run_id": run_id, "sent_at": sent_at,
                                     "domain_proposals": "domain_proposals_v1" in capabilities,
@@ -320,7 +344,7 @@ async def send(conversation_id: str, body: MessageRequest):
                     captured_inputs = {"task_refresh_v1": task_refresh, "task_outcomes_v1": outcomes,
                         "historical_snapshot_ids": list(conversation.snapshots),
                         "messages": [m.model_dump(mode="json") for m in [*context, HumanMessage(body.message)]], "read_errors": []}
-                    assistant_storage.capture_inputs(run_id, captured_inputs)
+                    await write(assistant_storage.capture_inputs, run_id, captured_inputs)
                     async for kind, data in response_events(body, conversation_id, context, conversation,
                                                             tracking, capabilities, sent_at):
                         if kind == "navigation":
@@ -331,11 +355,11 @@ async def send(conversation_id: str, body: MessageRequest):
                             output, answer_started = "", False
                             cards.clear()
                             queue.put_nowait((kind, {}))
-                            assistant_storage.capture(run_id, output, reads, cards, proposal=proposal)
+                            await write(assistant_storage.capture, run_id, output, reads, cards, proposal=proposal)
                             continue
                         if kind == "read_error":
                             captured_inputs["read_errors"].append(data)
-                            assistant_storage.capture_inputs(run_id, captured_inputs)
+                            await write(assistant_storage.capture_inputs, run_id, captured_inputs)
                             continue
                         if kind == assistant_changes.EVENT:
                             if not read_context[assistant_changes.CAPABILITY] or proposal is not None or task_proposal is not None or planning_proposal or domain_proposal is not None or answer_started or cards:
@@ -347,13 +371,13 @@ async def send(conversation_id: str, body: MessageRequest):
                         if kind == "task_proposal":
                             if task_proposal is not None or planning_proposal or domain_proposal is not None or answer_started or cards:
                                 raise RuntimeError("Invalid proposal order")
-                            task_proposal = assistant_task_operations.validate_event(data, conversation_id, run_id)
+                            task_proposal = await asyncio.to_thread(assistant_task_operations.validate_event, data, conversation_id, run_id)
                             queue.put_nowait((kind, data))
                             continue
                         if kind == "domain_proposal":
                             if proposal is not None or task_proposal is not None or planning_proposal or domain_proposal is not None or answer_started or cards:
                                 raise RuntimeError("Invalid proposal order")
-                            domain_proposal = assistant_domain_proposals.validate_event(data, conversation_id, run_id)
+                            domain_proposal = await asyncio.to_thread(assistant_domain_proposals.validate_event, data, conversation_id, run_id)
                             queue.put_nowait((kind, domain_proposal))
                             continue
                         if kind == "tracking_proposal":
@@ -362,13 +386,13 @@ async def send(conversation_id: str, body: MessageRequest):
                             proposal = validate_proposal(data)
                             if proposal["schema_version"] == 2 and "tracking_proposal_v2" not in capabilities:
                                 raise RuntimeError("Unnegotiated tracking proposal schema")
-                            assistant_storage.capture(run_id, output, reads, cards, proposal=proposal)
+                            await write(assistant_storage.capture, run_id, output, reads, cards, proposal=proposal)
                             queue.put_nowait((kind, proposal))
                             continue
                         if kind == "snapshot_read":
                             validated = validate_snapshot(data)
                             reads[validated["snapshot_id"]] = validated
-                            assistant_storage.capture(run_id, output, reads, cards, proposal=proposal)
+                            await write(assistant_storage.capture, run_id, output, reads, cards, proposal=proposal)
                             continue
                         if kind in ("plan_card", "task_card"):
                             if len(cards) >= MAX_CARDS or answer_started:
@@ -394,14 +418,13 @@ async def send(conversation_id: str, body: MessageRequest):
                         if not (kind == "text_delta" and proposal and body.tracking_mode == "review_later"):
                             queue.put_nowait((kind, data))
                         if kind in ("plan_card", "task_card", "text_delta"):
-                            assistant_storage.capture(run_id, output, reads, cards, proposal=proposal)
+                            await write(assistant_storage.capture, run_id, output, reads, cards, proposal=proposal)
                     if not output.strip() and not cards and proposal is None and task_proposal is None and not planning_proposal and domain_proposal is None:
                         raise RuntimeError("Empty response")
                     # Capture completion now; context eligibility still requires acknowledgement.
-                    assistant_storage.capture(run_id, output, reads, cards, "completed", proposal=proposal)
+                    await write(assistant_storage.capture, run_id, output, reads, cards, "completed", proposal=proposal)
                     if body.tracking_mode == "review_later" and proposal:
-                        # Synchronous transaction: no cancellation gap between the activity and receipt.
-                        result = assistant_reviews.execute_run(run_id)
+                        result = await write(assistant_reviews.execute_run, run_id, terminal=True)
                         queue.put_nowait(("tracking_result", result))
                     if navigation:
                         queue.put_nowait(("navigation", navigation))
@@ -411,14 +434,14 @@ async def send(conversation_id: str, body: MessageRequest):
             except asyncio.CancelledError:
                 outcome = "stopped"
                 try:
-                    assistant_storage.capture(run_id, output, reads, cards, "stopped", proposal=proposal)
+                    await write(assistant_storage.capture, run_id, output, reads, cards, "stopped", proposal=proposal, terminal=True)
                 except assistant_storage.CaptureError as error:
                     queue.put_nowait(("failed", {"message": str(error)}))
                 queue.put_nowait(("stopped", {}))
             except Exception as error:
                 message = public_error(error)
                 try:
-                    assistant_storage.capture(run_id, output, reads, cards, "interrupted", message, proposal=proposal)
+                    await write(assistant_storage.capture, run_id, output, reads, cards, "interrupted", message, proposal=proposal, terminal=True)
                 except assistant_storage.CaptureError as save_error:
                     message = str(save_error)
                 span.set_status(trace.Status(trace.StatusCode.ERROR, message))
@@ -430,23 +453,7 @@ async def send(conversation_id: str, body: MessageRequest):
                 conversation.touched = time.monotonic()
                 queue.put_nowait(None)
 
-    conversation.task = asyncio.create_task(produce())
-    task = conversation.task
-
-    def release_unstarted(done):
-        # Cancellation can arrive before the producer enters its try/finally.
-        if conversation.task is done:
-            try:
-                assistant_storage.capture(run_id, "", {}, None, "stopped")
-            except assistant_storage.CaptureError:
-                queue.put_nowait(("failed", {"message": "The response could not be saved. Please retry."}))
-            conversation.task = None
-            conversation.run_id = None
-            conversation.touched = time.monotonic()
-            queue.put_nowait(("stopped", {}))
-            queue.put_nowait(None)
-
-    task.add_done_callback(release_unstarted)
+    task = asyncio.create_task(produce())
     conversations.watch(conversation_id, run_id, task)  # Cross-worker stop and lease (ADR 0023).
 
     async def events():
@@ -466,9 +473,9 @@ async def send(conversation_id: str, body: MessageRequest):
                 yield f"event: {kind}\ndata: {json.dumps(payload)}\n\n"
         finally:
             if not task.done():
-                task.cancel()
+                conversation.cancel()
             with suppress(asyncio.CancelledError):
-                await task
+                await asyncio.shield(task)
 
     return StreamingResponse(events(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})

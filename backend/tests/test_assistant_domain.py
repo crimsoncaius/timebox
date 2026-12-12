@@ -2,9 +2,12 @@
 import asyncio
 import datetime as dt
 import json
+from threading import Event
 from uuid import uuid4
 
 import pytest
+from fastapi import Depends, FastAPI
+from httpx import ASGITransport, AsyncClient
 from langchain_core.messages import AIMessage, HumanMessage
 from pydantic import ValidationError
 from sqlalchemy import func, select
@@ -12,7 +15,7 @@ from sqlalchemy.orm import Session
 
 from app.api.routes import assistant
 from app.core.time import today_in_tz, utc_now
-from app.db.session import get_engine
+from app.db.session import get_db, get_engine
 from app.models.activity import ActivityState
 from app.models.battle_plan import Task, TaskStatus
 from app.models.task_type import TaskType
@@ -85,6 +88,49 @@ def test_read_habits_reports_habit_periods_without_not_due_days(client):
     assert read_habits(ReadHabitsArgs(week=(TODAY + dt.timedelta(days=14)).isoformat()))["error"]
     with pytest.raises(ValidationError):
         ReadHabitsArgs(week="next_week")
+
+
+def test_habit_proposal_completes_during_calendar_request_cleanup(client, monkeypatch):
+    habit = create(client)
+    key = client.post("/assistant/conversations", json={"capabilities": ["domain_proposals_v1"]}).json()["conversation_id"]
+    run = str(uuid4())
+    monkeypatch.setattr(assistant.assistant_task_operations, "TASK_ADMISSION_SECONDS", 1)
+
+    async def scenario():
+        app = FastAPI()
+        app.include_router(assistant.router)
+        loop = asyncio.get_running_loop()
+        admitted = asyncio.Event()
+        finish = Event()
+
+        @app.get("/google-calendar")
+        def calendar(db=Depends(get_db)):
+            loop.call_soon_threadsafe(admitted.set)
+            assert finish.wait(5)
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as api:
+            async with asyncio.TaskGroup() as requests:
+                async def reply(*args, **kwargs):
+                    yield "domain_proposal", proposals.propose(
+                        "habit_ticks", ticks((habit, day(2), "tick", None)), key, run, utc_now())
+                    yield "text_delta", {"text": "Confirm below."}
+                    requests.create_task(api.get("/google-calendar"))
+                    async with asyncio.timeout(5):
+                        await admitted.wait()
+                    finish.set()
+
+                monkeypatch.setattr(assistant, "agent_events", reply)
+                return await api.post(f"/assistant/conversations/{key}/messages",
+                                      json={"message": "Tick Wednesday", "run_id": run})
+
+    response = asyncio.run(scenario())
+    events = decode(response)
+    assert [kind for kind, _ in events] == ["started", "domain_proposal", "text_delta", "completed"], response.text
+    saved = client.get(f"/assistant/conversations/{key}").json()["attempts"][0]
+    assert (saved["status"], saved["answer"], saved["domain_proposals"][0]["status"]) == ("completed", "Confirm below.", "pending")
+    assert states(row(week(client), habit))[2] == "missed"
+    assert confirm(client, events[1][1]).json()["status"] == "applied"
+    assert states(row(week(client), habit))[2] == "met"
 
 
 def test_habit_tick_needs_completed_response_then_applies_once(client):

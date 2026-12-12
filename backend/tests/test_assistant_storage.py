@@ -193,7 +193,7 @@ def test_duplicate_run_never_overwrites_or_regenerates(client, monkeypatch):
 
 def test_restart_recovery_keeps_partial_output_and_does_not_acknowledge():
     store = Conversations()
-    key = store.create()
+    key = asyncio.run(store.create())
     run = str(uuid4())
     assistant_storage.begin(key, run, "Question", "test-model")
     assistant_storage.capture(run, "Partial", {}, None)
@@ -228,7 +228,7 @@ def test_migration_can_store_records_and_survive_engine_reopen(tmp_path, monkeyp
         summary.upgrade()
         load_migration("047_assistant_resume").upgrade()
     monkeypatch.setattr(assistant_storage, "get_engine", lambda: engine)
-    key = Conversations().create(["plan_card_v1"])
+    key = asyncio.run(Conversations().create(["plan_card_v1"]))
     run = str(uuid4())
     assistant_storage.begin(key, run, "Persist me", "test-model")
     assistant_storage.capture(run, "Durable", {}, None, "completed")
