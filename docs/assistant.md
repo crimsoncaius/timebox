@@ -38,10 +38,16 @@ message. A lost acknowledgement can be repeated without regenerating an answer.
 
 ## Voice commands
 
-The Android dock microphone captures the page, date and ordered Habit or Task
-rows when listening starts. The client sends `input_mode=voice` and `screen`
-with the message. Commands give visual feedback. Navigation takes effect after
-the completed stream event. Habit changes open a review for confirmation.
+Tap the microphone beside the Android shortcuts to start the Ambient Assistant.
+Dock captions show interim words when the speech service provides them. Tap Stop
+to finish or × to cancel before sending. Only the final transcript is sent with
+`input_mode=voice` and `screen`. The page, date and ordered Habit or Task rows
+come from when listening started, even if you switch planner tabs while speaking.
+
+The reply appears beneath the transcript as it arrives. **Open** shows the full
+conversation. **Review** opens proposed changes for confirmation without applying
+them. Dismissing captions after sending does not cancel the request. Navigation
+commands take effect after the completed stream event.
 A correction can replace a single pending Habit review. Undo can propose an
 untick for a verified single completion made on its Habit date.
 

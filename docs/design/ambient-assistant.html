@@ -1,0 +1,372 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ambient Assistant · Timebox</title>
+<style>
+  * { box-sizing: border-box }
+  body { margin: 0; color: var(--foreground, CanvasText); font: 14px/1.4 var(--font-sans, system-ui) }
+  button { font: inherit; color: inherit; cursor: pointer; border: 0; padding: 0; background: none; border-radius: 10px; touch-action: manipulation }
+  button:focus-visible { outline: 2px solid var(--blue, var(--ring, Highlight)); outline-offset: -2px }
+  button:disabled { cursor: default }
+  button:active:not(:disabled) { opacity: .72 }
+  svg { width: 20px; height: 20px; stroke-width: 1.8; stroke: currentColor; fill: none; stroke-linecap: round; stroke-linejoin: round; flex: none }
+  [hidden] { display: none !important }
+  #study { display: grid; grid-template-columns: minmax(195px, 245px) minmax(320px, 382px); align-items: center; justify-content: center; gap: clamp(16px, 4vw, 38px); margin: auto }
+  aside { --hint: var(--muted-foreground, #63696f); --line: var(--border, #dce0e3); --active: var(--secondary, #eef1f4) }
+  .choices { display: grid; gap: 6px }
+  .choices button { display: flex; align-items: center; gap: 14px; text-align: left; padding: 15px 12px; min-height: 48px }
+  .choices button[aria-pressed=true], .choices button:hover { background: var(--active); color: var(--secondary-foreground, inherit) }
+  .choices strong { font-size: 15px; font-weight: 600; letter-spacing: -.02em }
+  .choices small { display: block; margin-top: 4px; color: var(--hint); font-size: 13px; line-height: 1.45 }
+  .diagram { flex: none; width: 30px; height: 48px; border: 1.5px solid var(--hint); border-radius: 6px; position: relative }
+  .diagram:before, .diagram:after { content: ''; position: absolute; border-radius: 2px; background: var(--hint); bottom: 4px; left: 6px; right: 6px; height: 3px }
+  .diagram:after { left: 3px; right: 3px; bottom: 10px; height: 7px; opacity: .6 }
+  [aria-pressed=true] .diagram:after { background: var(--info, #1967d2); opacity: 1 }
+  [data-mode=header] .diagram:after { top: 5px }
+  [data-mode=thread] .diagram:after { height: 17px }
+  .demo { margin: 24px 12px 0; padding-top: 18px; border-top: 1px solid var(--line); color: var(--hint); font-size: 13px }
+  .demo button { display: inline-flex; align-items: center; justify-content: center; gap: 7px; padding: 0 14px; min-height: 42px; margin-bottom: 10px; background: var(--primary, #25292d); color: var(--primary-foreground, white); font-weight: 550 }
+  .demo svg { width: 16px }
+  .demo span { display: block }
+  .phone {
+    color-scheme: light dark;
+    --bg: light-dark(#f9f9f9,#121414); --paper: light-dark(#fff,#222626); --low: light-dark(#f2f4f4,#1c2020);
+    --ink: light-dark(#2d3435,#eceded); --sub: light-dark(#5a6061,#bfc5c5); --hair: light-dark(#dfe4e5,#363b3b);
+    --selected: light-dark(#e2e2e5,#454649); --blue: light-dark(#1967d2,#8ab4f8); --on-blue: light-dark(#f7f7fa,#0a1f3d);
+    --plan: light-dark(#f5f9ff,#0f141c); --plan-line: light-dark(#c5d9f7,#2a3f55); --plan-fill: light-dark(#e9f1fd,#14213a);
+    --teal: light-dark(#0d6b63,#7dd3c8); --actual: light-dark(#f2faf9,#0c1211); --actual-line: light-dark(#b5ded6,#1e3d38); --actual-fill: light-dark(#def1ee,#0f2724);
+    --now: light-dark(#ac403a,#ff948d); --raised: 0 4px 12px #121a2614, 0 1px 3px #121a2612;
+    display: flex; flex-direction: column; position: relative; overflow: hidden; isolation: isolate;
+    height: 700px; border: 1px solid var(--hair); border-radius: 26px; color: var(--ink); background: var(--bg);
+    font: 14px/1.4 Inter, system-ui, sans-serif; letter-spacing: -.012em;
+  }
+  .phone > * { flex: none }
+  .phone button:hover:not(:disabled) { filter: brightness(.94) }
+  .row, .phone button:not(.block) { display: flex; align-items: center; gap: 7px }
+  .phone button:not(.block) { justify-content: center; min-height: 44px; min-width: 44px }
+  .spread { justify-content: space-between }
+  .system { padding: 11px 22px 0; font-weight: 600; font-size: 12px }
+  .system svg { width: 48px; height: 15px; stroke: none; fill: currentColor }
+  header { padding: 6px 14px 0 18px }
+  .title { font: 500 25px/1.2 Manrope, system-ui; letter-spacing: -.035em; margin-right: auto }
+  .phone .plan { color: var(--blue); font-size: 13px; font-weight: 500; padding: 0 12px; border-radius: 30px; border: 1px solid var(--plan-line); min-height: 36px !important }
+  .plan svg { width: 17px }
+  .date { margin: 7px 18px 11px; font-size: 12px; color: var(--blue) }
+  .date .title { font-size: 23px; color: var(--ink); margin-top: 2px }
+  .date button { font-weight: 500; padding-inline: 11px }
+  .date svg { width: 16px }
+  .week { display: grid; grid-template-columns: repeat(7, minmax(0,1fr)); padding: 0 6px 8px; border-bottom: 1px solid var(--hair) }
+  .phone .week button { min-width: 0 !important; border-radius: 14px; flex-direction: column; font-size: 13px; gap: 1px; color: var(--sub); padding-block: 5px }
+  .week span { font-size: 10px; letter-spacing: .04em; text-transform: uppercase }
+  .week button.today { color: var(--ink); background: var(--selected) }
+  .week button[aria-pressed=true]:not(.today) { box-shadow: inset 0 0 0 1px var(--blue); color: var(--blue) }
+  .labels { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 12px 10px 6px 53px; font-size: 10px; font-weight: 600; letter-spacing: .07em; text-transform: uppercase; color: var(--blue) }
+  .labels span + span { color: var(--teal) }
+  .phone .workspace { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--hair) transparent; overflow-anchor: none }
+  .timeline { position: relative; margin: 0 9px 0 52px; --hour: 76px; height: calc(14 * var(--hour)); font-variant-numeric: tabular-nums }
+  .lane { position: absolute; inset: 0 calc(50% + 3px) 0 0; background: var(--plan); border: 1px solid var(--plan-line); border-radius: 7px }
+  .lane.actual { inset: 0 0 0 calc(50% + 3px); background: var(--actual); border-color: var(--actual-line) }
+  .rule { position: relative; border-top: 1px solid var(--hair); height: var(--hour); pointer-events: none }
+  .rule span { position: absolute; top: 3px; right: calc(100% + 7px); color: var(--sub); font-size: 11px; white-space: nowrap }
+  .block { position: absolute; top: calc(var(--start) * var(--hour) + 2px); height: calc(var(--length) * var(--hour) - 4px); left: 3px; width: calc(50% - 9px); text-align: left; padding: 6px 7px; border-radius: 7px; background: var(--plan-fill); border: 1px solid var(--plan-line); line-height: 1.25; font-size: 12px; font-weight: 550 }
+  .block.actual { left: calc(50% + 6px); background: var(--actual-fill); border-color: var(--actual-line) }
+  .block small { display: block; font-size: 11px; font-weight: 400; color: var(--sub); margin-top: 4px }
+  .block[aria-pressed=true] { border-color: var(--blue) }
+  .block.actual[aria-pressed=true] { border-color: var(--teal) }
+  .now { position: absolute; top: calc(var(--hour) * 6.75); width: 100%; border-top: 1px solid var(--now); pointer-events: none }
+  .now:before { content: ''; position: absolute; left: -3px; top: -3.5px; border-radius: 50%; background: var(--now); width: 6px; height: 6px }
+  .now time { position: absolute; right: calc(100% + 8px); top: -8px; color: var(--now); font-size: 11px; font-weight: 550 }
+  .tasks { padding: 18px; font-size: 15px }
+  .tasks label { display: flex; align-items: center; gap: 10px; padding: 15px 0; border-bottom: 1px solid var(--hair); cursor: pointer }
+  .tasks input { accent-color: var(--teal); width: 19px; height: 19px }
+  .tasks input:checked + span { color: var(--sub); text-decoration: line-through }
+  .tasks small { margin-left: auto; font-size: 12px; color: var(--sub) }
+  .dock { justify-content: center; gap: 12px; padding: 11px 0 15px }
+  .shortcuts { border-radius: 20px; padding: 6px; background: var(--low); box-shadow: var(--raised); gap: 0 }
+  .shortcuts button { width: 80px; height: 62px; border-radius: 14px; flex-direction: column; color: var(--sub); font-size: 11px }
+  .shortcuts button[aria-pressed=true] { color: var(--ink); background: var(--selected) }
+  .mic { width: 48px; height: 48px; border-radius: 50%; background: var(--blue); color: var(--on-blue); box-shadow: var(--raised) }
+  .mic svg { width: 22px; height: 22px }
+  .phone:after { content: ''; background: var(--ink); width: 96px; height: 4px; border-radius: 5px; margin: 0 auto 8px }
+  .ambient { position: relative; font-size: 14px; line-height: 1.4; background: var(--paper) }
+  .ambient .close { position: absolute; right: 1px; top: 1px; color: var(--sub) }
+  .close svg { width: 17px }
+  .speech { color: var(--sub); font-size: 13px; padding-right: 30px }
+  .ambient .speech svg, .answer svg { width: 16px; height: 16px }
+  .answer svg { color: var(--blue) }
+  .answer { font-weight: 500; flex: 1 }
+  .result { min-height: 42px }
+  .phone .action { color: var(--blue); font-weight: 600; font-size: 13px; padding-inline: 12px }
+  .action span { background: var(--plan-fill); border-radius: 30px; padding: 7px 14px }
+  [data-mode=dock] .ambient { margin: 8px 10px 0; border-radius: 21px; box-shadow: var(--raised); padding: 13px 4px 4px 15px }
+  [data-mode=header] .ambient { order: -1; border-bottom: 1px solid var(--hair); padding: 10px 42px 10px 16px; background: var(--low) }
+  [data-mode=header] .system { order: -2; background: var(--low) }
+  [data-mode=header] .result { display: contents }
+  [data-mode=header] .speech { grid-area: 2 / 1; padding: 0 0 0 23px; font-size: 12px }
+  [data-mode=header] .speech svg { display: none }
+  [data-mode=header] .content { display: grid; grid-template-columns: 1fr auto; row-gap: 2px; align-items: center }
+  [data-mode=header] .action { grid-area: 1 / 2 / 3; padding: 0 5px }
+  [data-mode=header] .close { top: calc(50% - 22px) }
+  [data-mode=header] .listening .speech { padding-left: 0; font-size: 14px }
+  [data-mode=header] .action span { background: none; padding: 0 }
+  [data-mode=header] .answer { grid-area: 1 / 1; font-size: 15px; letter-spacing: -.025em }
+  [data-mode=thread] .ambient { padding: 0 16px 6px; border-top: 1px solid var(--hair); margin-top: 5px }
+  .phone:not([data-mode=thread]) .thread-only { display: none !important }
+  .history-toggle { font-size: 13px; color: var(--sub); font-weight: 500 }
+  .history-toggle svg { width: 16px; color: var(--blue) }
+  .history-toggle[aria-expanded=true] svg:last-child { transform: rotate(180deg) }
+  [data-mode=thread] .speech { background: var(--low); padding: 8px 12px; color: var(--ink); margin-left: auto; width: fit-content; max-width: 88%; border-radius: 16px 16px 4px 16px }
+  [data-mode=thread] .speech svg { display: none }
+  [data-mode=thread] .result { margin-top: 5px }
+  [data-mode=thread] .action { padding-inline: 0 }
+  [data-mode=thread] .action span { color: var(--on-blue); background: var(--blue) }
+  #earlier { padding-bottom: 8px; font-size: 13px }
+  #earlier .answer { margin: 10px 0 6px; font-weight: 400 }
+  .wave { display: inline-flex; align-items: center; height: 18px; gap: 2px }
+  .wave i { display: block; width: 2px; border-radius: 3px; background: var(--blue); animation: speak .5s ease-in-out alternate infinite }
+  @keyframes speak { to { transform: scaleY(.3) } }
+  .listening .speech { color: var(--ink); font-size: 14px }
+  .listening .answer { color: var(--blue); font-size: 13px }
+  @media (prefers-reduced-motion: reduce) { .wave i { animation: none } }
+  @media (max-width: 570px) {
+    #study { grid-template-columns: minmax(0,382px); gap: 10px }
+    .choices { grid-template-columns: repeat(3,1fr); gap: 3px }
+    .choices button { text-align: center; justify-content: center; padding: 0 2px; min-height: 44px }
+    .choices strong { font-size: 13px }
+    .choices small, .diagram { display: none }
+    .demo { display: flex; align-items: center; gap: 12px; margin: 6px 0 0; padding: 0; border: 0; font-size: 12px }
+    .demo button { flex: none; margin: 0; padding-inline: 10px }
+    .phone { height: 650px }
+    .phone .action { padding-inline: 6px }
+    .action span { padding-inline: 10px }
+    .block { padding-inline: 5px }
+  }
+</style>
+<main id="study">
+  <aside>
+    <div class="choices" role="group" aria-label="Ambient Assistant layouts">
+      <button data-mode="dock" aria-pressed="true"><i class="diagram" aria-hidden="true"></i><span><strong>Dock captions</strong><small>Keep both voices just above the mic, within thumb reach.</small></span></button>
+      <button data-mode="header" aria-pressed="false"><i class="diagram" aria-hidden="true"></i><span><strong>Top strip</strong><small>Lead with the answer. Keep the transcript underneath for a quick check.</small></span></button>
+      <button data-mode="thread" aria-pressed="false"><i class="diagram" aria-hidden="true"></i><span><strong>Mini thread</strong><small>Look back at the previous exchange without leaving the planner.</small></span></button>
+    </div>
+    <div class="demo"><button id="replay"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11a9 9 0 1 1 2.3 7M3 4v7h7"/></svg>Replay voice</button><span>Simulated speech. Tap the blue mic, then scroll or switch to Battle Plan.</span></div>
+  </aside>
+  <section class="phone" data-mode="dock" aria-label="Timebox Android prototype">
+    <div class="system row spread" aria-hidden="true">1:45<svg viewBox="0 0 48 15"><path d="M1 13 13 1v12zm15-9q8-6 16 0l-8 10zM36 3h10v11H36zm3-2h4v2h-4z"/></svg></div>
+    <header class="row">
+      <div class="title" id="page">Day</div>
+      <button class="plan" id="plan"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m2 6 2 2 4-5m-6 13 2 2 4-5m4-7h9m-9 10h9"/></svg><span>Plan</span></button>
+      <button id="calendar" aria-label="Toggle calendar" aria-expanded="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h3m4 0h11M3 17h11m4 0h3"/><circle cx="8" cy="6" r="2"/><circle cx="16" cy="17" r="2"/></svg></button>
+    </header>
+    <div id="dates">
+      <div class="date row spread"><div><span id="weekday"></span><div class="title" id="date"></div></div><button id="today"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>Today</button></div>
+      <div class="week"></div>
+    </div>
+    <div class="labels"><span>Planned</span><span>Actual</span></div>
+    <div class="workspace" aria-label="Day schedule">
+      <div class="timeline"></div>
+    </div>
+    <div class="workspace tasks" hidden>
+      <label><input type="checkbox" checked><span>Review brief</span><small>30 min</small></label>
+      <label><input type="checkbox"><span>Write project notes</span><small>45 min</small></label>
+      <label><input type="checkbox"><span>Design review</span><small id="task-time">3 PM</small></label>
+      <label><input type="checkbox"><span>Send recap</span><small>15 min</small></label>
+      <label><input type="checkbox"><span>Pick up groceries</span><small>30 min</small></label>
+      <label><input type="checkbox"><span>Read a chapter</span><small>20 min</small></label>
+    </div>
+    <section class="ambient" aria-label="Ambient Assistant">
+      <button class="close" aria-label="Dismiss assistant"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg></button>
+      <button class="thread-only history-toggle" aria-expanded="false" aria-controls="earlier"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m10 3 2.4 6.6L19 12l-6.6 2.4L10 21l-2.4-6.6L1 12l6.6-2.4zM19 2v5m-2.5-2.5h5"/></svg>Ambient Assistant<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 15 6-6 6 6"/></svg></button>
+      <div class="thread-only" id="earlier" hidden><div class="speech">When is design review?</div><div class="answer row">It’s today from 3 to 4 PM.</div></div>
+      <div class="content">
+        <div class="speech row"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#mic-icon"/></svg><span id="transcript"></span></div>
+        <div class="result row">
+          <div class="answer row" role="status"><svg id="star" viewBox="0 0 24 24" aria-hidden="true"><path d="m10 3 2.4 6.6L19 12l-6.6 2.4L10 21l-2.4-6.6L1 12l6.6-2.4zM19 2v5m-2.5-2.5h5"/></svg><span class="wave" aria-hidden="true"></span><span id="reply"></span></div>
+          <button class="action"><span>Move</span></button>
+        </div>
+      </div>
+    </section>
+    <nav class="dock row" aria-label="Quick menu">
+      <div class="shortcuts row">
+        <button aria-pressed="true"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4m10-4v4M3 10h18"/></svg>Day</button>
+        <button aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m2 6 2 2 4-5m-6 13 2 2 4-5m4-7h9m-9 10h9"/></svg>Battle Plan</button>
+      </div>
+      <button class="mic" aria-label="Start simulated voice input"><svg viewBox="0 0 24 24" aria-hidden="true"><defs><g id="mic-icon"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 11a7 7 0 0 0 14 0m-7 7v4"/></g></defs><use href="#mic-icon"/><rect id="stop" x="6" y="6" width="12" height="12" rx="1.5" fill="currentColor" style="display:none"/></svg></button>
+    </nav>
+  </section>
+</main>
+<script>
+  if (location.protocol === 'file:') {
+    for (const family of ['Inter', 'Manrope']) {
+      document.fonts.add(new FontFace(family, `url('../../android/app/src/main/res/font/${family.toLowerCase()}_variable.ttf')`, {weight:'100 900'}));
+    }
+  }
+  const find = selector => document.querySelector(selector);
+  const phone = find('.phone');
+  const workspace = find('.workspace');
+  const timeline = find('.timeline');
+  const assistant = find('.ambient');
+  const mic = find('.mic');
+  const action = find('.action');
+  const weekdays = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+  const today = 5;
+  let day = today;
+  let moved = false;
+  let phase = 'reply';
+  let timer;
+
+  function block(name, start, length, actual = false) {
+    const hour = Math.floor(start) % 12 || 12;
+    const minutes = start % 1 ? ':' + (start % 1 * 60) : '';
+    const time = `${hour}${minutes} ${start < 12 ? 'AM' : 'PM'}`;
+    return `<button class="block ${actual ? 'actual' : ''}" style="--start:${start - 7};--length:${length}" data-name="${name}" data-time="${time} · ${length * 60} min" aria-pressed="false" aria-label="${name}, ${time}, ${length * 60} minutes, ${actual ? 'actual' : 'planned'}">${name}<small>${time} · ${length * 60} min</small></button>`;
+  }
+
+  function renderDay() {
+    const current = day === today;
+    find('#weekday').textContent = weekdays[day] + (current ? ' · Today' : '');
+    find('#date').textContent = `${day + 7} December`;
+    find('#today').disabled = current;
+    find('#today').lastChild.textContent = current ? 'Today' : 'Go to today';
+    find('#today svg').style.display = current ? '' : 'none';
+    find('.week').innerHTML = weekdays.map((name, index) => `<button class="${index === today ? 'today' : ''}" aria-pressed="${index === day}"><span>${name.slice(0,3)}</span>${index + 7}</button>`).join('');
+    const grid = Array.from({length:14}, (_, index) => `<div class="rule"><span>${(index + 7) % 12 || 12} ${index < 5 ? 'AM' : 'PM'}</span></div>`).join('');
+    const schedule = current ? block('Review brief', 11, 1) + block('Lunch', 12, 1) + block('Project notes', 13, 1) +
+      block('Design review', moved ? 16 : 15, 1) + block('Groceries', 17, 1) + block('Reading', 19, 1) +
+      block('Review brief', 11, 1, true) + block('Lunch', 12, 1, true) + block('Project notes', 13, .75, true) + '<div class="now"><time>1:45</time></div>' :
+      block('Lunch', 12, 1) + block(day === 6 ? 'Family walk' : 'Focus time', 14, 1.5) + block('Dinner', 18, 1);
+    timeline.innerHTML = '<div class="lane"></div><div class="lane actual"></div>' + grid + schedule;
+    find('#task-time').textContent = moved ? '4 PM' : '3 PM';
+  }
+
+  function selectDate(index) {
+    day = index;
+    renderDay();
+    renderReply();
+  }
+  find('.week').onclick = event => {
+    const button = event.target.closest('button');
+    if (button) selectDate([...find('.week').children].indexOf(button));
+  };
+  find('#today').onclick = () => selectDate(today);
+  find('#calendar').onclick = () => {
+    find('#dates').hidden = !find('#dates').hidden;
+    find('#calendar').setAttribute('aria-expanded', !find('#dates').hidden);
+  };
+  timeline.onclick = event => {
+    const button = event.target.closest('button');
+    if (!button) return;
+    const selected = button.getAttribute('aria-pressed') === 'true';
+    button.setAttribute('aria-pressed', !selected);
+    const detail = button.classList.contains('actual') ? 'Recorded' : 'Planned';
+    button.querySelector('small').textContent = selected ? button.dataset.time : `${detail} · ${button.dataset.time.split(' · ')[0]}`;
+  };
+  function navigate(tasks) {
+    find('#plan span').textContent = 'Plan';
+    find('.tasks').hidden = !tasks;
+    workspace.hidden = tasks;
+    find('.labels').hidden = tasks;
+    find('#dates').hidden = tasks || find('#calendar').getAttribute('aria-expanded') === 'false';
+    find('#calendar').hidden = tasks;
+    find('#plan').hidden = tasks;
+    find('#page').textContent = tasks ? 'Battle Plan' : 'Day';
+    shortcuts.forEach((button, index) => button.setAttribute('aria-pressed', Boolean(index) === tasks));
+  }
+  const shortcuts = document.querySelectorAll('.shortcuts button');
+  shortcuts.forEach((button, index) => button.onclick = () => navigate(index === 1));
+  find('#plan').onclick = () => {
+    const planning = !workspace.hidden;
+    find('#plan span').textContent = planning ? 'Done' : 'Plan';
+    find('.tasks').hidden = !planning;
+    workspace.hidden = planning;
+    find('.labels').hidden = planning;
+  };
+
+  find('.wave').innerHTML = [5,10,17,8,14,7,12,4].map((height,index) => `<i style="height:${height}px;animation-delay:-${index * .13}s"></i>`).join('');
+  function historyOpen(open) {
+    find('#earlier').hidden = !open;
+    find('.history-toggle').setAttribute('aria-expanded', open);
+  }
+  find('.history-toggle').onclick = () => historyOpen(find('#earlier').hidden);
+
+  const request = 'Move design review to 4 PM.';
+  function renderReply() {
+    const listening = phase === 'listening';
+    const waiting = phase === 'thinking';
+    assistant.hidden = phase === 'idle';
+    assistant.classList.toggle('listening', listening);
+    find('.mic use').style.display = listening ? 'none' : '';
+    find('#stop').style.display = listening ? '' : 'none';
+    mic.setAttribute('aria-label', listening ? 'Finish voice input' : 'Start simulated voice input');
+    mic.disabled = waiting;
+    find('.close').setAttribute('aria-label', listening || waiting ? 'Cancel voice request' : 'Dismiss assistant');
+    find('.wave').hidden = !listening;
+    find('#star').style.display = listening ? 'none' : '';
+    if (!listening) find('#transcript').textContent = request;
+    const context = day === today ? '' : 'Sat, 12 Dec · ';
+    const replies = {listening: 'Listening…', thinking: 'Checking your day…', reply: '4–5 PM is free.', moved: 'Moved to 4–5 PM.', undone: 'Back at 3–4 PM.'};
+    find('#reply').textContent = (listening || waiting ? '' : context) + (replies[phase] || '');
+    action.hidden = listening || waiting;
+    find('.action span').textContent = moved ? 'Undo' : phone.dataset.mode === 'thread' ? 'Move to 4 PM' : 'Move';
+    action.setAttribute('aria-label', moved ? 'Undo move' : 'Move design review to 4 PM on Saturday');
+  }
+  function finish() {
+    clearTimeout(timer);
+    phase = 'thinking';
+    renderReply();
+    timer = setTimeout(() => { phase = moved ? 'moved' : 'reply'; renderReply(); }, 950);
+  }
+  function listen() {
+    clearTimeout(timer);
+    phase = 'listening';
+    historyOpen(false);
+    const words = request.split(' ');
+    let count = 0;
+    function speak() {
+      find('#transcript').textContent = words.slice(0, count).join(' ') || '…';
+      if (count === words.length) timer = setTimeout(finish, 850);
+      else {
+        count++;
+        timer = setTimeout(speak, 430);
+      }
+    }
+    speak();
+    renderReply();
+  }
+  mic.onclick = () => phase === 'listening' ? finish() : listen();
+  find('.close').onclick = () => {
+    clearTimeout(timer);
+    phase = 'idle';
+    renderReply();
+    mic.focus({preventScroll:true});
+  };
+  action.onclick = () => {
+    moved = !moved;
+    phase = moved ? 'moved' : 'undone';
+    renderDay();
+    renderReply();
+    if (!workspace.hidden && day === today) {
+      const review = find('[data-name="Design review"]');
+      workspace.scrollTop = review.offsetTop - (workspace.clientHeight - review.offsetHeight) / 2;
+    }
+  };
+  find('#replay').onclick = () => {
+    moved = false;
+    navigate(false);
+    selectDate(today);
+    workspace.scrollTop = 5.75 * 76;
+    listen();
+  };
+  const choices = document.querySelectorAll('.choices button');
+  choices.forEach(button => button.onclick = () => {
+    phone.dataset.mode = button.dataset.mode;
+    choices.forEach(choice => choice.setAttribute('aria-pressed', choice === button));
+    if (phase === 'idle') phase = moved ? 'moved' : 'reply';
+    renderReply();
+  });
+  renderDay();
+  renderReply();
+  workspace.scrollTop = 5.75 * 76;
+</script>
+</html>

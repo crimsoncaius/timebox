@@ -8,15 +8,17 @@ tools fail (see [Device tool errors](#device-tool-errors)).
 
 ## Emulators
 
-`device_list` shows five identical emulators: `Pixel_9a` and `Pixel_9a_2` through
-`Pixel_9a_5`, each a Pixel 9a on Android 16 with Google Play. The user has
-assigned them to this workflow. Each chat uses one at a time. There is no older
-Android version; ask the user before testing on one.
+Unless the user names a device, use the **Pixel 9 emulator with the highest
+installed Android API level** for testing and review. Check `device_list` on
+the target host each time. For example, prefer `Pixel_9_API_37` over
+`Pixel_9_API_36` and `Pixel_9_API_35`. Compare API levels numerically using
+the device name, not its serial. Each chat uses one emulator at a time.
 
 - A booted emulator that is not under `open` in `device_list` belongs to another
   chat. Leave it alone.
-- If every emulator is booted and none is under `open`, tell the user and stop.
-  Do not shut down another chat's emulator to free one.
+- Reuse this chat's matching device under `open`, or choose an unbooted one
+  at the same API level. If the default is busy or missing, ask before using
+  an older image, another model, or a physical device.
 - These emulators keep app data between uses, so a reinstall keeps the previous
   session's data. Say so when a review depends on a fresh state.
 
@@ -27,8 +29,8 @@ for the server, build, package ID and launch command instead of the ordinary
 debug defaults in steps 2–3. Use the same T3 device and verification steps.
 
 1. **Open a device.** Call `device_list`, then `device_open` with the device's
-   `hostId` and `id`. Open the device the user names; otherwise choose one that
-   is not booted. Done when `device_open` returns an `agent-device` command. That
+   `hostId` and `id`, following the [selection rules](#emulators) above.
+   Done when `device_open` returns an `agent-device` command. That
    command is bound to one serial and one session. Once the device boots, T3
    identifies it only by its serial: `device.id` in the `device_open` result,
    such as `emulator-5556`. The name from `device_list` stops working. Use the

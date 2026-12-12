@@ -11,13 +11,13 @@ import com.timebox.android.ui.components.navigationShortcutRoutes
 import com.timebox.android.ui.components.navigationDestinations
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
@@ -64,8 +64,10 @@ import com.timebox.android.data.TimeboxRepository
 import com.timebox.android.ui.assistant.AssistantMic
 import com.timebox.android.ui.assistant.AssistantPage
 import com.timebox.android.ui.assistant.AssistantScreenContext
-import com.timebox.android.ui.assistant.AssistantVoiceFeedback
+import com.timebox.android.ui.assistant.AssistantDockCaptions
+import com.timebox.android.ui.assistant.DockCaption
 import com.timebox.android.ui.assistant.canSendMessage
+import com.timebox.android.ui.assistant.dockCaption
 import com.timebox.android.ui.assistant.rememberAssistantSpeech
 import com.timebox.android.ui.undo.UndoNoticeHost
 import com.timebox.android.ui.battleplan.BattlePlanUiState
@@ -504,8 +506,6 @@ fun TimeboxApp(
     }
 
     val speech = if (assistantState != null) rememberAssistantSpeech(assistantState.busy) else null
-    var capturedScreen by remember { mutableStateOf<AssistantScreenContext?>(null) }
-    LaunchedEffect(route) { capturedScreen = null; speech?.cancel() }
     val page = AssistantPage.entries.firstOrNull { it.route == route }
         ?: AssistantPage.chronicle.takeIf { route == AppRoutes.Trends }
     val collapsedHabitGroups by rememberPlannerPreferences().collapsedHabitGroups.collectAsState(initial = emptySet())
@@ -537,12 +537,6 @@ fun TimeboxApp(
     var dismissedVoiceRun by rememberSaveable { mutableStateOf<String?>(null) }
     val voiceFeedbackTimeout = accessibilityManager?.calculateRecommendedTimeoutMillis(7_000L,
         containsText = true, containsControls = true) ?: 7_000L
-    LaunchedEffect(latestVoice?.runId, latestVoice?.status, voiceFeedbackTimeout) {
-        if (latestVoice?.status == "Complete" && !latestVoice.hasProposal) {
-            delay(voiceFeedbackTimeout)
-            dismissedVoiceRun = latestVoice.runId
-        }
-    }
 
     CompositionLocalProvider(LocalReadyToPlanRetry provides readinessCoordinator::retry, LocalNavigationBlockers provides navigationBlockers) {
     Box(modifier = Modifier.fillMaxSize().background(colors.bg)) {
@@ -555,8 +549,11 @@ fun TimeboxApp(
             {
                 key(route) {
                     AssistantMic(speech, enabled = assistantState.canSendMessage, command = true,
-                        onCapture = { capturedScreen = captureScreen(page); dismissedVoiceRun = latestVoice?.runId }) { text ->
-                        capturedScreen?.let { screen -> assistant.send(text.take(4000), screen = screen, voice = true) }
+                        onCapture = {
+                            dismissedVoiceRun = latestVoice?.runId
+                            captureScreen(page)
+                        }) { text, screen ->
+                        assistant.send(text.take(4000), screen = screen, voice = true)
                     }
                 }
             }
@@ -564,68 +561,78 @@ fun TimeboxApp(
         val dockShortcuts = if (route == AppRoutes.Settings) emptyList() else shortcuts.orEmpty()
         val dockAvailable = showNavigation && (dockShortcuts.isNotEmpty() || voiceAction != null)
         val showDock = dockAvailable && !shelfOpen
-        val feedbackBottom = if (showDock) navigationHeight + 12.dp else 24.dp
-        LaunchedEffect(showNavigation) { if (!showNavigation) shelfOpen = false }
-        if (!focused) NavigationShelf(
-            open = shelfOpen && !shortcutEditorOpen,
-            onClose = { shelfOpen = false },
-            currentRoute = route,
-            onSelect = { selectDestination(it) },
-            onEditShortcuts = { shelfOpen = false; shortcutEditorOpen = true },
-            reducedMotion = reducedMotion,
-        ) {
-            Box(
-                modifier = Modifier.fillMaxSize().imePadding().then(if (shortcutEditorOpen) Modifier.clearAndSetSemantics {} else Modifier),
-            ) {
-                CompositionLocalProvider(
-                    LocalNavigationDockInset provides if (dockAvailable) navigationHeight else 0.dp,
-                    LocalOpenNavigationShelf provides if (showNavigation) ({ shelfOpen = true }) else null,
-                    com.timebox.android.ui.components.LocalScreenBack provides if ((showNavigation || route == AppRoutes.TaskChangeHistoryPattern) && navController.previousBackStackEntry != null) ({
-                        navController.popBackStack()
-                        Unit
-                    }) else null,
-                ) {
-                    TimeboxNavHost(navigation, startDestination)
-                }
-
-                if (showDock) {
-                    NavigationDock(dockShortcuts, route, { selectDestination(it, fromShortcut = true) },
-                        Modifier.align(Alignment.BottomCenter).onSizeChanged { navigationHeight = with(density) { it.height.toDp() } },
-                        resetScroll = shortcutEditorOpen,
-                        trailingAction = voiceAction)
-                }
-
+        val canCapture = showNavigation && voiceAction != null && !shortcutEditorOpen
+        LaunchedEffect(canCapture) { if (!canCapture) speech?.cancel() }
+        val capture = speech?.status?.takeIf { canCapture }?.let { status ->
+            val active = speech.listening || speech.finishing
+            DockCaption(speech.partialTranscript, status, capturing = active, error = !active)
+        }
+        val exchange = latestVoice?.takeIf {
+            showNavigation && !shelfOpen && !shortcutEditorOpen && route != AppRoutes.Assistant &&
+                capture == null && it.runId != dismissedVoiceRun
+        }
+        LaunchedEffect(exchange?.runId, exchange?.status, voiceFeedbackTimeout, appResumed) {
+            if (appResumed && exchange?.status == "Complete" && !exchange.hasProposal) {
+                delay(voiceFeedbackTimeout)
+                dismissedVoiceRun = exchange.runId
             }
-
+        }
+        val caption = capture ?: remember(exchange) { exchange?.dockCaption() }
+        val feedbackBottom = if (showDock || caption != null) navigationHeight + 12.dp else 24.dp
+        LaunchedEffect(showNavigation) { if (!showNavigation) shelfOpen = false }
+        val behindEditor = if (shortcutEditorOpen) Modifier.clearAndSetSemantics {} else Modifier
+        val dockInset = if (dockAvailable || caption != null) navigationHeight else 0.dp
+        if (!focused) CompositionLocalProvider(LocalNavigationDockInset provides dockInset) {
+            NavigationShelf(
+                open = shelfOpen && !shortcutEditorOpen,
+                onClose = { shelfOpen = false },
+                currentRoute = route,
+                onSelect = { selectDestination(it) },
+                onEditShortcuts = { shelfOpen = false; shortcutEditorOpen = true },
+                reducedMotion = reducedMotion,
+            ) {
+                Box(Modifier.fillMaxSize().imePadding().then(behindEditor)) {
+                    CompositionLocalProvider(
+                        LocalOpenNavigationShelf provides if (showNavigation) ({ shelfOpen = true }) else null,
+                        com.timebox.android.ui.components.LocalScreenBack provides if ((showNavigation || route == AppRoutes.TaskChangeHistoryPattern) && navController.previousBackStackEntry != null) ({
+                            navController.popBackStack()
+                            Unit
+                        }) else null,
+                    ) {
+                        TimeboxNavHost(navigation, startDestination)
+                    }
+                }
+            }
+        }
+        if (showDock || caption != null) {
+            Column(Modifier.align(Alignment.BottomCenter).then(behindEditor)
+                .onSizeChanged { navigationHeight = with(density) { it.height.toDp() } }
+                .then(if (showDock) Modifier else Modifier.navigationBarsPadding()),
+                horizontalAlignment = Alignment.CenterHorizontally) {
+                if (caption != null) AssistantDockCaptions(caption, onOpen = {
+                    dismissedVoiceRun = exchange?.runId
+                    navController.navigate(AppRoutes.Assistant) { launchSingleTop = true }
+                }, onDismiss = {
+                    if (capture != null) speech?.cancel() else dismissedVoiceRun = exchange?.runId
+                })
+                if (showDock) NavigationDock(dockShortcuts, route, { selectDestination(it, fromShortcut = true) },
+                    resetScroll = shortcutEditorOpen, trailingAction = voiceAction)
+            }
         }
 
         if (route != AppRoutes.TaskDetailPattern) {
-            Column(Modifier.align(Alignment.BottomCenter).padding(horizontal = 16.dp,
-                vertical = if (undoNotice == null) feedbackBottom else feedbackBottom + 80.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                if (speech != null && !focused && route != AppRoutes.Assistant) {
-                    val exchange = latestVoice?.takeUnless { it.runId == dismissedVoiceRun }
-                    val captureStatus = speech.status
-                    if (captureStatus != null) TransientFeedback(captureStatus, onDismiss = speech::cancel)
-                    else if (exchange != null) {
-                        AssistantVoiceFeedback(exchange, onOpen = {
-                            dismissedVoiceRun = exchange.runId
-                            navController.navigate(AppRoutes.Assistant) { launchSingleTop = true }
-                        }, onDismiss = { dismissedVoiceRun = exchange.runId })
-                    }
-                }
-                SnackbarHost(snackbarHostState) { data ->
-                    TransientFeedback(
-                        message = data.visuals.message,
-                        modifier = Modifier.semantics {
-                            paneTitle = "Feedback"
-                            dismiss { data.dismiss(); true }
-                        },
-                        actionLabel = data.visuals.actionLabel,
-                        onAction = data::performAction,
-                        onDismiss = if (data.visuals.withDismissAction) data::dismiss else null,
-                    )
-                }
+            SnackbarHost(snackbarHostState, Modifier.align(Alignment.BottomCenter).padding(horizontal = 16.dp)
+                .padding(bottom = if (undoNotice == null) feedbackBottom else feedbackBottom + 80.dp)) { data ->
+                TransientFeedback(
+                    message = data.visuals.message,
+                    modifier = Modifier.semantics {
+                        paneTitle = "Feedback"
+                        dismiss { data.dismiss(); true }
+                    },
+                    actionLabel = data.visuals.actionLabel,
+                    onAction = data::performAction,
+                    onDismiss = if (data.visuals.withDismissAction) data::dismiss else null,
+                )
             }
         }
 

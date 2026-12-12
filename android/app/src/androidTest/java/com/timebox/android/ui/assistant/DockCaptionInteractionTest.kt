@@ -1,0 +1,55 @@
+package com.timebox.android.ui.assistant
+
+import android.speech.RecognizerIntent
+import androidx.compose.foundation.layout.Column
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createComposeRule
+import com.timebox.android.ui.AppRoutes
+import com.timebox.android.ui.components.NavigationDock
+import com.timebox.android.ui.theme.TimeboxTheme
+import com.timebox.android.voiceIntent
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+
+class DockCaptionInteractionTest {
+    @get:Rule val compose = createComposeRule()
+
+    @Test fun partialRecognitionIsOptIn() {
+        assertFalse(voiceIntent().getBooleanExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true))
+        assertTrue(voiceIntent(partialResults = true).getBooleanExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false))
+    }
+
+    @Test fun shortcutsStayUsableWhileSpeakingAndReading() {
+        val route = mutableStateOf(AppRoutes.DayPattern)
+        val caption = mutableStateOf<DockCaption?>(DockCaption("When am I", "Listening…", capturing = true))
+        var opened = false
+        compose.setContent {
+            TimeboxTheme {
+                Column {
+                    caption.value?.let { AssistantDockCaptions(it, onOpen = { opened = true }, onDismiss = { caption.value = null }) }
+                    NavigationDock(listOf(AppRoutes.DayPattern, AppRoutes.BattlePlan), route.value, { route.value = it })
+                }
+            }
+        }
+        compose.onNodeWithText("When am I").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Cancel voice input").assertIsDisplayed()
+        compose.onNodeWithText("Battle Plan").performClick()
+        compose.runOnIdle {
+            assertEquals(AppRoutes.BattlePlan, route.value)
+            caption.value = AssistantExchange("When am I free?", "4–5 PM is free.", "Complete").dockCaption()
+        }
+        compose.onNodeWithText("When am I free?").assertIsDisplayed()
+        compose.onNodeWithText("4–5 PM is free.").assertIsDisplayed()
+        compose.onNodeWithText("Day").performClick()
+        compose.onNodeWithText("Open").performClick()
+        compose.runOnIdle {
+            assertEquals(AppRoutes.DayPattern, route.value)
+            assertTrue(opened)
+        }
+        compose.onNodeWithContentDescription("Dismiss captions").performClick()
+        compose.onNodeWithText("4–5 PM is free.").assertDoesNotExist()
+        compose.onNodeWithTag("shortcut-strip").assertIsDisplayed()
+    }
+}

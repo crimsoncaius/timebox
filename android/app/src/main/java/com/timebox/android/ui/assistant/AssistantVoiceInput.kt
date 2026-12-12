@@ -2,14 +2,13 @@ package com.timebox.android.ui.assistant
 
 import android.Manifest
 import android.content.Context
-import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.speech.RecognitionListener
-import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import com.timebox.android.voiceIntent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material.icons.Icons
@@ -35,10 +34,8 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.timebox.android.ui.components.TransientFeedback
 import com.timebox.android.ui.theme.TimeboxTheme
 
-/** Like Quick Tracking, consumes only a final free-form recognition result. */
 internal class AssistantSpeech(private val context: Context) {
     var listening by mutableStateOf(false)
         private set
@@ -46,12 +43,14 @@ internal class AssistantSpeech(private val context: Context) {
         private set
     var status by mutableStateOf<String?>(null)
         private set
+    var partialTranscript by mutableStateOf("")
+        private set
 
     private var recognizer: SpeechRecognizer? = null
     private val handler = Handler(Looper.getMainLooper())
     private val timeout = Runnable { fail("Voice input did not finish. Try again.") }
 
-    fun listen(onText: (String) -> Unit) {
+    fun listen(screen: AssistantScreenContext?, onText: (String) -> Unit) {
         if (listening || finishing) return
         if (!SpeechRecognizer.isRecognitionAvailable(context)) {
             fail("Voice input is unavailable.")
@@ -67,7 +66,12 @@ internal class AssistantSpeech(private val context: Context) {
                 override fun onBeginningOfSpeech() {}
                 override fun onRmsChanged(rmsdB: Float) {}
                 override fun onBufferReceived(buffer: ByteArray?) {}
-                override fun onPartialResults(partialResults: Bundle?) {}
+                override fun onPartialResults(partialResults: Bundle?) {
+                    if (recognizer !== active || screen == null) return
+                    partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.let {
+                        partialTranscript = it.trim()
+                    }
+                }
                 override fun onEvent(eventType: Int, params: Bundle?) {}
                 override fun onEndOfSpeech() {
                     if (recognizer === active) awaitResult()
@@ -87,11 +91,7 @@ internal class AssistantSpeech(private val context: Context) {
                     if (text.isNullOrBlank()) fail("No speech heard. Try again.") else onText(text)
                 }
             })
-            active.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
-                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-            })
+            active.startListening(voiceIntent(partialResults = screen != null))
         } catch (_: RuntimeException) {
             fail("Could not start voice input. Try again.")
         }
@@ -123,6 +123,7 @@ internal class AssistantSpeech(private val context: Context) {
         listening = false
         finishing = false
         status = null
+        partialTranscript = ""
     }
 
     fun fail(message: String) {
@@ -150,23 +151,28 @@ internal fun rememberAssistantSpeech(busy: Boolean): AssistantSpeech {
 
 @Composable
 internal fun AssistantMic(speech: AssistantSpeech, enabled: Boolean, command: Boolean = false,
-                          onCapture: () -> Unit = {}, onText: (String) -> Unit) {
+                          onCapture: () -> AssistantScreenContext? = { null },
+                          onText: (String, AssistantScreenContext?) -> Unit) {
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
     val currentEnabled by rememberUpdatedState(enabled)
     val currentOnText by rememberUpdatedState(onText)
+    val capture by rememberUpdatedState(onCapture)
+    fun start() {
+        val screen = capture()
+        speech.listen(screen) { currentOnText(it, screen) }
+    }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (currentEnabled && owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
-            if (granted) speech.listen { currentOnText(it) }
+            if (granted) start()
             else speech.fail("Allow microphone access to use voice input.")
         }
     }
     val onClick = {
         if (speech.listening) speech.stop()
         else {
-            onCapture()
             if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
-                speech.listen { currentOnText(it) }
+                start()
             else permission.launch(Manifest.permission.RECORD_AUDIO)
         }
     }
@@ -191,22 +197,3 @@ internal fun AssistantMic(speech: AssistantSpeech, enabled: Boolean, command: Bo
 
 internal fun appendAssistantDictation(draft: String, transcript: String): String =
     listOf(draft.trimEnd(), transcript.trim()).filter { it.isNotEmpty() }.joinToString(" ").take(4000)
-
-@Composable
-internal fun AssistantVoiceFeedback(exchange: AssistantExchange, onOpen: () -> Unit, onDismiss: () -> Unit) {
-    val preview = exchange.answer.lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty()
-    val review = exchange.status == "Complete" && exchange.hasProposal
-    val message = when (exchange.status) {
-        "Complete" -> when {
-            review -> "Review the proposed changes."
-            preview.length > 144 -> preview.take(144).trimEnd() + "…"
-            preview.isNotEmpty() -> preview
-            else -> "Response ready."
-        }
-        "Interrupted" -> exchange.error ?: "Assistant response interrupted."
-        "Stopped" -> "Assistant stopped."
-        else -> "Assistant is working…"
-    }
-    TransientFeedback(message, actionLabel = if (review) "Review" else "Open", onAction = onOpen,
-        onDismiss = onDismiss, isError = exchange.status == "Interrupted")
-}

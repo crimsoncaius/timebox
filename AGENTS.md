@@ -32,7 +32,9 @@ When the user finishes reviewing, or after their requested merge into `master` s
 
 ### Android emulator ownership
 
-Open, install on, launch, and review Android emulators through T3 Code's device tools, following `docs/agents/t3-devices.md`. Its emulators are assigned for that use. Use the ADB helper in `docs/agents/android-emulators.md` only for instrumentation tests, when the T3 device tools fail, and to recover or release a device the helper reserved. Other emulators and physical devices require explicit user assignment.
+For Android testing and review in T3 Code, default to the Pixel 9 emulator with the highest installed Android API level. Follow `docs/agents/t3-devices.md` to select, open, install on, and launch it. Other emulators and physical devices require explicit user assignment.
+
+Use the ADB helper in `docs/agents/android-emulators.md` only for instrumentation tests, when the T3 device tools fail, and to recover or release a device the helper reserved.
 
 ### Local Android planner development
 
