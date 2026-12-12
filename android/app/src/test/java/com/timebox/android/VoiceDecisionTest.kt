@@ -15,6 +15,10 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -129,6 +133,7 @@ class VoiceDecisionTest {
     @Test fun uploadRequiresExplicitConsentAndAuthenticatedSecureConnection() = runBlocking {
         val settings = voiceSettings("https://example.org/")
         assertTrue(settings.canUploadVoice())
+        assertEquals(BuildConfig.DEBUG, voiceSettings("http://127.0.0.1/").canUploadVoice())
         assertFalse(settings.cloudTranscription)
         assertFalse(settings.personalSpeechHints)
         assertFalse(settings.copy(apiKey = " ", accountPartition = null).canUploadVoice())
@@ -144,6 +149,33 @@ class VoiceDecisionTest {
     }
 
     @Test fun sendsOnlyAudioAndHintsToTimeboxAndReadsFinalText() = runBlocking {
+        if (BuildConfig.MULTI_USER) {
+            val settings = voiceSettings("https://voice.example.org/").copy(cloudTranscription = true)
+            val lease = checkNotNull(voiceLease(settings))
+            val requests = java.util.concurrent.ConcurrentLinkedQueue<okhttp3.Request>()
+            val client = lease.client.newBuilder().addInterceptor { chain ->
+                val request = chain.request()
+                requests.add(request)
+                Response.Builder().request(request).code(200).protocol(Protocol.HTTP_1_1)
+                    .message("fixture").body("""{"text":" Reading. "}""".toResponseBody()).build()
+            }.build()
+            val transport = HttpAssistantTransport(settings, accountClient = client)
+            assertEquals("Reading.", transport.transcribe(byteArrayOf(1, 2, 3, 4), listOf("Timebox")))
+            val request = requests.single()
+            assertEquals("https://voice.example.org/assistant/transcribe", request.url.toString())
+            assertEquals("POST", request.method)
+            assertEquals("Bearer fixture-session", request.header("Authorization"))
+            assertNull(request.header("X-API-Key"))
+            val body = Buffer().also { request.body!!.writeTo(it) }.readUtf8()
+            assertEquals("""{"pcm":"AQIDBA==","hints":["Timebox"]}""", body)
+            lease.close()
+            try {
+                transport.transcribe(byteArrayOf(1, 2), emptyList())
+                fail("Signed-out session uploaded a recording")
+            } catch (_: IOException) {}
+            assertEquals(1, requests.size)
+            return@runBlocking
+        }
         ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
             server.soTimeout = 5000
             val request = async(Dispatchers.IO) {
@@ -158,20 +190,11 @@ class VoiceDecisionTest {
                 }
             }
             val settings = voiceSettings("http://127.0.0.1:${server.localPort}/").copy(cloudTranscription = true)
-            val lease = voiceLease(settings)
-            val transport = HttpAssistantTransport(settings, accountClient = lease?.client)
+            val transport = HttpAssistantTransport(settings)
             assertEquals("Reading.", transport.transcribe(byteArrayOf(1, 2, 3, 4), listOf("Timebox")))
             val (headers, body) = request.await()
             assertEquals("POST /assistant/transcribe HTTP/1.1", headers.first())
-            if (lease != null) {
-                assertTrue(headers.contains("Authorization: Bearer fixture-session"))
-                assertFalse(headers.any { it.startsWith("X-API-Key:", true) })
-                lease.close()
-                try {
-                    transport.transcribe(byteArrayOf(1, 2), emptyList())
-                    fail("Signed-out session uploaded a recording")
-                } catch (_: IOException) {}
-            } else assertTrue(headers.contains("X-API-Key: fixture-key"))
+            assertTrue(headers.contains("X-API-Key: fixture-key"))
             assertEquals("""{"pcm":"AQIDBA==","hints":["Timebox"]}""", body)
         }
     }
