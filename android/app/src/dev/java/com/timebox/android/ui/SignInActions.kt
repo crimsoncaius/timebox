@@ -23,7 +23,7 @@ import com.timebox.android.auth.AccountAuth
 import com.timebox.android.auth.AccountProvider
 import com.timebox.android.ui.theme.TimeboxTheme
 
-internal const val signInTitle = "Timebox Dev"
+internal const val signInBrand = "Timebox Dev"
 internal const val signInPrompt = "Choose a local test account."
 
 @Composable
@@ -46,5 +46,10 @@ internal fun SignInActions(auth: AccountAuth, onSignIn: () -> Unit) {
             }
         }
     }
-    Text("Restarting the local server resets all test data.", color = colors.onVariant, style = TimeboxTheme.type.bodySmall)
+    Text(
+        "Restarting the local server resets all test data.",
+        Modifier.padding(top = 16.dp),
+        color = colors.onVariant,
+        style = TimeboxTheme.type.bodySmall,
+    )
 }

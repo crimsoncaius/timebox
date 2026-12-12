@@ -1,0 +1,226 @@
+@font-face {
+  font-family: "Sign-in Inter";
+  src: url("./sign-in-inter.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Sign-in Manrope";
+  src: url("./sign-in-manrope.woff2") format("woff2");
+  font-weight: 200 800;
+  font-display: swap;
+}
+
+.staging-auth-gate {
+  --auth-field: #ece5d8;
+  --auth-artwork: url("./sign-in-planner.webp");
+  --auth-divider: var(--color-surface-variant);
+  --auth-muted: var(--color-on-surface-variant);
+  --auth-error: var(--color-error);
+  --auth-on-action: #fff;
+  --auth-selection: #e9f1fd;
+  --auth-body: "Sign-in Inter", var(--font-body);
+  --auth-headline: "Sign-in Manrope", var(--font-headline);
+
+  display: grid;
+  grid-template-columns: minmax(0, 1.22fr) minmax(375px, 1fr);
+  min-height: 100dvh;
+  background: var(--color-surface);
+  color: var(--color-on-surface);
+  font: 16px / 1.5 var(--auth-body);
+}
+
+.dark .staging-auth-gate {
+  --auth-field: #211e1a;
+  --auth-artwork: url("./sign-in-planner-dark.webp");
+  --auth-divider: var(--color-dark-surface-container-high);
+  --auth-muted: #b9b4b1;
+  --auth-error: #f2a09a;
+  --auth-on-action: #102442;
+  --auth-selection: #14213a;
+}
+
+.staging-auth-gate ::selection {
+  background: var(--auth-selection);
+  color: var(--color-planned);
+}
+
+.staging-auth-art {
+  position: relative;
+  overflow: hidden;
+  background: var(--auth-field);
+  border-inline-end: 1px solid var(--auth-divider);
+}
+
+.staging-auth-art::before {
+  content: "";
+  position: absolute;
+  inset-block-start: 0;
+  left: 50%;
+  width: min(100%, 800px);
+  height: 100%;
+  transform: translateX(-50%);
+  background: var(--auth-artwork) center / contain no-repeat;
+}
+
+.staging-auth-login {
+  align-self: center;
+  justify-self: center;
+  width: min(100%, 472px);
+  padding: 36px clamp(32px, 4.5vw, 56px);
+}
+
+.staging-auth-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font: 650 23px / 1.2 var(--auth-headline);
+  letter-spacing: -.035em;
+}
+
+.staging-auth-mark {
+  width: 34px;
+  height: 34px;
+  flex: none;
+}
+
+.staging-auth-login h1 {
+  margin-top: 34px;
+  max-inline-size: 8ch;
+  font: 350 clamp(46px, 5.25vw, 68px) / 1.04 var(--auth-headline);
+  letter-spacing: -.04em;
+  text-wrap: balance;
+}
+
+.staging-auth-status {
+  margin: 16px 0 28px;
+  color: var(--auth-muted);
+  font-size: 15px;
+  text-wrap: pretty;
+}
+
+.staging-auth-status[data-error] {
+  color: var(--auth-error);
+}
+
+.staging-auth-login button {
+  padding: 10px 12px;
+  border-radius: 12px;
+  cursor: pointer;
+  font: 550 15px / 1.4 var(--auth-body);
+}
+
+.staging-auth-login button:focus-visible {
+  outline: 3px solid var(--color-planned);
+  outline-offset: 4px;
+}
+
+.staging-auth-action {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 54px;
+  background: var(--color-planned);
+  color: var(--auth-on-action);
+}
+
+.staging-auth-action:hover {
+  filter: brightness(.93);
+}
+
+.staging-auth-action:active {
+  filter: brightness(.84);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .staging-auth-action {
+    transition: filter .16s;
+  }
+}
+
+.staging-auth-google {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  padding: 5px;
+  border-radius: 50%;
+  background: #fff;
+}
+
+.staging-auth-exit {
+  min-height: 48px;
+  margin: 8px 0 0 -12px;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+
+@media (max-width: 740px) and ((height > 500px) or (width < 500px)) {
+  .staging-auth-gate {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(min(272px, 43dvh), 1fr) auto;
+  }
+
+  .staging-auth-art {
+    border-inline-end: 0;
+    border-block-end: 1px solid var(--auth-divider);
+  }
+
+  .staging-auth-art::before {
+    width: min(calc(100% + 52px), 550px);
+  }
+}
+
+@media (max-width: 740px) {
+  .staging-auth-login {
+    padding: 26px 26px max(30px, env(safe-area-inset-bottom));
+  }
+
+  .staging-auth-brand {
+    gap: 8px;
+    font-size: 21px;
+  }
+
+  .staging-auth-mark {
+    width: 29px;
+    height: 29px;
+  }
+
+  .staging-auth-login h1 {
+    max-inline-size: none;
+    margin-top: 18px;
+    font-size: clamp(34px, 10vw, 46px);
+  }
+
+  .staging-auth-status {
+    margin: 12px 0 22px;
+  }
+}
+
+@media (max-width: 740px) and (max-height: 650px) {
+  .staging-auth-login {
+    padding-block: 21px max(22px, env(safe-area-inset-bottom));
+  }
+
+  .staging-auth-status {
+    margin-bottom: 18px;
+  }
+}
+
+@media (min-width: 500px) and (max-height: 500px) {
+  .staging-auth-gate {
+    grid-template-columns: minmax(0, 1fr) minmax(320px, 50%);
+  }
+
+  .staging-auth-login {
+    padding: 20px 24px;
+  }
+
+  .staging-auth-login h1 {
+    max-inline-size: none;
+    margin-top: 18px;
+    font-size: clamp(32px, 5vw, 42px);
+  }
+}
