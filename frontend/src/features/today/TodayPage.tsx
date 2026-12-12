@@ -38,6 +38,7 @@ import {
 import { errorMessage } from '../../lib/errors'
 import { useInspectorDismiss } from './useInspectorDismiss'
 import { GoogleCalendar } from '../calendar/GoogleCalendar'
+import { multiUser } from '../../lib/plannerSession'
 
 function formatDisplayDate(isoDate: string): string {
   const [y, m, d] = isoDate.split('-').map(Number)
@@ -772,7 +773,7 @@ export function TodayPage() {
 
           {viewOpen && <DayViewOptions preferences={dayView} onChange={changeDayView} zoom={timelineZoom} onZoomChange={setTimelineZoom} onResetZoom={resetTimelineZoom} onClose={() => setViewOpen(false)} storageError={storageError} />}
 
-          <GoogleCalendar date={day.date} onChanged={() => { void load(); void activityRepository.refresh() }} />
+          {!multiUser && <GoogleCalendar date={day.date} onChanged={() => { void load(); void activityRepository.refresh() }} />}
           {taskTypes.length === 0 && (
             <div className="mb-6 rounded-xl border border-outline-variant/30 bg-surface-container-low/80 px-4 py-3 text-sm text-on-surface-variant">
               Choose a time in the Planned lane to create your first plan. A Task Type is optional.{' '}

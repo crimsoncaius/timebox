@@ -28,6 +28,7 @@ from app.api.routes import (
     trends,
 )
 from app.core.config import Settings, get_settings
+from app.core.cors import cors_middleware_options
 from app.core.time import today_in_tz
 from app.db.base import Base
 from app.db.session import get_db, get_engine, repair_sqlite_actual_record_operation_references
@@ -66,17 +67,6 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="Timebox API", lifespan=lifespan)
 
 _settings = get_settings()
-
-
-def cors_middleware_options(settings: Settings) -> dict[str, object]:
-    origins = [origin.strip() for origin in settings.cors_origins.split(",") if origin.strip()]
-    return {
-        "allow_origins": origins,
-        "allow_origin_regex": settings.cors_origin_regex or None,
-        "allow_credentials": True,
-        "allow_methods": ["*"],
-        "allow_headers": ["*"],
-    }
 
 
 app.add_middleware(

@@ -1,0 +1,5 @@
+project_id = "timebox-auth-test"
+
+[auth.hook.before_user_created]
+enabled = true
+uri = "pg-functions://postgres/public/timebox_probe_invite"

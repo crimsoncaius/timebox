@@ -20,6 +20,8 @@ class Settings(BaseSettings):
     # When set, every /days, /settings and /task-types request must send a matching
     # X-API-Key header. Unset (the default) leaves the API open, as it was before.
     api_key: str | None = None
+    supabase_url: str = ""
+    supabase_publishable_key: str = Field(default="", repr=False)
     google_client_id: str | None = None
     google_client_secret: str | None = None
     google_redirect_uri: str | None = None

@@ -1,7 +1,7 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import './index.css'
-import App from './App.tsx'
+import { multiUser } from './lib/plannerSession'
 
 if (import.meta.env.MODE === 'activity-review' && import.meta.env.VITE_ACTIVITY_TRACKING_DEV === '1' && 'serviceWorker' in navigator) {
   void navigator.serviceWorker.register('/activity-dev-sw.js').then(async () => {
@@ -11,8 +11,7 @@ if (import.meta.env.MODE === 'activity-review' && import.meta.env.VITE_ACTIVITY_
   }).catch(() => { /* Durable activity storage remains usable in an open page. */ })
 }
 
-createRoot(document.getElementById('root')!).render(
-  <StrictMode>
-    <App />
-  </StrictMode>,
-)
+const entry = multiUser ? import('./features/auth/SignedInApp') : import('./App.tsx')
+void entry.then(({ default: App }) => {
+  createRoot(document.getElementById('root')!).render(<StrictMode><App /></StrictMode>)
+})

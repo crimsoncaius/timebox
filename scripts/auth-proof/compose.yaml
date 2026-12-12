@@ -1,0 +1,39 @@
+services:
+  db:
+    image: postgres:17-alpine
+    tmpfs: [/var/lib/postgresql/data]
+    volumes: ['./init.sql:/docker-entrypoint-initdb.d/auth.sql:ro']
+    environment:
+      POSTGRES_PASSWORD: ${PROOF_PASSWORD:?Run the proof script}
+    healthcheck:
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, postgres]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+  auth:
+    image: supabase/gotrue:v2.199.0
+    depends_on:
+      db:
+        condition: service_healthy
+    ports: ['127.0.0.1::9999']
+    environment:
+      API_EXTERNAL_URL: http://localhost:9999
+      GOTRUE_API_HOST: 0.0.0.0
+      GOTRUE_API_PORT: 9999
+      GOTRUE_SITE_URL: http://localhost:3000
+      GOTRUE_DB_DRIVER: postgres
+      GOTRUE_DB_DATABASE_URL: postgres://postgres:${PROOF_PASSWORD}@db:5432/postgres?sslmode=disable
+      GOTRUE_DB_NAMESPACE: auth
+      GOTRUE_JWT_SECRET: ${PROOF_SECRET:?Run the proof script}
+      GOTRUE_JWT_KEYS: ${PROOF_KEYS:?Run the proof script}
+      GOTRUE_JWT_AUD: authenticated
+      GOTRUE_JWT_ISSUER: http://localhost:9999
+      GOTRUE_JWT_DEFAULT_GROUP_NAME: authenticated
+      GOTRUE_MAILER_AUTOCONFIRM: 'true'
+      GOTRUE_HOOK_BEFORE_USER_CREATED_ENABLED: 'true'
+      GOTRUE_HOOK_BEFORE_USER_CREATED_URI: pg-functions://postgres/public/check_invite
+      GOTRUE_HOOK_CUSTOM_ACCESS_TOKEN_ENABLED: ${PROOF_HOOK:-false}
+      GOTRUE_HOOK_CUSTOM_ACCESS_TOKEN_URI: pg-functions://postgres/public/probe_audience
+      GOTRUE_OAUTH_SERVER_ENABLED: 'true'
+      GOTRUE_OAUTH_SERVER_ALLOW_DYNAMIC_REGISTRATION: 'true'
+      GOTRUE_OAUTH_SERVER_AUTHORIZATION_PATH: /consent

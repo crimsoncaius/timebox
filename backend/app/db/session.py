@@ -91,9 +91,16 @@ def _session_factory():
     return sessionmaker(autocommit=False, autoflush=False, bind=get_engine())
 
 
-def get_db(request: Request) -> Generator[Session, None, None]:
+def request_admission(request: Request, engine: Engine):
     from app.db.activity_admission import admission
-    with admission(get_engine(), exclusive=request.url.path.startswith("/google-calendar") or (request.method == "POST" and request.url.path.startswith("/task-types/") and request.url.path.endswith("/merge"))) as connection, Session(bind=connection, autoflush=False) as db:
+
+    path = request.url.path
+    merge = request.method == "POST" and path.startswith("/task-types/") and path.endswith("/merge")
+    return admission(engine, exclusive=path.startswith("/google-calendar") or merge)
+
+
+def get_db(request: Request) -> Generator[Session, None, None]:
+    with request_admission(request, get_engine()) as connection, Session(bind=connection, autoflush=False) as db:
         yield db
 
 

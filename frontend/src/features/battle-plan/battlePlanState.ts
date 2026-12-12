@@ -1,7 +1,8 @@
+import { plannerKey } from '../../lib/plannerSession'
 import type { BattleTask } from '../../lib/api'
 export type BattlePlanScope = 'all' | 'admin' | `project:${number}`
 
-export const BATTLE_PLAN_STORAGE_KEY = 'timebox:battle-plan:v1'
+export const BATTLE_PLAN_STORAGE_KEY = plannerKey('timebox:battle-plan:v1')
 
 export function persistBattlePlanScope(scope: BattlePlanScope) {
   try {

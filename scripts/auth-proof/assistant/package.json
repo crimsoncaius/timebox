@@ -1,0 +1,5 @@
+{
+  "name": "timebox-assistant-proof",
+  "private": true,
+  "dependencies": { "oidc-provider": "9.16.1" }
+}

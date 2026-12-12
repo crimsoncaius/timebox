@@ -4,6 +4,7 @@ import { ReportingTimezoneSettings } from '../activity/ReportingTimezoneSettings
 import { Layout } from '../../components/Layout'
 import { SettingsSection } from '../../components/SettingsControls'
 import { ApiKeySetting, GoogleCalendar } from '../calendar/GoogleCalendar'
+import { multiUser, plannerSession } from '../../lib/plannerSession'
 
 export function SettingsPage() {
   return (
@@ -16,7 +17,7 @@ export function SettingsPage() {
       </section>
 
       <div className="max-w-3xl space-y-6">
-        <SettingsSection id="settings-google" title="Google Calendar" scope="shared"><GoogleCalendar /></SettingsSection>
+        {!multiUser && <SettingsSection id="settings-google" title="Google Calendar" scope="shared"><GoogleCalendar /></SettingsSection>}
         <SettingsSection
           id="settings-day"
           title="Day & time"
@@ -33,7 +34,9 @@ export function SettingsPage() {
         <SettingsSection id="settings-notifications" title="Notifications" scope="device">
           <BrowserNotificationSettings />
         </SettingsSection>
-        <SettingsSection id="settings-connection" title="Connection" scope="device"><ApiKeySetting /></SettingsSection>
+        <SettingsSection id="settings-connection" title={multiUser ? 'Account' : 'Connection'} scope="device">
+          {multiUser ? <button className="underline" onClick={() => plannerSession()?.signOut()}>Sign out</button> : <ApiKeySetting />}
+        </SettingsSection>
       </div>
     </Layout>
   )

@@ -1,3 +1,4 @@
+import { multiUser } from '../lib/plannerSession'
 import type { ReactNode } from "react";
 import { getActivityRepository } from "../features/activity/activityRepository";
 import { useEffect, useState } from "react";
@@ -87,7 +88,7 @@ export function Layout({
               Battle Plan
             </span>
           </NavLink>
-          <NavLink
+          {!multiUser && <NavLink
             to="/assistant"
             aria-label="Assistant"
             className={() => navItem(location.pathname === "/assistant")}
@@ -98,7 +99,7 @@ export function Layout({
             <span className="font-headline font-light tracking-tight">
               Assistant
             </span>
-          </NavLink>
+          </NavLink>}
         </nav>
         <div className="mt-auto">
           <div className="flex items-center gap-3">
@@ -158,7 +159,7 @@ export function Layout({
         <MobileNavLink to={todayHref} label="Day" icon="calendar_today" active={isTodayPath(location.pathname, today)} />
         <MobileNavLink to="/history" label="Chronicle" icon="history" active={location.pathname === "/history"} />
         <MobileNavLink to="/battle-plan" label="Battle Plan" icon="view_kanban" active={isBattlePlanPath(location.pathname)} />
-        <MobileNavLink to="/assistant" label="Assistant" icon="auto_awesome" active={location.pathname === "/assistant"} />
+        {!multiUser && <MobileNavLink to="/assistant" label="Assistant" icon="auto_awesome" active={location.pathname === "/assistant"} />}
       </nav>
     </div>
   );

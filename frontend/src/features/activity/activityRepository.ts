@@ -1,3 +1,4 @@
+import { plannerKey, plannerSession } from '../../lib/plannerSession'
 import { ApiHttpError, fetchJson } from '../../lib/api/client'
 import type { ActualBlock, TaskType } from '../../lib/api'
 import { errorMessage } from '../../lib/errors'
@@ -68,7 +69,17 @@ interface Journal {
   outbox: Command[]; rejected?: Command[] | Command | null; snapshot: ActivitySnapshot | null
   calibration?: Command['calibration']
 }
-const storageKey = `timebox.activity.online.v1:${import.meta.env.VITE_API_BASE_URL ?? '/api'}`
+const storageKey = plannerKey(`timebox.activity.online.v1:${import.meta.env.VITE_API_BASE_URL ?? '/api'}`)
+const session = plannerSession()
+session?.signal.addEventListener('abort', () => {
+  const raw = localStorage.getItem(storageKey)
+  if (!raw) return
+  const journal: Journal = JSON.parse(raw)
+  journal.snapshot = null
+  delete journal.undoRestorations
+  delete journal.notificationAttempts
+  localStorage.setItem(storageKey, JSON.stringify(journal))
+}, { once: true })
 type Exclusive = <T>(work: () => Promise<T>) => Promise<T>
 const browserExclusive: Exclusive = (work) => {
   if (!navigator.locks) return Promise.reject(new Error('Activity tracking requires browser storage locks. Open localhost or HTTPS.'))
@@ -214,6 +225,7 @@ export class ActivityRepository {
     return { ...value, outbox, pending: null }
   }
   private save(journal: Journal) {
+    session?.signal.throwIfAborted()
     try { this.storage.setItem(storageKey, JSON.stringify(journal)) } catch { throw new Error('Activity storage failed. Change was not saved on this device.') }
     this.journal = journal
   }

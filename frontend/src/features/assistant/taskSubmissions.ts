@@ -1,3 +1,4 @@
+import { plannerKey } from '../../lib/plannerSession'
 import { getActivityRepository } from '../activity/activityRepository'
 import { affectsTracking, taskApi, TaskOutcomeUnknown, type TaskOperationResult, type TaskProposal } from './taskProposals'
 
@@ -23,7 +24,7 @@ export class TaskProposalRejected extends Error {
 }
 
 const terminalStatuses = new Set(['cancelled', 'expired', 'stale', 'replaced', 'invalid'])
-const storageKey = `timebox.assistant.task-submissions.v1:${import.meta.env.VITE_API_BASE_URL ?? '/api'}`
+const storageKey = plannerKey(`timebox.assistant.task-submissions.v1:${import.meta.env.VITE_API_BASE_URL ?? '/api'}`)
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 
 /**

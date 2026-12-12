@@ -1,4 +1,5 @@
 import { fetchJson, fetchVoid } from './client'
+import { multiUser } from '../plannerSession'
 import type {
   BattleTask,
   BattleTaskList,
@@ -28,7 +29,7 @@ import type {
 export const api = {
   recommendTaskType: (context: { name?: string; picker_query?: string; linked_task_name?: string }, signal?: AbortSignal) => fetchJson<{ task_type_id: number | null; confidence: number | null; reason: string }>('/task-types/recommendation', { method: 'POST', body: JSON.stringify(context), signal }),
   trends: (query: URLSearchParams, signal?: AbortSignal) => fetchJson<import('./trends').TrendsReport>(`/trends?${query}`, { signal }),
-  health: () => fetchJson<HealthResponse>('/health'),
+  health: () => fetchJson<HealthResponse>(multiUser ? '/planner/health' : '/health'),
 
   getDay: (date: string) => fetchJson<DayRead>(`/days/${date}`),
   chronicleMonth: (month?: string) => fetchJson<ChronicleMonth>(`/days/chronicle${month ? `?month=${month}` : ''}`),

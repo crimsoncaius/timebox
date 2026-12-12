@@ -1,6 +1,7 @@
+import { plannerKey } from '../../lib/plannerSession'
 import type { ActivityRepository } from './activityRepository'
 
-const key = `timebox.focus.v1:${import.meta.env.VITE_API_BASE_URL ?? '/api'}`
+const key = plannerKey(`timebox.focus.v1:${import.meta.env.VITE_API_BASE_URL ?? '/api'}`)
 /** Device-local surface state. Rejected entry is never queued for later. */
 export class FocusController {
   private listeners = new Set<() => void>()
@@ -32,7 +33,7 @@ export class FocusController {
   reconcile = (repository: ActivityRepository) => {
     const snapshot = repository.state.snapshot
     if (repository.bootstrappedThisRun && snapshot) {
-      const sourceKey = 'timebox.work-mode.v2'
+      const sourceKey = plannerKey('timebox.work-mode.v2')
       const archiveKey = `${key}:legacy-recovery`
       try {
         const raw = this.storage.getItem(archiveKey) ?? this.storage.getItem(sourceKey)
@@ -45,7 +46,7 @@ export class FocusController {
             const entry = Date.parse(saved.entryAt), confirmed = Date.parse(saved.lastConfirmedAt), observed = Date.parse(saved.lastObservedAt)
             valid = !!snapshot.current && saved.activeActualId === snapshot.current.id &&
               Number.isFinite(entry) && entry <= confirmed && confirmed <= observed && observed <= Date.parse(snapshot.server_at) + 5000 &&
-              this.storage.getItem('timebox.work-mode-exited-entry.v1') !== saved.entryAt
+              this.storage.getItem(plannerKey('timebox.work-mode-exited-entry.v1')) !== saved.entryAt
           } catch { /* Invalid source remains recoverable but cannot restore Focus. */ }
           const saved = this.update({ active: valid && !this.state.planning && !this.legacyCancelled, recovery: raw,
             error: 'Work Mode was upgraded. Old local state is retained on this device; use Day add/edit to correct any unsaved time.' })

@@ -1,8 +1,12 @@
+import { plannerSession } from '../plannerSession'
+
 function apiPrefix(): string {
   return import.meta.env.VITE_API_BASE_URL || '/api'
 }
 
 export function protocolHeaders(): Record<string, string> {
+  const session = plannerSession()
+  if (session) return { 'X-Timebox-Protocol': 'activity-online-v1', Authorization: `Bearer ${session.accessToken()}` }
   const key = sessionStorage.getItem('timebox.api-key')
   return { 'X-Timebox-Protocol': 'activity-online-v1', ...(key ? { 'X-API-Key': key } : {}) }
 }
@@ -86,11 +90,13 @@ function parseApiErrorBody(text: string): string {
 }
 
 async function request(path: string, init?: RequestInit): Promise<Response> {
-  const timeout = timeoutSignal(DEFAULT_FETCH_TIMEOUT_MS)
+  const session = plannerSession()
+  const timeout = mergeSignals(session?.signal, timeoutSignal(DEFAULT_FETCH_TIMEOUT_MS))
   let res: Response
   try {
     res = await fetch(`${apiPrefix()}${path}`, {
       ...init,
+      ...(session && { redirect: 'error' }),
       signal: mergeSignals(init?.signal, timeout),
       headers: {
         'Content-Type': 'application/json',
@@ -108,6 +114,7 @@ async function request(path: string, init?: RequestInit): Promise<Response> {
     throw e
   }
   if (!res.ok) {
+    if (session && (res.status === 401 || res.status === 403)) void session.signOut()
     const text = await res.text()
     throw new ApiHttpError(res.status, parseApiErrorBody(text || res.statusText))
   }

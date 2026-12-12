@@ -1,3 +1,4 @@
+from app.models.account import Account, Invitation
 from app.models.activity import ActivityOperation, ActivityState
 from app.models.assistant import AssistantAttempt, AssistantConversation, AssistantQuery
 from app.models.assistant_change import AssistantChange
@@ -25,6 +26,7 @@ from app.models.time_block import ActualBlockRecordOperation, BlockLane, TimeBlo
 from app.models.time_goal import TimeGoal, TimeGoalTarget
 
 __all__ = [
+    "Account", "Invitation",
     "GoogleCalendarConnection", "GoogleCalendarOccurrence",
     "TimeGoal", "TimeGoalTarget",
     "AssistantAttempt", "AssistantConversation", "AssistantQuery", "AssistantChange", "AssistantDomainProposal",

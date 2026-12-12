@@ -1,7 +1,8 @@
+import { plannerKey } from '../../lib/plannerSession'
 import { useState } from 'react'
 
 export type DayViewPreferences = { calendar: boolean; tracking: boolean }
-export const DAY_VIEW_STORAGE_KEY = 'timebox.dayView'
+export const DAY_VIEW_STORAGE_KEY = plannerKey('timebox.dayView')
 export const DEFAULT_DAY_VIEW: DayViewPreferences = { calendar: true, tracking: false }
 
 export function readDayViewPreferences(): DayViewPreferences {

@@ -42,7 +42,7 @@ def get_or_create_unspecified(db: Session) -> TaskType:
     db.execute(
         insert(TaskType)
         .values(name=UNSPECIFIED_TASK_TYPE)
-        .on_conflict_do_nothing(index_elements=[TaskType.name])
+        .on_conflict_do_nothing()
     )
     row = db.execute(
         select(TaskType).where(TaskType.name == UNSPECIFIED_TASK_TYPE)
