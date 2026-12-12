@@ -72,7 +72,11 @@ class SettingsViewModel(private val repository: TimeboxRepository) : ViewModel()
                     _state.update { it.copy(saving = false, timezone = snapshot.reportingTimezone, reportingZoneInput = snapshot.reportingTimezone, message = "Reporting Time Zone saved") }
                     onSaved()
                 },
-                onFailure = { error -> _state.update { it.copy(saving = false, message = error.apiError.message) } },
+                onFailure = { error ->
+                    val message = if ((error as? retrofit2.HttpException)?.code() == 428)
+                        "Sign out and sign in again before changing the reporting time zone." else error.apiError.message
+                    _state.update { it.copy(saving = false, message = message) }
+                },
             )
         }
     }

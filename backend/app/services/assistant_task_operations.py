@@ -17,7 +17,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
 from sqlalchemy import case, event, func, or_, select, text
-from sqlalchemy.orm import Session, defer
+from sqlalchemy.orm import defer
 
 from app.core.config import get_settings
 from app.core.time import as_utc, utc_now
@@ -40,7 +40,9 @@ from app.services import activity_journal, assistant_task_undo
 from app.services import assistant_ordinary_task_changes as ordinary
 from app.services import assistant_series_changes as series
 from app.services import task_completion_service as completion
+from app.services.account_context import current_owner
 from app.services.activity_service import reporting_settings
+from app.services.assistant_db import assistant_session
 from app.services.assistant_limits import (
     MAX_TASK_OUTCOMES,
     MAX_TASK_PARENTS,
@@ -83,6 +85,8 @@ def transaction(*, recovery=False, engine=None, scope=None):
     exclusive boundary for a review-sensitive section."""
     started = time.monotonic()
     engine = engine or get_engine()
+    if scope and (owner := current_owner.get()) is not None:
+        scope = [f"{owner}:{name}" for name in scope]
     gatekeeper = (admission(engine, exclusive=True, timeout=TASK_ADMISSION_SECONDS) if scope is None
                   else scoped_admission(engine, scope, timeout=TASK_ADMISSION_SECONDS))
     with gatekeeper as admitted:
@@ -99,7 +103,7 @@ def transaction(*, recovery=False, engine=None, scope=None):
 
         event.listen(connection, "before_cursor_execute", budget)
         try:
-            with Session(connection, autoflush=False, expire_on_commit=False) as db:
+            with assistant_session(connection, autoflush=False, expire_on_commit=False) as db:
                 db.info["stop_budget"] = lambda: event.remove(connection, "before_cursor_execute", budget) if event.contains(connection, "before_cursor_execute", budget) else None
 
                 def escalate():
@@ -166,7 +170,7 @@ def suspend_creations(db, conversation_id):
 
 def proposal_scope(proposal_id):
     """Proposals belong to one conversation; its scope lock serializes their lifecycle."""
-    with Session(get_engine()) as db:
+    with assistant_session(get_engine()) as db:
         conversation_id = db.scalar(select(AssistantTaskProposal.conversation_id).where(AssistantTaskProposal.id == proposal_id))
     return [conversation_scope(conversation_id)] if conversation_id else []
 
@@ -713,7 +717,7 @@ def propose(args, conversation_id, run_id, anchor, zone):
 
 
 def validate_event(data, conversation_id, run_id):
-    with Session(get_engine()) as db:
+    with assistant_session(get_engine()) as db:
         row = db.get(AssistantTaskProposal, data.get("proposal_id"))
         if row is None or row.conversation_id != conversation_id or row.run_id != run_id or row.status != "draft":
             raise ValueError("Unknown task proposal")
@@ -1049,7 +1053,7 @@ def execute(proposal_id, operation_id, submission_id, *, revision=1, protocol=No
 
 
 def undo(operation_id, undo_operation_id, submission_id, protocol=None):
-    with Session(get_engine()) as db:
+    with assistant_session(get_engine()) as db:
         row = db.scalar(select(AssistantTaskProposal).where(AssistantTaskProposal.operation_id == operation_id))
         if row is None:
             raise HTTPException(404, "Task operation not found")
@@ -1059,7 +1063,7 @@ def undo(operation_id, undo_operation_id, submission_id, protocol=None):
 
 def statuses(operations, protocol=None):
     ids = [request["operation_id"] for request in operations]
-    with Session(get_engine()) as db:
+    with assistant_session(get_engine()) as db:
         conversations = set(db.scalars(select(AssistantTaskProposal.conversation_id).where(or_(
             AssistantTaskProposal.operation_id.in_(ids), AssistantTaskProposal.undo_operation_id.in_(ids)))))
     with transaction(recovery=True, scope=[conversation_scope(c) for c in conversations]) as db:
@@ -1125,14 +1129,14 @@ def outcome_context(conversation_id, explicit_ids=(), *, explicit_only=False, re
 
 
 def pending_targets(conversation_id):
-    with Session(get_engine()) as db:
+    with assistant_session(get_engine()) as db:
         rows = db.scalars(select(AssistantTaskProposal).where(AssistantTaskProposal.conversation_id == conversation_id,
                           AssistantTaskProposal.status == "pending"))
         return list(dict.fromkeys(i for row in rows for i in row.review["parent_ids"]))
 
 
 def pending_children(conversation_id):
-    with Session(get_engine()) as db:
+    with assistant_session(get_engine()) as db:
         rows = db.scalars(select(AssistantTaskProposal).where(AssistantTaskProposal.conversation_id == conversation_id,
                           AssistantTaskProposal.status == "pending"))
         return {int(key): guard["parent_id"] for row in rows for key, guard in row.guards["tasks"].items()
@@ -1142,7 +1146,7 @@ def pending_children(conversation_id):
 def pending_creation_context(conversation_id):
     """The current unsaved draft survives rolling chat context and failed revisions."""
     from zoneinfo import ZoneInfo
-    with Session(get_engine()) as db:
+    with assistant_session(get_engine()) as db:
         rows = list(db.scalars(select(AssistantTaskProposal).where(
             AssistantTaskProposal.conversation_id == conversation_id,
             AssistantTaskProposal.status.in_(["pending", "suspended"]))))

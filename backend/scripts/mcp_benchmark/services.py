@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import secrets
 import socket
 import subprocess
 import sys
@@ -20,6 +21,7 @@ BACKEND_DIR = REPO_ROOT / "backend"
 PLUGIN_DIR = REPO_ROOT / "plugins" / "timebox"
 ADMIN_URL = os.environ.get("MCP_BENCHMARK_PG", "postgresql://127.0.0.1:5432/postgres")
 NAME = re.compile(r"^timebox_bench_[a-z0-9_]{1,50}$")
+BENCHMARK_TOKEN = secrets.token_urlsafe(32)
 
 
 def database_url(name: str) -> str:
@@ -121,6 +123,7 @@ def start_backend(name: str, anchor: Anchor, log: Path) -> tuple[Service, str]:
         "APP_TIMEZONE": anchor.timezone,
         "ACTIVITY_TRACKING_DEV": "true",
         "API_KEY": "",
+        "TIMEBOX_MCP_BENCHMARK_TOKEN": BENCHMARK_TOKEN,
     }
     command = [
         sys.executable, "-m", "scripts.mcp_benchmark.pinned_backend",
@@ -143,7 +146,13 @@ def start_mcp_server(api_url: str, log: Path) -> tuple[Service, str]:
     """Run the plugin's MCP server from its locked environment over local Streamable HTTP."""
 
     port = free_port()
-    env = {**os.environ, "TIMEBOX_API_URL": api_url, "TIMEBOX_API_KEY": ""}
+    env = {
+        **os.environ,
+        "TIMEBOX_API_URL": api_url,
+        "TIMEBOX_API_KEY": "",
+        "TIMEBOX_MCP_MODE": "benchmark",
+        "TIMEBOX_MCP_BENCHMARK_TOKEN": BENCHMARK_TOKEN,
+    }
     command = [
         "uv", "run", "--isolated", "--frozen", "--directory", str(PLUGIN_DIR),
         "server.py", "--transport", "local-http", "--port", str(port),

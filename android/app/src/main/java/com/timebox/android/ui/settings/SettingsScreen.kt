@@ -105,6 +105,8 @@ fun SettingsScreen(
             .padding(bottom = TimeboxDimens.bottomInset + LocalNavigationDockInset.current),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
+        if (onSignOut != null) AccountSettings(onSignOut)
+
         SettingsGroup(
             title = "Day & time",
             scope = "All devices",
@@ -119,11 +121,11 @@ fun SettingsScreen(
             )
         }
 
-        if (onSignOut == null) {
-            SettingsGroup(title = "Google Calendar", scope = "All devices", help = "Bring calendar commitments into your plan. Google events stay unchanged.") {
-                com.timebox.android.ui.calendar.GoogleCalendarPanel()
-            }
+        SettingsGroup(title = "Google Calendar", scope = "All devices", help = "Calendar access is separate from Google sign-in. Bring commitments into your plan without changing Google events.") {
+            com.timebox.android.ui.calendar.GoogleCalendarPanel()
+        }
 
+        if (onSignOut == null) {
             SettingsGroup(title = "Focus & check-ins", scope = "This device") {
                 FocusWakeSettingRow()
                 CheckInSettingRows()
@@ -164,33 +166,35 @@ fun SettingsScreen(
                     onRequestExactAlarms = onRequestExactAlarms,
                 )
             }
+        }
 
-            SettingsGroup(title = "Quick tracking", scope = "This device") {
-                val context = LocalContext.current
-                SettingRow(title = "Voice entry points") {
-                    ContextualHelp("Voice entry points", "Use the Quick Settings tile or default digital assistant to start Quick Tracking.")
-                    TextButton(onClick = {
-                        context.startActivity(android.content.Intent(context, com.timebox.android.quicktracking.QuickTrackingActivity::class.java).putExtra("setup", true).putExtra("source", "app"))
-                    }) { Text("Set up") }
+        SettingsGroup(title = "Quick tracking", scope = if (onSignOut == null) "This device" else "This session") {
+            val context = LocalContext.current
+            SettingRow(title = "Voice entry points") {
+                ContextualHelp("Voice entry points", "Use the Quick Settings tile or default digital assistant to start Quick Tracking.")
+                TextButton(onClick = {
+                    context.startActivity(android.content.Intent(context, com.timebox.android.quicktracking.QuickTrackingActivity::class.java).putExtra("setup", true).putExtra("source", "app"))
+                }) { Text("Set up") }
+            }
+            if (android.os.Build.VERSION.SDK_INT >= 33) {
+                val preferences = rememberPlannerPreferences()
+                val connection by preferences.settings.collectAsState(initial = null)
+                val cloud = connection?.cloudTranscription == true
+                val available = connection?.canUploadVoice() == true
+                val scope = rememberCoroutineScope()
+                SettingRow(title = "Cloud transcription", description = if (!available && onSignOut != null)
+                    "Cloud voice input requires a secure connection to Timebox."
+                else if (!available)
+                    "Save an HTTPS server and Timebox API key to use cloud voice input."
+                else "Send up to 30 seconds of audio per request through your server to Microsoft MAI-Transcribe 2.5 via OpenRouter for Quick Tracking and Assistant. Uses Android as backup. Enabling resets personal hints.") {
+                    if (available || cloud) TimeboxSwitch(checked = cloud, label = "Cloud transcription",
+                        onCheckedChange = { value -> scope.launch { preferences.setCloudTranscription(value) } })
+                    else Text("Off", color = TimeboxTheme.colors.onVariant)
                 }
-                if (android.os.Build.VERSION.SDK_INT >= 33) {
-                    val preferences = rememberPlannerPreferences()
-                    val connection by preferences.settings.collectAsState(initial = null)
-                    val cloud = connection?.cloudTranscription == true
-                    val available = connection?.canUploadVoice() == true
-                    val scope = rememberCoroutineScope()
-                    SettingRow(title = "Cloud transcription", description = if (!available)
-                        "Save an HTTPS server and Timebox API key to use cloud voice input."
-                    else "Send up to 30 seconds of audio per request through your server to Microsoft MAI-Transcribe 2.5 via OpenRouter for Quick Tracking and Assistant. Uses Android as backup. Enabling resets personal hints.") {
-                        if (available || cloud) TimeboxSwitch(checked = cloud, label = "Cloud transcription",
-                            onCheckedChange = { value -> scope.launch { preferences.setCloudTranscription(value) } })
-                        else Text("Off", color = TimeboxTheme.colors.onVariant)
-                    }
-                    val recipients = if (cloud) "Android and Microsoft MAI-Transcribe 2.5 via OpenRouter" else "Android’s speech service"
-                    SettingRow(title = "Personal voice hints", description = "Share task types, activity names and task and habit titles with $recipients. They may be processed online.") {
-                        TimeboxSwitch(checked = connection?.personalSpeechHints == true, label = "Personal voice hints",
-                            onCheckedChange = { value -> scope.launch { preferences.setPersonalSpeechHints(value) } })
-                    }
+                val recipients = if (cloud) "Android and Microsoft MAI-Transcribe 2.5 via OpenRouter" else "Android’s speech service"
+                SettingRow(title = "Personal voice hints", description = "Share task types, activity names and task and habit titles with $recipients. They may be processed online.") {
+                    TimeboxSwitch(checked = connection?.personalSpeechHints == true, label = "Personal voice hints",
+                        onCheckedChange = { value -> scope.launch { preferences.setPersonalSpeechHints(value) } })
                 }
             }
         }
@@ -242,19 +246,13 @@ fun SettingsScreen(
                     TextButton(onClick = onOpenThemePreview) { Text("Open") }
                 }
             }
-        } else {
-            SettingsGroup(title = "Account", scope = "This device") {
-                SettingRow(title = "Timebox account") {
-                    TextButton(onClick = onSignOut) { Text("Sign out") }
-                }
-            }
         }
     }
 }
 
 /** A titled card of related settings, labelled with where its values live. */
 @Composable
-private fun SettingsGroup(
+internal fun SettingsGroup(
     title: String,
     scope: String,
     description: String? = null,
@@ -346,7 +344,7 @@ private fun ReportingZoneDialog(current: String?, onDismiss: () -> Unit, onSave:
         ) {
             Text("Reporting Time Zone", style = TimeboxTheme.type.sectionTitle, color = colors.on)
             Text(
-                "Changes daily totals on all devices; recorded times and elapsed duration stay the same.",
+                "Changing this zone regroups past activity by day on all devices. Recorded times and elapsed durations stay the same.",
                 style = TimeboxTheme.type.bodySmall,
                 color = colors.onVariant,
             )

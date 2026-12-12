@@ -12,12 +12,19 @@ from __future__ import annotations
 import asyncio
 import time
 from dataclasses import dataclass, field
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from fastapi import HTTPException
 from langchain_core.messages import HumanMessage
 
 from app.services import assistant_runs, assistant_storage
+from app.services.account_context import current_owner
+from app.services.accounts import AccessDenied
+
+
+def cache_key(key: str) -> str | tuple[UUID, str]:
+    owner = current_owner.get()
+    return (owner, key) if owner is not None else key
 
 
 def exchanges(messages) -> int:
@@ -48,7 +55,7 @@ class Conversation:
 
 class Conversations:
     def __init__(self, worker_id=None):
-        self.items: dict[str, Conversation] = {}
+        self.items: dict[str | tuple[UUID, str], Conversation] = {}
         self.worker_id = worker_id or assistant_runs.worker_identity()
 
     async def create(self, capabilities=None, previous_conversation_id=None) -> str:
@@ -57,10 +64,10 @@ class Conversations:
         await asyncio.to_thread(assistant_storage.create, key, capabilities or [], previous_conversation_id)
         if previous_conversation_id:
             # Another worker's run notices the closed conversation at its next heartbeat.
-            old = self.items.pop(previous_conversation_id, None)
+            old = self.items.pop(cache_key(previous_conversation_id), None)
             if old:
                 old.cancel()
-        self.items[key] = Conversation(capabilities=capabilities or [])
+        self.items[cache_key(key)] = Conversation(capabilities=capabilities or [])
         return key
 
     def prune(self):
@@ -76,21 +83,21 @@ class Conversations:
                 raise HTTPException(429, "Too many active responses. Try again later.")
 
     def get(self, key) -> Conversation:
-        item = self.items.get(key)
+        item = self.items.get(cache_key(key))
         if item is None:
             self.prune()
             item = Conversation()
             item.refresh(assistant_storage.load(key))
-            self.items[key] = item
+            self.items[cache_key(key)] = item
         return item
 
     def reserve(self, key, run_id) -> Conversation:
         """Reserve locally; ``assistant_storage.begin`` with this worker as owner
         then excludes runs on other workers."""
-        item = self.items.get(key)
+        item = self.items.get(cache_key(key))
         if item is None:
             self.prune()
-            item = self.items[key] = Conversation()
+            item = self.items[cache_key(key)] = Conversation()
         if item.run_id is not None:
             raise HTTPException(409, "A response is already running. Stop it or wait.")
         item.stop_requested = False
@@ -111,6 +118,8 @@ class Conversations:
                 return
             try:
                 keep = await asyncio.to_thread(assistant_runs.heartbeat, run_id, self.worker_id)
+            except AccessDenied:
+                keep = False
             except Exception:
                 continue  # A transient failure is covered by the lease.
             if not keep:
@@ -118,7 +127,7 @@ class Conversations:
                 return
 
     async def stop(self, key, run_id):
-        item = self.items.get(key)
+        item = self.items.get(cache_key(key))
         if item and item.run_id == run_id:
             item.cancel()
         await asyncio.to_thread(assistant_storage.stop, key, run_id, owner=self.worker_id)
@@ -126,7 +135,7 @@ class Conversations:
     async def acknowledge(self, key, run_id):
         await asyncio.to_thread(assistant_storage.acknowledge, key, run_id)
         context = await asyncio.to_thread(assistant_storage.load, key)
-        item = self.items.get(key)
+        item = self.items.get(cache_key(key))
         if item and item.run_id is None:
             item.refresh(context)
             item.touched = time.monotonic()
@@ -134,7 +143,7 @@ class Conversations:
     async def delete(self, key):
         # Compatibility endpoint: New conversation closes, never erases history.
         await asyncio.to_thread(assistant_storage.close, key)
-        item = self.items.pop(key, None)
+        item = self.items.pop(cache_key(key), None)
         if item:
             item.cancel()
 

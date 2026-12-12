@@ -42,7 +42,8 @@ class AssistantTaskTransportTest {
             } }
         }
         try {
-            val api = HttpAssistantTransport(AppSettings("http://127.0.0.1:${server.localPort}/", "", null))
+            val api = HttpAssistantTransport(AppSettings("http://127.0.0.1:${server.localPort}/", "", null, "fixture"),
+                accountClient = okhttp3.OkHttpClient())
             withContext(Dispatchers.Main) {
                 val previous = StrictMode.getThreadPolicy()
                 StrictMode.setThreadPolicy(StrictMode.ThreadPolicy.Builder().detectNetwork().penaltyDeathOnNetwork().build())

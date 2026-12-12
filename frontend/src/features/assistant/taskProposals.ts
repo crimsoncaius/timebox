@@ -1,5 +1,5 @@
 import type { TaskSubmissionStore } from './taskSubmissions'
-import { ApiHttpError, protocolHeaders } from '../../lib/api/client'
+import { ApiHttpError, apiResponse } from '../../lib/api/client'
 
 /** One reviewed Task, Subtask or Recurring Task Series in an immutable Task Proposal (ADR 0019). */
 export type TaskTargetKind = 'ordinary' | 'subtask' | 'occurrence' | 'session' | 'series'
@@ -85,9 +85,7 @@ export class TaskOutcomeUnknown extends Error {}
 async function taskRequest<T>(path: string, init: RequestInit = {}): Promise<T | null> {
   let response: Response
   try {
-    response = await fetch(`${import.meta.env.VITE_API_BASE_URL || '/api'}/assistant/${path}`, {
-      ...init, signal: AbortSignal.timeout(30000), headers: { 'Content-Type': 'application/json', ...protocolHeaders() },
-    })
+    response = await apiResponse(`/assistant/${path}`, init, 30_000)
   } catch (error) { throw new TaskOutcomeUnknown('Cannot reach Timebox. Check your connection, then check the result.', { cause: error }) }
   let data: Record<string, unknown> = {}
   try { data = await response.json() } catch { /* An empty or non-JSON body is handled below. */ }

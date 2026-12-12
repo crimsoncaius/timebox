@@ -4,7 +4,7 @@ import { getActivityRepository } from '../features/activity/activityRepository'
 import { CurrentActivityControl } from '../features/activity/CurrentActivityControl'
 import { QuickTrackingControl } from '../features/activity/QuickTrackingControl'
 import { api } from '../lib/api'
-import { multiUser, plannerKey } from '../lib/plannerSession'
+import { plannerKey } from '../lib/plannerSession'
 import { calendarIsoDateInTimeZone } from '../lib/time'
 import { ThemeToggle } from './ThemeToggle'
 
@@ -12,7 +12,7 @@ const destinations = [
   { label: 'Day', icon: 'calendar_today', to: '/' },
   { label: 'Chronicle', icon: 'history', to: '/history' },
   { label: 'Battle Plan', icon: 'view_kanban', to: '/battle-plan' },
-  ...multiUser ? [] : [{ label: 'Assistant', icon: 'auto_awesome', to: '/assistant' }],
+  { label: 'Assistant', icon: 'auto_awesome', to: '/assistant' },
   { label: 'Trends', icon: 'monitoring', to: '/history?view=trends' },
   { label: 'Habits', icon: 'fact_check', to: '/habits' },
   { label: 'Recurring Tasks', icon: 'repeat', to: '/battle-plan?view=recurring' },
@@ -124,8 +124,8 @@ export function Layout({ children, mainClassName }: { children: ReactNode; mainC
         <span className="mr-auto hidden font-headline text-xl font-light tracking-tighter sm:inline lg:hidden">Timebox</span>
         <CurrentActivityControl />
         <div className="ml-auto flex shrink-0 items-center sm:gap-2">
-          {!multiUser && <QuickTrackingControl />}
-          {!multiUser && <button className={iconButton} aria-label="Ask Assistant" title="Ask Assistant (Ctrl/⌘ K)" onClick={() => window.dispatchEvent(new Event('timebox:assistant-open'))}><Icon name="auto_awesome" /></button>}
+          <QuickTrackingControl />
+          <button className={iconButton} aria-label="Ask Assistant" title="Ask Assistant (Ctrl/⌘ K)" onClick={() => window.dispatchEvent(new Event('timebox:assistant-open'))}><Icon name="auto_awesome" /></button>
           <NavLink to="/settings" aria-label="Settings" className="flex min-h-11 min-w-11 items-center justify-center gap-2 rounded-full text-sm hover:bg-surface-container-low sm:px-3 dark:hover:bg-dark-surface-container"><Icon name="settings" /><span className="hidden sm:inline">Settings</span></NavLink>
           <ThemeToggle />
         </div>

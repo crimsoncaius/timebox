@@ -1,5 +1,9 @@
 package com.timebox.android.ui.assistant
 
+import com.timebox.android.auth.AccountBearer
+import com.timebox.android.auth.AccountLease
+import com.timebox.android.data.AppSettings
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
@@ -11,6 +15,13 @@ import java.util.UUID
 
 private fun fixture(name: String) = Json.parseToJsonElement(AssistantTasksTest::class.java.getResource("/assistant-tasks.json")!!.readText()).jsonObject.getValue(name).jsonObject
 private fun JsonObject.changed(vararg values: Pair<String, JsonElement>) = JsonObject(this + values)
+
+internal fun assistantFixture(port: Int): HttpAssistantTransport {
+    val url = "http://127.0.0.1:$port/"
+    val lease = AccountLease(UUID.randomUUID(), url.toHttpUrl(), AccountBearer("fixture-token", Long.MAX_VALUE),
+        { 0L }, { error("unexpected refresh") }, { error("unexpected denial") })
+    return HttpAssistantTransport(AppSettings(url, "fixture-key", null, "account"), accountClient = lease.client)
+}
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class AssistantTasksTest {
@@ -34,13 +45,16 @@ class AssistantTasksTest {
             }
         }
         try {
-            val api = HttpAssistantTransport(com.timebox.android.data.AppSettings("http://127.0.0.1:${server.localPort}/", "fixture-key", null))
+            val api = assistantFixture(server.localPort)
             assertEquals(fixture("full").text("proposal_id"), api.taskReview(fixture("full").text("proposal_id")).id)
             val operation = fixture("result").text("operation_id")
             assertEquals(operation, api.taskStatus(operation)!!.operationId)
             val captured = requests.get(5, java.util.concurrent.TimeUnit.SECONDS)
             assertTrue(captured[0].startsWith("GET /assistant/task-proposals/"))
-            assertTrue(captured[0].contains("X-API-Key: fixture-key"))
+            captured.forEach {
+                assertTrue(it.contains("Authorization: Bearer fixture-token"))
+                assertFalse(it.contains("X-API-Key", ignoreCase = true))
+            }
             assertTrue(captured[0].contains("X-Timebox-Protocol: activity-online-v1"))
             assertTrue(captured[1].startsWith("POST /assistant/task-operations/status"))
             assertTrue(captured[1].contains(operation))

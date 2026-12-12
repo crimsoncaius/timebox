@@ -9,7 +9,6 @@ from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import or_, select
-from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.time import as_utc, today_in_tz, utc_now
@@ -21,6 +20,7 @@ from app.models.task_type import TaskType
 from app.models.time_block import BlockLane, TimeBlock
 from app.services.activity_service import reporting_settings
 from app.services.assistant_calendar import connection_facts, provenance
+from app.services.assistant_db import assistant_session
 
 TEXT_LIMIT = 2000
 
@@ -87,7 +87,7 @@ class ReadActivityArgs(BaseModel):
 def read_activity(args: ReadActivityArgs) -> dict:
     """Read stored blocks only; the same captured instant bounds every running block."""
     now = utc_now()
-    with Session(get_engine(), autoflush=False) as db:
+    with assistant_session(get_engine(), autoflush=False) as db:
         zone = reporting_settings(db, get_settings()).app_timezone
         today = now.astimezone(ZoneInfo(zone)).date()
         try:
@@ -156,12 +156,12 @@ def read_activity(args: ReadActivityArgs) -> dict:
 
 
 def reporting_timezone() -> str:
-    with Session(get_engine(), autoflush=False) as db:
+    with assistant_session(get_engine(), autoflush=False) as db:
         return reporting_settings(db, get_settings()).app_timezone
 
 
 def read_today_plan() -> dict:
-    with Session(get_engine(), autoflush=False) as db:
+    with assistant_session(get_engine(), autoflush=False) as db:
         settings = reporting_settings(db, get_settings())
         today = today_in_tz(settings.app_timezone)
         from app.services import planned_intervals

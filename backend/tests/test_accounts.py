@@ -43,7 +43,7 @@ def user(monkeypatch):
 def identity(user):
     from uuid import UUID
 
-    return GoogleIdentity.from_authenticated_user(user, UUID(user["id"]))
+    return replace(GoogleIdentity.from_authenticated_user(user, UUID(user["id"])), authenticated_at=NOW)
 
 
 def invite(issued_at=NOW):
@@ -140,7 +140,7 @@ def test_concurrent_redemption(identity, same_identity):
             except AccessDenied:
                 return None
 
-    other = identity if same_identity else GoogleIdentity(uuid4(), "two", EMAIL)
+    other = identity if same_identity else GoogleIdentity(uuid4(), "two", EMAIL, NOW)
     with ThreadPoolExecutor(max_workers=2) as workers:
         results = list(workers.map(redeem, [identity, other]))
     initialize.assert_called_once()

@@ -9,9 +9,12 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import os
+import secrets
 
 import time_machine
 import uvicorn
+from fastapi import Header, HTTPException
 
 
 def main() -> None:
@@ -22,8 +25,16 @@ def main() -> None:
     if args.anchor.tzinfo is None:
         parser.error("--anchor needs a UTC offset")
     with time_machine.travel(args.anchor, tick=True):
+        from app.api.deps import require_api_key
         from app.main import app
 
+        expected = 'Bearer ' + os.environ['TIMEBOX_MCP_BENCHMARK_TOKEN']
+
+        def benchmark_auth(authorization: str = Header(default='')):
+            if not secrets.compare_digest(authorization, expected):
+                raise HTTPException(401)
+
+        app.dependency_overrides[require_api_key] = benchmark_auth
         uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="warning")
 
 

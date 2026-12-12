@@ -1,12 +1,11 @@
-import { plannerSession } from '../plannerSession'
+import { multiUser, plannerSession } from '../plannerSession'
 
 function apiPrefix(): string {
   return import.meta.env.VITE_API_BASE_URL || '/api'
 }
 
 export function protocolHeaders(): Record<string, string> {
-  const session = plannerSession()
-  if (session) return { 'X-Timebox-Protocol': 'activity-online-v1', Authorization: `Bearer ${session.accessToken()}` }
+  if (multiUser) return { 'X-Timebox-Protocol': 'activity-online-v1', Authorization: `Bearer ${plannerSession()!.accessToken()}` }
   const key = sessionStorage.getItem('timebox.api-key')
   return { 'X-Timebox-Protocol': 'activity-online-v1', ...(key ? { 'X-API-Key': key } : {}) }
 }
@@ -89,21 +88,27 @@ function parseApiErrorBody(text: string): string {
   return trimmed
 }
 
-async function request(path: string, init?: RequestInit): Promise<Response> {
+export async function apiResponse(path: string, init?: RequestInit, timeoutMs = DEFAULT_FETCH_TIMEOUT_MS): Promise<Response> {
   const session = plannerSession()
-  const timeout = mergeSignals(session?.signal, timeoutSignal(DEFAULT_FETCH_TIMEOUT_MS))
+  const timeout = mergeSignals(session?.signal, timeoutSignal(timeoutMs))
+  const headers = protocolHeaders()
+  const response = await fetch(`${apiPrefix()}${path}`, {
+    ...init,
+    ...(session && { redirect: 'error', cache: 'no-store' }),
+    signal: mergeSignals(init?.signal, timeout),
+    headers: { 'Content-Type': 'application/json', ...init?.headers, ...headers },
+  })
+  session?.signal.throwIfAborted()
+  if (session && (response.status === 401 || response.status === 403) && headers.Authorization === `Bearer ${session.accessToken()}`) {
+    session.recheck()
+  }
+  return response
+}
+
+async function request(path: string, init?: RequestInit, timeoutMs?: number): Promise<Response> {
   let res: Response
   try {
-    res = await fetch(`${apiPrefix()}${path}`, {
-      ...init,
-      ...(session && { redirect: 'error' }),
-      signal: mergeSignals(init?.signal, timeout),
-      headers: {
-        'Content-Type': 'application/json',
-        ...protocolHeaders(),
-        ...init?.headers,
-      },
-    })
+    res = await apiResponse(path, init, timeoutMs)
   } catch (e) {
     if (isAbortError(e)) {
       throw new Error(
@@ -114,7 +119,6 @@ async function request(path: string, init?: RequestInit): Promise<Response> {
     throw e
   }
   if (!res.ok) {
-    if (session && (res.status === 401 || res.status === 403)) void session.signOut()
     const text = await res.text()
     throw new ApiHttpError(res.status, parseApiErrorBody(text || res.statusText))
   }
@@ -127,4 +131,8 @@ export async function fetchJson<T>(path: string, init?: RequestInit): Promise<T>
 
 export async function fetchVoid(path: string, init?: RequestInit): Promise<void> {
   await request(path, init)
+}
+
+export async function fetchExport(): Promise<Blob> {
+  return (await request('/account/export', undefined, 120_000)).blob()
 }

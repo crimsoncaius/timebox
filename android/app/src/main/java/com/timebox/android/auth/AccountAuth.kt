@@ -20,6 +20,7 @@ internal sealed interface AccountAuthState {
     data class Checking(override val lease: AccountLease? = null) : AccountAuthState
     data class SignedOut(val message: String? = null) : AccountAuthState
     data object WaitingForBrowser : AccountAuthState
+    data object PendingDeletion : AccountAuthState
     data class Retry(val message: String, override val lease: AccountLease?) : AccountAuthState
     data class Active(override val lease: AccountLease) : AccountAuthState
 }
@@ -170,6 +171,20 @@ internal class AccountAuth(
         scope.launch(io) { discard(run, "No browser is available for Google sign-in.") }
     }
 
+    fun recover() {
+        val (run, grant) = synchronized(lock) {
+            if (state.value != AccountAuthState.PendingDeletion) return
+            mutableState.value = AccountAuthState.Checking()
+            current to checkNotNull(current.grant)
+        }
+        scope.launch(io) {
+            perform(run) {
+                http.recover(run.calls, grant)
+                admit(run, grant)
+            }
+        }
+    }
+
     fun signOut() {
         val (clearing, token) = synchronized(lock) {
             val accessToken = current.grant?.bearer?.token
@@ -274,7 +289,11 @@ internal class AccountAuth(
         val failure = (error as? AccountAuthException)?.failure ?: AccountAuthFailure.UNAVAILABLE
         synchronized(lock) {
             if (run === current) {
-                if (failure.discard || run.credential == null) {
+                if (failure == AccountAuthFailure.PENDING_DELETION) {
+                    run.lease?.close()
+                    run.lease = null
+                    mutableState.value = AccountAuthState.PendingDeletion
+                } else if (failure.discard || run.credential == null) {
                     discard(run, failure.text)
                 } else {
                     run.lease?.pause()

@@ -1,4 +1,4 @@
-import { plannerKey } from '../../lib/plannerSession'
+import { plannerKey, plannerSession } from '../../lib/plannerSession'
 import { getActivityRepository } from '../activity/activityRepository'
 import { affectsTracking, taskApi, TaskOutcomeUnknown, type TaskOperationResult, type TaskProposal } from './taskProposals'
 
@@ -25,6 +25,16 @@ export class TaskProposalRejected extends Error {
 
 const terminalStatuses = new Set(['cancelled', 'expired', 'stale', 'replaced', 'invalid'])
 const storageKey = plannerKey(`timebox.assistant.task-submissions.v1:${import.meta.env.VITE_API_BASE_URL ?? '/api'}`)
+const session = plannerSession()
+session?.signal.addEventListener('abort', () => {
+  try {
+    const records: TaskSubmission[] = JSON.parse(localStorage.getItem(storageKey) ?? '[]')
+    const pending = records.filter(record => !record.resolved)
+    for (const record of pending) delete record.result
+    if (pending.length) localStorage.setItem(storageKey, JSON.stringify(pending))
+    else localStorage.removeItem(storageKey)
+  } catch { localStorage.removeItem(storageKey) }
+}, { once: true })
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 
 /**
@@ -49,6 +59,7 @@ export class TaskSubmissionStore {
     try { const value = JSON.parse(this.storage.getItem(storageKey) ?? '[]'); return Array.isArray(value) ? value : [] } catch { return [] }
   }
   private write(records: TaskSubmission[]) {
+    session?.signal.throwIfAborted()
     try { this.storage.setItem(storageKey, JSON.stringify(records)) } catch { throw new Error('Browser storage failed. Nothing was submitted.') }
     this.cache = records
     this.listeners.forEach(listener => listener())

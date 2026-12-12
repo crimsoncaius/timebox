@@ -5,7 +5,6 @@ import { TaskSubmissionStore } from './taskSubmissions'
 
 const activity = vi.hoisted(() => ({ state: { pending: false }, refresh: vi.fn(async () => {}) }))
 vi.mock('../activity/activityRepository', () => ({ getActivityRepository: () => activity }))
-vi.mock('../../lib/api/client', async original => ({ ...await original<object>(), protocolHeaders: () => ({ 'X-Timebox-Protocol': 'activity-online-v1' }) }))
 
 type Handler = (body: Record<string, unknown>) => Response | Promise<Response>
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status })

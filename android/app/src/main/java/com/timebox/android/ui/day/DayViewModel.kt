@@ -206,12 +206,12 @@ class DayViewModel(
      */
     fun openToday() {
         launchScope.launch {
-            repository.getDaySummary(_state.value.date).fold(
-                onSuccess = { summary ->
+            repository.reportingToday(_state.value.date).fold(
+                onSuccess = { today ->
                     todayResolved = true
-                    _state.update { it.copy(today = summary.today) }
-                    if (_state.value.date == summary.today) load(summary.today)
-                    goToDate(summary.today, scrollToNow = true)
+                    _state.update { it.copy(today = today) }
+                    if (_state.value.date == today) load(today)
+                    goToDate(today, scrollToNow = true)
                 },
                 onFailure = { error -> _state.update { it.copy(message = error.apiError.message) } },
             )
@@ -229,7 +229,7 @@ class DayViewModel(
         }
         launchScope.launch {
             runCatching { repository.getActivity() }
-            val today = repository.getDaySummary(_state.value.date).getOrNull()?.today
+            val today = repository.reportingToday(_state.value.date).getOrNull()
             todayResolved = today != null
             if (today != null) _state.update { it.copy(today = today) }
             load(today ?: _state.value.date)

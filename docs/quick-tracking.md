@@ -24,11 +24,13 @@ default. Android's default service may process audio and vocabulary online. With
 no network, Timebox prefers an installed on-device recognizer where available.
 Transcription alone does not make command interpretation work offline.
 
-On single-user Android 13+ devices, **Settings → Quick tracking → Cloud
+On Android 13+ devices, **Settings → Quick tracking → Cloud
 transcription** opts in to English transcription through your Timebox server.
-Configure `API_KEY` and `OPENROUTER_API_KEY` on the backend, then save the HTTPS
-server address and **Timebox** API key on Android. Never enter the OpenRouter key
-on the phone. The authenticated `POST /assistant/transcribe` route sends audio
+Configure `OPENROUTER_API_KEY` on the backend only. Account builds use the
+signed-in planner's bearer session, not a shared key. A recording cannot move
+to another session. Only legacy single-user builds also require `API_KEY` on
+the backend and the HTTPS server address and **Timebox** key on Android.
+The authenticated `POST /assistant/transcribe` route sends audio
 and hints to Microsoft MAI-Transcribe 2.5 via OpenRouter. This may incur charges. It requests
 providers that deny data collection, not a guarantee of zero retention.
 
@@ -45,7 +47,8 @@ Timebox suggests built-in terms such as “Timebox” and “Battle Plan” on A
 13+. **Personal voice hints** optionally adds recent activity names, Task Types,
 linked task titles and, for dock commands, visible task or Habit titles. Up to
 40 terms go to the selected services, never notes or descriptions. Both switches
-default off and reset on server or key changes. Enabling cloud transcription
+default off. In account builds they reset when the app process restarts or the
+planner session changes. In legacy builds they reset on server or key changes. Enabling cloud transcription
 resets personal hints so you can opt in again for the new recipient.
 
 For Android's up to five alternatives, the first transcript wins unless a close-scoring alternative joins

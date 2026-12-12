@@ -48,6 +48,7 @@ def test_fixed_profiles_keep_separate_identities_for_one_run(dev_client):
         assert response.status_code == 200
         account = response.json()
         assert account["email"] == f"{profile}@example.invalid"
+        assert account.pop("authenticated_at")
         assert account == identities.setdefault(profile, account)
     assert len({account["supabase_id"] for account in identities.values()}) == 3
 

@@ -7,7 +7,7 @@ import { AssistantTranscript } from './AssistantTranscript'
 import { ids, taskProposalPayload } from './taskFixtures'
 import { MarkdownAnswer } from './MarkdownAnswer'
 
-vi.mock('../../lib/api/client', () => ({ fetchJson: vi.fn(), fetchVoid: vi.fn(), protocolHeaders: () => ({}) }))
+vi.mock('../../lib/api/client', async original => ({ ...await original<object>(), fetchJson: vi.fn(), fetchVoid: vi.fn() }))
 
 type Frame = [kind: string, data?: Record<string, unknown>]
 const frame = (runId: string, sequence: number, [kind, data]: Frame, line = '\n') =>

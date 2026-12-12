@@ -10,7 +10,6 @@ from uuid import UUID
 
 from fastapi import HTTPException
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.db.session import get_engine
@@ -20,6 +19,7 @@ from app.models.time_block import TimeBlock
 from app.schemas.activity import ActivityCommand
 from app.schemas.time_block import ActualBlockRead
 from app.services import activity_service
+from app.services.assistant_db import assistant_session
 from app.services.change_history import capture
 
 
@@ -30,7 +30,7 @@ def instant(value):
 
 
 def configure(run_id, mode):
-    with Session(get_engine()) as db:
+    with assistant_session(get_engine()) as db:
         row = db.scalar(select(AssistantAttempt).where(AssistantAttempt.run_id == run_id))
         row.tracking_mode = mode
         db.commit()
@@ -78,7 +78,7 @@ def _command(db, state, *, kind, operation_id, at, target=None, **fields):
 def execute_run(run_id):
     """Only explicitly opted-in, completed Tracking Proposals can execute here."""
     try:
-        with Session(get_engine()) as db:
+        with assistant_session(get_engine()) as db:
             state = activity_service._lock(db)
             attempt = db.scalar(select(AssistantAttempt).where(AssistantAttempt.run_id == run_id))
             if not attempt or attempt.tracking_mode != "review_later" or attempt.status != "completed":
@@ -130,7 +130,7 @@ def execute_run(run_id):
             db.commit()
             return result
     except ValueError as error:
-        with Session(get_engine()) as db:
+        with assistant_session(get_engine()) as db:
             activity_service._lock(db)
             attempt = db.scalar(select(AssistantAttempt).where(AssistantAttempt.run_id == run_id))
             if attempt and attempt.tracking_result:
@@ -143,7 +143,7 @@ def execute_run(run_id):
 
 
 def result(run_id):
-    with Session(get_engine()) as db:
+    with assistant_session(get_engine()) as db:
         row = db.scalar(select(AssistantAttempt).where(AssistantAttempt.run_id == run_id))
         if not row:
             raise HTTPException(404, "Response not found")
@@ -152,7 +152,7 @@ def result(run_id):
 
 
 def listing(before=None, reviewed=False):
-    with Session(get_engine()) as db:
+    with assistant_session(get_engine()) as db:
         state = activity_service._lock(db)
         query = select(AssistantTrackingReview).where(AssistantTrackingReview.reviewed_at.is_not(None) if reviewed else AssistantTrackingReview.reviewed_at.is_(None))
         if before:
@@ -167,7 +167,7 @@ def listing(before=None, reviewed=False):
 
 
 def acknowledge(items):
-    with Session(get_engine()) as db:
+    with assistant_session(get_engine()) as db:
         state = activity_service._lock(db)
         for item in items:
             row = db.get(AssistantTrackingReview, item["id"])
@@ -180,7 +180,7 @@ def acknowledge(items):
 
 
 def correct(review_id, body):
-    with Session(get_engine()) as db:
+    with assistant_session(get_engine()) as db:
         state = activity_service._lock(db)
         row = db.get(AssistantTrackingReview, review_id)
         if not row:

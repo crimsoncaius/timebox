@@ -15,10 +15,10 @@ import httpx
 from sqlalchemy import create_engine, text
 
 from scripts.mcp_benchmark.clock import BENCHMARK_DIR, Anchor, resolve
-from scripts.mcp_benchmark.services import database_url
+from scripts.mcp_benchmark.services import BENCHMARK_TOKEN, database_url
 
 FIXTURE = BENCHMARK_DIR / "fixture.json"
-HEADERS = {"X-Timebox-Protocol": "activity-online-v1"}
+HEADERS = {"X-Timebox-Protocol": "activity-online-v1", "Authorization": f"Bearer {BENCHMARK_TOKEN}"}
 
 
 def load_fixture(path: Path = FIXTURE) -> dict:

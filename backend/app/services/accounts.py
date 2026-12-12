@@ -5,12 +5,12 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from uuid import UUID
 
-from sqlalchemy import Connection, Engine, event, or_, select, text
+from sqlalchemy import Connection, Engine, Row, event, or_, select, text
 from sqlalchemy.orm import Session
 
 from app.core.time import as_utc, get_zone, utc_now
 from app.db.ownership import PLANNER_ISOLATED
-from app.models.account import Account, Invitation
+from app.models.account import Account, Invitation, SecurityEvent
 from app.models.activity import ActivityState
 from app.services.task_type_service import get_or_create_unspecified
 
@@ -33,6 +33,7 @@ class GoogleIdentity:
     supabase_id: UUID
     subject: str
     email: str
+    authenticated_at: dt.datetime | None = None
 
     @classmethod
     def from_authenticated_user(cls, user: dict, token_subject: UUID) -> GoogleIdentity:
@@ -59,6 +60,35 @@ class GoogleIdentity:
         if email != normalize_email(user.get("email")) or not user.get("email_confirmed_at"):
             raise AccessDenied
         return cls(token_subject, subject, email)
+
+
+def check_session(account: Account | Row, identity: GoogleIdentity) -> None:
+    for cutoff in (account.revoked_at, account.interactive_revoked_at):
+        if cutoff and (identity.authenticated_at is None or identity.authenticated_at <= as_utc(cutoff)):
+            raise AccessDenied
+
+
+def active_owner(db: Connection | Session, identity: GoogleIdentity) -> UUID:
+    account = db.execute(
+        select(Account.id, Account.revoked_at, Account.interactive_revoked_at).where(
+            Account.supabase_id == identity.supabase_id,
+            Account.google_subject == identity.subject,
+            Account.status == "active",
+        )
+    ).one_or_none()
+    if not account:
+        raise AccessDenied
+    check_session(account, identity)
+    return account.id
+
+
+def record_sign_in(db: Session, account: Account, identity: GoogleIdentity) -> None:
+    when = identity.authenticated_at
+    if when and (not account.last_sign_in_at or when > as_utc(account.last_sign_in_at)):
+        account.last_sign_in_at = when
+        db.add(
+            SecurityEvent(action="sign_in", actor_id=account.id, account_id=account.id, occurred_at=utc_now())
+        )
 
 
 def bind_planner(connection: Connection, account_id: UUID) -> None:
@@ -95,6 +125,12 @@ def initialize_planner(db: Session, account_id: UUID, detected_zone: str) -> Non
     get_or_create_unspecified(db)
 
 
+def current_invitation(invitation: Invitation | None, now: dt.datetime) -> bool:
+    return invitation is not None and dt.timedelta() <= now - as_utc(invitation.issued_at) < dt.timedelta(
+        days=30
+    )
+
+
 def sign_in(
     db: Session,
     identity: GoogleIdentity,
@@ -124,25 +160,33 @@ def sign_in(
                 or account.google_subject != identity.subject
             ):
                 raise AccessDenied
+            check_session(account, identity)
+            record_sign_in(db, account, identity)
             account.email = identity.email
             if invitation is not None:
                 db.delete(invitation)
             return account.id
 
         now = utc_now()
-        if invitation is None or not dt.timedelta() <= now - as_utc(invitation.issued_at) < dt.timedelta(
-            days=30
-        ):
+        if not current_invitation(invitation, now):
             raise AccessDenied
         get_zone(detected_zone)
+        cutoff = as_utc(invitation.issued_at) - dt.timedelta(microseconds=1)
+        if identity.authenticated_at is None or identity.authenticated_at <= cutoff:
+            raise AccessDenied
         account = Account(
             supabase_id=identity.supabase_id,
             google_subject=identity.subject,
             email=identity.email,
             created_at=now,
+            interactive_revoked_at=cutoff,
         )
         db.add(account)
         db.delete(invitation)
         db.flush()
+        record_sign_in(db, account, identity)
+        db.add(
+            SecurityEvent(action="registered", actor_id=account.id, account_id=account.id, occurred_at=now)
+        )
         initialize(db, account.id, detected_zone)
         return account.id

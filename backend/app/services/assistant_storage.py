@@ -8,13 +8,13 @@ from fastapi import HTTPException
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from sqlalchemy import String, cast, func, or_, select, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
-from sqlalchemy.orm import Session
 
 from app.core.time import as_utc
 from app.db.session import get_engine
 from app.models.assistant import AssistantAttempt, AssistantConversation
 from app.models.assistant_domain import AssistantDomainProposal
 from app.services import assistant_runs
+from app.services.assistant_db import assistant_session
 from app.services.assistant_limits import MAX_CONTEXT_EXCHANGES
 from app.services.assistant_presentation import text_schedule
 from app.services.assistant_tracking import replay_proposal
@@ -32,7 +32,7 @@ def write_session(*conversation_ids):
 
 
 def conversation_of(run_id):
-    with Session(get_engine()) as db:
+    with assistant_session(get_engine()) as db:
         return db.scalar(select(AssistantAttempt.conversation_id).where(AssistantAttempt.run_id == run_id))
 
 
@@ -47,7 +47,7 @@ def latest_conversation(db, *, lock=False):
 
 
 def current_id():
-    with Session(get_engine()) as db:
+    with assistant_session(get_engine()) as db:
         row = latest_conversation(db)
         return row.id if row else None
 
@@ -86,7 +86,7 @@ def create(key, capabilities, previous_conversation_id=None):
 
 def load(key):
     try:
-        with Session(get_engine()) as db:
+        with assistant_session(get_engine()) as db:
             row = db.get(AssistantConversation, key)
             if row is None or row.closed_at is not None:
                 raise HTTPException(410, "Conversation closed. Start a new conversation.")
@@ -108,7 +108,7 @@ def load(key):
 
 
 def recent_habit_reviews(key, now):
-    with Session(get_engine()) as db:
+    with assistant_session(get_engine()) as db:
         rows = db.scalars(select(AssistantDomainProposal).join(
             AssistantAttempt, AssistantAttempt.run_id == AssistantDomainProposal.run_id,
         ).where(

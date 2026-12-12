@@ -1,8 +1,8 @@
 package com.timebox.android.ui.assistant
 
 import androidx.compose.runtime.*
-import androidx.compose.ui.platform.LocalContext
-import com.timebox.android.TimeboxApplication
+import com.timebox.android.ui.plannerActivityRepository
+import com.timebox.android.ui.plannerTrackingHandoff
 import com.timebox.android.data.ActivityRepository
 import com.timebox.android.data.activityIdentityText
 import com.timebox.android.data.parseActivityInstant
@@ -137,16 +137,17 @@ class ProposalTracking internal constructor(
 /** Null where Activity Tracking is unavailable, such as isolated screen tests. */
 @Composable
 internal fun rememberProposalTracking(controller: AssistantController, state: AssistantState, onOpenDay: (LocalDate) -> Unit): ProposalTracking? {
-    val app = LocalContext.current.applicationContext as? TimeboxApplication ?: return null
+    val handoff = plannerTrackingHandoff() ?: return null
+    val repository = plannerActivityRepository()
     val scope = rememberCoroutineScope()
     val open by rememberUpdatedState(onOpenDay)
-    val tracking = remember(controller) { ProposalTracking(controller, app.activityRepository, app.trackingHandoff, { open(it) }, scope) }
+    val tracking = remember(controller) { ProposalTracking(controller, repository, handoff, { open(it) }, scope) }
     val cards = state.exchanges.any { it.proposal != null }
     LaunchedEffect(cards) {
         if (!cards) return@LaunchedEffect
         // Cards are live: elapsed time ticks and the impact follows tracking changes made elsewhere.
-        launch { while (true) { tracking.now = app.activityRepository.now(); delay(1000) } }
-        launch { while (true) { withContext(Dispatchers.IO) { app.activityRepository.refresh() }; delay(15_000) } }
+        launch { while (true) { tracking.now = repository.now(); delay(1000) } }
+        launch { while (true) { withContext(Dispatchers.IO) { repository.refresh() }; delay(15_000) } }
     }
     return tracking
 }

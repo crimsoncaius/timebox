@@ -157,6 +157,7 @@ private fun SignInForm(
         is AccountAuthState.SignedOut -> state.message ?: signInPrompt
         is AccountAuthState.Retry -> state.message
         AccountAuthState.WaitingForBrowser -> "Finish signing in with Google in your browser."
+        AccountAuthState.PendingDeletion -> com.timebox.android.auth.AccountAuthFailure.PENDING_DELETION.text
         else -> "Checking your session…"
     }
     val messageColor = when {
@@ -212,9 +213,10 @@ private fun SignInForm(
                     Spacer(Modifier.height(if (compact) 18.dp else 22.dp))
                     SignInActions(auth, onSignIn)
                 }
-                is AccountAuthState.Retry -> {
+                is AccountAuthState.Retry, AccountAuthState.PendingDeletion -> {
                     Spacer(Modifier.height(if (compact) 18.dp else 22.dp))
-                    SignInButton("Retry", auth::retry)
+                    if (state == AccountAuthState.PendingDeletion) SignInButton("Recover account", auth::recover)
+                    else SignInButton("Retry", auth::retry)
                     TextButton(
                         onClick = auth::signOut,
                         modifier = Modifier.padding(top = 8.dp),

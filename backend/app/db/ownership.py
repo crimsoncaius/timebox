@@ -36,7 +36,18 @@ PLANNER_TABLES = (
     "time_goals",
 )
 
+OWNER_POLICY = "(account_id = (NULLIF(current_setting('timebox.account_id'::text, true), ''::text))::uuid)"
 PLANNER_ISOLATED = text("""
-    (SELECT bool_and(row_security_active(name::regclass))
-     FROM unnest(CAST(:tables AS text[])) AS inventory(name))
-""").bindparams(tables=list(PLANNER_TABLES))
+    (SELECT count(*) = :expected AND bool_and(
+        row_security_active(relation.oid) AND relation.relforcerowsecurity
+        AND NOT pg_has_role(relation.relowner, 'MEMBER')
+        AND relation.oid = to_regclass(inventory.name)
+        AND (SELECT count(*) = 1 AND bool_and(
+            polname = 'planner_owner' AND polcmd = '*' AND polpermissive
+            AND pg_get_expr(polqual, polrelid) IS NOT DISTINCT FROM :policy
+            AND pg_get_expr(polwithcheck, polrelid) IS NOT DISTINCT FROM :policy
+        ) FROM pg_policy WHERE polrelid = relation.oid))
+     FROM unnest(CAST(:tables AS text[])) AS inventory(name)
+     JOIN pg_class relation ON relation.relname = inventory.name
+        AND relation.relnamespace = 'public'::regnamespace)
+""").bindparams(tables=list(PLANNER_TABLES), expected=len(PLANNER_TABLES), policy=OWNER_POLICY)

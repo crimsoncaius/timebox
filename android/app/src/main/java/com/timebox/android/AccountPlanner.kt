@@ -1,6 +1,5 @@
 package com.timebox.android
 
-import android.content.Context
 import androidx.compose.runtime.saveable.SaveableStateRegistry
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
@@ -11,6 +10,13 @@ import com.timebox.android.auth.AccountLease
 import com.timebox.android.data.AccountStorage
 import com.timebox.android.data.ActivityRepository
 import com.timebox.android.data.AppPreferences
+import com.timebox.android.data.AssistantTaskJournal
+import com.timebox.android.quicktracking.QuickTrackingController
+import com.timebox.android.quicktracking.QuickTrackingSpeech
+import com.timebox.android.quicktracking.VoiceAssistantRequest
+import com.timebox.android.ui.assistant.AssistantController
+import com.timebox.android.ui.assistant.AssistantConversationSelection
+import com.timebox.android.ui.assistant.HttpAssistantTransport
 import com.timebox.android.data.RepositoryActivityTransport
 import com.timebox.android.data.TimeboxRepository
 import com.timebox.android.ui.day.TrackingHandoff
@@ -26,10 +32,12 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-internal class AccountPlanner(context: Context, val lease: AccountLease) : ViewModelStoreOwner, AutoCloseable {
+internal class AccountPlanner(context: TimeboxApplication, val lease: AccountLease) : ViewModelStoreOwner, AutoCloseable {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     override val viewModelStore = ViewModelStore()
     private var savedUi: Map<String, List<Any?>>? = null
@@ -41,13 +49,40 @@ internal class AccountPlanner(context: Context, val lease: AccountLease) : ViewM
     }
 
     val storage = AccountStorage(context, "${BuildConfig.SUPABASE_PROJECT}:${BuildConfig.DEFAULT_BASE_URL}", lease.accountId)
-    val preferences = AppPreferences(context, SessionPreferences())
+    private val sessionPreferences = SessionPreferences()
+    val preferences = AppPreferences(context, sessionPreferences, storage.partition)
+    val voiceSettings get() = preferences.readSettings(sessionPreferences.data.value)
     val repository = TimeboxRepository(preferences, lease.client)
     val activityRepository = ActivityRepository(RepositoryActivityTransport(repository), storage.activity, retainSnapshot = false)
     val taskCompletion = TaskCompletion(RepositoryTaskCompletionTransport(repository))
     val readinessCoordinator = createReadyToPlanCoordinator(repository, scope)
     val undoLifecycle = UndoLifecycle(scope)
     val trackingHandoff = TrackingHandoff()
+    private val taskJournal = AssistantTaskJournal(storage.assistantTasks)
+    private val recovery = context.createTaskRecovery(scope, taskJournal, repository, activityRepository, readinessCoordinator) {
+        HttpAssistantTransport(repository.settings.first(), accountClient = lease.client)
+    }
+    val assistant = AssistantController(scope, recovery, object : AssistantConversationSelection {
+        private var selected: String? = null
+        override fun read(server: String) = selected
+        override fun write(server: String, conversation: String?) { selected = conversation }
+    }) { HttpAssistantTransport(repository.settings.first(), accountClient = lease.client) }
+    val assistantVoiceRequests = MutableStateFlow(emptyList<VoiceAssistantRequest>())
+    val reviewRequested = MutableStateFlow(false)
+    val quickTracking = QuickTrackingController(context, repository, activityRepository, storage.quickFailures) {
+        HttpAssistantTransport(it, accountClient = lease.client)
+    }
+    val quickSpeech = QuickTrackingSpeech(context, quickTracking, this)
+    init {
+        repository.assistantTaskJournal = taskJournal
+        activityRepository.taskRecoveryBlocked = { taskJournal.trackingBlocked(storage.partition) }
+        readinessCoordinator.taskRecoveryBlocked = { taskJournal.blocked(storage.partition, listOf(it)) }
+        scope.launch {
+            trackingHandoff.applied.collect { (proposal, record) -> assistant.proposalApplied(proposal, record, record.source) }
+        }
+        scope.launch { activityRepository.undoneOperations.collect(assistant::operationUndone) }
+        recovery.foreground()
+    }
     val focusController = FocusController(object : FocusStorage {
         override fun active() = false
         override fun wake() = true
@@ -56,6 +91,8 @@ internal class AccountPlanner(context: Context, val lease: AccountLease) : ViewM
 
     override fun close() {
         savedUi = null
+        quickSpeech.cancel()
+        quickTracking.close()
         scope.cancel()
         viewModelStore.clear()
         storage.close()

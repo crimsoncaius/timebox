@@ -15,12 +15,12 @@ from zoneinfo import ZoneInfo
 from langchain_core.messages import AIMessage, ToolMessage
 from pydantic import BaseModel, ConfigDict, Field, create_model, field_validator, model_validator
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.db.session import get_engine
 from app.models.task_type import TaskType
 from app.services.activity_service import reporting_settings
+from app.services.assistant_db import assistant_session
 
 EXPIRY = dt.timedelta(minutes=15)
 
@@ -107,7 +107,7 @@ class TrackingProposal(BaseModel):
 
 def tracking_context() -> dict:
     """Task Type Paths the model may choose from, and the Reporting Time Zone."""
-    with Session(get_engine(), autoflush=False) as db:
+    with assistant_session(get_engine(), autoflush=False) as db:
         zone = reporting_settings(db, get_settings()).app_timezone
         rows = db.execute(select(TaskType.id, TaskType.name).where(TaskType.is_merged.is_(False)).order_by(TaskType.name)).all()
     return {"reporting_timezone": zone,

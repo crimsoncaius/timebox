@@ -12,7 +12,6 @@ import httpx
 from pydantic import BaseModel, ConfigDict, StrictInt
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.time import as_utc
@@ -24,6 +23,7 @@ from app.models.assistant_domain import AssistantDomainProposal
 from app.models.battle_plan import RecurrenceOccurrence, Task
 from app.services import assistant_domain_proposals as domain
 from app.services.assistant_changes import transaction
+from app.services.assistant_db import assistant_session
 from app.services.assistant_limits import MAX_HABIT_CHANGES, TASK_ADMISSION_SECONDS
 from app.services.assistant_openai import URL
 from app.services.recurrence import habits
@@ -143,7 +143,7 @@ def _pending(db, conversation_id, now):
 def _context(screen, conversation_id, now, *, read_habits, correction):
     with (
         admission(get_engine(), timeout=TASK_ADMISSION_SECONDS) as connection,
-        Session(bind=connection, autoflush=False) as db,
+        assistant_session(connection, autoflush=False) as db,
     ):
         settings = domain.reporting(db)
         local = as_utc(now).astimezone(ZoneInfo(settings.app_timezone))

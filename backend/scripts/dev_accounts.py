@@ -1,6 +1,7 @@
 """Launch Timebox with synthetic accounts on loopback and a disposable database."""
 
-from dataclasses import dataclass
+import os
+from dataclasses import dataclass, replace
 from secrets import token_urlsafe
 from time import monotonic
 from typing import Annotated, Literal
@@ -8,7 +9,7 @@ from uuid import uuid4
 
 import sqlalchemy as sa
 import uvicorn
-from fastapi import Body, Depends, FastAPI, HTTPException, Response
+from fastapi import Body, Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
@@ -68,7 +69,10 @@ def install_dev_auth(app: FastAPI, profiles: dict[str, GoogleIdentity]) -> None:
             raise unauthorized()
         return pair
 
-    async def identity(pair: Annotated[TokenPair, Depends(session)]) -> GoogleIdentity:
+    async def identity(request: Request, credentials: Bearer):
+        if credentials and credentials.credentials.startswith("tbm_"):
+            return google_identity(request, credentials)
+        pair = await session(credentials)
         if pair.expires_at <= monotonic():
             raise unauthorized()
         return pair.identity
@@ -82,7 +86,7 @@ def install_dev_auth(app: FastAPI, profiles: dict[str, GoogleIdentity]) -> None:
             profile = payload.get("profile")
             if payload.keys() != {"profile"} or not isinstance(profile, str) or profile not in profiles:
                 return JSONResponse({"error_code": "unknown_profile"}, status_code=400)
-            account = profiles[profile]
+            account = replace(profiles[profile], authenticated_at=utc_now())
         elif grant_type == "refresh_token":
             refresh_token = payload.get("refresh_token")
             previous = next((pair for pair in sessions.values() if pair.refresh_token == refresh_token), None)
@@ -111,7 +115,7 @@ def install_dev_auth(app: FastAPI, profiles: dict[str, GoogleIdentity]) -> None:
         return Response(status_code=204)
 
 
-def prepare_database(admin: sa.Engine, runtime: sa.Engine, profiles: dict[str, GoogleIdentity]) -> None:
+def prepare_database(admin: sa.Engine, runtime: sa.Engine, profiles: dict[str, GoogleIdentity]):
     owner, provider = uuid4(), uuid4()
     with admin.begin() as connection:
         connection.execute(
@@ -136,14 +140,16 @@ def prepare_database(admin: sa.Engine, runtime: sa.Engine, profiles: dict[str, G
         if not tasks:
             continue
         with Session(runtime) as db:
-            account_id = sign_in(db, profiles[name], TIMEZONE)
+            account_id = sign_in(db, replace(profiles[name], authenticated_at=utc_now()), TIMEZONE)
         with planner_session(runtime, account_id) as db:
             task_ids = [create_task(db, task, settings).id for task in tasks]
             if name == "alice":
+                administrator = account_id
                 day = get_or_create_day(db, today_in_tz(TIMEZONE))
                 create_time_block(
                     db, day, PlannedBlockCreate(task_id=task_ids[0], start_minute=540, end_minute=600)
                 )
+    return administrator
 
 
 def main() -> None:
@@ -152,16 +158,18 @@ def main() -> None:
     settings.supabase_publishable_key = "sb_publishable_dev_accounts"
     settings.cors_origins = ""
     settings.cors_origin_regex = None
+    settings.google_client_id = settings.google_client_secret = None
+    settings.google_redirect_uri = settings.google_token_key = None
     settings.jev_api_key = None
     settings.openrouter_api_key = None
     settings.openai_api_key = None
     settings.subq_api_key = None
     profiles = fixture_profiles()
     with disposable_database() as (admin, runtime):
-        prepare_database(admin, runtime, profiles)
+        os.environ["TIMEBOX_ADMIN_ACCOUNT_ID"] = str(prepare_database(admin, runtime, profiles))
         settings.database_url = runtime.url.render_as_string(hide_password=False)
         get_engine.cache_clear()
-        app = create_app()
+        app = create_app(review=True)
         install_dev_auth(app, profiles)
         uvicorn.run(
             app,

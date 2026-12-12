@@ -3,7 +3,6 @@ import { BrowserCheckInHost } from './features/activity/BrowserCheckInHost'
 import { BrowserRouter, Navigate, Route, Routes, useLocation, useSearchParams } from 'react-router-dom'
 import { lazy, Suspense, useLayoutEffect } from 'react'
 import { HistoryPage } from './features/history/HistoryPage'
-import { multiUser } from './lib/plannerSession'
 import { HomeRedirect } from './features/home/HomeRedirect'
 import { SettingsPage } from './features/settings/SettingsPage'
 import { TaskTypesPage } from './features/task-types/TaskTypesPage'
@@ -38,7 +37,7 @@ export function AppRoutes() {
       <UndoFailureHost />
       <ActivitySwitchUndoHost />
       <ReminderWatcher />
-      <FocusHost><AppRouteContent />{!multiUser && <AssistantHost />}</FocusHost>
+      <FocusHost><AppRouteContent /><AssistantHost /></FocusHost>
     </ReadinessProvider>
   )
 }
@@ -48,11 +47,11 @@ function AppRouteContent() {
         <Route path="/" element={<HomeRedirect />} />
         <Route path="/day/:date" element={<TodayPage />} />
         <Route path="/history" element={<HistoryPage />} />
-        <Route path="/change-history" element={<ChangeHistoryPage plannerOnly={multiUser} />} />
+        <Route path="/change-history" element={<ChangeHistoryPage plannerOnly={false} />} />
         <Route path="/task-types" element={<TaskTypesPage />} />
         <Route path="/habits" element={<Suspense fallback={<p className="p-8">Loading Habits…</p>}><HabitsPage /></Suspense>} />
         <Route path="/time-goals" element={<Suspense fallback={<p className="p-8">Loading Time Goals…</p>}><TimeGoalsPage /></Suspense>} />
-        {!multiUser && <Route path="/assistant" element={null} />}
+        <Route path="/assistant" element={null} />
         <Route path="/battle-plan" element={<BattlePlanRoute />} />
         <Route path="/settings" element={<SettingsPage />} />
         <Route path="*" element={<Navigate to="/" replace />} />

@@ -25,6 +25,7 @@ data class AppSettings(
     val apiKey: String,
     /** null follows the system setting. */
     val darkTheme: Boolean?,
+    val accountPartition: String? = null,
     val cloudTranscription: Boolean = false,
     val personalSpeechHints: Boolean = false,
 ) {
@@ -65,7 +66,8 @@ enum class BattlePlanSort(val wire: String) {
 data class DayViewPreferences(val calendar: Boolean = true, val tracking: Boolean = true)
 enum class DayViewSection { Calendar, Tracking }
 
-class AppPreferences(context: Context, private val store: DataStore<Preferences> = context.dataStore) {
+class AppPreferences(context: Context, private val store: DataStore<Preferences> = context.dataStore,
+                     internal val accountPartition: String? = null) {
     private val deviceStore = context.dataStore
     private fun dayVisibilityKey(section: DayViewSection) = booleanPreferencesKey("day_show_${section.name.lowercase()}")
 
@@ -145,10 +147,13 @@ class AppPreferences(context: Context, private val store: DataStore<Preferences>
         deviceStore.edit { it[Keys.navigationShortcuts] = routes.joinToString(",") }
     }
 
-    val settings: Flow<AppSettings> = store.data.map { prefs ->
-        AppSettings(
-            baseUrl = prefs[Keys.baseUrl] ?: BuildConfig.DEFAULT_BASE_URL,
-            apiKey = prefs[Keys.apiKey].orEmpty(),
+    val settings: Flow<AppSettings> = store.data.map(::readSettings)
+
+    internal fun readSettings(prefs: Preferences): AppSettings {
+        return AppSettings(
+            baseUrl = if (BuildConfig.MULTI_USER) BuildConfig.DEFAULT_BASE_URL else prefs[Keys.baseUrl] ?: BuildConfig.DEFAULT_BASE_URL,
+            apiKey = if (BuildConfig.MULTI_USER) "" else prefs[Keys.apiKey].orEmpty(),
+            accountPartition = accountPartition,
             darkTheme = if (prefs[Keys.darkThemeSet] == true) prefs[Keys.darkTheme] else null,
             cloudTranscription = prefs[Keys.cloudTranscription] ?: false,
             personalSpeechHints = prefs[Keys.personalSpeechHints] ?: false,
@@ -201,6 +206,7 @@ class AppPreferences(context: Context, private val store: DataStore<Preferences>
     }
 
     suspend fun setConnection(baseUrl: String, apiKey: String) {
+        check(!BuildConfig.MULTI_USER)
         store.edit { prefs ->
             if ((prefs[Keys.baseUrl] ?: BuildConfig.DEFAULT_BASE_URL) != baseUrl.trim() ||
                 prefs[Keys.apiKey].orEmpty() != apiKey.trim()) {
@@ -209,6 +215,16 @@ class AppPreferences(context: Context, private val store: DataStore<Preferences>
             }
             prefs[Keys.baseUrl] = baseUrl.trim()
             prefs[Keys.apiKey] = apiKey.trim()
+        }
+    }
+
+    internal suspend fun clearLegacyConnection() {
+        check(BuildConfig.MULTI_USER)
+        deviceStore.edit { prefs ->
+            prefs.remove(Keys.baseUrl)
+            prefs.remove(Keys.apiKey)
+            prefs.remove(Keys.cloudTranscription)
+            prefs.remove(Keys.personalSpeechHints)
         }
     }
 

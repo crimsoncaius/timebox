@@ -82,6 +82,22 @@ class AccountStorageTest {
         assertEquals(privateDraft, storage().composerDraft.load())
     }
 
+    @Test fun assistantAndQuickRecoveryArePrivateToOneDeploymentAndAccount() {
+        val active = storage()
+        active.quickFailures.save("Private voice command")
+        active.assistantTasks.write("Private assistant operation")
+        assertTrue(files.values.none { it.decodeToString().contains("Private") })
+        listOf(storage(other), storage(deployment = "other")).forEach {
+            assertNull(it.quickFailures.load())
+            assertNull(it.assistantTasks.read())
+        }
+        active.close()
+        assertThrows(IllegalStateException::class.java) { active.quickFailures.save("stale") }
+        assertThrows(IllegalStateException::class.java) { active.assistantTasks.read() }
+        assertEquals("Private voice command", storage().quickFailures.load())
+        assertEquals("Private assistant operation", storage().assistantTasks.read())
+    }
+
     @Test fun closingStorageRevokesExistingHandlesAndRetainsTheOriginalDraft() {
         val signedIn = storage()
         val draft = signedIn.composerDraft

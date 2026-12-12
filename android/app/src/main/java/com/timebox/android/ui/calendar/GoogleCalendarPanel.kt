@@ -44,7 +44,7 @@ internal fun stamp(value: String?, zone: String): String = value?.let { runCatch
 fun GoogleCalendarPanel(date: String? = null, onChanged: () -> Unit = {}) {
     val context = LocalContext.current
     val app = context.applicationContext as? TimeboxApplication ?: return
-    val repository = app.repository
+    val repository = com.timebox.android.ui.LocalAccountPlanner.current?.repository ?: app.repository
     val scope = rememberCoroutineScope()
     val changed by rememberUpdatedState(onChanged)
     var state by remember(date) { mutableStateOf<JsonObject?>(null) }
@@ -131,7 +131,9 @@ fun GoogleCalendarPanel(date: String? = null, onChanged: () -> Unit = {}) {
             operation = "Opening Google…"; error = null
             try {
                 val result = repository.googleCalendarAction("connect", moves = true.takeIf { enableMoves })
-                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(result.s("url"))))
+                val consent = Uri.parse(checkNotNull(result.s("url")))
+                require(consent.scheme == "https" && consent.authority == "accounts.google.com")
+                context.startActivity(Intent(Intent.ACTION_VIEW, consent))
                 awaitingGoogle = true
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { error = calendarFailure(e) }
@@ -200,7 +202,7 @@ internal fun CalendarDialog(onDismiss: () -> Unit, content: @Composable ColumnSc
 @Composable
 private fun CalendarDetails(o: JsonObject, state: JsonObject, busy: Boolean, onAction: (JsonObject) -> Unit, onClose: () -> Unit) {
     val context = LocalContext.current
-    val repository = (context.applicationContext as TimeboxApplication).repository
+    val repository = com.timebox.android.ui.rememberRepository()
     val zone = state.s("timezone") ?: "UTC"
     val id = o.s("id")!!
     var note by remember(id) { mutableStateOf(o.s("note").orEmpty()) }

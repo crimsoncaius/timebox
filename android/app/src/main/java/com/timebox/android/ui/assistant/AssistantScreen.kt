@@ -33,6 +33,8 @@ import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import com.timebox.android.TimeboxApplication
+import com.timebox.android.ui.LocalAccountPlanner
+import com.timebox.android.ui.plannerActivityRepository
 import com.timebox.android.ui.theme.TimeboxTheme
 import java.time.LocalDate
 import kotlinx.coroutines.delay
@@ -41,7 +43,7 @@ import kotlinx.coroutines.flow.update
 
 @Composable
 fun AssistantScreen(
-    controller: AssistantController = (LocalContext.current.applicationContext as TimeboxApplication).assistant,
+    controller: AssistantController = LocalAccountPlanner.current?.assistant ?: (LocalContext.current.applicationContext as TimeboxApplication).assistant,
     onOpenTask: (Int) -> Unit = {},
     onOpenDay: (LocalDate) -> Unit = {},
     onOpenTrends: (LocalDate, LocalDate) -> Unit = { _, _ -> },
@@ -49,8 +51,10 @@ fun AssistantScreen(
     val state by controller.state.collectAsState()
     LaunchedEffect(controller) { controller.restoreConversation() }
     val application = LocalContext.current.applicationContext as TimeboxApplication
+    val activity = plannerActivityRepository()
+    val requests = LocalAccountPlanner.current?.assistantVoiceRequests ?: application.assistantVoiceRequests
     LaunchedEffect(state.planningChanges.filterValues { it.status == "applied" }.keys) {
-        if (state.planningChanges.values.any { it.status == "applied" }) application.activityRepository.refresh()
+        if (state.planningChanges.values.any { it.status == "applied" }) activity.refresh()
     }
     val recovery = controller.taskRecovery
     val recoveryState by (recovery?.state ?: remember { kotlinx.coroutines.flow.MutableStateFlow(TaskRecoveryState()) }).collectAsState()
@@ -72,7 +76,7 @@ fun AssistantScreen(
     val composerFocus = remember { FocusRequester() }
     val colors = TimeboxTheme.colors
     var follow by rememberSaveable { mutableStateOf(true) }
-    val voiceRequests by application.assistantVoiceRequests.collectAsState()
+    val voiceRequests by requests.collectAsState()
     val voiceRequest = voiceRequests.firstOrNull()
     LaunchedEffect(list) {
         snapshotFlow { list.isScrollInProgress to list.canScrollForward }.collect { (scrolling, more) ->
@@ -184,7 +188,7 @@ fun AssistantScreen(
         }
         state.historyError?.let { Text(it, Modifier.padding(horizontal = 20.dp), color = MaterialTheme.colorScheme.error) }
         if (voiceRequest != null && !state.canSendMessage) {
-            TextButton(onClick = { application.assistantVoiceRequests.update { it.drop(1) } }) { Text("Dismiss queued voice request") }
+            TextButton(onClick = { requests.update { it.drop(1) } }) { Text("Dismiss queued voice request") }
         }
         if (state.ended != null) Button(onClick = ::reset, modifier = Modifier.fillMaxWidth().padding(12.dp)) { Text("New conversation") }
         else if (state.historyLoading) Text("Loading conversation…", Modifier.padding(20.dp))

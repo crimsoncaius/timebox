@@ -24,6 +24,7 @@ from app.db.session import get_engine
 from app.models.battle_plan import Task
 from app.models.task_type import TaskType
 from app.models.time_block import BlockLane, TimeBlock
+from app.services.assistant_db import assistant_session
 from app.services.assistant_tracking import (
     EXPIRY,
     ProposeTrackingArgs,
@@ -462,7 +463,7 @@ def propose(args: ProposeTrackingV2Args, sent_at: dt.datetime, context: dict, db
     try:
         if db is not None:
             return _propose(args, sent_at, context, db)
-        with Session(get_engine(), autoflush=False) as session:
+        with assistant_session(get_engine(), autoflush=False) as session:
             return _propose(args, sent_at, context, session)
     except ProposalError as error:
         return {"error": str(error)}
@@ -575,7 +576,7 @@ def propose_change(args: ProposeActualBlockChangeArgs, sent_at: dt.datetime, con
     try:
         if db is not None:
             return _change(args, sent_at, context, db)
-        with Session(get_engine(), autoflush=False) as session:
+        with assistant_session(get_engine(), autoflush=False) as session:
             return _change(args, sent_at, context, session)
     except ProposalError as error:
         return {"error": str(error)}

@@ -12,6 +12,7 @@ from pydantic import Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core.config import get_settings
 from app.core.time import utc_now
 from app.db.activity_admission import admission
 from app.db.session import get_engine
@@ -25,11 +26,13 @@ from app.services import (
     google_calendar,
     google_calendar_move,
 )
+from app.services.assistant_db import assistant_session
 from app.services.assistant_limits import TASK_ADMISSION_SECONDS, TASK_PROPOSAL_SECONDS
 from app.services.assistant_task_operations import gate
 from app.services.assistant_tasks import Strict
 from app.services.change_history import assistant_group
 from app.services.google_calendar_source import GoogleUnavailable
+from app.services.reporting import reporting_settings
 
 CAPABILITY = "planning_proposal_v1"
 TOOL_NAME = "propose_planning_change"
@@ -85,7 +88,8 @@ def transaction():
     # Domain services may call Session.commit(). Joining an explicit outer
     # transaction keeps those flushes and the receipt in one commit.
     with admission(get_engine(), exclusive=True, timeout=TASK_ADMISSION_SECONDS) as connection:
-        with connection.begin():
+        with assistant_session(connection) as outer, outer.begin():
+            connection = outer.connection()
             if connection.dialect.name == "sqlite":
                 # sqlite3's legacy transaction mode does not issue BEGIN for
                 # SELECT or SAVEPOINT. The outer transaction must own both.
@@ -123,7 +127,7 @@ def propose(intent, conversation_id, run_id, anchor, zone):
 
 
 def validate_event(value, conversation_id, run_id):
-    with Session(get_engine()) as db:
+    with assistant_session(get_engine()) as db:
         row = db.get(AssistantChange, value["proposal_id"])
         if (row is None or row.run_id != run_id or row.proposal["conversation_id"] != conversation_id
                 or row.proposal != value):
@@ -197,7 +201,9 @@ def confirm(proposal_id, protocol, *, dismiss=False):
                 row.receipt = result(row, "stale", google_calendar_move.STALE)
                 return row.receipt
             expires = dt.datetime.fromisoformat(row.proposal["expires_at"])
-            state, message = google_calendar_move.confirm(db, review.guard, expires=expires)
+            state, message = google_calendar_move.confirm(
+                db, review.guard, settings=reporting_settings(db, get_settings()), expires=expires,
+            )
             receipt = result(row, state, message, utc_now().isoformat() if state == "applied" else None)
             if state != "pending":
                 row.receipt = receipt
@@ -229,7 +235,7 @@ def confirm(proposal_id, protocol, *, dismiss=False):
 
 
 def recent_outcomes(conversation_id):
-    with Session(get_engine()) as db:
+    with assistant_session(get_engine()) as db:
         rows = db.scalars(select(AssistantChange).join(AssistantAttempt, AssistantChange.run_id == AssistantAttempt.run_id)
                           .where(AssistantAttempt.conversation_id == conversation_id, AssistantAttempt.status == "completed")
                           .order_by(AssistantAttempt.id.desc()).limit(5)).all()

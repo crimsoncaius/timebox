@@ -103,6 +103,11 @@ def synchronize(db, settings, now, google=None, additional=()):
     if not conn.credentials:
         return
     freeze(db, now)
+    result = fetch_events(settings, conn, occurrences(db), plans.zone_name(db), now, google, additional)
+    apply_events(db, conn, now, *result)
+
+
+def fetch_events(settings, conn, existing, zone, now, google=None, additional=()):
     own_reader = google is None
     google = google or reader(settings, conn)
     try:
@@ -111,8 +116,6 @@ def synchronize(db, settings, now, google=None, additional=()):
         selected = list(dict.fromkeys([*conn.data.get("selected", []), *additional]))
         if any(c not in available for c in selected):
             raise source.GoogleUnavailable("A selected calendar is unavailable. Plans are retained; retry or deselect it.")
-        existing = occurrences(db)
-        zone = plans.zone_name(db)
         horizon = plans.bounds(now.astimezone(ZoneInfo(zone)).date() + dt.timedelta(days=90), zone)[1]
         fetched = {}
         for calendar in selected:
@@ -132,13 +135,16 @@ def synchronize(db, settings, now, google=None, additional=()):
                     continue
                 known.add(copy["event_id"])
             fetched[calendar] = google.events(calendar, now, horizon, known)
-        # No mutation until every selected calendar and every page was fetched.
-        ingest(db, fetched, now)
-        conn.data = {**conn.data, "calendars": calendars, "last_success": now.isoformat(), "error": None}
-        reconcile(db, now)
+        return calendars, fetched
     finally:
         if own_reader:
             google.close()
+
+
+def apply_events(db, conn, now, calendars, fetched):
+    ingest(db, fetched, now)
+    conn.data = {**conn.data, "calendars": calendars, "last_success": now.isoformat(), "error": None}
+    reconcile(db, now)
 
 
 def ingest(db, fetched, now):

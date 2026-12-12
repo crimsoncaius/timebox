@@ -31,7 +31,7 @@ internal class AccountStorage(
         ::accountStorageKey,
     )
 
-    private val partition = MessageDigest.getInstance("SHA-256")
+    val partition = MessageDigest.getInstance("SHA-256")
         .digest("$deployment\n$accountId".toByteArray())
         .joinToString("") { "%02x".format(it) }
     private val key by lazy(loadKey)
@@ -41,6 +41,8 @@ internal class AccountStorage(
     val activity: ActivityStorage = encryptedFile("activity")
     val composerDraft: DraftStorage = encryptedFile("task-composer")
     val taskDetailDraft: DraftStorage = encryptedFile("task-detail")
+    val quickFailures: ActivityStorage = encryptedFile("quick-failures")
+    val assistantTasks: TaskJournalStorage = encryptedFile("assistant-tasks")
 
     override fun close() = synchronized(lock) { closed = true }
 
@@ -57,7 +59,10 @@ internal class AccountStorage(
     private inner class EncryptedAccountFile(
         private val file: AccountFile,
         private val associatedData: ByteArray,
-    ) : DraftStorage {
+    ) : DraftStorage, TaskJournalStorage {
+        override fun read() = load()
+        override fun write(value: String) = save(value)
+
         override fun load(): String? = access {
             val encrypted = file.read() ?: return@access null
             check(encrypted.size >= IV_BYTES + TAG_BITS / Byte.SIZE_BITS) { "Incomplete encrypted account data." }

@@ -1,5 +1,6 @@
 package com.timebox.android.data
 
+import com.timebox.android.BuildConfig
 import com.timebox.android.data.remote.ApiFactory
 import com.timebox.android.data.remote.ActualBlockCreateDto
 import com.timebox.android.data.remote.ActualBlockPatchDto
@@ -109,6 +110,8 @@ class TimeboxRepository private constructor(
     val settings: Flow<AppSettings> = preferences?.settings
         ?: flowOf(AppSettings(baseUrl = "http://localhost/", apiKey = "", darkTheme = null))
     private val accountConnection = fixedApi != null && preferences != null
+    internal val accountApi get() = checkNotNull(fixedApi)
+    internal val accountPartition get() = checkNotNull(preferences?.accountPartition)
 
     val battlePlanPreferences: Flow<BattlePlanPreferences> = preferences?.battlePlanPreferences
         ?: flowOf(BattlePlanPreferences())
@@ -125,7 +128,7 @@ class TimeboxRepository private constructor(
 
     suspend fun getActivity(): com.timebox.android.data.remote.ActivitySnapshotDto {
         val response = api().getActivity()
-        return if (response.reportingTimezoneInitialized == false) api().initializeReportingTimezone(
+        return if (!accountConnection && response.reportingTimezoneInitialized == false) api().initializeReportingTimezone(
             com.timebox.android.data.remote.ReportingTimezoneDto(java.time.ZoneId.systemDefault().id)) else response
     }
     suspend fun setReportingTimezone(zone: String) = api().setReportingTimezone(com.timebox.android.data.remote.ReportingTimezoneDto(zone))
@@ -195,6 +198,10 @@ class TimeboxRepository private constructor(
 
     suspend fun getDaySummary(date: LocalDate): Result<DaySummary> =
         call { api().getDaySummary(date.toString()).toModel() }
+
+    suspend fun reportingToday(date: LocalDate): Result<LocalDate> = if (accountConnection) {
+        call { LocalDate.parse(accountApi.plannerHealth().today) }
+    } else getDaySummary(date).map { it.today }
 
     suspend fun chronicleMonth(month: String? = null): Result<ChronicleMonth> =
         call { api().chronicleMonth(month).toModel() }
@@ -657,8 +664,9 @@ internal fun apiErrorException(statusCode: Int, body: String?): ApiErrorExceptio
     }
     val code = detectErrorCode(detailElement, detailMessage)
     val message = when (statusCode) {
-        401 -> "This server needs an API key. Add it in Settings."
-        403 -> "The API key was rejected. Check it in Settings."
+        401 -> if (BuildConfig.MULTI_USER) "Sign in to Timebox again." else "This server needs an API key. Add it in Settings."
+        403 -> if (BuildConfig.MULTI_USER) "Sign in to Timebox again." else "The API key was rejected. Check it in Settings."
+        428 -> "Sign out and sign in again before making this change."
         404 -> detailMessage ?: "Not found."
         409 -> detailMessage ?: "That conflicts with existing data."
         422 -> detailMessage ?: "The server rejected that change."

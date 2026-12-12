@@ -31,7 +31,8 @@ import java.io.IOException
 internal fun calendarFailure(cause: Throwable): String = when (cause) {
     is IOException -> "Cannot reach Timebox. Check your connection and try again."
     is HttpException -> when (cause.code()) {
-        401, 403 -> "Timebox could not verify this device. Check the API key under Advanced in Settings."
+        401, 403 -> if (com.timebox.android.BuildConfig.MULTI_USER) "Sign in to Timebox again." else "Timebox could not verify this device. Check the API key under Advanced in Settings."
+        428 -> "Sign out and sign in again before changing your Calendar connection."
         409 -> "The calendar or plan changed. Review your changes again before confirming."
         422 -> "These changes could not be applied. Check your selection and review it again."
         else -> "Timebox could not complete the request. Try again shortly."

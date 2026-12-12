@@ -1,4 +1,4 @@
-import { protocolHeaders } from '../../lib/api/client'
+import { apiResponse } from '../../lib/api/client'
 import { post } from './assistantStream'
 
 export type ProposalKind = 'planning' | 'domain'
@@ -50,11 +50,7 @@ export function parseServerProposal(kind: ProposalKind, data: Record<string, unk
 
 export async function requestProposal(proposal: ServerProposal, action: 'confirm' | 'dismiss' | 'check'): Promise<ProposalState> {
   const path = `/assistant/${proposal.kind}-proposals/${proposal.id}${action === 'check' ? '' : `/${action}`}`
-  const reply = await fetch(`${import.meta.env.VITE_API_BASE_URL || '/api'}${path}`, {
-    ...(action === 'check' ? {} : post({})),
-    headers: { 'Content-Type': 'application/json', ...protocolHeaders() },
-    signal: AbortSignal.timeout(30_000),
-  })
+  const reply = await apiResponse(path, action === 'check' ? {} : post({}), 30_000)
   const data = await reply.json()
   if ((reply.ok && reply.status !== 202 && (data.schema_version !== 1 || data.proposal_id !== proposal.id)) ||
     (data.proposal_id != null && data.proposal_id !== proposal.id)) throw new Error('Proposal result does not match the request.')

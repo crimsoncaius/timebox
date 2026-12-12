@@ -9,10 +9,10 @@ from fastapi import HTTPException
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 from sqlalchemy import delete, select, update
 from sqlalchemy.dialects import postgresql, sqlite
-from sqlalchemy.orm import Session
 
 from app.db.session import get_engine
 from app.models.assistant import AssistantTrackingReview, QuickTrackingDiagnostic, QuickTrackingFailure
+from app.services.assistant_db import assistant_session
 from app.services.change_history import record_failure
 from app.services.quick_tracking import retry_window_seconds
 
@@ -59,7 +59,7 @@ def insert(db, model):
 
 
 def cleanup():
-    with Session(get_engine()) as db:
+    with assistant_session(get_engine()) as db:
         db.execute(delete(QuickTrackingDiagnostic).where(QuickTrackingDiagnostic.expires_at <= dt.datetime.now(dt.UTC)))
         db.commit()
 
@@ -87,7 +87,7 @@ def view(db, row):
 
 
 def upload(body: FailureReport):
-    with Session(get_engine()) as db:
+    with assistant_session(get_engine()) as db:
         db.execute(insert(db, QuickTrackingFailure).values(id=str(body.id), device_id=str(body.device_id),
             revision=body.revision, data=body.model_dump(mode="json"), created_at=body.occurred_at, dismissed=False).on_conflict_do_nothing())
         row = db.scalar(select(QuickTrackingFailure).where(QuickTrackingFailure.id == str(body.id)).with_for_update())
@@ -104,7 +104,7 @@ def upload(body: FailureReport):
 
 
 def listing(history=False, before: str | None = None):
-    with Session(get_engine()) as db:
+    with assistant_session(get_engine()) as db:
         rows = db.scalars(select(QuickTrackingFailure).order_by(QuickTrackingFailure.created_at.desc(), QuickTrackingFailure.id.desc()))
         items = []
         reached = before is None
@@ -123,7 +123,7 @@ def listing(history=False, before: str | None = None):
 
 
 def dismiss(attempt_id: UUID):
-    with Session(get_engine()) as db:
+    with assistant_session(get_engine()) as db:
         result = db.execute(update(QuickTrackingFailure).where(QuickTrackingFailure.id == str(attempt_id)).values(dismissed=True))
         if not result.rowcount:
             raise HTTPException(404, "Attempt unavailable.")
@@ -133,7 +133,7 @@ def dismiss(attempt_id: UUID):
 
 def diagnostic(attempt_id: UUID, body: Diagnostic):
     expires = min(body.occurred_at, dt.datetime.now(dt.UTC)) + dt.timedelta(days=30)
-    with Session(get_engine()) as db:
+    with assistant_session(get_engine()) as db:
         if expires > dt.datetime.now(dt.UTC):
             data = body.model_dump(mode="json")
             # Limit individual frames as well as the number of frames.
@@ -145,7 +145,7 @@ def diagnostic(attempt_id: UUID, body: Diagnostic):
 
 
 def get(attempt_id: UUID):
-    with Session(get_engine()) as db:
+    with assistant_session(get_engine()) as db:
         row = db.get(QuickTrackingFailure, str(attempt_id))
         if not row:
             raise HTTPException(404, "Attempt unavailable.")
@@ -168,7 +168,7 @@ def server_error(attempt_id: UUID, request_id: UUID, error: Exception):
         request_id=request_id, exception_type=type(error).__name__, http_status=getattr(error, "status_code", None),
         frames=[f"{frame.filename.rsplit('/', 1)[-1].rsplit(chr(92), 1)[-1]}:{frame.lineno}:{frame.name}"
                 for frame in traceback.extract_tb(error.__traceback__)[-40:]], app_version="backend"))
-    with Session(get_engine()) as db:
+    with assistant_session(get_engine()) as db:
         row = db.scalar(select(QuickTrackingFailure).where(QuickTrackingFailure.id == str(attempt_id)).with_for_update())
         if row and row.data["status"] == "uncertain" and row.data["stage"] == "interpretation":
             row.data = {**row.data, "status": "failed", "reason": "The server could not interpret this command. Retry on the originating phone.", "retryable": True}

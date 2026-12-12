@@ -9,7 +9,6 @@ from zoneinfo import ZoneInfo
 
 from langchain_core.tools import tool
 from sqlalchemy import or_, select
-from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.time import utc_now
@@ -34,6 +33,7 @@ from app.schemas.battle_plan import (
     validate_preplanning_schedule,
 )
 from app.services.assistant_change_review import ChangeReview
+from app.services.assistant_db import assistant_session
 from app.services.assistant_limits import TASK_READ_TIMEOUT
 from app.services.assistant_task_intents import (
     CreateSeries,
@@ -87,7 +87,7 @@ class PreviewRecurrenceArgs(Strict):
 
 def _read_preview(args):
     now = utc_now()
-    with Session(get_engine()) as db:
+    with assistant_session(get_engine()) as db:
         zone = reporting_settings(db, get_settings()).app_timezone
     fields = _resolve_rule_dates(args.rule.model_dump(exclude_unset=True), now, zone)
     fields["weekdays"] = sorted(set(fields.get("weekdays", [])))

@@ -1,6 +1,9 @@
 package com.timebox.android.data.remote
 
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
+import okhttp3.ResponseBody
 import retrofit2.http.Body
 import retrofit2.http.DELETE
 import retrofit2.http.GET
@@ -8,8 +11,45 @@ import retrofit2.http.PATCH
 import retrofit2.http.POST
 import retrofit2.http.Path
 import retrofit2.http.Query
+import retrofit2.http.Streaming
+
+@Serializable
+data class AccountInfo(val email: String, val admin: Boolean, val status: String, val timezone: String)
+
+@Serializable
+data class PlannerHealth(val today: String, val timezone: String)
+
+@Serializable
+data class AssistantGrant(
+    val id: String,
+    val client: String,
+    @SerialName("created_at") val createdAt: String,
+    val permissions: List<String>,
+)
 
 interface TimeboxApi {
+    @GET("planner/health")
+    suspend fun plannerHealth(): PlannerHealth
+
+    @GET("account")
+    suspend fun account(): AccountInfo
+
+    @GET("account/grants")
+    suspend fun grants(): List<AssistantGrant>
+
+    @DELETE("account/grants/{id}")
+    suspend fun revokeGrant(@Path("id") id: String)
+
+    @POST("account/sign-out-all")
+    suspend fun signOutAll()
+
+    @POST("account/delete")
+    suspend fun deleteAccount()
+
+    @Streaming
+    @GET("account/export")
+    suspend fun exportAccount(): ResponseBody
+
     @GET("change-history")
     suspend fun changeHistory(
         @Query("before") before: Long?,

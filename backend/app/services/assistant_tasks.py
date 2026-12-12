@@ -15,8 +15,8 @@ from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from sqlalchemy import LargeBinary, and_, case, cast, event, func, or_, select, text
-from sqlalchemy.orm import Session, aliased, load_only, selectinload
+from sqlalchemy import LargeBinary, and_, case, cast, event, func, or_, select
+from sqlalchemy.orm import aliased, load_only, selectinload
 
 from app.core.config import get_settings
 from app.core.time import as_utc, utc_now
@@ -27,7 +27,9 @@ from app.models.battle_plan import Project, RecurrenceOccurrence, RecurringTempl
 from app.models.day import Day
 from app.models.task_type import TaskType
 from app.models.time_block import BlockLane, TimeBlock
+from app.services.account_context import current_owner
 from app.services.activity_service import reporting_settings
+from app.services.assistant_db import assistant_session
 from app.services.assistant_limits import (
     MAX_DESCRIPTION_BYTES,
     MAX_DESCRIPTION_CHARACTERS,
@@ -303,15 +305,17 @@ def read_session(*, materialize=False):
     deadline = time.monotonic() + TASK_READ_TIMEOUT
     engine = get_engine()
     writer = admission(engine, exclusive=True, timeout=TASK_READ_TIMEOUT) if materialize else nullcontext()
-    with writer as admitted, Session(admitted if admitted is not None else engine, autoflush=False) as db:
-        connection = db.connection()
+    with writer as admitted, assistant_session(admitted if admitted is not None else engine, autoflush=False) as db:
+        options = None
+        if engine.dialect.name == "postgresql":
+            options = {"isolation_level": "REPEATABLE READ",
+                       "postgresql_readonly": not materialize and current_owner.get() is None}
+        connection = db.connection(execution_options=options)
         raw = None
         if connection.dialect.name == "sqlite":
             raw = connection.connection.driver_connection
             raw.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
         elif connection.dialect.name == "postgresql":
-            mode = "READ WRITE" if materialize else "READ ONLY"
-            db.execute(text(f"SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, {mode}"))
             db.execute(select(func.set_config("statement_timeout", "5000", True)))
         def remaining_budget(conn, cursor, statement, parameters, context, executemany):
             remaining = deadline - time.monotonic()
@@ -726,7 +730,7 @@ def read_tasks(args, conversation_id, *, choices=False, now=None):
             result.update(query_id=manifest["query_id"], query_at=manifest["query_at"])
         result = _validate_snapshot(result)
     # These are Assistant evidence writes only, after the pure domain read ends.
-    with Session(get_engine()) as capture:
+    with assistant_session(get_engine()) as capture:
         for manifest in manifests:
             capture.add(AssistantQuery(id=manifest["query_id"], conversation_id=conversation_id, evidence=manifest))
         capture.flush()

@@ -10,6 +10,8 @@ const messages = {
   invalid: 'Your session expired. Sign in again.',
   refused: 'Timebox is invite-only. This Google account hasn’t been invited.',
   unavailable: 'Couldn’t reach Timebox. Check your connection and try again.',
+  recoverable: 'Your account is scheduled for deletion. Recover it within 30 days of your request to keep your planner.',
+  'recovery-failed': 'Couldn’t recover your account. Try again or sign in with another account.',
 }
 
 export function StagingAuthGate({ auth, children }: {
@@ -38,6 +40,7 @@ export function StagingAuthGate({ auth, children }: {
   if (signedIn) return <Fragment key={state.generation}>{children(state)}</Fragment>
 
   const retry = state === 'unavailable'
+  const recover = state === 'recoverable' || state === 'recovery-failed'
   const error = state !== 'checking' && state !== 'signed-out'
 
   return (
@@ -61,8 +64,8 @@ export function StagingAuthGate({ auth, children }: {
         <h1>Open your day</h1>
         <p role="status" className="staging-auth-status" data-error={error || undefined}>{messages[state]}</p>
         {state !== 'checking' && (
-          <button type="button" className="staging-auth-action" onClick={retry ? auth.retry : auth.signIn}>
-            {!retry && (
+          <button type="button" className="staging-auth-action" onClick={recover ? auth.recover : retry ? auth.retry : auth.signIn}>
+            {!retry && !recover && (
               <svg className="staging-auth-google" viewBox="0 0 18 18" aria-hidden="true">
                 <path fill="#4285f4" d="M17.64 9.205c0-.638-.057-1.252-.164-1.841H9v3.482h4.844a4.14 4.14 0 0 1-1.796 2.716v2.258h2.908c1.702-1.567 2.684-3.875 2.684-6.615Z" />
                 <path fill="#34a853" d="M9 18c2.43 0 4.468-.806 5.957-2.18l-2.908-2.258c-.806.54-1.837.86-3.049.86-2.344 0-4.328-1.584-5.036-3.711H.957v2.332A9 9 0 0 0 9 18Z" />
@@ -70,10 +73,10 @@ export function StagingAuthGate({ auth, children }: {
                 <path fill="#ea4335" d="M9 3.58c1.32 0 2.504.453 3.437 1.345l2.579-2.58A8.65 8.65 0 0 0 9 0 9 9 0 0 0 .957 4.957L3.964 7.29C4.672 5.162 6.656 3.58 9 3.58Z" />
               </svg>
             )}
-            <span>{retry ? 'Retry' : state === 'refused' ? 'Try another Google account' : 'Sign in with Google'}</span>
+            <span>{recover ? 'Recover account' : retry ? 'Retry' : state === 'refused' ? 'Try another Google account' : 'Sign in with Google'}</span>
           </button>
         )}
-        {(retry || state === 'refused' || state === 'invalid') && (
+        {(recover || retry || state === 'refused' || state === 'invalid') && (
           <button type="button" className="staging-auth-exit" onClick={auth.signOut}>Sign out</button>
         )}
       </section>

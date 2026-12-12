@@ -1,0 +1,171 @@
+package com.timebox.android.ui.settings
+
+import android.content.ActivityNotFoundException
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import com.timebox.android.data.remote.AccountInfo
+import com.timebox.android.data.remote.AssistantGrant
+import com.timebox.android.ui.LocalAccountPlanner
+import com.timebox.android.ui.components.SettingRow
+import com.timebox.android.ui.theme.TimeboxTheme
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import retrofit2.HttpException
+
+private class Confirmation(val title: String, val explanation: String, val action: suspend () -> Unit)
+
+@Composable
+internal fun AccountSettings(onSignOut: () -> Unit) {
+    val planner = checkNotNull(LocalAccountPlanner.current)
+    val api = planner.repository.accountApi
+    val resolver = LocalContext.current.contentResolver
+    val scope = rememberCoroutineScope()
+    var account by remember { mutableStateOf<AccountInfo?>(null) }
+    var grants by remember { mutableStateOf<List<AssistantGrant>?>(null) }
+    var confirmation by remember { mutableStateOf<Confirmation?>(null) }
+    var message by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var pickingFile by rememberSaveable { mutableStateOf(false) }
+    var destination by remember { mutableStateOf<Uri?>(null) }
+
+    fun runAction(action: suspend () -> Unit) {
+        if (busy || !planner.lease.active) return
+        busy = true
+        message = null
+        scope.launch {
+            try {
+                action()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                message = if ((error as? HttpException)?.code() == 428)
+                    "Sign out on this device, then sign in again and retry within 15 minutes."
+                else "Could not complete the request. Check your connection and try again."
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    fun reload() = runAction {
+        account = api.account()
+        grants = api.grants()
+    }
+    LaunchedEffect(planner) { reload() }
+
+    val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (!pickingFile) return@rememberLauncherForActivityResult
+        pickingFile = false
+        destination = uri
+    }
+    LaunchedEffect(destination, busy) {
+        val uri = destination ?: return@LaunchedEffect
+        if (busy) return@LaunchedEffect
+        destination = null
+        runAction {
+            api.exportAccount().use { body ->
+                withContext(Dispatchers.IO) {
+                    check(planner.lease.active)
+                    checkNotNull(resolver.openOutputStream(uri)).use { output ->
+                        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                        val input = body.byteStream()
+                        while (true) {
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            ensureActive()
+                            check(planner.lease.active)
+                            output.write(buffer, 0, count)
+                        }
+                    }
+                }
+            }
+            message = "Export saved. Keep this file private."
+        }
+    }
+
+    SettingsGroup(title = "Account", scope = "Google") {
+        val identity = account
+        SettingRow(identity?.email ?: "Timebox account", identity?.let {
+            (if (it.admin) "Administrator" else "Member") + " · ${it.status} · This device"
+        }) {
+            TextButton(onClick = onSignOut) { Text("Sign out") }
+        }
+        if (identity != null) {
+            SettingRow("All phones and browsers", "Connected assistants keep their access.") {
+                TextButton(enabled = !busy, onClick = {
+                    confirmation = Confirmation("Sign out everywhere?", "This ends all Timebox app and browser sessions for ${identity.email}. It does not revoke assistant access.") {
+                        api.signOutAll()
+                        if (planner.lease.active) onSignOut()
+                    }
+                }) { Text("Sign out all") }
+            }
+            SettingRow("Export planner", "Save a private JSON file.") {
+                TextButton(enabled = !busy && !pickingFile, onClick = {
+                    pickingFile = true
+                    try {
+                        export.launch("timebox.json")
+                    } catch (_: ActivityNotFoundException) {
+                        pickingFile = false
+                        message = "No app is available to save the export."
+                    }
+                }) { Text("Export") }
+            }
+            SettingRow("Delete account", "Recoverable for 30 days.") {
+                TextButton(enabled = !busy, onClick = {
+                    confirmation = Confirmation("Delete account?", "${identity.email} will lose access to Timebox. Sign in again within 30 days to recover this planner. After that, deletion is permanent.") {
+                        api.deleteAccount()
+                        if (planner.lease.active) onSignOut()
+                    }
+                }) { Text("Delete", color = TimeboxTheme.colors.error) }
+            }
+        }
+        message?.let { Text(it, Modifier.padding(12.dp), style = TimeboxTheme.type.bodySmall, color = TimeboxTheme.colors.on) }
+        if (grants == null && !busy) TextButton(onClick = ::reload) { Text("Retry") }
+    }
+    grants?.let { connected ->
+        SettingsGroup(title = "Connected assistants", scope = "All devices",
+            description = if (connected.isEmpty()) "No assistants have access." else null) {
+            connected.forEach { grant ->
+                val access = if ("write" in grant.permissions) "Read and write" else "Read only"
+                SettingRow(grant.client, "$access · Connected ${grant.createdAt.take(10)}") {
+                    TextButton(enabled = !busy, onClick = {
+                        confirmation = Confirmation("Revoke access?", "${grant.client} will no longer have access through this connection.") {
+                            api.revokeGrant(grant.id)
+                            grants = connected - grant
+                        }
+                    }) { Text("Revoke") }
+                }
+            }
+        }
+    }
+    confirmation?.let { pending ->
+        AlertDialog(
+            onDismissRequest = { confirmation = null },
+            title = { Text(pending.title) },
+            text = { Text(pending.explanation) },
+            confirmButton = {
+                TextButton(onClick = { confirmation = null; runAction(pending.action) }) { Text(pending.title.removeSuffix("?")) }
+            },
+            dismissButton = { TextButton(onClick = { confirmation = null }) { Text("Cancel") } },
+        )
+    }
+}

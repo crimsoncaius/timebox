@@ -64,7 +64,12 @@ class HttpAssistantTransport(
     private val settings: AppSettings,
     /** Device-local settings reported with each message for read_settings (ADR 0028). */
     private val deviceSettings: (suspend () -> JsonObject?)? = null,
+    accountClient: OkHttpClient? = null,
 ) : AssistantTransport {
+    init {
+        require((settings.accountPartition != null) == (accountClient != null))
+        require(!com.timebox.android.BuildConfig.MULTI_USER || accountClient != null)
+    }
     override val serverIdentity = settings.assistantIdentity()
     override var supportsTrackingProposals: Boolean = false
         private set
@@ -73,7 +78,7 @@ class HttpAssistantTransport(
     override var supportsPlanningProposals: Boolean = false
     override var supportsDomainProposals: Boolean = false
         private set
-    private val client = OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS)
+    private val client = (accountClient?.newBuilder() ?: OkHttpClient.Builder()).connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS).callTimeout(130, TimeUnit.SECONDS)
         .retryOnConnectionFailure(false).build()
 
@@ -112,7 +117,7 @@ class HttpAssistantTransport(
 
     private fun request(path: String, method: String = "POST", body: JsonObject = JsonObject(emptyMap())): Request =
         Request.Builder().url(ApiFactory.normalizeBaseUrl(settings.baseUrl) + "assistant/" + path)
-            .header("X-API-Key", settings.apiKey)
+            .apply { if (settings.accountPartition == null && settings.apiKey.isNotBlank()) header("X-API-Key", settings.apiKey) }
             .header("X-Timebox-Protocol", "activity-online-v1")
             .method(method, if (method in setOf("DELETE", "GET")) null else body.toString().toRequestBody("application/json".toMediaType()))
             .build()
@@ -144,7 +149,8 @@ class HttpAssistantTransport(
             throw AssistantEndedException(detail ?: "Conversation expired. Start a new conversation.")
         }
         throw AssistantHttpException(response.code, detail ?: when (response.code) {
-            401, 403 -> "Check the Timebox API key in Settings."
+            401, 403 -> "Sign in to Timebox again."
+            428 -> "Sign out and sign in again to confirm this change."
             410 -> "Conversation expired. Start a new conversation."
             else -> "Assistant could not respond (${response.code}). Please retry."
         })

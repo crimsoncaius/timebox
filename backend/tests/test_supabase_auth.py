@@ -1,4 +1,5 @@
 import base64
+import datetime as dt
 import json
 import time
 from unittest.mock import patch
@@ -6,7 +7,9 @@ from uuid import UUID
 
 import httpx
 import pytest
+from fastapi import HTTPException
 
+from app.services.account_controls import require_recent
 from app.services.accounts import AccessDenied, GoogleIdentity
 from app.services.supabase_auth import authenticate_google
 
@@ -15,6 +18,7 @@ KEY = "sb_publishable_test"
 SUBJECT = "aa77d4ec-df89-4fd3-ad80-f52fcf63fe7c"
 SESSION = "276aeebf-1af2-4902-ac38-12ff36514f1f"
 EMAIL = "test@example.com"
+OAUTH_TIME = int(time.time()) - 60
 
 
 def token(*, omit=None, **changes):
@@ -26,6 +30,7 @@ def token(*, omit=None, **changes):
         "session_id": SESSION,
         "sub": SUBJECT,
         "is_anonymous": False,
+        "amr": [{"method": "oauth", "timestamp": OAUTH_TIME}],
         **changes,
     }
     claims.pop(omit, None)
@@ -61,7 +66,7 @@ def get_user(user):
 def test_verifies_exact_token_and_rechecks_session_on_every_call(get_user, audience):
     bearer = token(aud=audience, email="other@example.com")
     assert authenticate_google(bearer, url=URL + "/", publishable_key=KEY) == GoogleIdentity(
-        UUID(SUBJECT), "12345", EMAIL
+        UUID(SUBJECT), "12345", EMAIL, dt.datetime.fromtimestamp(OAUTH_TIME, dt.UTC)
     )
     get_user.assert_called_once_with(
         f"{URL}/auth/v1/user",
@@ -139,6 +144,33 @@ def test_network_failure_denies_access(get_user):
     get_user.side_effect = httpx.ReadTimeout("offline")
     with pytest.raises(AccessDenied):
         authenticate_google(token(), url=URL, publishable_key=KEY)
+
+
+@pytest.mark.parametrize(
+    "changes", [{"omit": "amr"}, {"amr": []}, {"amr": [{"method": "refresh_token", "timestamp": OAUTH_TIME}]}]
+)
+def test_requires_oauth_proof(changes):
+    with pytest.raises(AccessDenied):
+        authenticate_google(token(**changes), url=URL, publishable_key=KEY)
+
+
+def test_refresh_does_not_reset_oauth_age():
+    now = int(time.time())
+    original = now - 3600
+    methods = [{"method": "oauth", "timestamp": original}, {"method": "refresh_token", "timestamp": now}]
+    identity = authenticate_google(token(iat=now, amr=methods), url=URL, publishable_key=KEY)
+    assert identity.authenticated_at == dt.datetime.fromtimestamp(original, dt.UTC)
+    with pytest.raises(HTTPException) as error:
+        require_recent(identity)
+    assert error.value.status_code == 428
+
+
+@pytest.mark.parametrize("stamp", [None, True, "12345", 0, 2**60])
+def test_malformed_or_future_oauth_time_denied(stamp):
+    with pytest.raises(AccessDenied):
+        authenticate_google(
+            token(amr=[{"method": "oauth", "timestamp": stamp}]), url=URL, publishable_key=KEY
+        )
 
 
 @pytest.mark.parametrize("body", [b"not json", b"[]", b"{}"])

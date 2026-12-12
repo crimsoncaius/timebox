@@ -20,16 +20,8 @@ from app.core.time import utc_now
 from app.models.account import Account, Invitation
 from app.multi_user import create_app, google_identity
 from app.services.accounts import AccessDenied, GoogleIdentity, bind_planner, planner_session, sign_in
-from scripts.account_cutover import PLANNER_TABLES, rehearse
-
-
-def grant_runtime(connection):
-    connection.exec_driver_sql("GRANT SELECT, INSERT, UPDATE(email) ON accounts TO planner")
-    connection.exec_driver_sql("GRANT SELECT, UPDATE(issued_at), DELETE ON account_invitations TO planner")
-    connection.exec_driver_sql("GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO planner")
-    connection.exec_driver_sql(
-        "GRANT SELECT, INSERT, UPDATE, DELETE ON " + ", ".join(PLANNER_TABLES) + " TO planner"
-    )
+from scripts.account_cutover import PLANNER_TABLES, grant_runtime, rehearse
+from scripts.check_assistant_accounts import exercise_assistants
 
 
 def exercise_api(admin, runtime, first, second, owner, other):
@@ -38,12 +30,14 @@ def exercise_api(admin, runtime, first, second, owner, other):
         patch.object(settings, "supabase_url", "https://example.invalid"),
         patch.object(settings, "supabase_publishable_key", "test"),
         patch("app.multi_user.get_engine", return_value=runtime) as engine,
+        patch("app.api.routes.account_controls.get_engine", return_value=runtime),
+        patch("app.api.routes.mcp_auth.get_engine", return_value=runtime),
     ):
         engine.return_value = admin
         with pytest.raises(RuntimeError, match="row security"):
             create_app()
         engine.return_value = runtime
-        app = create_app()
+        app = create_app(review=True)
         with TestClient(app) as client:
             for path in ["/health", "/ready"]:
                 assert client.get(path).json() == {"status": "ok"}
@@ -134,7 +128,7 @@ def exercise(admin, runtime):
         )
         connection.execute(sa.insert(Invitation).values(email="second@example.org", issued_at=utc_now()))
         grant_runtime(connection)
-    second = GoogleIdentity(uuid4(), "second", "second@example.org")
+    second = GoogleIdentity(uuid4(), "second", "second@example.org", utc_now())
     with Session(runtime) as db, pytest.raises(AccessDenied):
         sign_in(db, second, "Asia/Singapore")
     with pytest.raises(ValueError, match="verified active owner"):
@@ -196,6 +190,7 @@ def exercise(admin, runtime):
                     ),
                     {"type": category},
                 )
+    exercise_assistants(admin, runtime, owner, other)
     exercise_api(admin, runtime, GoogleIdentity(provider, "first", "first@example.org"), second, owner, other)
     with planner_session(runtime, other) as db:
         assert db.scalar(sa.text("SELECT id FROM projects")) != first_project
@@ -209,12 +204,12 @@ def exercise(admin, runtime):
     with runtime.connect() as connection:
         assert connection.scalar(sa.text("SELECT count(*) FROM projects")) == 0
     print(
-        "Verified explicit owner, atomic provisioning, 31 scoped tables, pooled reuse, foreign keys, unique names, dates and overlapping timers."
+        f"Verified explicit owner, atomic provisioning, {len(PLANNER_TABLES)} scoped tables, pooled reuse, foreign keys, unique names, dates and overlapping timers."
     )
 
 
 @contextmanager
-def disposable_database():
+def disposable_database(*, revision="head", include_container=False, postgres_major=17):
     password = secrets.token_hex(24)
     container = subprocess.check_output(
         [
@@ -226,7 +221,7 @@ def disposable_database():
             "POSTGRES_PASSWORD",
             "-p",
             "127.0.0.1::5432",
-            "postgres:17-alpine",
+            f"postgres:{postgres_major}-alpine",
         ],
         env={**os.environ, "POSTGRES_PASSWORD": password},
         text=True,
@@ -245,16 +240,20 @@ def disposable_database():
                 if attempt == 59:
                     raise
                 time.sleep(0.25)
-        get_settings().database_url = url
-        command.upgrade(Config("alembic.ini"), "049_change_history")
+        with patch.object(get_settings(), "database_url", url):
+            command.upgrade(Config("alembic.ini"), revision)
         with admin.begin() as connection:
             connection.exec_driver_sql(f"CREATE ROLE planner LOGIN NOBYPASSRLS PASSWORD '{password}'")
         runtime = sa.create_engine(admin.url.set(username="planner"), pool_size=1, max_overflow=0)
-        yield admin, runtime
+        try:
+            yield (admin, runtime, container) if include_container else (admin, runtime)
+        finally:
+            admin.dispose()
+            runtime.dispose()
     finally:
         subprocess.run(["docker", "stop", container], check=True, stdout=subprocess.DEVNULL)
 
 
 if __name__ == "__main__":
-    with disposable_database() as (admin, runtime):
+    with disposable_database(postgres_major=18) as (admin, runtime):
         exercise(admin, runtime)

@@ -18,7 +18,8 @@ def track_writes(request: Request, db: Session = Depends(get_db)):
     if request.method in {"POST", "PUT", "PATCH", "DELETE"} and not request.url.path.endswith(
         "/reporting-timezone/initialize"
     ):
-        capture(db, "mcp" if request.headers.get("X-Timebox-Source") == "mcp" else "manual")
+        from_mcp = getattr(request.state, "mcp", False) if hasattr(request.state, "account_id") else request.headers.get("X-Timebox-Source") == "mcp"
+        capture(db, "mcp" if from_mcp else "manual")
 
 
 def item(entry, reviewed_at, status, dismissed):

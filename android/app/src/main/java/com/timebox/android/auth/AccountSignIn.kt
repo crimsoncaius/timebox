@@ -1,5 +1,6 @@
 package com.timebox.android.auth
 
+import com.timebox.android.BuildConfig
 import java.net.URI
 import java.net.URISyntaxException
 import java.net.URLDecoder
@@ -15,8 +16,8 @@ internal sealed interface AccountCallback {
 }
 
 internal object AccountSignIn {
-    private const val scheme = "com.timebox.authproof"
-    private const val authority = "oauth"
+    private val scheme = if (BuildConfig.CALLBACK_HOST.isEmpty()) "com.timebox.authproof" else "https"
+    private val authority = BuildConfig.CALLBACK_HOST.ifEmpty { "oauth" }
     private const val lifetimeMillis = 10 * 60 * 1000L
     private val codePattern = Regex("[A-Za-z0-9_-]{1,512}")
     private val errorFields = setOf("error", "error_code", "error_description")

@@ -7,6 +7,7 @@ from contextlib import asynccontextmanager, suppress
 from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from sqlalchemy import inspect
 from sqlalchemy.orm import Session
 
 import app.models  # noqa: F401 — register models on Base before create_all
@@ -45,6 +46,11 @@ from app.services.quick_tracking_failures import retention_loop
 async def lifespan(app: FastAPI):
     settings = get_settings()
     validate_timezone(settings.app_timezone)
+    engine = get_engine()
+    if engine.dialect.name == "postgresql" and inspect(engine).has_table("projects") and any(
+        column["name"] == "account_id" for column in inspect(engine).get_columns("projects")
+    ):
+        raise RuntimeError("The legacy server cannot run on an account database")
     if os.getenv("AUTO_CREATE_TABLES") == "1":
         Base.metadata.create_all(bind=get_engine())
     repair_sqlite_actual_record_operation_references(get_engine())

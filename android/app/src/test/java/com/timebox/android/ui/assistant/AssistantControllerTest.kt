@@ -63,7 +63,7 @@ class AssistantControllerTest {
         val scope = CoroutineScope(coroutineContext + SupervisorJob())
         try {
             val controller = AssistantController(scope) {
-                HttpAssistantTransport(AppSettings("http://127.0.0.1:${server.localPort}/", "", null))
+                assistantFixture(server.localPort)
             }
             controller.send("Open yesterday", voice = true, screen = AssistantScreenContext(AssistantPage.habits,
                 date = "2026-12-12", habits = List(201) { AssistantScreenContext.Row(it, "🌱".repeat(501)) },

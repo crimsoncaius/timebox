@@ -51,12 +51,16 @@ class AccountAuthTest {
         assertEquals("google", authorize.queryParameter("provider"))
         assertEquals("s256", authorize.queryParameter("code_challenge_method"))
         val redirect = checkNotNull(authorize.queryParameter("redirect_to"))
-        assertTrue(redirect.matches(Regex("com\\.timebox\\.authproof://oauth/callback/[A-Za-z0-9_-]{22}")))
+        val host = com.timebox.android.BuildConfig.CALLBACK_HOST
+        val origin = if (host.isEmpty()) "com.timebox.authproof://oauth" else "https://$host"
+        assertTrue(redirect.matches(Regex("${Regex.escape(origin)}/callback/[A-Za-z0-9_-]{22}")))
 
         val restarted = fixture.auth()
         restarted.restore()
         listOf(
             "com.timebox.authproof://another@oauth/callback/${redirect.substringAfterLast('/')}?code=good-code",
+            "https://wrong.example/callback/${redirect.substringAfterLast('/')}?code=good-code",
+            "http://$host/callback/${redirect.substringAfterLast('/')}?code=good-code",
             "$redirect/other?code=good-code",
             "$redirect?code=good-code&code=duplicate",
             "$redirect?code=good-code#fragment",
@@ -182,6 +186,47 @@ class AccountAuthTest {
         invalid.restore()
         runCurrent()
         assertTrue(invalid.state.value is AccountAuthState.SignedOut)
+        assertNull(fixture.store.value)
+        fixture.assertFinished()
+    }
+
+    @Test fun `pending deletion cannot open a planner until explicit recovery and readmission`() = runTest {
+        val fixture = Fixture(this)
+        fixture.remember()
+        fixture.token("refresh_token", "refresh_token", "refresh-old", "first")
+        fixture.reply { Reply(403, """{"detail":"Account pending deletion"}""") }
+        val auth = fixture.auth()
+        auth.restore()
+        runCurrent()
+        assertEquals(AccountAuthState.PendingDeletion, auth.state.value)
+        assertNull(auth.state.value.lease)
+        fixture.reply { request ->
+            assertEquals("/account/recover", request.url.encodedPath)
+            assertEquals("POST", request.method)
+            assertEquals("Bearer access-first", request.header("Authorization"))
+            assertNull(request.header("X-API-Key"))
+            Reply(204)
+        }
+        fixture.admit("first")
+        auth.recover()
+        auth.recover()
+        runCurrent()
+        assertEquals(account, auth.lease().accountId)
+        fixture.assertFinished()
+    }
+
+    @Test fun `stale recovery requires a fresh sign in and clears credentials`() = runTest {
+        val fixture = Fixture(this)
+        fixture.remember()
+        fixture.token("refresh_token", "refresh_token", "refresh-old", "first")
+        fixture.reply { Reply(403, """{"detail":"Account pending deletion"}""") }
+        fixture.reply { Reply(428) }
+        val auth = fixture.auth()
+        auth.restore()
+        runCurrent()
+        auth.recover()
+        runCurrent()
+        assertEquals(AccountAuthState.SignedOut(AccountAuthFailure.RECENT_SIGN_IN.text), auth.state.value)
         assertNull(fixture.store.value)
         fixture.assertFinished()
     }

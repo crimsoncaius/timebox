@@ -109,7 +109,7 @@ fun BlockSheet(
             PlannedTimeFields(state.sheetStart, state.sheetEnd, enabled = !state.saving && block.googleCalendar == null) { start, end -> onChangeTimes(block.id, start, end) }
             timesError?.let { SheetHelp(it, color = colors.error) }
             if (block.googleCalendar == null) ContextualHelp("Adjust block time", "Drag the block on the timeline to move it, or pull its grooves to resize.")
-            else if (!com.timebox.android.BuildConfig.MULTI_USER) {
+            else {
                 SheetHelp("Name and time follow Google Calendar. Local classification and notes save here.")
                 val context = LocalContext.current
                 block.googleCalendar.url?.let { url -> androidx.compose.material3.TextButton(onClick = { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))) }) { Text("Open source event") } }
@@ -177,7 +177,7 @@ fun BlockSheet(
             }
         }
         if (block?.googleCalendar != null && !block.googleCalendar.frozen) {
-            if (!com.timebox.android.BuildConfig.MULTI_USER) androidx.compose.material3.TextButton(onClick = { deleting = true }, enabled = !state.saving) { Text("Leave this meeting out") }
+            androidx.compose.material3.TextButton(onClick = { deleting = true }, enabled = !state.saving) { Text("Leave this meeting out") }
         }
         else if (block != null) SheetDeleteRow(onClick = { deleting = true }, enabled = !state.saving)
     }

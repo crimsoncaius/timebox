@@ -1,6 +1,7 @@
 import { ContextualHelp } from '../../components/ContextualHelp'
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import { SettingsRow, settingsButtonClassName, settingsInputClassName } from '../../components/SettingsControls'
+import { plannerSession } from '../../lib/plannerSession'
 import { ActivityRepository, getActivityRepository } from './activityRepository'
 
 const timeZoneSuggestions = (() => {
@@ -23,7 +24,7 @@ function isKnownTimeZone(zone: string) {
 export function ReportingTimezoneSettings({ repository = getActivityRepository() }: { repository?: ActivityRepository }) {
   const state = useSyncExternalStore(repository.subscribe, repository.getSnapshot)
   useEffect(() => { void repository.refresh() }, [repository])
-  const stored = state.snapshot?.reporting_timezone ?? ''
+  const stored = state.snapshot?.reporting_timezone ?? plannerSession()?.timezone ?? ''
   return <ReportingTimezoneForm stored={stored} error={state.error} repository={repository} />
 }
 
@@ -44,7 +45,7 @@ function ReportingTimezoneForm({ stored, error, repository }: {
     <SettingsRow
       label="Reporting Time Zone"
       htmlFor="settings-reporting-zone"
-      description="Changes daily totals on all devices; recorded times and durations stay the same."
+      description="Changing this zone regroups past activity by day on all devices. Recorded times and durations stay the same. Travel won’t change your zone."
       footer={(showUnknown || error) && (
         <p role="alert" className="mt-2 text-sm text-error">
           {showUnknown ? 'Choose a time zone from the list, such as Asia/Singapore.' : error}

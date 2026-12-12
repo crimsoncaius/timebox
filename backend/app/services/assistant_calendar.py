@@ -8,7 +8,6 @@ from zoneinfo import ZoneInfo
 
 from pydantic import Field, model_validator
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.time import utc_now
@@ -18,10 +17,13 @@ from app.services import day_service as day
 from app.services import google_calendar as calendar
 from app.services import google_calendar_source as source
 from app.services import planned_intervals as plans
+from app.services.account_context import current_owner
 from app.services.assistant_change_review import ChangeReview
+from app.services.assistant_db import assistant_session
 from app.services.assistant_plan_changes import block_title, correspondence, span
 from app.services.assistant_task_intents import LocalTime, resolve_time
 from app.services.assistant_tasks import SavedId, Strict
+from app.services.reporting import reporting_settings
 
 OccurrenceId = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 
@@ -137,10 +139,14 @@ def pending(row, now):
     return row.data.get("status") == "pending" and event_interval(row)[0] > now
 
 
+def configured(settings):
+    return source.oauth_configured(settings) if current_owner.get() is not None else source.configured(settings)
+
+
 def read_calendar(args):
     date = dt.date.fromisoformat(args.date) if args.date else None
     now = utc_now()
-    with Session(get_engine(), autoflush=False) as db:
+    with assistant_session(get_engine(), autoflush=False) as db:
         connected, data = connection_facts(db)
         zone = plans.zone_name(db)
         labels = calendar_names(data)
@@ -172,7 +178,7 @@ def read_calendar(args):
             ))
         return dict(
             schema_version=5, kind="google_calendar", read_at=now.isoformat(), reporting_timezone=zone,
-            date=args.date, offset=args.offset, configured=source.configured(get_settings()), connected=connected,
+            date=args.date, offset=args.offset, configured=configured(get_settings()), connected=connected,
             selected_calendars=[labels.get(key, "Selected calendar") for key in data.get("selected", [])],
             last_success=data.get("last_success"), sync_failed=bool(data.get("error")), notices=notices,
             next_offset=args.offset + len(page) if args.offset + len(page) < len(events) else None,
@@ -189,9 +195,9 @@ def canonical(intent, anchor, zone):
 
 
 def require_connection(db):
-    settings = get_settings()
+    settings = reporting_settings(db, get_settings())
     connected, data = connection_facts(db)
-    if not connected or not source.configured(settings):
+    if not connected or not configured(settings):
         raise ValueError("Connect Google Calendar in Timebox Settings first")
     return settings, data
 

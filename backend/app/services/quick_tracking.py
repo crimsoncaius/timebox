@@ -8,7 +8,6 @@ from fastapi import HTTPException
 from opentelemetry import trace
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.db.session import get_engine
@@ -19,6 +18,7 @@ from app.schemas.time_block import ActualBlockRead, LinkedTaskRead
 from app.services import activity_service
 from app.services import quick_tracking_interpretation as language
 from app.services.activity_reconciliation import instant
+from app.services.assistant_db import assistant_session
 from app.services.quick_tracking_selection import block_name, linked_task
 
 tracer = trace.get_tracer(__name__)
@@ -64,7 +64,7 @@ async def _interpret(body: QuickRequest):
     if not received - dt.timedelta(seconds=retry_window_seconds()) <= reference <= received + dt.timedelta(seconds=5):
         raise HTTPException(409, "This command is too old to retry. Correct the activity in Day.")
     request = body.model_dump(mode="json")
-    with Session(get_engine()) as db:
+    with assistant_session(get_engine()) as db:
         existing = db.scalar(select(AssistantAttempt).where(AssistantAttempt.run_id == str(body.request_id)))
         if existing:
             if existing.tracking_mode != "quick" or existing.context_inputs["request"] != request:
@@ -98,7 +98,7 @@ async def _interpret(body: QuickRequest):
     if assistant:
         result.update(action=None, task_type_id=None, effective_at=None, effective_end=None,
                       block_name=None, assistant=True, message="Continue in Assistant.")
-    with Session(get_engine()) as db:
+    with assistant_session(get_engine()) as db:
         activity_service._lock(db)
         existing = db.scalar(select(AssistantAttempt).where(AssistantAttempt.run_id == str(body.request_id)))
         if existing:

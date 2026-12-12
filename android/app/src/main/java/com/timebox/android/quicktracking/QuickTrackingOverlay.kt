@@ -43,7 +43,8 @@ internal fun QuickTrackingOverlay(
     onUndo: () -> Unit = {},
     onAssistant: () -> Unit = {},
 ) {
-    var draft by rememberSaveable { mutableStateOf("") }
+    var draft by if (com.timebox.android.BuildConfig.MULTI_USER) remember { mutableStateOf("") }
+        else rememberSaveable { mutableStateOf("") }
     val assistantReady = capture.assistantRequest != null
     val showEditor = typing && !capture.busy && !capture.saved && !assistantReady
     val error = if (!listening && !capture.busy && !capture.saved && !assistantReady) speechStatus ?: capture.message else null

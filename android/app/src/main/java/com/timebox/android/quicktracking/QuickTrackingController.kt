@@ -32,6 +32,7 @@ internal fun explicitAssistantRequest(text: String): String? {
 
 /** Save before submission. Uploading history and diagnostics never executes a command. */
 class QuickTrackingController(context: Context, private val repository: TimeboxRepository, private val activity: ActivityRepository,
+    private val accountHistory: ActivityStorage? = null,
     private val transport: (AppSettings) -> com.timebox.android.ui.assistant.AssistantTransport = { HttpAssistantTransport(it) }) {
     private val applicationContext = context.applicationContext
     private val accessibility = context.getSystemService(AccessibilityManager::class.java)
@@ -39,13 +40,17 @@ class QuickTrackingController(context: Context, private val repository: TimeboxR
         get() = if (Build.VERSION.SDK_INT >= 29) accessibility?.getRecommendedTimeoutMillis(
             8_000, AccessibilityManager.FLAG_CONTENT_TEXT or AccessibilityManager.FLAG_CONTENT_CONTROLS,
         )?.toLong() ?: 8_000 else 8_000
-    private val preferences = context.getSharedPreferences("quick-tracking-failures", Context.MODE_PRIVATE)
-    private val legacy = context.getSharedPreferences("quick-tracking-draft", Context.MODE_PRIVATE)
+    private val preferences by lazy { context.getSharedPreferences("quick-tracking-failures", Context.MODE_PRIVATE) }
+    private val legacy by lazy { context.getSharedPreferences("quick-tracking-draft", Context.MODE_PRIVATE) }
     private val json = ApiFactory.json
-    private val installationFile = java.io.File(context.noBackupFilesDir, "quick-tracking-installation")
+    private val installationFile = java.io.File(context.noBackupFilesDir, "quick-tracking-installation" +
+        if (accountHistory != null) "-${repository.accountPartition}" else "")
     private val deviceId = if (installationFile.exists()) installationFile.readText() else UUID.randomUUID().toString().also { installationFile.writeText(it) }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val loaded = runCatching { json.decodeFromString<List<QuickFailure>>(preferences.getString("entries", "[]")!!) }
+    private val loaded = runCatching {
+        val saved = if (accountHistory != null) accountHistory.load() else preferences.getString("entries", null)
+        json.decodeFromString<List<QuickFailure>>(saved ?: "[]")
+    }
     val historyUnavailable = loaded.isFailure
     private val mutableFailures = MutableStateFlow(loaded.getOrDefault(emptyList()))
     val failures = mutableFailures.asStateFlow()
@@ -64,7 +69,7 @@ class QuickTrackingController(context: Context, private val repository: TimeboxR
         scope.launch {
             repository.settings.collect { settings ->
                 mutableEndpoint.value = settings.assistantIdentity()
-                if (legacy.contains("text")) {
+                if (accountHistory == null && legacy.contains("text")) {
                     save(QuickFailure(endpoint = legacy.getString("endpoint", "").orEmpty(), deviceId = deviceId,
                         command = legacy.getString("text", null), occurredAt = Instant.EPOCH.toString(),
                         requestIds = listOfNotNull(legacy.getString("request", null)), reason = "An earlier command needs checking. Its original time is unavailable; use Day to correct it."))
@@ -83,8 +88,11 @@ class QuickTrackingController(context: Context, private val repository: TimeboxR
     private fun save(record: QuickFailure) {
         check(!historyUnavailable) { "Saved command history could not be read. It has been retained on this device; check Day before repeating commands." }
         val next = failures.value.filterNot { it.id == record.id } + record
-        check(preferences.edit().putString("entries", json.encodeToString(next)).commit()) { "Could not retain your command on this device." }
+        val saved = json.encodeToString(next)
+        if (accountHistory != null) accountHistory.save(saved)
+        else check(preferences.edit().putString("entries", saved).commit()) { "Could not retain your command on this device." }
         mutableFailures.value = next
+        if (accountHistory != null) return
         if (record.uploadedRevision < record.revision || record.diagnostics.isNotEmpty() || (record.dismissed && !record.dismissalUploaded)) {
             androidx.work.WorkManager.getInstance(applicationContext).enqueueUniqueWork("quick-tracking-diagnostics",
                 androidx.work.ExistingWorkPolicy.KEEP,

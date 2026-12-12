@@ -7,7 +7,7 @@ import { AssistantHost } from './AssistantHost'
 import { assistantNavigationPath, captureAssistantScreen } from './assistantScreen'
 
 vi.mock('../../components/Layout', () => ({ Layout: ({ children }: { children: React.ReactNode }) => <main>{children}</main> }))
-vi.mock('../../lib/api/client', () => ({ fetchJson: vi.fn(), fetchVoid: vi.fn(), protocolHeaders: () => ({}) }))
+vi.mock('../../lib/api/client', async original => ({ ...await original<object>(), fetchJson: vi.fn(), fetchVoid: vi.fn() }))
 
 function CurrentRoute() {
   const { pathname, search } = useLocation()

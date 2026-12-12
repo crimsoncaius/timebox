@@ -43,7 +43,7 @@ fun ApiError.loadProblem(): LoadProblem = when {
 internal fun neverLoadedCause(problem: LoadProblem): String = when (problem) {
     LoadProblem.Offline -> "You're offline. Connect to load your planned and tracked time. Anything you track now is kept and will sync."
     LoadProblem.ServerProblem -> "The server isn't responding right now. Anything you track now is kept and will sync."
-    LoadProblem.SignedOut -> "This server needs a valid API key. Check it in Settings."
+    LoadProblem.SignedOut -> signedOutMessage
     LoadProblem.Other -> "Something went wrong."
 }
 
@@ -51,9 +51,12 @@ internal fun neverLoadedCause(problem: LoadProblem): String = when (problem) {
 internal fun staleDayStatus(problem: LoadProblem): String = when (problem) {
     LoadProblem.Offline -> "You're offline. Showing what was last loaded. Tracking still works."
     LoadProblem.ServerProblem -> "The server isn't responding. Showing what was last loaded."
-    LoadProblem.SignedOut -> "This server needs a valid API key. Check it in Settings."
+    LoadProblem.SignedOut -> signedOutMessage
     LoadProblem.Other -> "Couldn't refresh this day. Showing what was last loaded."
 }
+
+private val signedOutMessage = if (com.timebox.android.BuildConfig.MULTI_USER) "Sign in to Timebox again."
+    else "This server needs a valid API key. Check it in Settings."
 
 private val couldNotLoadFormatter = DateTimeFormatter.ofPattern("EEEE", Locale.ENGLISH)
 

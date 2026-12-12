@@ -8,7 +8,7 @@ import { TaskSubmissionStore } from './taskSubmissions'
 import { ids, taskProposalPayload, taskResult } from './taskFixtures'
 import type { ChangeHistoryEntry } from './ChangeHistory'
 vi.mock('../../components/Layout', () => ({ Layout: ({ children }: { children: React.ReactNode }) => <main>{children}</main> }))
-vi.mock('../../lib/api/client', () => ({ fetchJson: vi.fn(), fetchVoid: vi.fn(), protocolHeaders: () => ({}), ApiHttpError: class extends Error {} }))
+vi.mock('../../lib/api/client', async original => ({ ...await original<object>(), fetchJson: vi.fn(), fetchVoid: vi.fn() }))
 const fake = vi.hoisted(() => ({ repo: null as unknown as ReturnType<typeof import('./testFakes').fakeActivityRepository> }))
 vi.mock('../activity/activityRepository', () => ({ getActivityRepository: () => fake.repo }))
 const record = { id: 7, name: 'Workout', task_type_id: 2, task_type: { name: 'Gym' }, start_at: '2026-10-23T10:00:37Z', end_at: null }

@@ -48,7 +48,14 @@ class TimeboxApplication : Application() {
     val taskRecovery by lazy {
         createTaskRecovery { com.timebox.android.ui.assistant.HttpAssistantTransport(repository.settings.first()) }
     }
-    fun createTaskRecovery(transportFactory: suspend () -> com.timebox.android.ui.assistant.AssistantTransport) =
+    fun createTaskRecovery(
+        assistantScope: CoroutineScope = this.assistantScope,
+        taskJournal: com.timebox.android.data.AssistantTaskJournal = this.taskJournal,
+        repository: TimeboxRepository = this.repository,
+        activityRepository: com.timebox.android.data.ActivityRepository = this.activityRepository,
+        readinessCoordinator: ReadyToPlanCoordinator = this.readinessCoordinator,
+        transportFactory: suspend () -> com.timebox.android.ui.assistant.AssistantTransport,
+    ) =
         com.timebox.android.ui.assistant.AssistantTaskRecovery(assistantScope, taskJournal,
             transportFactory,
             reserve = { record ->
@@ -128,6 +135,13 @@ class TimeboxApplication : Application() {
         super.onCreate()
         preferences = AppPreferences(this)
         if (BuildConfig.MULTI_USER) {
+            applicationScope.launch {
+                try {
+                    preferences.clearLegacyConnection()
+                } catch (_: java.io.IOException) {
+                    android.util.Log.w("Timebox", "Could not remove unused legacy connection settings.")
+                }
+            }
             accountAuth = AccountAuth(this, applicationScope)
             applicationScope.launch(Dispatchers.Main.immediate) {
                 accountAuth.state.map { it.lease }.distinctUntilChanged().collect { lease ->

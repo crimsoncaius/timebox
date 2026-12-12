@@ -1,16 +1,20 @@
 package com.timebox.android
 
+import com.timebox.android.auth.AccountBearer
+import com.timebox.android.auth.AccountLease
 import com.timebox.android.data.AppSettings
 import com.timebox.android.ui.assistant.HttpAssistantTransport
 import java.io.IOException
 import java.net.InetAddress
 import java.net.ServerSocket
+import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -114,17 +118,27 @@ class VoiceDecisionTest {
         assertEquals(960000, maxFrames * frameBytes)
     }
 
+    private fun voiceSettings(url: String) = if (BuildConfig.MULTI_USER) AppSettings(url, "", null, "alice")
+        else AppSettings(url, "fixture-key", null)
+
+    private fun voiceLease(settings: AppSettings) = if (BuildConfig.MULTI_USER) AccountLease(
+        UUID.randomUUID(), settings.baseUrl.toHttpUrl(), AccountBearer("fixture-session", Long.MAX_VALUE),
+        { 0L }, { error("Unexpected refresh") }, { error("Unexpected denial") },
+    ) else null
+
     @Test fun uploadRequiresExplicitConsentAndAuthenticatedSecureConnection() = runBlocking {
-        val settings = AppSettings("https://example.org/", "fixture-key", null)
+        val settings = voiceSettings("https://example.org/")
         assertTrue(settings.canUploadVoice())
         assertFalse(settings.cloudTranscription)
         assertFalse(settings.personalSpeechHints)
-        assertFalse(settings.copy(apiKey = " ").canUploadVoice())
+        assertFalse(settings.copy(apiKey = " ", accountPartition = null).canUploadVoice())
+        assertFalse(settings.copy(apiKey = "fixture-key", accountPartition = "alice").canUploadVoice())
+        assertEquals(!BuildConfig.MULTI_USER, settings.copy(apiKey = "fixture-key", accountPartition = null).canUploadVoice())
         for (url in listOf("", "example.org", "http://example.org/", "https://key@example.org", "https://example.org/?key")) {
             assertFalse(settings.copy(baseUrl = url).canUploadVoice())
         }
         try {
-            HttpAssistantTransport(settings).transcribe(byteArrayOf(1, 2), emptyList())
+            HttpAssistantTransport(settings, accountClient = voiceLease(settings)?.client).transcribe(byteArrayOf(1, 2), emptyList())
             fail("Consent required")
         } catch (_: IllegalStateException) {}
     }
@@ -143,11 +157,21 @@ class VoiceDecisionTest {
                     headers to body
                 }
             }
-            val settings = AppSettings("http://127.0.0.1:${server.localPort}/", "fixture-key", null, cloudTranscription = true)
-            assertEquals("Reading.", HttpAssistantTransport(settings).transcribe(byteArrayOf(1, 2, 3, 4), listOf("Timebox")))
+            val settings = voiceSettings("http://127.0.0.1:${server.localPort}/").copy(cloudTranscription = true)
+            val lease = voiceLease(settings)
+            val transport = HttpAssistantTransport(settings, accountClient = lease?.client)
+            assertEquals("Reading.", transport.transcribe(byteArrayOf(1, 2, 3, 4), listOf("Timebox")))
             val (headers, body) = request.await()
             assertEquals("POST /assistant/transcribe HTTP/1.1", headers.first())
-            assertTrue(headers.contains("X-API-Key: fixture-key"))
+            if (lease != null) {
+                assertTrue(headers.contains("Authorization: Bearer fixture-session"))
+                assertFalse(headers.any { it.startsWith("X-API-Key:", true) })
+                lease.close()
+                try {
+                    transport.transcribe(byteArrayOf(1, 2), emptyList())
+                    fail("Signed-out session uploaded a recording")
+                } catch (_: IOException) {}
+            } else assertTrue(headers.contains("X-API-Key: fixture-key"))
             assertEquals("""{"pcm":"AQIDBA==","hints":["Timebox"]}""", body)
         }
     }

@@ -6,7 +6,7 @@ from collections import defaultdict
 from fastapi import HTTPException
 from sqlalchemy import func, select, tuple_
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.orm import Session, aliased, defer
+from sqlalchemy.orm import aliased, defer
 
 from app.db.session import get_engine
 from app.models.assistant import AssistantAttempt, AssistantConversation, AssistantTaskProposal
@@ -18,6 +18,7 @@ from app.services import (
     assistant_storage,
     assistant_task_operations,
 )
+from app.services.assistant_db import assistant_session
 from app.services.assistant_presentation import BlockSnapshot
 from app.services.assistant_tasks import task_card
 
@@ -52,7 +53,7 @@ def metadata(row, first_question, last_question, updated_at):
 
 
 def list_conversations(limit, before):
-    with Session(get_engine()) as db:
+    with assistant_session(get_engine()) as db:
         questions = select(AssistantAttempt.question).where(AssistantAttempt.conversation_id == AssistantConversation.id)
         last_update = select(func.max(AssistantAttempt.updated_at)).where(
             AssistantAttempt.conversation_id == AssistantConversation.id
@@ -168,7 +169,7 @@ def transcript(db, row):
 
 
 def read_conversation(key):
-    with Session(get_engine()) as db:
+    with assistant_session(get_engine()) as db:
         return transcript(db, get_conversation(db, key))
 
 

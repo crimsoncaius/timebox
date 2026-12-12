@@ -326,7 +326,7 @@ export class ActivityRepository {
       let snapshot: ActivitySnapshot
       try {
         snapshot = await fetchJson<ActivitySnapshot>('/activity')
-        if (snapshot.reporting_timezone_initialized === false) snapshot = await fetchJson<ActivitySnapshot>('/activity/reporting-timezone/initialize', { method: 'POST', body: JSON.stringify({ timezone: Intl.DateTimeFormat().resolvedOptions().timeZone }) })
+        if (!session && snapshot.reporting_timezone_initialized === false) snapshot = await fetchJson<ActivitySnapshot>('/activity/reporting-timezone/initialize', { method: 'POST', body: JSON.stringify({ timezone: Intl.DateTimeFormat().resolvedOptions().timeZone }) })
       } catch (error) { this.offline = true; throw error }
       await this.exclusive(async () => {
         this.journal = this.readJournal()

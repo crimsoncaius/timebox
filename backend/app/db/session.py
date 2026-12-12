@@ -83,7 +83,7 @@ def _create_engine(url: str) -> Engine:
         engine = create_engine(url, **engine_options)
         event.listen(engine, "connect", _enable_sqlite_foreign_keys)
         return engine
-    return create_engine(url, pool_pre_ping=True)
+    return create_engine(url, pool_pre_ping=True, hide_parameters=True)
 
 
 @lru_cache
