@@ -116,8 +116,21 @@ def synchronize(db, settings, now, google=None, additional=()):
         horizon = plans.bounds(now.astimezone(ZoneInfo(zone)).date() + dt.timedelta(days=90), zone)[1]
         fetched = {}
         for calendar in selected:
-            known = {v["event_id"] for row in existing if row.account == conn.data.get("account") and not row.data.get("frozen")
-                     for k, v in row.data.get("copies", {}).items() if k == calendar}
+            known = set()
+            for row in existing:
+                if row.account != conn.data.get("account") or row.data.get("frozen"):
+                    continue
+                copy = row.data.get("copies", {}).get(calendar)
+                if copy is None:
+                    continue
+                if (
+                    row.block_id is None
+                    and row.data.get("status") in {"expired", "pending"}
+                    and dt.datetime.fromisoformat(row.data["start"]) <= now
+                    and (copy["start"] is None or dt.datetime.fromisoformat(copy["start"]) <= now)
+                ):
+                    continue
+                known.add(copy["event_id"])
             fetched[calendar] = google.events(calendar, now, horizon, known)
         # No mutation until every selected calendar and every page was fetched.
         ingest(db, fetched, now)
