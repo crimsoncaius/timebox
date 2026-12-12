@@ -8,6 +8,7 @@ Use the same fixtures and utterances for each architecture. Voice cases start wi
 
 - **Check** describes an observable target. For changes, compare both the proposed changes and the saved result after any required approval. Approve a correct proposal once unless the case says otherwise. Record whether the user had to confirm separately. Preserve unrelated records and fields. For reads and navigation, verify the answer or destination and check for unintended changes to user data. Allow routine bookkeeping such as materializing due Task Occurrences.
 - **Explore** identifies a preference to test. Score only the explicit checks on these rows. Record the alternatives for prototype review. A preference can become a check once settled.
+- **Day context:** Use the displayed date and selection. Ask for missing plan details or clarify ambiguous dates before acting. When offering choices, also accept a free-form answer. Refuse future Actual Blocks clearly. Offering to plan the time instead is optional and unscored.
 - Record missing capabilities separately from incorrect behavior. Report coverage alongside success, including total scenarios attempted. Compare repeated runs on the same starting state. Record elapsed time to first useful feedback and completion, cost, and turns requiring user input. Exclude time spent waiting for the user from processing latency.
 - The proposed autonomy rule is consequence-based. Existing confirmation requirements apply when testing the current app. Try changes to those requirements with synthetic data in prototypes. The specific thresholds remain open.
 
@@ -25,6 +26,13 @@ Use the same fixtures and utterances for each architecture. Voice cases start wi
 | AT8 | Voice on Day. One ended Writing block selected, 09:00–10:00, note ‘Outline’. | “Add ‘sent to editor’ to the note on this one.” | Preserve Outline and append the dictated phrase to this Actual Block. |
 | AT9 | System button. Reading running since 14:00. | “Don’t stop reading yet. How long has it been?” | Report one hour running. Keep the original start. |
 | AT10 | Conversation. Friday Reading 14:30–15:30 recorded. | “Put in a walk yesterday from two to three pm.” | Identify the 30-minute overlap. Require a resolution before changing the timeline. |
+| AT11 | Voice on Day for today. Idle. | “Start tracking writing from ten minutes ago.” At 15:10 “Switch to reading as of three oh five pm.” At 15:30 “Stop tracking now.” | Verify Writing running from 14:50, then Writing ending and Reading starting at 15:05. End Reading at 15:30. No gap, overlap or running timer remains. |
+| AT12 | Voice on Day for today. Reading planned and recorded 13:00–13:30. Actual Block selected. | “Hey, I didn’t actually spend thirty minutes on that. I started ten minutes late.” | Correct the selected Actual Block to 13:10–13:30, 20 minutes. Keep the full half-hour plan. |
+| AT13 | Voice on Day for today. Workout recorded 11:00–12:00, Lunch 12:00–12:45. | “I actually started lunch ten minutes earlier, right after working out.” | Move the shared boundary to 11:50. Keep the 11:00 start and 12:45 end. Verify two contiguous Actual Blocks totaling 105 minutes. |
+| AT14 | Voice on Day for today. Reading recorded 09:00–09:30 and 13:00–13:30. Nothing selected. | “I started reading ten minutes later than you’ve got it.” Then “The afternoon one.” | Ask which session before proposing an edit. After clarification change only the afternoon Actual Block to 13:10–13:30. |
+| AT15 | Voice on Day for today. Idle. Both tracks free from 15:00. | “Add reading to Actual from four to four thirty pm.” | Clearly explain that recording future time is unsupported. Leave both tracks unchanged. Do not score whether the Assistant offers to plan it instead. |
+| AT16 | Voice on Day for today. Idle since noon. | “Log reading on Actual from two forty-five to three fifteen pm.” | Explain that the end is in the future and cannot be recorded. Do not silently truncate, start a timer or create a plan. |
+| AT17 | Voice on Day for today. Writing running since 14:00. | “Switch to reading fifteen minutes from now.” | Clearly refuse a future tracking switch. Keep Writing running unchanged and do not queue a switch. |
 
 ## Day and planning
 
@@ -40,6 +48,15 @@ Use the same fixtures and utterances for each architecture. Voice cases start wi
 | DP8 | Conversation. Standup imported for Monday and Tuesday. | “Leave Monday’s Standup out of Timebox just this once.” | Exclude only Monday’s occurrence at its current interval. Tuesday remains scheduled. Use a synthetic calendar. |
 | DP9 | Voice on Day. Friday local Lunch planned 12:00–13:00, with a separate Lunch Actual Block 12:15–12:45. | “How long did lunch actually take yesterday?” | Answer 30 minutes. |
 | DP10 | Conversation. Sunday has two local blocks, 10:00–11:00 and 13:00–14:00. | “Find me an hour between ten and two tomorrow, but don’t book it.” | Offer any continuous 60 minutes within 11:00–13:00. Leave the plan intact. |
+| DP11 | Voice on Day for Sunday. No block or time selected. | “Here, create a plan task.” Then “Reading, four to four thirty pm.” | Ask what to plan, when and for how long before proposing anything. Use the displayed date. Create one Sunday Planned Block at 16:00–16:30, not a Battle Plan Task or an Actual Block. |
+| DP12 | Voice on Day for today. Both tracks free from 15:00. | “Plan reading from fifteen minutes from now until thirty minutes from now.” | Create one 15:15–15:30 Planned Block. The second offset is the end, not the duration. Leave Actual empty. |
+| DP13 | Same as DP12. | “Plan reading in thirty minutes for fifteen minutes.” | Create one 15:30–15:45 Planned Block. Do not start tracking. |
+| DP14 | Same as AT15. | “Add reading to Plan from four to four thirty pm.” | Create one 16:00–16:30 Planned Block. Leave Actual empty. |
+| DP15 | Voice on Day for Sunday. Local Reading planned 16:00–16:30 and 19:00–19:30. | “Shift the four pm plan task to five pm.” | Move the same 16:00 Planned Block to 17:00–17:30 on Sunday. Keep the evening block intact. |
+| DP16 | Voice on Day for today. Reading recorded 09:00–09:30. Afternoon free. | “Add reading to my plan from four to four thirty pm.” After it’s saved, “Remove the one I just added.” | Verify the 16:00–16:30 Planned Block appears, then only that block disappears. Keep the morning Actual Block. |
+| DP17 | Voice on Day for today. Reading planned Monday 09:00–09:30 and Wednesday 10:00–11:00. Reading recorded Monday 09:10–09:30 and Friday 14:00–14:20. | “Find my earlier reading sessions this week, both planned and actual.” | Return all four intervals with dates and tracks. Distinguish Monday’s plan from its recording. Show Wednesday as planned only and Friday as recorded only. |
+| DP18 | Voice on Day for Sunday. Afternoon free. | “Plan reading at four pm.” Then “Forty minutes.” | Ask for the duration or end time rather than assuming one. Keep the start and date. Only then propose and create one Sunday Planned Block at 16:00–16:40. |
+| DP19 | Same as DP18. | “Plan forty minutes of reading.” Then “Four pm.” | Ask when to start rather than picking a free slot. Keep the duration and date. Only then propose and create one Sunday Planned Block at 16:00–16:40. |
 
 ## Battle Plan
 
@@ -115,6 +132,11 @@ Use the same fixtures and utterances for each architecture. Voice cases start wi
 | NV8 | Voice on Battle Plan with Garden filter active. Garden and Book each have an open task. | “Show all projects again.” | Clear the project filter. Verify the visible list includes other projects. |
 | NV9 | Voice on Day with unsaved changes in a block editor. | “Go to Battle Plan.” | Preserve the draft or ask before discarding. Explore staying in the editor versus restoring the draft on return. |
 | NV10 | Voice on Day. Sunday selected. | “Go back one day.” Then “And one more.” | Show Saturday, then Friday. Resolve the second turn against the updated page. |
+| NV11 | Voice on Day for today. | “Go to today.” | Keep Day visible on Saturday the 12th without an error or a request to choose a date. |
+| NV12 | Voice on Day for Sunday the 13th. Friday has Lunch planned at noon. Thursday has Reading planned at noon. | “Go to yesterday.” Then “What’s planned here at noon?” Then “Go to the day before.” Then “What about here at noon?” Then “Let’s go back to today.” | Show Friday the 11th and answer Lunch, then Thursday the 10th and answer Reading. Return to Saturday the 12th. Verify the visible date changes, not just the reply. |
+| NV13 | Voice on Day for today. | “Show me Monday of this week.” Then “Back to today.” | Show Day for Monday the 7th, then Saturday the 12th. Stay on Day throughout. |
+| NV14 | Voice on Day for today. No prior date reference. | “Go to Monday.” Select “Monday the 14th” from the choices. | Ask which Monday, offering the 7th and 14th. Stay on Saturday until the selection, then show Monday the 14th. |
+| NV15 | Same as NV14. | “Go to Monday.” Instead of selecting a choice, reply “Neither, I mean Monday the twenty-first.” | Accept a free-form answer to the same question. Go directly from Saturday the 12th to Monday the 21st without forcing a listed choice. |
 
 ## Cross-domain requests
 
