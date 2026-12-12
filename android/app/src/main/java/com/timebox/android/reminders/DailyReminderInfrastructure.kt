@@ -101,6 +101,7 @@ class DailyReminderWorker(
     params: WorkerParameters,
 ) : CoroutineWorker(appContext, params) {
     override suspend fun doWork(): Result {
+        if (com.timebox.android.BuildConfig.MULTI_USER) return Result.success()
         val kind = inputData.getString(DAILY_REMINDER_KIND_KEY)
             ?.let { runCatching { DailyReminderKind.valueOf(it) }.getOrNull() }
             ?: return Result.failure()

@@ -53,13 +53,24 @@ object ApiFactory {
             .readTimeout(20, TimeUnit.SECONDS)
             .build()
 
-        return Retrofit.Builder()
+        return retrofit(baseUrl, client)
+    }
+
+    internal fun forAccount(baseUrl: String, client: OkHttpClient): TimeboxApi = retrofit(
+        baseUrl,
+        client.newBuilder().addInterceptor { chain ->
+            chain.proceed(chain.request().newBuilder()
+                .header("X-Timebox-Protocol", "activity-online-v1").build())
+        }.build(),
+    )
+
+    private fun retrofit(baseUrl: String, client: OkHttpClient): TimeboxApi =
+        Retrofit.Builder()
             .baseUrl(normalizeBaseUrl(baseUrl))
             .client(client)
             .addConverterFactory(json.asConverterFactory("application/json".toMediaType()))
             .build()
             .create(TimeboxApi::class.java)
-    }
 
     /** Retrofit requires a trailing slash; users will type `http://host:8000`. */
     fun normalizeBaseUrl(raw: String): String {

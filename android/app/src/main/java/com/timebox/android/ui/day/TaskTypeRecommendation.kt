@@ -12,6 +12,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.timebox.android.TimeboxApplication
+import com.timebox.android.ui.LocalAccountPlanner
 import com.timebox.android.data.TaskType
 import com.timebox.android.ui.theme.TimeboxShapes
 import com.timebox.android.ui.theme.TimeboxTheme
@@ -32,7 +33,7 @@ fun rememberTaskTypeRecommendation(name: String?, types: List<TaskType>, selecte
     // A context change or new picker session cannot display an old response.
     val state = remember(context, catalog, enabled) { TaskTypeRecommendationState() }
     val eligible = enabled && context.any { it.isNotBlank() } && !state.dismissed
-    val repository = (LocalContext.current.applicationContext as? TimeboxApplication)?.repository
+    val repository = LocalAccountPlanner.current?.repository ?: (LocalContext.current.applicationContext as? TimeboxApplication)?.repository
     LaunchedEffect(state, eligible) {
         if (!eligible || repository == null) return@LaunchedEffect
         delay(500)

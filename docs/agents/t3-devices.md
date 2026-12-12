@@ -22,6 +22,10 @@ Android version; ask the user before testing on one.
 
 ## Steps
 
+For local planner work, follow the [Timebox Dev instructions](../../android/README.md#local-accounts-without-google-353)
+for the server, build, package ID and launch command instead of the ordinary
+debug defaults in steps 2–3. Use the same T3 device and verification steps.
+
 1. **Open a device.** Call `device_list`, then `device_open` with the device's
    `hostId` and `id`. Open the device the user names; otherwise choose one that
    is not booted. Done when `device_open` returns an `agent-device` command. That

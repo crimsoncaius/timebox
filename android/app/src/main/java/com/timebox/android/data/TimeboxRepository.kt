@@ -92,6 +92,9 @@ class TimeboxRepository private constructor(
 
     constructor(preferences: AppPreferences) : this(preferences, null)
 
+    internal constructor(preferences: AppPreferences, client: okhttp3.OkHttpClient) :
+        this(preferences, ApiFactory.forAccount(com.timebox.android.BuildConfig.DEFAULT_BASE_URL, client))
+
     /**
      * Test seam for repository contract tests; production always uses [AppPreferences].
      * Pass a test dispatcher to keep calls on the test scheduler instead of real IO threads.
@@ -104,6 +107,7 @@ class TimeboxRepository private constructor(
 
     val settings: Flow<AppSettings> = preferences?.settings
         ?: flowOf(AppSettings(baseUrl = "http://localhost/", apiKey = "", darkTheme = null))
+    private val accountConnection = fixedApi != null && preferences != null
 
     val battlePlanPreferences: Flow<BattlePlanPreferences> = preferences?.battlePlanPreferences
         ?: flowOf(BattlePlanPreferences())
@@ -564,6 +568,7 @@ class TimeboxRepository private constructor(
     }
 
     suspend fun setConnection(baseUrl: String, apiKey: String) {
+        check(!accountConnection) { "This server address is fixed." }
         taskParents.clear()
         checkNotNull(preferences).setConnection(baseUrl, apiKey)
         cachedApiKey = apiKey.trim()
@@ -575,6 +580,7 @@ class TimeboxRepository private constructor(
 
     /** Read-only probe against the entered values; never changes this installation's connection. */
     suspend fun testConnection(baseUrl: String, apiKey: String): Result<Unit> = call {
+        check(!accountConnection) { "This server address is fixed." }
         ApiFactory.create(ApiFactory.validatedBaseUrl(baseUrl)) { apiKey.trim() }.listTaskTypes()
         Unit
     }

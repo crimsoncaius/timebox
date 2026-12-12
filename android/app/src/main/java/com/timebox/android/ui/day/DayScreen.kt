@@ -105,8 +105,8 @@ fun DayScreen(
     onUndoRecording: () -> Unit = {},
     onLogGap: (Int, Int) -> Unit = { _, _ -> },
 ) {
-    val context = androidx.compose.ui.platform.LocalContext.current.applicationContext
-    val preferences = remember(context) { com.timebox.android.data.AppPreferences(context) }
+    val accountReview = com.timebox.android.BuildConfig.MULTI_USER
+    val preferences = com.timebox.android.ui.rememberPlannerPreferences()
     val visibility by preferences.dayViewPreferences.collectAsState(initial = com.timebox.android.data.DayViewPreferences())
     val preferenceScope = rememberCoroutineScope()
     fun setVisible(section: com.timebox.android.data.DayViewSection, value: Boolean) {
@@ -115,17 +115,17 @@ fun DayScreen(
     val calendarVisible = visibility.calendar
     val trackingVisible = visibility.tracking
     var viewOpen by remember { mutableStateOf(false) }
-    val activityRepository = (androidx.compose.ui.platform.LocalContext.current.applicationContext as com.timebox.android.TimeboxApplication).activityRepository
+    val activityRepository = com.timebox.android.ui.plannerActivityRepository()
     val activityState by activityRepository.state.collectAsState()
     val trackingAttention = when {
         activityState.pending -> "Change not confirmed"
         activityState.error != null -> "Activity needs attention"
         activityState.offline -> "Offline"
-        activityState.snapshot?.checkIn?.question != null -> "Check-in waiting"
+        !accountReview && activityState.snapshot?.checkIn?.question != null -> "Check-in waiting"
         activityState.rejectedRecovery != null || activityState.legacyRecovery != null -> "Recovery available"
         else -> null
     }
-    val handoff = (androidx.compose.ui.platform.LocalContext.current.applicationContext as com.timebox.android.TimeboxApplication).trackingHandoff
+    val handoff = checkNotNull(com.timebox.android.ui.plannerTrackingHandoff())
     val landing by handoff.landing.collectAsState()
     val landingRecord = landing?.let { l -> activityState.snapshot?.let(l.record::find) }
     val emphasis = landingRecord?.let { BlockEmphasis(it.id, landing!!.label) }
@@ -183,7 +183,9 @@ fun DayScreen(
             )
 
             if (trackingVisible) Spacer(Modifier.height(8.dp))
-            com.timebox.android.ui.calendar.GoogleCalendarPanel(date = state.date.toString(), onChanged = { onRetry(state.date) })
+            if (!accountReview) {
+                com.timebox.android.ui.calendar.GoogleCalendarPanel(date = state.date.toString(), onChanged = { onRetry(state.date) })
+            }
             ActivityTracking(controlsVisible = trackingVisible, taskTypes = state.taskTypes, onChanged = { onRetry(state.date) }, onEnterFocus = onEnterFocus, planning = state.focusPlanningBlocked)
             // The same rule as under the week strip separates tracking from the lanes.
             if (trackingVisible) {

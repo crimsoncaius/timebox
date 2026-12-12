@@ -179,7 +179,10 @@ internal fun TaskFieldsSheet(
                         Icon(if (completed) Icons.Outlined.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
                             if (completed) "Reopen task" else "Complete task", Modifier.size(28.dp), tint = if (completed) colors.done else colors.onVariant)
                     }
-                    if (creating) BasicTextField(createTitle, { createTitle = it }, enabled = !saving && !fieldsLocked,
+                    if (creating) BasicTextField(createTitle, { title ->
+                        createTitle = title
+                        if (com.timebox.android.BuildConfig.MULTI_USER) onChange(draft.copy(title = title))
+                    }, enabled = !saving && !fieldsLocked,
                         textStyle = TextStyle(color = colors.on, fontSize = 25.sp, fontWeight = FontWeight.Medium),
                         cursorBrush = SolidColor(colors.on), modifier = Modifier.weight(1f).padding(top = 7.dp, bottom = 14.dp).semantics { contentDescription = "Task title" },
                         decorationBox = { inner -> if (createTitle.isEmpty()) Text("What needs doing?", color = colors.onVariant, fontSize = 25.sp); inner() })
@@ -205,7 +208,9 @@ internal fun TaskFieldsSheet(
                     if (draft.description.isEmpty()) TaskFieldChip(Icons.AutoMirrored.Outlined.Notes, "Description", editable) { open(TaskSheetField.Description) }
                     TaskFieldChip(Icons.Outlined.Flag, "Importance${draft.importance?.let { ": ${it.name}" }.orEmpty()}", editable) { open(TaskSheetField.Importance) }
                     TaskFieldChip(Icons.Outlined.Schedule, "Urgency${draft.urgency?.let { ": ${it.name}" }.orEmpty()}", editable) { open(TaskSheetField.Urgency) }
-                    TaskFieldChip(Icons.Outlined.NotificationsNone, if (draft.reminderEnabled) "Reminder: ${draft.reminderDate} ${draft.reminderTime}" else "Reminder", editable) { open(TaskSheetField.Reminder) }
+                    if (!com.timebox.android.BuildConfig.MULTI_USER) {
+                        TaskFieldChip(Icons.Outlined.NotificationsNone, if (draft.reminderEnabled) "Reminder: ${draft.reminderDate} ${draft.reminderTime}" else "Reminder", editable) { open(TaskSheetField.Reminder) }
+                    }
                     TaskFieldChip(Icons.AutoMirrored.Outlined.Label, taskTypes.firstOrNull { it.id == draft.taskTypeId }?.takeUnless { it.name == "unspecified" }?.name ?: "Unset", editable) { open(TaskSheetField.TaskType) }
                     TaskFieldChip(Icons.Outlined.Circle, draft.status.label, editable && completable) { open(TaskSheetField.Status) }
                 }

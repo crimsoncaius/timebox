@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.timebox.android.data.BattleTask
 import com.timebox.android.data.BattleTaskCreate
 import com.timebox.android.data.BattleTaskPatch
+import com.timebox.android.data.DraftStorage
 import com.timebox.android.data.PriorityLevel
 import com.timebox.android.data.Project
 import com.timebox.android.data.TaskStatus
@@ -31,6 +32,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.ensureActive
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 
 enum class TaskDeadlineMode { None, DateOnly, DateTime }
 
@@ -38,6 +42,7 @@ enum class TaskDetailOperation { SavingChanges, Completing, Reopening }
 
 enum class TaskDraftField { Title, DeadlineDate, DeadlineTime, ReminderDate, ReminderTime }
 
+@Serializable
 data class TaskDetailDraft(
     val title: String,
     val description: String,
@@ -117,11 +122,12 @@ data class TrashUndoTarget(
     val leaveTaskDetail: Boolean,
 )
 
-class TaskDetailViewModel(
+class TaskDetailViewModel internal constructor(
     private val repository: TimeboxRepository,
     private val taskCompletion: TaskCompletion,
     private val savedStateHandle: SavedStateHandle = SavedStateHandle(),
     private val readinessCoordinator: ReadyToPlanCoordinator? = null,
+    private val draftStorage: DraftStorage? = null,
 ) : ViewModel() {
     private val _state = MutableStateFlow(TaskDetailUiState())
     val state: StateFlow<TaskDetailUiState> = _state.asStateFlow()
@@ -185,7 +191,8 @@ class TaskDetailViewModel(
             val resolvedTask = task
             val zone = runCatching { ZoneId.of(resolvedList.timezone) }.getOrDefault(ZoneId.of("UTC"))
             val baseline = resolvedTask.toTaskDetailDraft(zone)
-            val recovered = restoreTaskDetailDraft(savedStateHandle, taskId)
+            val recovery = runCatching { recoverDraft(taskId) }
+            val recovered = recovery.getOrNull()
             val matchingRecovery = recovered?.takeIf { it.baselineVersion == resolvedTask.version }
             val recoveryConflict = recovered
                 ?.takeIf { it.baselineVersion != resolvedTask.version }
@@ -204,6 +211,7 @@ class TaskDetailViewModel(
                 editing = matchingRecovery != null,
                 dirty = visibleDraft.normalized() != baseline.normalized(),
                 recoveryConflict = recoveryConflict,
+                saveError = "Could not read the saved Task draft on this device.".takeIf { recovery.isFailure },
             ).withDraft(visibleDraft)
             anchorClock(resolvedList.serverNow, resolvedList.timezone)
         }
@@ -271,7 +279,7 @@ class TaskDetailViewModel(
     fun discardChanges() {
         val current = _state.value
         val baseline = current.baselineDraft ?: return
-        clearPersistedDraft()
+        if (!clearPersistedDraft(current.taskId)) return
         _state.value = current.withDraft(baseline).copy(
             editing = false,
             dirty = false,
@@ -284,7 +292,7 @@ class TaskDetailViewModel(
     fun useLatestTask() {
         val current = _state.value
         val baseline = current.baselineDraft ?: return
-        clearPersistedDraft()
+        if (!clearPersistedDraft(current.taskId)) return
         _state.value = current.withDraft(baseline).copy(
             editing = false,
             dirty = false,
@@ -315,8 +323,8 @@ class TaskDetailViewModel(
         viewModelScope.launch {
             taskCompletion.transition(task.id, task.status, TaskStatus.Open).fold(
                 onSuccess = { saved ->
-                    clearPersistedDraft()
                     acceptSaved(saved)
+                    clearPersistedDraft(task.id)
                 },
                 onFailure = {
                     _state.update { it.copy(saving = false, operation = null) }
@@ -333,8 +341,8 @@ class TaskDetailViewModel(
         viewModelScope.launch {
             taskCompletion.transition(task.id, task.status, TaskStatus.Completed).fold(
                 onSuccess = { saved ->
-                    clearPersistedDraft()
                     acceptSaved(saved)
+                    clearPersistedDraft(task.id)
                 },
                 onFailure = {
                     _state.update { it.copy(saving = false, operation = null) }
@@ -586,8 +594,8 @@ class TaskDetailViewModel(
                     observedIntentVersion = checkNotNull(readinessBoundary),
                 )
             }
-            clearPersistedDraft()
             acceptSaved(saved)
+            clearPersistedDraft(original.id)
         }
     }
 
@@ -608,14 +616,46 @@ class TaskDetailViewModel(
         val current = _state.value
         val task = current.task ?: return
         if (!current.editing) return
-        persistTaskDetailDraft(savedStateHandle, task.id, task.version, current.toTaskDetailDraft())
+        val draft = current.toTaskDetailDraft()
+        val storage = draftStorage
+        if (storage == null) {
+            persistTaskDetailDraft(savedStateHandle, task.id, task.version, draft)
+            return
+        }
+        runCatching {
+            val saved = SavedTaskDetail(task.id, PersistedTaskDetailDraft(draft, task.version))
+            storage.save(Json.encodeToString(saved))
+        }.onFailure {
+            _state.update { it.copy(saveError = "Could not retain the Task draft on this device.") }
+        }
     }
 
-    private fun clearPersistedDraft() = clearTaskDetailDraft(savedStateHandle)
+    private fun recoverDraft(taskId: Int): PersistedTaskDetailDraft? {
+        if (draftStorage == null) return restoreTaskDetailDraft(savedStateHandle, taskId)
+        return draftStorage.load()?.let { Json.decodeFromString<SavedTaskDetail>(it) }
+            ?.takeIf { it.taskId == taskId }?.recovery
+    }
+
+    private fun clearPersistedDraft(taskId: Int?): Boolean {
+        val storage = draftStorage
+        if (storage == null) {
+            clearTaskDetailDraft(savedStateHandle)
+            return true
+        }
+        return runCatching {
+            if (taskId != null && recoverDraft(taskId) != null) storage.clear()
+        }.onFailure {
+            _state.update { it.copy(saveError = "Could not clear the saved Task draft on this device.") }
+        }.isSuccess
+    }
 
     companion object { private val TIME_FORMAT = DateTimeFormatter.ofPattern("HH:mm") }
 }
 
+@Serializable
+private data class SavedTaskDetail(val taskId: Int, val recovery: PersistedTaskDetailDraft)
+
+@Serializable
 internal data class PersistedTaskDetailDraft(val draft: TaskDetailDraft, val baselineVersion: Int)
 
 private fun BattleTask.toTaskDetailDraft(zone: ZoneId): TaskDetailDraft {

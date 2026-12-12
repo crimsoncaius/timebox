@@ -18,9 +18,21 @@ android {
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("boolean", "RECORDING_PROTOTYPE", "false")
+        buildConfigField("boolean", "MULTI_USER", "false")
+        buildConfigField("String", "SUPABASE_PROJECT", "\"\"")
+        buildConfigField("String", "SUPABASE_PUBLISHABLE_KEY", "\"\"")
     }
 
     buildTypes {
+        create("dev") {
+            isDebuggable = true
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += "debug"
+            applicationIdSuffix = ".issue353.dev"
+            buildConfigField("boolean", "MULTI_USER", "true")
+            buildConfigField("String", "DEFAULT_BASE_URL", "\"http://10.0.2.2:18054/\"")
+            resValue("string", "review_app_name", "Timebox Dev")
+        }
         debug {
             buildConfigField("boolean", "RECORDING_PROTOTYPE", providers.gradleProperty("recordingPrototype").getOrElse("false"))
             // Optional isolated review install; ordinary debug builds keep their identity.
@@ -28,6 +40,19 @@ android {
             // 10.0.2.2 is the host machine from inside the emulator.
             // Port 8001 is the registered Timebox API allocation on this workspace.
             val apiUrl = providers.gradleProperty("reviewApiBaseUrl").getOrElse("http://10.0.2.2:8001/")
+            val projectRef = providers.gradleProperty("reviewSupabaseProject").orNull
+            val publishableKey = providers.gradleProperty("reviewSupabasePublishableKey").orNull
+            if (projectRef != null || publishableKey != null) {
+                require(applicationIdSuffix == ".issue353") { "Use -PreviewApplicationIdSuffix=.issue353 for account review" }
+                require(projectRef != null && projectRef.matches(Regex("[a-z0-9]{20}"))) { "Invalid reviewSupabaseProject" }
+                require(publishableKey != null && publishableKey.matches(Regex("sb_publishable_[A-Za-z0-9_-]+"))) { "Invalid reviewSupabasePublishableKey" }
+                require(apiUrl == "http://10.0.2.2:18053/") { "Use the isolated planner review API" }
+                buildConfigField("boolean", "MULTI_USER", "true")
+                buildConfigField("String", "SUPABASE_PROJECT", "\"$projectRef\"")
+                buildConfigField("String", "SUPABASE_PUBLISHABLE_KEY", "\"$publishableKey\"")
+                resValue("string", "review_app_name", "Timebox Review")
+                sourceSets.getByName("debug").manifest.srcFile("src/accountReview/AndroidManifest.xml")
+            }
             buildConfigField("String", "DEFAULT_BASE_URL", "\"${apiUrl.replace("\\", "\\\\").replace("\"", "\\\"")}\"")
         }
         release {
@@ -42,6 +67,9 @@ android {
 
     sourceSets.getByName("androidTest").assets.srcDir("src/test/resources")
     sourceSets.getByName("debug").assets.srcDir("src/test/resources")
+    sourceSets.getByName("dev").java.srcDir("src/release/java")
+    sourceSets.getByName("debug").java.srcDir("src/google/java")
+    sourceSets.getByName("release").java.srcDir("src/google/java")
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

@@ -13,9 +13,14 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.key
+import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.app.NotificationManagerCompat
@@ -24,10 +29,15 @@ import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
+import com.timebox.android.auth.AccountAuthState
+import com.timebox.android.data.AppPreferences
 import com.timebox.android.data.AppSettings
 import com.timebox.android.reminders.canScheduleExactAlarms
 import com.timebox.android.reminders.deliverDueReminders
 import com.timebox.android.ui.TimeboxApp
+import com.timebox.android.ui.AccountSignInScreen
+import com.timebox.android.ui.LocalAccountPlanner
 import com.timebox.android.ui.theme.TimeboxTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -44,8 +54,13 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        com.timebox.android.ui.day.configureRecordingStudy(intent)
         enableEdgeToEdge()
+        if (BuildConfig.MULTI_USER) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) setRecentsScreenshotEnabled(false)
+            showAccountPlanner()
+            return
+        }
+        com.timebox.android.ui.day.configureRecordingStudy(intent)
         notificationsAllowed = canDisplayNotifications()
         exactAlarmsAllowed = canScheduleExactAlarms(this)
 
@@ -111,6 +126,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (BuildConfig.MULTI_USER) {
+            receiveAccountCallback(intent)
+            return
+        }
         setIntent(intent)
         com.timebox.android.ui.day.configureRecordingStudy(intent)
         openCheckIn(intent)
@@ -125,9 +144,78 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (BuildConfig.MULTI_USER) return
         notificationsAllowed = canDisplayNotifications()
         exactAlarmsAllowed = canScheduleExactAlarms(this)
         (application as TimeboxApplication).plannedBlockReminders.launch { reconcile() }
+    }
+
+    private fun showAccountPlanner() {
+        val app = application as TimeboxApplication
+        val auth = app.accountAuth
+        val devicePreferences = AppPreferences(app)
+        auth.restore()
+        receiveAccountCallback(intent)
+        setIntent(Intent(Intent.ACTION_MAIN))
+        setContent {
+            val state by auth.state.collectAsState()
+            val planner by app.accountPlanner.collectAsState()
+            val settings by devicePreferences.settings.collectAsState(initial = null)
+            val dark = settings?.darkTheme ?: isSystemInDarkTheme()
+            val scope = rememberCoroutineScope()
+            SideEffect {
+                WindowCompat.getInsetsController(window, window.decorView).apply {
+                    isAppearanceLightStatusBars = useDarkSystemBarIcons(dark)
+                    isAppearanceLightNavigationBars = useDarkSystemBarIcons(dark)
+                }
+            }
+            TimeboxTheme(darkTheme = dark) {
+                val graph = planner?.takeIf { it.lease === (state as? AccountAuthState.Active)?.lease }
+                if (graph != null) key(graph) {
+                    val registry = remember(graph) { graph.restoreUi() }
+                    CompositionLocalProvider(
+                        LocalAccountPlanner provides graph,
+                        LocalViewModelStoreOwner provides graph,
+                        LocalSaveableStateRegistry provides registry,
+                    ) {
+                        TimeboxApp(
+                            isDark = dark,
+                            onToggleDark = { scope.launch { devicePreferences.setDarkTheme(!dark) } },
+                            notificationsAllowed = false,
+                            onRequestNotificationPermission = {},
+                            onOpenNotificationSettings = {},
+                            repository = graph.repository,
+                            taskCompletion = graph.taskCompletion,
+                            readinessCoordinator = graph.readinessCoordinator,
+                            onSignOut = auth::signOut,
+                        )
+                        DisposableEffect(graph) {
+                            onDispose {
+                                if (app.accountPlanner.value === graph) graph.saveUi(registry)
+                            }
+                        }
+                    }
+                } else {
+                    AccountSignInScreen(state, auth) {
+                        auth.beginSignIn { url ->
+                            lifecycleScope.launch {
+                                try {
+                                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE))
+                                } catch (_: android.content.ActivityNotFoundException) {
+                                    auth.browserUnavailable()
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun receiveAccountCallback(intent: Intent?) {
+        if (intent?.action == Intent.ACTION_VIEW) {
+            (application as TimeboxApplication).accountAuth.receiveCallback(intent.dataString)
+        }
     }
 
     private fun requestExactAlarms() {

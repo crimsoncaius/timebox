@@ -22,6 +22,10 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.timebox.android.TimeboxApplication
+import com.timebox.android.BuildConfig
+import com.timebox.android.ui.plannerActivityRepository
+import com.timebox.android.ui.plannerTrackingHandoff
+import com.timebox.android.ui.rememberRepository
 import com.timebox.android.data.ActivityRepository
 import com.timebox.android.data.matchesPlan
 import com.timebox.android.data.TaskType
@@ -48,12 +52,13 @@ import kotlinx.coroutines.withContext
 @Composable
 fun ActivityTracking(
     taskTypes: List<TaskType>, onChanged: () -> Unit,
-    repository: ActivityRepository = (LocalContext.current.applicationContext as TimeboxApplication).activityRepository,
+    repository: ActivityRepository = plannerActivityRepository(),
     focus: Boolean = false, focusTask: @Composable (@Composable () -> Unit) -> Unit = { elapsed -> elapsed() }, planning: Boolean = false, onEnterFocus: () -> Unit = {},
     controlsVisible: Boolean = true,
-    createTaskType: suspend (String) -> Result<TaskType> = (LocalContext.current.applicationContext as TimeboxApplication).repository::createTaskType,
+    createTaskType: suspend (String) -> Result<TaskType> = rememberRepository()::createTaskType,
 ) {
     val state by repository.state.collectAsState()
+    val plannerRepository = rememberRepository()
     val owner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val changed by rememberUpdatedState(onChanged)
@@ -91,9 +96,9 @@ fun ActivityTracking(
     }
     val current = state.snapshot?.current
     var focusOptions by remember { mutableStateOf(false) }
-    val question = state.snapshot?.checkIn?.question
+    val question = if (BuildConfig.MULTI_USER) null else state.snapshot?.checkIn?.question
     var checkInOpen by remember(question?.id) { mutableStateOf(question != null && !repository.checkInDismissed(question.id)) }
-    val checkIns = (LocalContext.current.applicationContext as? TimeboxApplication)?.checkIns
+    val checkIns = if (BuildConfig.MULTI_USER) null else (LocalContext.current.applicationContext as? TimeboxApplication)?.checkIns
     val detectionAccess = checkIns?.access?.collectAsState()?.value
     val context = LocalContext.current
     var createdTypes by remember { mutableStateOf(emptyList<TaskType>()) }
@@ -113,7 +118,7 @@ fun ActivityTracking(
         if (plan != null) scope.launch(Dispatchers.IO) { repository.command(ActivityKind.Start) }
         else { selectedType = null; name = ""; typeQuery = ""; startError = null; timing = null; planMinutes = null; timingError = null; planRevision = state.snapshot?.planNowRevision; editingCurrent = false; starting = true }
     }
-    val handoff = (context.applicationContext as? TimeboxApplication)?.trackingHandoff
+    val handoff = plannerTrackingHandoff()
     val sheetRequest = handoff?.sheet?.collectAsState()?.value
     // The proposal a prefilled sheet came from; its card follows whatever the sheet applies.
     var proposalId by remember { mutableStateOf<String?>(null) }
@@ -335,7 +340,7 @@ fun ActivityTracking(
             records = state.snapshot?.records.orEmpty(), plans = state.snapshot?.plans.orEmpty(), now = now, zone = zone,
             timing = timing, onTimingChange = { timing = it; startError = null },
             loadPlanTitles = { date ->
-                (context.applicationContext as TimeboxApplication).repository.getDayPreview(date).getOrNull()
+                plannerRepository.getDayPreview(date).getOrNull()
                     ?.blocks?.filter { it.lane == com.timebox.android.data.Lane.Planned }
                     ?.associate { it.id to it.primaryIdentity() }.orEmpty()
             },
@@ -408,7 +413,7 @@ fun ActivityTracking(
         currentActivity = switchTarget?.identityText().orEmpty(),
         currentId = targetId ?: 0, start = switchTarget?.startAt?.let(::parseActivityInstant) ?: now,
         loadPlanTitles = { date ->
-            (context.applicationContext as TimeboxApplication).repository.getDayPreview(date).getOrNull()
+            plannerRepository.getDayPreview(date).getOrNull()
                 ?.blocks?.filter { it.lane == com.timebox.android.data.Lane.Planned }
                 ?.associate { it.id to it.primaryIdentity() }.orEmpty()
         },
@@ -431,7 +436,7 @@ fun ActivityTracking(
         currentId = stopTarget.id, records = state.snapshot?.records.orEmpty(),
         plans = state.snapshot?.plans.orEmpty(), taskTypes = availableTypes,
         loadPlanTitles = { date ->
-            (context.applicationContext as TimeboxApplication).repository.getDayPreview(date).getOrNull()
+            plannerRepository.getDayPreview(date).getOrNull()
                 ?.blocks?.filter { it.lane == com.timebox.android.data.Lane.Planned }
                 ?.associate { it.id to it.primaryIdentity() }.orEmpty()
         },

@@ -6,6 +6,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.foundation.background
 import androidx.navigation.NamedNavArgument
 import androidx.navigation.NavDeepLink
+import com.timebox.android.BuildConfig
 import androidx.navigation.NavBackStackEntry
 import com.timebox.android.ui.components.TimeboxTopBar
 import com.timebox.android.ui.theme.TimeboxTheme
@@ -98,6 +99,7 @@ internal data class TimeboxNavigationOptions(
     val onRequestExactAlarms: () -> Unit,
     val reducedMotion: Boolean,
     val shortcutSlide: ShortcutSlide? = null,
+    val onSignOut: (() -> Unit)? = null,
 )
 
 /** Mutable collaborators, deliberately without an Immutable/Stable promise.
@@ -138,7 +140,7 @@ internal fun TimeboxNavHost(dependencies: TimeboxNavigationDependencies, startDe
             }
         },
     ) {
-        prototypeRoutes()
+        if (!BuildConfig.MULTI_USER) prototypeRoutes()
         dayRoute(dependencies)
         chronicleRoute(dependencies)
         battlePlanRoute(dependencies)
@@ -148,14 +150,16 @@ internal fun TimeboxNavHost(dependencies: TimeboxNavigationDependencies, startDe
         recurringDetailRoute(dependencies)
         editRecurringRoute(dependencies)
         typesRoute(dependencies)
-        assistantRoute(dependencies)
-        screen(dependencies, AppRoutes.Review) {
-            val application = androidx.compose.ui.platform.LocalContext.current.applicationContext as com.timebox.android.TimeboxApplication
-            com.timebox.android.ui.assistant.AssistantReviewScreen(application.assistant,
-                { dependencies.navController.navigate(AppRoutes.day(it)) }, Modifier.fillMaxSize())
+        if (!BuildConfig.MULTI_USER) {
+            assistantRoute(dependencies)
+            screen(dependencies, AppRoutes.Review) {
+                val application = androidx.compose.ui.platform.LocalContext.current.applicationContext as com.timebox.android.TimeboxApplication
+                com.timebox.android.ui.assistant.AssistantReviewScreen(application.assistant,
+                    { dependencies.navController.navigate(AppRoutes.day(it)) }, Modifier.fillMaxSize())
+            }
         }
         settingsRoute(dependencies)
-        themePreviewRoute(dependencies)
+        if (!BuildConfig.MULTI_USER) themePreviewRoute(dependencies)
     }
 }
 
@@ -164,7 +168,7 @@ private fun NavGraphBuilder.dayRoute(dependencies: TimeboxNavigationDependencies
         with(models) {
             screen(dependencies,
                 AppRoutes.DayPattern,
-                deepLinks = listOf(navDeepLink { uriPattern = AppRoutes.DayDeepLinkPattern }),
+                deepLinks = if (BuildConfig.MULTI_USER) emptyList() else listOf(navDeepLink { uriPattern = AppRoutes.DayDeepLinkPattern }),
                 arguments = listOf(navArgument(AppRoutes.DateArg) {
                     type = NavType.StringType
                     defaultValue = LocalDate.now().toString()
@@ -343,7 +347,7 @@ private fun NavGraphBuilder.taskDetailRoute(dependencies: TimeboxNavigationDepen
                 AppRoutes.TaskDetailPattern,
                 dialogProperties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false, dismissOnBackPress = false, dismissOnClickOutside = false),
                 arguments = listOf(navArgument(AppRoutes.TaskIdArg) { type = NavType.IntType }),
-                deepLinks = listOf(navDeepLink { uriPattern = AppRoutes.TaskDeepLinkPattern }),
+                deepLinks = if (BuildConfig.MULTI_USER) emptyList() else listOf(navDeepLink { uriPattern = AppRoutes.TaskDeepLinkPattern }),
             ) {
                 val battlePlanState by battlePlanViewModel.state.collectAsState()
                 val taskDetailState by taskDetailViewModel.state.collectAsState()
@@ -583,6 +587,7 @@ private fun NavGraphBuilder.settingsRoute(dependencies: TimeboxNavigationDepende
                     onRequestNotificationPermission = onRequestNotificationPermission,
                     onOpenNotificationSettings = onOpenNotificationSettings,
                     onOpenThemePreview = { navController.navigate(AppRoutes.ThemePreview) },
+                    onSignOut = currentOptions.onSignOut,
                 )
             }
         }

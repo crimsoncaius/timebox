@@ -47,6 +47,78 @@ Once the wrapper exists you can also build from PowerShell at the repository roo
 
 On macOS or Linux, set `JAVA_HOME` to JDK 17+ and run `./gradlew assembleDebug` from this directory.
 
+## Local accounts without Google (#353)
+
+Use **Timebox Dev** on an Android emulator to work on the planner without a
+browser or Supabase project. It installs beside Timebox and Timebox Review.
+
+1. Start Docker. From `backend/`, run `.venv/bin/python -m scripts.dev_accounts`
+   and leave it running. The script starts a fresh PostgreSQL container and
+   serves only `127.0.0.1:18054`. Anyone with local access can use these test
+   accounts. Use synthetic data only and do not expose the port.
+2. From `android/`, run `./gradlew testDevUnitTest assembleDev`. In Android
+   Studio, select the `dev` build variant. The APK is `app/build/outputs/apk/dev/app-dev.apk`.
+3. Follow the [T3 install steps](../docs/agents/t3-devices.md#steps) with
+   `com.timebox.android.issue353.dev`. Launch with
+   `<agent-device> open com.timebox.android.issue353.dev --relaunch`.
+   The app always connects to `http://10.0.2.2:18054/` on the emulator host.
+4. Choose **Alice** for three tasks and a planned block, **Bob** for a separate
+   reading list task, or **New User** for an empty planner on first sign-in.
+   Use **Settings → Sign out** to switch. Reopening the app restores the same
+   account while the server is running.
+
+Stop the server with Ctrl+C to discard the database and sessions. The next
+run creates new account IDs, so earlier on-device drafts won't reappear.
+Dev replaces the identity provider only. It still checks invitations and
+account status, rotates session tokens and uses PostgreSQL row security.
+Use Timebox Review for the Google browser handoff and callback.
+
+## Google sign-in review (#353)
+
+The ordinary app still uses the server and API key settings below. To test accounts, use
+**Timebox Review** (`com.timebox.android.issue353`) on an assigned Android emulator.
+It installs beside the ordinary app. It cannot connect to a production planner.
+
+1. Start the [disposable planner](../scripts/auth-proof/README.md#integrated-planner-review-346349-352)
+   with `.venv/bin/python -m scripts.review_accounts` from `backend/`. Keep it running
+   for the entire review. Restarting the server creates new local account IDs, so
+   earlier drafts will no longer match.
+2. In another terminal, also from `backend/`, run `.venv/bin/python -m scripts.build_review_android`
+   with JDK 17 and the Android SDK configured. It reads the disposable project's
+   publishable key through the Supabase CLI, runs the debug unit tests, builds the APK
+   and prints its path, size and SHA-256.
+3. Follow the [T3 install and launch steps](../docs/agents/t3-devices.md#steps) with
+   `com.timebox.android.issue353`. Launch with `--activity com.timebox.android.MainActivity`.
+   Reinstalling retains any existing review session.
+   The API is fixed at `http://10.0.2.2:18053/`, the emulator alias for the host.
+4. Select **Sign in with Google** and choose an invited test account in the browser.
+   The [test provider](../scripts/auth-proof/android/README.md#configure-a-test-provider)
+   must allow `com.timebox.authproof://oauth/callback/*`. If the standalone proof is
+   installed too, choose **Timebox Review** for the callback.
+
+### Check account isolation
+
+- Decline access in the browser. Check that the app offers a fresh sign-in instead
+  of waiting for the browser. A callback from the earlier
+  attempt, a callback older than ten minutes or a replay must not open Day.
+- Sign in as A. Change the theme, save a Battle Plan task and leave a second task
+  as a draft. Relaunch the app, not the server. Check that Day still has navigation
+  and that opening Battle Plan shows A's draft.
+- Rotate with unsaved text in a task field. Check the screen and text survive.
+  If connectivity drops at token expiry, restore it and tap **Retry**. Check that
+  the same account's editor reopens without losing the text.
+- Sign out in Settings. Relaunch and open `timebox://day` while signed out. Both
+  paths must show sign-in. Sign in as B. The theme should remain, but neither A's
+  task nor A's draft should appear. Sign back in as A to recover the draft.
+- On a cold start without connectivity, check that the planner stays closed.
+  Restore connectivity and retry. A refused account must not open Day.
+
+Record only outcomes and redacted screenshots. Never capture the Google account
+chooser, callback URLs, authorization headers or tokens. The private callback scheme
+and emulator HTTP endpoint are for this review only. They are not a verified HTTPS
+App Link or a distribution configuration. Assistant, Calendar, quick tracking and
+background reminders are unavailable in this build.
+
 ## UI regression tests
 
 The instrumentation suite covers interaction, accessibility, persistence, and

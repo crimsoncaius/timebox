@@ -8,6 +8,7 @@ import com.timebox.android.data.BattlePlanSort
 import com.timebox.android.data.BattleTask
 import com.timebox.android.data.BattleTaskCreate
 import com.timebox.android.data.BattleTaskPatch
+import com.timebox.android.data.DraftStorage
 import com.timebox.android.data.PriorityLevel
 import com.timebox.android.data.Project
 import com.timebox.android.data.ProjectCreate
@@ -40,6 +41,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 
 enum class BattlePlanScopeKind { All, Admin, Project }
 
@@ -66,6 +70,7 @@ data class ProjectNameDraft(
     val error: String? = null,
 )
 
+@Serializable
 data class TaskComposerDraft(
     val title: String = "",
     val description: String = "",
@@ -84,6 +89,15 @@ data class TaskComposerDraft(
     val subtasks: List<String> = emptyList(),
     val moreOpen: Boolean = false,
     val dirty: Boolean = false,
+)
+
+@Serializable
+private data class SavedComposer(
+    val visible: Boolean,
+    val draft: TaskComposerDraft,
+    val initialDraft: TaskComposerDraft,
+    val createdTaskId: Int?,
+    val nextSubtask: Int,
 )
 
 internal fun TaskComposerDraft.hasMeaningfulChangesFrom(initial: TaskComposerDraft): Boolean =
@@ -205,16 +219,31 @@ class BattlePlanViewModel internal constructor(
     private val trashRestoreTransport: TrashRestoreTransport = RepositoryTrashRestoreTransport(repository),
     private val readinessCoordinator: ReadyToPlanCoordinator,
     injectedUndoLifecycle: UndoLifecycle? = null,
+    private val draftStorage: DraftStorage? = null,
 ) : ViewModel() {
-    private val _state = MutableStateFlow(
-        BattlePlanUiState(
+    private val _state = MutableStateFlow(initialState())
+
+    private fun initialState(): BattlePlanUiState {
+        val storage = draftStorage ?: return BattlePlanUiState(
             showComposer = savedStateHandle[COMPOSER_VISIBLE] ?: false,
             composerDraft = restoreComposerDraft(savedStateHandle),
             composerCreatedTaskId = savedStateHandle["battlePlan.composer.createdTaskId"],
             composerNextSubtask = savedStateHandle["battlePlan.composer.nextSubtask"] ?: 0,
             composerInitialDraft = restoreComposerInitialDraft(savedStateHandle),
-        ),
-    )
+        )
+        return runCatching {
+            val saved = storage.load()?.let { Json.decodeFromString<SavedComposer>(it) }
+                ?: return BattlePlanUiState()
+            BattlePlanUiState(
+                showComposer = saved.visible,
+                composerDraft = saved.draft,
+                composerInitialDraft = saved.initialDraft,
+                composerCreatedTaskId = saved.createdTaskId,
+                composerNextSubtask = saved.nextSubtask,
+            )
+        }.getOrElse { BattlePlanUiState(message = "Could not read the saved Task draft on this device.") }
+    }
+
     val state: StateFlow<BattlePlanUiState> = _state.asStateFlow()
     private var preferencesLoaded = false
     // Session-only drafts: null is creation; each existing Project owns its edit.
@@ -470,6 +499,7 @@ class BattlePlanViewModel internal constructor(
 
     fun discardComposer() {
         if (_state.value.saving) return
+        if (!clearSavedComposer()) return
         val partiallyCreated = _state.value.composerCreatedTaskId != null
         _state.update {
             it.copy(
@@ -481,7 +511,6 @@ class BattlePlanViewModel internal constructor(
                 composerError = null,
             )
         }
-        clearSavedComposer()
         if (partiallyCreated) load(false)
     }
 
@@ -544,13 +573,16 @@ class BattlePlanViewModel internal constructor(
                 _state.update { it.copy(composerNextSubtask = index + 1) }
                 persistComposer()
             }
-            val message = if (current.selectedStatus == TaskStatus.Completed) "Task created in Open" else "Task created"
+            val message = when {
+                !clearSavedComposer() -> "Task created. Could not clear the saved draft on this device."
+                current.selectedStatus == TaskStatus.Completed -> "Task created in Open"
+                else -> "Task created"
+            }
             _state.update {
                 it.copy(saving = false, showComposer = false, composerDraft = TaskComposerDraft(),
                     composerInitialDraft = TaskComposerDraft(), composerSubmitted = false, composerError = null,
                     composerCreatedTaskId = null, composerNextSubtask = 0, createdTaskNotice = CreatedTaskNotice(taskId, message))
             }
-            clearSavedComposer()
             load(false)
         }
     }
@@ -749,6 +781,16 @@ class BattlePlanViewModel internal constructor(
         val state = _state.value
         val draft = state.composerDraft
         val initialDraft = state.composerInitialDraft
+        val storage = draftStorage
+        if (storage != null) {
+            runCatching {
+                val saved = SavedComposer(
+                    state.showComposer, draft, initialDraft, state.composerCreatedTaskId, state.composerNextSubtask,
+                )
+                storage.save(Json.encodeToString(saved))
+            }.onFailure { _state.update { it.copy(composerError = "Could not retain the Task draft on this device.") } }
+            return
+        }
         savedStateHandle[COMPOSER_VISIBLE] = state.showComposer
         savedStateHandle["battlePlan.composer.subtasks"] = ArrayList(draft.subtasks)
         savedStateHandle["battlePlan.composer.createdTaskId"] = state.composerCreatedTaskId
@@ -773,9 +815,14 @@ class BattlePlanViewModel internal constructor(
         savedStateHandle[COMPOSER_INITIAL_PROJECT_ID] = initialDraft.projectId
     }
 
-    private fun clearSavedComposer() {
+    private fun clearSavedComposer(): Boolean {
+        val storage = draftStorage
+        if (storage != null) return runCatching { storage.clear() }.onFailure {
+            _state.update { it.copy(composerError = "Could not clear the saved Task draft on this device.") }
+        }.isSuccess
         listOf("battlePlan.composer.subtasks", "battlePlan.composer.createdTaskId", "battlePlan.composer.nextSubtask").forEach { savedStateHandle.remove<Any?>(it) }
         COMPOSER_KEYS.forEach { key -> savedStateHandle.remove<Any?>(key) }
+        return true
     }
 
     companion object {

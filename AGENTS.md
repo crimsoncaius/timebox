@@ -34,6 +34,12 @@ When the user finishes reviewing, or after their requested merge into `master` s
 
 Open, install on, launch, and review Android emulators through T3 Code's device tools, following `docs/agents/t3-devices.md`. Its emulators are assigned for that use. Use the ADB helper in `docs/agents/android-emulators.md` only for instrumentation tests, when the T3 device tools fail, and to recover or release a device the helper reserved. Other emulators and physical devices require explicit user assignment.
 
+### Local Android planner development
+
+Default to [Timebox Dev](android/README.md#local-accounts-without-google-353) on the assigned emulator. Use Alice for routine planner checks, Bob to check account isolation, and New User for an empty planner on first sign-in. Use synthetic data only. Check who owns a running Dev server before restarting it: a restart discards the database and sessions.
+
+Use Timebox Review for Google OAuth and callback checks, and the ordinary app for single-user behavior or features unavailable in Dev. Never distribute the Dev APK.
+
 ### Android instrumentation baseline
 
 The instrumentation suite does not pass. `docs/agents/android-instrumentation-baseline.md`

@@ -17,6 +17,7 @@ from scripts.account_cutover import rehearse
 from scripts.check_account_cutover import disposable_database, grant_runtime
 
 PROJECT = "eknjvuqvhktvzjfhuxpq"
+API_PORT = 18053
 
 
 def cli(*args):
@@ -72,13 +73,13 @@ def main():
             env={
                 **os.environ,
                 "VITE_API_BASE_URL": "/api",
-                "VITE_API_PROXY_TARGET": "http://127.0.0.1:18002",
+                "VITE_API_PROXY_TARGET": f"http://127.0.0.1:{API_PORT}",
                 "VITE_SUPABASE_URL": settings.supabase_url,
                 "VITE_SUPABASE_PUBLISHABLE_KEY": settings.supabase_publishable_key,
             },
         )
         try:
-            uvicorn.run(app, host="127.0.0.1", port=18002, access_log=False)
+            uvicorn.run(app, host="127.0.0.1", port=API_PORT, access_log=False)
         finally:
             web.terminate()
             web.wait()

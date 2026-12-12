@@ -16,19 +16,22 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.timebox.android.TimeboxApplication
 import com.timebox.android.ui.day.ActivityTracking
+import com.timebox.android.ui.plannerActivityRepository
+import com.timebox.android.ui.plannerFocusController
+import com.timebox.android.ui.plannerUndoLifecycle
+import com.timebox.android.ui.rememberRepository
+import com.timebox.android.ui.rememberTaskCompletion
 import com.timebox.android.ui.theme.TimeboxTheme
 
 /** The Focus row for the Settings "Focus & check-ins" group. */
 @Composable fun FocusWakeSettingRow() {
-    val controller = (LocalContext.current.applicationContext as TimeboxApplication).focusController
+    val controller = plannerFocusController()
     val state by controller.state.collectAsState()
     com.timebox.android.ui.components.SettingRow(
         title = "Keep display awake in Focus",
@@ -39,8 +42,7 @@ import com.timebox.android.ui.theme.TimeboxTheme
 }
 
 @Composable fun FocusMode(onTaskChanged: () -> Unit = {}) {
-    val app = LocalContext.current.applicationContext as TimeboxApplication
-    val controller = app.focusController
+    val controller = plannerFocusController()
     val state by controller.state.collectAsState()
     val owner = LocalLifecycleOwner.current
     val view = LocalView.current
@@ -71,15 +73,17 @@ import com.timebox.android.ui.theme.TimeboxTheme
 }
 
 @Composable private fun FocusTask(onTaskChanged: () -> Unit, elapsed: @Composable () -> Unit) {
-    val app = LocalContext.current.applicationContext as TimeboxApplication
-    val activity by app.activityRepository.state.collectAsState()
+    val activity by plannerActivityRepository().state.collectAsState()
+    val repository = rememberRepository()
+    val taskCompletion = rememberTaskCompletion()
+    val undoLifecycle = plannerUndoLifecycle()
     val taskId = activity.snapshot?.current?.taskId
-    val notice by app.undoLifecycle.notice.collectAsState()
+    val notice by undoLifecycle.notice.collectAsState()
     var task by remember(taskId) { mutableStateOf<BattleTask?>(null) }
     var error by remember(taskId) { mutableStateOf<String?>(null) }
     var busy by remember(taskId) { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    LaunchedEffect(taskId, notice?.id) { if (taskId != null) app.repository.listBattleTasks().onSuccess { task = it.items.flattenBattleTasks().find { it.id == taskId } } }
+    LaunchedEffect(taskId, notice?.id) { if (taskId != null) repository.listBattleTasks().onSuccess { task = it.items.flattenBattleTasks().find { it.id == taskId } } }
     if (task == null || task?.id != taskId) elapsed()
     task?.takeIf { it.id == taskId }?.let { current ->
         val colors = TimeboxTheme.colors
@@ -91,7 +95,7 @@ import com.timebox.android.ui.theme.TimeboxTheme
         current.subtasks.forEach { subtask -> Row(Modifier.fillMaxWidth().heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically) {
             Checkbox(checked = subtask.checked, enabled = !busy && current.status != TaskStatus.Completed, onCheckedChange = { checked ->
                 busy = true; scope.launch {
-                    (if (checked) app.repository.checkSubtask(subtask.id) else app.repository.uncheckSubtask(subtask.id)).onSuccess { next ->
+                    (if (checked) repository.checkSubtask(subtask.id) else repository.uncheckSubtask(subtask.id)).onSuccess { next ->
                         if (task?.id == current.id) task = task?.copy(subtasks = task!!.subtasks.map { if (it.id == next.id) next else it })
                     }.onFailure { error = "Could not update Subtask." }; busy = false
                 }
@@ -103,15 +107,15 @@ import com.timebox.android.ui.theme.TimeboxTheme
         }
         if (current.status != TaskStatus.Completed) OutlinedButton(modifier = Modifier.fillMaxWidth().padding(top = 16.dp).heightIn(min = 48.dp), border = BorderStroke(1.dp, colors.hairline), enabled = !busy, onClick = {
             busy = true; scope.launch {
-                app.taskCompletion.transition(current.id, current.status, TaskStatus.Completed).onSuccess { if (task?.id == current.id) task = it; onTaskChanged() }.onFailure { error = "Could not complete Task." }; busy = false
+                taskCompletion.transition(current.id, current.status, TaskStatus.Completed).onSuccess { if (task?.id == current.id) task = it; onTaskChanged() }.onFailure { error = "Could not complete Task." }; busy = false
             }
         }) { Text("Complete Task") }
         notice?.let { saved ->
             com.timebox.android.ui.undo.UndoNoticeHost(
                 notice = saved,
-                onUndo = { app.undoLifecycle.undo(saved.id) },
-                onDismiss = { app.undoLifecycle.dismiss(saved.id) },
-                onExpiryFinished = { app.undoLifecycle.finishExpiry(saved.id) },
+                onUndo = { undoLifecycle.undo(saved.id) },
+                onDismiss = { undoLifecycle.dismiss(saved.id) },
+                onExpiryFinished = { undoLifecycle.finishExpiry(saved.id) },
             )
         }
         error?.let { Text(it) }
