@@ -354,10 +354,12 @@ fun ActivityTracking(
                 startSaving = true
                 val typeId = selectedType!!.id
                 val at = timing?.resolve(zone)?.takeIf { it < now }
+                val assistantProposalId = proposalId
                 scope.launch {
                     try {
                         var operation: String? = null
-                        if (withContext(Dispatchers.IO) { repository.command(ActivityKind.Start, typeId, name.trim().ifBlank { null }, effectiveAt = at, onOperation = { operation = it }) }) {
+                        if (withContext(Dispatchers.IO) { repository.command(ActivityKind.Start, typeId, name.trim().ifBlank { null }, effectiveAt = at,
+                            assistantProposalId = assistantProposalId, onOperation = { operation = it }) }) {
                             reportApplied(operation, at)
                             starting = false; selectedType = null; name = ""; typeQuery = ""; timing = null
                         } else startError = repository.state.value.error ?: "Could not start tracking."
@@ -374,6 +376,7 @@ fun ActivityTracking(
                 val savedAt = repository.now()
                 val kind = if (starting) ActivityKind.Start else ActivityKind.Switch
                 val expectedCurrent = if (starting) null else targetId
+                val assistantProposalId = proposalId
                 switchSaving = true
                 scope.launch {
                     try {
@@ -390,7 +393,8 @@ fun ActivityTracking(
                                     name = name.trim().ifBlank { null }, replacePlanIds = replacedPlans,
                                 ))
                             } else if (planNowAvailable && keepCurrent) true
-                            else repository.command(kind, selectedType!!.id, name, effectiveAt = at, observedTargetId = expectedCurrent, onOperation = { operation = it })
+                            else repository.command(kind, selectedType!!.id, name, effectiveAt = at, observedTargetId = expectedCurrent,
+                                assistantProposalId = assistantProposalId, onOperation = { operation = it })
                         }) {
                             changed()
                             reportApplied(operation, at)

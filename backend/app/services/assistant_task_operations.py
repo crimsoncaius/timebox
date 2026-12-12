@@ -54,6 +54,7 @@ from app.services.assistant_limits import (
 from app.services.assistant_task_intents import canonical_operations
 from app.services.assistant_tasks import encoded
 from app.services.battle_plan.tasks import create_task, patch_task
+from app.services.change_history import capture
 from app.services.recurrence.synchronization import _has_future_planned_block
 
 FLAGS = ("ready_to_plan", "is_blocked", "blocking_reason", "reminder_at", "reminder_delivered_at",
@@ -988,6 +989,7 @@ def execute(proposal_id, operation_id, submission_id, *, revision=1, protocol=No
                     raise HTTPException(409, {"reason": "stale"}) from None
                 if guards != row.guards:
                     raise HTTPException(409, {"reason": "stale"})
+                capture(db, "assistant")
                 receipt = apply_operations(db, row, now, reporting_settings(db, get_settings()))
                 transition(row, "applied", now)
                 receipt["status_events"] = row.events[-1:]
@@ -1000,6 +1002,7 @@ def execute(proposal_id, operation_id, submission_id, *, revision=1, protocol=No
                     inverse_record = row.undo_token.startswith("{")
                     if inverse_record:
                         lock_domain(db, row, extra_task_ids=row.receipt["created"].values())
+                    capture(db, "manual", label="Undid an Assistant task change")
                     targets = assistant_task_undo.apply(db, row.undo_token, task_id, now, wire, digest)
                 except ValueError:
                     raise HTTPException(409, {"reason": "undo_conflict"}) from None

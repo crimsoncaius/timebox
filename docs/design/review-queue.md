@@ -1,4 +1,20 @@
-# Review queue — progressive prototype
+# Change History and Review
+
+Open **Change History** in the web sidebar or Android Navigation Shelf. The existing web Assistant Review link opens **Needs review**. In Battle Plan, open a Task's details to see its history. Planner-only accounts can use Change History without Assistant features.
+
+**All changes** records new writes from the history migration onward. The timestamp is when the server saved the change, not when an activity began or an offline edit was made. A command and its side effects appear together. For example, completing a Task can also remove its future Planned Blocks. Separately saved commands, including the two writes of a tracking split, can appear separately. Reads, previews and unchanged edits do not create entries.
+
+The ledger shows when each change was saved, who made it, what changed and its review status. Filter by source or switch between newest and oldest first, including within a Task. A `+` after the entry count means more results are available. Expand a row to inspect related changes, mark an external change reviewed or open a linked tracking receipt for the original request and correction controls. On narrow screens the source and review status stack around the summary next to the timestamp.
+
+The ledger includes display names and changed fields. It leaves out note and description contents, command text and diagnostics. Earlier receipts and past commands remain available through Reviewed receipts. There is no reconstruction of older manual edits.
+
+**Needs review** combines tracking receipts, Quick Tracking recovery and external agent changes. A failed or uncertain attempt is not evidence that an activity was saved. A matching receipt takes its place in the feed. Marking an item reviewed does not undo it. Existing Undo rules still apply.
+
+`GET /change-history` defaults to `order=newest`. Pass `order=oldest` to reverse it. Filter by `task_id` and/or `source` (`manual`, `assistant`, `quick_tracking`, `mcp`, `system`). Pass `next_before` as `before` with the same filters and order for the next page. `needs_review=true` returns only pending external agent changes. Clients combine those with the existing receipt and failure queues, which own their review and recovery state. `POST /change-history/{id}/acknowledge` acknowledges an external agent entry idempotently.
+
+## Original Review queue prototype
+
+The following design notes describe the earlier Assistant Review destination.
 
 ## Fixed decisions
 

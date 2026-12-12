@@ -9,6 +9,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import com.timebox.android.data.ActivityRepository
+import com.timebox.android.data.ActivityStorage
+import com.timebox.android.data.ActivityTransport
+import com.timebox.android.data.TimeboxRepository
+import com.timebox.android.data.remote.*
 import com.timebox.android.ui.theme.TimeboxTheme
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.emptyFlow
@@ -17,9 +22,38 @@ import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
 import java.io.IOException
+import java.lang.reflect.Proxy
 
 class AssistantReviewTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    private val activity = ActivityRepository(object : ActivityTransport {
+        override suspend fun read() = ActivitySnapshotDto(cursor = 0, serverAt = "2026-10-23T01:00:00Z",
+            reportingTimezone = "UTC", offlineReady = true, current = null, records = emptyList())
+        override suspend fun execute(command: ActivityCommandDto) = error("No activity writes expected")
+    }, object : ActivityStorage {
+        override fun load(): String? = null
+        override fun save(value: String) = Unit
+    })
+
+    private class HistoryTransport(private val entries: List<ChangeHistoryEntry> = emptyList()) {
+        var acknowledged: Long? = null
+        var taskId: Int? = null
+        val repository = TimeboxRepository(Proxy.newProxyInstance(TimeboxApi::class.java.classLoader, arrayOf(TimeboxApi::class.java)) { _, method, args ->
+            when (method.name) {
+                "changeHistory" -> {
+                    taskId = args[2] as? Int
+                    val pendingOnly = args[3] == true
+                    val current = entries.map { if (it.id == acknowledged) it.copy(needsReview = false) else it }
+                    ChangeHistoryPage(current.filter { !pendingOnly || it.canAcknowledge }, null)
+                }
+                "acknowledgeChange" -> { acknowledged = args[0] as Long; Unit }
+                else -> error("Unexpected request ${method.name}")
+            }
+        } as TimeboxApi)
+    }
+
+    private val emptyHistory = HistoryTransport().repository
 
     private class ReviewTransport(val stopEvent: Boolean = false, val loseReply: Boolean = false, val rejectFirst: Boolean = false, val failLoadOnce: Boolean = false) : AssistantTransport {
         val corrections = mutableListOf<JsonObject>()
@@ -33,6 +67,7 @@ class AssistantReviewTest {
         override fun stream(conversation: String, run: String, message: String) = emptyFlow<AssistantEvent>()
         val record = Json.parseToJsonElement("""{"id":7,"name":"Project work","task_type_id":1,"task_type":{"name":"Work"},"start_at":"2026-10-23T01:00:37Z","end_at":"2026-10-23T02:00:41Z"}""").jsonObject
         override suspend fun reviewRequest(path: String, body: JsonObject?): JsonObject {
+            if (path.startsWith("quick-failures")) return buildJsonObject { putJsonArray("items") {} }
             if (path == "reviews/acknowledge") {
                 reviewed = true
                 return buildJsonObject { put("reviewed", true) }
@@ -56,7 +91,7 @@ class AssistantReviewTest {
                 putJsonArray("items") {
                     if (path.contains("reviewed=$reviewed")) add(buildJsonObject {
                         put("id", 1); put("revision", "a".repeat(64)); put("record", record)
-                        put("correction_available", true); put("outcome", "applied")
+                        put("correction_available", true); put("outcome", "applied"); put("reviewed", reviewed)
                         putJsonObject("receipt") {
                             put("record", record); put("action", if (stopEvent) "stop" else "start")
                             put("question", if (stopEvent) "Stop tracking" else "I started working")
@@ -80,7 +115,7 @@ class AssistantReviewTest {
                     ) {
                         Column {
                             com.timebox.android.ui.components.TimeboxTopBar("Assistant", "Review")
-                            AssistantReviewScreen(controller, {}, Modifier.fillMaxSize())
+                            AssistantReviewScreen(controller, {}, Modifier.fillMaxSize(), emptyHistory, activity, onQueueOpened = {})
                         }
                     }
                 }
@@ -101,10 +136,11 @@ class AssistantReviewTest {
         val transport = ReviewTransport()
         show(transport) {
             compose.onNodeWithText("Looks right").performClick()
-            compose.waitUntil(5000) { compose.onAllNodesWithText("To review · 0").fetchSemanticsNodes().isNotEmpty() }
+            compose.waitUntil(5000) { compose.onAllNodesWithText("No saved changes to review").fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithText("Marked reviewed").assertDoesNotExist()
             compose.onNodeWithText("Project work").assertDoesNotExist()
-            compose.onNodeWithText("Reviewed", useUnmergedTree = true).performClick()
+            openReviewedActivity()
+            compose.waitUntil(5000) { compose.onAllNodesWithText("Project work").fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithText("Project work").assertIsDisplayed()
         }
     }
@@ -113,23 +149,28 @@ class AssistantReviewTest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
         try {
             val controller = AssistantController(scope) { transport }
-            compose.setContent { TimeboxTheme { AssistantReviewScreen(controller, {}, Modifier.fillMaxSize()) } }
+            compose.setContent { TimeboxTheme { AssistantReviewScreen(controller, {}, Modifier.fillMaxSize(), emptyHistory, activity, onQueueOpened = {}) } }
             compose.waitUntil(5000) { compose.onAllNodesWithText("Adjust").fetchSemanticsNodes().isNotEmpty() }
             action()
         } finally { scope.cancel() }
     }
 
+    private fun openReviewedActivity() {
+        compose.onNodeWithText("All changes").performClick()
+        compose.onNodeWithText("Reviewed receipts").performClick()
+    }
+
     @Test fun switchingTabsRetainsContentWithoutProgressBarDuringRefresh() {
         val transport = ReviewTransport()
         show(transport) {
-            compose.onNodeWithText("Reviewed", useUnmergedTree = true).performClick()
+            openReviewedActivity()
             compose.waitUntil(5000) { compose.onAllNodesWithText("No activities reviewed yet").fetchSemanticsNodes().isNotEmpty() }
             compose.runOnIdle { transport.loadGate = CompletableDeferred() }
-            compose.onNodeWithText("To review · 1").performClick()
+            compose.onNodeWithText("Needs review").performClick()
             compose.onNodeWithText("Project work").assertIsDisplayed()
             compose.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.ProgressBarRangeInfo)).assertCountEquals(0)
             // Navigation remains available even while the previous tab is refreshing.
-            compose.onNodeWithText("Reviewed", useUnmergedTree = true).performClick()
+            openReviewedActivity()
             compose.onNodeWithText("No activities reviewed yet").assertIsDisplayed()
             compose.onNodeWithText("Project work").assertDoesNotExist()
             compose.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.ProgressBarRangeInfo)).assertCountEquals(0)
@@ -142,7 +183,7 @@ class AssistantReviewTest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
         try {
             val controller = AssistantController(scope) { transport }
-            compose.setContent { TimeboxTheme { AssistantReviewScreen(controller, {}, Modifier.fillMaxSize()) } }
+            compose.setContent { TimeboxTheme { AssistantReviewScreen(controller, {}, Modifier.fillMaxSize(), emptyHistory, activity, onQueueOpened = {}) } }
             compose.waitUntil(5000) { compose.onAllNodesWithText("Retry").fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithText("Refresh").assertDoesNotExist()
             compose.onNodeWithText("Retry").performClick()
@@ -157,13 +198,12 @@ class AssistantReviewTest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
         try {
             val controller = AssistantController(scope) { transport }
-            compose.setContent { TimeboxTheme { if (visible.value) AssistantReviewScreen(controller, {}, Modifier.fillMaxSize()) } }
+            compose.setContent { TimeboxTheme { if (visible.value) AssistantReviewScreen(controller, {}, Modifier.fillMaxSize(), emptyHistory, activity, onQueueOpened = {}) } }
             compose.waitUntil(5000) { compose.onAllNodesWithText("Adjust").fetchSemanticsNodes().isNotEmpty() }
             compose.runOnIdle { visible.value = false }
             compose.waitForIdle()
             compose.runOnIdle { transport.reviewed = true; visible.value = true }
-            compose.waitUntil(5000) { compose.onAllNodesWithText("To review · 0").fetchSemanticsNodes().isNotEmpty() }
-            compose.onNodeWithText("No activities to review").assertIsDisplayed()
+            compose.waitUntil(5000) { compose.onAllNodesWithText("No saved changes to review").fetchSemanticsNodes().isNotEmpty() }
             assertTrue(transport.loads >= 2)
         } finally { scope.cancel() }
     }
@@ -179,7 +219,7 @@ class AssistantReviewTest {
             compose.onNodeWithContentDescription("Block Name").performScrollTo().performTextReplacement("Study")
             compose.onNodeWithText("Save & mark reviewed").performClick()
             compose.waitUntil(5000) { transport.corrections.isNotEmpty() }
-            compose.waitUntil(5000) { compose.onAllNodesWithText("To review · 0").fetchSemanticsNodes().isNotEmpty() }
+            compose.waitUntil(5000) { compose.onAllNodesWithText("No saved changes to review").fetchSemanticsNodes().isNotEmpty() }
             val body = transport.corrections.single()
             compose.onNodeWithText("Saved and marked reviewed").assertDoesNotExist()
             assertEquals(2, body.getValue("task_type_id").jsonPrimitive.int)
@@ -245,5 +285,45 @@ class AssistantReviewTest {
             assertNotEquals(transport.corrections[0]["operation_id"], transport.corrections[1]["operation_id"])
             assertEquals("Retained draft", transport.corrections[1].getValue("name").jsonPrimitive.content)
         }
+    }
+
+    @Test fun accountHistoryMovesAcknowledgedChangeFromQueueToReviewed() {
+        val entry = ChangeHistoryEntry(2, "2026-10-23T01:00:00Z", ChangeSource.Mcp, "Moved a task", listOf("Changed the date"), true, null)
+        val history = HistoryTransport(listOf(entry))
+        compose.setContent { TimeboxTheme { AssistantReviewScreen(null, {}, Modifier.fillMaxSize(), history.repository, activity) } }
+        compose.waitUntil(5000) { compose.onAllNodesWithText("Moved a task").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Changed the date").assertDoesNotExist()
+        compose.onNodeWithText("Moved a task").performClick()
+        compose.onNodeWithText("Changed the date").assertIsDisplayed()
+        compose.onNode(hasText("Needs review") and isNotSelected()).performClick()
+        compose.waitUntil(5000) { compose.onAllNodesWithText("Mark reviewed").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Changed the date").assertIsDisplayed()
+        compose.onNodeWithText("Mark reviewed").performClick()
+        compose.waitUntil(5000) { compose.onAllNodesWithText("No saved changes to review").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Moved a task").assertDoesNotExist()
+        compose.onNodeWithText("All changes").performClick()
+        compose.waitUntil(5000) { compose.onAllNodesWithText("Reviewed").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Moved a task").assertIsDisplayed()
+        compose.onNodeWithText("Mark reviewed").assertDoesNotExist()
+        assertEquals(2L, history.acknowledged)
+    }
+
+    @Test fun taskHistoryOpensTheLinkedRecordingReview() {
+        val entry = ChangeHistoryEntry(2, "2026-10-23T01:00:00Z", ChangeSource.QuickTracking, "Started tracking", emptyList(), true, 1)
+        val history = HistoryTransport(listOf(entry))
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+        try {
+            val transport = ReviewTransport()
+            val controller = AssistantController(scope) { transport }
+            compose.setContent { TimeboxTheme { AssistantReviewScreen(controller, {}, Modifier.fillMaxSize(), history.repository, activity, taskId = 4) } }
+            compose.waitUntil(5000) { compose.onAllNodesWithText("Started tracking").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithText("Started tracking").performClick()
+            compose.waitUntil(5000) { compose.onAllNodesWithText("Open recording review").fetchSemanticsNodes().isNotEmpty() }
+            assertEquals(4, history.taskId)
+            compose.onNodeWithText("Open recording review").performClick()
+            compose.waitUntil(5000) { compose.onAllNodesWithText("09:00 – 10:00").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithText("Adjust").assertIsDisplayed()
+            compose.onNodeWithText("Looks right").assertIsDisplayed()
+        } finally { scope.cancel() }
     }
 }

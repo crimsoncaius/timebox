@@ -1,0 +1,312 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Timebox · Change History prototypes</title>
+<style>
+@font-face{font-family:Inter;src:url(../../android/app/src/main/res/font/inter_variable.ttf)}
+@font-face{font-family:Manrope;src:url(../../android/app/src/main/res/font/manrope_variable.ttf)}
+:root{color-scheme:light;--ink:#2d3435;--dim:#5a6061;--line:#dde4e5;--soft:#f2f4f4;--paper:#fff;--blue:#165eba;--selection:#e9f1fd;--done:#0d6b63;--warn:#8a5300;--fail:#9f403d}
+*{box-sizing:border-box}
+body{margin:0;color:var(--ink);font:14px/1.5 Inter,var(--font-sans,system-ui);font-variant-numeric:tabular-nums}
+main{max-width:900px;margin:auto}
+button,select,input{font:inherit;color:inherit;background:none;border:0;cursor:pointer;border-radius:8px;padding:0}
+button{text-align:left;min-height:38px}
+button:hover,select:hover{background:var(--soft)}
+:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+svg{width:18px;height:18px;flex:none;vertical-align:middle}
+strong{font-weight:610}
+h1,h2,h3,p{margin:0}
+h1,h2,h3{font-family:Manrope,var(--font-sans,system-ui);letter-spacing:-.035em;line-height:1.25}
+h1{font-weight:340;font-size:clamp(30px,5vw,44px)}
+h2{font-size:22px;font-weight:540}
+h3{font-size:17px;font-weight:630}
+small,time,.muted,footer{color:var(--dim);font-size:12px}
+time{white-space:nowrap}
+.flex,.actions,.tabs,.switcher,.controls,.person,.tag,.source,.heading,.date,.preview,.change,.reset{display:flex;align-items:center;gap:8px}
+.spread,.heading,.controls,.switcher{justify-content:space-between}
+.switcher{border-bottom:1px solid var(--line);margin-bottom:20px;gap:2px}
+.switcher button{padding:10px 14px;min-height:46px;font-weight:550;color:var(--dim);position:relative}
+.switcher .active{color:var(--ink);font-weight:680}
+.active:after{position:absolute;content:'';bottom:-1px;left:0;right:0;background:currentColor;height:2px}
+.switcher .letter{font-size:11px;margin-right:7px;color:inherit}
+.switcher .reset{font-size:12px;font-weight:450;padding:6px}
+.switcher .reset svg{width:15px}
+.demo{font-size:12px;color:var(--dim);margin-left:auto}
+.canvas{padding:clamp(16px,3.4vw,32px);background:#f9f9f9;border-radius:var(--radius,16px);color-scheme:light}
+.plain,.primary,select{padding:8px 12px;font-size:13px;font-weight:540}
+.plain,select,input{border:1px solid #adb3b4;background:var(--paper)}
+.primary,.primary:hover{color:white;background:var(--blue)}
+.primary:hover{filter:brightness(.9)}
+.text{font-size:13px;color:var(--blue);padding:6px 8px}
+.controls{gap:8px;flex-wrap:wrap;margin:18px 0 12px}
+.tabs{background:#ebeeef;border-radius:12px;gap:0;padding:4px}
+.tabs button{padding:8px 12px;font-size:13px;font-weight:510}
+.tabs [aria-pressed=true]{color:var(--blue);background:var(--paper);font-weight:640;box-shadow:0 1px 3px #2d343514}
+.count{font-size:12px;font-weight:650;margin-left:5px;color:var(--blue)}
+.zone{display:flex;align-items:center;gap:6px;color:var(--dim);font-size:12px;margin:0 0 15px}
+.zone svg{width:14px;height:14px}
+.date{gap:10px;margin:20px 0 4px}
+.date:after{content:'';height:1px;background:var(--line);flex:1;margin-left:5px}
+.date small{font-weight:450;letter-spacing:0;font-family:Inter,system-ui}
+.source{color:var(--dim);font-size:12px;line-height:1.45;gap:6px}
+.source svg{width:16px;height:16px}
+.tag{display:inline-flex;color:var(--blue);gap:5px;font-size:12px;font-weight:550;white-space:nowrap}
+.tag:before{content:'';width:6px;height:6px;border-radius:100%;background:currentColor}
+.tag.reviewed{color:var(--done)}
+.tag.failed{color:var(--fail)}
+.tag.confirmed{color:var(--dim)}
+.tag.confirmed:before{display:none}
+.event{position:relative;padding-left:46px}
+.event:not(:last-child):before{content:'';position:absolute;top:33px;bottom:-31px;width:1px;left:16px;background:#d1d9db}
+.avatar{height:33px;width:33px;position:absolute;top:14px;left:0;border-radius:50%;display:grid;place-items:center;background:#ebeeef;box-shadow:0 0 0 4px #f9f9f9}
+.avatar.finished{background:#def1ee;color:var(--done)}
+.avatar.planned{background:var(--selection);color:var(--blue)}
+.avatar.failed{background:#fbeeed;color:var(--fail)}
+.event button.summary{display:grid;grid-template-columns:1fr auto 18px;align-items:baseline;gap:2px 14px;width:100%;padding:16px 4px 14px}
+.summary .meta{grid-column:1;display:flex;align-items:center;gap:10px;font-size:12px;flex-wrap:wrap}
+.summary .meta time,.meta:empty{display:none}
+.story,.preview,.summary-text{min-width:0;overflow-wrap:anywhere}
+.summary .story{font-size:14px;line-height:1.65}
+.story .target{font-weight:600}
+.story .verb{color:var(--dim)}
+.summary svg,.ledger-row svg.arrow{align-self:center;color:var(--dim);width:16px;height:16px}
+[aria-expanded=true] .arrow{transform:rotate(180deg)}
+.detail{background:var(--paper);padding:16px 20px;border-radius:12px;overflow-wrap:anywhere}
+.event .detail{margin:0 4px 8px}
+.change{align-items:flex-start;gap:10px;font-size:13px;padding:9px 0}
+.change+.change{border-top:1px solid #ebeeef}
+.change svg{margin-top:2px;width:16px;height:16px;color:var(--dim)}
+.change.done svg{color:var(--done)}
+.change.removed svg{color:var(--fail)}
+.change div{flex:1}
+.change span{display:block;color:var(--dim);margin-top:2px}
+.change span svg{height:14px;width:14px;margin:0 4px}
+.actions{flex-wrap:wrap;margin-top:12px}
+.actions:empty{display:none}
+.note{color:var(--dim);font-size:12px;margin-top:10px}
+.inbox{display:grid;grid-template-columns:39% minmax(0,1fr);background:var(--paper);border-radius:14px;overflow:hidden;border:1px solid var(--line)}
+.messages{border-right:1px solid var(--line);padding:6px;max-height:460px;overflow:auto}
+.preview{width:100%;display:block;padding:12px;line-height:1.45}
+@media(min-width:611px){.preview[aria-current=true]{background:var(--selection)}}
+.preview strong{display:block;margin:5px 0 2px;font-size:13px}
+.preview .source{gap:5px}
+.preview time{margin-left:auto;font-size:11px}
+.preview .hint{font-size:12px;color:var(--dim)}
+.reader{padding:22px;min-width:0}
+.reader h2{margin:16px 0 6px}
+.reader .detail{padding:14px 0 0}
+.reader .source{flex-wrap:wrap}
+.reader .source .tag{margin-left:auto}
+.back{display:none}
+.ledger-tools{display:flex;align-items:center;gap:8px;margin:12px 0;flex-wrap:wrap}
+.ledger-tools select{min-width:135px;min-height:38px}
+.ledger-tools small{margin-left:auto}
+.ledger-row{display:grid;grid-template-columns:90px 145px minmax(0,1fr) 112px 16px;align-items:center;gap:10px;width:100%;border-bottom:1px solid var(--line);padding:13px 8px;border-radius:0;font-size:13px}
+.ledger-row.labels{color:var(--dim);font-size:12px;font-weight:560;padding-block:10px;background:#ebeeef;border-radius:8px 8px 0 0}
+.ledger-row time{display:grid}
+.ledger-row[aria-expanded=true]{background:var(--selection)}
+.ledger-row .summary-text small{display:block;margin-top:2px}
+.ledger .detail{margin-bottom:6px;border-radius:0 0 12px 12px}
+.empty{text-align:center;padding:48px 12px}
+.empty p{margin:8px auto 14px;max-width:320px;color:var(--dim)}
+footer{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:14px 0 4px}
+footer a{color:inherit;text-underline-offset:3px;padding:4px}
+footer a:hover{color:var(--blue)}
+.feedback:not(:empty){color:var(--done);font-size:13px;margin:12px 0}
+dialog{border:0;border-radius:16px;color:var(--ink);padding:24px;width:min(92%,390px);background:var(--paper);box-shadow:0 10px 40px #2d34351a}
+dialog::backdrop{background:#2d343548}
+dialog p{margin:12px 0}
+input{display:block;width:100%;padding:10px;margin:8px 0}
+@media(max-width:780px){.ledger-row{grid-template-columns:72px 122px minmax(0,1fr) 102px 16px;gap:7px}.reader{padding:16px}.preview{padding:12px 8px}.preview .source svg{display:none}.demo{display:none}.inbox{grid-template-columns:40% minmax(0,1fr)}}
+@media(max-width:610px){
+ .switcher{margin-bottom:12px}.switcher button{padding:10px 8px;font-size:13px}.switcher .letter{margin-right:4px}.reset span{display:none}
+ .canvas{padding:16px}.controls{margin-block:14px 10px}.controls .text{padding-left:0}.tabs button{padding:8px 10px}
+ .event{padding-left:36px}.avatar{height:28px;width:28px;top:13px}.avatar svg{width:16px;height:16px}.event:not(:last-child):before{left:14px}
+ .event button.summary{grid-template-columns:1fr 18px;gap:4px 8px;padding:14px 2px}.summary .story{grid-column:1/-1}.summary .arrow{grid-row:2;grid-column:2}.summary>time{display:none}.summary .meta time{display:inline}
+ .event .detail{margin:0 0 8px;padding:10px 12px}.actions button{min-height:42px}
+ .inbox{display:block}.inbox.show .messages,.inbox:not(.show) .reader{display:none}.messages{max-height:none;border:0}.preview{padding:12px}.preview .source svg{display:block}.back{display:flex;margin:-5px 0 12px -8px}
+ .ledger-row{grid-template-columns:54px minmax(0,1fr) 16px;gap:4px 8px;padding:12px 3px}.ledger-row.labels{display:none}.ledger-row time{grid-row:1/3;align-self:start}.ledger-row .source{grid-column:2;grid-row:1}.ledger-row .summary-text{grid-row:2;grid-column:2}.ledger-row .review{grid-row:3;grid-column:2}.ledger-row .arrow{grid-column:3;grid-row:1/3}.ledger-row .review:empty{display:none}.ledger-tools small{margin:0}.ledger-tools select{min-width:0;max-width:100%}
+}
+@media(max-width:375px){.switcher .letter{display:none}.heading .plain{font-size:12px;padding:6px}.canvas{padding:16px 12px}.tabs button{font-size:12px}}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark}.switcher button,.switcher .active,.demo,footer{color:var(--foreground,#e4e9ea)}.switcher button:hover{background:#34393a}dialog{color-scheme:light}}
+</style>
+<main>
+  <nav class="switcher" aria-label="Prototype"></nav>
+  <section class="canvas" aria-label="Timebox prototype">
+    <div class="heading"><h1>Change History</h1><button class="plain" data-action="refresh">Refresh</button></div>
+    <div class="controls"></div>
+    <p class="zone"></p>
+    <p role="status" class="feedback"></p>
+    <div id="history"></div>
+  </section>
+  <footer></footer>
+</main>
+<dialog aria-labelledby="dialog-title"></dialog>
+<script>
+const find = selector => document.querySelector(selector)
+const paths = {
+  agent:'M6 7h12a3 3 0 0 1 3 3v7a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3v-7a3 3 0 0 1 3-3ZM12 7V3H9M8 12v3m8-3v3M1 12v3m22-3v3',
+  person:'M16 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0ZM4 21v-2a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v2',
+  star:'M10 4c1 6 2 7 8 8-6 1-7 2-8 8-1-6-2-7-8-8 6-1 7-2 8-8ZM19 2v6m-3-3h6m-3 11v5m-2.5-2.5h5',
+  bolt:'M14 2 4 14h7l-1 8 10-12h-7Z',clock:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM12 7v5l3 2',
+  down:'m6 9 6 6 6-6',right:'M4 12h16m-6-6 6 6-6 6',back:'M20 12H4m6-6-6 6 6 6',
+  done:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM8 12l3 3 5-6',removed:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM8 12h8',
+  plus:'M12 4v16M4 12h16',reset:'M3 11a9 9 0 1 1 2 7M3 4v7h7',alert:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM12 7v6m0 3v.1'
+}
+const icon = (name, style='') => `<svg aria-hidden="true" class="${style}" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.7" fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="${paths[name]}"/></svg>`
+const designs = [
+  ['Timeline', {'Basecamp':'b71d21b5-1078-44a4-adb3-9583531a6059','Todoist':'69de9e9a-3e5c-4c8e-a6b6-f77d94297780'}],
+  ['Inbox', {'Plane':'4aa68ed9-38f3-40e9-927c-31442d866f99','Front':'a25fd5f3-a74a-4abc-b5f5-11b38cb684fa'}],
+  ['Ledger', {'Klaviyo':'1f44450b-8a6f-4d19-83e8-24addf2ca0e8','PlanetScale':'d7448333-6400-49dd-b11f-e48e4e229200'}]
+]
+const sources = {agent:'External agent',person:'You',star:'Assistant',bolt:'Quick Tracking'}
+const examples = [
+  {day:12,time:'14:32',who:'agent',verb:'completed',name:'Prepare newsletter',type:'Task',status:'Needs review',tone:'finished',
+    changes:[['done','Task completed','Open','Completed'],['removed','Removed planned block','Editing session · Dec 14, 09:00–09:30'],['removed','Removed planned block','Editing session · Dec 14, 11:00–11:30']]},
+  {day:12,time:'13:45',who:'person',verb:'moved',name:'Design critique',type:'Planned block',tone:'planned',changes:[['clock','Start and end time · Dec 14','14:00–15:00','15:00–16:00']]},
+  {day:12,time:'12:20',who:'bolt',verb:'recorded',name:'Workshop prep',type:'Actual block',tone:'finished',status:'Needs review',receipt:true,changes:[['clock','Recorded time · Dec 12','11:35–12:20 · 45 min'],['done','Linked task','Prepare workshop outline']]},
+  {day:12,time:'10:16',who:'star',verb:'added',name:'Review the workshop outline',type:'Task',status:'Confirmed',changes:[['plus','Added task to Workshops','Due Dec 15'],['plus','Added subtask','Check speaker notes']]},
+  {day:12,time:'09:05',who:'person',verb:'created',name:'Workshops',type:'Project',changes:[['plus','Created project','Workshops']]},
+  {day:11,time:'17:30',who:'bolt',verb:'could not start',name:'Planning',type:'Command',status:'Failed',tone:'failed',changes:[['alert','Nothing was recorded','Another activity was running. Check your day before trying again.']]},
+  {day:11,time:'16:10',who:'agent',verb:'renamed',name:'Launch checklist',type:'Task',status:'Reviewed',changes:[['right','Task title','Launch notes','Launch checklist']]},
+  {day:11,time:'15:00',who:'bolt',verb:'recorded',name:'Writing',type:'Actual block',status:'Reviewed',receipt:true,tone:'finished',changes:[['clock','Recorded time · Dec 11','14:30–15:00 · 30 min']]}
+]
+const modes = ['All changes','Needs review','Reviewed receipts']
+const phone = matchMedia('(max-width:610px)')
+let design = 0, mode = 0, actor = '', order = 'new', selected = 0, reading = false
+let entries = structuredClone(examples)
+const pending = entry => ['Needs review','Failed'].includes(entry.status)
+const visible = () => entries.map((entry,id) => ({...entry,id})).filter(entry =>
+  (!mode || (mode === 1 ? pending(entry) : entry.receipt && entry.status === 'Reviewed')) && (!actor || actor === entry.who))
+const button = (action,label,style='plain') => `<button class="${style}" data-action="${action}">${label}</button>`
+const status = entry => entry.status ? `<span class="tag ${entry.status.toLowerCase()}">${entry.status}</span>` : ''
+const source = entry => `<span class="source">${icon(entry.who)}${sources[entry.who]}</span>`
+const summary = entry => `${entry.verb[0].toUpperCase()+entry.verb.slice(1)} “${entry.name}”`
+const extra = entry => entry.changes.length > 1 ? ` · ${entry.changes.length} changes` : ''
+function details(entry) {
+  const actions = []
+  if (entry.status === 'Needs review') actions.push(button('review','Mark reviewed','primary'))
+  if (entry.receipt) actions.push(button('receipt','View receipt'))
+  if (entry.status === 'Failed') actions.push(button('retry','Review retry'))
+  return `<section class="detail" aria-label="${entry.name} details">
+    ${entry.changes.map(([symbol,title,before,after]) => `<div class="change ${symbol}">${icon(symbol)}<div><strong>${title}</strong><span>${before}${after ? icon('right')+after : ''}</span></div></div>`).join('')}
+    <div class="actions">${actions.join('')}</div>
+    ${entry.status === 'Needs review' ? '<p class="note">Marking reviewed keeps the change in your history.</p>' : ''}</section>`
+}
+function timeline(rows) {
+  return [12,11].map(day => {
+    const items = rows.filter(entry => entry.day === day)
+    if (!items.length) return ''
+    return `<section><h3 class="date">${day === 12 ? 'Today' : 'Yesterday'}<small>Dec ${day}</small></h3>${items.map(entry => `
+      <div class="event"><span class="avatar ${entry.tone || ''}">${icon(entry.who)}</span>
+      <button class="summary" data-entry="${entry.id}" aria-expanded="${selected === entry.id}">
+        <span class="story"><strong>${sources[entry.who]}</strong> <span class="verb">${entry.verb}</span> <span class="target">“${entry.name}”</span></span>
+        <time>${entry.time}</time>${icon('down','arrow')}<span class="meta"><time>${entry.time}</time><small>${entry.type}${extra(entry)}</small>${status(entry)}</span>
+      </button>${selected === entry.id ? details(entry) : ''}</div>`).join('')}</section>`
+  }).join('')
+}
+function inbox(rows) {
+  const active = rows.find(entry => entry.id === selected) || rows[0]
+  selected = active.id
+  return `<div class="inbox ${reading ? 'show' : ''}">
+    <div class="messages">${rows.map(entry => `<button class="preview" data-entry="${entry.id}" aria-current="${selected === entry.id}">
+      <span class="flex spread">${source(entry)}<time>${entry.day === 12 ? entry.time : 'Dec 11'}</time></span>
+      <strong>${summary(entry)}</strong>${status(entry) || `<span class="hint">${entry.type}</span>`}</button>`).join('')}</div>
+    <section class="reader">${button('back',icon('back')+'Back to list','text back')}
+      <div class="flex spread">${source(active)}${status(active)}</div><h2>${summary(active)}</h2>
+      <small>Dec ${active.day}, ${active.time} · ${active.type}${extra(active)}</small>${details(active)}</section></div>`
+}
+function ledger(rows) {
+  if (order === 'old') rows.reverse()
+  return `<div class="ledger-tools"><select id="actor" aria-label="Changed by"><option value="">All sources</option>${Object.entries(sources).map(([key,label]) => `<option value="${key}" ${actor === key ? 'selected' : ''}>${label}</option>`).join('')}</select>
+    <select id="order" aria-label="Sort by time"><option value="new">Newest first</option><option value="old" ${order === 'old' ? 'selected' : ''}>Oldest first</option></select>
+    <small>${rows.length} ${rows.length === 1 ? 'entry' : 'entries'}</small></div>
+    ${rows.length ? `<div class="ledger"><div class="ledger-row labels"><span>When</span><span>Changed by</span><span>Change</span><span>Review</span></div>
+    ${rows.map(entry => `<button class="ledger-row" data-entry="${entry.id}" aria-expanded="${selected === entry.id}"><time>Dec ${entry.day}<span>${entry.time}</span></time>${source(entry)}
+      <span class="summary-text"><strong>${summary(entry)}</strong><small>${entry.type}${extra(entry)}</small></span><span class="review">${status(entry)}</span>${icon('down','arrow')}</button>
+      ${selected === entry.id ? details(entry) : ''}`).join('')}</div>` : empty()}`
+}
+function empty() {
+  if (actor) return `<div class="empty"><h2>No matches</h2>${button('clear','Show all sources','text')}</div>`
+  return `<div class="empty"><h2>${mode === 1 ? 'Nothing needs review' : 'No reviewed receipts yet'}</h2><p>All changes keeps your full history.</p>${button('all','See all changes')}</div>`
+}
+function render(message='',focus='') {
+  const rows = visible()
+  const scroll = find('.messages')?.scrollTop || 0
+  find('.switcher').innerHTML = `<div>${designs.map(([name],index) => `<button data-design="${index}" class="${index === design ? 'active' : ''}" aria-pressed="${index === design}"><span class="letter">${'ABC'[index]}</span>${name}</button>`).join('')}</div><span class="demo">Sample data</span><button class="reset" data-action="reset" aria-label="Reset demo">${icon('reset')}<span>Reset demo</span></button>`
+  find('.controls').innerHTML = `<div class="tabs">${[0,1].map(index => `<button data-mode="${index}" aria-pressed="${mode === index}">${modes[index]}${index === 1 ? `<span class="count">${entries.filter(pending).length}</span>` : ''}</button>`).join('')}</div><button class="text" data-mode="${mode === 2 ? 0 : 2}">${mode === 2 ? 'Back to all changes' : modes[2]}</button>`
+  find('.zone').innerHTML = `${icon('clock')} Asia/Singapore · Dec 12, 2026${mode === 2 ? ' · Reviewed receipts' : ''}`
+  find('.feedback').textContent = message
+  find('#history').innerHTML = !rows.length && design !== 2 ? empty() : [timeline,inbox,ledger][design](rows)
+  if (find('.messages')) find('.messages').scrollTop = scroll
+  find('footer').innerHTML = `Prototype ${'ABC'[design]} · Sample data · Mobbin references: ${Object.entries(designs[design][1]).map(([name,id]) => `<a target="_blank" rel="noopener" href="https://mobbin.com/screens/${id}?utm_source=chatgpt&utm_medium=ai-assistant&utm_source_platform=mcp">${name}</a>`).join(' · ')}`
+  if (focus) (find(focus) || find('[data-action="all"]') || find('[data-mode="1"]')).focus({preventScroll:true})
+}
+function startView() {
+  actor = ''; order = 'new'; reading = false
+  selected = design === 2 ? null : visible()[0]?.id
+}
+const dialog = find('dialog')
+function inspect(action) {
+  const entry = entries[selected]
+  const retry = action === 'retry'
+  dialog.innerHTML = `<h2 id="dialog-title">${retry ? 'Retry Quick Tracking?' : 'Tracking receipt'}</h2>
+    <p><strong>${entry.name}</strong><br>${entry.changes[0][2]}</p>
+    ${retry ? '<p>This simulates starting the activity now. It won’t backfill yesterday.</p>' : `<label>Activity name<input maxlength="60" required></label>`}
+    <div class="actions">${button(retry ? 'simulate' : 'correct',retry ? 'Simulate retry' : 'Save correction','primary')}${button('close','Cancel')}</div>`
+  if (!retry) find('dialog input').value = entry.name.replaceAll('&quot;','"').replaceAll('&gt;','>').replaceAll('&lt;','<').replaceAll('&amp;','&')
+  dialog.showModal()
+}
+document.addEventListener('change',event => {
+  if (event.target.id === 'actor') actor = event.target.value
+  else if (event.target.id === 'order') order = event.target.value
+  else return
+  selected = null
+  render('',`#${event.target.id}`)
+})
+document.addEventListener('click',event => {
+  const control = event.target.closest('button')
+  if (!control) return
+  const data = control.dataset
+  if (data.design != null || data.mode != null) {
+    if (data.design != null) design = Number(data.design)
+    else mode = Number(data.mode)
+    startView()
+    return render('',data.design != null ? `[data-design="${design}"]` : `[data-mode="${mode === 2 ? 0 : mode}"]`)
+  }
+  if (data.entry != null) {
+    const id = Number(data.entry)
+    reading = design === 1
+    selected = !reading && selected === id ? null : id
+    render('',reading && phone.matches ? '.back' : `[data-entry="${id}"]`)
+    if (reading && phone.matches) find('.reader').scrollIntoView({block:'nearest'})
+    else find(`[data-entry="${id}"]`).scrollIntoView({block:'nearest'})
+    return
+  }
+  const entry = entries[selected]
+  switch (data.action) {
+    case 'reset': entries = structuredClone(examples); mode = 0; startView(); return render('Demo reset.','.reset')
+    case 'refresh': return render('Sample history is up to date.')
+    case 'all': mode = 0; startView(); return render('','[data-mode="0"]')
+    case 'clear': startView(); return render('','#actor')
+    case 'back': reading = false; return render('',`[data-entry="${selected}"]`)
+    case 'receipt': case 'retry': return inspect(data.action)
+    case 'close': return dialog.close()
+    case 'review': entry.status = 'Reviewed'; break
+    case 'correct': {
+      const input = find('dialog input')
+      input.value = input.value.trim()
+      if (!input.reportValidity()) return
+      entry.name = input.value.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
+      entry.status = 'Reviewed'; dialog.close(); break
+    }
+    case 'simulate': entry.status = 'Retried'; dialog.close(); break
+    default: return
+  }
+  if (mode === 1) startView()
+  render({review:'Marked reviewed. Still in All changes.',correct:'Sample receipt corrected.',simulate:'Retry simulated. No real activity started.'}[data.action], `[data-entry="${selected}"]`)
+})
+render()
+</script>
+</html>

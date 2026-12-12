@@ -17,6 +17,8 @@ object AppRoutes {
     const val Habits = "habits"
     const val TimeGoals = "time-goals"
     const val Review = "assistant/review"
+    const val TaskChangeHistoryPattern = "$Review/task/{$TaskIdArg}"
+    internal const val OpenReviewQueue = "openReviewQueue"
     const val BattlePlan = "battle-plan"
     const val TaskDetailPattern = "battle-plan/task/{$TaskIdArg}"
     const val Recurring = "battle-plan/recurring"
@@ -38,6 +40,7 @@ object AppRoutes {
     fun day(date: LocalDate, blockId: Int? = null): String =
         "day/$date" + (blockId?.let { "?blockId=$it" } ?: "")
     fun taskDetail(taskId: Int): String = "battle-plan/task/$taskId"
+    fun taskChangeHistory(taskId: Int): String = "$Review/task/$taskId"
     fun recurringDetail(templateId: Int): String = "battle-plan/recurring/$templateId"
     fun recurringEdit(templateId: Int): String = "battle-plan/recurring/$templateId/edit"
     fun taskDeepLink(taskId: Int): String = "timebox://battle-plan/task/$taskId"

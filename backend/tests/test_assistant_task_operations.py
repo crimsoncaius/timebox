@@ -74,7 +74,7 @@ def test_dependent_creates_are_atomic_and_duplicate_receipt_survives_close_stop_
     assert ops.outcome_context(p["conversation_id"])["operations"][0]["status"] == "applied"
 
 
-def test_fault_after_later_step_rolls_back_domain_and_receipt_and_fences_submission(monkeypatch):
+def test_fault_after_later_step_rolls_back_domain_and_receipt_and_fences_submission(monkeypatch, client):
     p = draft([{"op": "create_task", "ref": "p", "title": "Parent"},
                {"op": "add_subtask", "ref": "s", "parent": {"ref": "p"}, "title": "Child"}])
     original = ops.create_task
@@ -91,6 +91,7 @@ def test_fault_after_later_step_rolls_back_domain_and_receipt_and_fences_submiss
         patcher.setattr(ops, "create_task", fault)
         code, result = confirm(p, sid)
     assert code == 503 and result["submission"]["state"] == "rolled_back"
+    assert client.get("/change-history").json()["items"] == []
     with Session(get_engine()) as db:
         assert db.scalar(select(func.count()).select_from(Task)) == 0
         assert db.scalar(select(func.count()).select_from(ActivityOperation)) == 0
@@ -288,7 +289,7 @@ def completion_fixture():
         return t.id, future.id, running.id
 
 
-def test_complete_now_effects_and_durable_undo_keeps_tracking_stopped():
+def test_complete_now_effects_and_durable_undo_keeps_tracking_stopped(client):
     tid, plan_id, actual_id = completion_fixture()
     p = draft([{"op": "complete_now", "target": {"id": tid}}])
     assert "PRIVATE NOTE" not in json.dumps(ops.review(p["proposal_id"]))
@@ -301,6 +302,9 @@ def test_complete_now_effects_and_durable_undo_keeps_tracking_stopped():
     code, undone = ops.undo(p["operation_id"], undo_id, sid)
     assert code == 200, undone
     assert ops.undo(p["operation_id"], undo_id, sid)[1]["receipt"] == undone["receipt"]
+    inverse, original = client.get(f"/change-history?task_id={tid}").json()["items"]
+    assert inverse["source"] == "manual" and "Undid" in inverse["summary"]
+    assert original["source"] == "assistant" and not original["needs_review"]
     with Session(get_engine()) as db:
         assert db.get(TimeBlock, actual_id).end_at is not None
         assert db.get(TimeBlock, plan_id) is not None

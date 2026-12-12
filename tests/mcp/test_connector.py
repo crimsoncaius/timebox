@@ -71,6 +71,7 @@ class HostedConnectorTests(unittest.TestCase):
         self.assertEqual(request.url.host, "api.example.test")
         self.assertEqual(request.headers["x-api-key"], "backend-credential")
         self.assertEqual(request.headers["x-timebox-protocol"], "activity-online-v1")
+        self.assertEqual(request.headers["x-timebox-source"], "mcp")
         self.assertNotIn("authorization", request.headers)
         return self.backend_response(request) if callable(self.backend_response) else self.backend_response
 

@@ -203,7 +203,8 @@ it('records a sequence offline, restores pending history after restart, and repl
   connected = false
   await repository.refresh()
   await repository.command('start')
-  await repository.command('switch', 2)
+  const assistantProposalId = crypto.randomUUID()
+  await repository.command('switch', 2, undefined, false, undefined, undefined, undefined, { assistantProposalId })
   await repository.command('stop')
   await waitFor(() => expect(repository.state.pending).toBe(true))
   const before = JSON.parse(localStorage.getItem(localStorage.key(0)!)!)
@@ -218,6 +219,9 @@ it('records a sequence offline, restores pending history after restart, and repl
   connected = true
   await restored.refresh()
   expect(submitted).toEqual(before.outbox)
+  expect(submitted[0]).not.toHaveProperty('assistant_proposal_id')
+  expect(submitted[1]).toHaveProperty('assistant_proposal_id', assistantProposalId)
+  expect(submitted[2]).not.toHaveProperty('assistant_proposal_id')
   expect(restored.state.pending).toBe(false)
   await restored.refresh()
   expect(submitted).toHaveLength(3)

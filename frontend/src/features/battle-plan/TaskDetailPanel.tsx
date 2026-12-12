@@ -1,6 +1,7 @@
 import { ContextualHelp } from '../../components/ContextualHelp'
 import { SubtaskTitle } from './SubtaskTitle'
 import { getActivityRepository } from '../activity/activityRepository'
+import { ChangeHistory } from '../assistant/ChangeHistory'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import {
@@ -97,6 +98,7 @@ export function TaskDetailPanel({
   const [isSaving, setIsSaving] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
   const [showAllPlannedDates, setShowAllPlannedDates] = useState(false)
+  const [showHistory, setShowHistory] = useState(false)
   const dialogRef = useRef<HTMLElement>(null)
   const titleRef = useRef<HTMLInputElement>(null)
   const previousFocusRef = useRef<HTMLElement | null>(
@@ -337,6 +339,11 @@ export function TaskDetailPanel({
                 </button>
               </form>
             </section>
+
+            <details className="border-t border-[var(--task-detail-divider)]" onToggle={event => setShowHistory(event.currentTarget.open)}>
+              <summary className="min-h-11 cursor-pointer content-center text-sm font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent">Change History</summary>
+              {showHistory && <ChangeHistory scope="task" taskId={task.id} timezone={timezone} refreshKey={task.updated_at} />}
+            </details>
           </main>
 
           <aside className="flex min-w-0 flex-col border-t border-[var(--task-detail-divider)] bg-[var(--task-detail-rail)] min-[720px]:border-t-0 min-[720px]:border-l min-[720px]:pt-[52px]">

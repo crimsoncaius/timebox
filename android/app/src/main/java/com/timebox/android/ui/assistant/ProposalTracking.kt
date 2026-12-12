@@ -50,12 +50,12 @@ class ProposalTracking internal constructor(
                 var operation: String? = null
                 val saved = withContext(Dispatchers.IO) {
                     when (view.action) {
-                        ProposalAction.Stop -> repository.command(ActivityKind.Stop, effectiveAt = p.at, observedTargetId = running?.id)
-                        ProposalAction.Link -> repository.countTowardPlan(checkNotNull(plan))
+                        ProposalAction.Stop -> repository.command(ActivityKind.Stop, effectiveAt = p.at, observedTargetId = running?.id, assistantProposalId = p.id)
+                        ProposalAction.Link -> repository.countTowardPlan(checkNotNull(plan), assistantProposalId = p.id)
                         ProposalAction.Start -> repository.command(ActivityKind.Start, typeId, p.blockName, taskId = p.task?.id, plan = plan,
-                            effectiveAt = p.at, onOperation = { operation = it })
+                            effectiveAt = p.at, assistantProposalId = p.id, onOperation = { operation = it })
                         ProposalAction.Switch -> repository.command(ActivityKind.Switch, typeId, p.blockName, taskId = p.task?.id, plan = plan,
-                            effectiveAt = p.at, observedTargetId = running?.id, onOperation = { operation = it })
+                            effectiveAt = p.at, observedTargetId = running?.id, assistantProposalId = p.id, onOperation = { operation = it })
                         else -> error("Not a live tracking action")
                     }
                 }
@@ -82,7 +82,8 @@ class ProposalTracking internal constructor(
                 for (step in steps) {
                     val ok = withContext(Dispatchers.IO) {
                         repository.correct(step.kind, step.targetId, step.startAt, step.endAt, step.taskTypeId, step.name, step.note,
-                            step.taskId, step.clearName, step.clearNote, step.runningOnly, plannedBlockId = step.plannedBlockId)
+                            step.taskId, step.clearName, step.clearNote, step.runningOnly, plannedBlockId = step.plannedBlockId,
+                            assistantProposalId = p.id)
                     }
                     if (!ok) break
                     saved++

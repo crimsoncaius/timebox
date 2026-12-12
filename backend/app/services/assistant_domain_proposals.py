@@ -30,6 +30,7 @@ from app.services import activity_service, time_goals
 from app.services.assistant_domain_reads import OUTCOMES, PLANNED_BLOCK_LEADS, DeviceSettings, SettingName
 from app.services.assistant_limits import DOMAIN_PROPOSAL_SECONDS, MAX_HABIT_CHANGES, TASK_ADMISSION_SECONDS
 from app.services.assistant_task_intents import DateIntent, resolve_date
+from app.services.change_history import assistant_group
 from app.services.recurrence import habits
 from app.services.reporting import reporting_settings
 
@@ -561,8 +562,8 @@ def confirm(proposal_id, *, now=None):
             with Session(bind=connection, join_transaction_mode="create_savepoint", autoflush=False,
                          expire_on_commit=False) as db:
                 fresh = db.get(AssistantDomainProposal, proposal_id)
-                result = APPLY[fresh.kind](db, fresh, now)
-                db.flush()
+                with assistant_group(db):
+                    result = APPLY[fresh.kind](db, fresh, now)
                 db.commit()
             receipt = {"outcome": "applied", "committed_at": now.isoformat(), **result}
             connection.execute(update(AssistantDomainProposal).where(AssistantDomainProposal.id == proposal_id)

@@ -20,6 +20,7 @@ from app.models.time_block import TimeBlock
 from app.schemas.activity import ActivityCommand
 from app.schemas.time_block import ActualBlockRead
 from app.services import activity_service
+from app.services.change_history import capture
 
 
 def instant(value):
@@ -106,6 +107,7 @@ def execute_run(run_id):
                 task_type_id=selected["id"] if selected else None, name=proposal.get("block_name"), selection_snapshot=True,
                 task_id=(proposal.get("task") or {}).get("id"), planned_block_id=(proposal.get("planned_block") or {}).get("id"))
             old_source = snapshot.provenance.get(current.id, f"baseline:{current.id}") if current else None
+            capture(db, "assistant")
             after = activity_service.execute(db, command, get_settings().app_timezone, commit=False)
             if after.acknowledgement.outcome != "applied":
                 raise ValueError("Tracking changed before this command could apply. Review the current activity and try again.")
@@ -234,6 +236,7 @@ def correct(review_id, body):
             effective={"mode": "range", "at": start, "end": end}, task_type_id=type_id,
             name=name, clear_fields=["name"] if not name else [])
         try:
+            capture(db, "manual", label="Corrected a tracking entry")
             snapshot = activity_service.execute(db, command, get_settings().app_timezone, commit=False)
         except ValueError as error:
             raise HTTPException(409, str(error)) from None

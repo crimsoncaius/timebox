@@ -19,6 +19,7 @@ from app.models.battle_plan import (
     TaskCompletionOperation,
     TaskStatus,
 )
+from app.models.change_history import ChangeHistory, ChangeHistoryTask
 from app.models.day import Day
 from app.models.google_calendar import GoogleCalendarConnection, GoogleCalendarOccurrence
 from app.models.task_type import TaskType
@@ -26,6 +27,7 @@ from app.models.time_block import ActualBlockRecordOperation, BlockLane, TimeBlo
 from app.models.time_goal import TimeGoal, TimeGoalTarget
 
 __all__ = [
+    "ChangeHistory", "ChangeHistoryTask",
     "Account", "Invitation",
     "GoogleCalendarConnection", "GoogleCalendarOccurrence",
     "TimeGoal", "TimeGoalTarget",

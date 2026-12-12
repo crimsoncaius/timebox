@@ -449,7 +449,7 @@ class ActivityRepository(private val transport: ActivityTransport, private val s
         val message = mutex.withLock {
             checkEndpoint()
             checkTaskRecovery()
-            if (hasQuickOperation(result.requestId)) return@withLock "Already saved. Check Assistant Review."
+            if (hasQuickOperation(result.requestId)) return@withLock "Already saved. Check Change History."
             check(expected == quickFingerprint()) { "Activity changed while listening. Retry your command." }
             check(journal.planNow == null && journal.planUndoPending == null) { "Sync the plan change before quick tracking." }
             val snapshot = checkNotNull(project()) { "Connect once to initialize Activity Tracking." }
@@ -493,9 +493,9 @@ class ActivityRepository(private val transport: ActivityTransport, private val s
             }
         }
         refresh()
-        check(journal.rejectedOutbox.none { it.operationId == result.requestId }) { "This change could not sync. Check Assistant Review." }
+        check(journal.rejectedOutbox.none { it.operationId == result.requestId }) { "This change could not sync. Check Change History." }
         if (journal.snapshot?.operationOutcomes?.get(result.requestId)?.outcome == ActivityOutcome.Superseded)
-            return "Newer activity changed this time. Check Assistant Review."
+            return "Newer activity changed this time. Check Change History."
         return message
     }
 
@@ -507,7 +507,7 @@ class ActivityRepository(private val transport: ActivityTransport, private val s
             snapshot.operationOutcomes[id]?.outcome != ActivityOutcome.Superseded &&
             switchScope(snapshot, opportunity.restore.start, opportunity.restore.end) == opportunity.fingerprint
     }
-    suspend fun command(kind: ActivityKind, taskTypeId: Int? = null, name: String? = null, retryOnly: Boolean = false, taskId: Int? = null, plan: ActivityPlanDto? = null, effectiveAt: Instant? = null, observedTargetId: Int? = null, onPersisted: () -> Unit = {}, onOperation: (String) -> Unit = {}): Boolean {
+    suspend fun command(kind: ActivityKind, taskTypeId: Int? = null, name: String? = null, retryOnly: Boolean = false, taskId: Int? = null, plan: ActivityPlanDto? = null, effectiveAt: Instant? = null, observedTargetId: Int? = null, assistantProposalId: String? = null, onPersisted: () -> Unit = {}, onOperation: (String) -> Unit = {}): Boolean {
         if (retryOnly) { refresh(); return !state.value.pending && state.value.error == null }
         val requestedAt = now().toEpochMilli()
         val selectedPlan = plan ?: if (kind == ActivityKind.Start && taskId == null && taskTypeId == null && name == null) currentPlan() else null
@@ -541,7 +541,8 @@ class ActivityRepository(private val transport: ActivityTransport, private val s
                     ActivityEffectiveDto("instant", effectiveAt?.toString() ?: at), if (predecessor == null) observedCurrent?.id else null,
                     kind, selectedType, selectedName?.trim()?.ifEmpty { null },
                     taskId = selectedPlan?.taskId ?: taskId, plannedBlockId = selectedPlan?.id,
-                    note = selectedPlan?.note, selectionSnapshot = true, predecessorId = predecessor?.operationId)
+                    note = selectedPlan?.note, selectionSnapshot = true, predecessorId = predecessor?.operationId,
+                    assistantProposalId = assistantProposalId)
                 val before = checkNotNull(project())
                 save(journal.copy(sequence = command.sequence, lastAction = action, outbox = journal.outbox + command))
                 switchOpportunity = null
@@ -605,7 +606,7 @@ class ActivityRepository(private val transport: ActivityTransport, private val s
                         clearName: Boolean = false, clearNote: Boolean = false, runningOnly: Boolean = false,
                         countToward: ActivityPlanDto? = null,
                         /** Add only: the Planned Block the new Actual Block records, as a linked planned/actual pair. */
-                        plannedBlockId: Int? = null): Boolean {
+                        plannedBlockId: Int? = null, assistantProposalId: String? = null): Boolean {
         val saved = mutex.withLock {
             try {
                 checkEndpoint()
@@ -633,7 +634,9 @@ class ActivityRepository(private val transport: ActivityTransport, private val s
                     ActivityEffectiveDto("range", start, end), targetId, kind, taskTypeId ?: target?.taskTypeId,
                     if (clearName) null else name ?: target?.name, taskId = taskId ?: target?.taskId,
                     note = if (clearNote) null else note ?: target?.note, targetSource = if (target != null) source else null,
-                    targetStartAt = target?.startAt, plannedBlockId = countToward?.id ?: plannedBlockId, clear_fields = listOfNotNull(if (clearName) "name" else null, if (clearNote) "note" else null))
+                    targetStartAt = target?.startAt, plannedBlockId = countToward?.id ?: plannedBlockId,
+                    clear_fields = listOfNotNull(if (clearName) "name" else null, if (clearNote) "note" else null),
+                    assistantProposalId = assistantProposalId)
                 save(journal.copy(sequence = command.sequence, lastAction = action, outbox = journal.outbox + command)); publish(); true
             } catch (error: Exception) { publish(errorDetail(error) ?: "Could not save correction"); false }
         }
@@ -705,9 +708,9 @@ class ActivityRepository(private val transport: ActivityTransport, private val s
         }
     }
     /** Links the matching Current Activity to [plan] without switching, so it stays one continuous Actual Block. */
-    suspend fun countTowardPlan(plan: ActivityPlanDto): Boolean {
+    suspend fun countTowardPlan(plan: ActivityPlanDto, assistantProposalId: String? = null): Boolean {
         val current = state.value.snapshot?.current ?: return false
-        return correct(ActivityKind.Edit, current.id, current.startAt, runningOnly = true, countToward = plan)
+        return correct(ActivityKind.Edit, current.id, current.startAt, runningOnly = true, countToward = plan, assistantProposalId = assistantProposalId)
     }
     fun currentPlan(): ActivityPlanDto? = state.value.snapshot?.plans?.find { parseActivityInstant(it.startAt) <= now() && now() < parseActivityInstant(it.endAt) }
     suspend fun trackTask(task: BattleTask): Boolean {

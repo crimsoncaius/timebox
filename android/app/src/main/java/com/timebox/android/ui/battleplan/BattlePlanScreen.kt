@@ -1588,6 +1588,7 @@ fun TaskDetailScreen(
     onReopen: () -> Unit,
     onSave: () -> Unit,
     onTrackTask: (() -> Unit)? = null,
+    onOpenChangeHistory: (() -> Unit)? = null,
     onSaveField: (TaskDetailDraft) -> Unit = {},
     onCreateTaskType: (String) -> Unit = {},
     onRequestNotificationPermission: () -> Unit = {},
@@ -1660,6 +1661,9 @@ fun TaskDetailScreen(
                 }
             }
             if (onTrackTask != null) TextButton(onClick = onTrackTask, enabled = !state.saving && !state.dirty) { Text("Track task") }
+            if (onOpenChangeHistory != null && state.task != null) {
+                TextButton(onClick = onOpenChangeHistory, enabled = !state.saving && !state.dirty) { Text("View change history") }
+            }
             TextButton(onClick = onRequestTrash, enabled = !state.saving && !state.dirty) { Text("Move to Trash", color = TimeboxTheme.colors.error) }
         }
     }

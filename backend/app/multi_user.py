@@ -15,6 +15,7 @@ from app.api.routes import (
     activity,
     actual_blocks,
     battle_plan,
+    change_history,
     days,
     habits,
     recurring,
@@ -125,6 +126,7 @@ def create_app() -> FastAPI:
             return {"account_id": owner, "timezone": reporting_settings(db, settings).app_timezone}
 
     for router in (
+        change_history.router,
         days.router,
         task_types.router,
         task_type_recommendations.router,
@@ -137,5 +139,5 @@ def create_app() -> FastAPI:
         activity.router,
         trends.router,
     ):
-        app.include_router(router, dependencies=[Depends(guard_legacy_actual_writes)])
+        app.include_router(router, dependencies=[Depends(guard_legacy_actual_writes), Depends(change_history.track_writes)])
     return app

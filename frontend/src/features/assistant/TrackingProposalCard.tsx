@@ -73,11 +73,12 @@ export function TrackingProposalCard({ proposal: p, zone: proposalZone, sourceSt
     let operation: string | null = null
     try {
       const onOperation = (id: string) => { operation = id }
+      const options = { assistantProposalId: p.id }
       const saved = p.change ? await applyTrackingChange(repository, p, snapshot, view.action, typeId, onOperation)
         : view.action === 'Stop'
-          ? await repository.command('stop', undefined, undefined, false, undefined, { at, targetId: running?.id ?? null }, onOperation)
+          ? await repository.command('stop', undefined, undefined, false, undefined, { at, targetId: running?.id ?? null }, onOperation, options)
           : await repository.command(view.action === 'Start' ? 'start' : 'switch', typeId ?? undefined, p.blockName ?? undefined, false, undefined,
-            view.action === 'Start' ? (at ? { at, targetId: null } : undefined) : { at, targetId: running?.id ?? null }, onOperation)
+            view.action === 'Start' ? (at ? { at, targetId: null } : undefined) : { at, targetId: running?.id ?? null }, onOperation, options)
       if (!saved) { setError(repository.state.error ?? 'Could not apply this change.'); return }
       if (saved === 'partial') {
         setError(repository.state.error ?? 'Could not save the second interval.')

@@ -18,6 +18,7 @@ from app.api.routes import (
     assistant,
     assistant_domain,
     battle_plan,
+    change_history,
     days,
     google_calendar,
     habits,
@@ -75,10 +76,11 @@ app.add_middleware(
 )
 
 # /health stays open so container health checks keep working without a key.
-_protected = [Depends(require_api_key), Depends(guard_legacy_actual_writes)]
+_protected = [Depends(require_api_key), Depends(guard_legacy_actual_writes), Depends(change_history.track_writes)]
+app.include_router(change_history.router, dependencies=_protected)
 
 app.include_router(days.router, dependencies=_protected)
-app.include_router(google_calendar.router)
+app.include_router(google_calendar.router, dependencies=[Depends(change_history.track_writes)])
 app.include_router(task_types.router, dependencies=_protected)
 app.include_router(task_type_recommendations.router, dependencies=[Depends(require_api_key)])
 app.include_router(battle_plan.router, dependencies=_protected)

@@ -20,9 +20,10 @@ from app.models.task_type import TaskType
 from app.models.time_block import BlockLane, TimeBlock
 from app.schemas.activity import ActivityAcknowledgement, ActivityCommand, ActivitySnapshot
 from app.schemas.time_block import ActualBlockRead
-from app.services import activity_check_in, activity_selection
+from app.services import activity_check_in, activity_selection, history_tracking
 from app.services import activity_reconciliation as reconciliation
 from app.services import actual_block_service as actuals
+from app.services.change_history import capture
 from app.services.reporting import reporting_settings as reporting_settings
 
 
@@ -105,7 +106,17 @@ def execute(db: Session, body: ActivityCommand, timezone: str, *, commit: bool =
     if body.quick_tracking_id:
         from app.services import quick_tracking
         quick_attempt = quick_tracking.validate(db, body, timezone)
+        capture(db, "quick_tracking")
         before = _snapshot(db, state, timezone)
+    elif history_tracking.is_assistant(db, body):
+        capture(db, "assistant")
+    if body.kind != "check_in":
+        history = capture(db, "manual")
+        if not history.label:
+            history.label = {"start": "Started tracking", "switch": "Switched activity",
+                             "stop": "Stopped tracking", "undo_switch": "Undid a tracking change",
+                             "edit": "Edited activity", "delete": "Removed activity",
+                             "add": "Recorded activity"}[body.kind]
     if body.kind == "check_in":
         activity_check_in.synchronize(state, actuals.get_active_actual_block(db))
         outcome = activity_check_in.apply(state, body)

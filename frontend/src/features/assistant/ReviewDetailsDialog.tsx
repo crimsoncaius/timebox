@@ -1,14 +1,36 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
+import { fetchJson } from '../../lib/api/client'
+import { errorMessage } from '../../lib/errors'
 import { formatDuration } from '../../lib/duration'
 import { canCorrectReview, isStopReview, reviewDay, reviewEventTime, reviewIdentity as identity, type ReviewRow } from './reviewRows'
 import './proposals.css'
 
 /** Android's Day-sheet view of one Review row: the current Actual Block, the command, and the original recording. */
-export function ReviewDetailsDialog({ row, zone, canAdjust, onAdjust, onClose }: { row: ReviewRow; zone: string; canAdjust: boolean; onAdjust: () => void; onClose: () => void }) {
+export function ReviewDetailsDialog({ row, zone, onAdjust, onClose, onReviewed }: {
+  row: ReviewRow; zone: string; onAdjust: () => void; onClose: () => void; onReviewed: () => void
+}) {
   const dialog = useRef<HTMLDialogElement>(null)
   const [history, setHistory] = useState(false)
-  useEffect(() => { dialog.current?.showModal() }, [])
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  async function acknowledge() {
+    setSaving(true)
+    setError('')
+    try {
+      const items = [{ id: row.id, revision: row.revision }]
+      await fetchJson('/assistant/reviews/acknowledge', { method: 'POST', body: JSON.stringify({ items }) })
+      onReviewed()
+    } catch (cause) {
+      setError(errorMessage(cause, 'Could not mark reviewed. Reopen the receipt to check for changes.'))
+      setSaving(false)
+    }
+  }
+  useEffect(() => {
+    const panel = dialog.current
+    panel?.showModal()
+    return () => { if (panel?.open) panel.close() }
+  }, [])
   const original = row.receipt.record, current = row.record, shown = current ?? original
   const clock = (value: string) => new Intl.DateTimeFormat('en-GB', { timeZone: zone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(value))
   const date = (value: string) => new Intl.DateTimeFormat('en-GB', { timeZone: zone, weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }).format(new Date(value))
@@ -19,7 +41,7 @@ export function ReviewDetailsDialog({ row, zone, canAdjust, onAdjust, onClose }:
   const minutes = end ? Math.max(0, Math.floor((Date.parse(end) - Date.parse(shown.start_at)) / 60000)) : null
   const verb = isStopReview(row) ? 'Stopped' : 'Started'
   const correctable = canCorrectReview(row)
-  return <dialog ref={dialog} aria-labelledby={`review-details-${row.id}`} onCancel={onClose} className="assistant-dialog assistant-review-details">
+  return <dialog ref={dialog} aria-labelledby={`review-details-${row.id}`} onCancel={event => saving ? event.preventDefault() : onClose()} className="assistant-dialog assistant-review-details">
     <p><small>{current ? 'Actual block' : 'Originally recorded'}</small></p>
     <h2 id={`review-details-${row.id}`}>{clock(shown.start_at)} – {endText}</h2>
     <p>{date(shown.start_at)} · {zone}{minutes != null ? ` · ${formatDuration(minutes)}` : ''}</p>
@@ -30,9 +52,12 @@ export function ReviewDetailsDialog({ row, zone, canAdjust, onAdjust, onClose }:
     <button type="button" aria-expanded={history} onClick={() => setHistory(h => !h)}>{history ? 'Hide original recording' : 'Originally recorded'}</button>
     {history ? <div><p>{identity(original)}{identity(original) !== original.task_type.name ? ` · ${original.task_type.name}` : ''}</p>
       <p>{verb} at {moment(row.receipt.effective_at ?? (isStopReview(row) ? original.end_at : original.start_at))}</p></div> : null}
+    {error && <p role="alert" className="change-history-error">{error}</p>}
     <footer>
       <Link to={`/day/${reviewDay(shown.start_at, zone)}`} onClick={onClose}>Open day →</Link>
-      {correctable ? <button type="button" disabled={!canAdjust} onClick={onAdjust}>Adjust</button> : <button type="button" onClick={onClose}>Close</button>}
+      <button type="button" disabled={saving} onClick={onClose}>Close</button>
+      {correctable && <button type="button" disabled={saving} onClick={onAdjust}>Adjust</button>}
+      {!row.reviewed && <button type="button" disabled={saving} onClick={() => void acknowledge()}>{saving ? 'Marking reviewed…' : 'Looks right'}</button>}
     </footer>
   </dialog>
 }

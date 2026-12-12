@@ -13,6 +13,8 @@ PLANNER_TABLES = (
     "assistant_task_proposals",
     "assistant_task_submissions",
     "assistant_tracking_reviews",
+    "change_history",
+    "change_history_tasks",
     "days",
     "google_calendar_connection",
     "google_calendar_occurrences",

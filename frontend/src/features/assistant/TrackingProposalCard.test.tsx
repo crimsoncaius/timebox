@@ -74,7 +74,7 @@ describe('TrackingProposalCard', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Record' }))
     expect(fake.repo.correct).toHaveBeenCalledWith('add', null,
       expect.objectContaining({ start_at: start, end_at: end, task_id: 7, planned_block_id: 30, note: 'Stretching' }),
-      expect.objectContaining({ guard: expect.any(Function) }))
+      expect.objectContaining({ guard: expect.any(Function), assistantProposalId: 'p1' }))
     expect(await screen.findByRole('heading', { name: 'Recorded' })).toBeVisible()
   })
 
@@ -164,12 +164,28 @@ describe('TrackingProposalCard', () => {
     expect(await applyTrackingChange(repository, split(), current, 'Split', null, () => {})).toBe(true)
     await repository.refresh()
 
-    const restored = new Repository(storage, exclusive).getSnapshot()
+    const restarted = new Repository(storage, exclusive)
+    const restored = restarted.getSnapshot()
     expect(restored.pending).toBe(true)
     expect(restored.snapshot?.records).toMatchObject([
       { id: original.id, start_at: original.start_at, end_at: splitAt, note: original.note, planned_block_id: original.planned_block_id },
       { start_at: splitAt, end_at: original.end_at, name: original.name, task_type_id: original.task_type_id, note: null, planned_block_id: null },
     ])
+    const submitted: { kind: string; assistant_proposal_id?: string; operation_id: string; sequence: number }[] = []
+    vi.mocked(fetchJson).mockImplementation(async (path, init) => {
+      const current = snapshot([original], { cursor: 1 + submitted.length })
+      if (path === '/activity') return current
+      const command = JSON.parse(init!.body as string)
+      submitted.push(command)
+      return { ...current, cursor: 1 + submitted.length, acknowledgement: { operation_id: command.operation_id, outcome: 'applied' } }
+    })
+    await restarted.refresh()
+    expect(submitted).toMatchObject([
+      { kind: 'edit', assistant_proposal_id: 'p1' },
+      { kind: 'add', assistant_proposal_id: 'p1' },
+    ])
+    expect(submitted[0].operation_id).not.toBe(submitted[1].operation_id)
+    expect(restarted.getSnapshot().pending).toBe(false)
     storage.clear()
   })
 
@@ -184,7 +200,7 @@ describe('TrackingProposalCard', () => {
     show(proposal({ block_name: 'Legs' }))
     expect(screen.getByRole('heading', { name: 'Switch' })).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Switch' }))
-    expect(fake.repo.command).toHaveBeenCalledWith('switch', 2, 'Legs', false, undefined, { at: undefined, targetId: 1 }, expect.any(Function))
+    expect(fake.repo.command).toHaveBeenCalledWith('switch', 2, 'Legs', false, undefined, { at: undefined, targetId: 1 }, expect.any(Function), { assistantProposalId: 'p1' })
     expect(await screen.findByRole('heading', { name: 'Tracked' })).toBeInTheDocument()
     expect(screen.getByText('Tracking since 12:00 · 0m')).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'View in Day →' })).toHaveAttribute('href', '/day/2026-10-23')
@@ -197,7 +213,7 @@ describe('TrackingProposalCard', () => {
     show(proposal({ at: '2026-10-23T11:45:00Z' }))
     expect(screen.getByText('15 min of unrecorded time filled')).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Start' }))
-    expect(fake.repo.command).toHaveBeenCalledWith('start', 2, undefined, false, undefined, { at: '2026-10-23T11:45:00.000Z', targetId: null }, expect.any(Function))
+    expect(fake.repo.command).toHaveBeenCalledWith('start', 2, undefined, false, undefined, { at: '2026-10-23T11:45:00.000Z', targetId: null }, expect.any(Function), { assistantProposalId: 'p1' })
   })
 
   it('keeps the card pending and shows the journal error when the change conflicts', async () => {
@@ -225,7 +241,7 @@ describe('TrackingProposalCard', () => {
     const { unmount } = show(proposal({ action: 'stop', task_types: [], at: '2026-10-23T11:50:00Z' }))
     expect(screen.getByText('Work ends at 11:50 · 50m')).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Stop' }))
-    expect(fake.repo.command).toHaveBeenCalledWith('stop', undefined, undefined, false, undefined, { at: '2026-10-23T11:50:00.000Z', targetId: 1 }, expect.any(Function))
+    expect(fake.repo.command).toHaveBeenCalledWith('stop', undefined, undefined, false, undefined, { at: '2026-10-23T11:50:00.000Z', targetId: 1 }, expect.any(Function), { assistantProposalId: 'p1' })
     unmount()
     const second = show(proposal({ proposal_id: 'p2' }))
     await user.click(screen.getByRole('button', { name: 'Dismiss' }))

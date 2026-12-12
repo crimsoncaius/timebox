@@ -55,6 +55,7 @@ class ActivityCommand(BaseModel):
     kind: Literal["start", "switch", "stop", "add", "edit", "delete", "check_in", "undo_switch"]
     undo_operation_id: UUID | None = None
     quick_tracking_id: UUID | None = None
+    assistant_proposal_id: str | None = Field(default=None, min_length=1, max_length=100)
     check_in: CheckInEvent | None = None
     selection_snapshot: bool = False
     task_type_id: int | None = None
