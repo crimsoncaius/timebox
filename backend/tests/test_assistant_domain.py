@@ -124,12 +124,17 @@ def test_quota_proposal_adds_and_removes_same_day_sessions_once(client, frequenc
         assert change["summary"].endswith(f"sessions {initial} → {final}")
         assert count_on_day() == initial
 
+        previous = client.get("/change-history").json()["items"]
         response = confirm(client, proposal)
         assert response.status_code == 200, response.text
         assert response.json()["receipt"]["changes"] == [change["summary"]]
         assert count_on_day() == final
         assert confirm(client, proposal).json()["receipt"] == response.json()["receipt"]
         assert count_on_day() == final
+        entry, *older = client.get("/change-history").json()["items"]
+        assert previous == older
+        assert entry["source"] == "assistant" and not entry["needs_review"]
+        assert "Read" in str(entry) and len(entry["details"]) >= 3
 
 
 @pytest.mark.parametrize("count", [0, -1, 15, True, 1.0, "2"])

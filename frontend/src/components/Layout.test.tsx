@@ -35,7 +35,7 @@ describe('Layout navigation', () => {
       expect(screen.getByRole('link', { name })).toBeInTheDocument()
       expect(screen.getByRole('link', { name: `${name} mobile navigation` })).toBeInTheDocument()
     }
-    for (const [name, path] of Object.entries({ Habits: '/habits', 'Time Goals': '/time-goals', 'Task Types': '/task-types', 'Recurring Tasks': '/battle-plan?view=recurring', Trends: '/history?view=trends', Review: '/assistant?view=review' })) {
+    for (const [name, path] of Object.entries({ Habits: '/habits', 'Time Goals': '/time-goals', 'Task Types': '/task-types', 'Recurring Tasks': '/battle-plan?view=recurring', Trends: '/history?view=trends', 'Change History': '/change-history' })) {
       expect(screen.getByRole('link', { name })).toHaveAttribute('href', path)
     }
     expect(screen.getByRole('link', { name: 'Settings' })).toHaveAttribute('href', '/settings')

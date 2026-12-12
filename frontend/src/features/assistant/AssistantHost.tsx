@@ -49,6 +49,7 @@ export function AssistantHost() {
         focusOnPage.current = true
         const next = new URLSearchParams(location.search)
         next.delete('view')
+        next.delete('review_tab')
         void navigate({ pathname: location.pathname, search: next.toString() })
       } else if (onPage) focusComposer()
       else setOpenedAt(location.key)

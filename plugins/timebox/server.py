@@ -186,7 +186,7 @@ def task_details(task):
 def create_server(*, port=8765, hosted=False):
     base_url = os.environ.get("TIMEBOX_API_URL", "http://127.0.0.1:8000")
     api_key = os.environ.get("TIMEBOX_API_KEY")
-    headers = {"X-Timebox-Protocol": "activity-online-v1"}
+    headers = {"X-Timebox-Protocol": "activity-online-v1", "X-Timebox-Source": "mcp"}
     if api_key:
         headers["X-API-Key"] = api_key
     options = hosted_options() if hosted else {}

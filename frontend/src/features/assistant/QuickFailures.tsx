@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { fetchJson } from '../../lib/api/client'
 
@@ -9,31 +9,59 @@ type Failure = {
 }
 type FailurePage = { items: Failure[]; next_before: string | null }
 
-export function QuickFailures({ history, timezone }: { history: boolean; timezone: string }) {
-  const [page, setPage] = useState<FailurePage>({ items: [], next_before: null })
+export function QuickFailures({ history, timezone, refreshKey = 0 }: { history: boolean; timezone: string; refreshKey?: number }) {
+  const [page, setPage] = useState<FailurePage | null>(null)
   const [error, setError] = useState(''), [busy, setBusy] = useState(false)
-  const [refresh, setRefresh] = useState(0)
+  const [loading, setLoading] = useState(true)
+  const request = useRef(0)
+  const dismissed = useRef(new Set<string>())
+
+  const load = useCallback(async (before: string | null = null) => {
+    const requestId = ++request.current
+    const params = new URLSearchParams({ history: String(history) })
+    if (before != null) params.set('before', before)
+    setLoading(true)
+    setError('')
+    try {
+      const data = await fetchJson<FailurePage>(`/assistant/quick-failures?${params}`)
+      if (requestId !== request.current) return
+      setPage(current => {
+        const items = new Map((before == null ? [] : current?.items ?? []).map(item => [item.id, item]))
+        for (const item of data.items) {
+          if (history || !dismissed.current.has(item.id)) items.set(item.id, item)
+        }
+        return { ...data, items: [...items.values()] }
+      })
+    } catch {
+      if (requestId === request.current) setError(before == null ? 'Could not load command history.' : 'Could not load earlier commands.')
+    } finally {
+      if (requestId === request.current) setLoading(false)
+    }
+  }, [history])
+
   useEffect(() => {
-    let current = true
-    fetchJson<FailurePage>(`/assistant/quick-failures?history=${history}`).then(data => {
-      if (current) { setPage(data); setError('') }
-    }).catch(() => { if (current) setError('Could not load command history.') })
-    return () => { current = false }
-  }, [history, refresh])
-  const dismiss = useCallback(async (id: string) => {
+    void load()
+    return () => { request.current += 1 }
+  }, [load, refreshKey])
+
+  async function dismiss(id: string) {
     setBusy(true)
+    setError('')
     try {
       await fetchJson(`/assistant/quick-failures/${id}/dismiss`, { method: 'POST', body: '{}' })
-      setPage(old => ({ ...old, items: old.items.filter(item => item.id !== id) }))
+      dismissed.current.add(id)
+      setPage(old => old && { ...old, items: old.items.filter(item => item.id !== id) })
     } catch { setError('Could not dismiss this command. Try again.') }
     finally { setBusy(false) }
-  }, [])
+  }
   const date = (value: string) => new Intl.DateTimeFormat('en-CA', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(Date.parse(value) === 0 ? new Date() : new Date(value))
   const time = (value: string) => Date.parse(value) === 0 ? 'Original time unavailable' : new Intl.DateTimeFormat(undefined, { timeZone: timezone, dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value))
-  return <section aria-label="Quick Tracking commands" className="quick-failure-history">
-    <div className="assistant-review-heading"><h3>{history ? 'Command history' : 'Commands needing attention'}</h3><button disabled={busy} onClick={() => setRefresh(value => value + 1)}>Refresh commands</button></div>
-    {error && <p role="alert">{error}</p>}
-    {page.items.map(item => <article className="assistant-review-row" key={item.id}><div>
+  return <section aria-label="Quick Tracking commands" className="assistant-review-group">
+    <h3 className="assistant-review-group-title">{history ? 'Quick Tracking command history' : 'Quick Tracking commands needing attention'}</h3>
+    {error && <p role="alert" className="change-history-error">{error}</p>}
+    {loading && <p role="status" className="change-history-empty">Loading Quick Tracking commands…</p>}
+    {page && !loading && !error && !page.items.length && <p className="change-history-empty">{history ? 'No past Quick Tracking commands.' : 'No Quick Tracking commands need attention.'}</p>}
+    {page?.items.map(item => <article className="assistant-review-row" key={item.id}><div>
       <blockquote>{item.command ? `“${item.command}”` : 'No transcript captured'}</blockquote>
       <p>{time(item.occurred_at)}</p><p>{item.reason}</p>
       {item.status === 'uncertain' && <p>Waiting to check recording. Reconnect the originating phone before retrying.</p>}
@@ -42,13 +70,6 @@ export function QuickFailures({ history, timezone }: { history: boolean; timezon
       <div className="assistant-row-actions"><Link to={`/day/${date(item.recorded_at || item.occurred_at)}`}>{item.status === 'recorded' ? 'View recorded activity' : 'Open Day'}</Link>
       {!history && <button disabled={busy} onClick={() => void dismiss(item.id)}>Dismiss</button>}</div>
     </div></article>)}
-    {page.next_before && <button disabled={busy} onClick={async () => {
-      setBusy(true)
-      try {
-        const data = await fetchJson<FailurePage>(`/assistant/quick-failures?history=${history}&before=${page.next_before}`)
-        setPage(old => ({ ...data, items: [...old.items, ...data.items] }))
-      } catch { setError('Could not load earlier commands.') }
-      finally { setBusy(false) }
-    }}>Earlier commands</button>}
+    {page?.next_before && <button type="button" disabled={busy || loading} onClick={() => void load(page.next_before)}>Earlier commands</button>}
   </section>
 }

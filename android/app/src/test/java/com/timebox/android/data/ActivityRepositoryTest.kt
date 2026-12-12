@@ -403,7 +403,8 @@ class ActivityRepositoryTest {
         repository.refresh()
         connected = false
         assertTrue(repository.command(ActivityKind.Start))
-        assertTrue(repository.command(ActivityKind.Switch, 2))
+        val assistantProposalId = java.util.UUID.randomUUID().toString()
+        assertTrue(repository.command(ActivityKind.Switch, 2, assistantProposalId = assistantProposalId))
         val restored = ActivityRepository(transport, store)
         assertEquals("reading", restored.state.value.snapshot?.current?.taskType?.name)
         assertEquals(2, restored.state.value.snapshot?.records?.size)
@@ -420,6 +421,8 @@ class ActivityRepositoryTest {
         connected = true
         restored.refresh()
         assertEquals(3, sent.size)
+        assertEquals(listOf(null, assistantProposalId, null), sent.map { it.assistantProposalId })
+        assertTrue(ApiFactory.json.encodeToString(sent[1]).contains("\"assistant_proposal_id\":\"$assistantProposalId\""))
         assertEquals(originalStart, sent.first().effective.at)
         assertEquals(sent[0].operationId, sent[1].predecessorId)
         assertEquals(sent[1].operationId, sent[2].predecessorId)

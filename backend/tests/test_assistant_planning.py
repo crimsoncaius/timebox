@@ -95,6 +95,9 @@ def test_commit_plan_reviews_every_ready_task_and_confirms_atomically(client):
     outcome = confirm(client, proposal)
     assert outcome["status"] == "applied"
     assert confirm(client, proposal) == outcome
+    entry, = client.get("/change-history").json()["items"]
+    assert entry["source"] == "assistant" and not entry["needs_review"]
+    assert "Draft" in str(entry) and "Review" in str(entry)
     with Session(get_engine()) as db:
         blocks = db.scalars(select(TimeBlock).order_by(TimeBlock.id)).all()
         assert [(b.task_id, b.day.date, b.task_type.name) for b in blocks] == [
@@ -241,6 +244,7 @@ def test_receipt_failure_rolls_back_domain_service_commit(client, monkeypatch):
     with Session(get_engine()) as db:
         assert db.scalar(select(Project)) is None
     monkeypatch.setattr(Session, "flush", flush)
+    assert client.get("/change-history").json()["items"] == []
     assert confirm(client, proposal)["status"] == "applied"
 
 

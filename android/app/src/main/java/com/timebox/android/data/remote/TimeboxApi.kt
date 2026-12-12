@@ -10,6 +10,19 @@ import retrofit2.http.Path
 import retrofit2.http.Query
 
 interface TimeboxApi {
+    @GET("change-history")
+    suspend fun changeHistory(
+        @Query("before") before: Long?,
+        @Query("limit") limit: Int,
+        @Query("task_id") taskId: Int?,
+        @Query("needs_review") needsReview: Boolean?,
+        @Query("source") source: String?,
+        @Query("order") order: String?,
+    ): ChangeHistoryPage
+
+    @POST("change-history/{id}/acknowledge")
+    suspend fun acknowledgeChange(@Path("id") id: Long)
+
     @GET("google-calendar")
     suspend fun googleCalendar(@Query("date") date: String? = null): kotlinx.serialization.json.JsonObject
     @POST("google-calendar/{action}")

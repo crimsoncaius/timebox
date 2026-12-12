@@ -50,6 +50,7 @@ interface Command {
   selection_snapshot?: boolean; task_id?: number | null; planned_block_id?: number | null; note?: string | null
   undo_operation_id?: string
   quick_tracking_id?: string
+  assistant_proposal_id?: string
   predecessor_id?: string; kind: 'start' | 'switch' | 'stop' | 'add' | 'edit' | 'delete' | 'check_in' | 'undo_switch'; check_in?: CheckInEvent; target_source?: string; target_start_at?: string; task_type_id?: number; name?: string | null
 }
 interface SwitchRestore { start: string; end?: string; records: ActualBlock[]; provenance: Record<string, string> }
@@ -398,7 +399,7 @@ export class ActivityRepository {
       return true
     } catch (error) { this.publish(errorMessage(error, 'Could not save time zone')); return false }
   }
-  async command(kind: 'start' | 'switch' | 'stop', taskTypeId?: number, name?: string, retryOnly = false, selection?: ActivitySelection, timing?: { at?: string; targetId: number | null }, onOperation?: (operationId: string) => void, guard?: ActivityGuard) {
+  async command(kind: 'start' | 'switch' | 'stop', taskTypeId?: number, name?: string, retryOnly = false, selection?: ActivitySelection, timing?: { at?: string; targetId: number | null }, onOperation?: (operationId: string) => void, options?: { guard?: ActivityGuard; assistantProposalId?: string }) {
     if (retryOnly) { await this.refresh(); return !this.state.pending && !this.state.error }
     if (kind === 'start') this.startListeners.forEach(listener => listener())
     let saved = false
@@ -417,7 +418,7 @@ export class ActivityRepository {
         if (!this.journal.snapshot?.offline_ready || !this.journal.calibration) throw new Error('Connect once to an updated server to initialize Activity Tracking before recording offline.')
         if (this.journal.outbox.some(command => command.effective.mode === 'server_now')) throw new Error('Reconnect to confirm the previous online change first.')
         const projected = this.project()!
-        if (guard && !guard(projected)) throw new Error('The reviewed activity or Planned Block changed.')
+        if (options?.guard && !options.guard(projected)) throw new Error('The reviewed activity or Planned Block changed.')
         if ((kind === 'start') === !!projected.current) throw new Error('Activity changed. Review the current activity.')
         if (kind === 'switch' && !taskTypeId && !selection?.task_id) throw new Error('Task Type is required')
         const latest = projected.records.reduce((value, row) => Math.max(value, Date.parse(row.end_at ?? row.start_at)), 0)
@@ -430,6 +431,7 @@ export class ActivityRepository {
           action_at: at, calibration: observed.calibration ?? this.journal.calibration, base_cursor: observed.snapshot?.cursor ?? this.journal.snapshot.cursor,
           effective: { mode: 'instant', at: timing?.at ?? at }, target_id: predecessor ? null : observed.current?.id ?? null,
           ...(predecessor ? { predecessor_id: predecessor.operation_id } : {}), kind,
+          assistant_proposal_id: options?.assistantProposalId,
           selection_snapshot: true, ...selection,
           ...(taskTypeId == null ? {} : { task_type_id: taskTypeId }), ...(name ? { name } : {}) }
         this.save({ ...this.journal, sequence: command.sequence, lastAction: action, outbox: [...this.journal.outbox, command] })
@@ -539,7 +541,7 @@ export class ActivityRepository {
     this.undoneListeners.forEach(listener => listener(operationId))
     void this.refresh()
   }
-  async correct(kind: 'add' | 'edit' | 'delete', targetId: number | null, patch: ActivityCorrection = {}, options?: { guard: ActivityGuard; onOperation?: (id: string) => void; allowRunningEdit?: boolean }) {
+  async correct(kind: 'add' | 'edit' | 'delete', targetId: number | null, patch: ActivityCorrection = {}, options?: { guard: ActivityGuard; onOperation?: (id: string) => void; allowRunningEdit?: boolean; assistantProposalId?: string }) {
     try {
       await this.exclusive(async () => {
         this.journal = this.readJournal()
@@ -564,6 +566,7 @@ export class ActivityRepository {
         const command: Command = { operation_id: crypto.randomUUID(), device_id: this.journal.device, sequence: this.journal.sequence + 1,
           action_at: new Date(action).toISOString(), calibration: this.journal.calibration, base_cursor: this.journal.snapshot!.cursor,
           kind, effective: { mode: 'range', at: start, end: end ?? undefined }, target_id: targetId,
+          assistant_proposal_id: options?.assistantProposalId,
           ...(target ? { target_source: priorEdit?.target_source ?? localOrigin?.operation_id ?? snapshot.provenance?.[target.id] ?? `baseline:${target.id}`, target_start_at: target.start_at } : {}),
           task_type_id: data.task_type_id, task_id: data.task_id, name: data.name, note: data.note,
           ...(kind === 'add' && patch.planned_block_id != null ? { planned_block_id: patch.planned_block_id } : {}) }
@@ -575,7 +578,7 @@ export class ActivityRepository {
       return true
     } catch (error) { this.publish(errorMessage(error, 'Could not save correction')); return false }
   }
-  async countTowardPlan(plan: ActivityPlan, guard?: ActivityGuard) {
+  async countTowardPlan(plan: ActivityPlan, guard?: ActivityGuard, assistantProposalId?: string) {
     try {
       await this.exclusive(async () => {
         this.journal = this.readJournal()
@@ -592,6 +595,7 @@ export class ActivityRepository {
         const command: Command = { operation_id: crypto.randomUUID(), device_id: this.journal.device, sequence: this.journal.sequence + 1,
           action_at: new Date(action).toISOString(), calibration: this.journal.calibration, base_cursor: this.journal.snapshot!.cursor,
           kind: 'edit', effective: { mode: 'range', at: current.start_at }, target_id: current.id,
+          assistant_proposal_id: assistantProposalId,
           target_source: priorEdit?.target_source ?? localOrigin?.operation_id ?? snapshot.provenance?.[current.id] ?? `baseline:${current.id}`, target_start_at: current.start_at,
           task_type_id: current.task_type_id, task_id: current.task_id ?? null, name: current.name ?? null, note: current.note ?? null, planned_block_id: plan.id }
         this.save({ ...this.journal, sequence: command.sequence, lastAction: action, outbox: [...this.journal.outbox, command] })

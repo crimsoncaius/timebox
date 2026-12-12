@@ -137,38 +137,40 @@ export async function applyTrackingChange(repository: ActivityRepository, p: Tra
     }
     return true
   }
+  const options = { guard, assistantProposalId: p.id }
   const at = p.at == null ? undefined : new Date(p.at).toISOString()
   switch (action) {
     case 'Start':
     case 'Switch':
       return repository.command(action === 'Start' ? 'start' : 'switch', typeId ?? undefined, p.blockName ?? plan?.name ?? undefined,
         false, { task_id: change.task?.id ?? null, planned_block_id: plan?.id, note: plan?.note },
-        { at, targetId: running?.id ?? null }, onOperation, guard)
+        { at, targetId: running?.id ?? null }, onOperation, options)
     case 'Stop':
-      return repository.command('stop', undefined, undefined, false, undefined, { at, targetId: running?.id ?? null }, onOperation, guard)
+      return repository.command('stop', undefined, undefined, false, undefined, { at, targetId: running?.id ?? null }, onOperation, options)
     case 'Count toward plan':
-      return !!plan && repository.countTowardPlan(plan, latest => guard(latest) && latest.current?.id === running?.id && latest.current?.start_at === running?.start_at)
+      return !!plan && repository.countTowardPlan(plan, latest => guard(latest) && latest.current?.id === running?.id && latest.current?.start_at === running?.start_at, p.id)
     case 'Record':
       return repository.correct('add', null, {
         start_at: change.start!, end_at: change.end!, name: p.blockName,
         task_type_id: typeId!, task_id: change.task?.id ?? null, note: change.note, planned_block_id: plan?.id,
-      }, { guard, onOperation })
+      }, { ...options, onOperation })
     case 'Edit':
     case 'Delete':
       return !!target && repository.correct(action === 'Edit' ? 'edit' : 'delete', target.id,
-        action === 'Edit' ? trackingEdit(p, target) : {}, { guard, allowRunningEdit: !target.end_at })
+        action === 'Edit' ? trackingEdit(p, target) : {}, { ...options, allowRunningEdit: !target.end_at })
     case 'Split': {
       const at = change.splitAt!
       if (!target) return false
       const shortened = await repository.correct('edit', target.id, { end_at: at }, {
         guard: latest => guard(latest) && canSplit(target, at, repository.now()),
+        assistantProposalId: p.id,
       })
       if (!shortened) return false
       const remainder = await repository.correct('add', null, {
         start_at: at, end_at: target.end_at!, task_type_id: typeId ?? target.task_type_id,
         task_id: change.task?.id ?? target.task_id, name: p.blockName ?? target.name,
       }, { guard: latest => latest.records.some(record => sameTarget(latest, record) &&
-        matchesBlock(record, { ...change.target!, id: record.id, end: at })) })
+        matchesBlock(record, { ...change.target!, id: record.id, end: at })), assistantProposalId: p.id })
       return remainder ? true : 'partial'
     }
   }

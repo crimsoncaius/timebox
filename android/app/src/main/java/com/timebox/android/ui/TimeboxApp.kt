@@ -58,6 +58,7 @@ import kotlinx.coroutines.flow.first
 import androidx.compose.runtime.produceState
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.timebox.android.BuildConfig
 import com.timebox.android.TimeboxApplication
 import com.timebox.android.data.TimeboxRepository
 import com.timebox.android.ui.assistant.AssistantMic
@@ -127,6 +128,7 @@ fun TimeboxApp(
     LaunchedEffect(reviewRequested) {
         if (reviewRequested) {
             navController.navigate(AppRoutes.Review) { launchSingleTop = true }
+            navController.currentBackStackEntry?.savedStateHandle?.set(AppRoutes.OpenReviewQueue, true)
             application.reviewRequested.value = false
         }
     }
@@ -578,7 +580,7 @@ fun TimeboxApp(
                 CompositionLocalProvider(
                     LocalNavigationDockInset provides if (dockAvailable) navigationHeight else 0.dp,
                     LocalOpenNavigationShelf provides if (showNavigation) ({ shelfOpen = true }) else null,
-                    com.timebox.android.ui.components.LocalScreenBack provides if (showNavigation && navController.previousBackStackEntry != null) ({
+                    com.timebox.android.ui.components.LocalScreenBack provides if ((showNavigation || route == AppRoutes.TaskChangeHistoryPattern) && navController.previousBackStackEntry != null) ({
                         navController.popBackStack()
                         Unit
                     }) else null,
@@ -682,7 +684,9 @@ internal fun routeKicker(route: String): String = when (route) {
     AppRoutes.BattlePlan, AppRoutes.TaskDetailPattern -> "Daily work"
     AppRoutes.Recurring, AppRoutes.RecurringNew,
     AppRoutes.RecurringDetailPattern, AppRoutes.RecurringEditPattern -> "Routines and goals"
-    AppRoutes.Assistant, AppRoutes.Review -> "Assistant"
+    AppRoutes.Assistant -> "Assistant"
+    AppRoutes.Review -> if (BuildConfig.MULTI_USER) "Organization" else "Assistant"
+    AppRoutes.TaskChangeHistoryPattern -> "Battle Plan"
     AppRoutes.Settings, AppRoutes.ThemePreview -> "Settings"
     else -> "Timebox"
 }
@@ -694,7 +698,8 @@ internal fun routeTitle(route: String, day: String, chronicle: String): String =
         AppRoutes.Trends -> "Trends"
         AppRoutes.Habits -> "Habits"
         AppRoutes.TimeGoals -> "Time Goals"
-        AppRoutes.Review -> "Review"
+        AppRoutes.Review -> "Change History"
+        AppRoutes.TaskChangeHistoryPattern -> "Task change history"
         AppRoutes.BattlePlan -> "Battle Plan"
         AppRoutes.TaskDetailPattern -> "Task details"
         AppRoutes.Recurring -> "Recurring Tasks"

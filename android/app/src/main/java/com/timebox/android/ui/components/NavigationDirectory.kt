@@ -55,10 +55,10 @@ internal val navigationDestinations = listOf(
     NavigationDestination("Routines and goals", "Recurring Tasks", AppRoutes.Recurring, Icons.Outlined.Repeat),
     NavigationDestination("Routines and goals", "Time Goals", AppRoutes.TimeGoals, Icons.Outlined.Flag),
     NavigationDestination("Assistant", "Conversation", AppRoutes.Assistant, Icons.Outlined.ChatBubbleOutline),
-    NavigationDestination("Assistant", "Review", AppRoutes.Review, Icons.Outlined.FactCheck),
+    NavigationDestination(if (BuildConfig.MULTI_USER) "Organization" else "Assistant", "Change History", AppRoutes.Review, Icons.Outlined.FactCheck),
     NavigationDestination("Organization", "Task Types", AppRoutes.Types, Icons.Outlined.Category),
     NavigationDestination("Preferences", "Settings", AppRoutes.Settings, Icons.Outlined.Settings),
-).filterNot { BuildConfig.MULTI_USER && it.group == "Assistant" }
+).filterNot { BuildConfig.MULTI_USER && it.route == AppRoutes.Assistant }
 
 @Composable
 internal fun NavigationDirectory(currentRoute: String, onSelect: (String) -> Unit, onEditShortcuts: (() -> Unit)? = null) {

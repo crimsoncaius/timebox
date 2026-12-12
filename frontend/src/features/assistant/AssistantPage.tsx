@@ -1,88 +1,124 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
-import { Link, useSearchParams } from 'react-router-dom'
+import { useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { Layout } from '../../components/Layout'
 import { ContextualHelp } from '../../components/ContextualHelp'
 import { fetchJson } from '../../lib/api/client'
-import './assistant.css'
+import { getActivityRepository } from '../activity/activityRepository'
 import { QuickFailures } from './QuickFailures'
 import { AssistantConversation } from './AssistantTranscript'
+import { ChangeHistory } from './ChangeHistory'
 import { ReviewCorrectionDialog } from './ReviewCorrectionDialog'
-import type { ReviewRow } from './reviewRows'
 import { ReviewDetailsDialog } from './ReviewDetailsDialog'
+import type { ReviewPage } from './reviewRows'
+import { TrackingReceipts, type OpenReceipt } from './TrackingReceipts'
+import './assistant.css'
 
-type Review = ReviewRow
-type Page = { items: Review[]; next_before: number | null; unchecked_count: number; timezone: string; task_types: { id: number; name: string }[] }
-const post = (body: unknown): RequestInit => ({ method: 'POST', body: JSON.stringify(body) })
-const message = (error: unknown) => error instanceof Error ? error.message : 'Could not connect. Please try again.'
+type ReviewView = 'needs-review' | 'all-changes' | 'reviewed-receipts'
 
 export function AssistantPage({ conversation }: { conversation?: ReactNode } = {}) {
   const [params, setParams] = useSearchParams()
-  const tab = params.get('view') === 'review' ? 'review' : 'conversation'
+  const reviewing = params.get('view') === 'review'
   function select(review: boolean) {
     const next = new URLSearchParams(params)
     if (review) next.set('view', 'review')
-    else next.delete('view')
+    else {
+      next.delete('view')
+      next.delete('review_tab')
+    }
     setParams(next)
   }
   return <Layout><section className="assistant-page">
     <header><h1>Assistant</h1></header>
     <nav aria-label="Assistant sections" className="assistant-tabs">
-      <button aria-current={tab === 'conversation' ? 'page' : undefined} onClick={() => select(false)}>Conversation</button>
-      <button aria-current={tab === 'review' ? 'page' : undefined} onClick={() => select(true)}>Review</button>
+      <button type="button" aria-current={!reviewing ? 'page' : undefined} onClick={() => select(false)}>Conversation</button>
+      <button type="button" aria-current={reviewing ? 'page' : undefined} onClick={() => select(true)}>Review</button>
     </nav>
-    <div hidden={tab !== 'conversation'}>{conversation ?? <AssistantConversation getScreen={() => ({ page: 'assistant' })} />}</div>
-    {tab === 'review' && <Reviews />}
+    <div hidden={reviewing}>{conversation ?? <AssistantConversation getScreen={() => ({ page: 'assistant' })} />}</div>
+    {reviewing && <ReviewHub />}
   </section></Layout>
 }
 
-function Reviews() {
-  const [page, setPage] = useState<Page | null>(null), [rows, setRows] = useState<Review[]>([])
-  const [reviewed, setReviewed] = useState(false), [selected, setSelected] = useState<Set<number>>(new Set())
-  const [busy, setBusy] = useState(false), [error, setError] = useState(''), [edit, setEdit] = useState<Review | null>(null), [details, setDetails] = useState<Review | null>(null)
-  const requestId = useRef(0)
-  const load = useCallback(async (more = false, history = false, before: number | null = null) => {
-    const id = ++requestId.current
-    setBusy(true); setError('')
-    try {
-      const data = await fetchJson<Page>(`/assistant/reviews?reviewed=${history}${more && before ? `&before=${before}` : ''}`)
-      if (id !== requestId.current) return
-      setPage(data)
-      setRows(current => {
-        const merged = new Map((more ? current : []).map(row => [row.id, row]))
-        for (const row of data.items) if (!merged.has(row.id)) merged.set(row.id, row)
-        return [...merged.values()]
-      })
-      if (!more) setSelected(new Set())
-    } catch (e) { if (id === requestId.current) setError(message(e)) }
-    finally { if (id === requestId.current) setBusy(false) }
-  }, [])
-  useEffect(() => { void load() }, [load])
-  const zone = page?.timezone || 'UTC'
-  const time = (value: string | null) => value ? new Intl.DateTimeFormat(undefined, { timeZone: zone, dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value)) : 'Still running'
-  const selectableIds = rows.slice(0, 50).map(row => row.id)
-  const allSelected = selectableIds.length > 0 && selectableIds.every(id => selected.has(id))
-  async function acknowledge() {
-    setBusy(true); setError('')
-    try { await fetchJson('/assistant/reviews/acknowledge', post({ items: rows.filter(r => selected.has(r.id)).map(({ id, revision }) => ({ id, revision })) })); await load(false, reviewed) }
-    catch (e) { setError(message(e)); setBusy(false) }
+export function ChangeHistoryPage({ plannerOnly }: { plannerOnly: boolean }) {
+  return <Layout><section className="assistant-page"><ReviewHub standalone plannerOnly={plannerOnly} /></section></Layout>
+}
+
+function ReviewHub({ standalone = false, plannerOnly = false }: { standalone?: boolean; plannerOnly?: boolean }) {
+  const [params, setParams] = useSearchParams()
+  const tab = params.get('review_tab')
+  const defaultView = standalone ? 'all-changes' : 'needs-review'
+  const view = tab === 'reviewed-receipts' && !plannerOnly ? tab :
+    tab === 'all-changes' || tab === 'needs-review' ? tab : defaultView
+  const Heading = standalone ? 'h1' : 'h2'
+  const [refreshKey, setRefreshKey] = useState(0)
+  const refresh = () => setRefreshKey(current => current + 1)
+  function select(nextView: ReviewView) {
+    const next = new URLSearchParams(params)
+    if (nextView === defaultView) next.delete('review_tab')
+    else next.set('review_tab', nextView)
+    setParams(next)
   }
-  return <section>
-    <div className="assistant-review-heading"><div><div className="flex items-center gap-2"><h2>A moment to look back</h2><ContextualHelp title="Review activity">Correct anything that doesn’t look right.</ContextualHelp></div><p>Check recorded activities and commands that need attention.</p></div><button disabled={busy} onClick={() => void load(false, reviewed)}>Refresh</button></div>
-    <div className="assistant-review-toolbar"><div className="assistant-filters">{[false, true].map(history => <button key={String(history)} aria-pressed={reviewed === history} disabled={busy} onClick={() => { setReviewed(history); setRows([]); void load(false, history) }}>{history ? 'History' : 'Needs attention'}</button>)}</div><span>Times in {zone}</span></div>
-    {error && <p role="alert" className="assistant-error">{error}</p>}
-    {busy && <p role="status">Loading…</p>}
-    {!reviewed && rows.length > 0 && <div className="assistant-selection"><label><input type="checkbox" disabled={busy} checked={allSelected} onChange={e => setSelected(e.target.checked ? new Set(selectableIds) : new Set())} /> {rows.length > 50 ? 'Select first 50' : 'Select loaded'}</label><button disabled={busy || !selected.size} onClick={() => void acknowledge()}>Mark reviewed ({selected.size})</button></div>}
-    <QuickFailures key={String(reviewed)} history={reviewed} timezone={zone} />
-    {!busy && !error && rows.length === 0 && <div className="assistant-empty"><h3>{reviewed ? 'No reviewed activity yet' : 'No recorded activities to review'}</h3><p>Recorded activities appear here separately from failed commands.</p></div>}
-    {rows.map(row => { const record = row.record || row.receipt.record; return <article key={row.id} className="assistant-review-row">
-      {!reviewed && <input aria-label={`Select ${row.receipt.question}`} type="checkbox" disabled={busy || (selected.size >= 50 && !selected.has(row.id))} checked={selected.has(row.id)} onChange={e => setSelected(old => { const next = new Set(old); if (e.target.checked) next.add(row.id); else next.delete(row.id); return next })} />}
-      <div><blockquote>“{row.receipt.question}”</blockquote><h3><span>{row.receipt.action}</span> {record.name || record.task_type.name}</h3><p>{record.task_type.name} · {time(record.start_at)} → {time(record.end_at)}</p>
-      {!row.record && <p>This activity was removed or split. Inspect it in Day.</p>}{row.changed_since_review && <p>Changed since you reviewed it.</p>}
-      <details><summary>Originally recorded</summary><p>{row.receipt.record.name || row.receipt.record.task_type.name} · {time(row.receipt.record.start_at)} → {row.receipt.record.end_at ? time(row.receipt.record.end_at) : 'Running when recorded'}</p></details>
-      <div className="assistant-row-actions"><button onClick={() => setDetails(row)}>Details</button><button disabled={!row.record || busy} onClick={() => setEdit(row)}>Correct</button><Link to={`/day/${new Intl.DateTimeFormat('en-CA', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(record.start_at))}`}>Open day →</Link></div></div>
-    </article> })}
-    {page?.next_before && <button disabled={busy} onClick={() => void load(true, reviewed, page.next_before)}>Earlier activity</button>}
-    {details && <ReviewDetailsDialog key={details.id} row={details} zone={zone} canAdjust={!busy} onClose={() => setDetails(null)} onAdjust={() => { setDetails(null); setEdit(details) }} />}
-    {edit && page && <ReviewCorrectionDialog key={edit.id} row={edit} types={page.task_types} timezone={zone} onClose={() => setEdit(null)} onSaved={() => { setEdit(null); void load(false, reviewed) }} />}
+  return <section aria-labelledby="change-history-heading" className="assistant-review">
+    <div className="assistant-review-heading">
+      <div>
+        <div className="flex items-center gap-2">
+          <Heading id="change-history-heading">Change History</Heading>
+          {view === 'needs-review' && !plannerOnly ? <ContextualHelp title="Review activity">
+            <p>Correct anything that doesn’t look right.</p>
+            <p>Marking a change reviewed doesn’t undo it. It stays in All changes.</p>
+          </ContextualHelp> : <ContextualHelp title="Review changes">Marking a change reviewed doesn’t undo it. It stays in All changes.</ContextualHelp>}
+        </div>
+        {view === 'reviewed-receipts' && <p>Revisit reviewed tracking receipts and past commands.</p>}
+      </div>
+      <button type="button" onClick={refresh}>Refresh</button>
+    </div>
+    <div className="assistant-review-toolbar">
+      <div className="assistant-filters" role="group" aria-label="Change History view">
+        <button type="button" aria-pressed={view === 'all-changes'} onClick={() => select('all-changes')}>All changes</button>
+        <button type="button" aria-pressed={view === 'needs-review'} onClick={() => select('needs-review')}>Needs review</button>
+      </div>
+      {!plannerOnly && view !== 'needs-review' && <button type="button" className="assistant-review-archive"
+        onClick={() => select(view === 'all-changes' ? 'reviewed-receipts' : 'all-changes')}>
+        {view === 'all-changes' ? 'Reviewed receipts' : 'Back to all changes'}
+      </button>}
+    </div>
+    <ReviewContent key={view} view={view} refreshKey={refreshKey} onSaved={refresh} plannerOnly={plannerOnly} onReview={() => select('needs-review')} />
   </section>
+}
+
+function ReviewContent({ view, refreshKey, onSaved, plannerOnly, onReview }: { view: ReviewView; refreshKey: number; onSaved: () => void; plannerOnly: boolean; onReview: () => void }) {
+  const repository = getActivityRepository()
+  const { snapshot } = useSyncExternalStore(repository.subscribe, repository.getSnapshot)
+  const [receiptZone, setReceiptZone] = useState<string | null>(null)
+  const zone = receiptZone ?? snapshot?.reporting_timezone ?? 'UTC'
+  const [receipt, setReceipt] = useState<OpenReceipt | null>(null)
+  const pending = view === 'needs-review'
+
+  async function openReceipt(id: number, needsReview: boolean) {
+    for (const reviewed of [!needsReview, needsReview]) {
+      const page = await fetchJson<ReviewPage>(`/assistant/reviews?reviewed=${reviewed}&before=${id + 1}`)
+      const row = page.items.find(item => item.id === id)
+      if (row) {
+        setReceipt({ row, page, mode: 'details' })
+        return
+      }
+    }
+    throw new Error('This tracking receipt is no longer available.')
+  }
+
+  return <>
+    <p className="assistant-review-zone"><span className="material-symbols-outlined" aria-hidden>schedule</span>Times in {zone}</p>
+    {plannerOnly ? <ChangeHistory scope={pending ? 'pending' : 'all'} timezone={zone} refreshKey={refreshKey} /> :
+    view === 'all-changes' ? <ChangeHistory scope="all" timezone={zone} refreshKey={refreshKey} onOpenReceipt={openReceipt} onReview={onReview} /> : <>
+      <TrackingReceipts reviewed={!pending} refreshKey={refreshKey} onOpen={setReceipt} onTimezone={setReceiptZone} />
+      {pending && <section className="assistant-review-group" aria-label="External agent changes">
+        <ChangeHistory scope="pending" timezone={zone} refreshKey={refreshKey} />
+      </section>}
+      <QuickFailures history={!pending} timezone={zone} refreshKey={refreshKey} />
+    </>}
+    {receipt?.mode === 'details' && <ReviewDetailsDialog key={receipt.row.id} row={receipt.row} zone={receipt.page.timezone}
+      onReviewed={() => { setReceipt(null); onSaved() }}
+      onClose={() => setReceipt(null)} onAdjust={() => setReceipt({ ...receipt, mode: 'correct' })} />}
+    {receipt?.mode === 'correct' && <ReviewCorrectionDialog key={receipt.row.id} row={receipt.row} types={receipt.page.task_types} timezone={receipt.page.timezone}
+      onClose={() => setReceipt(null)} onSaved={() => { setReceipt(null); onSaved() }} />}
+  </>
 }

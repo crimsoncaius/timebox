@@ -17,7 +17,7 @@ const destinations = [
   { label: 'Habits', icon: 'fact_check', to: '/habits' },
   { label: 'Recurring Tasks', icon: 'repeat', to: '/battle-plan?view=recurring' },
   { label: 'Time Goals', icon: 'track_changes', to: '/time-goals' },
-  ...multiUser ? [] : [{ label: 'Review', icon: 'rate_review', to: '/assistant?view=review' }],
+  { label: 'Change History', icon: 'rate_review', to: '/change-history' },
   { label: 'Task Types', icon: 'category', to: '/task-types' },
 ]
 type Destination = typeof destinations[number]
@@ -29,7 +29,9 @@ function readShortcuts() {
   try {
     const raw = localStorage.getItem(plannerKey(shortcutKey))
     const saved: unknown = raw && JSON.parse(raw)
-    return Array.isArray(saved) ? [...new Set(saved)].flatMap(path => destinations.filter(item => item.to === path)) : defaultShortcuts
+    if (!Array.isArray(saved)) return defaultShortcuts
+    const paths = saved.map(path => path === '/assistant?view=review' ? '/change-history' : path)
+    return [...new Set(paths)].flatMap(path => destinations.filter(item => item.to === path))
   } catch { return defaultShortcuts }
 }
 

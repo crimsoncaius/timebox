@@ -47,6 +47,7 @@ import kotlinx.serialization.Serializable
     @SerialName("predecessor_id") val predecessorId: String? = null,
     @SerialName("undo_operation_id") val undoOperationId: String? = null,
     @SerialName("quick_tracking_id") val quickTrackingId: String? = null,
+    @SerialName("assistant_proposal_id") val assistantProposalId: String? = null,
 )
 @Serializable data class ActivityAcknowledgementDto(
     @SerialName("operation_id") val operationId: String,

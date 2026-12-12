@@ -32,7 +32,11 @@ export function ReviewCorrectionDialog({ row, types, timezone, onClose, onSaved 
   const [start, setStart] = useState(() => zoned(record.start_at, timezone)), [end, setEnd] = useState(() => record.end_at ? zoned(record.end_at, timezone) : null)
   const [busy, setBusy] = useState(false), [error, setError] = useState('')
   const dialog = useRef<HTMLDialogElement>(null), pending = useRef<{ fields: string; body: unknown } | null>(null)
-  useEffect(() => { dialog.current?.showModal() }, [])
+  useEffect(() => {
+    const panel = dialog.current
+    panel?.showModal()
+    return () => { if (panel?.open) panel.close() }
+  }, [])
   const taskTypes = [...types, ...created.filter(c => !types.some(t => t.id === c.id))].map(asTaskType)
   async function save() {
     if (type == null) { setError('Choose a Task Type.'); return }
@@ -46,8 +50,8 @@ export function ReviewCorrectionDialog({ row, types, timezone, onClose, onSaved 
       await fetchJson(`/assistant/reviews/${row.id}/correct`, { method: 'POST', body: JSON.stringify(pending.current.body) }); void getActivityRepository().refresh(); onSaved()
     } catch (e) { setError(message(e)) } finally { setBusy(false) }
   }
-  return <dialog ref={dialog} onCancel={e => { if (busy) e.preventDefault(); else onClose() }} className="assistant-dialog"><form onSubmit={e => { e.preventDefault(); void save() }}>
-    <h2>Correct activity</h2><p>You said: “{row.receipt.question}”</p><p>Times in {timezone}.</p>
+  return <dialog ref={dialog} aria-labelledby="correct-activity-heading" onCancel={e => { if (busy) e.preventDefault(); else onClose() }} className="assistant-dialog"><form onSubmit={e => { e.preventDefault(); void save() }}>
+    <h2 id="correct-activity-heading">Correct activity</h2><p>You said: “{row.receipt.question}”</p><p>Times in {timezone}.</p>
     <label>Name<input maxLength={500} disabled={busy} value={name} onChange={e => setName(e.target.value)} /></label>
     {busy ? <p>Task Type: {taskTypes.find(t => t.id === type)?.name}</p> : <TaskTypePathCombobox label="Task Type" taskTypes={taskTypes} valueTaskTypeId={type} recommendationEnabled={false}
       onSelectTaskTypeId={setType}

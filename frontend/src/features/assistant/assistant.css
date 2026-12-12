@@ -89,7 +89,8 @@
 .assistant-review-heading{
   display:flex;
   flex-wrap:wrap;
-  align-items:start;
+  align-items:center;
+  margin-bottom:14px;
   justify-content:space-between;
   gap:20px}
 .assistant-review-heading>div{
@@ -97,26 +98,65 @@
   max-width:100%}
 .assistant-review-heading p{
   font-size:.875rem;
-  opacity:.6;
-  margin:8px 0 20px}
+  color:var(--color-on-surface-variant);
+  margin:6px 0 0}
+.assistant-review-heading > button{
+  border:1px solid var(--color-outline-variant)}
 .assistant-review-toolbar,.assistant-selection{
   display:flex;
+  flex-wrap:wrap;
   align-items:center;
   justify-content:space-between;
   gap:12px;
-  margin-bottom:16px}
-.assistant-review-toolbar>span{
-  font-size:.75rem;
-  opacity:.55}
-.assistant-filters{
+  margin-bottom:12px}
+.assistant-review-zone{
   display:flex;
-  gap:8px}
+  gap:6px;
+  align-items:center;
+  color:var(--color-on-surface-variant);
+  font-size:.75rem}
+.assistant-review-zone .material-symbols-outlined{font-size:15px}
+.assistant-filters{
+  display:inline-flex;
+  flex-wrap:wrap;
+  gap:4px;
+  padding:4px;
+  border-radius:12px;
+  background:var(--color-surface-container)}
+.assistant-filters button{
+  font-weight:600}
 .assistant-filters button[aria-pressed=true]{
-  background:color-mix(in srgb,currentColor 7%,transparent)}
+  background:var(--color-surface-container-lowest);
+  color:var(--color-accent)}
+.dark .assistant-filters button[aria-pressed=true]{
+  background:var(--color-accent-dark-tint);
+  color:var(--color-accent-dark)}
+.assistant-review-archive{
+  color:var(--color-accent)}
+.dark .assistant-review-archive{color:var(--color-accent-dark)}
+@media(max-width:540px){
+  .assistant-review-heading,.assistant-review-toolbar{gap:4px}
+  .assistant-review-heading h1{font-size:1.8rem}
+  .assistant-review-toolbar button,.assistant-review-heading>button{padding:6px;font-size:.8rem}}
+.assistant-review :is(button, a, input, summary):focus-visible{
+  outline:2px solid var(--color-accent);
+  outline-offset:2px}
+.dark .assistant-review :is(button, a, input, summary):focus-visible{
+  outline-color:var(--color-accent-dark)}
+.assistant-review-group{
+  margin-top:24px}
+.assistant-review-group + .assistant-review-group{
+  padding-top:20px;
+  border-top:1px solid color-mix(in srgb,currentColor 12%,transparent)}
+.assistant-review-group-title{
+  margin-bottom:6px;
+  font-family:var(--font-headline);
+  font-size:1.0625rem;
+  font-weight:600}
 .assistant-selection{
   font-size:.875rem;
   border-bottom:1px solid color-mix(in srgb,currentColor 12%,transparent);
-  padding-bottom:14px}
+  padding-bottom:8px}
 .assistant-selection label{
   display:flex;
   gap:12px;
@@ -129,43 +169,45 @@
 .assistant-review-row{
   display:flex;
   gap:16px;
-  padding:24px 0;
-  border-bottom:1px solid color-mix(in srgb,currentColor 12%,transparent)}
+  padding:16px 0;
+  border-bottom:1px solid color-mix(in srgb,currentColor 12%,transparent);
+  overflow-wrap:anywhere}
+.assistant-review-row > div{
+  min-width:0}
 .assistant-review-row>input{
   margin-top:4px}
 .assistant-review-row blockquote{
   font-size:1rem;
   margin-bottom:12px}
-.assistant-review-row h3{
+.assistant-review-row h4{
   font-size:1.1rem;
   font-weight:500}
-.assistant-review-row h3 span{
+.assistant-review-row h4 span{
   font-size:.7rem;
   text-transform:uppercase;
   letter-spacing:.08em;
-  opacity:.5;
+  color:var(--color-on-surface-variant);
   margin-right:10px}
 .assistant-review-row p,.assistant-review-row details{
   font-size:.8125rem;
-  opacity:.65;
+  color:var(--color-on-surface-variant);
   margin:6px 0}
+.assistant-review-row summary{
+  width:fit-content;
+  cursor:pointer}
 .assistant-row-actions{
   display:flex;
+  flex-wrap:wrap;
   align-items:center;
   gap:18px;
   font-size:.8125rem;
   margin-top:12px}
-.assistant-row-actions button{
-  padding-left:0}
-.assistant-empty{
-  padding:60px 0}
-.assistant-empty h3{
-  font-size:1.5rem}
-.assistant-empty p{
-  opacity:.6}
-.assistant-error{
-  border-left:3px solid currentColor;
-  padding:10px 16px}
+.assistant-row-actions a{
+  display:inline-flex;
+  min-height:44px;
+  align-items:center;
+  text-decoration:underline;
+  text-underline-offset:.2em}
 .assistant-dialog{
   position:fixed;
   inset:0;
@@ -199,13 +241,12 @@
   background:transparent}
 .assistant-dialog footer{
   display:flex;
+  flex-wrap:wrap;
+  align-items:center;
   justify-content:flex-end;
   gap:12px;
   margin-top:24px}
 @media(max-width:600px){
-  .assistant-review-toolbar{
-  align-items:start;
-  flex-direction:column}
 .assistant-intro{
   padding:20px 0}
 .assistant-composer label span{

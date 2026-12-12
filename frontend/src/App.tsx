@@ -14,6 +14,7 @@ import { ReadinessProvider } from './features/readiness/ReadinessProvider'
 import { UndoFailureHost } from './components/UndoFailureHost'
 import { ActivitySwitchUndoHost } from './features/activity/ActivitySwitchUndoHost'
 import { AssistantHost } from './features/assistant/AssistantHost'
+import { ChangeHistoryPage } from './features/assistant/AssistantPage'
 
 const RecurringPage = lazy(() => import('./features/battle-plan/RecurringPage').then((module) => ({ default: module.RecurringPage })))
 const HabitsPage = lazy(() => import('./features/habits/HabitsPage').then(module => ({ default: module.HabitsPage })))
@@ -47,6 +48,7 @@ function AppRouteContent() {
         <Route path="/" element={<HomeRedirect />} />
         <Route path="/day/:date" element={<TodayPage />} />
         <Route path="/history" element={<HistoryPage />} />
+        <Route path="/change-history" element={<ChangeHistoryPage plannerOnly={multiUser} />} />
         <Route path="/task-types" element={<TaskTypesPage />} />
         <Route path="/habits" element={<Suspense fallback={<p className="p-8">Loading Habits…</p>}><HabitsPage /></Suspense>} />
         <Route path="/time-goals" element={<Suspense fallback={<p className="p-8">Loading Time Goals…</p>}><TimeGoalsPage /></Suspense>} />

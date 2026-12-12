@@ -62,6 +62,7 @@ def exercise_api(admin, runtime, first, second, owner, other):
             }
             project = client.post("/projects", json={"name": "Shared spelling"}).json()["id"]
             task = client.post("/tasks", json={"title": "Owner only", "project_id": project}).json()["id"]
+            assert "Owner only" in client.get(f"/change-history?task_id={task}").text
             app.dependency_overrides[google_identity] = lambda: second
             with admin.begin() as connection:
                 connection.exec_driver_sql("ALTER TABLE projects DISABLE ROW LEVEL SECURITY")
@@ -74,6 +75,8 @@ def exercise_api(admin, runtime, first, second, owner, other):
                 "timezone": "Asia/Singapore",
             }
             assert client.post("/projects", json={"name": "Shared spelling"}).status_code == 201
+            assert "Owner only" not in client.get("/change-history").text
+            assert not client.get(f"/change-history?task_id={task}").json()["items"]
             assert project not in [item["id"] for item in client.get("/projects").json()]
             assert client.get("/planner/health").json()["timezone"] == "Asia/Singapore"
             foreign_order = client.post("/projects/reorder", json={"project_ids": [project]})
@@ -243,7 +246,7 @@ def disposable_database():
                     raise
                 time.sleep(0.25)
         get_settings().database_url = url
-        command.upgrade(Config("alembic.ini"), "048_accounts")
+        command.upgrade(Config("alembic.ini"), "049_change_history")
         with admin.begin() as connection:
             connection.exec_driver_sql(f"CREATE ROLE planner LOGIN NOBYPASSRLS PASSWORD '{password}'")
         runtime = sa.create_engine(admin.url.set(username="planner"), pool_size=1, max_overflow=0)

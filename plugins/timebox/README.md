@@ -4,6 +4,8 @@ Connect a Timebox backend to Codex, Claude Code, ChatGPT, or Claude. The server 
 
 Version 0.3 includes 52 tools. Use the matching Timebox backend for task lookup by ID. Hosted connections with the existing `timebox` OAuth scope receive the updated catalog on upgrade. MCP clients discover required parameters, optional fields, formats, and write annotations through `tools/list`.
 
+The connector sends `X-Timebox-Source: mcp` so Change History labels saved changes **External agent** and puts them in **Needs review**. The header describes the source. It does not authenticate an agent or grant access. Older connectors that omit the header can appear as **Manual**.
+
 | Area | Read tools | Write tools |
 | --- | --- | --- |
 | Battle Plan Tasks | `list_tasks`, `get_task` | `create_task`, `update_task`, `create_subtask`, `set_subtask_checked`, `complete_task`, `undo_task_completion`, `reopen_task`, `trash_task`, `restore_task`, `archive_completed_tasks`, `unarchive_task` |

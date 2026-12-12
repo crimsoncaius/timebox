@@ -101,11 +101,11 @@ The work or non-work activity represented by the running Actual Block, using its
 _Avoid_: Current Task, Activity catalog
 
 **Quick Tracking**:
-A spoken or typed request to record an activity immediately, without a separate confirmation. Its result can be checked and corrected in Assistant Review. An uninterpreted request is not recorded activity.
+A spoken or typed request to record an activity immediately, without a separate confirmation. Its result can be checked and corrected in Change History. An uninterpreted request is not recorded activity.
 _Avoid_: Tracking Proposal, scheduled activity
 
 **Failed Quick Tracking Attempt**:
-A Quick Tracking attempt known not to have recorded its requested activity, retaining the original command when captured and the reason it failed for inspection in Assistant Review. A speech capture failure may have no transcript; an uncertain recording outcome is not yet a confirmed failure.
+A Quick Tracking attempt known not to have recorded its requested activity, retaining the original command when captured and the reason it failed for inspection in Needs review. A speech capture failure may have no transcript; an uncertain recording outcome is not yet a confirmed failure.
 _Avoid_: Failed activity, Execution Receipt
 
 **Reporting Time Zone**:
@@ -331,17 +331,25 @@ The management page for renaming, reparenting and deleting Task Types. On Androi
 _Avoid_: Types, Task types page
 
 **Assistant**:
-The AI assistant's conversations and activity review. On Android, Conversation and Review are independent destinations grouped under Assistant; on web they share the Assistant surface.
+The AI assistant's conversations, proposals and tracking actions. Change History also covers work done outside the Assistant.
 _Avoid_: Chat, AI tab
+
+**Change History**:
+An account's record of saved planner changes and Quick Tracking outcomes. All changes shows when a command was saved, its source and its effects together. A Battle Plan Task's history shows only entries that affected that Task.
+_Avoid_: Activity log, conversation history
+
+**Needs review**:
+The part of Change History for unreviewed tracking receipts, Quick Tracking attempts that need attention and unreviewed external agent changes. Manual changes and proposals the user already confirmed do not require acknowledgement.
+_Avoid_: Approval queue
 
 **Review later**:
 An optional Activity Tracking mode in which the Assistant records its best matching activity immediately and leaves an Execution Receipt for later inspection. Task and Subtask changes still require confirmation.
 _Avoid_: Auto-confirm tasks, pending proposal
 
 **Execution Receipt**:
-The preserved original command and recorded result of an executed Assistant tracking action. It remains available in Assistant Review after the activity is corrected.
+The preserved original command and recorded result of an executed Assistant tracking action. It remains available in Change History after the activity is corrected.
 _Avoid_: Tracking Proposal, draft
 
 **Mark reviewed**:
-Acknowledgement that the displayed activity has been inspected. It does not execute tracking and does not prevent later corrections.
+Acknowledgement that the displayed change has been inspected. It leaves the change in All changes, does not execute or undo it, and does not prevent later corrections.
 _Avoid_: Confirm action, approve execution

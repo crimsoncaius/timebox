@@ -117,6 +117,16 @@ describe('BattlePlanPage', () => {
     expect(vi.mocked(globalThis.fetch).mock.calls.some(([, init]) => init?.method === 'PATCH')).toBe(false)
   })
 
+  it('loads saved changes for the open task when Change History is expanded', async () => {
+    const user = userEvent.setup()
+    render(<MemoryRouter initialEntries={['/battle-plan?task=11']}><BattlePlanPage /></MemoryRouter>)
+    const panel = await screen.findByRole('dialog', { name: 'Task details' })
+    expect(globalThis.fetch).not.toHaveBeenCalledWith(expect.stringContaining('/change-history'), expect.anything())
+    await user.click(within(panel).getByText('Change History'))
+    expect(await within(panel).findByText('Created Draft launch brief')).toBeVisible()
+    expect(globalThis.fetch).toHaveBeenCalledWith(expect.stringMatching(/\/change-history\?limit=50&task_id=11$/), expect.anything())
+  })
+
   it('keeps the saved assignment on failure and allows retry', async () => {
     failNextMove = true
     const user = userEvent.setup()
@@ -170,6 +180,10 @@ describe('BattlePlanPage', () => {
       if (url.includes('/health')) return response({ status: 'ok', today: '2026-08-15', timezone: 'UTC' })
       if (url.endsWith('/projects') && method === 'GET') return response([project])
       if (url.endsWith('/task-types') && method === 'GET') return response([taskType])
+      if (url.includes('/change-history?limit=50&task_id=11')) return response({ next_before: null, items: [{
+        id: 31, source: 'manual', occurred_at: '2026-08-15T12:00:00Z', summary: 'Created Draft launch brief',
+        details: [], needs_review: false, review_id: null,
+      }] })
       if (url.includes('/tasks?state=active')) {
         activeListReads += 1
         return response({ items: activeTasks, timezone: taskTimezone, server_now_iso: '2026-08-15T12:00:00Z' })

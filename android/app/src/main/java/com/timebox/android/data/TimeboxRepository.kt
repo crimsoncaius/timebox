@@ -5,6 +5,7 @@ import com.timebox.android.data.remote.ActualBlockCreateDto
 import com.timebox.android.data.remote.ActualBlockPatchDto
 import com.timebox.android.data.remote.ActualBlockStartDto
 import com.timebox.android.data.remote.BattleTaskCreateDto
+import com.timebox.android.data.remote.ChangeSource
 import com.timebox.android.data.remote.PatchField
 import com.timebox.android.data.remote.PlanningCommitDto
 import com.timebox.android.data.remote.PlanningPlacementDto
@@ -172,6 +173,16 @@ class TimeboxRepository private constructor(
     }
 
     suspend fun getDay(date: LocalDate): Result<Day> = call { api().getDay(date.toString()).toModel(dayElapsedRealtime) }
+
+    suspend fun changeHistory(
+        before: Long? = null, taskId: Int? = null, needsReview: Boolean = false,
+        source: ChangeSource? = null, oldestFirst: Boolean = false,
+    ) = call {
+        api().changeHistory(before, 50, taskId, true.takeIf { needsReview }, source?.wireName, "oldest".takeIf { oldestFirst })
+    }
+
+    suspend fun acknowledgeChange(id: Long) = call { api().acknowledgeChange(id) }
+
     suspend fun googleCalendar(date: String? = null) = api().googleCalendar(date)
     suspend fun googleCalendarAction(
         action: String,

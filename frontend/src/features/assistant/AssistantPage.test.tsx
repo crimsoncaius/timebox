@@ -2,10 +2,11 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, expect, it, vi } from 'vitest'
-import { AssistantPage } from './AssistantPage'
+import { AssistantPage, ChangeHistoryPage } from './AssistantPage'
 import { fetchJson, fetchVoid } from '../../lib/api/client'
 import { TaskSubmissionStore } from './taskSubmissions'
 import { ids, taskProposalPayload, taskResult } from './taskFixtures'
+import type { ChangeHistoryEntry } from './ChangeHistory'
 vi.mock('../../components/Layout', () => ({ Layout: ({ children }: { children: React.ReactNode }) => <main>{children}</main> }))
 vi.mock('../../lib/api/client', () => ({ fetchJson: vi.fn(), fetchVoid: vi.fn(), protocolHeaders: () => ({}), ApiHttpError: class extends Error {} }))
 const fake = vi.hoisted(() => ({ repo: null as unknown as ReturnType<typeof import('./testFakes').fakeActivityRepository> }))
@@ -13,6 +14,8 @@ vi.mock('../activity/activityRepository', () => ({ getActivityRepository: () => 
 const record = { id: 7, name: 'Workout', task_type_id: 2, task_type: { name: 'Gym' }, start_at: '2026-10-23T10:00:37Z', end_at: null }
 const row = { id: 1, revision: 'saved-revision', record, receipt: { question: 'Gym now', action: 'start', record }, reviewed: false }
 const page = { items: [row], next_before: null, unchecked_count: 1, timezone: 'UTC', task_types: [{ id: 2, name: 'Gym' }] }
+const emptyPage = { items: [], next_before: null }
+const separateReviewFeed = (path: string) => path.includes('quick-failures') || path.startsWith('/change-history')
 const emptyConversation = async (_path: string, init?: RequestInit) => ({ attempts: [], id: init?.method === 'POST' ? ids.conversation : null })
 const planningReview = (conversation: string, run: string) => ({
   schema_version: 1, proposal_id: ids.proposal, conversation_id: conversation, originating_run_id: run,
@@ -35,7 +38,7 @@ beforeEach(async () => {
   HTMLDialogElement.prototype.showModal = function () { this.setAttribute('open', '') }
   vi.mocked(fetchJson).mockImplementation(async path => {
     if (path === '/assistant/current') return { id: null }
-    return path.includes('quick-failures') ? { items: [], next_before: null } : page
+    return separateReviewFeed(path) ? emptyPage : page
   })
 })
 it('opens paginated history and restores the server’s current conversation on a fresh visit', async () => {
@@ -240,7 +243,7 @@ it('sends conversation messages in confirmation mode and previews the Tracking P
   expect(await screen.findByRole('region', { name: 'Tracking proposal' })).toBeInTheDocument()
   expect(screen.queryByText(/Use the Android Assistant/)).not.toBeInTheDocument()
   await user.click(screen.getByRole('button', { name: 'Start' }))
-  expect(fake.repo.command).toHaveBeenCalledWith('start', 2, undefined, false, undefined, undefined, expect.any(Function))
+  expect(fake.repo.command).toHaveBeenCalledWith('start', 2, undefined, false, undefined, undefined, expect.any(Function), { assistantProposalId: proposal.proposal_id })
   expect(request).toHaveBeenCalledTimes(1)
   expect(fetchJson).toHaveBeenCalledWith('/assistant/current', { method: 'POST', body: expect.stringContaining('tracking_proposal_v1') })
 })
@@ -333,7 +336,7 @@ it('marks only the inspected revision and exposes a stale batch without losing t
   await user.click(screen.getByRole('button', { name: 'Help: Review activity' }))
   expect(screen.getByText('Correct anything that doesn’t look right.')).toBeVisible()
   fireEvent(screen.getByRole('dialog', { name: 'Review activity' }), new Event('cancel', { cancelable: true }))
-  expect(screen.getByText('Check recorded activities and commands that need attention.')).toBeVisible()
+  expect(screen.queryByRole('dialog', { name: 'Review activity' })).not.toBeInTheDocument()
   expect(screen.getByRole('checkbox', { name: 'Select Gym now' })).toBeChecked()
   vi.mocked(fetchJson).mockRejectedValueOnce(new Error('An activity changed. Refresh.'))
   await user.click(screen.getByRole('button', { name: 'Mark reviewed (1)' }))
@@ -345,7 +348,7 @@ it('appends earlier activity in server order without duplicating rows or droppin
   const user = userEvent.setup()
   const item = (id: number, question: string) => ({ ...row, id, receipt: { ...row.receipt, question } })
   vi.mocked(fetchJson).mockImplementation(async path => {
-    if (path.includes('quick-failures')) return { items: [], next_before: null }
+    if (separateReviewFeed(path)) return emptyPage
     if (path.includes('&before=2')) return { ...page, items: [item(2, 'Second'), item(1, 'First'), item(1, 'First')] }
     return { ...page, items: [item(3, 'Third'), item(2, 'Second')], next_before: 2 }
   })
@@ -378,7 +381,7 @@ it('retries the exact correction after a lost response and preserves unedited ti
 const zoned = { ...page, timezone: 'America/New_York', items: [{ ...row, record: { ...record, start_at: '2026-10-23T14:00:00.123456Z', end_at: '2026-10-23T15:00:00Z' } }] }
 
 it('edits corrections in the Reporting Time Zone rather than the browser zone', async () => {
-  vi.mocked(fetchJson).mockImplementation(async (path, init) => String(path).includes('quick-failures') ? { items: [], next_before: null } : init?.method === 'POST' ? {} : zoned)
+  vi.mocked(fetchJson).mockImplementation(async (path, init) => separateReviewFeed(path) ? emptyPage : init?.method === 'POST' ? {} : zoned)
   const user = userEvent.setup()
   render(<MemoryRouter><AssistantPage /></MemoryRouter>)
   await user.click(screen.getByRole('button', { name: 'Review' }))
@@ -394,7 +397,7 @@ it('edits corrections in the Reporting Time Zone rather than the browser zone', 
 
 it('asks which occurrence a repeated local time means', async () => {
   const fallBack = { ...zoned, items: [{ ...row, record: { ...record, start_at: '2026-11-01T04:00:00Z', end_at: null } }] }
-  vi.mocked(fetchJson).mockImplementation(async (path, init) => String(path).includes('quick-failures') ? { items: [], next_before: null } : init?.method === 'POST' ? {} : fallBack)
+  vi.mocked(fetchJson).mockImplementation(async (path, init) => separateReviewFeed(path) ? emptyPage : init?.method === 'POST' ? {} : fallBack)
   const user = userEvent.setup()
   render(<MemoryRouter><AssistantPage /></MemoryRouter>)
   await user.click(screen.getByRole('button', { name: 'Review' }))
@@ -408,7 +411,7 @@ it('asks which occurrence a repeated local time means', async () => {
 
 it('creates a Task Type inline while correcting', async () => {
   vi.mocked(fetchJson).mockImplementation(async (path, init) => {
-    if (String(path).includes('quick-failures')) return { items: [], next_before: null }
+    if (separateReviewFeed(path)) return emptyPage
     if (path === '/task-types') return { id: 5, name: 'Gym/Weights', created_at: '', updated_at: '' }
     return init?.method === 'POST' ? {} : page
   })
@@ -426,7 +429,7 @@ it('creates a Task Type inline while correcting', async () => {
 })
 
 it('shows a Review row in the Day-sheet details view and adjusts from it', async () => {
-  vi.mocked(fetchJson).mockImplementation(async path => String(path).includes('quick-failures') ? { items: [], next_before: null } : zoned)
+  vi.mocked(fetchJson).mockImplementation(async path => separateReviewFeed(path) ? emptyPage : zoned)
   const user = userEvent.setup()
   render(<MemoryRouter><AssistantPage /></MemoryRouter>)
   await user.click(screen.getByRole('button', { name: 'Review' }))
@@ -440,4 +443,151 @@ it('shows a Review row in the Day-sheet details view and adjusts from it', async
   expect(within(sheet).getByRole('button', { name: 'Hide original recording' })).toBeInTheDocument()
   await user.click(within(sheet).getByRole('button', { name: 'Adjust' }))
   expect(screen.getByRole('heading', { name: 'Correct activity' })).toBeInTheDocument()
+})
+
+const change = (id: number, properties: Partial<ChangeHistoryEntry> = {}): ChangeHistoryEntry => ({
+  id, occurred_at: '2026-10-23T10:00:00Z', source: 'manual', summary: 'Renamed Morning Plan', details: [], needs_review: false, review_id: null, ...properties,
+})
+
+it('opens planner history without depending on Assistant services', async () => {
+  const user = userEvent.setup()
+  render(<MemoryRouter initialEntries={['/change-history']}><ChangeHistoryPage plannerOnly /></MemoryRouter>)
+  expect(await screen.findByText('No changes recorded yet.')).toBeVisible()
+  await user.click(screen.getByRole('button', { name: 'Needs review' }))
+  expect(await screen.findByText('No external agent changes to review.')).toBeVisible()
+  expect(vi.mocked(fetchJson).mock.calls.map(([path]) => path)).toEqual([
+    '/change-history?limit=50', '/change-history?limit=50&needs_review=true',
+  ])
+})
+
+it('acknowledges external agent changes alongside existing receipts and uncertain commands', async () => {
+  const user = userEvent.setup()
+  const external = change(23, { source: 'mcp', summary: 'Completed Draft agenda', details: ['Removed one planned block'], needs_review: true })
+  let acknowledged = false
+  vi.mocked(fetchVoid).mockRejectedValueOnce(new Error('Connection lost')).mockImplementation(async () => { acknowledged = true })
+  vi.mocked(fetchJson).mockImplementation(async path => {
+    if (path === '/change-history?limit=50&needs_review=true') return { ...emptyPage, items: [external] }
+    if (path === '/change-history?limit=50') return { ...emptyPage, items: [{ ...external, needs_review: !acknowledged }] }
+    if (path.includes('quick-failures')) return { ...emptyPage, items: [{
+      id: 'quick-command', command: 'Private spoken command', occurred_at: external.occurred_at, reason: 'Connection lost', status: 'uncertain', history: [],
+    }] }
+    return page
+  })
+  render(<MemoryRouter initialEntries={['/assistant?view=review']}><AssistantPage /></MemoryRouter>)
+
+  const externalChanges = screen.getByRole('region', { name: 'External agent changes' })
+  expect(await within(externalChanges).findByText('Completed Draft agenda')).toBeVisible()
+  expect(within(externalChanges).getByText('Removed one planned block')).toBeVisible()
+  expect(await screen.findByRole('checkbox', { name: 'Select Gym now' })).toBeVisible()
+  expect(screen.getByText(/Waiting to check recording/)).toBeVisible()
+  const acknowledge = within(externalChanges).getByRole('button', { name: 'Mark reviewed' })
+  await user.click(acknowledge)
+  expect(await within(externalChanges).findByRole('alert')).toHaveTextContent('Connection lost')
+  expect(acknowledge).toBeVisible()
+  await user.click(acknowledge)
+  expect(await within(externalChanges).findByText('No external agent changes to review.')).toBeVisible()
+  expect(within(externalChanges).getByRole('heading')).toHaveFocus()
+  expect(fetchVoid).toHaveBeenLastCalledWith('/change-history/23/acknowledge', { method: 'POST' })
+  await user.click(screen.getByRole('button', { name: 'All changes' }))
+  expect(await screen.findByText('Completed Draft agenda')).toBeVisible()
+  expect(screen.getByText('Reviewed')).toBeVisible()
+  expect(screen.queryByText(/Private spoken command/)).toBeNull()
+})
+
+it('filters and reorders the ledger from the first page and reviews a grouped change in place', async () => {
+  const user = userEvent.setup()
+  const external = change(9, { source: 'mcp', summary: 'Completed Workshop', details: ['Completed the task', 'Stopped tracking'], needs_review: true })
+  vi.mocked(fetchJson).mockImplementation(async path => {
+    if (path === '/change-history?limit=50') return { items: [change(12)], next_before: 12 }
+    if (path === '/change-history?limit=50&source=mcp') return { items: [external], next_before: 9 }
+    if (path === '/change-history?limit=50&source=mcp&order=oldest') return { items: [change(2, { source: 'mcp', summary: 'Added Workshop' })], next_before: 2 }
+    if (path === '/change-history?limit=50&before=2&source=mcp&order=oldest') return { items: [external], next_before: null }
+    throw new Error(`Unexpected request: ${path}`)
+  })
+  render(<MemoryRouter initialEntries={['/change-history']}><ChangeHistoryPage plannerOnly /></MemoryRouter>)
+  expect(await screen.findByText('Renamed Morning Plan')).toBeVisible()
+  const source = screen.getByRole('combobox', { name: 'Changed by' })
+  await user.click(source)
+  await user.click(screen.getByRole('option', { name: 'External agent' }))
+  expect(source).toHaveFocus()
+  expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
+  expect(await screen.findByText(external.summary)).toBeVisible()
+  expect(screen.queryByText('Renamed Morning Plan')).toBeNull()
+  const sort = screen.getByRole('combobox', { name: 'Sort changes' })
+  await user.click(sort)
+  await user.keyboard('{ArrowDown}{Escape}')
+  expect(sort).toHaveTextContent('Newest first')
+  expect(sort).toHaveAttribute('aria-expanded', 'false')
+  await user.keyboard('{Enter}{ArrowDown}{Enter}')
+  expect(sort).toHaveTextContent('Oldest first')
+  expect(await screen.findByText('Added Workshop')).toBeVisible()
+  expect(screen.queryByText(external.summary)).toBeNull()
+  await user.click(screen.getByRole('button', { name: 'Later changes' }))
+  expect(await screen.findByText('2 entries')).toBeVisible()
+  expect(screen.queryByText('Stopped tracking')).toBeNull()
+  await user.click(screen.getByText(external.summary))
+  expect(screen.getByText('Stopped tracking')).toBeVisible()
+  await user.click(screen.getByRole('button', { name: 'Mark reviewed' }))
+  expect(await screen.findAllByText('Reviewed')).toHaveLength(2)
+  expect(screen.getByRole('button', { name: /Completed Workshop/ })).toHaveFocus()
+})
+
+it('acknowledges only the receipt revision inspected from the ledger and refreshes its status', async () => {
+  const user = userEvent.setup()
+  let reviewed = false
+  vi.mocked(fetchJson).mockImplementation(async (path, init) => {
+    if (path === '/change-history?limit=50') return { ...emptyPage, items: [change(10, { source: 'quick_tracking', review_id: row.id, needs_review: !reviewed })] }
+    if (path === '/assistant/reviews?reviewed=false&before=2') return page
+    if (path === '/assistant/reviews/acknowledge' && init?.method === 'POST') {
+      reviewed = true
+      return { reviewed: 1 }
+    }
+    throw new Error(`Unexpected request: ${path}`)
+  })
+  render(<MemoryRouter initialEntries={['/change-history']}><ChangeHistoryPage plannerOnly={false} /></MemoryRouter>)
+  await user.click(await screen.findByText('Renamed Morning Plan'))
+  await user.click(screen.getByRole('button', { name: 'View receipt' }))
+  await user.click(await screen.findByRole('button', { name: 'Looks right' }))
+  expect(fetchJson).toHaveBeenCalledWith('/assistant/reviews/acknowledge', {
+    method: 'POST', body: JSON.stringify({ items: [{ id: row.id, revision: row.revision }] }),
+  })
+  expect(await screen.findByText('Reviewed')).toBeVisible()
+  expect(screen.queryByRole('dialog')).toBeNull()
+})
+
+it('pages the privacy-safe feed in order and opens the exact receipt in its existing correction flow', async () => {
+  const user = userEvent.setup()
+  const failure = change(26, { source: 'quick_tracking', summary: 'Quick Tracking result uncertain', needs_review: true })
+  const receipt = change(25, { source: 'assistant', summary: 'Started tracking Workout', needs_review: true, review_id: 41 })
+  vi.mocked(fetchJson).mockImplementation(async (path, init) => {
+    if (path === '/change-history?limit=50') return { items: [failure, receipt], next_before: 25 }
+    if (path === '/change-history?limit=50&before=25') return { ...emptyPage, items: [receipt, change(24)] }
+    if (path === '/assistant/reviews?reviewed=false&before=42') return { ...page, items: [{ ...row, id: 40, receipt: { ...row.receipt, question: 'Wrong command' } }] }
+    if (path === '/assistant/reviews?reviewed=true&before=42' || path === '/assistant/reviews?reviewed=true') return { ...page, items: [{ ...row, id: 41, reviewed: true }] }
+    if (path.includes('quick-failures')) return emptyPage
+    if (path.endsWith('/correct') && init?.method === 'POST') return {}
+    throw new Error(`Unexpected request: ${path}`)
+  })
+  render(<MemoryRouter initialEntries={['/assistant?view=review&review_tab=all-changes']}><AssistantPage /></MemoryRouter>)
+
+  expect(await screen.findByText(failure.summary)).toBeVisible()
+  expect(screen.queryByText(/Gym now/)).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Mark reviewed' })).toBeNull()
+  await user.click(screen.getByRole('button', { name: 'Earlier changes' }))
+  expect(await screen.findByText('Renamed Morning Plan')).toBeVisible()
+  expect(screen.getAllByText(receipt.summary)).toHaveLength(1)
+  expect(screen.getAllByRole('listitem')).toHaveLength(3)
+  await user.click(screen.getByText(receipt.summary))
+  await user.click(screen.getByRole('button', { name: 'View receipt' }))
+  const details = await screen.findByRole('dialog', { name: /10:00/ })
+  expect(within(details).getByText('“Gym now”')).toBeVisible()
+  await user.click(within(details).getByRole('button', { name: 'Adjust' }))
+  expect(screen.getByRole('dialog', { name: 'Correct activity' })).toBeVisible()
+  await user.click(screen.getByRole('button', { name: 'Save correction' }))
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Correct activity' })).toBeNull())
+  expect(fetchJson).toHaveBeenCalledWith('/assistant/reviews/41/correct', expect.objectContaining({ method: 'POST' }))
+  await user.click(screen.getByRole('button', { name: 'Reviewed receipts' }))
+  expect(await screen.findByText('“Gym now”')).toBeVisible()
+  expect(screen.getByRole('button', { name: 'Correct' })).toBeEnabled()
+  expect(screen.queryByText(receipt.summary)).toBeNull()
 })

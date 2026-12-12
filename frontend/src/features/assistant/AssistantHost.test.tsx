@@ -57,7 +57,7 @@ beforeEach(() => {
   vi.unstubAllGlobals()
   localStorage.clear()
   vi.mocked(fetchJson).mockImplementation(async (path, init) => {
-    if (path.includes('quick-failures')) return { items: [], next_before: null }
+    if (path.includes('quick-failures') || path.startsWith('/change-history')) return { items: [], next_before: null }
     if (path.includes('/reviews')) return { items: [], next_before: null, unchecked_count: 0, timezone: 'UTC', task_types: [] }
     return { attempts: [], id: init?.method === 'POST' ? 'conversation' : null }
   })
@@ -109,6 +109,7 @@ it('renders a direct Review link and switches the URL to Conversation', async ()
   const user = userEvent.setup()
   renderRoutes('/assistant?view=review')
   expect(await screen.findByText('No recorded activities to review')).toBeVisible()
+  expect(screen.getByRole('button', { name: 'Needs review' })).toHaveAttribute('aria-pressed', 'true')
   expect(screen.queryByRole('textbox', { name: 'Message Assistant' })).toBeNull()
   await user.click(screen.getByRole('button', { name: 'Conversation' }))
   expect(screen.getByRole('status', { name: 'Current route' })).toHaveTextContent(/^\/assistant$/)

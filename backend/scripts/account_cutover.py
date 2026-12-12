@@ -1,4 +1,4 @@
-"""Rehearse ownership conversion on an isolated PostgreSQL copy at revision 048."""
+"""Rehearse ownership conversion on an isolated PostgreSQL copy at revision 049."""
 
 from uuid import UUID
 
@@ -18,7 +18,7 @@ def rehearse(engine: sa.Engine, owner: UUID, supabase_id: UUID, google_subject: 
             raise ValueError("PostgreSQL 15 or later required")
         connection.exec_driver_sql("SET LOCAL search_path = public, pg_catalog")
         connection.exec_driver_sql("SET LOCAL lock_timeout = '5s'")
-        if connection.scalar(sa.text("SELECT version_num FROM alembic_version")) != "048_accounts":
+        if connection.scalar(sa.text("SELECT version_num FROM alembic_version")) != "049_change_history":
             raise ValueError("Unexpected migration revision")
         inspector = sa.inspect(connection)
         if set(inspector.get_table_names()) != {

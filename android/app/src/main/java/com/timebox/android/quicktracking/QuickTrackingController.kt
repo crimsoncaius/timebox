@@ -269,7 +269,7 @@ class QuickTrackingController(context: Context, private val repository: TimeboxR
         val shared = transport(repository.settings.first()).reviewRequest("quick-failures", record.report())
         if (record.requestIds.any(activity::hasQuickOperation) || shared["status"]?.jsonPrimitive?.content == "recorded") {
             update(id) { it.copy(status = "recorded", reason = "Already saved. Check the recorded activity.", retryable = false) }
-            mutableState.value = QuickCaptureState(message = "Already saved. Check Assistant Review.")
+            mutableState.value = QuickCaptureState(message = "Already saved. Check Change History.")
         } else {
             val window = shared["retry_window_seconds"]?.jsonPrimitive?.longOrNull ?: DEFAULT_QUICK_RETRY_WINDOW_SECONDS
             check(!record.expired(activity.now(), activity.state.value.snapshot!!.reportingTimezone, window)) { "This command is too old to retry. Correct the activity in Day." }

@@ -57,7 +57,7 @@ def test_no_execution_without_opt_in_and_completion(mode, status):
         assert db.scalar(select(func.count()).select_from(TimeBlock)) == 0
 
 
-def test_switch_stop_and_correct_with_stale_guard_and_retry():
+def test_switch_stop_and_correct_with_stale_guard_and_retry(client):
     reviews.execute_run(request(at=(dt.datetime.now(dt.UTC) - dt.timedelta(minutes=20)).isoformat()))
     switched = reviews.execute_run(request()); assert switched.get("action") == "switch", switched
     stopped = reviews.execute_run(request(action="stop")); assert stopped.get("action") == "stop", stopped
@@ -68,6 +68,9 @@ def test_switch_stop_and_correct_with_stale_guard_and_retry():
     assert corrected["record"]["name"] == "Corrected workout"
     assert corrected["receipt"]["question"] == "Going to the gym"
     assert reviews.correct(item["id"], body)["revision"] == corrected["revision"]
+    correction, stop, switch, start = client.get("/change-history").json()["items"]
+    assert correction["source"] == "manual" and "Corrected workout" in str(correction["details"])
+    assert not stop["needs_review"] and start["needs_review"] and switch["needs_review"]
     with pytest.raises(HTTPException) as error:
         reviews.acknowledge([{"id": item["id"], "revision": item["revision"]}])
     assert error.value.status_code == 409

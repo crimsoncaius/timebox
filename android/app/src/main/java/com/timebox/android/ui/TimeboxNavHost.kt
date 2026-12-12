@@ -22,6 +22,7 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.dismiss
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
@@ -35,6 +36,8 @@ import androidx.navigation.compose.dialog
 import androidx.navigation.navArgument
 import androidx.navigation.navDeepLink
 import com.timebox.android.data.ActivityRepository
+import com.timebox.android.TimeboxApplication
+import com.timebox.android.ui.assistant.AssistantReviewScreen
 import com.timebox.android.data.Lane
 import com.timebox.android.data.TaskCollection
 import com.timebox.android.data.TaskStatus
@@ -150,16 +153,27 @@ internal fun TimeboxNavHost(dependencies: TimeboxNavigationDependencies, startDe
         recurringDetailRoute(dependencies)
         editRecurringRoute(dependencies)
         typesRoute(dependencies)
-        if (!BuildConfig.MULTI_USER) {
-            assistantRoute(dependencies)
-            screen(dependencies, AppRoutes.Review) {
-                val application = androidx.compose.ui.platform.LocalContext.current.applicationContext as com.timebox.android.TimeboxApplication
-                com.timebox.android.ui.assistant.AssistantReviewScreen(application.assistant,
-                    { dependencies.navController.navigate(AppRoutes.day(it)) }, Modifier.fillMaxSize())
-            }
-        }
+        if (!BuildConfig.MULTI_USER) assistantRoute(dependencies)
+        reviewRoute(dependencies, AppRoutes.Review)
+        reviewRoute(dependencies, AppRoutes.TaskChangeHistoryPattern,
+            listOf(navArgument(AppRoutes.TaskIdArg) { type = NavType.IntType }))
         settingsRoute(dependencies)
         if (!BuildConfig.MULTI_USER) themePreviewRoute(dependencies)
+    }
+}
+
+private fun NavGraphBuilder.reviewRoute(dependencies: TimeboxNavigationDependencies, route: String,
+    arguments: List<NamedNavArgument> = emptyList()) {
+    screen(dependencies, route, arguments) { entry ->
+        val application = LocalContext.current.applicationContext as TimeboxApplication
+        val openQueue by entry.savedStateHandle.getStateFlow(AppRoutes.OpenReviewQueue, false).collectAsState()
+        AssistantReviewScreen(
+            controller = if (BuildConfig.MULTI_USER) null else application.assistant,
+            onOpenDay = { dependencies.navController.navigate(AppRoutes.day(it)) },
+            modifier = Modifier.fillMaxSize(),
+            taskId = entry.arguments?.getInt(AppRoutes.TaskIdArg)?.takeIf { it > 0 },
+            onQueueOpened = if (openQueue) ({ entry.savedStateHandle[AppRoutes.OpenReviewQueue] = false }) else null,
+        )
     }
 }
 
@@ -370,6 +384,7 @@ private fun NavGraphBuilder.taskDetailRoute(dependencies: TimeboxNavigationDepen
                     onRetry = { taskDetailViewModel.load(taskId) },
                     onOpenTask = { navController.navigate(AppRoutes.taskDetail(it)) },
                     onTitleChange = taskDetailViewModel::setTitle,
+                    onOpenChangeHistory = { navController.navigate(AppRoutes.taskChangeHistory(taskId)) },
                     onDescriptionChange = taskDetailViewModel::setDescription,
                     onStatusChange = taskDetailViewModel::setStatus,
                     onProjectChange = taskDetailViewModel::setProject,

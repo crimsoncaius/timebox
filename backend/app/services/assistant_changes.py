@@ -28,6 +28,7 @@ from app.services import (
 from app.services.assistant_limits import TASK_ADMISSION_SECONDS, TASK_PROPOSAL_SECONDS
 from app.services.assistant_task_operations import gate
 from app.services.assistant_tasks import Strict
+from app.services.change_history import assistant_group
 from app.services.google_calendar_source import GoogleUnavailable
 
 CAPABILITY = "planning_proposal_v1"
@@ -168,7 +169,7 @@ def inspect(proposal_id, protocol):
 
 
 def confirm(proposal_id, protocol, *, dismiss=False):
-    with transaction() as db:
+    with transaction() as db, assistant_group(db):
         gate(db, protocol, write=True)
         now = utc_now()
         row = get_row(db, proposal_id)

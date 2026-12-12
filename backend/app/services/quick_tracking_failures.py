@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 
 from app.db.session import get_engine
 from app.models.assistant import AssistantTrackingReview, QuickTrackingDiagnostic, QuickTrackingFailure
+from app.services.change_history import record_failure
 from app.services.quick_tracking import retry_window_seconds
 
 
@@ -97,6 +98,7 @@ def upload(body: FailureReport):
             row.revision = body.revision
         db.flush()
         result = view(db, row)
+        record_failure(db, row)
         db.commit()
         return result
 

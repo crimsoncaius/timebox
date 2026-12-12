@@ -8,6 +8,7 @@ export type ReviewRow = {
   receipt: { question: string; action: string; record: ReviewRecord; effective_at?: string | null }
 }
 export type ReviewTaskType = { id: number; name: string }
+export type ReviewPage = { items: ReviewRow[]; next_before: number | null; timezone: string; task_types: ReviewTaskType[] }
 
 export type Occurrence = 'earlier' | 'later'
 /** A wall-clock value in the Reporting Time Zone; unedited values keep the stored instant exactly. */
