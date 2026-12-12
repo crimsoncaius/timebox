@@ -1,6 +1,7 @@
 package com.timebox.android.ui
 
 import androidx.compose.material3.SnackbarDuration
+import com.timebox.android.ui.battleplan.BattlePlanUiState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -8,6 +9,13 @@ import org.junit.Test
 import java.time.LocalDate
 
 class AppRoutesTest {
+    @Test
+    fun `restored composer leaves navigation available when starting on Day`() {
+        val restored = BattlePlanUiState(showComposer = true)
+        assertTrue(shouldShowBottomNavigation(battlePlanEditing(AppRoutes.DayPattern, restored), isImeVisible = false))
+        assertFalse(shouldShowBottomNavigation(battlePlanEditing(AppRoutes.BattlePlan, restored), isImeVisible = false))
+    }
+
     @Test
     fun `task composer owns the bottom chrome while it is visible`() {
         assertFalse(shouldShowBottomNavigation(taskComposerVisible = true, isImeVisible = false))

@@ -1,0 +1,24 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
+    <uses-permission android:name="android.permission.RECORD_AUDIO" tools:node="remove" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" tools:node="remove" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" tools:node="remove" />
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" tools:node="remove" />
+    <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" tools:node="remove" />
+
+    <application android:allowBackup="false" android:label="@string/review_app_name"
+        tools:replace="android:allowBackup,android:label">
+        <activity android:name=".quicktracking.QuickTrackingActivity" tools:node="remove" />
+        <service android:name=".quicktracking.QuickTrackingTile" tools:node="remove" />
+        <receiver android:name=".checkin.CheckInDismissReceiver" tools:node="remove" />
+        <receiver android:name=".reminders.ReminderBootReceiver" tools:node="remove" />
+        <receiver android:name=".reminders.PlannedBlockReminderReceiver" tools:node="remove" />
+        <activity android:name=".MainActivity" android:label="@string/review_app_name" tools:replace="android:label">
+            <intent-filter tools:node="removeAll" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

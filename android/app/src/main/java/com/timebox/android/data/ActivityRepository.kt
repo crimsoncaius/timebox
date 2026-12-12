@@ -83,7 +83,8 @@ data class ActivityUiState(
 /** Confirmed history plus durable local intent. Acknowledgements never restamp intent. */
 class ActivityRepository(private val transport: ActivityTransport, private val storage: ActivityStorage,
                          private val wallTime: () -> Long = System::currentTimeMillis,
-                         private val monotonicTime: () -> Long = System::nanoTime) {
+                         private val monotonicTime: () -> Long = System::nanoTime,
+                         private val retainSnapshot: Boolean = true) {
     var taskRecoveryBlocked: suspend () -> Boolean = { false }
     private var taskReservation: String? = null
     private suspend fun checkTaskRecovery() {
@@ -167,6 +168,7 @@ class ActivityRepository(private val transport: ActivityTransport, private val s
                     feedback = "An obsolete activity change was rejected. Saved changes are available for recovery."
                 } else journal = ApiFactory.json.decodeFromString<ActivityJournal>(raw)
             }
+            if (!retainSnapshot) journal = journal.copy(snapshot = null)
             journal.pending?.let { journal = journal.copy(outbox = journal.outbox + it, pending = null) }
             publish()
         } catch (error: Exception) { storageError = "Activity storage unavailable: ${error.message}"; publish(storageError) }
@@ -267,7 +269,8 @@ class ActivityRepository(private val transport: ActivityTransport, private val s
             })
     }
     private fun save(value: ActivityJournal) {
-        try { storage.save(ApiFactory.json.encodeToString(value)) }
+        val retained = if (retainSnapshot) value else value.copy(snapshot = null)
+        try { storage.save(ApiFactory.json.encodeToString(retained)) }
         catch (error: Exception) { throw IllegalStateException("Activity storage failed. Change was not saved on this device.", error) }
         journal = value
     }

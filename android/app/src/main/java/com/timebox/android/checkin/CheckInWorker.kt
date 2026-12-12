@@ -8,6 +8,7 @@ import java.util.concurrent.TimeUnit
 
 class CheckInDismissReceiver : android.content.BroadcastReceiver() {
     override fun onReceive(context: Context, intent: android.content.Intent) {
+        if (BuildConfig.MULTI_USER) return
         val id = intent.getStringExtra(CheckInNotifier.QUESTION) ?: return
         WorkManager.getInstance(context).enqueueUniqueWork("activity-dismiss:$id", ExistingWorkPolicy.KEEP,
             OneTimeWorkRequestBuilder<CheckInDismissWorker>().setInputData(workDataOf(CheckInNotifier.QUESTION to id)).build())
@@ -16,6 +17,7 @@ class CheckInDismissReceiver : android.content.BroadcastReceiver() {
 
 class CheckInDismissWorker(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {
     override suspend fun doWork(): Result {
+        if (BuildConfig.MULTI_USER) return Result.success()
         val id = inputData.getString(CheckInNotifier.QUESTION) ?: return Result.failure()
         val repository = (applicationContext as TimeboxApplication).activityRepository
         repository.refresh()
@@ -27,6 +29,7 @@ class CheckInDismissWorker(context: Context, parameters: WorkerParameters) : Cor
 
 class CheckInWorker(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {
     override suspend fun doWork(): Result {
+        if (BuildConfig.MULTI_USER) return Result.success()
         (applicationContext as TimeboxApplication).checkIns.tick()
         return Result.success()
     }

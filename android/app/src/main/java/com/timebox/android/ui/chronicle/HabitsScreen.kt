@@ -60,7 +60,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
@@ -72,7 +71,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.timebox.android.data.AppPreferences
+import com.timebox.android.ui.rememberPlannerPreferences
 import com.timebox.android.data.Habit
 import com.timebox.android.data.HabitDay
 import com.timebox.android.data.HabitDayState
@@ -146,8 +145,7 @@ fun HabitsScreen(viewModel: HabitsViewModel, state: HabitsUiState, onCreateRouti
     var addSheet by remember { mutableStateOf(false) }
     if (addSheet || sessionSheet != null) com.timebox.android.ui.components.HideNavigate()
     val week = state.week
-    val context = LocalContext.current.applicationContext
-    val preferences = remember(context) { AppPreferences(context) }
+    val preferences = rememberPlannerPreferences()
     val collapsed by preferences.collapsedHabitGroups.collectAsState(initial = emptySet())
     val preferenceScope = rememberCoroutineScope()
 

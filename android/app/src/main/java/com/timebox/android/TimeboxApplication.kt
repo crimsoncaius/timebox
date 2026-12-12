@@ -1,6 +1,7 @@
 package com.timebox.android
 
 import android.app.Application
+import com.timebox.android.auth.AccountAuth
 import com.timebox.android.data.assistantIdentity
 import kotlinx.coroutines.runBlocking
 import com.timebox.android.data.AppPreferences
@@ -22,6 +23,8 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import com.timebox.android.ui.taskcompletion.RepositoryTaskCompletionTransport
 import com.timebox.android.ui.taskcompletion.TaskCompletion
@@ -32,6 +35,10 @@ class TimeboxApplication : Application() {
 
     private val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private lateinit var preferences: AppPreferences
+    internal lateinit var accountAuth: AccountAuth
+        private set
+    private val activePlanner = MutableStateFlow<AccountPlanner?>(null)
+    internal val accountPlanner = activePlanner.asStateFlow()
     private val assistantScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var taskJournal: com.timebox.android.data.AssistantTaskJournal
     @Volatile private var assistantServerIdentity = ""
@@ -117,6 +124,16 @@ class TimeboxApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         preferences = AppPreferences(this)
+        if (BuildConfig.MULTI_USER) {
+            accountAuth = AccountAuth(this, applicationScope)
+            applicationScope.launch(Dispatchers.Main.immediate) {
+                accountAuth.state.map { it.lease }.distinctUntilChanged().collect { lease ->
+                    activePlanner.value?.close()
+                    activePlanner.value = lease?.let { AccountPlanner(this@TimeboxApplication, it) }
+                }
+            }
+            return
+        }
         taskJournal = com.timebox.android.data.AssistantTaskJournal(com.timebox.android.data.AndroidTaskJournalStorage(this))
         repository = TimeboxRepository(preferences).also { it.assistantTaskJournal = taskJournal }
         assistantServerIdentity = runBlocking { repository.settings.first().assistantIdentity() }

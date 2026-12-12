@@ -13,9 +13,9 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import com.timebox.android.TimeboxApplication
+import com.timebox.android.ui.plannerActivityRepository
+import com.timebox.android.ui.rememberRepository
 import com.timebox.android.data.ActivityRepository
 import com.timebox.android.data.remote.ActivityKind
 import kotlinx.coroutines.Dispatchers
@@ -42,7 +42,7 @@ import java.time.ZoneId
 /** Actual-specific fields in the existing Day block sheet. */
 @Composable
 fun ActivityActualEditor(state: DayUiState, onDismiss: () -> Unit,
-                         repository: ActivityRepository = (LocalContext.current.applicationContext as TimeboxApplication).activityRepository,
+                         repository: ActivityRepository = plannerActivityRepository(),
                          onOpenLinkedTask: (Int) -> Unit = {},
                          onOpenPlanned: (Int) -> Unit = {}) {
     val snapshot by repository.state.collectAsState()
@@ -64,7 +64,7 @@ fun ActivityActualEditor(state: DayUiState, onDismiss: () -> Unit,
     var saving by remember { mutableStateOf(false) }; var error by remember { mutableStateOf<String?>(null) }
     var deleting by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    val typeRepository = (LocalContext.current.applicationContext as TimeboxApplication).repository
+    val typeRepository = rememberRepository()
     var createdTypes by remember { mutableStateOf(emptyList<TaskType>()) }
     var typeQuery by remember { mutableStateOf("") }
     val taskTypes = (snapshot.snapshot?.taskTypes.orEmpty().map { it.toModel() } + createdTypes).distinctBy { it.id }

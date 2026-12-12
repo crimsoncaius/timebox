@@ -28,6 +28,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.util.Locale
+import com.timebox.android.BuildConfig
 import com.timebox.android.ui.AppRoutes
 import com.timebox.android.ui.theme.TimeboxTheme
 
@@ -57,7 +58,7 @@ internal val navigationDestinations = listOf(
     NavigationDestination("Assistant", "Review", AppRoutes.Review, Icons.Outlined.FactCheck),
     NavigationDestination("Organization", "Task Types", AppRoutes.Types, Icons.Outlined.Category),
     NavigationDestination("Preferences", "Settings", AppRoutes.Settings, Icons.Outlined.Settings),
-)
+).filterNot { BuildConfig.MULTI_USER && it.group == "Assistant" }
 
 @Composable
 internal fun NavigationDirectory(currentRoute: String, onSelect: (String) -> Unit, onEditShortcuts: (() -> Unit)? = null) {

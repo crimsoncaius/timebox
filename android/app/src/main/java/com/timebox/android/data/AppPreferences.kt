@@ -63,10 +63,11 @@ enum class BattlePlanSort(val wire: String) {
 data class DayViewPreferences(val calendar: Boolean = true, val tracking: Boolean = true)
 enum class DayViewSection { Calendar, Tracking }
 
-class AppPreferences(private val context: Context) {
+class AppPreferences(context: Context, private val store: DataStore<Preferences> = context.dataStore) {
+    private val deviceStore = context.dataStore
     private fun dayVisibilityKey(section: DayViewSection) = booleanPreferencesKey("day_show_${section.name.lowercase()}")
 
-    val dayViewPreferences: Flow<DayViewPreferences> = context.dataStore.data.map { prefs ->
+    val dayViewPreferences: Flow<DayViewPreferences> = deviceStore.data.map { prefs ->
         DayViewPreferences(
             calendar = prefs[dayVisibilityKey(DayViewSection.Calendar)] ?: true,
             tracking = prefs[dayVisibilityKey(DayViewSection.Tracking)] ?: true,
@@ -74,7 +75,7 @@ class AppPreferences(private val context: Context) {
     }
 
     suspend fun setDaySectionVisible(section: DayViewSection, visible: Boolean) {
-        context.dataStore.edit { it[dayVisibilityKey(section)] = visible }
+        deviceStore.edit { it[dayVisibilityKey(section)] = visible }
     }
 
 
@@ -109,7 +110,7 @@ class AppPreferences(private val context: Context) {
         val plannedBlockReminderLead = intPreferencesKey("planned_block_reminder_lead_minutes")
     }
 
-    val battlePlanPreferences: Flow<BattlePlanPreferences> = context.dataStore.data.map { prefs ->
+    val battlePlanPreferences: Flow<BattlePlanPreferences> = store.data.map { prefs ->
         BattlePlanPreferences(
             scope = prefs[Keys.battlePlanScope] ?: "all",
             status = prefs[Keys.battlePlanStatus]
@@ -124,23 +125,23 @@ class AppPreferences(private val context: Context) {
     }
 
     /** Last main screen only; transient screen state is not persisted here. */
-    val lastMainDestination: Flow<String?> = context.dataStore.data.map { it[Keys.lastMainDestination] }
+    val lastMainDestination: Flow<String?> = store.data.map { it[Keys.lastMainDestination] }
 
     suspend fun setLastMainDestination(route: String) {
-        context.dataStore.edit { it[Keys.lastMainDestination] = route }
+        store.edit { it[Keys.lastMainDestination] = route }
     }
 
     /** Null means unconfigured; an empty list is an intentional choice. Order is significant. */
-    val navigationShortcuts: Flow<List<String>?> = context.dataStore.data.map { prefs ->
+    val navigationShortcuts: Flow<List<String>?> = deviceStore.data.map { prefs ->
         prefs[Keys.navigationShortcuts]?.split(',')?.filter(String::isNotBlank)?.distinct()
     }
 
     suspend fun setNavigationShortcuts(routes: List<String>) {
         require(routes.distinct() == routes && routes.none { it.isBlank() || ',' in it })
-        context.dataStore.edit { it[Keys.navigationShortcuts] = routes.joinToString(",") }
+        deviceStore.edit { it[Keys.navigationShortcuts] = routes.joinToString(",") }
     }
 
-    val settings: Flow<AppSettings> = context.dataStore.data.map { prefs ->
+    val settings: Flow<AppSettings> = store.data.map { prefs ->
         AppSettings(
             baseUrl = prefs[Keys.baseUrl] ?: BuildConfig.DEFAULT_BASE_URL,
             apiKey = prefs[Keys.apiKey].orEmpty(),
@@ -148,7 +149,7 @@ class AppPreferences(private val context: Context) {
         )
     }
 
-    val workMode: Flow<WorkModeSnapshot?> = context.dataStore.data.map { prefs ->
+    val workMode: Flow<WorkModeSnapshot?> = store.data.map { prefs ->
         val entryAt = prefs[Keys.workModeEntryAt] ?: return@map null
         val confirmedAt = prefs[Keys.workModeLastConfirmedAt] ?: entryAt
         val observedAt = prefs[Keys.workModeLastObservedAt] ?: confirmedAt
@@ -164,7 +165,7 @@ class AppPreferences(private val context: Context) {
         )
     }
 
-    val dailyReminders: Flow<DailyReminderSettings> = context.dataStore.data.map { prefs ->
+    val dailyReminders: Flow<DailyReminderSettings> = store.data.map { prefs ->
         DailyReminderSettings(
             planning = DailyReminder(
                 enabled = prefs[Keys.dayPlanningReminderEnabled] ?: false,
@@ -177,7 +178,7 @@ class AppPreferences(private val context: Context) {
         )
     }
 
-    val plannedBlockReminders: Flow<PlannedBlockReminderSettings> = context.dataStore.data.map { prefs ->
+    val plannedBlockReminders: Flow<PlannedBlockReminderSettings> = store.data.map { prefs ->
         PlannedBlockReminderSettings(
             enabled = prefs[Keys.plannedBlockReminderEnabled] ?: false,
             leadMinutes = prefs[Keys.plannedBlockReminderLead]
@@ -187,28 +188,28 @@ class AppPreferences(private val context: Context) {
     }
 
     suspend fun setPlannedBlockReminders(value: PlannedBlockReminderSettings) {
-        context.dataStore.edit { prefs ->
+        store.edit { prefs ->
             prefs[Keys.plannedBlockReminderEnabled] = value.enabled
             prefs[Keys.plannedBlockReminderLead] = value.leadMinutes
         }
     }
 
     suspend fun setConnection(baseUrl: String, apiKey: String) {
-        context.dataStore.edit { prefs ->
+        store.edit { prefs ->
             prefs[Keys.baseUrl] = baseUrl.trim()
             prefs[Keys.apiKey] = apiKey.trim()
         }
     }
 
     suspend fun setDarkTheme(dark: Boolean) {
-        context.dataStore.edit { prefs ->
+        store.edit { prefs ->
             prefs[Keys.darkTheme] = dark
             prefs[Keys.darkThemeSet] = true
         }
     }
 
     suspend fun setDailyReminders(value: DailyReminderSettings) {
-        context.dataStore.edit { prefs ->
+        store.edit { prefs ->
             prefs[Keys.dayPlanningReminderEnabled] = value.planning.enabled
             prefs[Keys.dayPlanningReminderTime] = value.planning.time.toString()
             prefs[Keys.dayReviewReminderEnabled] = value.review.enabled
@@ -217,12 +218,12 @@ class AppPreferences(private val context: Context) {
     }
 
     /** Series whose tracked Checklist Items are hidden in Habits; every group starts expanded. */
-    val collapsedHabitGroups: Flow<Set<Int>> = context.dataStore.data.map { prefs ->
+    val collapsedHabitGroups: Flow<Set<Int>> = store.data.map { prefs ->
         prefs[Keys.habitsCollapsed].toPreferenceSet().mapNotNull(String::toIntOrNull).toSet()
     }
 
     suspend fun setHabitGroupCollapsed(templateId: Int, collapsed: Boolean) {
-        context.dataStore.edit { prefs ->
+        store.edit { prefs ->
             val current = prefs[Keys.habitsCollapsed].toPreferenceSet()
             val id = templateId.toString()
             prefs[Keys.habitsCollapsed] = (if (collapsed) current + id else current - id).toPreferenceString()
@@ -230,7 +231,7 @@ class AppPreferences(private val context: Context) {
     }
 
     suspend fun setBattlePlanView(preferences: BattlePlanPreferences) {
-        context.dataStore.edit { prefs ->
+        store.edit { prefs ->
             prefs[Keys.battlePlanScope] = preferences.scope
             prefs[Keys.battlePlanStatus] = preferences.status.wire
             prefs[Keys.battlePlanSort] = preferences.sort.wire
@@ -242,7 +243,7 @@ class AppPreferences(private val context: Context) {
     }
 
     suspend fun setWorkMode(snapshot: WorkModeSnapshot?) {
-        context.dataStore.edit { prefs ->
+        store.edit { prefs ->
             val keys = listOf(
                 Keys.workModeEntryAt, Keys.workModeLastConfirmedAt, Keys.workModeLastObservedAt,
                 Keys.workModeConfirmingPlannedId, Keys.workModeConfirmationStartedAt,
@@ -261,11 +262,11 @@ class AppPreferences(private val context: Context) {
         }
     }
 
-    suspend fun legacyWorkModeRecovered(): Boolean = context.dataStore.data.first()[booleanPreferencesKey("activity_legacy_recovered")] == true
-    suspend fun legacyWorkModeRecovery(): String? = context.dataStore.data.first()[stringPreferencesKey("activity_legacy_recovery")]?.takeUnless { it == "{}" }
+    suspend fun legacyWorkModeRecovered(): Boolean = store.data.first()[booleanPreferencesKey("activity_legacy_recovered")] == true
+    suspend fun legacyWorkModeRecovery(): String? = store.data.first()[stringPreferencesKey("activity_legacy_recovery")]?.takeUnless { it == "{}" }
 
     suspend fun archiveLegacyWorkMode() {
-        context.dataStore.edit { prefs ->
+        store.edit { prefs ->
             val archive = stringPreferencesKey("activity_legacy_recovery")
             if (prefs[archive] == null) {
                 val source = org.json.JSONObject()
@@ -276,7 +277,7 @@ class AppPreferences(private val context: Context) {
     }
 
     suspend fun markLegacyWorkModeRecovered() {
-        context.dataStore.edit { it[booleanPreferencesKey("activity_legacy_recovered")] = true }
+        store.edit { it[booleanPreferencesKey("activity_legacy_recovered")] = true }
     }
 }
 

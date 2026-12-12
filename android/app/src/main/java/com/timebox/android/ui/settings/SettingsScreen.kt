@@ -90,6 +90,7 @@ fun SettingsScreen(
     onReportingZoneChange: (String) -> Unit = {},
     onSaveReportingZone: () -> Unit = {},
     onTestConnection: () -> Unit = {},
+    onSignOut: (() -> Unit)? = null,
 ) {
     Column(
         modifier = Modifier
@@ -113,104 +114,115 @@ fun SettingsScreen(
             )
         }
 
-        SettingsGroup(title = "Google Calendar", scope = "All devices", help = "Bring calendar commitments into your plan. Google events stay unchanged.") {
-            com.timebox.android.ui.calendar.GoogleCalendarPanel()
-        }
+        if (onSignOut == null) {
+            SettingsGroup(title = "Google Calendar", scope = "All devices", help = "Bring calendar commitments into your plan. Google events stay unchanged.") {
+                com.timebox.android.ui.calendar.GoogleCalendarPanel()
+            }
 
-        SettingsGroup(title = "Focus & check-ins", scope = "This device") {
-            FocusWakeSettingRow()
-            CheckInSettingRows()
-        }
+            SettingsGroup(title = "Focus & check-ins", scope = "This device") {
+                FocusWakeSettingRow()
+                CheckInSettingRows()
+            }
 
-        SettingsGroup(
-            title = "Reminders",
-            scope = "This device",
-            help = "Delivery may be delayed by battery restrictions.",
-            description = if (notificationsAllowed) {
-                null
-            } else {
-                "Battle Plan reminders still save to the server and Daily Reminder preferences stay saved on this device, " +
-                    "but this device cannot display any reminders until notifications are enabled."
-            },
-        ) {
-            SettingRow(
-                title = "Notifications",
-                description = if (notificationsAllowed) "Allowed on this device" else "Off on this device",
-            ) {
-                if (notificationsAllowed) {
-                    TextButton(onClick = onOpenNotificationSettings) { Text("Manage") }
+            SettingsGroup(
+                title = "Reminders",
+                scope = "This device",
+                help = "Delivery may be delayed by battery restrictions.",
+                description = if (notificationsAllowed) {
+                    null
                 } else {
-                    TextButton(onClick = onRequestNotificationPermission) { Text("Enable") }
+                    "Battle Plan reminders still save to the server and Daily Reminder preferences stay saved on this device, " +
+                        "but this device cannot display any reminders until notifications are enabled."
+                },
+            ) {
+                SettingRow(
+                    title = "Notifications",
+                    description = if (notificationsAllowed) "Allowed on this device" else "Off on this device",
+                ) {
+                    if (notificationsAllowed) {
+                        TextButton(onClick = onOpenNotificationSettings) { Text("Manage") }
+                    } else {
+                        TextButton(onClick = onRequestNotificationPermission) { Text("Enable") }
+                    }
+                }
+                if (!notificationsAllowed) {
+                    TextButton(onClick = onOpenNotificationSettings, modifier = Modifier.fillMaxWidth()) {
+                        Text("Open notification settings")
+                    }
+                }
+                DailyReminderRow("Day planning reminder", state.dailyReminders.planning, true, onDailyReminderChange)
+                DailyReminderRow("Day review reminder", state.dailyReminders.review, false, onDailyReminderChange)
+                PlannedBlockReminderRows(
+                    settings = state.plannedBlockReminders,
+                    exactAlarmsAllowed = exactAlarmsAllowed,
+                    onChange = onPlannedBlockRemindersChange,
+                    onRequestExactAlarms = onRequestExactAlarms,
+                )
+            }
+
+            SettingsGroup(title = "Quick tracking", scope = "This device") {
+                val context = LocalContext.current
+                SettingRow(title = "Voice entry points") {
+                    ContextualHelp("Voice entry points", "Use the Quick Settings tile or default digital assistant to start Quick Tracking.")
+                    TextButton(onClick = {
+                        context.startActivity(android.content.Intent(context, com.timebox.android.quicktracking.QuickTrackingActivity::class.java).putExtra("setup", true).putExtra("source", "app"))
+                    }) { Text("Set up") }
                 }
             }
-            if (!notificationsAllowed) {
-                TextButton(onClick = onOpenNotificationSettings, modifier = Modifier.fillMaxWidth()) {
-                    Text("Open notification settings")
-                }
-            }
-            DailyReminderRow("Day planning reminder", state.dailyReminders.planning, true, onDailyReminderChange)
-            DailyReminderRow("Day review reminder", state.dailyReminders.review, false, onDailyReminderChange)
-            PlannedBlockReminderRows(
-                settings = state.plannedBlockReminders,
-                exactAlarmsAllowed = exactAlarmsAllowed,
-                onChange = onPlannedBlockRemindersChange,
-                onRequestExactAlarms = onRequestExactAlarms,
-            )
         }
 
-        SettingsGroup(title = "Quick tracking", scope = "This device") {
-            val context = LocalContext.current
-            SettingRow(title = "Voice entry points") {
-                ContextualHelp("Voice entry points", "Use the Quick Settings tile or default digital assistant to start Quick Tracking.")
-                TextButton(onClick = {
-                    context.startActivity(android.content.Intent(context, com.timebox.android.quicktracking.QuickTrackingActivity::class.java).putExtra("setup", true).putExtra("source", "app"))
-                }) { Text("Set up") }
-            }
-        }
         SettingsGroup(title = "Appearance", scope = "This device") {
             SettingRow(title = "Dark theme") {
                 TimeboxSwitch(checked = isDark, onCheckedChange = { onToggleDark() }, label = "Dark theme")
             }
         }
 
-        SettingsGroup(
-            title = "Advanced",
-            scope = "This device",
-            help = "Set the Timebox server address for this device. An API key is required only when your server uses authenticated access.",
-        ) {
-            Column(
-                modifier = Modifier.padding(horizontal = 8.dp).padding(bottom = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+        if (onSignOut == null) {
+            SettingsGroup(
+                title = "Advanced",
+                scope = "This device",
+                help = "Set the Timebox server address for this device. An API key is required only when your server uses authenticated access.",
             ) {
-                ConnectionField(
-                    value = state.baseUrlInput,
-                    onValueChange = onBaseUrlChange,
-                    placeholder = "http://10.0.2.2:8001",
-                    label = "Server address",
-                    enabled = !state.connectionBusy,
-                )
-                ConnectionField(
-                    value = state.apiKeyInput,
-                    onValueChange = onApiKeyChange,
-                    placeholder = "Optional",
-                    label = "API key",
-                    password = true,
-                    enabled = !state.connectionBusy,
-                )
-                state.connectionError?.let { Text(it, color = TimeboxTheme.colors.error, style = TimeboxTheme.type.bodySmall) }
-                state.connectionStatus?.let { Text(it, color = TimeboxTheme.colors.onVariant, style = TimeboxTheme.type.bodySmall) }
-                TextButton(onClick = onTestConnection, enabled = !state.connectionBusy) {
-                    Text(if (state.connectionBusy) "Checking connection…" else "Test connection")
+                Column(
+                    modifier = Modifier.padding(horizontal = 8.dp).padding(bottom = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    ConnectionField(
+                        value = state.baseUrlInput,
+                        onValueChange = onBaseUrlChange,
+                        placeholder = "http://10.0.2.2:8001",
+                        label = "Server address",
+                        enabled = !state.connectionBusy,
+                    )
+                    ConnectionField(
+                        value = state.apiKeyInput,
+                        onValueChange = onApiKeyChange,
+                        placeholder = "Optional",
+                        label = "API key",
+                        password = true,
+                        enabled = !state.connectionBusy,
+                    )
+                    state.connectionError?.let { Text(it, color = TimeboxTheme.colors.error, style = TimeboxTheme.type.bodySmall) }
+                    state.connectionStatus?.let { Text(it, color = TimeboxTheme.colors.onVariant, style = TimeboxTheme.type.bodySmall) }
+                    TextButton(onClick = onTestConnection, enabled = !state.connectionBusy) {
+                        Text(if (state.connectionBusy) "Checking connection…" else "Test connection")
+                    }
+                    PrimaryButton(
+                        text = "Save connection",
+                        onClick = onSaveConnection,
+                        enabled = state.connectionDirty && !state.connectionBusy,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                 }
-                PrimaryButton(
-                    text = "Save connection",
-                    onClick = onSaveConnection,
-                    enabled = state.connectionDirty && !state.connectionBusy,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                SettingRow(title = "Theme preview") {
+                    TextButton(onClick = onOpenThemePreview) { Text("Open") }
+                }
             }
-            SettingRow(title = "Theme preview") {
-                TextButton(onClick = onOpenThemePreview) { Text("Open") }
+        } else {
+            SettingsGroup(title = "Account", scope = "This device") {
+                SettingRow(title = "Timebox account") {
+                    TextButton(onClick = onSignOut) { Text("Sign out") }
+                }
             }
         }
     }

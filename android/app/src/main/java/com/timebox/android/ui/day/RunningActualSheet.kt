@@ -6,8 +6,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.border
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.platform.LocalContext
-import com.timebox.android.TimeboxApplication
+import com.timebox.android.ui.rememberRepository
 import com.timebox.android.data.primaryIdentity
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -51,9 +50,9 @@ internal fun RunningActualSheet(actual: ActualBlockDto, repository: ActivityRepo
     LaunchedEffect(state.snapshot?.current?.id, actual.endAt) {
         if (state.snapshot?.current?.id != actual.id || actual.endAt != null) onDismiss()
     }
-    val context = LocalContext.current
+    val typeRepository = rememberRepository()
     val loadPlanTitles: suspend (java.time.LocalDate) -> Map<Int, String> = { date ->
-        (context.applicationContext as TimeboxApplication).repository.getDayPreview(date).getOrNull()
+        typeRepository.getDayPreview(date).getOrNull()
             ?.blocks?.filter { it.lane == com.timebox.android.data.Lane.Planned }
             ?.associate { it.id to it.primaryIdentity() }.orEmpty()
     }
@@ -80,7 +79,6 @@ internal fun RunningActualSheet(actual: ActualBlockDto, repository: ActivityRepo
     var nextName by remember { mutableStateOf("") }
     var nextTypeId by remember { mutableStateOf<Int?>(null) }
     var createdTypes by remember { mutableStateOf(emptyList<com.timebox.android.data.TaskType>()) }
-    val typeRepository = (context.applicationContext as TimeboxApplication).repository
     val types = (state.snapshot?.taskTypes.orEmpty().map { it.toModel() } + createdTypes).distinctBy { it.id }
     val enabled = !busy && !state.busy
     val title = actual.primaryIdentity()

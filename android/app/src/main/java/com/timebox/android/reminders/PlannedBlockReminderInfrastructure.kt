@@ -290,6 +290,7 @@ class PlannedBlockReminders(
 
 class PlannedBlockReminderReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        if (com.timebox.android.BuildConfig.MULTI_USER) return
         PlannedBlockReminders.receive(context, intent, goAsync())
     }
 }
@@ -297,6 +298,7 @@ class PlannedBlockReminderReceiver : BroadcastReceiver() {
 /** Fallback delivery when exact alarms are not allowed: may run a few minutes late. */
 class PlannedBlockReminderWorker(appContext: Context, params: WorkerParameters) : CoroutineWorker(appContext, params) {
     override suspend fun doWork(): Result {
+        if (com.timebox.android.BuildConfig.MULTI_USER) return Result.success()
         val key = inputData.getString(EXTRA_KEY) ?: return Result.failure()
         (applicationContext as TimeboxApplication).plannedBlockReminders.fire(key)
         return Result.success()
@@ -306,6 +308,7 @@ class PlannedBlockReminderWorker(appContext: Context, params: WorkerParameters) 
 /** Refreshes the snapshot so blocks planned elsewhere reach this device's schedule. */
 class PlannedBlockReminderSyncWorker(appContext: Context, params: WorkerParameters) : CoroutineWorker(appContext, params) {
     override suspend fun doWork(): Result {
+        if (com.timebox.android.BuildConfig.MULTI_USER) return Result.success()
         val app = applicationContext as TimeboxApplication
         app.activityRepository.refresh()
         app.plannedBlockReminders.reconcile()

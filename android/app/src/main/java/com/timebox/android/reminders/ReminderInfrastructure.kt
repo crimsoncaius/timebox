@@ -284,6 +284,7 @@ class ReminderSyncWorker(
     params: WorkerParameters,
 ) : CoroutineWorker(appContext, params) {
     override suspend fun doWork(): Result {
+        if (com.timebox.android.BuildConfig.MULTI_USER) return Result.success()
         val app = applicationContext as TimeboxApplication
         return app.repository.listBattleTasks().fold(
             onSuccess = { tasks ->
@@ -300,6 +301,7 @@ class DueReminderWorker(
     params: WorkerParameters,
 ) : CoroutineWorker(appContext, params) {
     override suspend fun doWork(): Result {
+        if (com.timebox.android.BuildConfig.MULTI_USER) return Result.success()
         val taskId = inputData.getInt(TASK_ID_KEY, -1)
         if (taskId < 0) return Result.failure()
         val app = applicationContext as TimeboxApplication
@@ -313,6 +315,7 @@ class DueReminderWorker(
 
 class ReminderBootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        if (com.timebox.android.BuildConfig.MULTI_USER) return
         when (intent.action) {
             Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED ->
                 ReminderScheduler(context.applicationContext).start()

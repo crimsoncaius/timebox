@@ -1,0 +1,177 @@
+"""Launch Timebox with synthetic accounts on loopback and a disposable database."""
+
+from dataclasses import dataclass
+from secrets import token_urlsafe
+from time import monotonic
+from typing import Annotated, Literal
+from uuid import uuid4
+
+import sqlalchemy as sa
+import uvicorn
+from fastapi import Body, Depends, FastAPI, HTTPException, Response
+from fastapi.responses import JSONResponse
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from sqlalchemy.orm import Session
+
+from app.core.config import get_settings
+from app.core.time import today_in_tz, utc_now
+from app.db.session import get_engine
+from app.models.account import Account, Invitation
+from app.multi_user import create_app, google_identity
+from app.schemas.battle_plan import TaskCreate
+from app.schemas.time_block import PlannedBlockCreate
+from app.services.accounts import GoogleIdentity, planner_session, sign_in
+from app.services.battle_plan.tasks import create_task
+from app.services.day_service import create_time_block, get_or_create_day
+from scripts.account_cutover import rehearse
+from scripts.check_account_cutover import disposable_database, grant_runtime
+
+API_PORT = 18054
+TIMEZONE = "Asia/Singapore"
+ACCESS_LIFETIME = 3600
+TASKS = {
+    "alice": (
+        TaskCreate(title="Draft weekly plan"),
+        TaskCreate(title="Review project notes", ready_to_plan=True),
+        TaskCreate(
+            title="Confirm meeting agenda", is_blocked=True, blocking_reason="Waiting for the draft agenda"
+        ),
+    ),
+    "bob": (TaskCreate(title="Update reading list"),),
+    "new": (),
+}
+
+Bearer = Annotated[HTTPAuthorizationCredentials | None, Depends(HTTPBearer(auto_error=False))]
+
+
+@dataclass(frozen=True)
+class TokenPair:
+    identity: GoogleIdentity
+    access_token: str
+    refresh_token: str
+    expires_at: float
+
+
+def fixture_profiles() -> dict[str, GoogleIdentity]:
+    return {name: GoogleIdentity(uuid4(), f"dev-{name}", f"{name}@example.invalid") for name in TASKS}
+
+
+def install_dev_auth(app: FastAPI, profiles: dict[str, GoogleIdentity]) -> None:
+    sessions: dict[str, TokenPair] = {}
+
+    def unauthorized() -> HTTPException:
+        return HTTPException(401, "Sign in required", headers={"WWW-Authenticate": "Bearer"})
+
+    async def session(credentials: Bearer) -> TokenPair:
+        pair = sessions.get(credentials.credentials) if credentials else None
+        if pair is None:
+            raise unauthorized()
+        return pair
+
+    async def identity(pair: Annotated[TokenPair, Depends(session)]) -> GoogleIdentity:
+        if pair.expires_at <= monotonic():
+            raise unauthorized()
+        return pair.identity
+
+    app.dependency_overrides[google_identity] = identity
+
+    @app.post("/auth/v1/token")
+    async def token(grant_type: str, body: Annotated[object, Body()] = None) -> Response:
+        payload = body if isinstance(body, dict) else {}
+        if grant_type == "dev":
+            profile = payload.get("profile")
+            if payload.keys() != {"profile"} or not isinstance(profile, str) or profile not in profiles:
+                return JSONResponse({"error_code": "unknown_profile"}, status_code=400)
+            account = profiles[profile]
+        elif grant_type == "refresh_token":
+            refresh_token = payload.get("refresh_token")
+            previous = next((pair for pair in sessions.values() if pair.refresh_token == refresh_token), None)
+            if previous is None:
+                return JSONResponse({"error_code": "refresh_token_not_found"}, status_code=400)
+            account = previous.identity
+            del sessions[previous.access_token]
+        else:
+            return JSONResponse({"error_code": "unsupported_grant_type"}, status_code=400)
+
+        pair = TokenPair(account, token_urlsafe(32), token_urlsafe(32), monotonic() + ACCESS_LIFETIME)
+        sessions[pair.access_token] = pair
+        return JSONResponse(
+            {
+                "access_token": pair.access_token,
+                "refresh_token": pair.refresh_token,
+                "expires_in": ACCESS_LIFETIME,
+                "token_type": "bearer",
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.post("/auth/v1/logout", status_code=204)
+    async def logout(scope: Literal["local"], pair: Annotated[TokenPair, Depends(session)]) -> Response:
+        del sessions[pair.access_token]
+        return Response(status_code=204)
+
+
+def prepare_database(admin: sa.Engine, runtime: sa.Engine, profiles: dict[str, GoogleIdentity]) -> None:
+    owner, provider = uuid4(), uuid4()
+    with admin.begin() as connection:
+        connection.execute(
+            sa.insert(Account).values(
+                id=owner,
+                supabase_id=provider,
+                google_subject="dev-bootstrap",
+                email="bootstrap@example.invalid",
+                created_at=utc_now(),
+            )
+        )
+        grant_runtime(connection)
+    rehearse(admin, owner, provider, "dev-bootstrap")
+    with admin.begin() as connection:
+        connection.execute(
+            sa.insert(Invitation),
+            [dict(email=profile.email, issued_at=utc_now()) for profile in profiles.values()],
+        )
+
+    settings = get_settings()
+    for name, tasks in TASKS.items():
+        if not tasks:
+            continue
+        with Session(runtime) as db:
+            account_id = sign_in(db, profiles[name], TIMEZONE)
+        with planner_session(runtime, account_id) as db:
+            task_ids = [create_task(db, task, settings).id for task in tasks]
+            if name == "alice":
+                day = get_or_create_day(db, today_in_tz(TIMEZONE))
+                create_time_block(
+                    db, day, PlannedBlockCreate(task_id=task_ids[0], start_minute=540, end_minute=600)
+                )
+
+
+def main() -> None:
+    settings = get_settings()
+    settings.supabase_url = f"http://127.0.0.1:{API_PORT}"
+    settings.supabase_publishable_key = "sb_publishable_dev_accounts"
+    settings.cors_origins = ""
+    settings.cors_origin_regex = None
+    settings.jev_api_key = None
+    settings.openrouter_api_key = None
+    settings.openai_api_key = None
+    settings.subq_api_key = None
+    profiles = fixture_profiles()
+    with disposable_database() as (admin, runtime):
+        prepare_database(admin, runtime, profiles)
+        settings.database_url = runtime.url.render_as_string(hide_password=False)
+        get_engine.cache_clear()
+        app = create_app()
+        install_dev_auth(app, profiles)
+        uvicorn.run(
+            app,
+            host="127.0.0.1",
+            port=API_PORT,
+            workers=1,
+            access_log=False,
+            headers=[("Connection", "close")],
+        )
+
+
+if __name__ == "__main__":
+    main()

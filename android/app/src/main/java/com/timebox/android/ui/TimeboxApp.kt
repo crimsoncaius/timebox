@@ -59,7 +59,6 @@ import androidx.compose.runtime.produceState
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.timebox.android.TimeboxApplication
-import com.timebox.android.data.AppPreferences
 import com.timebox.android.data.TimeboxRepository
 import com.timebox.android.ui.assistant.AssistantMic
 import com.timebox.android.ui.assistant.AssistantPage
@@ -68,6 +67,7 @@ import com.timebox.android.ui.assistant.AssistantVoiceFeedback
 import com.timebox.android.ui.assistant.canSendMessage
 import com.timebox.android.ui.assistant.rememberAssistantSpeech
 import com.timebox.android.ui.undo.UndoNoticeHost
+import com.timebox.android.ui.battleplan.BattlePlanUiState
 import com.timebox.android.ui.battleplan.BattlePlanViewModel
 import com.timebox.android.ui.battleplan.RecurringEditorViewModel
 import com.timebox.android.ui.battleplan.RecurringViewModel
@@ -107,6 +107,7 @@ fun TimeboxApp(
     taskCompletion: TaskCompletion = rememberTaskCompletion(),
     readinessCoordinator: ReadyToPlanCoordinator,
     imeVisibleOverride: Boolean? = null,
+    onSignOut: (() -> Unit)? = null,
 ) {
     // Read once before creating the graph; subsequent selections must not change its start.
     val launchRoute by produceState<String?>(null, repository) {
@@ -115,13 +116,14 @@ fun TimeboxApp(
     }
     val initialRoute = launchRoute ?: return
     val application = LocalContext.current.applicationContext as TimeboxApplication
-    val activityRepository = application.activityRepository
-    val undoLifecycle = application.undoLifecycle
-    val factory = remember(repository, taskCompletion, readinessCoordinator, activityRepository, undoLifecycle) {
-        timeboxViewModelFactory(repository, taskCompletion, readinessCoordinator, activityRepository, undoLifecycle)
+    val accountPlanner = LocalAccountPlanner.current
+    val activityRepository = plannerActivityRepository()
+    val undoLifecycle = plannerUndoLifecycle()
+    val factory = remember(repository, taskCompletion, readinessCoordinator, activityRepository, undoLifecycle, accountPlanner) {
+        timeboxViewModelFactory(repository, taskCompletion, readinessCoordinator, activityRepository, undoLifecycle, accountPlanner?.storage)
     }
     val navController = rememberNavController()
-    val reviewRequested by application.reviewRequested.collectAsState()
+    val reviewRequested = accountPlanner == null && application.reviewRequested.collectAsState().value
     LaunchedEffect(reviewRequested) {
         if (reviewRequested) {
             navController.navigate(AppRoutes.Review) { launchSingleTop = true }
@@ -145,23 +147,23 @@ fun TimeboxApp(
     val habitsState by habitsViewModel.state.collectAsState()
     val goalsState by goalsViewModel.state.collectAsState()
     val dayState by dayViewModel.state.collectAsState()
-    val focusController = if (activityRepository != null) application.focusController else null
-    val focusState = focusController?.state?.collectAsState()?.value
-    val currentActivity = activityRepository?.state?.collectAsState()?.value
-    val focused = focusState?.active == true && currentActivity?.snapshot?.current != null && !dayState.focusPlanningBlocked
-    val checkIns = if (activityRepository != null) application.checkIns else null
+    val focusController = plannerFocusController()
+    val focusState by focusController.state.collectAsState()
+    val currentActivity by activityRepository.state.collectAsState()
+    val focused = focusState.active && currentActivity.snapshot?.current != null && !dayState.focusPlanningBlocked
+    val checkIns = if (accountPlanner == null) application.checkIns else null
     val requestedCheckIn = checkIns?.openQuestion?.collectAsState()?.value
     LaunchedEffect(requestedCheckIn) {
-        if (requestedCheckIn != null && !focused && activityRepository != null) {
+        if (requestedCheckIn != null && !focused) {
             val zone = ZoneId.of(activityRepository.state.value.snapshot?.reportingTimezone ?: "UTC")
             navController.navigate(AppRoutes.day(activityRepository.now().atZone(zone).toLocalDate())) { launchSingleTop = true }
         }
     }
     LaunchedEffect(currentActivity, dayState.focusPlanningBlocked) {
-        if (activityRepository != null) {
+        if (accountPlanner == null) {
             application.recoverLegacyWorkMode(dayViewModel.state.value.focusPlanningBlocked)
-            focusController?.reconcile(activityRepository, dayViewModel.state.value.focusPlanningBlocked)
         }
+        focusController.reconcile(activityRepository, dayViewModel.state.value.focusPlanningBlocked)
     }
 
     val chronicleState by chronicleViewModel.state.collectAsState()
@@ -192,10 +194,9 @@ fun TimeboxApp(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
-    val voiceRequests by application.assistantVoiceRequests.collectAsState()
-    val voiceRequest = voiceRequests.firstOrNull()
-    val assistant = application.assistant
-    val assistantState by assistant.state.collectAsState()
+    val voiceRequest = if (accountPlanner == null) application.assistantVoiceRequests.collectAsState().value.firstOrNull() else null
+    val assistant = if (accountPlanner == null) application.assistant else null
+    val assistantState = assistant?.state?.collectAsState()?.value
     val routeDateArgument = backStackEntry?.arguments?.getString(AppRoutes.DateArg)
     val routeDate = routeDateArgument?.let {
         runCatching { LocalDate.parse(it) }.getOrNull()
@@ -204,22 +205,22 @@ fun TimeboxApp(
     val routeBlockId = backStackEntry?.arguments?.getInt(AppRoutes.BlockIdArg)?.takeIf { it >= 0 }
     val routeTemplateId = backStackEntry?.arguments?.getInt(AppRoutes.TemplateIdArg)
     val context = LocalContext.current
-    LaunchedEffect(voiceRequest, appResumed, assistantState.canSendMessage, assistantState.busy, assistantState.historyLoading, route, backStackEntry?.id) {
-        if (voiceRequest == null || !appResumed || backStackEntry == null ||
+    LaunchedEffect(voiceRequest, appResumed, assistantState?.canSendMessage, assistantState?.busy, assistantState?.historyLoading, route, backStackEntry?.id) {
+        if (assistant == null || voiceRequest == null || !appResumed || backStackEntry == null ||
             context.getSystemService(KeyguardManager::class.java).isDeviceLocked) return@LaunchedEffect
         if (assistant.state.value.canSendMessage) {
-            if (focused) focusController?.exit()
+            if (focused) focusController.exit()
             assistant.send(voiceRequest.text, expectedServer = voiceRequest.endpoint, voice = true)
             application.assistantVoiceRequests.update { it.drop(1) }
         } else if (!assistant.state.value.busy && !assistant.state.value.historyLoading && route != AppRoutes.Assistant) {
-            if (focused) focusController?.exit()
+            if (focused) focusController.exit()
             navController.navigate(AppRoutes.Assistant) { launchSingleTop = true }
         }
     }
     LaunchedEffect(assistant, appResumed, backStackEntry != null) {
-        if (!appResumed || backStackEntry == null) return@LaunchedEffect
+        if (assistant == null || !appResumed || backStackEntry == null) return@LaunchedEffect
         assistant.navigation.collect { destination ->
-            if (focusController?.state?.value?.active == true) focusController.exit()
+            if (focusController.state.value.active) focusController.exit()
             val date = destination.date
             val target = if (destination.page == AssistantPage.day) {
                 AppRoutes.day(date ?: dayViewModel.state.value.today ?: dayViewModel.state.value.date)
@@ -478,7 +479,7 @@ fun TimeboxApp(
     }
     val navigationOptions = rememberUpdatedState(TimeboxNavigationOptions(
         isDark, onToggleDark, notificationsAllowed, onRequestNotificationPermission,
-        onOpenNotificationSettings, exactAlarmsAllowed, onRequestExactAlarms, reducedMotion, shortcutSlide,
+        onOpenNotificationSettings, exactAlarmsAllowed, onRequestExactAlarms, reducedMotion, shortcutSlide, onSignOut,
     ))
     val navigation = remember(
         screenModels, navController, snackbarHostState, trackingScope,
@@ -492,7 +493,7 @@ fun TimeboxApp(
             activityRepository = activityRepository,
             onEnterFocus = {
                 trackingScope.launch {
-                    focusController?.enter(activityRepository) { dayViewModel.state.value.focusPlanningBlocked }
+                    focusController.enter(activityRepository) { dayViewModel.state.value.focusPlanningBlocked }
                 }
             },
             options = navigationOptions,
@@ -500,14 +501,12 @@ fun TimeboxApp(
         )
     }
 
-    val speech = rememberAssistantSpeech(assistantState.busy)
+    val speech = if (assistantState != null) rememberAssistantSpeech(assistantState.busy) else null
     var capturedScreen by remember { mutableStateOf<AssistantScreenContext?>(null) }
-    LaunchedEffect(route) { capturedScreen = null; speech.cancel() }
+    LaunchedEffect(route) { capturedScreen = null; speech?.cancel() }
     val page = AssistantPage.entries.firstOrNull { it.route == route }
         ?: AssistantPage.chronicle.takeIf { route == AppRoutes.Trends }
-    val collapsedHabitGroups by remember(context.applicationContext) {
-        AppPreferences(context.applicationContext).collapsedHabitGroups
-    }.collectAsState(initial = emptySet())
+    val collapsedHabitGroups by rememberPlannerPreferences().collapsedHabitGroups.collectAsState(initial = emptySet())
     fun captureScreen(page: AssistantPage): AssistantScreenContext {
         val habitWeek = habitsState.week
         return when (page) {
@@ -532,7 +531,7 @@ fun TimeboxApp(
             else -> AssistantScreenContext(page)
         }.bounded()
     }
-    val latestVoice = assistantState.exchanges.lastOrNull()?.takeIf { it.voice }
+    val latestVoice = assistantState?.exchanges?.lastOrNull()?.takeIf { it.voice }
     var dismissedVoiceRun by rememberSaveable { mutableStateOf<String?>(null) }
     val voiceFeedbackTimeout = accessibilityManager?.calculateRecommendedTimeoutMillis(7_000L,
         containsText = true, containsControls = true) ?: 7_000L
@@ -545,11 +544,12 @@ fun TimeboxApp(
 
     CompositionLocalProvider(LocalReadyToPlanRetry provides readinessCoordinator::retry, LocalNavigationBlockers provides navigationBlockers) {
     Box(modifier = Modifier.fillMaxSize().background(colors.bg)) {
-        val editing = navigationBlockers.value > 0 || battlePlanState.showComposer || battlePlanState.projectEditor != null || typesState.renaming != null ||
+        val editing = navigationBlockers.value > 0 || battlePlanEditing(route, battlePlanState) ||
+            (route == AppRoutes.Types && typesState.renaming != null) ||
             (route == AppRoutes.DayPattern && (dayState.sheetOpen || dayState.isPlanningMode))
         val showNavigation = !focused && navigationDestinations.any { it.route == route } &&
             shouldShowBottomNavigation(editing, isImeVisible, route == AppRoutes.TaskDetailPattern)
-        val voiceAction: (@Composable () -> Unit)? = if (page != null && page != AssistantPage.assistant) {
+        val voiceAction: (@Composable () -> Unit)? = if (assistant != null && assistantState != null && speech != null && page != null && page != AssistantPage.assistant) {
             {
                 key(route) {
                     AssistantMic(speech, enabled = assistantState.canSendMessage, command = true,
@@ -601,7 +601,7 @@ fun TimeboxApp(
             Column(Modifier.align(Alignment.BottomCenter).padding(horizontal = 16.dp,
                 vertical = if (undoNotice == null) feedbackBottom else feedbackBottom + 80.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                if (!focused && route != AppRoutes.Assistant) {
+                if (speech != null && !focused && route != AppRoutes.Assistant) {
                     val exchange = latestVoice?.takeUnless { it.runId == dismissedVoiceRun }
                     val captureStatus = speech.status
                     if (captureStatus != null) TransientFeedback(captureStatus, onDismiss = speech::cancel)
@@ -651,6 +651,9 @@ fun TimeboxApp(
     }
     }
 }
+
+internal fun battlePlanEditing(route: String, state: BattlePlanUiState): Boolean =
+    route == AppRoutes.BattlePlan && (state.showComposer || state.projectEditor != null)
 
 internal fun shouldShowBottomNavigation(
     taskComposerVisible: Boolean,

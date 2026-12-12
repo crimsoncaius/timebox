@@ -12,8 +12,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.platform.LocalContext
-import com.timebox.android.TimeboxApplication
+import com.timebox.android.ui.rememberRepository
 import com.timebox.android.data.ActivityRepository
 import com.timebox.android.data.BattleTask
 import com.timebox.android.data.BattleTaskPatch
@@ -40,7 +39,7 @@ internal fun CurrentActivityNotesSheet(
     activityRepository: ActivityRepository,
     onDismiss: () -> Unit,
 ) {
-    val app = LocalContext.current.applicationContext as TimeboxApplication
+    val repository = rememberRepository()
     val activityState by activityRepository.state.collectAsState()
     val linked = actual.taskId != null
     val readOnly = linked && (actual.task?.archivedAt != null || actual.task?.deletedAt != null)
@@ -64,7 +63,7 @@ internal fun CurrentActivityNotesSheet(
             actual.task?.archivedAt != null -> TaskCollection.Archived
             else -> TaskCollection.Active
         }
-        app.repository.listBattleTasks(collection).fold(
+        repository.listBattleTasks(collection).fold(
             onSuccess = { result ->
                 task = result.items.flattenBattleTasks().find { it.id == actual.taskId }
                 draft = task?.description.orEmpty()
@@ -85,7 +84,7 @@ internal fun CurrentActivityNotesSheet(
         error = null
         scope.launch {
             val result = if (linked) {
-                app.repository.patchBattleTask(
+                repository.patchBattleTask(
                     actual.taskId!!,
                     BattleTaskPatch(description = PatchField.of(draft)),
                 ).map { Unit }
