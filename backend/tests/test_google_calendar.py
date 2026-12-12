@@ -1,5 +1,6 @@
 import datetime as dt
 
+import httpx
 import pytest
 from sqlalchemy.orm import Session
 
@@ -142,6 +143,52 @@ def test_pending_expiry_and_rescheduled_recovery(db):
     assert row.data["status"] == "expired"
     sync(db, [event(hour=14)], later)
     assert row.block_id and row.data["status"] == "imported"
+
+
+@pytest.mark.parametrize("status", ["expired", "pending"])
+def test_missing_past_unplaced_event_does_not_block_refresh(db, client, monkeypatch, status):
+    from app.api.routes import google_calendar as routes
+
+    later = NOW + dt.timedelta(days=1, hours=10)
+    if status == "expired":
+        sync(db, [event(hour=16)], later)
+        sync(db, [event(hour=9)], later)
+    else:
+        ordinary(db, 10)
+        sync(db, [event()])
+    row, = calendar.occurrences(db)
+    assert row.block_id is None and row.data["status"] == status
+    db.commit()
+
+    upcoming = [event("new", hour=14)]
+
+    def handle(request):
+        if request.url.path.endswith("/calendarList"):
+            return httpx.Response(200, json={"items": [{"id": "primary"}]})
+        if request.url.path.endswith("/events"):
+            return httpx.Response(200, json={"items": upcoming})
+        return httpx.Response(404)
+
+    def reader(*args):
+        google = calendar.source.GoogleReader("test-access")
+        google.close()
+        google.client = httpx.Client(transport=httpx.MockTransport(handle))
+        return google
+
+    monkeypatch.setattr(calendar, "reader", reader)
+    monkeypatch.setattr(routes, "utc_now", lambda: later)
+    response = client.post("/google-calendar/refresh")
+    assert response.status_code == 200, response.text
+    db.refresh(row)
+    assert row.block_id is None and row.data["status"] == "expired"
+    imported = [(block.id, block.name) for block in plans.rows(db)]
+    assert [name for _, name in imported] == (["Focus", "new"] if status == "pending" else ["new"])
+
+    upcoming.clear()
+    response = client.post("/google-calendar/refresh")
+    assert response.status_code == 503, response.text
+    db.expire_all()
+    assert [(block.id, block.name) for block in plans.rows(db)] == imported
 
 
 def test_failed_full_fetch_does_not_remove_valid_plans(db):
