@@ -1,6 +1,8 @@
 import { StrictMode } from 'react'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { THEME_STORAGE_KEY } from '../../lib/theme'
 import { StagingAuthGate } from './StagingAuthGate'
 import { createStagingAuth, type AccountSession } from './stagingAuth'
 
@@ -40,6 +42,48 @@ afterEach(() => {
   vi.unstubAllGlobals()
   vi.unstubAllEnvs()
   history.replaceState(null, '', '/')
+  localStorage.removeItem(THEME_STORAGE_KEY)
+  document.documentElement.classList.remove('dark')
+  document.documentElement.style.removeProperty('color-scheme')
+})
+
+it('shows the invitation and starts Google sign-in from the keyboard', async () => {
+  const user = userEvent.setup()
+  mount()
+  expect(screen.getByRole('status')).toHaveTextContent('Checking your session…')
+  expect(screen.queryByRole('button')).toBeNull()
+
+  emit(null, 'INITIAL_SESSION')
+  expect(screen.getByRole('heading', { level: 1, name: 'Open your day' })).toBeVisible()
+  expect(screen.getByRole('status')).toHaveTextContent('Use the Google account invited to Timebox.')
+  const signIn = screen.getByRole('button', { name: 'Sign in with Google' })
+  await user.tab()
+  expect(signIn).toHaveFocus()
+  await user.keyboard('{Enter}')
+  expect(sdk.signInWithOAuth).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ provider: 'google' }))
+  expect(screen.getByRole('status')).toHaveTextContent('Checking your session…')
+})
+
+it('follows the system theme at sign-in and respects a saved override', () => {
+  const colorScheme = Object.assign(new EventTarget(), { matches: true })
+  vi.stubGlobal('matchMedia', vi.fn(() => colorScheme))
+  mount()
+  emit(null, 'INITIAL_SESSION')
+  expect(document.documentElement).toHaveClass('dark')
+  expect(localStorage.getItem(THEME_STORAGE_KEY)).toBeNull()
+
+  colorScheme.matches = false
+  colorScheme.dispatchEvent(new Event('change'))
+  expect(document.documentElement).not.toHaveClass('dark')
+
+  localStorage.setItem(THEME_STORAGE_KEY, 'light')
+  colorScheme.matches = true
+  colorScheme.dispatchEvent(new Event('change'))
+  expect(document.documentElement).not.toHaveClass('dark')
+
+  localStorage.setItem(THEME_STORAGE_KEY, 'dark')
+  window.dispatchEvent(new StorageEvent('storage', { key: THEME_STORAGE_KEY }))
+  expect(document.documentElement).toHaveClass('dark')
 })
 
 it('cleans the PKCE callback and exchanges once under StrictMode before restoring Day', async () => {
