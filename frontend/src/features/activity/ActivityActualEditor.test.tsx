@@ -81,6 +81,18 @@ describe('ActivityActualEditor', () => {
     ))
   })
 
+  it('retains a prefilled gap’s exact boundaries when creating an Actual Block', async () => {
+    const user = userEvent.setup()
+    const onCreate = vi.fn(async () => {})
+    const start = '2026-06-01T08:00:12.123456Z'
+    const end = '2026-06-01T08:30:34.654321Z'
+    render(<ActivityActualEditor draft={{ lane: 'actual', start_minute: 480, end_minute: 510, start_at: start, end_at: end }} onCreate={onCreate} {...props} />)
+    expect(screen.getByLabelText('Start time')).toHaveValue('08:00')
+    expect(screen.getByLabelText('End time')).toHaveValue('08:30')
+    await user.click(screen.getByRole('button', { name: 'Create block' }))
+    expect(onCreate).toHaveBeenCalledWith(expect.objectContaining({ start_at: start, end_at: end }))
+  })
+
   it('saves a Block Name and keeps the existing Note', async () => {
     const user = userEvent.setup()
     const onSave = vi.fn(async () => {})

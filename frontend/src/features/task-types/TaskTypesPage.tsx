@@ -27,6 +27,22 @@ function apiErrorMessage(e: unknown, fallback: string): string {
 /** Same frame as Battle Plan's own pages, since Task Types lives under Battle Plan. */
 const BATTLE_PLAN_MAIN = 'w-full px-4 py-6 sm:px-8 lg:px-10'
 
+function hasReferences(type: TaskType) {
+  return [type.usage_count, type.task_usage_count, type.recurring_template_usage_count, type.time_goal_usage_count]
+    .some(count => (count ?? 0) > 0)
+}
+
+function needsDeleteResolution(error: unknown) {
+  if (!(error instanceof ApiHttpError)) return false
+  if (error.status === 422) {
+    return error.detailMessage === "Delete or retarget this Task Type's Time Goals before deleting the Task Type"
+  }
+  return error.status === 409 && [
+    TASK_TYPE_STILL_IN_USE_DETAIL,
+    'Task type is still used by Battle Plan tasks or recurring templates',
+  ].includes(error.detailMessage)
+}
+
 export function TaskTypesPage() {
   const [types, setTypes] = useState<TaskType[]>([])
   const [loading, setLoading] = useState(true)
@@ -35,7 +51,7 @@ export function TaskTypesPage() {
   const [newName, setNewName] = useState('')
   const [editingId, setEditingId] = useState<number | null>(null)
   const [renameError, setRenameError] = useState<string | null>(null)
-  const [resolveDelete, setResolveDelete] = useState<{ id: number; name: string; blockCount: number; taskCount: number; archivedTaskCount: number; trashedTaskCount: number; seriesCount: number } | null>(null)
+  const [resolveDelete, setResolveDelete] = useState<TaskType | null>(null)
   const [resolveBusy, setResolveBusy] = useState(false)
 
   const visibleTypes = useMemo(() => filterTaskTypesByQuery(types, newName), [types, newName])
@@ -61,6 +77,7 @@ export function TaskTypesPage() {
     try {
       const rows = await api.listTaskTypes()
       setTypes(rows)
+      return rows
     } catch (e) {
       setError(apiErrorMessage(e, 'Failed to load task types'))
     } finally {
@@ -103,27 +120,26 @@ export function TaskTypesPage() {
     }
   }
 
+  const reloadDeleteResolution = async (error: unknown, id: number) => {
+    if (!needsDeleteResolution(error)) return false
+    const refreshedTypes = await load()
+    const current = refreshedTypes?.find(type => type.id === id)
+    if (!current || !hasReferences(current)) return false
+    setResolveDelete(current)
+    setSaveState('idle')
+    return true
+  }
+
   const attemptRemove = async (id: number) => {
     const selected = types.find((t) => t.id === id)
-    const name = selected?.name ?? `Task type #${id}`
-    const blockCount = selected?.usage_count ?? 0
-    const taskCount = selected?.task_usage_count ?? 0
-    const seriesCount = selected?.recurring_template_usage_count ?? 0
-    if (blockCount > 0 || taskCount > 0 || seriesCount > 0) {
+    if (!selected || saveState === 'saving') return
+    if (hasReferences(selected)) {
       setEditingId((cur) => (cur === id ? null : cur))
-      setResolveDelete({
-        id,
-        name,
-        blockCount,
-        taskCount,
-        archivedTaskCount: selected?.archived_task_usage_count ?? 0,
-        trashedTaskCount: selected?.trashed_task_usage_count ?? 0,
-        seriesCount,
-      })
+      setResolveDelete(selected)
       setSaveState('idle')
       return
     }
-    if (!window.confirm(`Permanently delete “${name}”? This cannot be undone.`)) return
+    if (!window.confirm(`Permanently delete “${selected.name}”? This cannot be undone.`)) return
     setEditingId((cur) => (cur === id ? null : cur))
     setSaveState('saving')
     setError(null)
@@ -132,58 +148,31 @@ export function TaskTypesPage() {
       await load()
       setSaveState('saved')
     } catch (e) {
-      if (
-        e instanceof ApiHttpError &&
-        e.status === 409 &&
-        e.detailMessage === TASK_TYPE_STILL_IN_USE_DETAIL
-      ) {
-        const row = types.find((t) => t.id === id)
-        setResolveDelete({
-          id,
-          name: row?.name ?? `Task type #${id}`,
-          blockCount: row?.usage_count ?? 1,
-          taskCount: row?.task_usage_count ?? 0,
-          archivedTaskCount: row?.archived_task_usage_count ?? 0,
-          trashedTaskCount: row?.trashed_task_usage_count ?? 0,
-          seriesCount: row?.recurring_template_usage_count ?? 0,
-        })
-        setSaveState('idle')
-        setError(null)
-        return
-      }
+      if (await reloadDeleteResolution(e, id)) return
       setSaveState('error')
       setError(apiErrorMessage(e, 'Failed to delete task type'))
     }
   }
 
-  const confirmCascadeDelete = async () => {
-    if (!resolveDelete) return
+  const confirmResolvedDelete = async (targetId?: number) => {
+    if (!resolveDelete || resolveBusy) return
+    const hasBlocks = (resolveDelete.usage_count ?? 0) > 0
+    const hasGoals = (resolveDelete.time_goal_usage_count ?? 0) > 0
     setResolveBusy(true)
     setError(null)
     try {
-      await api.deleteTaskType(resolveDelete.id, { cascadeBlocks: resolveDelete.blockCount > 0, clearTaskReferences: true })
+      await api.deleteTaskType(resolveDelete.id, {
+        clearTaskReferences: true,
+        cascadeBlocks: hasBlocks && targetId === undefined,
+        migrateBlocksTo: hasBlocks ? targetId : undefined,
+        deleteGoals: hasGoals && targetId === undefined,
+        migrateGoalsTo: hasGoals ? targetId : undefined,
+      })
       setResolveDelete(null)
       await load()
       setSaveState('saved')
     } catch (e) {
-      setResolveDelete(null)
-      setSaveState('error')
-      setError(apiErrorMessage(e, 'Failed to delete task type'))
-    } finally {
-      setResolveBusy(false)
-    }
-  }
-
-  const confirmMigrateDelete = async (targetId: number) => {
-    if (!resolveDelete) return
-    setResolveBusy(true)
-    setError(null)
-    try {
-      await api.deleteTaskType(resolveDelete.id, { migrateBlocksTo: targetId, clearTaskReferences: true })
-      setResolveDelete(null)
-      await load()
-      setSaveState('saved')
-    } catch (e) {
+      if (await reloadDeleteResolution(e, resolveDelete.id)) return
       setResolveDelete(null)
       setSaveState('error')
       setError(apiErrorMessage(e, 'Failed to delete task type'))
@@ -387,22 +376,17 @@ export function TaskTypesPage() {
         onSave={(name) => void rename(editingId!, name)}
         onMerged={() => { setEditingId(null); setSaveState('saved'); void load() }}
       />}
-      <DeleteTaskTypeResolutionModal
-        open={resolveDelete !== null}
-        taskTypeName={resolveDelete?.name ?? ''}
-        blockUsageCount={resolveDelete?.blockCount ?? 0}
-        taskUsageCount={resolveDelete?.taskCount ?? 0}
-        archivedTaskUsageCount={resolveDelete?.archivedTaskCount ?? 0}
-        trashedTaskUsageCount={resolveDelete?.trashedTaskCount ?? 0}
-        seriesUsageCount={resolveDelete?.seriesCount ?? 0}
+      {resolveDelete && <DeleteTaskTypeResolutionModal
+        key={resolveDelete.id}
+        taskType={resolveDelete}
         migrateTargets={migrateTargets}
         busy={resolveBusy}
         onClose={() => {
           if (!resolveBusy) setResolveDelete(null)
         }}
-        onCascade={() => void confirmCascadeDelete()}
-        onMigrate={(targetId) => void confirmMigrateDelete(targetId)}
-      />
+        onCascade={() => void confirmResolvedDelete()}
+        onMigrate={(targetId) => void confirmResolvedDelete(targetId)}
+      />}
       </BattlePlanSidebarFrame>
     </Layout>
   )

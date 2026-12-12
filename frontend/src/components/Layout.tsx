@@ -1,175 +1,137 @@
-import { multiUser } from '../lib/plannerSession'
-import type { ReactNode } from "react";
-import { getActivityRepository } from "../features/activity/activityRepository";
-import { useEffect, useState } from "react";
-import { NavLink, useLocation } from "react-router-dom";
-import { api } from "../lib/api";
-import { ThemeToggle } from "./ThemeToggle";
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { Link, NavLink, useLocation } from 'react-router-dom'
+import { getActivityRepository } from '../features/activity/activityRepository'
+import { CurrentActivityControl } from '../features/activity/CurrentActivityControl'
+import { QuickTrackingControl } from '../features/activity/QuickTrackingControl'
+import { api } from '../lib/api'
+import { multiUser, plannerKey } from '../lib/plannerSession'
+import { calendarIsoDateInTimeZone } from '../lib/time'
+import { ThemeToggle } from './ThemeToggle'
 
-/** Task Types lives under Battle Plan, so its page keeps Battle Plan selected. */
-function isBattlePlanPath(pathname: string) {
-  return pathname.startsWith("/battle-plan") || pathname === "/task-types";
+const destinations = [
+  { label: 'Day', icon: 'calendar_today', to: '/' },
+  { label: 'Chronicle', icon: 'history', to: '/history' },
+  { label: 'Battle Plan', icon: 'view_kanban', to: '/battle-plan' },
+  ...multiUser ? [] : [{ label: 'Assistant', icon: 'auto_awesome', to: '/assistant' }],
+  { label: 'Trends', icon: 'monitoring', to: '/history?view=trends' },
+  { label: 'Habits', icon: 'fact_check', to: '/habits' },
+  { label: 'Recurring Tasks', icon: 'repeat', to: '/battle-plan?view=recurring' },
+  { label: 'Time Goals', icon: 'track_changes', to: '/time-goals' },
+  ...multiUser ? [] : [{ label: 'Review', icon: 'rate_review', to: '/assistant?view=review' }],
+  { label: 'Task Types', icon: 'category', to: '/task-types' },
+]
+type Destination = typeof destinations[number]
+const defaultShortcuts = destinations.filter(item => ['/', '/history', '/battle-plan', '/assistant'].includes(item.to))
+const shortcutKey = 'timebox.shortcuts.v1'
+const iconButton = 'inline-grid size-11 shrink-0 place-items-center rounded-full hover:bg-surface-container-low dark:hover:bg-dark-surface-container-high disabled:opacity-30'
+
+function readShortcuts() {
+  try {
+    const raw = localStorage.getItem(plannerKey(shortcutKey))
+    const saved: unknown = raw && JSON.parse(raw)
+    return Array.isArray(saved) ? [...new Set(saved)].flatMap(path => destinations.filter(item => item.to === path)) : defaultShortcuts
+  } catch { return defaultShortcuts }
 }
 
-function isTodayPath(pathname: string, today: string | null) {
-  if (!today) return pathname === "/";
-  return pathname === "/" || pathname === `/day/${today}`;
+function Icon({ name }: { name: string }) {
+  return <span className="material-symbols-outlined text-[20px]" aria-hidden>{name}</span>
 }
 
-export function Layout({
-  children,
-  mainClassName,
-}: {
-  children: ReactNode;
-  /** Optional replacement classes for the main content area. */
-  mainClassName?: string;
-}) {
-  const location = useLocation();
-  const [today, setToday] = useState<string | null>(null);
-
-  useEffect(() => {
-    void api.health().then((health) => setToday(health.today)).catch(() => setToday(null));
-    return getActivityRepository().subscribe(() => {
-      const snapshot = getActivityRepository().getSnapshot().snapshot
-      if (snapshot) setToday(new Intl.DateTimeFormat('en-CA', { timeZone: snapshot.reporting_timezone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(getActivityRepository().now())))
-    })
-  }, []);
-
-  const todayHref = today ? `/day/${today}` : "/";
-
-  const navItem = (active: boolean) =>
-    active
-      ? "flex items-center gap-3 border-l-4 border-primary py-2 pl-4 font-medium text-on-surface transition-colors dark:border-dark-on-surface dark:text-dark-on-surface"
-      : "flex items-center gap-3 py-2 pl-5 text-on-surface-variant transition-colors hover:bg-surface-container-low dark:text-dark-on-surface-variant dark:hover:bg-dark-surface-container";
-
-  return (
-    <div className="min-h-screen bg-surface font-body text-on-surface selection:bg-primary-container selection:text-on-primary-container dark:bg-dark-background dark:text-dark-on-surface">
-      <aside className="fixed left-0 top-0 z-60 hidden h-screen w-64 flex-col border-r-0 bg-surface px-8 py-8 dark:bg-dark-background lg:flex">
-        <div className="mb-12">
-          <h1 className="font-headline text-lg font-medium uppercase tracking-widest text-on-surface dark:text-dark-on-surface">
-            Timebox
-          </h1>
-          <p className="mt-1 font-headline text-xs font-light tracking-tight text-on-surface-variant dark:text-dark-on-surface-variant">
-            Monastic productivity
-          </p>
-        </div>
-        <nav className="flex flex-1 flex-col gap-2">
-          <NavLink
-            to={todayHref}
-            aria-label="Day"
-            className={() => navItem(isTodayPath(location.pathname, today))}
-          >
-            <span className="material-symbols-outlined text-[20px]" aria-hidden>
-              calendar_today
-            </span>
-            <span className="font-headline font-light tracking-tight">Day</span>
-          </NavLink>
-          <NavLink
-            to="/history"
-            aria-label="Chronicle"
-            className={() => navItem(location.pathname === "/history")}
-          >
-            <span className="material-symbols-outlined text-[20px]" aria-hidden>
-              history
-            </span>
-            <span className="font-headline font-light tracking-tight">
-              Chronicle
-            </span>
-          </NavLink>
-          <NavLink
-            to="/battle-plan"
-            aria-label="Battle Plan"
-            className={() => navItem(isBattlePlanPath(location.pathname))}
-          >
-            <span className="material-symbols-outlined text-[20px]" aria-hidden>
-              view_kanban
-            </span>
-            <span className="font-headline font-light tracking-tight">
-              Battle Plan
-            </span>
-          </NavLink>
-          {!multiUser && <NavLink
-            to="/assistant"
-            aria-label="Assistant"
-            className={() => navItem(location.pathname === "/assistant")}
-          >
-            <span className="material-symbols-outlined text-[20px]" aria-hidden>
-              auto_awesome
-            </span>
-            <span className="font-headline font-light tracking-tight">
-              Assistant
-            </span>
-          </NavLink>}
-        </nav>
-        <div className="mt-auto">
-          <div className="flex items-center gap-3">
-            <div className="flex h-8 w-8 items-center justify-center rounded-full bg-primary-container font-headline text-xs font-semibold text-on-primary-container">
-              TB
-            </div>
-            <div className="flex flex-col">
-              <span className="text-sm font-medium text-on-surface dark:text-dark-on-surface">
-                You
-              </span>
-              <span className="text-[10px] uppercase tracking-widest text-on-surface-variant/70 dark:text-dark-on-surface-variant">
-                Cloud
-              </span>
-            </div>
-          </div>
-        </div>
-      </aside>
-
-      <div className="min-h-screen pb-20 lg:ml-64 lg:pb-0">
-        <header data-app-header className="sticky top-0 z-50 flex h-20 w-full items-center justify-between bg-surface px-4 dark:bg-dark-background sm:px-8 lg:h-24 lg:px-12">
-          <div>
-            <h2 className="font-headline text-xl font-light tracking-tighter text-on-surface dark:text-dark-on-surface">
-              Timebox
-            </h2>
-          </div>
-          <div className="flex items-center gap-3 text-on-surface dark:text-dark-on-surface">
-            <NavLink
-              to="/settings"
-              aria-label="Settings"
-              className={({ isActive }) =>
-                [
-                  "flex min-h-11 items-center gap-2 rounded-full px-3 py-2 text-sm font-headline font-light tracking-tight transition-colors",
-                  isActive
-                    ? "bg-surface-container-low text-on-surface dark:bg-dark-surface-container dark:text-dark-on-surface"
-                    : "text-on-surface-variant hover:bg-surface-container-low hover:text-on-surface dark:text-dark-on-surface-variant dark:hover:bg-dark-surface-container dark:hover:text-dark-on-surface",
-                ].join(" ")
-              }
-            >
-              <span
-                className="material-symbols-outlined text-[20px]"
-                aria-hidden
-              >
-                settings
-              </span>
-              <span>Settings</span>
-            </NavLink>
-            <ThemeToggle />
-          </div>
-        </header>
-        <main
-          className={mainClassName ?? "w-full max-w-7xl px-4 py-12 sm:px-8 lg:px-12"}
-        >
-          {children}
-        </main>
-      </div>
-      <nav className="fixed inset-x-0 bottom-0 z-70 grid grid-cols-4 border-t border-outline-variant/20 bg-surface/95 px-2 py-2 backdrop-blur-xl dark:border-dark-outline-variant dark:bg-dark-background/95 lg:hidden">
-        <MobileNavLink to={todayHref} label="Day" icon="calendar_today" active={isTodayPath(location.pathname, today)} />
-        <MobileNavLink to="/history" label="Chronicle" icon="history" active={location.pathname === "/history"} />
-        <MobileNavLink to="/battle-plan" label="Battle Plan" icon="view_kanban" active={isBattlePlanPath(location.pathname)} />
-        {!multiUser && <MobileNavLink to="/assistant" label="Assistant" icon="auto_awesome" active={location.pathname === "/assistant"} />}
-      </nav>
+function ShortcutEditor({ shortcuts, close, save }: { shortcuts: Destination[]; close: () => void; save: (items: Destination[]) => void }) {
+  const [draft, setDraft] = useState(shortcuts)
+  const [error, setError] = useState(false)
+  const dialog = useRef<HTMLDialogElement>(null)
+  useEffect(() => { dialog.current?.showModal() }, [])
+  function move(index: number, offset: number) {
+    const next = [...draft]
+    next.splice(index + offset, 0, ...next.splice(index, 1))
+    setDraft(next)
+  }
+  function commit() {
+    try { localStorage.setItem(plannerKey(shortcutKey), JSON.stringify(draft.map(item => item.to))) }
+    catch { setError(true); return }
+    save(draft)
+    close()
+  }
+  return <dialog ref={dialog} aria-label="Edit shortcuts" onCancel={close}
+    className="m-auto max-h-[90dvh] w-[min(28rem,94vw)] rounded-2xl bg-surface px-5 text-sm text-on-surface backdrop:bg-black/50 dark:bg-dark-surface-container dark:text-dark-on-surface">
+    <h2 className="mt-5 text-xl font-medium">Edit shortcuts</h2>
+    <p className="my-3">Show these pages first in the sidebar and in the bottom bar on smaller screens.</p>
+    {draft.map((item, index) => <div key={item.to} className="flex items-center">
+      <span className="mr-auto">{item.label}</span>
+      <button className={iconButton} disabled={!index} aria-label={`Move ${item.label} up`} onClick={() => move(index, -1)}><Icon name="arrow_upward" /></button>
+      <button className={iconButton} disabled={index === draft.length - 1} aria-label={`Move ${item.label} down`} onClick={() => move(index, 1)}><Icon name="arrow_downward" /></button>
+      <button className={iconButton} aria-label={`Remove ${item.label}`} onClick={() => setDraft(draft.filter(row => row !== item))}><Icon name="remove" /></button>
+    </div>)}
+    <div className="mt-2 border-t border-outline-variant pt-2 dark:border-dark-outline-variant">
+      {destinations.filter(item => !draft.includes(item)).map(item => <button key={item.to} aria-label={`Add ${item.label}`} onClick={() => setDraft([...draft, item])}
+        className="flex min-h-11 w-full items-center justify-between pr-3 hover:underline">{item.label}<Icon name="add" /></button>)}
     </div>
-  );
+    <div className="sticky bottom-0 flex flex-wrap items-center justify-end gap-4 bg-surface py-3 dark:bg-dark-surface-container">
+      {error && <p role="alert">Allow browser storage to save shortcuts.</p>}
+      <button className="min-h-11" onClick={close}>Cancel</button>
+      <button className="min-h-11 rounded-lg bg-accent px-4 text-on-accent dark:bg-accent-dark dark:text-on-accent-dark" onClick={commit}>Save shortcuts</button>
+    </div>
+  </dialog>
 }
 
-function MobileNavLink({ to, label, icon, active }: { to: string; label: string; icon: string; active: boolean }) {
-  return (
-    <NavLink to={to} aria-label={`${label} mobile navigation`} className={`flex flex-col items-center gap-0.5 rounded-xl px-1 py-1 text-[10px] ${active ? "bg-surface-container-low text-on-surface dark:bg-dark-surface-container dark:text-dark-on-surface" : "text-on-surface-variant dark:text-dark-on-surface-variant"}`}>
-      <span className="material-symbols-outlined text-[20px]" aria-hidden>{icon}</span>
-      <span className="truncate">{label}</span>
-    </NavLink>
-  )
+export function Layout({ children, mainClassName }: { children: ReactNode; mainClassName?: string }) {
+  const { pathname, search } = useLocation()
+  const [today, setToday] = useState<string | null>(null)
+  const [shortcuts, setShortcuts] = useState(readShortcuts)
+  const [editing, setEditing] = useState(false)
+  const menu = useRef<HTMLDialogElement>(null)
+  useEffect(() => {
+    const repository = getActivityRepository()
+    void api.health().then(health => setToday(health.today)).catch(() => setToday(null))
+    return repository.subscribe(() => {
+      const snapshot = repository.getSnapshot().snapshot
+      if (snapshot) setToday(calendarIsoDateInTimeZone(new Date(repository.now()), snapshot.reporting_timezone))
+    })
+  }, [])
+  const subview = `${pathname}?view=${new URLSearchParams(search).get('view')}`
+  const selected = pathname.startsWith('/day/') ? '/' : destinations.find(item => item.to === subview)?.to ?? pathname
+  function link(item: Destination, mobile = false) {
+    const active = selected === item.to
+    return <Link key={item.to} to={item.to === '/' && today ? `/day/${today}` : item.to}
+      aria-label={mobile ? `${item.label} mobile navigation` : item.label} aria-current={active ? 'page' : undefined}
+      onClick={() => menu.current?.close()}
+      className={`flex min-h-11 items-center rounded-xl font-headline ${mobile ? 'grow flex-col justify-center gap-0.5 px-3 text-[10px] whitespace-nowrap' : 'gap-3 px-3 tracking-tight'} ${active ? 'bg-surface-container-low font-medium dark:bg-dark-surface-container-high' : 'text-on-surface-variant hover:bg-surface-container-low dark:text-dark-on-surface-variant dark:hover:bg-dark-surface-container-high'}`}>
+      <Icon name={item.icon} />{item.label}
+    </Link>
+  }
+  const directory = <nav aria-label="Pages" className="flex flex-col gap-1">
+    {shortcuts.map(item => link(item))}
+    {shortcuts.length > 0 && <hr className="my-2 border-outline-variant/50 dark:border-dark-outline-variant" />}
+    {destinations.filter(item => !shortcuts.includes(item)).map(item => link(item))}
+    <button className="mt-3 flex min-h-11 items-center gap-3 px-3 text-sm hover:underline" onClick={() => { menu.current?.close(); setEditing(true) }}><Icon name="tune" />Edit shortcuts</button>
+  </nav>
+  return <div className="min-h-screen bg-surface font-body text-on-surface selection:bg-primary-container selection:text-on-primary-container dark:bg-dark-background dark:text-dark-on-surface">
+    <aside className="fixed top-0 left-0 z-60 hidden h-screen w-64 overflow-y-auto bg-surface px-6 py-8 dark:bg-dark-background lg:block">
+      <h1 className="mb-8 px-3 font-headline text-lg font-medium tracking-widest uppercase">Timebox</h1>
+      {directory}
+    </aside>
+    <dialog ref={menu} aria-label="Navigation" className="m-auto max-h-[90dvh] w-80 rounded-2xl bg-surface p-4 text-on-surface backdrop:bg-black/50 dark:bg-dark-background dark:text-dark-on-surface">
+      <div className="flex items-center justify-between pl-3">Timebox<button aria-label="Close navigation" className={iconButton} onClick={() => menu.current?.close()}><Icon name="close" /></button></div>
+      {directory}
+    </dialog>
+    {editing && <ShortcutEditor shortcuts={shortcuts} save={setShortcuts} close={() => setEditing(false)} />}
+    <div className="min-h-screen pb-20 lg:ml-64 lg:pb-0">
+      <header data-app-header className="sticky top-0 z-50 flex h-20 w-full items-center bg-surface px-2 dark:bg-dark-background sm:gap-2 sm:px-8 lg:h-24 lg:px-12">
+        <button aria-label="Open navigation" className={`${iconButton} lg:hidden`} onClick={() => menu.current?.showModal()}><Icon name="menu" /></button>
+        <span className="mr-auto hidden font-headline text-xl font-light tracking-tighter sm:inline lg:hidden">Timebox</span>
+        <CurrentActivityControl />
+        <div className="ml-auto flex shrink-0 items-center sm:gap-2">
+          {!multiUser && <QuickTrackingControl />}
+          {!multiUser && <button className={iconButton} aria-label="Ask Assistant" title="Ask Assistant (Ctrl/⌘ K)" onClick={() => window.dispatchEvent(new Event('timebox:assistant-open'))}><Icon name="auto_awesome" /></button>}
+          <NavLink to="/settings" aria-label="Settings" className="flex min-h-11 min-w-11 items-center justify-center gap-2 rounded-full text-sm hover:bg-surface-container-low sm:px-3 dark:hover:bg-dark-surface-container"><Icon name="settings" /><span className="hidden sm:inline">Settings</span></NavLink>
+          <ThemeToggle />
+        </div>
+      </header>
+      <main className={mainClassName ?? 'w-full max-w-7xl px-4 py-12 sm:px-8 lg:px-12'}>{children}</main>
+    </div>
+    {shortcuts.length > 0 && <nav aria-label="Shortcuts" className="fixed inset-x-0 bottom-0 z-70 flex overflow-x-auto border-t border-outline-variant/20 bg-surface/95 p-2 backdrop-blur-xl dark:border-dark-outline-variant dark:bg-dark-background/95 lg:hidden">
+      {shortcuts.map(item => link(item, true))}
+    </nav>}
+  </div>
 }

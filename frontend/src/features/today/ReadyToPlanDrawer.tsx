@@ -6,11 +6,12 @@ import { useState } from 'react'
 import type { BattleTask } from '../../lib/api'
 import { ReadinessFailureNotice } from '../readiness/ReadinessFailureNotice'
 
-export function ReadyToPlanDrawer({ tasks, selectedTaskId, dragInstance, busyTaskId, onSelect }: {
+export function ReadyToPlanDrawer({ tasks, selectedTaskId, dragInstance, busyTaskId, disabled = false, onSelect }: {
   tasks: BattleTask[]
   selectedTaskId: number | null
   dragInstance: 'mobile' | 'desktop'
   busyTaskId: number | null
+  disabled?: boolean
   onSelect: (taskId: number | null) => void
 }) {
   const [query, setQuery] = useState('')
@@ -50,7 +51,7 @@ export function ReadyToPlanDrawer({ tasks, selectedTaskId, dragInstance, busyTas
               task={task}
               selected={task.id === selectedTaskId}
               dragInstance={dragInstance}
-              disabled={busyTaskId != null || pending}
+              disabled={disabled || busyTaskId != null || pending}
               pending={pending}
               onSelect={() => onSelect(task.id === selectedTaskId ? null : task.id)}
             />

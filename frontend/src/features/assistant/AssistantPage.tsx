@@ -1,13 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { Link, useSearchParams } from 'react-router-dom'
 import { Layout } from '../../components/Layout'
 import { ContextualHelp } from '../../components/ContextualHelp'
 import { fetchJson } from '../../lib/api/client'
 import './assistant.css'
 import { QuickFailures } from './QuickFailures'
-import { SavedTaskResults } from './SavedTaskResults'
-import { createTaskSubmissions } from './taskSubmissions'
-import { AssistantTranscript } from './AssistantTranscript'
+import { AssistantConversation } from './AssistantTranscript'
 import { ReviewCorrectionDialog } from './ReviewCorrectionDialog'
 import type { ReviewRow } from './reviewRows'
 import { ReviewDetailsDialog } from './ReviewDetailsDialog'
@@ -17,16 +15,22 @@ type Page = { items: Review[]; next_before: number | null; unchecked_count: numb
 const post = (body: unknown): RequestInit => ({ method: 'POST', body: JSON.stringify(body) })
 const message = (error: unknown) => error instanceof Error ? error.message : 'Could not connect. Please try again.'
 
-export function AssistantPage() {
-  const [submissions] = useState(createTaskSubmissions)
-  const [tab, setTab] = useState<'conversation' | 'review'>('conversation')
+export function AssistantPage({ conversation }: { conversation?: ReactNode } = {}) {
+  const [params, setParams] = useSearchParams()
+  const tab = params.get('view') === 'review' ? 'review' : 'conversation'
+  function select(review: boolean) {
+    const next = new URLSearchParams(params)
+    if (review) next.set('view', 'review')
+    else next.delete('view')
+    setParams(next)
+  }
   return <Layout><section className="assistant-page">
     <header><h1>Assistant</h1></header>
     <nav aria-label="Assistant sections" className="assistant-tabs">
-      <button aria-current={tab === 'conversation' ? 'page' : undefined} onClick={() => setTab('conversation')}>Conversation</button>
-      <button aria-current={tab === 'review' ? 'page' : undefined} onClick={() => setTab('review')}>Review</button>
+      <button aria-current={tab === 'conversation' ? 'page' : undefined} onClick={() => select(false)}>Conversation</button>
+      <button aria-current={tab === 'review' ? 'page' : undefined} onClick={() => select(true)}>Review</button>
     </nav>
-    <div hidden={tab !== 'conversation'}><AssistantTranscript submissions={submissions} savedTaskResults={<SavedTaskResults store={submissions} />} /></div>
+    <div hidden={tab !== 'conversation'}>{conversation ?? <AssistantConversation getScreen={() => ({ page: 'assistant' })} />}</div>
     {tab === 'review' && <Reviews />}
   </section></Layout>
 }

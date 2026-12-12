@@ -87,6 +87,7 @@ describe('BattlePlanPage', () => {
   let restoreGate: Promise<void> | null
   let readyGate: Promise<void> | null
   let activeListReads: number
+  let taskTimezone: string
 
   it.each([null, 7])('moves a task from project %s and persists the assignment after remount', async (source) => {
     activeTasks = [task({ project_id: source, project: source ? project : null })]
@@ -162,6 +163,7 @@ describe('BattlePlanPage', () => {
     restoreGate = null
     readyGate = null
     activeListReads = 0
+    taskTimezone = 'UTC'
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
       const method = init?.method ?? 'GET'
@@ -170,7 +172,7 @@ describe('BattlePlanPage', () => {
       if (url.endsWith('/task-types') && method === 'GET') return response([taskType])
       if (url.includes('/tasks?state=active')) {
         activeListReads += 1
-        return response({ items: activeTasks, timezone: 'UTC', server_now_iso: '2026-08-15T12:00:00Z' })
+        return response({ items: activeTasks, timezone: taskTimezone, server_now_iso: '2026-08-15T12:00:00Z' })
       }
       if (url.includes('/tasks?state=trash')) {
         return response({ items: trashTasks, timezone: 'UTC', server_now_iso: '2026-08-15T12:00:00Z' })
@@ -562,21 +564,23 @@ describe('BattlePlanPage', () => {
     const user = userEvent.setup()
     render(<MemoryRouter initialEntries={['/battle-plan']}><BattlePlanPage /></MemoryRouter>)
     await user.click(await screen.findByText('Draft launch brief'))
-    expect(screen.getByRole('checkbox', { name: 'Reminder' })).toBeEnabled()
-    await user.click(screen.getByRole('checkbox', { name: 'Reminder' }))
+    expect(screen.getByLabelText('Reminder time')).toBeDisabled()
     fireEvent.change(screen.getByLabelText('Reminder date'), { target: { value: '2099-09-19' } })
-    fireEvent.change(screen.getByLabelText('Reminder time'), { target: { value: '09:00' } })
-    await user.selectOptions(screen.getByLabelText('Deadline'), 'date')
-    fireEvent.change(screen.getByLabelText('Deadline date'), { target: { value: '2099-09-18' } })
+    expect(screen.getByLabelText('Deadline time')).toBeDisabled()
+    await user.click(within(screen.getByRole('group', { name: 'Deadline quick dates' })).getByRole('button', { name: 'Tomorrow' }))
+    expect(screen.getByLabelText('Deadline date')).toHaveValue('2026-08-16')
+    fireEvent.change(screen.getByLabelText('Deadline time'), { target: { value: '17:30' } })
     expect(screen.getByLabelText('Reminder date')).toHaveValue('2099-09-19')
     expect(screen.getByLabelText('Reminder time')).toHaveValue('09:00')
-    await user.selectOptions(screen.getByLabelText('Deadline'), 'none')
+    await user.click(screen.getByRole('button', { name: 'Remove time' }))
+    expect(screen.getByLabelText('Deadline date')).toHaveValue('2026-08-16')
+    await user.click(screen.getByRole('button', { name: 'Clear deadline' }))
     expect(screen.getByLabelText('Reminder date')).toHaveValue('2099-09-19')
     expect(screen.getByLabelText('Reminder time')).toHaveValue('09:00')
     await user.click(screen.getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(globalThis.fetch).toHaveBeenCalledWith(
       expect.stringMatching(/\/tasks\/11$/),
-      expect.objectContaining({ method: 'PATCH', body: expect.stringContaining('"reminder_at":"2099-09-19') }),
+      expect.objectContaining({ method: 'PATCH', body: expect.stringContaining('"deadline_date":null,"deadline_at":null,"reminder_at":"2099-09-19T09:00:00.000Z"') }),
     ))
   })
 
@@ -592,12 +596,28 @@ describe('BattlePlanPage', () => {
       expect.objectContaining({ method: 'PATCH', body: expect.stringContaining('"reminder_at":"2000-01-01T12:00:42Z"') }),
     ))
     await user.click(await screen.findByText('Draft launch brief edited'))
-    expect(screen.getByLabelText('Reminder')).not.toBeChecked()
-    await user.click(screen.getByLabelText('Reminder'))
+    expect(screen.getByLabelText('Reminder date')).toHaveValue('')
+    expect(screen.getByLabelText('Reminder time')).toBeDisabled()
     fireEvent.change(screen.getByLabelText('Reminder date'), { target: { value: '2001-01-01' } })
     fireEvent.change(screen.getByLabelText('Reminder time'), { target: { value: '09:00' } })
     expect(screen.getByRole('alert')).toHaveTextContent('Reminder must be in the future')
     expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled()
+  })
+
+  it('keeps the deadline time on a new date and converts it using the Reporting Time Zone', async () => {
+    taskTimezone = 'Asia/Singapore'
+    activeTasks = [task({ deadline_date: null, deadline_at: '2099-09-20T13:45:31Z', reminder_at: '2099-09-20T12:00:42Z' })]
+    const user = userEvent.setup()
+    render(<MemoryRouter initialEntries={['/battle-plan']}><BattlePlanPage /></MemoryRouter>)
+    await user.click(await screen.findByText('Draft launch brief'))
+    expect(screen.getByLabelText('Deadline time')).toHaveValue('21:45')
+    await user.click(within(screen.getByRole('group', { name: 'Deadline quick dates' })).getByRole('button', { name: 'Next week' }))
+    expect(screen.getByLabelText('Deadline date')).toHaveValue('2026-08-22')
+    expect(screen.getByLabelText('Deadline time')).toHaveValue('21:45')
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(activeTasks[0]).toMatchObject({
+      deadline_date: null, deadline_at: '2026-08-22T13:45:00.000Z', reminder_at: '2099-09-20T12:00:42Z',
+    }))
   })
 
   it('keeps task edits local until Save and commits the full task draft', async () => {

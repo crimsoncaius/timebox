@@ -134,6 +134,83 @@ describe('TaskTypesPage', () => {
     expect(deletes[0]).toContain('clear_task_references=true')
   })
 
+  it.each([
+    { blocks: 0, migrate: false, action: 'Delete type and goals', params: { delete_goals: 'true' } },
+    { blocks: 0, migrate: true, action: 'Retarget goals and delete type', params: { migrate_goals_to: '52' } },
+    { blocks: 2, migrate: false, action: 'Delete type, time blocks and goals', params: { delete_goals: 'true', cascade_blocks: 'true' } },
+    { blocks: 2, migrate: true, action: 'Move blocks, retarget goals and delete type', params: { migrate_goals_to: '52', migrate_blocks_to: '52' } },
+  ])('resolves Time Goals and $blocks blocks with "$action"', async ({ blocks, migrate, action, params }) => {
+    const user = userEvent.setup()
+    const deletes: URL[] = []
+    const fallback = globalThis.fetch
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    globalThis.fetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), 'http://timebox.test')
+      if (url.pathname.endsWith('/task-types/51') && init?.method === 'DELETE') {
+        deletes.push(url)
+        return Promise.resolve(new Response(null, { status: 204 }))
+      }
+      if (url.pathname.endsWith('/task-types')) {
+        return Promise.resolve(jsonResponse([
+          ...(!deletes.length ? [{ id: 51, name: 'reading', usage_count: blocks, time_goal_usage_count: 2, created_at: '', updated_at: '' }] : []),
+          { id: 52, name: 'learning', created_at: '', updated_at: '' },
+        ]))
+      }
+      return fallback(input, init)
+    })
+    renderPage()
+    await user.click(await screen.findByRole('button', { name: 'Delete reading' }))
+    const dialog = screen.getByRole('dialog')
+    expect(dialog).toHaveTextContent('2 Time Goals')
+    expect(dialog).toHaveTextContent('active and ended goals')
+    expect(dialog).toHaveTextContent('Historical progress is recalculated using the new type')
+    expect(confirm).not.toHaveBeenCalled()
+    const button = within(dialog).getByRole('button', { name: new RegExp(action, 'i') })
+    if (migrate) {
+      expect(button).toBeDisabled()
+      await user.selectOptions(within(dialog).getByLabelText('Target task type'), '52')
+    }
+    await user.click(button)
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Delete reading' })).not.toBeInTheDocument())
+    expect(deletes).toHaveLength(1)
+    expect(Object.fromEntries(deletes[0].searchParams)).toEqual({ clear_task_references: 'true', ...params })
+  })
+
+  it.each([0, 1])('discloses a newly added Time Goal after a deletion with %s existing blocks is rejected', async blocks => {
+    const user = userEvent.setup()
+    const fallback = globalThis.fetch
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    let attempts = 0
+    globalThis.fetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), 'http://timebox.test')
+      if (url.pathname.endsWith('/task-types/51') && init?.method === 'DELETE') {
+        attempts += 1
+        expect(Object.fromEntries(url.searchParams)).toEqual(blocks ? {
+          cascade_blocks: 'true',
+          clear_task_references: 'true',
+        } : {})
+        return Promise.resolve(jsonResponse({
+          detail: "Delete or retarget this Task Type's Time Goals before deleting the Task Type",
+        }, 422))
+      }
+      if (url.pathname.endsWith('/task-types')) {
+        return Promise.resolve(jsonResponse([
+          { id: 51, name: 'reading', usage_count: blocks, time_goal_usage_count: attempts, created_at: '', updated_at: '' },
+        ]))
+      }
+      return fallback(input, init)
+    })
+    renderPage()
+    await user.click(await screen.findByRole('button', { name: 'Delete reading' }))
+    if (blocks) {
+      await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: /Delete type and all time blocks/ }))
+      expect(confirm).not.toHaveBeenCalled()
+    } else expect(confirm).toHaveBeenCalledOnce()
+    expect(await screen.findByRole('button', { name: /and goals/ })).toBeEnabled()
+    expect(screen.getByRole('dialog')).toHaveTextContent('1 Time Goal')
+    expect(attempts).toBe(1)
+  })
+
   it('keeps the Battle Plan lists and projects beside Task Types', async () => {
     renderPage()
 

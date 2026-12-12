@@ -2,26 +2,14 @@ import { useEffect, useRef, useState } from 'react'
 import type { TaskType } from '../lib/api'
 
 export function DeleteTaskTypeResolutionModal({
-  open,
-  taskTypeName,
-  blockUsageCount,
-  taskUsageCount,
-  archivedTaskUsageCount,
-  trashedTaskUsageCount,
-  seriesUsageCount,
+  taskType,
   migrateTargets,
   busy,
   onClose,
   onCascade,
   onMigrate,
 }: {
-  open: boolean
-  taskTypeName: string
-  blockUsageCount: number
-  taskUsageCount: number
-  archivedTaskUsageCount: number
-  trashedTaskUsageCount: number
-  seriesUsageCount: number
+  taskType: TaskType
   migrateTargets: TaskType[]
   busy: boolean
   onClose: () => void
@@ -32,20 +20,28 @@ export function DeleteTaskTypeResolutionModal({
   const [migrateToId, setMigrateToId] = useState<number | null>(null)
 
   useEffect(() => {
-    const el = dialogRef.current
-    if (!el) return
-    if (open) {
-      if (!el.open) el.showModal()
-    } else if (el.open) {
-      el.close()
-    }
-  }, [open])
+    if (!dialogRef.current?.open) dialogRef.current?.showModal()
+  }, [])
 
+  const {
+    name: taskTypeName,
+    usage_count: blockUsageCount = 0,
+    task_usage_count: taskUsageCount = 0,
+    archived_task_usage_count: archivedTaskUsageCount = 0,
+    trashed_task_usage_count: trashedTaskUsageCount = 0,
+    recurring_template_usage_count: seriesUsageCount = 0,
+    time_goal_usage_count: goalUsageCount = 0,
+  } = taskType
+  const hasBlocks = blockUsageCount > 0
+  const hasGoals = goalUsageCount > 0
   const selectedMigrateToId = migrateTargets.some((target) => target.id === migrateToId)
     ? migrateToId
-    : (migrateTargets[0]?.id ?? null)
+    : (hasGoals ? null : (migrateTargets[0]?.id ?? null))
   const canMigrate = selectedMigrateToId != null
-  const activeTaskUsageCount = taskUsageCount - archivedTaskUsageCount - trashedTaskUsageCount
+  const activeTaskUsageCount = taskType.active_task_usage_count ?? taskUsageCount - archivedTaskUsageCount - trashedTaskUsageCount
+  const migrateLabel = hasGoals
+    ? (hasBlocks ? 'Move blocks, retarget goals and delete type' : 'Retarget goals and delete type')
+    : 'Move blocks and delete type'
 
   return (
     <dialog
@@ -53,8 +49,8 @@ export function DeleteTaskTypeResolutionModal({
       aria-labelledby="delete-task-type-resolve-title"
       className="max-w-lg rounded-2xl border border-outline-variant/20 bg-surface-container-lowest p-0 text-on-surface shadow-xl backdrop:bg-black/40 dark:border-dark-outline-variant dark:bg-dark-surface-container-lowest dark:text-dark-on-surface"
       onCancel={(e) => {
-        if (busy) e.preventDefault()
-        else onClose()
+        e.preventDefault()
+        if (!busy) onClose()
       }}
     >
       <div className="border-b border-outline-variant/15 px-5 py-4 dark:border-dark-outline-variant/25">
@@ -67,10 +63,12 @@ export function DeleteTaskTypeResolutionModal({
             blockUsageCount > 0 && `${blockUsageCount} time block${blockUsageCount === 1 ? '' : 's'}`,
             taskUsageCount > 0 && `${activeTaskUsageCount} active task${activeTaskUsageCount === 1 ? '' : 's'}, ${archivedTaskUsageCount} archived task${archivedTaskUsageCount === 1 ? '' : 's'}, and ${trashedTaskUsageCount} trashed task${trashedTaskUsageCount === 1 ? '' : 's'}`,
             seriesUsageCount > 0 && `${seriesUsageCount} Recurring Task Series`,
+            hasGoals && `${goalUsageCount} Time Goal${goalUsageCount === 1 ? '' : 's'}`,
           ].filter(Boolean).join(' and ')}.
           {' '}Choose how to proceed. This cannot be undone.
           {taskUsageCount > 0 && ' All affected tasks will become Unset. Restoring archived or trashed tasks will not restore their type.'}
-          {blockUsageCount > 0 && ' Blocks are classified independently of tasks; only blocks using this type are affected.'}
+          {hasBlocks && ' Blocks are classified independently of tasks. Only blocks using this type are affected.'}
+          {hasGoals && ' The choice applies to active and ended goals.'}
         </p>
       </div>
       <div className="flex flex-col gap-3 px-5 py-4">
@@ -81,32 +79,31 @@ export function DeleteTaskTypeResolutionModal({
           onClick={() => onCascade()}
         >
           <span className="font-headline text-sm font-normal text-error dark:text-error">
-            {blockUsageCount > 0 ? 'Delete type and all time blocks' : 'Remove task type'}
+            {hasGoals
+              ? (hasBlocks ? 'Delete type, time blocks and goals' : 'Delete type and goals')
+              : (hasBlocks ? 'Delete type and all time blocks' : 'Remove task type')}
           </span>
           <span className="mt-1 block text-xs text-on-surface-variant dark:text-dark-on-surface-variant">
-            {blockUsageCount > 0 ? 'Permanently removes every planned or actual block that uses it. ' : ''}
+            {hasBlocks ? 'Permanently removes every Planned or Actual Block that uses this type. ' : ''}
+            {hasGoals ? 'Permanently removes these goals, including their targets and results. ' : ''}
             {taskUsageCount > 0 ? 'Tasks remain, with their task type cleared. ' : ''}
             {seriesUsageCount > 0 ? 'Recurring Task Series remain, with their task type cleared.' : ''}
           </span>
         </button>
 
-        {blockUsageCount > 0 ? <div
-          className={[
-            'rounded-xl border px-4 py-3',
-            canMigrate
-              ? 'border-outline-variant/20 bg-surface-container-low/50 dark:border-dark-outline-variant dark:bg-dark-surface-container/40'
-              : 'border-outline-variant/10 bg-surface-container-low/25 opacity-70 dark:border-dark-outline-variant/50 dark:bg-dark-surface-container/20',
-          ].join(' ')}
+        {(hasBlocks || hasGoals) && <div
+          className="rounded-xl border border-outline-variant/20 bg-surface-container-low/50 px-4 py-3 dark:border-dark-outline-variant dark:bg-dark-surface-container/40"
         >
           <span className="font-headline text-sm font-normal text-on-surface dark:text-dark-on-surface">
-            Move blocks to another type, then delete
+            Move references to another type
           </span>
           <p className="mt-1 font-body text-xs font-light text-on-surface-variant dark:text-dark-on-surface-variant">
-            All time blocks that use this type will point to the type you pick below.
+            {hasBlocks && 'Time blocks move to the selected type. '}
+            {hasGoals && 'Goals keep their targets and periods. Historical progress is recalculated using the new type. '}
             {taskUsageCount > 0 ? ' Tasks remain, with their task type cleared.' : ''}
             {seriesUsageCount > 0 ? ' Recurring Task Series remain, with their task type cleared.' : ''}
           </p>
-          {canMigrate ? (
+          {migrateTargets.length > 0 ? (
             <label className="mt-3 block font-body text-xs font-medium text-on-surface-variant dark:text-dark-on-surface-variant">
               <span className="sr-only">Target task type</span>
               <select
@@ -115,6 +112,7 @@ export function DeleteTaskTypeResolutionModal({
                 disabled={busy}
                 onChange={(ev) => setMigrateToId(Number(ev.target.value))}
               >
+                <option value="" disabled>Choose a Task Type</option>
                 {migrateTargets.map((t) => (
                   <option key={t.id} value={t.id}>
                     {t.name}
@@ -124,7 +122,7 @@ export function DeleteTaskTypeResolutionModal({
             </label>
           ) : (
             <p className="mt-3 font-body text-xs font-light text-on-surface-variant dark:text-dark-on-surface-variant">
-              Add another saved task type first if you want to move blocks instead of deleting them.
+              Add another Task Type to move these references.
             </p>
           )}
           <button
@@ -135,9 +133,9 @@ export function DeleteTaskTypeResolutionModal({
               if (selectedMigrateToId != null) onMigrate(selectedMigrateToId)
             }}
           >
-            Move blocks and delete type
+            {migrateLabel}
           </button>
-        </div> : null}
+        </div>}
       </div>
       <div className="flex justify-end gap-2 border-t border-outline-variant/15 px-5 py-3 dark:border-dark-outline-variant/25">
         <button

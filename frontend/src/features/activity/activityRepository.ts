@@ -2,6 +2,7 @@ import { plannerKey, plannerSession } from '../../lib/plannerSession'
 import { ApiHttpError, fetchJson } from '../../lib/api/client'
 import type { ActualBlock, TaskType } from '../../lib/api'
 import { errorMessage } from '../../lib/errors'
+import { quickTrackingKind, type QuickInterpretation } from './quickTracking'
 
 export interface ActivityPlan {
   task_title?: string | null
@@ -48,12 +49,16 @@ interface Command {
   effective: { mode: 'server_now' | 'instant' | 'range'; at?: string; end?: string }; target_id: number | null
   selection_snapshot?: boolean; task_id?: number | null; planned_block_id?: number | null; note?: string | null
   undo_operation_id?: string
+  quick_tracking_id?: string
   predecessor_id?: string; kind: 'start' | 'switch' | 'stop' | 'add' | 'edit' | 'delete' | 'check_in' | 'undo_switch'; check_in?: CheckInEvent; target_source?: string; target_start_at?: string; task_type_id?: number; name?: string | null
 }
-interface SwitchRestore { start: string; records: ActualBlock[]; provenance: Record<string, string> }
-export interface ActivitySwitchUndo { operationId: string; name: string; at: string; planChange?: boolean }
-function switchScope(snapshot: ActivitySnapshot, start: string) {
-  return JSON.stringify(snapshot.records.filter(r => !r.end_at || Date.parse(r.end_at) > Date.parse(start)).map(r => [
+interface SwitchRestore { start: string; end?: string; records: ActualBlock[]; provenance: Record<string, string> }
+export interface ActivitySwitchUndo { operationId: string; name: string; at: string; planChange?: boolean; quickLabel?: string }
+function affectedRecords(snapshot: ActivitySnapshot, start: string, end?: string) {
+  return snapshot.records.filter(row => (!end || Date.parse(row.start_at) < Date.parse(end)) && (!row.end_at || Date.parse(row.end_at) > Date.parse(start)))
+}
+function switchScope(snapshot: ActivitySnapshot, { start, end }: SwitchRestore) {
+  return JSON.stringify(affectedRecords(snapshot, start, end).map(r => [
     snapshot.provenance?.[r.id] ?? `baseline:${r.id}`, Date.parse(r.start_at), r.end_at ? Date.parse(r.end_at) : null,
     r.task_type_id, r.task_id ?? null, r.planned_block_id ?? null, r.name ?? null, r.note ?? null,
   ]))
@@ -167,10 +172,11 @@ export class ActivityRepository {
         const restore = this.journal.undoRestorations?.[command.operation_id]
         if (!restore) continue
         const from = instant(restore.start)
-        const boundaries = [...new Set([from, infinity, ...pieces.flatMap(p => [p.start, p.end]), ...restore.records.flatMap(r => [instant(r.start_at), r.end_at ? instant(r.end_at) : infinity])])].sort((a, b) => a < b ? -1 : a > b ? 1 : 0)
+        const until = restore.end ? instant(restore.end) : infinity
+        const boundaries = [...new Set([from, until, infinity, ...pieces.flatMap(p => [p.start, p.end]), ...restore.records.flatMap(r => [instant(r.start_at), r.end_at ? instant(r.end_at) : infinity])])].sort((a, b) => a < b ? -1 : a > b ? 1 : 0)
         pieces = boundaries.slice(0, -1).flatMap((a, i): Piece[] => {
           const old = pieces.find(p => p.start <= a && p.end > a)
-          if (a >= from && (!old || compare(order, old.order) > 0)) return [{ start: a, end: boundaries[i + 1], order,
+          if (a >= from && a < until && (!old || compare(order, old.order) > 0)) return [{ start: a, end: boundaries[i + 1], order,
             row: restore.records.find(r => instant(r.start_at) <= a && (!r.end_at || instant(r.end_at) > a)) ?? null }]
           return old ? [{ ...old, start: a, end: boundaries[i + 1] }] : []
         })
@@ -430,10 +436,7 @@ export class ActivityRepository {
         this.switchUndo = null
         onOperation?.(command.operation_id)
         if ((kind === 'switch' && projected.switch_history_ready) || (kind === 'start' && timing?.at != null && projected.start_history_ready)) {
-          const start = new Date(Math.min(Date.parse(command.effective.at!), ...projected.records.filter(r => !r.end_at || Date.parse(r.end_at) > Date.parse(command.effective.at!)).map(r => Date.parse(r.start_at)))).toISOString()
-          const restore = { start, records: projected.records.filter(r => !r.end_at || Date.parse(r.end_at) > Date.parse(start)), provenance: projected.provenance ?? {} }
-          this.switchUndo = { operationId: command.operation_id, name: name || projected.task_types?.find(t => t.id === taskTypeId)?.name || 'activity', at: command.effective.at!, restore, fingerprint: switchScope(this.project()!, start) }
-          this.switchListeners.forEach(listener => listener(this.switchUndo!))
+          this.offerUndo(this.prepareUndo(projected, command, name || projected.task_types?.find(type => type.id === taskTypeId)?.name || 'activity'))
         }
         saved = true
         this.publish()
@@ -441,6 +444,73 @@ export class ActivityRepository {
     } catch (error) { this.publish(errorMessage(error, 'Could not save activity')); return false }
     if (saved) void this.refresh()
     return saved
+  }
+  private prepareUndo(before: ActivitySnapshot, command: Command, name: string) {
+    const at = command.effective.at!
+    const from = command.target_start_at ?? at
+    const end = command.effective.end
+    const records = affectedRecords(before, from, end)
+    const start = records.reduce((first, row) => Date.parse(row.start_at) < Date.parse(first) ? row.start_at : first, from)
+    const restore = { start, end, records, provenance: before.provenance ?? {} }
+    return { operationId: command.operation_id, name, at, restore, fingerprint: switchScope(this.project()!, restore) }
+  }
+  private offerUndo(undo: NonNullable<ActivityRepository['switchUndo']>) {
+    this.switchUndo = undo
+    this.switchListeners.forEach(listener => listener(undo))
+  }
+  async quickTrack(message: string) {
+    if (!this.state.snapshot) await this.refresh()
+    const observed = this.state.snapshot
+    if (!observed?.offline_ready) throw new Error('Connect to initialize Activity Tracking.')
+    const current = observed.current
+    const requestId = crypto.randomUUID()
+    const result = await fetchJson<QuickInterpretation>('/assistant/quick-tracking', { method: 'POST', body: JSON.stringify({
+      request_id: requestId, source: 'app', message, reference_at: new Date(this.now()).toISOString(),
+      current: current && { task_type_id: current.task_type_id, name: current.name },
+    }) })
+    if (result.request_id !== requestId) throw new Error('Unexpected tracking response. Try again.')
+    const change = await this.exclusive(async () => {
+      if (this.storageError) throw new Error(this.storageError)
+      this.journal = this.readJournal()
+      const snapshot = this.project()
+      if (this.journal.planNow || this.journal.planUndoPending || this.journal.outbox.some(item => item.effective.mode === 'server_now')) throw new Error('Sync pending changes before Quick Tracking.')
+      if (!snapshot?.offline_ready || !this.journal.calibration) throw new Error('Connect to initialize Activity Tracking.')
+      if (observed.reporting_timezone !== snapshot.reporting_timezone || JSON.stringify(observed.records) !== JSON.stringify(snapshot.records)) throw new Error('Activity changed. Check Day and try again.')
+      const action = Math.max(Math.floor(this.now()), this.journal.lastAction + 1)
+      const kind = quickTrackingKind(result, snapshot, action)
+      if (!kind) return null
+      const edit = kind === 'edit' ? snapshot.current : null
+      const predecessor = kind === 'add' || edit ? undefined : this.journal.outbox.findLast(item => ['start', 'switch', 'stop', 'undo_switch'].includes(item.kind))
+      const command: Command = {
+        operation_id: requestId, quick_tracking_id: requestId, device_id: this.journal.device, sequence: this.journal.sequence + 1,
+        calibration: this.journal.calibration, base_cursor: snapshot.cursor, kind, selection_snapshot: true,
+        action_at: new Date(Math.max(action, Date.parse(result.received_at))).toISOString(),
+        effective: { mode: edit || kind === 'add' ? 'range' : 'instant', at: result.effective_at!, end: result.effective_end ?? undefined },
+        task_type_id: result.task_type_id ?? undefined, task_id: result.task_id, name: result.block_name,
+        predecessor_id: predecessor?.operation_id, target_id: predecessor || kind === 'add' ? null : snapshot.current?.id ?? null,
+        ...(edit && { target_source: snapshot.provenance?.[edit.id] ?? `baseline:${edit.id}`, target_start_at: edit.start_at, note: edit.note, planned_block_id: edit.planned_block_id }),
+      }
+      this.save({ ...this.journal, sequence: command.sequence, lastAction: Date.parse(command.action_at), outbox: [...this.journal.outbox, command] })
+      this.switchUndo = null
+      this.publish()
+      const name = result.block_name || result.task?.title || snapshot.task_types?.find(type => type.id === result.task_type_id)?.name || 'activity'
+      const label = kind === 'stop' ? 'Stopped tracking' : edit ? 'Corrected activity start' : `${kind === 'add' ? 'Recorded' : 'Tracking'} ${name}`
+      return { command, undo: this.prepareUndo(snapshot, command, name), label }
+    })
+    if (!change) return result.action === 'stop' ? 'Nothing was being tracked at that time.' : 'Already tracking this activity.'
+    if (change.command.kind === 'start') this.startListeners.forEach(listener => listener())
+    await this.refresh()
+    const rejected = this.journal.rejected
+    if ((Array.isArray(rejected) ? rejected : [rejected]).some(item => item?.operation_id === requestId)) throw new Error('This change could not sync. Check Day before trying again.')
+    if (this.journal.snapshot?.operation_outcomes?.[requestId]?.outcome === 'superseded') throw new Error('Newer activity changed this time. Check Assistant Review.')
+    const latest = this.state.snapshot
+    if (this.journal.sequence === change.command.sequence && latest && switchScope(latest, change.undo.restore) === change.undo.fingerprint) {
+      const pending = this.journal.outbox.some(item => item.operation_id === requestId)
+      this.offerUndo({ ...change.undo, quickLabel: pending ? `${change.label} · Pending sync` : change.label })
+    } else {
+      return 'Activity changed after this command. Check Assistant Review before trying again.'
+    }
+    return null
   }
   async undoSwitch(operationId: string) {
     if (operationId.startsWith('plan:')) {
@@ -457,7 +527,7 @@ export class ActivityRepository {
       this.journal = this.readJournal()
       const opportunity = this.switchUndo
       const snapshot = this.project()
-      if (!opportunity || opportunity.operationId !== operationId || !snapshot || switchScope(snapshot, opportunity.restore.start) !== opportunity.fingerprint || snapshot.operation_outcomes?.[operationId]?.outcome === 'superseded') throw new ApiHttpError(409, 'The affected activity changed. Undo is no longer available.')
+      if (!opportunity || opportunity.operationId !== operationId || !snapshot || switchScope(snapshot, opportunity.restore) !== opportunity.fingerprint || snapshot.operation_outcomes?.[operationId]?.outcome === 'superseded') throw new ApiHttpError(409, 'The affected activity changed. Undo is no longer available.')
       const action = Math.max(this.now(), this.journal.lastAction + 1)
       const command: Command = { operation_id: crypto.randomUUID(), device_id: this.journal.device, sequence: this.journal.sequence + 1,
         action_at: new Date(action).toISOString(), calibration: this.journal.calibration!, base_cursor: this.journal.snapshot!.cursor,
@@ -480,12 +550,13 @@ export class ActivityRepository {
         const target = snapshot.records.find(r => r.id === targetId)
         if (options && !options.guard(snapshot)) throw new Error('The reviewed activity or Planned Block changed.')
         const runningEdit = options?.allowRunningEdit && kind === 'edit' && target && !target.end_at
-          && (patch.start_at ?? target.start_at) === target.start_at && patch.end_at == null
+          && snapshot.current?.id === targetId && patch.end_at == null
+        if (options?.allowRunningEdit && !runningEdit) throw new Error('The Current Activity changed. Open it again before editing.')
         if (kind !== 'add' && (!target || (!target.end_at && !runningEdit))) throw new Error('Select an ended Actual Block. Use Switch or Stop for the Current Activity.')
         const data = { ...target, ...patch }
         const start = kind === 'delete' ? target!.start_at : data.start_at
         const end = kind === 'delete' ? target!.end_at : data.end_at
-        if (!start || (runningEdit ? Date.parse(start) > this.now() : !end || !(Date.parse(start) < Date.parse(end)) || Date.parse(end) > this.now())) throw new Error('Choose a positive time range ending no later than now.')
+        if (!start || (runningEdit ? !(Date.parse(start) <= this.now()) : !end || !(Date.parse(start) < Date.parse(end)) || Date.parse(end) > this.now())) throw new Error('Choose a positive time range ending no later than now.')
         if (kind !== 'delete' && snapshot.records.some(r => r.id !== targetId && Date.parse(start) < Date.parse(r.end_at ?? '9999-01-01') && Date.parse(r.start_at) < (end ? Date.parse(end) : Infinity))) throw new Error('Activity overlaps recorded time. Adjust the other record first.')
         const action = Math.max(this.now(), this.journal.lastAction + 1)
         const localOrigin = this.journal.outbox.find(c => -c.sequence === targetId)

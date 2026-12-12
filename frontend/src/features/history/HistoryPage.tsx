@@ -24,18 +24,26 @@ export function HistoryPage() {
   const start = searchParams.get('start') ?? '', end = searchParams.get('end') ?? ''
   const isoDay = /^\d{4}-\d{2}-\d{2}$/
   const initialTrendRange = view === 'trends' && isoDay.test(start) && isoDay.test(end) && start <= end ? { start, end } : undefined
+  const date = searchParams.get('date') ?? ''
+  const month = isoDay.test(date) ? date.slice(0, 7) : undefined
   const selectView = (next: ChronicleView) =>
-    setSearchParams(next === 'trends' ? { view: 'trends' } : {}, { replace: true })
+    setSearchParams(current => {
+      const params = new URLSearchParams(current)
+      if (next === 'trends') params.set('view', next)
+      else params.delete('view')
+      params.delete('start')
+      params.delete('end')
+      return params
+    }, { replace: true })
   const [highlight, setHighlight] = useState<Highlight | null>(null)
   const [rows, setRows] = useState<ChronicleDay[]>([])
   const [applicationMonth, setApplicationMonth] = useState<CalendarMonth | null>(null)
-  const [viewMonth, setViewMonth] = useState<CalendarMonth | null>(null)
+  const viewMonth = useMemo(() => month ? calendarMonthFromIso(month) : null, [month])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
     let active = true
-    const month = viewMonth ? `${viewMonth.y}-${String(viewMonth.m).padStart(2, '0')}` : undefined
     void api.chronicleMonth(month).then((data) => {
       if (!active) return
       setRows(data.days)
@@ -48,17 +56,18 @@ export function HistoryPage() {
       setLoading(false)
     })
     return () => { active = false }
-  }, [viewMonth])
+  }, [month])
 
   const visibleMonth = viewMonth ?? applicationMonth
 
   const byDate = useMemo(() => daysByDate(rows), [rows])
 
-  const showMonth = useCallback((month: CalendarMonth | null) => {
-    setLoading(true)
+  const showMonth = useCallback((next: CalendarMonth | null) => {
+    const target = next ? `${next.y}-${String(next.m).padStart(2, '0')}` : undefined
+    if (target !== month) setLoading(true)
     setError(null)
-    setViewMonth(month)
-  }, [])
+    setSearchParams(target ? { date: `${target}-01` } : {}, { replace: true })
+  }, [month, setSearchParams])
 
   const onPrevMonth = useCallback(() => {
     if (!visibleMonth) return
@@ -109,8 +118,7 @@ export function HistoryPage() {
           const latest = Object.keys(days).sort().at(-1)
           if (!latest) return
           setHighlight({ name, days, range })
-          showMonth(calendarMonthFromIso(latest))
-          selectView('calendar')
+          setSearchParams({ date: latest }, { replace: true })
         }} />
       </div>
       {view === 'calendar' && <>

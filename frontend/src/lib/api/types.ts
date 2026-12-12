@@ -20,6 +20,50 @@ export interface TaskType {
   archived_task_usage_count?: number
   trashed_task_usage_count?: number
   recurring_template_usage_count?: number
+  time_goal_usage_count?: number
+}
+
+export type TimeGoalUnit = 'day' | 'week' | 'month'
+
+export type TimeGoalSettings = {
+  task_type_id: number
+  unit: TimeGoalUnit
+  interval: number
+  target_minutes: number
+}
+
+export type TimeGoal = TimeGoalSettings & {
+  id: number
+  task_type: string
+  start_date: string
+  end_date: string | null
+  next_target_minutes: number | null
+  next_target_date: string
+  period: {
+    start: string
+    end: string
+    target_minutes: number
+    duration_seconds: number
+    outcome: 'met' | 'missed' | 'in_progress' | 'excused' | 'upcoming'
+    blocks: {
+      id: number
+      task_type: string
+      name: string
+      start_at: string
+      end_at: string | null
+      credited_seconds: number
+    }[]
+  }
+  days: Record<string, number>
+}
+
+export type TimeGoalsWeek = {
+  today: string
+  week_start: string
+  earliest_week_start: string
+  timezone: string
+  captured_at: string
+  goals: TimeGoal[]
 }
 
 export type TaskStatus = 'open' | 'in_progress' | 'blocked' | 'completed'
@@ -287,6 +331,7 @@ export interface RecurringTemplate {
   end_date: string | null
   cycle_limit: number | null
   keep_unfinished_overdue?: boolean
+  track_as_habit?: boolean
   preplanning_mode?: 'none' | 'ready_to_plan' | 'planned_time'
   preplanning_schedule?: RecurringPreplanningSchedule | null
   urgency: PriorityLevel | null
@@ -295,7 +340,7 @@ export interface RecurringTemplate {
   ended_at: string | null
   created_at: string
   updated_at: string
-  checklist_items: Array<{ id: number; title: string; position: number }>
+  checklist_items: Array<{ id: number; title: string; position: number; track_as_habit?: boolean }>
   upcoming: RecurrenceWindow[]
   current_tasks: Array<{ id: number; title: string; deadline_date: string | null; overdue: boolean }>
   cadence: string
@@ -323,6 +368,8 @@ export type RecurringTemplateWrite = RecurrenceRuleWrite & {
   checklist_titles?: string[]
   confirm_backfill?: boolean
   keep_unfinished_overdue?: boolean
+  track_as_habit?: boolean
+  habit_checklist_item_ids?: number[]
   preplanning_mode?: 'none' | 'ready_to_plan' | 'planned_time'
   preplanning_schedule?: {
     slots: Array<{
@@ -359,4 +406,5 @@ export type TaskTypeMergePreview = {
   changes: { source_id: number; source_name: string; target_name: string; action: 'combine' | 'move' }[]
   task_count: number; completed_task_count: number; archived_task_count: number; trashed_task_count: number
   planned_block_count: number; actual_block_count: number; recurring_series_count: number
+  time_goal_count?: number
 }

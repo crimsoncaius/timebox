@@ -13,9 +13,11 @@ import { ReminderWatcher } from './components/ReminderWatcher'
 import { ReadinessProvider } from './features/readiness/ReadinessProvider'
 import { UndoFailureHost } from './components/UndoFailureHost'
 import { ActivitySwitchUndoHost } from './features/activity/ActivitySwitchUndoHost'
+import { AssistantHost } from './features/assistant/AssistantHost'
 
 const RecurringPage = lazy(() => import('./features/battle-plan/RecurringPage').then((module) => ({ default: module.RecurringPage })))
-const AssistantPage = lazy(() => import('./features/assistant/AssistantPage').then((module) => ({ default: module.AssistantPage })))
+const HabitsPage = lazy(() => import('./features/habits/HabitsPage').then(module => ({ default: module.HabitsPage })))
+const TimeGoalsPage = lazy(() => import('./features/time-goals/TimeGoalsPage').then(module => ({ default: module.TimeGoalsPage })))
 const PlanNowPrototype = lazy(() => import('./features/activity/PlanNowPrototype'))
 
 export function AppRoutes() {
@@ -34,7 +36,8 @@ export function AppRoutes() {
       <BrowserCheckInHost />
       <UndoFailureHost />
       <ActivitySwitchUndoHost />
-      <FocusHost><AppRouteContent /><ReminderWatcher /></FocusHost>
+      <ReminderWatcher />
+      <FocusHost><AppRouteContent />{!multiUser && <AssistantHost />}</FocusHost>
     </ReadinessProvider>
   )
 }
@@ -45,7 +48,9 @@ function AppRouteContent() {
         <Route path="/day/:date" element={<TodayPage />} />
         <Route path="/history" element={<HistoryPage />} />
         <Route path="/task-types" element={<TaskTypesPage />} />
-        {!multiUser && <Route path="/assistant" element={<Suspense fallback={<p role="status" className="p-8">Loading Assistant…</p>}><AssistantPage /></Suspense>} />}
+        <Route path="/habits" element={<Suspense fallback={<p className="p-8">Loading Habits…</p>}><HabitsPage /></Suspense>} />
+        <Route path="/time-goals" element={<Suspense fallback={<p className="p-8">Loading Time Goals…</p>}><TimeGoalsPage /></Suspense>} />
+        {!multiUser && <Route path="/assistant" element={null} />}
         <Route path="/battle-plan" element={<BattlePlanRoute />} />
         <Route path="/settings" element={<SettingsPage />} />
         <Route path="*" element={<Navigate to="/" replace />} />

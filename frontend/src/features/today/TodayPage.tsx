@@ -14,6 +14,7 @@ import {
   PLANNED_LANE_DROP_ID,
   READY_TASK_DRAG_TYPE,
 } from '../../components/DayTimeline'
+import type { UntrackedGap } from '../../components/DayTimelineGaps'
 import { Layout } from '../../components/Layout'
 import { TimeBlockInspectorContent } from '../../components/TimeBlockInspectorContent'
 import { api, type BattleTask, type BlockDraftPlacement, type BlockLane, type DayRead, type TaskType } from '../../lib/api'
@@ -39,6 +40,8 @@ import { errorMessage } from '../../lib/errors'
 import { useInspectorDismiss } from './useInspectorDismiss'
 import { GoogleCalendar } from '../calendar/GoogleCalendar'
 import { multiUser } from '../../lib/plannerSession'
+import { PlanningDraftEditor, PlanningDraftList, PlanningTimeEntry } from './PlanningDrafts'
+import { commitPlanningSession, plannedOccupancy, type PlanningPlacement, type PlanningSession } from './planningSession'
 
 function formatDisplayDate(isoDate: string): string {
   const [y, m, d] = isoDate.split('-').map(Number)
@@ -78,7 +81,9 @@ export function TodayPage() {
   const [storedDay, storeDay] = useState<DayRead | null>(null)
   const activityRepository = useMemo(() => getActivityRepository(), [])
   const activityState = useSyncExternalStore(activityRepository.subscribe, activityRepository.getSnapshot)
-  const day = useMemo(() => date && activityState.snapshot ? activityDay(date, activityState.snapshot, storedDay, activityRepository.now()) : storedDay, [date, activityState.snapshot, storedDay, activityRepository])
+  const day = useMemo(() => date && activityState.snapshot
+    ? activityDay(date, activityState.snapshot, storedDay, activityRepository.now())
+    : storedDay?.date === date ? storedDay : null, [date, activityState.snapshot, storedDay, activityRepository])
   const [taskTypes, setTaskTypes] = useState<TaskType[]>([])
   const [storedBattleTasks, setBattleTasks] = useState<BattleTask[]>([])
   const battleTasks = readiness.projectTasks(storedBattleTasks)
@@ -87,6 +92,11 @@ export function TodayPage() {
     setBattleTasks(items)
   }, [readiness])
   const [planningTaskId, setPlanningTaskId] = useState<number | null>(null)
+  const [planSession, setPlanSession] = useState<PlanningSession | null>(null)
+  const [editingPlanTaskId, setEditingPlanTaskId] = useState<number | null>(null)
+  const [readyTasksError, setReadyTasksError] = useState<string | null>(null)
+  const planMode = planSession != null
+  const planSaving = planSession?.saving ?? false
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const { notice, offer, dismiss } = useUndoNotice()
@@ -111,7 +121,7 @@ export function TodayPage() {
   )
   const [selectedBlockRef, setSelectedBlockRef] = useState<{ id: number; lane: BlockLane } | null>(null)
   const selectedBlockId = selectedBlockRef?.id ?? null
-  const [draft, setDraft] = useState<BlockDraftPlacement | null>(null)
+  const [draft, setDraft] = useState<(BlockDraftPlacement & Partial<Pick<UntrackedGap, 'start_at' | 'end_at'>>) | null>(null)
   const [inspectorDirty, setInspectorDirty] = useState(false)
   const [inspectorBusy, setInspectorBusy] = useState(false)
   const [inspectorIsRail, setInspectorIsRail] = useState(() => window.matchMedia?.('(min-width: 1280px)').matches ?? true)
@@ -124,6 +134,7 @@ export function TodayPage() {
   }, [])
   const [blockDragActive, setBlockDragActive] = useState(false)
   const timelineRef = useRef<HTMLDivElement>(null)
+  const inspectorRef = useRef<HTMLElement>(null)
   const resetTimelineZoom = () => {
     const restoreCentre = captureTimelineCentre(timelineRef.current)
     setTimelineZoom(1)
@@ -132,22 +143,23 @@ export function TodayPage() {
   const [scrollToNowRequest, setScrollToNowRequest] = useState(0)
   const draftCommitInFlightRef = useRef(false)
   const planningTaskInFlightRef = useRef(false)
+  const planningAttempt = useRef(0)
   const [planningTaskBusyId, setPlanningTaskBusyId] = useState<number | null>(null)
   const [readyTaskDragging, setReadyTaskDragging] = useState(false)
   const [readyDropCandidate, setReadyDropCandidate] = useState<{ taskId: number; start: number } | null>(null)
   const readyDropPreview = useMemo(() => {
     if (!day || !readyDropCandidate) return null
     const range = DAY_MINUTE_RANGE
-    const occupied = day.time_blocks.filter(b => b.lane === 'planned')
+    const occupied = plannedOccupancy(day, planSession?.placements ?? [])
     const start = nearestBlockStart(draft?.lane === 'planned' ? [...occupied, draft] : occupied,
       readyDropCandidate.start, SLOT_MINUTES, range.start, range.end)
     return { taskId: readyDropCandidate.taskId, start }
-  }, [day, draft, readyDropCandidate])
+  }, [day, draft, planSession?.placements, readyDropCandidate])
   const readyDropPreviewRef = useRef(readyDropPreview)
   useLayoutEffect(() => { readyDropPreviewRef.current = readyDropPreview }, [readyDropPreview])
 
   const [planningSaves, setPlanningSaves] = useState(0)
-  const planningActive = allBattleTasks.some((task) => task.id === planningTaskId && task.ready_to_plan)
+  const planningActive = planMode || allBattleTasks.some((task) => task.id === planningTaskId && task.ready_to_plan)
     || draft?.lane === 'planned'
     || (selectedBlockRef?.lane === 'planned' && inspectorDirty)
     || blockDragActive || readyTaskDragging || planningTaskBusyId != null || planningSaves > 0
@@ -166,6 +178,7 @@ export function TodayPage() {
   useLayoutEffect(() => {
     getFocusController().setPlanning(planningActive)
   }, [planningActive])
+  useLayoutEffect(() => () => getFocusController().setPlanning(false), [])
 
   const load = useCallback(async () => {
     if (!date) return
@@ -176,12 +189,14 @@ export function TodayPage() {
       const [d, tt, battle] = await Promise.all([
         api.getDay(date),
         api.listTaskTypes(),
-        api.listBattleTasks('active', date).catch(() => null),
+        api.listBattleTasks('active', date).then(reply => ({ items: reply.items, error: null }))
+          .catch(cause => ({ items: [], error: errorMessage(cause, 'Unable to load Ready to Plan tasks') })),
       ])
       if (request !== latestLoad.current || date !== currentDate.current) return
       setDay(d)
       setTaskTypes(tt)
-      ingestBattleTasks(battle?.items ?? [])
+      ingestBattleTasks(battle.items)
+      setReadyTasksError(battle.error)
     } catch (e) {
       if (request !== latestLoad.current || date !== currentDate.current) return
       setError(errorMessage(e, 'Failed to load day'))
@@ -233,7 +248,7 @@ export function TodayPage() {
 
 
   useEffect(() => {
-    if (!day) return
+    if (!day || planMode) return
     const requestedId = Number(searchParams.get('block'))
     if (!Number.isInteger(requestedId)) return
     const planned = day.time_blocks.find((block) => block.id === requestedId)
@@ -248,7 +263,7 @@ export function TodayPage() {
         behavior: 'smooth',
       })
     })
-  }, [day, searchParams])
+  }, [day, planMode, searchParams])
 
   const tryDiscardIfNeeded = useCallback(() => {
     if (inspectorBusy) return false
@@ -265,12 +280,15 @@ export function TodayPage() {
 
   const planReadyTaskAt = useCallback(
     async (taskId: number, startMinute: number, previewed = false) => {
-      if (!date || !day || planningTaskInFlightRef.current) return
+      if (!date || !day || planningTaskInFlightRef.current || planSaving) return
       const task = allBattleTasks.find((item) => item.id === taskId && item.ready_to_plan && readiness.isSchedulable(item.id))
-      if (!task) return
+      if (!task || planSession?.placements.some(item => item.task.id === taskId)) {
+        if (planSession) setError('That task is unavailable to plan.')
+        return
+      }
 
       const { start: visibleStart, end: visibleEnd } = DAY_MINUTE_RANGE
-      const saved = day.time_blocks.filter(block => block.lane === 'planned')
+      const saved = plannedOccupancy(day, planSession?.placements ?? [])
       const occupied = draft?.lane === 'planned' ? [...saved, draft] : saved
       const start = previewed ? startMinute
         : nearestBlockStart(occupied, startMinute, SLOT_MINUTES, visibleStart, visibleEnd)
@@ -279,6 +297,17 @@ export function TodayPage() {
       if (!blockRangeAvailable(occupied, start, end, visibleStart, visibleEnd)) {
         setError('That time is no longer available')
         void api.getDay(date).then(setDay).catch(() => {})
+        return
+      }
+
+      if (planSession) {
+        const placement = { date, task, start_minute: start, end_minute: end }
+        setPlanSession(current => current && { ...current, error: null, placements: [...current.placements, placement] })
+        setPlanningTaskId(null)
+        setError(null)
+        if (!previewed) requestAnimationFrame(() => {
+          timelineRef.current?.querySelector(`[data-planning-draft="${task.id}"]`)?.scrollIntoView({ block: 'nearest' })
+        })
         return
       }
 
@@ -314,7 +343,7 @@ export function TodayPage() {
           })),
         )
         const refreshed = await api.listBattleTasks('active', date).catch(() => null)
-        if (refreshed) {
+        if (refreshed && date === currentDate.current) {
           ingestBattleTasks(refreshed.items)
         }
       } catch (e) {
@@ -325,7 +354,7 @@ export function TodayPage() {
         setPlanningTaskBusyId(null)
       }
     },
-    [setDay, allBattleTasks, date, day, draft, ingestBattleTasks, readiness],
+    [setDay, allBattleTasks, date, day, draft, ingestBattleTasks, planSaving, planSession, readiness],
   )
 
   const onLaneSlotClick = useCallback(
@@ -336,6 +365,7 @@ export function TodayPage() {
         void planReadyTaskAt(planningTask.id, startMin)
         return
       }
+      if (planMode) return
       if (day) {
         if (lane === 'actual' && day.date > day.meta.today) {
           setError('Actual time cannot be recorded in the future')
@@ -360,7 +390,7 @@ export function TodayPage() {
       setSelectedBlockRef(null)
       requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-draft-block]')?.scrollIntoView({ block: 'nearest' }))
     },
-    [day, allBattleTasks, planReadyTaskAt, planningTaskId, tryDiscardIfNeeded],
+    [day, allBattleTasks, planMode, planReadyTaskAt, planningTaskId, tryDiscardIfNeeded],
   )
 
   const onReadyTaskDragPosition = useCallback((event: DragMoveEvent | DragOverEvent) => {
@@ -390,13 +420,32 @@ export function TodayPage() {
     if (!rect || position.current.x < rect.left || position.current.x > rect.right
       || position.current.y < rect.top || position.current.y > rect.bottom) return
     if (!preview || preview.taskId !== Number(source.data.taskId)) return
+    if (!tryDiscardIfNeeded()) return
     if (preview.start === null) { setError(NO_NEARBY_BLOCK_SPACE); return }
     void planReadyTaskAt(preview.taskId, preview.start, true)
-  }, [planReadyTaskAt])
+  }, [planReadyTaskAt, tryDiscardIfNeeded])
 
   const onDraftTimeChange = useCallback((startMin: number, endMin: number) => {
-    setDraft((d) => (d ? { ...d, start_minute: startMin, end_minute: endMin } : null))
+    setDraft(d => d && {
+      ...d, start_minute: startMin, end_minute: endMin,
+      start_at: startMin === d.start_minute ? d.start_at : undefined,
+      end_at: endMin === d.end_minute ? d.end_at : undefined,
+    })
   }, [])
+
+  const onLogGap = (gap: UntrackedGap) => {
+    if (!tryDiscardIfNeeded()) return
+    setError(null)
+    setInspectorDirty(false)
+    setSelectedBlockRef(null)
+    setDraft({ lane: 'actual', ...gap })
+    requestAnimationFrame(() => {
+      const inspector = inspectorRef.current
+      if (!inspector) return
+      inspector.focus({ preventScroll: true })
+      if (!inspectorIsRail) inspector.scrollIntoView({ block: 'center' })
+    })
+  }
 
   const selectReadyTask = useCallback((taskId: number | null) => {
     setPlanningTaskId(taskId)
@@ -421,7 +470,7 @@ export function TodayPage() {
         if (draft.lane === 'actual') {
           if (!day) return
           const repo = getActivityRepository()
-          if (!await repo.correct('add', null, { ...payload, task_id: draft.task_id ?? null, start_at: payload.start_at ?? zonedLocalDateTimeToIso(localDateTimeAtMinute(date, draft.start_minute), day.meta.timezone), end_at: payload.end_at ?? zonedLocalDateTimeToIso(localDateTimeAtMinute(date, draft.end_minute), day.meta.timezone) })) throw new Error(repo.state.error ?? 'Could not save correction')
+          if (!await repo.correct('add', null, { ...payload, task_id: draft.task_id ?? null, start_at: payload.start_at ?? draft.start_at ?? zonedLocalDateTimeToIso(localDateTimeAtMinute(date, draft.start_minute), day.meta.timezone), end_at: payload.end_at ?? draft.end_at ?? zonedLocalDateTimeToIso(localDateTimeAtMinute(date, draft.end_minute), day.meta.timezone) })) throw new Error(repo.state.error ?? 'Could not save correction')
           setDraft(null); setInspectorDirty(false); return
         }
         const next = await api.createBlock(date, {
@@ -627,6 +676,7 @@ export function TodayPage() {
 
   const onBlockClick = useCallback(
     (blockId: number, lane: BlockLane): boolean => {
+      if (planMode) return false
       if (lane === 'actual' && day?.actual_blocks.some(({ actual_block }) => actual_block.id === blockId && actual_block.end_at == null) && planningActive) return false
       if (!tryDiscardIfNeeded()) return false
       setDraft(null)
@@ -638,7 +688,7 @@ export function TodayPage() {
       setSelectedBlockRef({ id: blockId, lane })
       return true
     },
-    [day, planningActive, tryDiscardIfNeeded],
+    [day, planMode, planningActive, tryDiscardIfNeeded],
   )
 
   if (!date) {
@@ -668,12 +718,94 @@ export function TodayPage() {
 
   const hasBlockLanding = searchParams.has('block')
   const pickDay = (iso: string) => {
+    if (planSaving) return
     if (iso === day.date) {
       if (iso === day.meta.today) setScrollToNowRequest((n) => n + 1)
       return
     }
     if (!tryDiscardIfNeeded()) return
     navigate(`/day/${iso}`)
+  }
+
+  const beginPlanning = () => {
+    if (!tryDiscardIfNeeded() || planningTaskInFlightRef.current || planningSaves > 0 || blockDragActive || readyTaskDragging) return
+    setDraft(null)
+    setSelectedBlockRef(null)
+    setInspectorDirty(false)
+    setPlanningTaskId(null)
+    setEditingPlanTaskId(null)
+    setError(null)
+    setPlanSession({ placements: [], saving: false, error: null })
+  }
+
+  const cancelPlanning = () => {
+    if (planningTaskInFlightRef.current) return
+    planningAttempt.current += 1
+    setPlanSession(null)
+    setEditingPlanTaskId(null)
+    setPlanningTaskId(null)
+    setError(null)
+  }
+
+  const savePlanning = async () => {
+    if (!planSession?.placements.length || planningTaskInFlightRef.current) return
+    const unavailable = planSession.placements.find(({ task }) => !readiness.isSchedulable(task.id))
+    if (unavailable) {
+      setPlanSession({ ...planSession, error: `${unavailable.task.title} is unavailable to plan. Remove its draft or make the task Ready to Plan.` })
+      return
+    }
+    const attempt = ++planningAttempt.current
+    planningTaskInFlightRef.current = true
+    setPlanSession({ ...planSession, saving: true, error: null })
+    setError(null)
+    try {
+      const { days } = await commitPlanningSession(planSession.placements)
+      for (const updated of days) setDay(updated)
+      readiness.observeTasks(planSession.placements.map(({ task }) => ({ ...readiness.projectTask(task), ready_to_plan: false })))
+      setPlanSession(null)
+      setPlanningTaskId(null)
+      const count = planSession.placements.length
+      setDayNotice(`${count} ${count === 1 ? 'plan' : 'plans'} saved`)
+      const shownDate = currentDate.current
+      const queueLoad = latestLoad.current
+      if (shownDate) {
+        void api.listBattleTasks('active', shownDate).then(reply => {
+          if (currentDate.current !== shownDate || latestLoad.current !== queueLoad) return
+          ingestBattleTasks(reply.items)
+          setReadyTasksError(null)
+        }).catch(() => {})
+      }
+    } catch (cause) {
+      setPlanSession({ ...planSession, saving: false, error: errorMessage(cause, 'Could not save planning drafts') })
+      if (currentDate.current) void api.getDay(currentDate.current).then(updated => {
+        if (planningAttempt.current === attempt) setDay(updated)
+      }).catch(() => {})
+    } finally {
+      planningTaskInFlightRef.current = false
+    }
+  }
+
+  const editPlanningDraft = (placement: PlanningPlacement) => {
+    if (planSaving) return
+    setEditingPlanTaskId(placement.task.id)
+    if (placement.date !== date) pickDay(placement.date)
+  }
+
+  const updatePlanningDraft = (placement: PlanningPlacement, start: number, end: number) => {
+    const { start: dayStart, end: dayEnd } = DAY_MINUTE_RANGE
+    const occupied = plannedOccupancy(day, planSession?.placements ?? [], placement.task.id)
+    if (!blockRangeAvailable(occupied, start, end, dayStart, dayEnd, 1)) return 'That time overlaps another plan.'
+    setPlanSession(current => current && { ...current, error: null, placements: current.placements.map(item => (
+      item.task.id === placement.task.id ? { ...item, start_minute: start, end_minute: end } : item
+    )) })
+    setError(null)
+    return null
+  }
+
+  const removePlanningDraft = (taskId: number) => {
+    setPlanSession(current => current && { ...current, error: null, placements: current.placements.filter(item => item.task.id !== taskId) })
+    setEditingPlanTaskId(null)
+    setError(null)
   }
 
   const inspectorSharedProps = {
@@ -709,8 +841,10 @@ export function TodayPage() {
   }
 
   const inspectorOpen = selectedBlock != null || draft != null
-  const readyTasks = allBattleTasks.filter((task) => task.ready_to_plan)
+  const readyTasks = allBattleTasks.filter(task => task.ready_to_plan && !planSession?.placements.some(item => item.task.id === task.id))
   const planningTask = readyTasks.find((task) => task.id === planningTaskId) ?? null
+  const dayPlanningDrafts = planSession?.placements.filter(placement => placement.date === day.date) ?? []
+  const editingPlanningDraft = dayPlanningDrafts.find(placement => placement.task.id === editingPlanTaskId)
 
   return (
     <Layout mainClassName="w-full max-w-none bg-transparent px-6 py-6 lg:px-8 xl:px-10 dark:bg-dark-surface">
@@ -738,6 +872,7 @@ export function TodayPage() {
                   type="button"
                   className="min-h-11 min-w-11 rounded-full border border-outline-variant/15 px-3 font-headline text-sm text-on-surface transition-colors hover:bg-surface-container-high dark:border-dark-outline-variant dark:text-dark-on-surface dark:hover:bg-dark-surface-container-high"
                   aria-label="Previous day"
+                  disabled={planSaving}
                   onClick={() => pickDay(addDaysIso(day.date, -1))}
                 >
                   ←<span className="hidden sm:inline"> Prev</span>
@@ -752,20 +887,36 @@ export function TodayPage() {
                   type="button"
                   className="min-h-11 min-w-11 rounded-full border border-outline-variant/15 px-3 font-headline text-sm text-on-surface transition-colors hover:bg-surface-container-high dark:border-dark-outline-variant dark:text-dark-on-surface dark:hover:bg-dark-surface-container-high"
                   aria-label="Next day"
+                  disabled={planSaving}
                   onClick={() => pickDay(addDaysIso(day.date, 1))}
                 >
                   <span className="hidden sm:inline">Next </span>→
                 </button>
-                <button type="button" className="min-h-11 rounded-full px-3 text-sm" onClick={() => pickDay(day.meta.today)}>Today</button>
+                <button type="button" disabled={planSaving} className="min-h-11 rounded-full px-3 text-sm disabled:opacity-50" onClick={() => pickDay(day.meta.today)}>Today</button>
             <button type="button" className="min-h-11 px-3 text-sm text-actual dark:text-actual-dark" onClick={() => {
               changeDayView('tracking', true)
               requestAnimationFrame(() => document.querySelector('[aria-label="Activity tracking"]')?.scrollIntoView({ block: 'center' }))
             }}>{activityState.snapshot?.current ? 'Tracking active' : 'Tracking'}</button>
             <button type="button" className="min-h-11 rounded-full border border-outline-variant/40 px-4 text-sm dark:border-dark-outline-variant" onClick={() => setViewOpen(true)}>View</button>
-            {taskTypes.length === 0 && <button type="button" className="min-h-11 rounded-full bg-primary px-3 text-sm text-on-primary" onClick={() => onLaneSlotClick('planned', 8 * 60, 8 * 60 + SLOT_MINUTES)}>Create plan</button>}
+            {!planMode && <button type="button" data-plan-mode-control disabled={inspectorBusy || planningTaskBusyId != null || planningSaves > 0 || blockDragActive || readyTaskDragging}
+              className="min-h-11 rounded-full border border-planned-border px-4 text-sm font-medium text-planned hover:bg-planned-surface disabled:opacity-50"
+              onClick={beginPlanning}>Plan mode</button>}
+            {!planMode && taskTypes.length === 0 && <button type="button" className="min-h-11 rounded-full bg-primary px-3 text-sm text-on-primary" onClick={() => onLaneSlotClick('planned', 8 * 60, 8 * 60 + SLOT_MINUTES)}>Create plan</button>}
 
               </div>
             </div>
+            {planSession && <section aria-label="Plan mode" className="mt-2 rounded-xl bg-surface-container-low px-3 py-2">
+              <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                <p role="status" className="text-sm text-on-surface-variant">{planSession.placements.length === 0 ? 'Choose a Ready to Plan task' : `${planSession.placements.length} ${planSession.placements.length === 1 ? 'draft' : 'drafts'}`}</p>
+                <div className="ml-auto flex items-center gap-2">
+                  <button type="button" disabled={planSaving} className="min-h-10 rounded-lg px-3 text-sm disabled:opacity-50" onClick={cancelPlanning}>Cancel planning</button>
+                  <button type="button" disabled={planSaving || !planSession.placements.length}
+                    className="min-h-10 rounded-lg bg-accent px-3 text-sm font-medium text-on-accent disabled:opacity-50 dark:bg-accent-dark dark:text-on-accent-dark"
+                    onClick={() => void savePlanning()}>{planSaving ? 'Saving plans…' : 'Save plan'}</button>
+                </div>
+              </div>
+              {planSession.error && <p role="alert" className="mt-1 text-sm text-error dark:text-error-container">{planSession.error}</p>}
+            </section>}
             <div aria-hidden="true" className="mt-2 grid grid-cols-[3rem_1fr_1fr] gap-x-1 text-center text-xs uppercase tracking-wide sm:grid-cols-[3.5rem_1fr_1fr] sm:gap-x-2">
               <span /><span className="text-planned">Planned</span><span className="text-actual">Actual</span>
             </div>
@@ -774,7 +925,7 @@ export function TodayPage() {
           {viewOpen && <DayViewOptions preferences={dayView} onChange={changeDayView} zoom={timelineZoom} onZoomChange={setTimelineZoom} onResetZoom={resetTimelineZoom} onClose={() => setViewOpen(false)} storageError={storageError} />}
 
           {!multiUser && <GoogleCalendar date={day.date} onChanged={() => { void load(); void activityRepository.refresh() }} />}
-          {taskTypes.length === 0 && (
+          {!planMode && taskTypes.length === 0 && (
             <div className="mb-6 rounded-xl border border-outline-variant/30 bg-surface-container-low/80 px-4 py-3 text-sm text-on-surface-variant">
               Choose a time in the Planned lane to create your first plan. A Task Type is optional.{' '}
               <button type="button" className="min-h-11 px-2 font-medium text-primary underline" onClick={() => onLaneSlotClick('planned', 8 * 60, 8 * 60 + SLOT_MINUTES)}>Create first plan</button>{' '}
@@ -799,17 +950,30 @@ export function TodayPage() {
               try { await recordActualAsPlanned(recordPreview.blockId, recordPreview.result) } catch { /* Error is shown by the page. */ }
             }} />}
 
+          {planMode && readyTasksError && <div role="alert" className="mb-3 flex flex-wrap items-center gap-2 text-sm text-error dark:text-error-container">
+            <span>{readyTasksError}</span>
+            <button type="button" disabled={planSaving} className="min-h-10 px-2 underline" onClick={() => void load()}>Retry tasks</button>
+          </div>}
+          {!!planSession?.placements.length && <PlanningDraftList placements={planSession.placements} saving={planSaving} onEdit={editPlanningDraft} />}
+          {editingPlanningDraft && <PlanningDraftEditor key={editingPlanningDraft.task.id} placement={editingPlanningDraft}
+            onClose={() => setEditingPlanTaskId(null)}
+            onApply={(start, end) => updatePlanningDraft(editingPlanningDraft, start, end)}
+            onRemove={() => removePlanningDraft(editingPlanningDraft.task.id)} />}
+
           <div className="mb-6 xl:hidden">
             <ReadyToPlanDrawer
               tasks={readyTasks}
               selectedTaskId={planningTaskId}
               dragInstance="mobile"
               busyTaskId={planningTaskBusyId}
+              disabled={planSaving}
               onSelect={selectReadyTask}
             />
           </div>
 
-          {planningTask ? (
+          {planningTask && planMode && !planSaving ? (
+            <PlanningTimeEntry key={planningTask.id} title={planningTask.title} onPlace={minute => onLaneSlotClick('planned', minute, minute + SLOT_MINUTES)} />
+          ) : planningTask && !planMode ? (
             <p className="mb-3 rounded-xl bg-primary/8 px-4 py-2.5 text-sm text-on-surface">
               <strong>{planningTask.title}</strong> is selected. Choose a time in the <strong>Planned</strong> lane.
             </p>
@@ -835,14 +999,18 @@ export function TodayPage() {
               onZoomChange={setTimelineZoom}
               ref={timelineRef}
               day={needsElapsedDayView(day) ? { ...day, actual_blocks: [] } : day}
-              readOnly={false}
+              readOnly={planSaving}
+              savedBlocksReadOnly={planMode}
+              planningDrafts={dayPlanningDrafts.map(({ task, start_minute, end_minute }) => ({ id: task.id, title: task.title, start_minute, end_minute }))}
+              onPlanningDraftClick={taskId => setEditingPlanTaskId(taskId)}
               draft={draft}
-              placementSelected={planningTaskId != null && !readyTaskDragging}
+              placementSelected={planningTask != null && !planSaving && !readyTaskDragging}
               placementPreview={readyDropPreview?.start != null ? { start: readyDropPreview.start, end: readyDropPreview.start + SLOT_MINUTES } : null}
               onPlacementError={setError}
               selectedBlockId={selectedBlockId}
               onLaneSlotClick={onLaneSlotClick}
               onDraftTimeChange={onDraftTimeChange}
+              onLogGap={planMode || blockDragActive || needsElapsedDayView(day) ? undefined : onLogGap}
               onPatchBlock={patchBlock}
               onBlockClick={onBlockClick}
               onBlockDragSessionChange={setBlockDragActive}
@@ -858,10 +1026,12 @@ export function TodayPage() {
           data-testid="day-inspector-rail"
         >
           <aside
+            ref={inspectorRef}
+            tabIndex={-1}
             role={inspectorIsRail ? 'complementary' : 'dialog'}
-            aria-label={inspectorIsRail ? 'Block details' : undefined}
+            aria-label={inspectorIsRail ? 'Block details' : draft?.lane === 'actual' ? 'New Actual Block' : selectedBlock?.lane === 'actual' ? 'Actual Block' : undefined}
             aria-modal={!inspectorIsRail && inspectorOpen ? true : undefined}
-            aria-labelledby={inspectorIsRail ? undefined : 'block-panel-title'}
+            aria-labelledby={inspectorIsRail || (draft?.lane ?? selectedBlock?.lane) === 'actual' ? undefined : 'block-panel-title'}
             data-inspector={inspectorIsRail ? 'rail' : 'sheet'}
             className={`w-full overflow-y-auto bg-surface-container-low xl:sticky xl:top-32 xl:mt-0 xl:max-h-[calc(100dvh-8.5rem)] dark:bg-dark-surface-container-low${blockDragActive ? ' pointer-events-none' : ''}`}
           >
@@ -871,6 +1041,7 @@ export function TodayPage() {
                 selectedTaskId={planningTaskId}
                 dragInstance="desktop"
                 busyTaskId={planningTaskBusyId}
+                disabled={planSaving}
                 onSelect={selectReadyTask}
               />
             ) : (

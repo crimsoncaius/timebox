@@ -1,22 +1,20 @@
-import { useEffect, useState, useSyncExternalStore } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { Link } from 'react-router-dom'
-import type { ActualBlock } from '../../lib/api'
+import { calendarIsoDateInTimeZone } from '../../lib/time'
 import { getActivityRepository, type ActivitySnapshot } from '../activity/activityRepository'
 import { actionProgress, appliedLine, clockLabel, deriveProposal, elapsedClock, type ProposalView, type TrackingProposal } from './trackingProposal'
-import { applyTrackingChange, localTarget } from './trackingChange'
+import { activitySource, applyTrackingChange, localTarget } from './trackingChange'
 import './proposals.css'
 
-type Status = 'pending' | 'applied' | 'dismissed'
+type Status = 'pending' | 'applied' | 'partial' | 'dismissed'
 /** How an applied card follows its record: by the journal operation that created it, or the record a stop ended. */
 type Follow = { operationId: string | null; source: string | null; id: number | null; stopped: boolean }
 
-const sourceOf = (snapshot: ActivitySnapshot, record: ActualBlock) => snapshot.provenance?.[record.id] ?? `baseline:${record.id}`
 function followed(snapshot: ActivitySnapshot | null, follow: Follow | null) {
   if (!snapshot || !follow) return null
   if (follow.operationId) return snapshot.records.find(r => snapshot.provenance?.[r.id] === follow.operationId) ?? null
-  return snapshot.records.find(r => sourceOf(snapshot, r) === follow.source) ?? snapshot.records.find(r => r.id === follow.id) ?? null
+  return snapshot.records.find(r => activitySource(snapshot, r) === follow.source) ?? snapshot.records.find(r => r.id === follow.id) ?? null
 }
-const dayOf = (at: number, zone: string) => new Intl.DateTimeFormat('en-CA', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(at))
 
 /**
  * A Tracking Proposal in the conversation (ADR 0014): live while pending, then Tracked, Stopped, Expired or Dismissed.
@@ -39,6 +37,7 @@ export function TrackingProposalCard({ proposal: p, zone: proposalZone, sourceSt
   const [applying, setApplying] = useState<ProposalView | null>(null)
   const [follow, setFollow] = useState<Follow | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const confirming = useRef(false)
   const expired = status === 'pending' && !applying && now >= p.expiresAt
   const pending = status === 'pending' && !expired
   const ready = sourceStatus === 'complete'
@@ -66,9 +65,10 @@ export function TrackingProposalCard({ proposal: p, zone: proposalZone, sourceSt
   const needsType = !view || view.action === 'Start' || view.action === 'Switch' || view.action === 'Record'
 
   async function confirm() {
-    if (!snapshot || !view || view.invalid || !pending || !ready || busy || repository.now() >= p.expiresAt || (needsType && typeId == null)) return
+    if (!snapshot || !view || view.invalid || !pending || !ready || busy || confirming.current || repository.now() >= p.expiresAt || (needsType && typeId == null)) return
     const running = snapshot.current
     const at = p.at == null ? undefined : new Date(p.at).toISOString()
+    confirming.current = true
     setApplying(view); setError(null)
     let operation: string | null = null
     try {
@@ -79,17 +79,22 @@ export function TrackingProposalCard({ proposal: p, zone: proposalZone, sourceSt
           : await repository.command(view.action === 'Start' ? 'start' : 'switch', typeId ?? undefined, p.blockName ?? undefined, false, undefined,
             view.action === 'Start' ? (at ? { at, targetId: null } : undefined) : { at, targetId: running?.id ?? null }, onOperation)
       if (!saved) { setError(repository.state.error ?? 'Could not apply this change.'); return }
+      if (saved === 'partial') {
+        setError(repository.state.error ?? 'Could not save the second interval.')
+        setStatus('partial')
+        return
+      }
       const observed = p.change?.target ? localTarget(snapshot, p.change.target) : running
       setFollow(operation ? { operationId: operation, source: null, id: null, stopped: false }
-        : { operationId: null, source: observed ? sourceOf(snapshot, observed) : null, id: observed?.id ?? null, stopped: view.action === 'Stop' })
+        : { operationId: null, source: observed ? activitySource(snapshot, observed) : null, id: observed?.id ?? null, stopped: view.action === 'Stop' })
       setAppliedAction(view.action)
       setStatus('applied')
-    } finally { setApplying(null) }
+    } finally { confirming.current = false; setApplying(null) }
   }
 
-  const appliedLabel = appliedAction === 'Delete' ? 'Deleted' : appliedAction === 'Edit' ? 'Edited'
+  const appliedLabel = appliedAction === 'Split' ? 'Split saved' : appliedAction === 'Delete' ? 'Deleted' : appliedAction === 'Edit' ? 'Edited'
     : appliedAction === 'Count toward plan' ? 'Linked' : appliedAction === 'Record' ? 'Recorded' : follow?.stopped ? 'Stopped' : 'Tracked'
-  const kicker = status === 'applied' ? appliedLabel : status === 'dismissed' ? 'Dismissed' : expired ? 'Expired'
+  const kicker = status === 'applied' ? appliedLabel : status === 'partial' ? 'Split partly saved' : status === 'dismissed' ? 'Dismissed' : expired ? 'Expired'
     : !view ? 'Tracking' : view.invalid ? `Can't ${view.action.toLowerCase()}` : view.action
   const title = view?.title ?? (p.stop ? 'Stop tracking' : p.taskTypes.length === 1 ? p.taskTypes[0].path : 'Choose an activity')
   const left = p.expiresAt - now
@@ -118,7 +123,11 @@ export function TrackingProposalCard({ proposal: p, zone: proposalZone, sourceSt
       : pending ? <p>Connect once to load Activity Tracking.</p>
       : status === 'applied' ? <>
         <p className="assistant-proposal-when">{appliedAction === 'Delete' ? 'Actual Block removed.' : appliedLine(record, !!follow?.stopped, now, zone)}</p>
-        {record ? <Link to={`/day/${dayOf(record.end_at == null ? now : Date.parse(record.start_at), zone)}`}>View in Day →</Link> : null}
+        {record ? <Link to={`/day/${calendarIsoDateInTimeZone(record.end_at == null ? new Date(now) : record.start_at, zone)}`}>View in Day →</Link> : null}
+      </>
+      : status === 'partial' ? <>
+        <p role="alert">The first interval was shortened. Check Day before recording the second interval. {error}</p>
+        <Link to={`/day/${calendarIsoDateInTimeZone(p.change!.target!.start, zone)}`}>View in Day →</Link>
       </>
       : <p className="assistant-proposal-when">{expired ? 'Expired · not applied' : 'Dismissed · not applied'}</p>}
   </section>

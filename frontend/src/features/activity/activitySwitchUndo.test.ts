@@ -7,6 +7,80 @@ const a = { id: 1, task_type_id: 1, task_type: type, task_id: null, task: null, 
 const b = { ...a, id: 2, name: 'B', start_at: '2026-09-10T11:00:00Z', end_at: null }
 const initial: ActivitySnapshot = { protocol: 'activity-online-v1', offline_ready: true, switch_history_ready: true, cursor: 1, server_at: '2026-09-10T14:00:00Z', reporting_timezone: 'UTC', current: b, records: [a, b], task_types: [type] }
 
+async function quickFixture(result: Record<string, unknown>, beforeReply?: () => Promise<void>) {
+  const repository = new ActivityRepository(localStorage, work => work())
+  const commands: Record<string, unknown>[] = []
+  const offers: ActivitySwitchUndo[] = []
+  repository.subscribeSwitch(offer => offers.push(offer))
+  vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
+    if (path.endsWith('/activity')) return Response.json(initial)
+    const body = JSON.parse(String(init?.body))
+    if (path.endsWith('/quick-tracking')) {
+      expect(body).toMatchObject({ source: 'app', current: { task_type_id: 1, name: 'B' } })
+      await beforeReply?.()
+      return Response.json({ request_id: body.request_id, action: 'track', task_type_id: 1, task_id: null,
+        block_name: 'B', received_at: body.reference_at, effective_at: '2026-09-10T12:00:00Z', timezone: 'UTC', ...result })
+    }
+    commands.push(body)
+    throw new Error('Offline')
+  }))
+  await repository.refresh()
+  return { repository, commands, offers }
+}
+
+it('queues the interpreted range with its receipt ID and preserves later activity on Undo', async () => {
+  const range = { effective_at: '2026-09-10T10:10:00Z', effective_end: '2026-09-10T10:40:00Z' }
+  const { repository, commands, offers } = await quickFixture(range)
+  await repository.quickTrack('Work from 10:10 to 10:40')
+  expect(commands[0]).toMatchObject({ operation_id: offers[0].operationId, quick_tracking_id: offers[0].operationId,
+    kind: 'add', selection_snapshot: true, target_id: null, effective: { mode: 'range', at: range.effective_at, end: range.effective_end } })
+  expect(repository.state.snapshot?.records).toHaveLength(3)
+  await repository.undoSwitch(offers[0].operationId)
+  expect(new ActivityRepository(localStorage, work => work()).state.snapshot?.records).toEqual([a, b])
+})
+
+it('preserves the linked fields when correcting the running start with an explicit time', async () => {
+  const { repository, commands, offers } = await quickFixture({ timing: 'extract' })
+  await repository.quickTrack('Started B at noon')
+  expect(commands[0]).toMatchObject({ kind: 'edit', target_id: b.id, target_start_at: b.start_at, note: b.note, target_source: 'baseline:2' })
+  expect(repository.state.snapshot?.current?.start_at).toBe('2026-09-10T12:00:00Z')
+  await repository.undoSwitch(offers[0].operationId)
+  expect(repository.state.snapshot?.current).toEqual(b)
+})
+
+it('does not repeat a current activity or overwrite occupied time', async () => {
+  const same = await quickFixture({})
+  expect(await same.repository.quickTrack('B')).toMatch(/Already tracking/)
+  expect(same.commands).toEqual([])
+  const overlap = await quickFixture({ effective_end: '2026-09-10T12:30:00Z' })
+  await expect(overlap.repository.quickTrack('B for 30 minutes')).rejects.toThrow(/overlaps/)
+  expect(overlap.commands).toEqual([])
+})
+
+it('does not offer Undo over a later edit received during Quick Tracking sync', async () => {
+  const { repository, offers } = await quickFixture({ timing: 'extract' }, async () => {
+    const current = { ...b, start_at: '2026-09-10T12:00:00Z', note: 'From another device' }
+    const changed = { ...initial, cursor: 3, current, records: [a, current] }
+    vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
+      if (path.endsWith('/activity')) return Response.json(changed)
+      const { operation_id } = JSON.parse(String(init?.body))
+      return Response.json({ ...changed, acknowledgement: { operation_id, outcome: 'applied' } })
+    }))
+  })
+  expect(await repository.quickTrack('Started B at noon')).toMatch(/Activity changed/)
+  expect(repository.state.snapshot?.current?.note).toBe('From another device')
+  expect(offers).toEqual([])
+})
+
+it('rejects an interpretation if another tab stopped tracking during the request', async () => {
+  const { repository, offers } = await quickFixture({ action: 'stop' }, async () => {
+    const other = new ActivityRepository(localStorage, work => work())
+    await other.command('stop')
+  })
+  await expect(repository.quickTrack('Stop')).rejects.toThrow(/Activity changed/)
+  expect(offers).toEqual([])
+})
+
 it('durably restores full records, metadata and gaps offline, including after restart', async () => {
   vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(initial))))
   const repository = new ActivityRepository(localStorage, work => work())

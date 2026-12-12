@@ -79,6 +79,15 @@ describe('HistoryPage', () => {
     expect(globalThis.fetch).toHaveBeenCalledWith(expect.stringContaining('/trends?period=custom&start=1980-02-20&end=1980-02-26'), expect.anything())
   })
 
+  it('keeps the month requested by an Assistant link after visiting Trends', async () => {
+    const user = userEvent.setup()
+    render(<MemoryRouter initialEntries={['/history?date=1980-01-17']}><HistoryPage /></MemoryRouter>)
+    expect(await screen.findByTestId('chronicle-month-heading')).toHaveTextContent('January 1980')
+    await user.click(screen.getByRole('tab', { name: 'Trends' }))
+    await user.click(screen.getByRole('tab', { name: 'Calendar' }))
+    expect(await screen.findByTestId('chronicle-month-heading')).toHaveTextContent('January 1980')
+  })
+
   it('uses the reporting month when the Chronicle has no activity', async () => {
     render(<MemoryRouter initialEntries={['/history']}><HistoryPage /></MemoryRouter>)
 

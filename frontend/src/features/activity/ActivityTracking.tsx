@@ -82,7 +82,7 @@ export function ActivityTracking({ taskTypes, onChanged, repository = getActivit
   const controls = <>
     {current ? <>
       <span className={focus ? "text-4xl font-semibold text-on-surface dark:text-dark-on-surface" : "max-w-64 truncate text-on-surface dark:text-dark-on-surface"}>{blockPrimaryIdentity(current)}</span>
-      {!focus && planNowAvailable && <button className="py-2 underline" disabled={disabled} onClick={() => { setEditingCurrent(true); setTypeId(String(current.task_type_id)); setName(current.name ?? ''); setTargetId(current.id); setSwitching(true) }}>Edit current activity</button>}
+      {!focus && planNowAvailable && <button className="py-2 underline" disabled={disabled} onClick={() => { setEditingCurrent(true); setTypeId(String(current.task_type_id)); setName(current.name ?? ''); setTargetId(current.id); setSwitching(true) }}>Adjust current plan</button>}
       {blockSecondaryIdentity(current) && <span className="text-sm">{blockSecondaryIdentity(current)}</span>}
       <div className={focus ? "text-2xl" : undefined}><span aria-label="Running time">{formatRunningTime(runningSeconds, focus)}</span><span className="block text-xs">Running Time</span>{planSeconds !== null && <span className="block text-sm text-planned dark:text-planned-dark">{planClock}</span>}</div>
       <button className="py-2" disabled={disabled} onClick={() => { setEditingCurrent(false); setTypeId(''); setName(''); setTargetId(current.id); setTiming(null); setTimingError(null); setSwitching(true) }}>Switch</button>
@@ -114,7 +114,7 @@ export function ActivityTracking({ taskTypes, onChanged, repository = getActivit
     {state.feedback ? <p role="status" className="text-right">{state.feedback}</p> : null}
     {planNowAvailable && (starting || switching) && !stopping && state.snapshot && <PlanNowEditor
       key={starting ? 'start' : editingCurrent ? 'adjust' : 'switch'} repository={repository} snapshot={state.snapshot} now={now}
-      title={starting ? 'Start tracking' : editingCurrent ? 'Edit current activity' : 'Switch activity'}
+      title={starting ? 'Start tracking' : editingCurrent ? 'Adjust current plan' : 'Switch activity'}
       typeId={typeId ? Number(typeId) : null} name={name} taskId={keepCurrent ? current?.task_id ?? null : null}
       keepCurrent={keepCurrent} selectionFields={selectionFields}
       onClose={() => { setStarting(null); setSwitching(false); setEditingCurrent(false) }}

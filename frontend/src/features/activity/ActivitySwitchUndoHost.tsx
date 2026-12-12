@@ -11,7 +11,9 @@ export function ActivitySwitchUndoHost() {
   const { notice, offer, dismiss } = useUndoNotice()
   const [error, setError] = useState('')
   useEffect(() => repository.subscribeSwitch(change => offer({ kind: 'switch', targetId: 0,
-    title: change.planChange ? 'plan change' : 'activity switch', label: `${change.planChange ? 'Planned' : 'Switched to'} ${change.name}`, ariaLabel: change.planChange ? 'Plan changed' : 'Activity switched',
+    title: change.quickLabel ? 'Quick Tracking' : change.planChange ? 'plan change' : 'activity switch',
+    label: change.quickLabel ?? `${change.planChange ? 'Planned' : 'Switched to'} ${change.name}`,
+    ariaLabel: change.quickLabel ? 'Quick Tracking saved' : change.planChange ? 'Plan changed' : 'Activity switched',
     undo: () => repository.undoSwitch(change.operationId),
   })), [repository, offer])
   useEffect(() => { dismiss() }, [location.key, dismiss])

@@ -78,14 +78,28 @@ describe('RecurringPage', () => {
         })
       }
       if (url.endsWith('/recurring-templates') && method === 'POST') {
-        const body = JSON.parse(String(init?.body)) as { title: string }
-        const created = { ...template, id: 10, title: body.title, mode: 'scheduled' as const, cadence: 'Daily' }
+        const body = JSON.parse(String(init?.body)) as { title: string; track_as_habit?: boolean; checklist_titles?: string[] }
+        const created = {
+          ...template,
+          id: 10,
+          title: body.title,
+          mode: 'scheduled' as const,
+          cadence: 'Daily',
+          track_as_habit: body.track_as_habit,
+          checklist_items: (body.checklist_titles ?? []).map((title, position) => ({
+            id: position + 100, title, position, track_as_habit: body.track_as_habit ?? false,
+          })),
+        }
         active = [...active, created]
         return response(created, 201)
       }
       if (url.endsWith('/recurring-templates/9') && method === 'PATCH') {
-        const body = JSON.parse(String(init?.body)) as Partial<RecurringTemplate>
+        const body = JSON.parse(String(init?.body)) as Partial<RecurringTemplate> & { habit_checklist_item_ids?: number[] }
         const edited = { ...active[0], ...body } as RecurringTemplate
+        edited.checklist_items = edited.checklist_items.map((item) => ({
+          ...item,
+          track_as_habit: body.habit_checklist_item_ids?.includes(item.id) ?? body.track_as_habit ?? item.track_as_habit,
+        }))
         active = [edited]
         return response(edited)
       }
@@ -103,6 +117,49 @@ describe('RecurringPage', () => {
     globalThis.fetch = originalFetch
     window.confirm = originalConfirm
     vi.restoreAllMocks()
+  })
+
+  it('opts a new recurrence and its checklist into habit tracking', async () => {
+    const user = userEvent.setup()
+    render(<MemoryRouter><RecurringPage /></MemoryRouter>)
+    await user.click(await screen.findByRole('button', { name: 'New recurring task' }))
+    await user.type(screen.getByRole('textbox', { name: 'Title' }), 'Morning routine')
+    await user.type(screen.getByRole('textbox', { name: 'Checklist (one title per line)' }), 'Stretch')
+    await user.click(screen.getByRole('checkbox', { name: 'Track as habit' }))
+    await user.click(screen.getByRole('button', { name: 'Create recurrence' }))
+    const detail = within(await screen.findByRole('dialog', { name: 'Recurring task series Morning routine' }))
+    expect(detail.getByRole('checkbox', { name: 'Track as habit' })).toBeChecked()
+    expect(detail.getByRole('checkbox', { name: 'Stretch' })).toBeChecked()
+  })
+
+  it('updates a single item in recurring details and retains the other tracked items', async () => {
+    active = [{
+      ...template,
+      mode: 'scheduled',
+      track_as_habit: false,
+      checklist_items: [
+        { id: 31, title: 'Stretch', position: 0, track_as_habit: true },
+        { id: 42, title: 'Journal', position: 1, track_as_habit: false },
+      ],
+    }]
+    const user = userEvent.setup()
+    render(<MemoryRouter initialEntries={['/battle-plan?view=recurring&recurring=9']}><RecurringPage /></MemoryRouter>)
+    const dialog = within(await screen.findByRole('dialog', { name: 'Recurring task series Gym' }))
+    await user.click(dialog.getByRole('checkbox', { name: 'Journal' }))
+
+    expect(await dialog.findByText('2 of 2 checklist items tracked')).toBeInTheDocument()
+    expect(dialog.getByRole('checkbox', { name: 'Track as habit' })).not.toBeChecked()
+    expect(dialog.getByRole('checkbox', { name: 'Stretch' })).toBeChecked()
+    await user.click(dialog.getByRole('checkbox', { name: 'Track as habit' }))
+    await waitFor(() => expect(dialog.getByRole('checkbox', { name: 'Track as habit' })).toBeChecked())
+    await user.click(dialog.getByRole('checkbox', { name: 'Track as habit' }))
+    expect(await dialog.findByText('0 of 2 checklist items tracked')).toBeInTheDocument()
+  })
+
+  it('opens a paused series from its history link', async () => {
+    paused = [{ ...template, status: 'paused' }]
+    render(<MemoryRouter initialEntries={['/battle-plan?view=recurring&recurring=9&status=paused']}><RecurringPage /></MemoryRouter>)
+    expect(await screen.findByRole('dialog', { name: 'Recurring task series Gym' })).toBeInTheDocument()
   })
 
   it('keeps a recurrence draft and selection when nested help opens and closes', async () => {

@@ -418,6 +418,137 @@ describe('TodayPage inspector rail', () => {
     await user.click(taskButtons[0]!)
   })
 
+  it('stages different days, edits without overlap, and retries the entire plan after a conflict', async () => {
+    const fallbackFetch = globalThis.fetch
+    const nextDate = '2026-06-02'
+    const requests: unknown[] = []
+    let committed = false
+    let releaseSave!: () => void
+    const pendingSave = new Promise<void>(resolve => { releaseSave = resolve })
+    const committedDay = { ...dayPayload, time_blocks: [...dayPayload.time_blocks, {
+      ...dayPayload.time_blocks[0], id: 51, start_minute: 615, end_minute: 645,
+    }] }
+    const emptyNextDay = { ...dayPayload, date: nextDate, time_blocks: [] }
+    const committedNextDay = { ...emptyNextDay, time_blocks: [{
+      ...dayPayload.time_blocks[1], id: 52, task_id: 78, name: 'Plan untyped report', start_minute: 840, end_minute: 870,
+    }] }
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url === `/api/days/${nextDate}`) return jsonResponse(committed ? committedNextDay : emptyNextDay)
+      if (url === '/api/days/plan' && init?.method === 'POST') {
+        requests.push(JSON.parse(String(init.body)))
+        if (requests.length === 1) return jsonResponse({ detail: 'Time was just planned on another device' }, 409)
+        await pendingSave
+        committed = true
+        return jsonResponse({ days: [committedDay, committedNextDay] })
+      }
+      return fallbackFetch(input, init)
+    })
+    const user = userEvent.setup()
+    const view = render(<MemoryRouter initialEntries={['/day/2026-06-01']}><Routes><Route path="/day/:date" element={<TodayPage />} /></Routes></MemoryRouter>)
+    const rail = () => within(screen.getByRole('complementary', { name: 'Block details' }))
+    const selectTask = (name: string) => user.click(rail().getByRole('button', { name }))
+    const placeAtTen = () => fireEvent.click(screen.getByTestId('planned-placement-target'), { clientY: 600 / 30 * 46 })
+    await user.click(await screen.findByRole('button', { name: 'Plan mode' }))
+    await selectTask('Write launch narrative')
+    placeAtTen()
+    await selectTask('Gym · Session 1')
+    placeAtTen()
+    expect(screen.getByRole('button', { name: 'Edit planning draft for Gym · Session 1, 10:30 – 11am' })).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /^Edit planning draft for Gym/ }))
+    const editor = within(screen.getByRole('dialog', { name: 'Gym · Session 1' }))
+    fireEvent.change(editor.getByLabelText('Start'), { target: { value: '10:15' } })
+    await user.click(editor.getByRole('button', { name: 'Apply times' }))
+    expect(editor.getByRole('alert')).toHaveTextContent('overlaps another plan')
+    await user.click(editor.getByRole('button', { name: 'Remove draft' }))
+    expect(rail().getByRole('button', { name: 'Gym · Session 1' })).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Next day' }))
+    await waitFor(() => expect(screen.getByTestId('day-date')).toHaveTextContent(nextDate))
+    expect(screen.queryByRole('button', { name: /^Edit planning draft for Write/ })).not.toBeInTheDocument()
+    await selectTask('Plan untyped report')
+    fireEvent.change(screen.getByLabelText('Placement time'), { target: { value: '14:00' } })
+    await user.click(screen.getByRole('button', { name: 'Place task' }))
+    const drafts = within(screen.getByRole('list', { name: 'Planning drafts' }))
+    expect(drafts.getAllByRole('listitem')).toHaveLength(2)
+    await user.click(drafts.getByRole('button', { name: /Write launch narrative/ }))
+    const firstEditor = within(await screen.findByRole('dialog', { name: 'Write launch narrative' }))
+    expect(screen.getByTestId('day-date')).toHaveTextContent('2026-06-01')
+    fireEvent.change(firstEditor.getByLabelText('Start'), { target: { value: '10:15' } })
+    fireEvent.change(firstEditor.getByLabelText('End'), { target: { value: '10:45' } })
+    await user.click(firstEditor.getByRole('button', { name: 'Apply times' }))
+    expect(vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(0)
+
+    const payload = { placements: [
+      { date: '2026-06-01', task_id: 77, start_minute: 615, end_minute: 645 },
+      { date: nextDate, task_id: 78, start_minute: 840, end_minute: 870 },
+    ] }
+    await user.click(screen.getByRole('button', { name: 'Save plan' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Time was just planned on another device')
+    expect(requests).toEqual([payload])
+    expect(view.container.querySelector('[data-block-id="51"]')).not.toBeInTheDocument()
+    expect(drafts.getAllByRole('listitem')).toHaveLength(2)
+
+    await user.click(screen.getByRole('button', { name: 'Save plan' }))
+    expect(screen.getByRole('button', { name: 'Saving plans…' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Cancel planning' })).toBeDisabled()
+    await act(async () => { releaseSave(); await pendingSave })
+    expect(requests).toEqual([payload, payload])
+    expect(view.container.querySelector('[data-block-id="51"]')).toBeInTheDocument()
+    expect(screen.queryByRole('list', { name: 'Planning drafts' })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Next day' }))
+    await waitFor(() => expect(view.container.querySelector('[data-block-id="52"]')).toHaveTextContent('Plan untyped report'))
+  })
+
+  it('cancels planning drafts and restores quick task placement', async () => {
+    const user = userEvent.setup()
+    render(<MemoryRouter initialEntries={['/day/2026-06-01']}><Routes><Route path="/day/:date" element={<TodayPage />} /></Routes></MemoryRouter>)
+    await user.click(await screen.findByRole('button', { name: 'Plan mode' }))
+    const chooseTask = () => user.click(within(screen.getByRole('complementary', { name: 'Block details' })).getByRole('button', { name: 'Plan untyped report' }))
+    const place = () => fireEvent.click(screen.getByTestId('planned-placement-target'), { clientY: 600 / 30 * 46 })
+    await chooseTask()
+    place()
+    await user.click(screen.getByRole('button', { name: 'Cancel planning' }))
+    expect(screen.queryByRole('list', { name: 'Planning drafts' })).not.toBeInTheDocument()
+    expect(vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(0)
+    await chooseTask()
+    place()
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls).toContainEqual([
+      '/api/days/2026-06-01/blocks', expect.objectContaining({ method: 'POST',
+        body: JSON.stringify({ lane: 'planned', task_id: 78, start_minute: 600, end_minute: 630 }),
+      }),
+    ]))
+  })
+
+  it('prefills a short Untracked Gap and records its exact bounds', async () => {
+    const fallbackFetch = globalThis.fetch
+    const start = '2026-06-01T08:30:20.123Z'
+    const end = '2026-06-01T08:45:52.456Z'
+    const projection = (id: number, start_minute: number, end_minute: number, start_at: string, end_at: string) => ({
+      date: dayPayload.date, start_minute, end_minute, duration_minutes: end_minute - start_minute,
+      actual_block: { id, start_at, end_at, task_type_id: 1, task_type: taskTypes[0], note: null, created_at: '', updated_at: '' },
+    })
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => String(input) === '/api/days/2026-06-01'
+      ? jsonResponse({ ...dayPayload, actual_blocks: [
+        projection(41, 480, 510, '2026-06-01T08:00:00Z', start),
+        projection(42, 525, 540, end, '2026-06-01T09:00:00Z'),
+      ] }) : fallbackFetch(input, init))
+    const user = userEvent.setup()
+    render(<MemoryRouter initialEntries={['/day/2026-06-01']}><Routes><Route path="/day/:date" element={<TodayPage />} /></Routes></MemoryRouter>)
+    const gapName = { name: 'Log untracked time, 8:30 – 8:45am, 15m' }
+    await user.click(await screen.findByRole('button', { name: 'Plan mode' }))
+    expect(screen.queryByRole('button', gapName)).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Cancel planning' }))
+    await user.click(screen.getByRole('button', gapName))
+    const form = within(screen.getByRole('form', { name: 'Add Actual Block' }))
+    expect(form.getByLabelText('Start time')).toHaveValue('08:30')
+    expect(form.getByLabelText('End time')).toHaveValue('08:45')
+    expect(activityFake.correct).not.toHaveBeenCalled()
+    await user.click(form.getByRole('button', { name: 'Create block' }))
+    expect(activityFake.correct).toHaveBeenCalledWith('add', null, expect.objectContaining({ start_at: start, end_at: end }))
+    expect(screen.queryByRole('form', { name: 'Add Actual Block' })).not.toBeInTheDocument()
+  })
+
   it('explains future Actual placement without creating a block and still allows Planned drafts', async () => {
     const fallbackFetch = globalThis.fetch
     globalThis.fetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) =>
@@ -781,7 +912,7 @@ describe('TodayPage inspector rail', () => {
     await screen.findByLabelText('Task type', { exact: true })
     expect(within(rail).getByLabelText('Task type', { exact: true })).toBeInTheDocument()
 
-    await user.click(screen.getByRole('heading', { name: 'Timebox', level: 2 }))
+    await user.click(screen.getByText('Timezone UTC.'))
 
     await waitFor(() => {
       expect(within(rail).queryByLabelText('Task type', { exact: true })).not.toBeInTheDocument()
@@ -808,7 +939,7 @@ describe('TodayPage inspector rail', () => {
     await user.clear(note)
     await user.type(note, 'draft note')
 
-    await user.click(screen.getByRole('heading', { name: 'Timebox', level: 2 }))
+    await user.click(screen.getByText('Timezone UTC.'))
 
     expect(confirmSpy).toHaveBeenCalled()
     expect(screen.getByLabelText('Task type', { exact: true })).toHaveValue('alpha')

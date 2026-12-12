@@ -90,6 +90,44 @@ describe('DayTimeline half-hour creation requests', () => {
   })
 })
 
+it('offers only eligible Untracked Gaps and uses the authoritative clock on Today', () => {
+  const minuteAt = (minute: number) => new Date(Date.parse(`${day.date}T00:00:00Z`) + minute * 60_000).toISOString()
+  const actual = (id: number, start: number, end: number, running = false) => ({
+    date: day.date, start_minute: start, end_minute: end, duration_minutes: end - start,
+    actual_block: { id, task_type_id: 1, task_type: { id: 1, name: 'Work', created_at: '', updated_at: '' },
+      task_id: null, task: null, planned_block_id: null, note: null,
+      start_at: minuteAt(start), end_at: running ? null : minuteAt(end), created_at: '', updated_at: '' },
+  })
+  const blocks = [actual(3, 554, 600), actual(1, 480, 510), actual(2, 525, 540)]
+  const onLogGap = vi.fn()
+  const onLaneSlotClick = vi.fn()
+  const timeline = (clock: string, actual_blocks = blocks, readOnly = false) => <DragDropProvider>
+    <DayTimeline day={{ ...day, actual_blocks }} now={() => Date.parse(clock)} readOnly={readOnly} draft={null}
+      selectedBlockId={null} onLaneSlotClick={onLaneSlotClick} onPatchBlock={vi.fn()} onLogGap={onLogGap} />
+  </DragDropProvider>
+  const today = '2026-06-01T12:00:00Z'
+  const view = render(timeline(today))
+  const gaps = () => screen.queryAllByRole('button', { name: /^Log untracked time/ })
+  expect(gaps()).toHaveLength(2)
+  expect(screen.getByRole('button', { name: 'Log untracked time, 10am – 12pm, 2h' })).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: 'Log untracked time, 8:30 – 8:45am, 15m' }))
+  expect(onLogGap).toHaveBeenCalledWith({ start_minute: 510, end_minute: 525, start_at: minuteAt(510), end_at: minuteAt(525) })
+  expect(onLaneSlotClick).not.toHaveBeenCalled()
+
+  view.rerender(timeline('2026-06-02T12:00:00Z'))
+  expect(gaps()).toHaveLength(1)
+  view.rerender(timeline('2026-05-31T12:00:00Z'))
+  expect(gaps()).toHaveLength(0)
+  view.rerender(timeline(today, [...blocks, actual(4, 600, 720, true)]))
+  expect(gaps()).toHaveLength(1)
+  view.rerender(timeline(today, [...blocks, actual(4, 750, 780)]))
+  expect(screen.getByRole('button', { name: 'Log untracked time, 10am – 12pm, 2h' })).toBeInTheDocument()
+  view.rerender(timeline(today, []))
+  expect(gaps()).toHaveLength(0)
+  view.rerender(timeline(today, blocks, true))
+  expect(gaps()).toHaveLength(0)
+})
+
 describe('DayTimeline draft resize', () => {
   beforeEach(() => {
     HTMLElement.prototype.setPointerCapture = vi.fn()

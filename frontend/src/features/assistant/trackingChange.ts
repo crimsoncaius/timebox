@@ -13,6 +13,7 @@ export type TrackingChange = {
   target: BlockRef | null
   start: string | null
   end: string | null
+  splitAt: string | null
   note: string | null
   appendNote: boolean
   clear: string[]
@@ -68,17 +69,18 @@ export function parseTrackingChange(data: Record<string, unknown>, action: Track
   const target = parseBlock(data.target)
   const start = data.start == null ? null : trackingInstant(data.start)
   const end = data.end == null ? null : trackingInstant(data.end)
+  const splitAt = action === 'split' ? trackingInstant(data.at) : null
   const note = data.note == null ? null : text(data.note)
   const clear = data.clear ?? []
   if ((target != null) !== ['edit', 'split', 'delete'].includes(action) ||
     (plan && (!plan.end || !['track', 'backfill'].includes(action) || types.length !== 1 || types[0].id !== plan.taskType.id)) ||
     (action === 'backfill' && (!start || !end || Date.parse(start) >= Date.parse(end))) ||
-    (action === 'split' && (data.at == null || !target?.end)) ||
+    (action === 'split' && !target?.end) ||
     (action === 'delete' && !target?.end) ||
     (note == null ? data.note_mode != null : data.note_mode !== 'replace' && (action !== 'edit' || data.note_mode !== 'append')) ||
     !Array.isArray(clear) || (clear.length > 0 && (action !== 'edit' || !clear.every(field => field === 'block_name' || field === 'note'))))
     throw new Error('Invalid Tracking Proposal change.')
-  return { action, plan, target, start, end, task: parseTask(data.task), note, appendNote: data.note_mode === 'append', clear }
+  return { action, plan, target, start, end, splitAt, task: parseTask(data.task), note, appendNote: data.note_mode === 'append', clear }
 }
 
 // Date parses milliseconds. Retain the remaining fractional digits when comparing journal records.
@@ -95,6 +97,11 @@ function matchesBlock(row: {
 
 export const localTarget = (snapshot: ActivitySnapshot, target: BlockRef) => snapshot.records.find(record => matchesBlock(record, target))
 export const localPlan = (snapshot: ActivitySnapshot, plan: BlockRef) => snapshot.plans?.find(record => matchesBlock(record, plan))
+export const activitySource = (snapshot: ActivitySnapshot, record: ActualBlock) => snapshot.provenance?.[record.id] ?? `baseline:${record.id}`
+
+export function canSplit(record: ActualBlock, at: string, now: number) {
+  return !!record.end_at && Date.parse(record.start_at) < Date.parse(at) && Date.parse(at) < Date.parse(record.end_at) && Date.parse(record.end_at) <= now
+}
 
 export function trackingEdit(p: TrackingProposal, record: ActualBlock): ActivityCorrection {
   const change = p.change!
@@ -116,6 +123,8 @@ export async function applyTrackingChange(repository: ActivityRepository, p: Tra
   const plan = change.plan ? localPlan(snapshot, change.plan) : undefined
   const target = change.target ? localTarget(snapshot, change.target) : undefined
   const running = snapshot.current
+  const sameTarget = (latest: ActivitySnapshot, live: ActualBlock) => !!target && activitySource(latest, live) === activitySource(snapshot, target)
+    && live.note === target.note && (live.planned_block_id ?? null) === (target.planned_block_id ?? null)
   const guard = (latest: ActivitySnapshot) => {
     if (repository.now() >= p.expiresAt) return false
     if (change.plan) {
@@ -124,7 +133,7 @@ export async function applyTrackingChange(repository: ActivityRepository, p: Tra
     }
     if (change.target) {
       const live = localTarget(latest, change.target)
-      if (!live || !target || live.note !== target.note || live.planned_block_id !== target.planned_block_id) return false
+      if (!live || !sameTarget(latest, live)) return false
     }
     return true
   }
@@ -148,7 +157,19 @@ export async function applyTrackingChange(repository: ActivityRepository, p: Tra
     case 'Delete':
       return !!target && repository.correct(action === 'Edit' ? 'edit' : 'delete', target.id,
         action === 'Edit' ? trackingEdit(p, target) : {}, { guard, allowRunningEdit: !target.end_at })
-    case 'Split':
-      return false
+    case 'Split': {
+      const at = change.splitAt!
+      if (!target) return false
+      const shortened = await repository.correct('edit', target.id, { end_at: at }, {
+        guard: latest => guard(latest) && canSplit(target, at, repository.now()),
+      })
+      if (!shortened) return false
+      const remainder = await repository.correct('add', null, {
+        start_at: at, end_at: target.end_at!, task_type_id: typeId ?? target.task_type_id,
+        task_id: change.task?.id ?? target.task_id, name: p.blockName ?? target.name,
+      }, { guard: latest => latest.records.some(record => sameTarget(latest, record) &&
+        matchesBlock(record, { ...change.target!, id: record.id, end: at })) })
+      return remainder ? true : 'partial'
+    }
   }
 }

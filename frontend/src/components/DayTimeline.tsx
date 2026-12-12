@@ -12,15 +12,19 @@ import {
   minuteFromPointerYInVisibleLane,
   minuteOfDayWithSecondsInTimeZone,
   sameLaneResizeBounds,
+  type TimeBlockLike,
   SLOT_MINUTES,
   TIMELINE_SLOT_HEIGHT_PX,
   DAY_MINUTE_RANGE,
 } from '../lib/time'
 import { actualPlacementEnd, nearestBlockStart, NO_NEARBY_BLOCK_SPACE, blockRangeAvailable } from '../lib/blockPlacement'
 import { TimeBlockCard } from './TimeBlockCard'
+import { untrackedGaps, type UntrackedGap } from './DayTimelineGaps'
 
 export const READY_TASK_DRAG_TYPE = 'ready-to-plan-task'
 export const PLANNED_LANE_DROP_ID = 'day-planned-lane'
+
+type TimelinePlanningDraft = TimeBlockLike & { title: string }
 
 const laneHeaderPlanned =
   'font-label text-xs font-semibold uppercase tracking-[0.08em] text-planned dark:text-planned-dark pb-1'
@@ -66,6 +70,10 @@ export const DayTimeline = forwardRef<
     scrollToNowRequest?: number
     placementSelected?: boolean
     placementPreview?: { start: number; end: number } | null
+    savedBlocksReadOnly?: boolean
+    planningDrafts?: TimelinePlanningDraft[]
+    onPlanningDraftClick?: (id: number) => void
+    onLogGap?: (gap: UntrackedGap) => void
     onPlacementError?: (message: string) => void
   }
 >(function DayTimeline(
@@ -86,6 +94,10 @@ export const DayTimeline = forwardRef<
     scrollToNowRequest = 0,
     placementSelected = false,
     placementPreview = null,
+    savedBlocksReadOnly = false,
+    planningDrafts,
+    onPlanningDraftClick,
+    onLogGap,
     onPlacementError,
   },
   ref,
@@ -180,7 +192,8 @@ export const DayTimeline = forwardRef<
 
   const [, setNowTick] = useState(0)
   const currentInstant = new Date(now())
-  const isTodayInTz = calendarIsoDateInTimeZone(currentInstant, day.meta.timezone) === day.date
+  const todayInTz = calendarIsoDateInTimeZone(currentInstant, day.meta.timezone)
+  const isTodayInTz = todayInTz === day.date
   useEffect(() => {
     const id = window.setInterval(() => setNowTick((n) => n + 1), 30_000)
     return () => window.clearInterval(id)
@@ -254,6 +267,7 @@ export const DayTimeline = forwardRef<
       const starts = [
         ...day.time_blocks.filter((block) => block.lane === 'planned').map((block) => block.start_minute),
         ...day.actual_blocks.map((projection) => projection.start_minute),
+        ...(planningDrafts ?? []).map((placement) => placement.start_minute),
       ]
       const firstMinute = starts.length ? Math.min(...starts) : DEFAULT_SCROLL_MINUTE
       window.scrollBy({ top: timeline.getBoundingClientRect().top + (firstMinute / SLOT_MINUTES) * slotHeightPx - Math.max(SCROLL_HEADROOM_PX, timelineTopInset() + 16), behavior: 'auto' })
@@ -268,7 +282,7 @@ export const DayTimeline = forwardRef<
     if (!line || !timeline) return
     autoScrollCompletedRef.current = true
     scrollCurrentTimeIntoView(line, timeline)
-  }, [autoScrollToNow, day, isTodayInTz, scrollToNowRequest, showNowLine, slotHeightPx])
+  }, [autoScrollToNow, day, isTodayInTz, planningDrafts, scrollToNowRequest, showNowLine, slotHeightPx])
 
   return (
     <>
@@ -313,6 +327,9 @@ export const DayTimeline = forwardRef<
         lane="planned"
         placementSelected={placementSelected}
         placementPreview={placementPreview}
+        savedBlocksReadOnly={savedBlocksReadOnly}
+        planningDrafts={planningDrafts}
+        onPlanningDraftClick={onPlanningDraftClick}
         onPlacementError={onPlacementError}
         slotHeightPx={slotHeightPx}
         totalHeight={totalHeight}
@@ -338,11 +355,13 @@ export const DayTimeline = forwardRef<
         slotCount={slotCount}
         visibleStartMin={visibleStartMin}
         visibleEndMin={visibleEndMin}
-        placementEndMin={actualPlacementEnd(day)}
+        placementEndMin={isTodayInTz ? Math.floor(nowMinuteOfDay) : actualPlacementEnd(day)}
+        gaps={onLogGap && !readOnly && !savedBlocksReadOnly ? untrackedGaps(day, todayInTz, currentInstant, nowMinuteOfDay) : undefined}
+        onLogGap={onLogGap}
         blocks={blocksFor('actual')}
         onPlacementError={onPlacementError}
         draft={draft?.lane === 'actual' ? draft : null}
-        readOnly={readOnly}
+        readOnly={readOnly || savedBlocksReadOnly}
         onLaneClick={(e) => onLaneClick('actual', e)}
         onPatchBlock={onPatchBlock}
         onBlockClick={onBlockClick}
@@ -417,6 +436,7 @@ function DraftBlockOverlay({
     end: number
   } | null>(null)
   const dragRef = useRef(drag)
+  const minimumDuration = lane === 'actual' ? Math.min(SLOT_MINUTES, draft.end_minute - draft.start_minute) : SLOT_MINUTES
   const latestDraft = useRef({ blocks })
   useEffect(() => { latestDraft.current = { blocks } }, [blocks])
 
@@ -444,14 +464,14 @@ function DraftBlockOverlay({
     setDrag(null)
     if (!d) return
     const { start, end } = d
-    if (end - start < SLOT_MINUTES) return
+    if (end - start < minimumDuration) return
     if (d.invalid) { onPlacementError?.(NO_NEARBY_BLOCK_SPACE); return }
-    if (!blockRangeAvailable(latestDraft.current.blocks, start, end, visibleStartMin, visibleEndMin)) {
+    if (!blockRangeAvailable(latestDraft.current.blocks, start, end, visibleStartMin, visibleEndMin, minimumDuration)) {
       onPlacementError?.('That time is no longer available'); return
     }
     if (start === draft.start_minute && end === draft.end_minute) return
     onDraftTimeChange?.(start, end)
-  }, [draft.end_minute, draft.start_minute, onDraftTimeChange, onPlacementError, visibleStartMin, visibleEndMin])
+  }, [draft.end_minute, draft.start_minute, minimumDuration, onDraftTimeChange, onPlacementError, visibleStartMin, visibleEndMin])
 
   const cancelDrag = useCallback(() => {
     dragRef.current = null
@@ -488,16 +508,16 @@ function DraftBlockOverlay({
           if (cur.kind === 'move') {
             const duration = draft.end_minute - draft.start_minute
             const candidate = draft.start_minute + m - anchor
-            const start = nearestBlockStart(latestDraft.current.blocks, candidate, duration, visibleStartMin, visibleEndMin)
+            const start = nearestBlockStart(latestDraft.current.blocks, candidate, duration, visibleStartMin, visibleEndMin, minimumDuration)
             next = { ...cur, start: start ?? candidate, end: (start ?? candidate) + duration, invalid: start === null }
           } else if (cur.edge === 'start') {
-            const ns = Math.min(m, cur.end - SLOT_MINUTES)
+            const ns = Math.min(m, cur.end - minimumDuration)
             next = {
               ...cur,
               start: Math.max(minStartMinute, Math.max(visibleStartMin, ns)),
             }
           } else {
-            const ne = Math.max(m, cur.start + SLOT_MINUTES)
+            const ne = Math.max(m, cur.start + minimumDuration)
             next = { ...cur, end: Math.min(maxEndMinute, Math.min(visibleEndMin, ne)) }
           }
           dragRef.current = next
@@ -543,6 +563,7 @@ function DraftBlockOverlay({
       draft.start_minute,
       endDrag,
       getMinuteFromClientY,
+      minimumDuration,
       onDraftTimeChange,
       readOnly,
       visibleStartMin,
@@ -552,10 +573,8 @@ function DraftBlockOverlay({
 
   const draftTop =
     ((displayStart - visibleStartMin) / SLOT_MINUTES) * slotHeightPx
-  const draftHeight = Math.max(
-    ((displayEnd - displayStart) / SLOT_MINUTES) * slotHeightPx,
-    slotHeightPx,
-  )
+  const draftHeight = ((displayEnd - displayStart) / SLOT_MINUTES) * slotHeightPx
+  const showGrooves = !readOnly && onDraftTimeChange && draftHeight >= 36
 
   const laneLabel = lane === 'planned' ? 'Planned' : 'Actual'
 
@@ -576,7 +595,7 @@ function DraftBlockOverlay({
       onPointerDown={(e) => e.stopPropagation()}
       onClick={(e) => e.stopPropagation()}
     >
-      {!readOnly && onDraftTimeChange && (
+      {showGrooves && (
         <button
           type="button"
           aria-label={`Resize draft block start (${laneLabel})`}
@@ -587,9 +606,9 @@ function DraftBlockOverlay({
       {<button type="button" className="min-h-0 flex-1 text-xs touch-none"
         aria-label={`Move draft ${lane} block`} disabled={readOnly}
         onPointerDown={e => startDraftDrag('move', e)}>
-        {drag?.invalid ? NO_NEARBY_BLOCK_SPACE : `${formatTimeRangeGcal12(displayStart, displayEnd)} · ${formatBlockDuration(displayEnd - displayStart)}`}
+        {draftHeight >= 18 && (drag?.invalid ? NO_NEARBY_BLOCK_SPACE : `${formatTimeRangeGcal12(displayStart, displayEnd)} · ${formatBlockDuration(displayEnd - displayStart)}`)}
       </button>}
-      {!readOnly && onDraftTimeChange && (
+      {showGrooves && (
         <button
           type="button"
           aria-label={`Resize draft block end (${laneLabel})`}
@@ -621,6 +640,11 @@ function Lane({
   onBlockDragSessionChange,
   placementSelected = false,
   placementPreview = null,
+  savedBlocksReadOnly = false,
+  planningDrafts = [],
+  onPlanningDraftClick,
+  gaps = [],
+  onLogGap,
   placementEndMin = visibleEndMin,
   onPlacementError,
 }: {
@@ -652,6 +676,11 @@ function Lane({
   onBlockDragSessionChange?: (active: boolean) => void
   placementSelected?: boolean
   placementPreview?: { start: number; end: number } | null
+  savedBlocksReadOnly?: boolean
+  planningDrafts?: TimelinePlanningDraft[]
+  onPlanningDraftClick?: (id: number) => void
+  gaps?: UntrackedGap[]
+  onLogGap?: (gap: UntrackedGap) => void
   placementEndMin?: number
 }) {
   const { ref: dropRef, isDropTarget } = useDroppable({
@@ -707,7 +736,7 @@ function Lane({
             visibleStartMin={visibleStartMin}
             visibleEndMin={placementEndMin}
             slotHeightPx={slotHeightPx}
-            readOnly={readOnly}
+            readOnly={readOnly || savedBlocksReadOnly}
             timeEditingDisabled={runningBlockIds.includes(b.id)}
             recordDurationMinutes={b.record_duration_minutes}
             sameLaneBlocks={collisionBlocks}
@@ -723,7 +752,7 @@ function Lane({
             }}
             onPatch={(patch) => onPatchBlock(b.id, patch, lane)}
             onBlockClick={
-              readOnly || !onBlockClick
+              readOnly || savedBlocksReadOnly || !onBlockClick
                 ? undefined
                 : () => {
                     return onBlockClick(b.id, lane) !== false
@@ -733,6 +762,17 @@ function Lane({
             onDragSessionChange={onBlockDragSessionChange}
           />
         )
+      })}
+      {gaps.filter(gap => !draft || gap.start_minute >= draft.end_minute || gap.end_minute <= draft.start_minute).map(gap => {
+        const height = (gap.end_minute - gap.start_minute) / SLOT_MINUTES * slotHeightPx
+        const duration = formatBlockDuration((Date.parse(gap.end_at) - Date.parse(gap.start_at)) / 60_000)
+        return <button key={gap.start_at} type="button"
+          aria-label={`Log untracked time, ${formatTimeRangeGcal12(gap.start_minute, gap.end_minute)}, ${duration}`}
+          className="absolute inset-x-1 z-1 flex min-w-0 items-start justify-between gap-2 overflow-hidden rounded-md border border-dashed border-actual/60 bg-actual-surface px-2 text-left text-[11px] leading-4 text-on-surface-variant hover:border-actual hover:bg-actual/10 focus-visible:outline-2 focus-visible:outline-actual"
+          style={{ top: (gap.start_minute - visibleStartMin) / SLOT_MINUTES * slotHeightPx, height }}
+          onClick={event => { event.stopPropagation(); onLogGap?.(gap) }}>
+          {height >= 18 && <><span className="truncate">Untracked · {duration}</span><span className="shrink-0 font-semibold text-actual">Log</span></>}
+        </button>
       })}
       {draft != null && (
         <DraftBlockOverlay
@@ -748,6 +788,17 @@ function Lane({
           onPlacementError={onPlacementError}
         />
       )}
+      {planningDrafts.map(placement => (
+        <button key={placement.id} type="button" disabled={readOnly} data-planning-draft={placement.id}
+          aria-label={`Edit planning draft for ${placement.title}, ${formatTimeRangeGcal12(placement.start_minute, placement.end_minute)}`}
+          onClick={event => { event.stopPropagation(); onPlanningDraftClick?.(placement.id) }}
+          className="absolute inset-x-1 z-20 flex min-w-0 items-start overflow-hidden rounded-md border border-dashed border-planned bg-planned-surface px-2 text-left text-xs text-on-surface hover:border-solid focus-visible:outline-2 focus-visible:outline-planned disabled:opacity-60"
+          style={{ top: (placement.start_minute - visibleStartMin) / SLOT_MINUTES * slotHeightPx,
+            height: (placement.end_minute - placement.start_minute) / SLOT_MINUTES * slotHeightPx }}>
+          {(placement.end_minute - placement.start_minute) / SLOT_MINUTES * slotHeightPx >= 18 &&
+            <span className="truncate leading-4">{placement.title}<span className="text-on-surface-variant"> · Draft</span></span>}
+        </button>
+      ))}
       {placementPreview && (
         <div data-testid="planned-placement-preview" className="pointer-events-none absolute inset-x-1 z-40 border border-planned bg-planned-surface/80 p-1 text-xs"
           style={{ top: (placementPreview.start - visibleStartMin) / SLOT_MINUTES * slotHeightPx,

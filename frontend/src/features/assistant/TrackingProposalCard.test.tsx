@@ -3,13 +3,16 @@ import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ActualBlock } from '../../lib/api'
-import type { ActivitySnapshot } from '../activity/activityRepository'
+import type { ActivityRepository, ActivitySnapshot } from '../activity/activityRepository'
+import { fetchJson } from '../../lib/api/client'
 import { TrackingProposalCard } from './TrackingProposalCard'
+import { applyTrackingChange } from './trackingChange'
 import { deriveProposal, parseTrackingProposal, type TrackingProposal } from './trackingProposal'
 
 const NOW = Date.parse('2026-10-23T12:00:00Z')
 const fake = vi.hoisted(() => ({ repo: null as unknown as ReturnType<typeof import('./testFakes').fakeActivityRepository> }))
 vi.mock('../activity/activityRepository', () => ({ getActivityRepository: () => fake.repo }))
+vi.mock('../../lib/api/client', async importOriginal => ({ ...await importOriginal<typeof import('../../lib/api/client')>(), fetchJson: vi.fn() }))
 
 const type = (id: number, name: string) => ({ id, name, created_at: '', updated_at: '' })
 const block = (id: number, start: string, end: string | null, typeId = 1, name: string | null = null): ActualBlock =>
@@ -75,18 +78,99 @@ describe('TrackingProposalCard', () => {
     expect(await screen.findByRole('heading', { name: 'Recorded' })).toBeVisible()
   })
 
-  it('rejects a changed target and previews splits without offering confirmation', () => {
+  it('rejects a changed target even when the times differ by a microsecond', () => {
     const saved = block(5, '2026-10-23T10:00:00.000123Z', '2026-10-23T10:30:00Z', 1, 'Writing')
     const target = { ...saved, task_type: { id: 1, path: 'Work' } }
     fake.repo.publish(snapshot([{ ...saved, start_at: '2026-10-23T10:00:00.000124Z' }]))
-    const edit = show(proposal({ schema_version: 2, action: 'edit', task_types: [], target, block_name: 'Draft' }))
+    show(proposal({ schema_version: 2, action: 'edit', task_types: [], target, block_name: 'Draft' }))
     expect(screen.getByText('This Actual Block changed since the proposal.')).toBeVisible()
     expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull()
-    edit.unmount()
-    fake.repo.publish(snapshot([saved]))
-    show(proposal({ schema_version: 2, action: 'split', task_types: [], target, at: '2026-10-23T10:15:00Z' }))
-    expect(screen.getByText('Split at 10:15')).toBeVisible()
+  })
+
+  const splitAt = '2026-10-23T10:15:00.000123Z'
+  const original = { ...block(5, '2026-10-23T10:00:00Z', '2026-10-23T10:30:00Z', 1, 'Writing'), note: 'Keep with first part', planned_block_id: 9 }
+  const split = (overrides = {}) => proposal({ schema_version: 2, action: 'split', task_types: [],
+    target: { ...original, task_type: { id: 1, path: 'Work' } }, at: splitAt, ...overrides })
+
+  it('offers a split only inside an ended Actual Block', () => {
+    fake.repo.publish(snapshot([original]))
+    show(split({ at: original.end_at }))
+    expect(screen.getByText('The split time must be inside this Actual Block.')).toBeVisible()
     expect(screen.queryByRole('button', { name: 'Split' })).toBeNull()
+  })
+
+  it('shortens the first interval before adding the second through the journal', async () => {
+    fake.repo.publish(snapshot([original]))
+    fake.repo.correct.mockImplementation(async (kind, _, patch, options) => {
+      const latest = fake.repo.getSnapshot().snapshot!
+      expect(options?.guard(latest)).toBe(true)
+      if (kind === 'edit') fake.repo.publish(snapshot([{ ...original, ...patch }]))
+      return true
+    })
+    show(split({ block_name: 'Cooldown', task_types: [{ id: 2, path: 'Gym' }], task: { id: 8, title: 'Exercise' } }))
+    expect(screen.getByText(/Cooldown · Gym/)).toBeVisible()
+    await userEvent.click(screen.getByRole('button', { name: 'Split' }))
+    expect(await screen.findByRole('heading', { name: 'Split saved' })).toBeVisible()
+    expect(fake.repo.correct).toHaveBeenNthCalledWith(1, 'edit', original.id, { end_at: splitAt }, expect.objectContaining({ guard: expect.any(Function) }))
+    expect(fake.repo.correct).toHaveBeenNthCalledWith(2, 'add', null, {
+      start_at: splitAt, end_at: original.end_at, task_type_id: 2, task_id: 8, name: 'Cooldown',
+    }, expect.objectContaining({ guard: expect.any(Function) }))
+    expect(screen.getByRole('link', { name: 'View in Day →' })).toHaveAttribute('href', '/day/2026-10-23')
+  })
+
+  it('stops after a failed first correction and leaves the proposal confirmable', async () => {
+    fake.repo.publish(snapshot([original]))
+    fake.repo.correct.mockResolvedValueOnce(false)
+    show(split())
+    await userEvent.click(screen.getByRole('button', { name: 'Split' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not apply this change.')
+    expect(fake.repo.correct).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('button', { name: 'Split' })).toBeEnabled()
+  })
+
+  it('keeps the first interval and shows a Day link when the target changes between corrections', async () => {
+    fake.repo.publish(snapshot([original]))
+    fake.repo.correct.mockImplementation(async (kind, _, patch, options) => {
+      const latest = fake.repo.getSnapshot().snapshot!
+      if (!options?.guard(latest)) return false
+      if (kind === 'edit') fake.repo.publish(snapshot([{ ...original, ...patch, note: 'Changed between corrections' }]))
+      return true
+    })
+    show(split())
+    await userEvent.click(screen.getByRole('button', { name: 'Split' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('The first interval was shortened.')
+    expect(fake.repo.getSnapshot().snapshot?.records).toMatchObject([{ id: original.id, end_at: splitAt }])
+    expect(screen.queryByRole('button', { name: 'Split' })).toBeNull()
+    expect(screen.getByRole('link', { name: 'View in Day →' })).toHaveAttribute('href', '/day/2026-10-23')
+  })
+
+  it('restores both intervals from the durable journal after confirming offline', async () => {
+    const { ActivityRepository: Repository } = await vi.importActual<{ ActivityRepository: typeof ActivityRepository }>('../activity/activityRepository')
+    const storage = window.sessionStorage
+    storage.clear()
+    let previous = Promise.resolve()
+    function exclusive<T>(work: () => Promise<T>) {
+      const result = previous.then(work)
+      previous = result.then(() => {}, () => {})
+      return result
+    }
+    vi.mocked(fetchJson).mockImplementation(async path => {
+      if (path === '/activity') return snapshot([original], { task_types: [type(1, 'Work')] })
+      throw new TypeError('Offline')
+    })
+    const repository = new Repository(storage, exclusive)
+    await repository.refresh()
+    const current = repository.getSnapshot().snapshot!
+    expect(await applyTrackingChange(repository, split(), current, 'Split', null, () => {})).toBe(true)
+    await repository.refresh()
+
+    const restored = new Repository(storage, exclusive).getSnapshot()
+    expect(restored.pending).toBe(true)
+    expect(restored.snapshot?.records).toMatchObject([
+      { id: original.id, start_at: original.start_at, end_at: splitAt, note: original.note, planned_block_id: original.planned_block_id },
+      { start_at: splitAt, end_at: original.end_at, name: original.name, task_type_id: original.task_type_id, note: null, planned_block_id: null },
+    ])
+    storage.clear()
   })
 
   it('confirms a switch through the activity journal with the observed target and follows the new record', async () => {

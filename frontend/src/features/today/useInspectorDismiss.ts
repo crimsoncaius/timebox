@@ -5,6 +5,7 @@ const KEEPS_SELECTION = [
   '[role="dialog"]',
   '[data-inspector]',
   '[data-ready-task-id]',
+  '[data-plan-mode-control]',
 ]
 
 /**

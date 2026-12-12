@@ -1,6 +1,6 @@
 import type { ActualBlock } from '../../lib/api'
 import { blockIdentityText } from '../../lib/blockIdentity'
-import { isTrackingAction, localPlan, localTarget, parseTrackingChange, parseTrackingType, trackingEdit, trackingInstant, type TrackingChange } from './trackingChange'
+import { canSplit, isTrackingAction, localPlan, localTarget, parseTrackingChange, parseTrackingType, trackingEdit, trackingInstant, type TrackingChange } from './trackingChange'
 import type { ActivitySnapshot } from '../activity/activityRepository'
 
 /** An Assistant-suggested tracking change. It takes effect only when the user confirms it (ADR 0014). */
@@ -112,9 +112,17 @@ function deriveRecordedChange(p: TrackingProposal, chosen: number | null, snapsh
   const record = localTarget(snapshot, target)
   const title = proposedIdentity(target.name, target.taskType.path, target.task)
   if (!record) return changeView(action, title, changedTarget)
-  if (action === 'Split') return changeView(action, title, 'Open the Android Assistant to request a split.', [
-    rangeLabel(target.start, target.end, zone), 'Split at ' + clockLabel(p.at!, zone),
-  ])
+  if (action === 'Split') {
+    const at = change.splitAt!
+    if (Date.parse(target.end!) > now) return changeView(action, title, 'That time is in the future.')
+    if (!canSplit(record, at, now)) return changeView(action, title, 'The split time must be inside this Actual Block.')
+    const remainder = proposedIdentity(p.blockName ?? target.name, p.taskTypes[0]?.path ?? target.taskType.path, change.task ?? target.task)
+    return changeView(action, title, null, [
+      title + ' · ' + rangeLabel(target.start, at, zone),
+      remainder + ' · ' + rangeLabel(at, target.end, zone),
+      ...(change.task ? ['Second interval linked to ' + change.task.title] : []),
+    ])
+  }
   if (action === 'Delete') return changeView(action, title, null, ['Deletes ' + rangeLabel(target.start, target.end, zone)])
   if ((!record.end_at && (change.start || change.end))) return changeView(action, title, 'Use Day to change the Current Activity interval.')
   const { start_at: start, end_at: end } = trackingEdit(p, record)

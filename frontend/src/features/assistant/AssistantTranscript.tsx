@@ -9,8 +9,10 @@ import { currentEndpoint, endpoint, restoreServerProposals, useConversationHisto
 import { TaskProposalCard } from './TaskProposalCard'
 import { TaskProposalStore } from './taskProposals'
 import { TrackingProposalCard } from './TrackingProposalCard'
-import type { TaskSubmissionStore } from './taskSubmissions'
+import { createTaskSubmissions, type TaskSubmissionStore } from './taskSubmissions'
+import { SavedTaskResults } from './SavedTaskResults'
 import { ServerProposalCard } from './ServerProposalCard'
+import type { AssistantScreen } from './assistantScreen'
 import './assistant-transcript.css'
 
 type ActiveRun = {
@@ -18,7 +20,17 @@ type ActiveRun = {
   stopBeforeMessages: boolean; stopRequest?: Promise<boolean>;
 }
 
-export function AssistantTranscript({ savedTaskResults, submissions }: { savedTaskResults?: ReactNode; submissions?: TaskSubmissionStore }) {
+type ScreenProps = {
+  getScreen?: () => AssistantScreen | undefined
+  onNavigation?: (data: Record<string, unknown>) => void
+}
+
+export function AssistantConversation(props: ScreenProps) {
+  const [submissions] = useState(createTaskSubmissions)
+  return <AssistantTranscript {...props} submissions={submissions} savedTaskResults={<SavedTaskResults store={submissions} />} />
+}
+
+export function AssistantTranscript({ savedTaskResults, submissions, getScreen, onNavigation }: ScreenProps & { savedTaskResults?: ReactNode; submissions?: TaskSubmissionStore }) {
   const [draft, setDraft] = useState('')
   const [historyRevision, setHistoryRevision] = useState(0)
   const [exchanges, setExchanges] = useState<Exchange[]>([])
@@ -70,6 +82,7 @@ export function AssistantTranscript({ savedTaskResults, submissions }: { savedTa
     let exchange = initial
     setExchanges(all => [...all, initial])
     try {
+      const screen = getScreen?.()
       const fresh = freshConversation.current
       if (!conversation.current) {
         const request = post({ capabilities: assistantCapabilities })
@@ -109,8 +122,10 @@ export function AssistantTranscript({ savedTaskResults, submissions }: { savedTa
 
       tasks.beforeSend()
       run.messagesStarted = true
+      let navigation: Record<string, unknown> | undefined
       const status = await streamAssistant(`${path}/messages`, run.id, question, run.controller.signal, (kind, data) => {
         if (active.current !== run) return
+        if (kind === 'navigation') navigation = data
         if (kind === 'text_delta' && typeof data.dismissed_proposal_id === 'string') {
           setExchanges(all => all.map(item => ({ ...item,
             serverProposals: item.serverProposals?.map(proposal => proposal.id === data.dismissed_proposal_id
@@ -123,7 +138,7 @@ export function AssistantTranscript({ savedTaskResults, submissions }: { savedTa
           exchange = next
           update(run.id, next)
         }
-      })
+      }, screen)
       if (await run.stopRequest || status === 'stopped') {
         if (active.current === run) {
           tasks.fail(run.id)
@@ -135,6 +150,7 @@ export function AssistantTranscript({ savedTaskResults, submissions }: { savedTa
         tasks.complete(run.id)
         previous.current.push(run.id)
         update(run.id, { status: 'complete' })
+        if (navigation) onNavigation?.(navigation)
       }
     } catch (error) {
       const stopped = run.stopBeforeMessages || await run.stopRequest

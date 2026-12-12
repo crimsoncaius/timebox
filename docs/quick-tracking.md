@@ -1,4 +1,16 @@
-# Android quick tracking
+# Quick Tracking
+
+On the single-user web app, open **Quick Tracking** in the header. Type one
+activity, a time range, or a stop command. **Apply tracking** saves the change
+immediately. An earlier start can replace recorded time. A range with an end
+must fit in a gap. Interpretation requires a connection. Once interpreted,
+the activity journal keeps pending changes on this device until they sync.
+
+Use **Undo** while the confirmation is visible. If another edit changed the
+affected time, inspect it in **Day**. Undo preserves the original receipt in
+**Assistant → Review**.
+
+## Android capture
 
 The Quick Settings tile and default digital assistant open the same voice capture.
 The microphone starts automatically; final speech recognition submits immediately.
@@ -7,8 +19,8 @@ keep an explicit retry/text path. Leaving capture cancels listening, while an
 already-submitted command continues in the application. A retained draft never
 executes automatically after restart or reconnect.
 
-Results live in Assistant → Review alongside conversation results. Quick tracking
-has corrections but no Undo. Unsynced local actions appear separately until the
+Results live in Assistant → Review alongside conversation results.
+Unsynced local actions appear separately until the
 canonical journal transaction creates their account-level receipt. Rejected and
 superseded operations must be inspected rather than reported as successful sync.
 

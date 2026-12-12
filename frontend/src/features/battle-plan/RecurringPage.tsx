@@ -27,6 +27,7 @@ import { errorMessage } from '../../lib/errors'
 import { CalendarDateField } from '../../components/CalendarDateField'
 import { useModalFocus } from '../../components/useModalFocus'
 import { useReadinessCoordinator } from '../readiness/readinessCoordinator'
+import { RecurringHabitTracking } from './RecurringHabitTracking'
 
 const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
 const buttonClass = 'min-h-11 rounded-xl px-3.5 py-2 text-sm font-medium transition focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary/30'
@@ -47,7 +48,11 @@ function displayWindow(start: string, end: string) {
 export function RecurringPage() {
   const [searchParams, setSearchParams] = useSearchParams()
   const navigate = useNavigate()
-  const [status, setStatus] = useState<RecurrenceStatus>('active')
+  const [status, setStatus] = useState<RecurrenceStatus>(() => {
+    const linkedStatus = searchParams.get('status')
+    return linkedStatus === 'paused' || linkedStatus === 'ended' ? linkedStatus : 'active'
+  })
+  const initialStatus = useRef(status)
   const [templates, setTemplates] = useState<RecurringTemplate[]>([])
   const [projects, setProjects] = useState<Project[]>([])
   const [taskTypes, setTaskTypes] = useState<TaskType[]>([])
@@ -87,7 +92,7 @@ export function RecurringPage() {
   }, [])
 
   useEffect(() => {
-    void load('active')
+    void load(initialStatus.current)
     return () => { latestLoadRequest.current += 1 }
   }, [load])
 
@@ -199,7 +204,7 @@ export function RecurringPage() {
         </section>
       </div>
 
-      {selected && !editing ? <TemplateDetail template={selected} today={applicationToday} onChanged={() => load(status)} onClose={() => setSearchParams({ view: 'recurring' })} onEdit={() => setEditing(selected)} /> : null}
+      {selected && !editing ? <TemplateDetail template={selected} today={applicationToday} onChanged={() => load(status)} onHabitTrackingChanged={(saved) => setTemplates((rows) => rows.map((row) => row.id === saved.id ? saved : row))} onClose={() => setSearchParams({ view: 'recurring' })} onEdit={() => setEditing(selected)} /> : null}
       {(creating || editing) && formApplicationToday ? (
         <TemplateForm
           initialMode={editing?.mode ?? 'scheduled'}
@@ -273,7 +278,7 @@ function TemplateRow({ template, selected, onSelect, onEdit, onLifecycle }: {
   )
 }
 
-function TemplateDetail({ template, today, onChanged, onClose, onEdit }: { template: RecurringTemplate; today: string | null; onChanged: () => Promise<void>; onClose: () => void; onEdit: () => void }) {
+function TemplateDetail({ template, today, onChanged, onHabitTrackingChanged, onClose, onEdit }: { template: RecurringTemplate; today: string | null; onChanged: () => Promise<void>; onHabitTrackingChanged: (template: RecurringTemplate) => void; onClose: () => void; onEdit: () => void }) {
   const dialog = useRef<HTMLElement>(null)
   useModalFocus(dialog, onClose)
   return (
@@ -289,6 +294,7 @@ function TemplateDetail({ template, today, onChanged, onClose, onEdit }: { templ
           <div><dt className="text-xs text-on-surface-variant">Starts</dt><dd className="mt-1">{displayDate(template.start_date)}</dd></div>
           <div><dt className="text-xs text-on-surface-variant">Ends</dt><dd className="mt-1">{template.end_date ? displayDate(template.end_date) : template.cycle_limit ? `${template.cycle_limit} cycles` : 'Never'}</dd></div>
         </dl>
+        <RecurringHabitTracking key={template.id} template={template} onSaved={onHabitTrackingChanged} />
         {template.preplanning_mode === 'ready_to_plan' ? <section className="mt-8"><h3 className="font-headline text-lg font-light">Pre-planning</h3><p className="mt-3 text-sm">Ready to Plan</p><ContextualHelp title="Pre-planning">Each occurrence enters the queue on its date, without assigning a time.</ContextualHelp></section> : null}
         {template.preplanning_schedule ? (
           <section className="mt-8" aria-labelledby={`preplanning-schedule-${template.id}`}>
@@ -458,6 +464,7 @@ function TemplateForm({ initialMode, template, applicationToday, taskTypes, onCl
   const [endDate, setEndDate] = useState(template?.end_date ?? '')
   const [cycleLimit, setCycleLimit] = useState(template?.cycle_limit ?? 10)
   const [checklist, setChecklist] = useState(template?.checklist_items.map((item) => item.title).join('\n') ?? '')
+  const [trackAsHabit, setTrackAsHabit] = useState(template?.track_as_habit ?? false)
   const [keepUnfinishedOverdue, setKeepUnfinishedOverdue] = useState(template?.keep_unfinished_overdue ?? false)
   const initialPreplanningMode = template?.preplanning_mode ?? (template?.preplanning_schedule ? 'planned_time' : 'none')
   const [preplanningMode, setPreplanningMode] = useState(initialPreplanningMode)
@@ -492,10 +499,11 @@ function TemplateForm({ initialMode, template, applicationToday, taskTypes, onCl
     || endDate !== (template?.end_date ?? '')
     || cycleLimit !== (template?.cycle_limit ?? 10)
     || checklist !== (template?.checklist_items.map((item) => item.title).join('\n') ?? '')
+    || trackAsHabit !== (template?.track_as_habit ?? false)
     || keepUnfinishedOverdue !== (template?.keep_unfinished_overdue ?? false)
     || preplanningMode !== initialPreplanningMode
     || JSON.stringify(preplanningSlots) !== JSON.stringify(initialPreplanningSlots(template))
-  ), [applicationToday, checklist, cycleLimit, description, endDate, ending, frequency, importance, initialMode, interval, keepUnfinishedOverdue, mode, monthDay, preplanningMode, initialPreplanningMode, preplanningSlots, quotaCount, startDate, taskTypeId, template, title, urgency, weekdays])
+  ), [applicationToday, checklist, cycleLimit, description, endDate, ending, frequency, importance, initialMode, interval, keepUnfinishedOverdue, mode, monthDay, preplanningMode, initialPreplanningMode, preplanningSlots, quotaCount, startDate, taskTypeId, template, title, trackAsHabit, urgency, weekdays])
 
   const requestClose = useCallback(() => {
     if (saving) return
@@ -605,6 +613,7 @@ function TemplateForm({ initialMode, template, applicationToday, taskTypes, onCl
         task_type_id: taskTypeId ? Number(taskTypeId) : null,
         urgency, importance,
         checklist_titles: mode === 'scheduled' ? checklist.split('\n').map((value) => value.trim()).filter(Boolean) : [],
+        ...(!template || trackAsHabit !== (template.track_as_habit ?? false) ? { track_as_habit: trackAsHabit } : {}),
         confirm_backfill: confirmBackfill,
         keep_unfinished_overdue: mode === 'scheduled' && keepUnfinishedOverdue,
         ...(mode === 'scheduled' ? {
@@ -822,6 +831,11 @@ function TemplateForm({ initialMode, template, applicationToday, taskTypes, onCl
           {mode === 'scheduled' ? (
             <textarea rows={3} aria-label="Checklist (one title per line)" placeholder="One checklist item per line" value={checklist} onChange={(event) => setChecklist(event.target.value)} className={`${recurringFieldClass} mt-3.5 resize-y leading-[1.7]`} />
           ) : <p className="mt-3.5 text-xs text-[var(--task-detail-muted)]">Checklists are available on scheduled recurring tasks only.</p>}
+          <label className="mt-4 flex min-h-11 w-fit cursor-pointer items-center gap-2 text-sm">
+            <input type="checkbox" checked={trackAsHabit} onChange={(event) => setTrackAsHabit(event.target.checked)} />
+            Track as habit
+          </label>
+          {mode === 'scheduled' && <p className="text-xs text-[var(--task-detail-muted)]">Turning this on also tracks checklist items.</p>}
         </section>
 
         <footer className="flex items-center justify-end gap-2.5 border-t border-[var(--task-detail-divider)] px-5 py-[18px] sm:px-7">

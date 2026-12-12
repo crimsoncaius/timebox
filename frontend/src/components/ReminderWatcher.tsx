@@ -2,8 +2,9 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { api, type DueReminder } from '../lib/api'
 import { TransientFeedback } from './TransientFeedback'
+import { browserNotificationsAllowed, useLocalReminderDelivery, type ReminderPresentation } from './useLocalReminderDelivery'
 
-type Toast = DueReminder & { key: number }
+type Toast = ReminderPresentation & { key: number; close: () => void }
 
 export function ReminderWatcher() {
   const navigate = useNavigate()
@@ -12,16 +13,38 @@ export function ReminderWatcher() {
   const inFlight = useRef(new Set<string>())
   const nextKey = useRef(0)
 
-  const dismiss = useCallback((key: number) => {
-    setToasts((current) => current.filter((toast) => toast.key !== key))
-  }, [])
+  const present = useCallback((reminder: ReminderPresentation) => {
+    if (document.visibilityState === 'visible') {
+      const key = nextKey.current++
+      const close = () => {
+        window.clearTimeout(timer)
+        setToasts((current) => current.filter((toast) => toast.key !== key))
+      }
+      const timer = window.setTimeout(close, 12_000)
+      setToasts((current) => [...current, { ...reminder, key, close }])
+      return close
+    }
+    if (!browserNotificationsAllowed()) return null
+    let notification: Notification
+    try {
+      notification = new Notification(reminder.notificationTitle ?? reminder.title, {
+        body: reminder.notificationTitle ? reminder.title : reminder.detail,
+      })
+    } catch { return null }
+    notification.onclick = () => {
+      window.focus()
+      navigate(reminder.href)
+      notification.close()
+    }
+    return () => notification.close()
+  }, [navigate])
+  useLocalReminderDelivery(present)
 
   const deliver = useCallback(
     async (reminder: DueReminder) => {
       const occurrence = `${reminder.id}:${reminder.reminder_at}`
       if (seen.current.has(occurrence) || inFlight.current.has(occurrence)) return
-      const browserNotificationsAllowed = 'Notification' in window && Notification.permission === 'granted'
-      if (document.visibilityState !== 'visible' && !browserNotificationsAllowed) return
+      if (document.visibilityState !== 'visible' && !browserNotificationsAllowed()) return
       inFlight.current.add(occurrence)
       let token: string
       try {
@@ -31,18 +54,13 @@ export function ReminderWatcher() {
         return
       }
       try {
-        if (document.visibilityState === 'visible') {
-          const key = nextKey.current++
-          setToasts((current) => [...current, { ...reminder, key }])
-          window.setTimeout(() => dismiss(key), 12_000)
-        } else if (browserNotificationsAllowed) {
-          const notification = new Notification('Battle Plan reminder', { body: reminder.title })
-          notification.onclick = () => {
-            window.focus()
-            navigate(`/battle-plan?task=${reminder.id}`)
-            notification.close()
-          }
-        } else {
+        if (!present({
+          label: 'Reminder',
+          notificationTitle: 'Battle Plan reminder',
+          title: reminder.title,
+          href: `/battle-plan?task=${reminder.id}`,
+          openLabel: 'Open task',
+        })) {
           await api.releaseReminder(reminder.id, reminder.reminder_at, token)
           return
         }
@@ -59,7 +77,7 @@ export function ReminderWatcher() {
         // Handoff already happened. Avoid another display in this tab session.
       }
     },
-    [dismiss, navigate],
+    [present],
   )
 
   useEffect(() => {
@@ -90,19 +108,20 @@ export function ReminderWatcher() {
         <TransientFeedback
           key={toast.key}
           role="group"
-          onDismiss={() => dismiss(toast.key)}
+          onDismiss={toast.close}
           dismissLabel="Dismiss reminder"
           title={
             <button
               type="button"
               className="feedback-reminder-link"
-              onClick={() => navigate(`/battle-plan?task=${toast.id}`)}
+              onClick={() => { toast.close(); navigate(toast.href) }}
             >
-              <span className="feedback-reminder-label">Reminder</span>
+              <span className="feedback-reminder-label">{toast.label}</span>
               <span className="feedback-reminder-title">{toast.title}</span>
-              <span className="feedback-reminder-open">Open task</span>
+              <span className="feedback-reminder-open">{toast.openLabel}</span>
             </button>
           }
+          detail={toast.detail}
         />
       ))}
     </div>

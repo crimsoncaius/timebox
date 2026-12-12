@@ -23,6 +23,9 @@ import type {
   TaskStatus,
   TaskType,
   TaskTypeMergePreview,
+  TimeGoal,
+  TimeGoalSettings,
+  TimeGoalsWeek,
   Subtask,
 } from './types'
 
@@ -33,6 +36,18 @@ export const api = {
 
   getDay: (date: string) => fetchJson<DayRead>(`/days/${date}`),
   chronicleMonth: (month?: string) => fetchJson<ChronicleMonth>(`/days/chronicle${month ? `?month=${month}` : ''}`),
+
+  listTimeGoals: (week?: string, signal?: AbortSignal) =>
+    fetchJson<TimeGoalsWeek>(`/time-goals${week ? `?${new URLSearchParams({ week })}` : ''}`, { signal }),
+  getTimeGoalPeriod: (id: number, anchor: string, week: string, signal?: AbortSignal) =>
+    fetchJson<TimeGoal>(`/time-goals/${id}/period?${new URLSearchParams({ anchor, week })}`, { signal }),
+  createTimeGoal: (body: TimeGoalSettings & { start_date: string }) =>
+    fetchJson<TimeGoal>('/time-goals', { method: 'POST', body: JSON.stringify(body) }),
+  changeTimeGoalTarget: (id: number, target_minutes: number) =>
+    fetchVoid(`/time-goals/${id}/target`, { method: 'PATCH', body: JSON.stringify({ target_minutes }) }),
+  replaceTimeGoal: (id: number, body: TimeGoalSettings) =>
+    fetchJson<TimeGoal>(`/time-goals/${id}/replace`, { method: 'POST', body: JSON.stringify(body) }),
+  deleteTimeGoal: (id: number) => fetchVoid(`/time-goals/${id}`, { method: 'DELETE' }),
 
   previewTaskTypeMerge: (id: number, targetId: number) => fetchJson<TaskTypeMergePreview>(`/task-types/${id}/merge-preview`, { method: 'POST', body: JSON.stringify({ target_id: targetId }) }),
   mergeTaskType: (preview: TaskTypeMergePreview) => fetchJson<TaskTypeMergePreview>(`/task-types/${preview.source_id}/merge`, { method: 'POST', body: JSON.stringify({ target_id: preview.target_id, preview_token: preview.preview_token }) }),
@@ -52,12 +67,20 @@ export const api = {
 
   deleteTaskType: (
     id: number,
-    opts?: { cascadeBlocks?: boolean; migrateBlocksTo?: number; clearTaskReferences?: boolean },
+    opts?: {
+      cascadeBlocks?: boolean
+      migrateBlocksTo?: number
+      clearTaskReferences?: boolean
+      migrateGoalsTo?: number
+      deleteGoals?: boolean
+    },
   ) => {
     const params = new URLSearchParams()
     if (opts?.cascadeBlocks) params.set('cascade_blocks', 'true')
     if (opts?.migrateBlocksTo != null) params.set('migrate_blocks_to', String(opts.migrateBlocksTo))
     if (opts?.clearTaskReferences) params.set('clear_task_references', 'true')
+    if (opts?.migrateGoalsTo != null) params.set('migrate_goals_to', String(opts.migrateGoalsTo))
+    if (opts?.deleteGoals) params.set('delete_goals', 'true')
     const qs = params.toString()
     return fetchVoid(`/task-types/${id}${qs ? `?${qs}` : ''}`, {
       method: 'DELETE',

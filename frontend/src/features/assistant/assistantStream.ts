@@ -1,4 +1,5 @@
 import { protocolHeaders } from '../../lib/api/client'
+import type { AssistantScreen } from './assistantScreen'
 
 export const assistantCapabilities = ['tracking_proposal_v1', 'tracking_proposal_v2', 'activity_cards_v1', 'plan_card_v1', 'answer_reset_v1', 'planning_proposal_v1', 'domain_proposals_v1']
 
@@ -16,9 +17,10 @@ export async function streamAssistant(
   question: string,
   signal: AbortSignal,
   onEvent: (kind: string, data: Record<string, unknown>) => void,
+  screen?: AssistantScreen,
 ): Promise<'complete' | 'stopped'> {
   const response = await fetch(`${import.meta.env.VITE_API_BASE_URL || '/api'}${path}`, {
-    ...post({ run_id: run, message: question, tracking_mode: 'confirm', capabilities: assistantCapabilities }),
+    ...post({ run_id: run, message: question, tracking_mode: 'confirm', capabilities: assistantCapabilities, screen }),
     signal: AbortSignal.any([signal, AbortSignal.timeout(135_000)]),
     headers: { 'Content-Type': 'application/json', ...protocolHeaders() },
   })

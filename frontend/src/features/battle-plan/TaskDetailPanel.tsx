@@ -4,7 +4,6 @@ import { getActivityRepository } from '../activity/activityRepository'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import {
-  defaultReminderIso,
   formatPlannedDate,
   isoToZonedLocal,
   orderedPlannedDates,
@@ -25,11 +24,9 @@ import type {
 } from '../../lib/api'
 import { ReadinessFailureNotice } from '../readiness/ReadinessFailureNotice'
 import { TaskTypePathCombobox } from '../../components/TaskTypePathCombobox'
-import { CalendarDateField, CalendarDateTimeField } from '../../components/CalendarDateField'
 import { calendarIsoDateInTimeZone, zonedLocalToIso } from '../../lib/time'
 import { errorMessage } from '../../lib/errors'
-
-type DeadlineMode = 'none' | 'date' | 'datetime'
+import { TaskScheduleEditor } from './TaskScheduleEditor'
 
 type TaskDraft = {
   title: string
@@ -39,10 +36,8 @@ type TaskDraft = {
   urgency: PriorityLevel | null
   importance: PriorityLevel | null
   taskTypeId: string
-  deadlineMode: DeadlineMode
-  deadlineDate: string
-  deadlineAt: string
-  reminderAt: string
+  deadline: string
+  reminder: string
 }
 
 function draftFromTask(task: BattleTask, timezone: string): TaskDraft {
@@ -56,10 +51,8 @@ function draftFromTask(task: BattleTask, timezone: string): TaskDraft {
     urgency: task.urgency,
     importance: task.importance,
     taskTypeId: task.task_type_id?.toString() ?? '',
-    deadlineMode: task.deadline_at ? 'datetime' : task.deadline_date ? 'date' : 'none',
-    deadlineDate: task.deadline_date ?? '',
-    deadlineAt: isoToZonedLocal(task.deadline_at, timezone),
-    reminderAt: reminderExpired ? '' : isoToZonedLocal(task.reminder_at, timezone),
+    deadline: task.deadline_at ? isoToZonedLocal(task.deadline_at, timezone) : task.deadline_date ?? '',
+    reminder: reminderExpired ? '' : isoToZonedLocal(task.reminder_at, timezone),
   }
 }
 
@@ -119,9 +112,11 @@ export function TaskDetailPanel({
   }
 
   const isDirty = JSON.stringify(draft) !== JSON.stringify(initialDraft)
-  const reminderError = draft.reminderAt && draft.reminderAt !== initialDraft.reminderAt
-    && new Date(zonedLocalToIso(draft.reminderAt, timezone)).getTime() <= Date.now()
-    ? 'Reminder must be in the future' : null
+  const reminderChanged = draft.reminder !== initialDraft.reminder
+  const reminderInstant = reminderChanged && draft.reminder.includes('T') ? zonedLocalToIso(draft.reminder, timezone) : ''
+  const reminderError = reminderChanged && draft.reminder
+    ? !reminderInstant ? 'Choose a reminder time' : Date.parse(reminderInstant) <= Date.now() ? 'Reminder must be in the future' : null
+    : null
   const canSave = !reminderError && isDirty && !isSaving && Boolean(draft.title.trim())
 
   const requestClose = useCallback(() => {
@@ -163,33 +158,11 @@ export function TaskDetailPanel({
     return () => document.removeEventListener('keydown', handleKeyDown)
   }, [requestClose])
 
-  const setDeadlineMode = (mode: DeadlineMode) => {
-    setDraft((current) => mode === 'none'
-      ? { ...current, deadlineMode: mode, deadlineDate: '', deadlineAt: '' }
-      : { ...current, deadlineMode: mode })
-  }
-
-  const changeDeadlineDate = (value: string) => setDraftField('deadlineDate', value)
-  const changeDeadlineAt = (value: string) => setDraftField('deadlineAt', value)
-
-  const toggleReminder = (enabled: boolean) => {
-    if (!enabled) {
-      setDraftField('reminderAt', '')
-      return
-    }
-    const reminder = defaultReminderIso(new Date().toISOString(), timezone)
-    if ('Notification' in window && Notification.permission === 'default') {
-      void Notification.requestPermission()
-    }
-    setDraftField('reminderAt', isoToZonedLocal(reminder, timezone))
-  }
-
   const save = async () => {
     if (!canSave) return
     const invalid = Array.from(dialogRef.current?.querySelectorAll<HTMLInputElement>('input') ?? []).find(input => !input.checkValidity())
     if (invalid) { invalid.reportValidity(); invalid.focus(); return }
-    if (draft.reminderAt && draft.reminderAt !== initialDraft.reminderAt
-      && new Date(zonedLocalToIso(draft.reminderAt, timezone)).getTime() <= Date.now()) {
+    if (reminderInstant && Date.parse(reminderInstant) <= Date.now()) {
       setReminderSaveError('Reminder must be in the future')
       return
     }
@@ -207,13 +180,10 @@ export function TaskDetailPanel({
         task_type_id: draft.taskTypeId ? Number(draft.taskTypeId) : null,
         urgency: draft.urgency,
         importance: draft.importance,
-        deadline_date: draft.deadlineMode === 'date' ? draft.deadlineDate || null : null,
-        deadline_at: draft.deadlineMode === 'datetime' && draft.deadlineAt
-          ? zonedLocalToIso(draft.deadlineAt, timezone)
-          : null,
-        reminder_at: draft.reminderAt === initialDraft.reminderAt
-          ? task.reminder_at
-          : draft.reminderAt ? zonedLocalToIso(draft.reminderAt, timezone) : null,
+        ...(draft.deadline === initialDraft.deadline ? { deadline_date: task.deadline_date, deadline_at: task.deadline_at }
+          : draft.deadline.includes('T') ? { deadline_date: null, deadline_at: zonedLocalToIso(draft.deadline, timezone) }
+          : { deadline_date: draft.deadline || null, deadline_at: null }),
+        reminder_at: reminderChanged ? reminderInstant || null : task.reminder_at,
       })
       if (task.status !== 'completed' && draft.status === 'completed') {
         await onSetCompletion(task.id, true)
@@ -401,28 +371,9 @@ export function TaskDetailPanel({
               </div>
 
               <div>
-                <p className="text-xs text-on-surface-variant">Dates and times use {timezone}.</p>
-                <PropertySelect label="Deadline" value={draft.deadlineMode} unset={draft.deadlineMode === 'none'} divider={false} onChange={(value) => setDeadlineMode(value as DeadlineMode)}>
-                  <option value="none">No deadline</option>
-                  <option value="date">Date only</option>
-                  <option value="datetime">Date and time</option>
-                </PropertySelect>
-
-                <div className="space-y-3 border-t border-[var(--task-detail-divider)] py-3">
-                  {draft.deadlineMode === 'none' ? null : draft.deadlineMode === 'date' ? (
-                    <CalendarDateField label="Deadline date" value={draft.deadlineDate} onChange={changeDeadlineDate} className="w-full rounded-[10px] border border-[var(--task-detail-input-border)] bg-[var(--task-detail-input-surface)] px-3 py-2 text-sm text-[var(--task-detail-primary)] outline-none focus-visible:ring-1 focus-visible:ring-[var(--task-detail-secondary)]" />
-                  ) : (
-                    <CalendarDateTimeField label="Deadline date and time" value={draft.deadlineAt} onChange={changeDeadlineAt} className="rounded-[10px] border border-[var(--task-detail-input-border)] bg-[var(--task-detail-input-surface)] px-3 py-2 text-sm text-[var(--task-detail-primary)] outline-none focus-visible:ring-1 focus-visible:ring-[var(--task-detail-secondary)]" />
-                  )}
-                  <label className="flex items-center justify-between gap-3 text-[13px] text-[var(--task-detail-muted)]">
-                    <span>Reminder</span>
-                    <input type="checkbox" checked={Boolean(draft.reminderAt)} onChange={(event) => toggleReminder(event.target.checked)} className="accent-[var(--task-detail-muted)] disabled:opacity-40" />
-                  </label>
-                  {(reminderError || reminderSaveError) && <p role="alert" className="text-red-600">{reminderError || reminderSaveError}</p>}
-                  {draft.reminderAt ? (
-                    <CalendarDateTimeField label="Reminder date and time" value={draft.reminderAt} onChange={(value) => setDraftField('reminderAt', value)} className="rounded-[10px] border border-[var(--task-detail-input-border)] bg-[var(--task-detail-input-surface)] px-3 py-2 text-sm text-[var(--task-detail-primary)] outline-none focus-visible:ring-1 focus-visible:ring-[var(--task-detail-secondary)]" />
-                  ) : null}
-                </div>
+                <TaskScheduleEditor label="Deadline" value={draft.deadline} today={today} timezone={timezone} onChange={(value) => setDraftField('deadline', value)} />
+                <TaskScheduleEditor label="Reminder" value={draft.reminder} today={today} timezone={timezone} onChange={(value) => setDraftField('reminder', value)} error={reminderError || reminderSaveError} />
+                <p className="pb-3 text-xs text-on-surface-variant">Dates and times use {timezone}.</p>
               </div>
 
               {plannedDates.length > 0 ? (
@@ -479,19 +430,19 @@ export function TaskDetailPanel({
   )
 }
 
-function PropertyRow({ label, compact = false, divider = true, children }: { label: string; compact?: boolean; divider?: boolean; children: React.ReactNode }) {
+function PropertyRow({ label, compact = false, children }: { label: string; compact?: boolean; children: React.ReactNode }) {
   return (
-    <div className={`flex items-center justify-between gap-4 ${compact ? 'py-2.5' : 'py-3'} ${divider ? 'border-b border-[var(--task-detail-divider)]' : ''}`}>
+    <div className={`flex items-center justify-between gap-4 border-b border-[var(--task-detail-divider)] ${compact ? 'py-2.5' : 'py-3'}`}>
       <span className="shrink-0 text-[13px] text-[var(--task-detail-muted)]">{label}</span>
       {children}
     </div>
   )
 }
 
-function PropertySelect({ label, value, unset = false, divider = true, onChange, children }: { label: string; value: string; unset?: boolean; divider?: boolean; onChange: (value: string) => void; children: React.ReactNode }) {
+function PropertySelect({ label, value, onChange, children }: { label: string; value: string; onChange: (value: string) => void; children: React.ReactNode }) {
   return (
-    <PropertyRow label={label} divider={divider}>
-      <select aria-label={label} value={value} onChange={(event) => onChange(event.target.value)} className={`task-detail-select min-w-0 max-w-[12rem] cursor-pointer appearance-none border-0 bg-transparent py-1 pr-[22px] pl-2 text-right text-sm outline-none transition-colors duration-120 ease-out hover:bg-[var(--task-detail-field-hover)] focus-visible:ring-1 focus-visible:ring-[var(--task-detail-muted)] ${unset ? 'text-[var(--task-detail-secondary)]' : 'text-[var(--task-detail-primary)]'}`}>
+    <PropertyRow label={label}>
+      <select aria-label={label} value={value} onChange={(event) => onChange(event.target.value)} className="task-detail-select min-w-0 max-w-[12rem] cursor-pointer appearance-none border-0 bg-transparent py-1 pr-[22px] pl-2 text-right text-sm text-[var(--task-detail-primary)] outline-none transition-colors duration-120 ease-out hover:bg-[var(--task-detail-field-hover)] focus-visible:ring-1 focus-visible:ring-[var(--task-detail-muted)]">
         {children}
       </select>
     </PropertyRow>
