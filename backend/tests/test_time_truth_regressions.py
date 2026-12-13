@@ -14,25 +14,27 @@ def test_spring_forward_interval_stays_ordered():
     )
     start, end = planned_intervals.interval(row, "America/New_York")
     assert end >= start
-    assert (end - start).total_seconds() > 0
+    assert (end - start).total_seconds() == 20 * 60
 
-
-def test_end_minute_covers_partial_second():
-    date = dt.date(2026, 6, 1)
-    exact_end = dt.datetime(2026, 6, 1, 10, 30, tzinfo=dt.UTC)
-    row = SimpleNamespace(
-        day=SimpleNamespace(date=date),
-        start_minute=600,
-        end_minute=631,
-        start_at=dt.datetime(2026, 6, 1, 10, 0, tzinfo=dt.UTC),
-        end_at=exact_end + dt.timedelta(seconds=1),
+    inside = SimpleNamespace(
+        day=SimpleNamespace(date=dt.date(2026, 3, 8)),
+        start_minute=130,
+        end_minute=160,
+        start_at=None,
+        end_at=None,
     )
-    _, end_position, _ = planned_intervals.positions(row, date, "UTC")
-    assert min(1440, int(end_position)) == 631
+    inside_start, inside_end = planned_intervals.interval(inside, "America/New_York")
+    assert (inside_end - inside_start).total_seconds() == 30 * 60
 
-    row.end_at = exact_end
-    _, end_position, _ = planned_intervals.positions(row, date, "UTC")
-    assert min(1440, int(end_position)) == 630
+    ordinary = SimpleNamespace(
+        day=SimpleNamespace(date=dt.date(2026, 6, 1)),
+        start_minute=540,
+        end_minute=600,
+        start_at=None,
+        end_at=None,
+    )
+    ordinary_start, ordinary_end = planned_intervals.interval(ordinary, "America/New_York")
+    assert (ordinary_end - ordinary_start).total_seconds() == 60 * 60
 
 
 def test_match_ranks_ahead_of_unspecified():

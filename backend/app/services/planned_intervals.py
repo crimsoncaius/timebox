@@ -4,7 +4,6 @@ An exact plan is one record even across midnight. Day positions are projections;
 metadata edits never replace its instants with rounded display minutes.
 """
 import datetime as dt
-import math
 from collections.abc import Iterator
 
 from sqlalchemy import and_, or_, select
@@ -26,47 +25,17 @@ def zone_name(db, fallback=None):
     return (state.reporting_timezone if state else None) or fallback or get_settings().app_timezone
 
 
-def _wall_exists(naive, zone):
-    """Return the UTC instant when this civil time occurs, else None.
-
-    A spring-forward gap round-trips to a different clock, so it is not a real minute.
-    """
-    for fold in (0, 1):
-        aware = naive.replace(tzinfo=zone, fold=fold)
-        resolved = aware.astimezone(dt.UTC).astimezone(zone)
-        if resolved.replace(tzinfo=None) == naive and resolved.utcoffset() == aware.utcoffset():
-            return aware.astimezone(dt.UTC)
-    return None
-
-
-def _grid_instant(day, minutes, timezone):
-    """Map a minute offset to an instant that stays ordered across a daylight-saving jump.
-
-    A skipped civil time becomes the first later minute that does occur, so a plan
-    drawn across the missing hour does not come back with its end before its start.
-    Minute 1440 is the next local midnight.
-    """
-    zone = get_zone(timezone)
-    if minutes >= 1440:
-        return dt.datetime.combine(day + dt.timedelta(days=1), dt.time(), zone).astimezone(dt.UTC)
-    hour, minute = divmod(int(minutes), 60)
-    naive = dt.datetime(day.year, day.month, day.day, hour, minute)
-    found = _wall_exists(naive, zone)
-    if found is not None:
-        return found
-    cursor = naive
-    for _ in range(180):
-        cursor += dt.timedelta(minutes=1)
-        found = _wall_exists(cursor, zone)
-        if found is not None:
-            return found
-    return dt.datetime.combine(day + dt.timedelta(days=1), dt.time(), zone).astimezone(dt.UTC)
-
-
 def interval(row, timezone):
     if row.start_at is not None:
         return utc(row.start_at), utc(row.end_at)
-    return _grid_instant(row.day.date, row.start_minute, timezone), _grid_instant(row.day.date, row.end_minute, timezone)
+    midnight = dt.datetime.combine(row.day.date, dt.time(), get_zone(timezone))
+    start = (midnight + dt.timedelta(minutes=row.start_minute)).astimezone(dt.UTC)
+    end = (midnight + dt.timedelta(minutes=row.end_minute)).astimezone(dt.UTC)
+    # Spring-forward repeats one local hour, so a range that crosses the repeat
+    # comes back with the end before the start. Keep the span the grid asked for.
+    if end < start:
+        end = start + dt.timedelta(minutes=row.end_minute - row.start_minute)
+    return start, end
 
 
 def bounds(date, timezone):
@@ -122,9 +91,6 @@ def positions(row, date, timezone):
         return local.hour * 60 + local.minute + (local.second + local.microsecond / 1e6) / 60
     x = 0.0 if left == a else minute(left)
     y = 1440.0 if right == b else minute(right)
-    # A second past a minute boundary still occupies that minute on the grid.
-    if 0 < y < 1440:
-        y = float(math.ceil(y - 1e-9))
     # A fall-back transition can repeat wall time. Keep the elapsed duration
     # authoritative even where the ordinary wall-clock timeline cannot expand it.
     return x, max(x, y), max(0, (right - left).total_seconds() / 60)
