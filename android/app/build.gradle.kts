@@ -38,6 +38,8 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("boolean", "RECORDING_PROTOTYPE", "false")
         buildConfigField("boolean", "MULTI_USER", "false")
+        buildConfigField("boolean", "BATTLE_PLAN_SYNC", "false")
+        buildConfigField("boolean", "BATTLE_PLAN_WRITES", "false")
         buildConfigField("String", "SUPABASE_PROJECT", "\"\"")
         buildConfigField("String", "SUPABASE_PUBLISHABLE_KEY", "\"\"")
         buildConfigField("String", "CALLBACK_HOST", "\"\"")
@@ -70,6 +72,10 @@ android {
             matchingFallbacks += "debug"
             applicationIdSuffix = ".issue353.dev"
             buildConfigField("boolean", "MULTI_USER", "true")
+            val battlePlanSync = providers.gradleProperty("battlePlanSync").orNull == "true"
+            val battlePlanWrites = providers.gradleProperty("battlePlanWrites").orNull != "false"
+            buildConfigField("boolean", "BATTLE_PLAN_SYNC", battlePlanSync.toString())
+            buildConfigField("boolean", "BATTLE_PLAN_WRITES", (battlePlanSync && battlePlanWrites).toString())
             buildConfigField("String", "DEFAULT_BASE_URL", "\"http://10.0.2.2:18054/\"")
             resValue("string", "review_app_name", "Timebox Dev")
         }
@@ -111,6 +117,10 @@ android {
         }
     }
 
+    if (providers.gradleProperty("battlePlanBenchmark").orNull == "true") {
+        testBuildType = "dev"
+        sourceSets.getByName("androidTest").java.setSrcDirs(listOf("src/battlePlanBenchmark/java"))
+    }
     sourceSets.getByName("androidTest").assets.srcDir("src/test/resources")
     sourceSets.getByName("debug").assets.srcDir("src/test/resources")
     sourceSets.getByName("dev").java.srcDir("src/release/java")

@@ -6,7 +6,7 @@ from sqlalchemy import case, func, select, update
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.config import Settings
-from app.core.time import as_utc, now_in_tz, today_in_tz, utc_now
+from app.core.time import as_utc, now_in_tz, utc_now
 from app.models.battle_plan import (
     RecurrenceOccurrence,
     RecurringTemplate,
@@ -29,8 +29,8 @@ from app.services.recurrence.protection import protect_task_occurrence
 from app.services.reporting import reporting_settings
 
 
-def _purge_expired_trash(db: Session) -> None:
-    cutoff = utc_now() - dt.timedelta(days=TRASH_DAYS)
+def _purge_expired_trash(db: Session, now: dt.datetime, *, commit: bool) -> None:
+    cutoff = as_utc(now) - dt.timedelta(days=TRASH_DAYS)
     expired = list(
         db.execute(select(Task).where(Task.deleted_at.is_not(None), Task.deleted_at < cutoff)).scalars()
     )
@@ -44,7 +44,7 @@ def _purge_expired_trash(db: Session) -> None:
             )
             db.delete(row)
     if expired:
-        db.commit()
+        db.commit() if commit else db.flush()
 
 
 def _load_task_for_mutation(db: Session, task_id: int) -> Task:
@@ -264,11 +264,34 @@ def list_tasks(
     planning_date: dt.date | None = None,
 ) -> list[TaskRead]:
     settings = reporting_settings(db, settings)
+    maintain_task_list(db, state, settings, now_in_tz(settings.app_timezone), planning_date=planning_date)
+    return read_task_list(db, state, settings, now_in_tz(settings.app_timezone), planning_date=planning_date)
+
+
+def maintain_task_list(
+    db: Session,
+    state: str,
+    settings: Settings,
+    now: dt.datetime,
+    *,
+    planning_date: dt.date | None = None,
+    commit: bool = True,
+) -> None:
     from app.services import recurrence_service
 
-    _purge_expired_trash(db)
+    _purge_expired_trash(db, now, commit=commit)
     if state == "active":
-        recurrence_service.synchronize(db, settings, planning_date=planning_date)
+        recurrence_service.synchronize(db, settings, today=now.date(), planning_date=planning_date, commit=commit)
+
+
+def read_task_list(
+    db: Session,
+    state: str,
+    settings: Settings,
+    now: dt.datetime,
+    *,
+    planning_date: dt.date | None = None,
+) -> list[TaskRead]:
     options = (
         selectinload(Task.project),
         selectinload(Task.task_type),
@@ -303,14 +326,13 @@ def list_tasks(
         raise ValueError("state must be active, archived, or trash")
     rows = list(db.execute(stmt.order_by(Task.position, Task.id)).scalars().unique())
     visible_rows = (
-        _visible_active_rows(rows, today_in_tz(settings.app_timezone), planning_date)
+        _visible_active_rows(rows, now.date(), planning_date)
         if state == "active"
         else [(row, 1) for row in rows]
     )
     if state == "trash":
         deleted_ids = {row.id for row in rows}
         visible_rows = [(row, count) for row, count in visible_rows if row.parent_id not in deleted_ids]
-    now = now_in_tz(settings.app_timezone)
     return [
         _to_read(
             row,

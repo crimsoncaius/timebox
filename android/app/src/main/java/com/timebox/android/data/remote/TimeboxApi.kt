@@ -28,6 +28,12 @@ data class AssistantGrant(
 )
 
 interface TimeboxApi {
+    @POST("dev/battle-plan/snapshot")
+    suspend fun battlePlanSnapshot(@Body body: JsonObject): BattlePlanSnapshotDto
+
+    @POST("dev/battle-plan/commands")
+    suspend fun battlePlanCommand(@Body body: JsonObject): BattlePlanReceiptDto
+
     @GET("planner/health")
     suspend fun plannerHealth(): PlannerHealth
 

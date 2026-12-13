@@ -1,6 +1,7 @@
 package com.timebox.android
 
 import android.app.Application
+import com.timebox.android.data.plannerAccountStorage
 import com.timebox.android.auth.AccountAuth
 import com.timebox.android.data.assistantIdentity
 import kotlinx.coroutines.runBlocking
@@ -148,7 +149,15 @@ class TimeboxApplication : Application() {
                     android.util.Log.w("Timebox", "Could not remove unused legacy connection settings.")
                 }
             }
-            accountAuth = AccountAuth(this, applicationScope)
+            accountAuth = AccountAuth(this, applicationScope) { accountId ->
+                if (BuildConfig.BUILD_TYPE == "dev") {
+                    val sync = activePlanner.value?.takeIf { it.lease.accountId == accountId }?.battlePlanSync
+                    val liveCleared = sync != null && runCatching { sync.eraseRevokedAccount() }.isSuccess
+                    if (!liveCleared) runCatching {
+                        plannerAccountStorage(accountId).use { it.battlePlan.clear() }
+                    }.onFailure { android.util.Log.w("Timebox", "Could not erase local Battle Plan data.") }
+                }
+            }
             applicationScope.launch(Dispatchers.Main.immediate) {
                 accountAuth.state.map { it.lease }.distinctUntilChanged().collect { lease ->
                     activePlanner.value?.close()

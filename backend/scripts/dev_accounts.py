@@ -152,6 +152,14 @@ def prepare_database(admin: sa.Engine, runtime: sa.Engine, profiles: dict[str, G
     return administrator
 
 
+def configure_battle_plan_sync(app: FastAPI, admin: sa.Engine) -> None:
+    if os.getenv("TIMEBOX_BATTLE_PLAN_SYNC") == "1":
+        from scripts.dev_battle_plan_sync import install_schema, router
+
+        install_schema(admin)
+        app.include_router(router)
+
+
 def main() -> None:
     settings = get_settings()
     settings.supabase_url = f"http://127.0.0.1:{API_PORT}"
@@ -171,6 +179,7 @@ def main() -> None:
         get_engine.cache_clear()
         app = create_app(review=True)
         install_dev_auth(app, profiles)
+        configure_battle_plan_sync(app, admin)
         uvicorn.run(
             app,
             host="127.0.0.1",

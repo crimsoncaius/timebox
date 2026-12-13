@@ -168,6 +168,7 @@ internal fun BattlePlanScreen(
     composerActions: BattlePlanComposerActions = BattlePlanComposerActions(),
     removalActions: BattlePlanRemovalActions = BattlePlanRemovalActions(),
     onOpenRecurring: () -> Unit = {},
+    syncNotice: @Composable () -> Unit = {},
 ) {
     androidx.compose.runtime.CompositionLocalProvider(
         LocalProjectMove provides ProjectMoveActions(state.projects, state.saving, state.message, projectActions.moveTaskTo),
@@ -187,6 +188,7 @@ internal fun BattlePlanScreen(
             state.loading -> LoadingState()
             state.error != null && state.tasks.isEmpty() -> ErrorState(state.error, onRetry)
             else -> Column(Modifier.fillMaxSize()) {
+                syncNotice()
                 if (state.collection == TaskCollection.Active) {
                     BoxWithConstraints(Modifier.fillMaxSize()) {
                         MobileKanbanBoard(
@@ -989,7 +991,7 @@ private fun MobileTaskLane(
                 }
                 if (index < visibleTasks.size) {
                     val task = visibleTasks[index]
-                    item(key = task.id) {
+                    item(key = task.navigationId) {
                         MobileKanbanCard(
                             task = task,
                             taskCount = taskCount,
@@ -1098,7 +1100,7 @@ private fun MobileKanbanCard(
                 .clip(TimeboxShapes.card)
                 .background(mobileTaskCardSurface(colors))
                 .border(1.dp, colors.hairline, TimeboxShapes.card)
-                .clickable { onOpen(task.id) }
+                .clickable { onOpen(task.navigationId) }
                 .padding(4.dp),
         ) {
             Row(verticalAlignment = Alignment.Top) {
@@ -1595,6 +1597,7 @@ fun TaskDetailScreen(
     onStartSubtaskRename: ((Subtask) -> Unit)? = null,
     onRenameSubtask: (Subtask, String) -> Unit = { _, _ -> },
     onDismissSubtaskRename: () -> Unit = {},
+    onRename: ((String, String) -> Unit)? = null,
     feedback: @Composable () -> Unit = {},
 ) {
     var showAllPlannedDates by remember(state.taskId) { mutableStateOf(false) }
@@ -1627,7 +1630,8 @@ fun TaskDetailScreen(
             onCreateTaskType = onCreateTaskType,
             projectLocked = state.isSubtask || state.task?.recurringTemplateId != null,
             contextLabel = state.task?.recurringTemplateTitle,
-            completable = state.task?.recurrenceKind != "quota_parent",
+            completable = !state.legacyActionsBlocked && state.task?.recurrenceKind != "quota_parent",
+            onRename = onRename,
             feedback = feedback,
         ) {
             state.task?.let {
@@ -1646,7 +1650,7 @@ fun TaskDetailScreen(
                 }
             }
             if (!state.isSubtask && state.task?.recurrenceKind != "quota_parent") TaskSubtasks(
-                state.subtasks, state.status != TaskStatus.Completed && !state.dirty,
+                state.subtasks, !state.legacyActionsBlocked && state.status != TaskStatus.Completed && !state.dirty,
                 state.saving, state.saveError, onToggleSubtask, onTrashSubtask, onAddSubtask,
                 rename = state.subtaskRename, onStartRename = onStartSubtaskRename,
                 onRename = onRenameSubtask, onDismissRename = onDismissSubtaskRename,
@@ -1664,7 +1668,7 @@ fun TaskDetailScreen(
             if (onOpenChangeHistory != null && state.task != null) {
                 TextButton(onClick = onOpenChangeHistory, enabled = !state.saving && !state.dirty) { Text("View change history") }
             }
-            TextButton(onClick = onRequestTrash, enabled = !state.saving && !state.dirty) { Text("Move to Trash", color = TimeboxTheme.colors.error) }
+            TextButton(onClick = onRequestTrash, enabled = !state.legacyActionsBlocked && !state.saving && !state.dirty) { Text("Move to Trash", color = TimeboxTheme.colors.error) }
         }
     }
     state.recoveryConflict?.let { conflict ->

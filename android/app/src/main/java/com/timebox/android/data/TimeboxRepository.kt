@@ -88,6 +88,7 @@ class TimeboxRepository private constructor(
     /** Refresh device reminders after a mutation without reloading the visible task. */
     var onTaskChanged: () -> Unit = {}
     var assistantTaskJournal: AssistantTaskJournal? = null
+    internal var battlePlanSync: BattlePlanSync? = null
     private val taskParents = java.util.concurrent.ConcurrentHashMap<Int, Int>()
     val assistantTasksChanged = kotlinx.coroutines.flow.MutableSharedFlow<List<Int>>(extraBufferCapacity = 1)
     var onConnectionChanged: () -> Unit = {}
@@ -321,12 +322,16 @@ class TimeboxRepository private constructor(
         planningDate: LocalDate? = null,
     ): Result<BattleTaskList> =
         call { api().listBattleTasks(collection.wire, planningDate?.toString()).toModel() }.also { result ->
-            result.onSuccess { tasks -> tasks.items.flattenBattleTasks().forEach { task ->
-                task.parentId?.let { taskParents[task.id] = it }
-                task.subtasks.forEach { child -> taskParents[child.id] = task.id }
-            } }
+            result.onSuccess { rememberBattleTaskParents(it.items) }
             if (collection == TaskCollection.Active) result.onSuccess(onActiveTasksLoaded)
         }
+
+    internal fun rememberBattleTaskParents(tasks: List<BattleTask>) {
+        tasks.flattenBattleTasks().forEach { task ->
+            task.parentId?.let { taskParents[task.id] = it }
+            task.subtasks.forEach { child -> taskParents[child.id] = task.id }
+        }
+    }
 
     suspend fun createBattleTask(request: BattleTaskCreate): Result<BattleTask> = taskCall(listOfNotNull(request.parentId)) {
         api().createBattleTask(
@@ -611,7 +616,7 @@ class TimeboxRepository private constructor(
     private suspend fun <T> taskCall(ids: Collection<Int>, block: suspend () -> T): Result<T> = call {
         val journal = assistantTaskJournal
         if (journal == null) block() else journal.write(settings.first().assistantIdentity(), ids + ids.mapNotNull(taskParents::get), block)
-    }
+    }.onSuccess { battlePlanSync?.requestSnapshot() }
 
     private suspend fun <T> call(block: suspend () -> T): Result<T> = withContext(ioDispatcher) {
         try {

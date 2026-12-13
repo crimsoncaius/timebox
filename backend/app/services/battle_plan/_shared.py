@@ -6,7 +6,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.config import Settings
-from app.core.time import as_utc, now_in_tz, utc_now
+from app.core.time import as_utc, get_zone, utc_now
 from app.models.battle_plan import Project, Task, TaskStatus
 from app.models.task_type import TaskType
 from app.models.time_block import BlockLane, TimeBlock
@@ -38,11 +38,10 @@ def _deadline_boundary(task: Task, settings: Settings) -> dt.datetime | None:
     if task.deadline_at is not None:
         return as_utc(task.deadline_at)
     if task.deadline_date is not None:
-        zone_now = now_in_tz(settings.app_timezone)
         return dt.datetime.combine(
             task.deadline_date + dt.timedelta(days=1),
             dt.time.min,
-            tzinfo=zone_now.tzinfo,
+            tzinfo=get_zone(settings.app_timezone),
         )
     return None
 

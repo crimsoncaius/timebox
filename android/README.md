@@ -89,6 +89,8 @@ and Day visibility stay on the device; the reporting time zone belongs to the pl
 
 ## Local accounts without Google (#353)
 
+For the opt-in [Battle Plan sync proof (#369)](../docs/agents/battle-plan-sync.md), use its server and build commands instead. The ordinary Dev build keeps sync disabled.
+
 Use **Timebox Dev** on an Android emulator to work on the planner without a
 browser or Supabase project. It installs beside Timebox and Timebox Review.
 

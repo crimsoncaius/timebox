@@ -83,6 +83,7 @@ class ReadyToPlanCoordinator internal constructor(
 ) {
     private val reservations = mutableSetOf<Int>()
     var taskRecoveryBlocked: (Int) -> Boolean = { false }
+    internal var battlePlanWriteBlocked: (Int) -> Boolean = { false }
     suspend fun reserveForTask(taskIds: List<Int>) {
         synchronized(this) {
             check(taskIds.none { it in reservations || taskRecoveryBlocked(it) }) { "Task changes need checking in Assistant." }
@@ -166,7 +167,7 @@ class ReadyToPlanCoordinator internal constructor(
         var startWorker = false
         synchronized(this) {
             val current = entries[task.id] ?: readinessEntry(task)
-            if (task.id in reservations || taskRecoveryBlocked(task.id)) {
+            if (task.id in reservations || taskRecoveryBlocked(task.id) || battlePlanWriteBlocked(task.id)) {
                 publish()
                 return false
             }
@@ -193,7 +194,7 @@ class ReadyToPlanCoordinator internal constructor(
         var startWorker = false
         synchronized(this) {
             val current = entries[taskId] ?: return
-            if (taskId in reservations || taskRecoveryBlocked(taskId)) return
+            if (taskId in reservations || taskRecoveryBlocked(taskId) || battlePlanWriteBlocked(taskId)) return
             if (current.task.status == TaskStatus.Completed) return
             val failed = current.failure ?: return
             val updated = current.copy(

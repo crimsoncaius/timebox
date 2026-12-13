@@ -6,6 +6,8 @@ import androidx.lifecycle.viewModelScope
 import com.timebox.android.data.BattlePlanPreferences
 import com.timebox.android.data.BattlePlanSort
 import com.timebox.android.data.BattleTask
+import com.timebox.android.data.BattlePlanPendingMessage
+import com.timebox.android.data.BattlePlanSyncView
 import com.timebox.android.data.BattleTaskCreate
 import com.timebox.android.data.BattleTaskPatch
 import com.timebox.android.data.DraftStorage
@@ -98,6 +100,7 @@ private data class SavedComposer(
     val initialDraft: TaskComposerDraft,
     val createdTaskId: Int?,
     val nextSubtask: Int,
+    val operationId: String? = null,
 )
 
 internal fun TaskComposerDraft.hasMeaningfulChangesFrom(initial: TaskComposerDraft): Boolean =
@@ -150,6 +153,8 @@ data class BattlePlanUiState(
     val composerNextSubtask: Int = 0,
     val composerSubmitted: Boolean = false,
     val composerError: String? = null,
+    val composerOperationId: String? = null,
+    val syncPendingTaskIds: Set<Int> = emptySet(),
     val createdTaskNotice: CreatedTaskNotice? = null,
     val deleteSummaryLoading: Boolean = false,
     val projectDeleteSummary: ProjectDeleteSummary? = null,
@@ -240,6 +245,7 @@ class BattlePlanViewModel internal constructor(
                 composerInitialDraft = saved.initialDraft,
                 composerCreatedTaskId = saved.createdTaskId,
                 composerNextSubtask = saved.nextSubtask,
+                composerOperationId = saved.operationId,
             )
         }.getOrElse { BattlePlanUiState(message = "Could not read the saved Task draft on this device.") }
     }
@@ -249,6 +255,7 @@ class BattlePlanViewModel internal constructor(
     // Session-only drafts: null is creation; each existing Project owns its edit.
     private val projectDrafts = mutableMapOf<Int?, ProjectNameDraft>()
     private var clockJob: Job? = null
+    private var legacyLoadJob: Job? = null
     private val undoLifecycle = injectedUndoLifecycle ?: UndoLifecycle(viewModelScope)
     val undoNotice: StateFlow<UndoNotice?> get() = undoLifecycle.notice
 
@@ -257,7 +264,7 @@ class BattlePlanViewModel internal constructor(
             readinessCoordinator.projections.collect {
                 _state.update { current ->
                     current.copy(
-                        tasks = readinessCoordinator.projectTasks(
+                        tasks = projectReadiness(
                             current.tasks.map { task ->
                                 val stored = readinessCoordinator.projectedTask(task.id) ?: return@map task
                                 if (stored.subtasks == task.subtasks) task
@@ -268,12 +275,32 @@ class BattlePlanViewModel internal constructor(
                 }
             }
         }
+        repository.battlePlanSync?.let { sync ->
+            viewModelScope.launch {
+                sync.view.collect { if (_state.value.collection == TaskCollection.Active) showSnapshot(it) }
+            }
+            viewModelScope.launch {
+                sync.health.collect { health ->
+                    if (_state.value.collection == TaskCollection.Active && sync.view.value.tasks == null && health.message != null) {
+                        _state.update { it.copy(loading = false, error = health.message) }
+                    }
+                }
+            }
+        }
     }
 
     fun load(showSpinner: Boolean = _state.value.tasks.isEmpty()) {
         val collection = _state.value.collection
+        val sync = repository.battlePlanSync
+        if (collection == TaskCollection.Active && sync != null) {
+            legacyLoadJob?.cancel()
+            if (_state.value.error != null) sync.retry()
+            viewModelScope.launch { showSnapshot(sync.view.value) }
+            return
+        }
         _state.update { it.copy(loading = showSpinner, refreshing = !showSpinner, error = null) }
-        viewModelScope.launch {
+        legacyLoadJob?.cancel()
+        legacyLoadJob = viewModelScope.launch {
             val saved = if (!preferencesLoaded) repository.battlePlanPreferences.first() else null
             val projectsDeferred = async { repository.listProjects() }
             val typesDeferred = async { repository.listTaskTypes() }
@@ -281,6 +308,7 @@ class BattlePlanViewModel internal constructor(
             val projectsResult = projectsDeferred.await()
             val typesResult = typesDeferred.await()
             val tasksResult = tasksDeferred.await()
+            if (_state.value.collection != collection) return@launch
             val failure = projectsResult.exceptionOrNull() ?: typesResult.exceptionOrNull() ?: tasksResult.exceptionOrNull()
             if (failure != null) {
                 _state.update { it.copy(loading = false, refreshing = false, error = failure.apiError.message) }
@@ -310,6 +338,48 @@ class BattlePlanViewModel internal constructor(
                 )
             }
             anchorClock(taskList.serverNow, taskList.timezone)
+        }
+    }
+
+    private suspend fun showSnapshot(snapshot: BattlePlanSyncView) {
+        val list = snapshot.tasks ?: return
+        val saved = if (!preferencesLoaded) repository.battlePlanPreferences.first() else null
+        if (_state.value.collection != TaskCollection.Active || repository.battlePlanSync?.view?.value != snapshot) return
+        val composer = _state.value
+        if (!composer.saving && composer.composerOperationId != null &&
+            composer.composerOperationId == snapshot.acceptedCreate?.operationId
+        ) {
+            finishLocalCreate()
+        }
+        repository.rememberBattleTaskParents(snapshot.confirmed)
+        readinessCoordinator.mergeServerTasks(snapshot.confirmed)
+        preferencesLoaded = true
+        _state.update { current ->
+            val selectedScope = saved?.resolveScope(snapshot.projects) ?: current.selectedScope.takeIf { scope ->
+                scope.kind != BattlePlanScopeKind.Project || snapshot.projects.any { it.id == scope.projectId }
+            } ?: BattlePlanScope.All
+            current.copy(
+                loading = false, refreshing = false, error = null,
+                projects = snapshot.projects, taskTypes = snapshot.taskTypes, tasks = projectReadiness(list.items),
+                syncPendingTaskIds = snapshot.pendingTaskIds,
+                selectedScope = selectedScope, selectedStatus = saved?.status ?: current.selectedStatus,
+                hideCompleted = saved?.hideCompleted ?: current.hideCompleted,
+                urgencyFilter = saved?.urgency ?: current.urgencyFilter,
+                importanceFilter = saved?.importance ?: current.importanceFilter,
+                taskTypeFilter = saved?.taskTypes ?: current.taskTypeFilter,
+                timezone = list.timezone, serverNow = list.serverNow,
+            )
+        }
+        anchorClock(list.serverNow, list.timezone)
+    }
+
+    private fun projectReadiness(tasks: List<BattleTask>): List<BattleTask> {
+        val projected = readinessCoordinator.projectTasks(tasks)
+        if (repository.battlePlanSync == null) return projected
+        val displayed = tasks.associateBy { it.id }
+        return projected.map { task ->
+            val row = displayed.getValue(task.id)
+            task.copy(title = row.title, localId = row.localId)
         }
     }
 
@@ -437,6 +507,7 @@ class BattlePlanViewModel internal constructor(
                     showComposer = true,
                     composerDraft = initialDraft,
                     composerInitialDraft = initialDraft,
+                    composerOperationId = repository.battlePlanSync?.let { java.util.UUID.randomUUID().toString() },
                     composerSubmitted = false,
                     composerError = null,
                 )
@@ -446,13 +517,11 @@ class BattlePlanViewModel internal constructor(
     }
 
     fun updateComposerDraft(draft: TaskComposerDraft) {
-        if (_state.value.saving || _state.value.composerCreatedTaskId != null) return
-        _state.update { current ->
-            current.copy(
-                composerDraft = draft.copy(dirty = draft.hasMeaningfulChangesFrom(current.composerInitialDraft)),
-                composerError = null,
-            )
-        }
+        val current = _state.value
+        if (current.saving || current.composerCreatedTaskId != null) return
+        val next = draft.copy(dirty = draft.hasMeaningfulChangesFrom(current.composerInitialDraft))
+        if (repository.battlePlanSync != null && current.composerError == null && current.composerDraft == next) return
+        _state.update { it.copy(composerDraft = next, composerError = null) }
         persistComposer()
     }
 
@@ -508,6 +577,7 @@ class BattlePlanViewModel internal constructor(
                 composerInitialDraft = TaskComposerDraft(),
                 composerSubmitted = false,
                 composerCreatedTaskId = null, composerNextSubtask = 0,
+                composerOperationId = null,
                 composerError = null,
             )
         }
@@ -528,8 +598,8 @@ class BattlePlanViewModel internal constructor(
     private fun patchTasks(transform: (List<BattleTask>) -> List<BattleTask>) {
         _state.update { current ->
             val next = transform(current.tasks)
-            readinessCoordinator.mergeServerTasks(next)
-            current.copy(saving = false, refreshing = false, tasks = readinessCoordinator.projectTasks(next))
+            if (repository.battlePlanSync == null) readinessCoordinator.mergeServerTasks(next)
+            current.copy(saving = false, refreshing = false, tasks = projectReadiness(next))
         }
     }
 
@@ -556,6 +626,26 @@ class BattlePlanViewModel internal constructor(
         }
         validation as TaskComposerValidation.Valid
         if (current.saving) return
+        val sync = repository.battlePlanSync
+        if (sync != null && current.composerCreatedTaskId == null && current.composerDraft.subtasks.isEmpty() &&
+            validation.request == BattleTaskCreate(validation.request.title)
+        ) {
+            val operationId = current.composerOperationId ?: java.util.UUID.randomUUID().toString()
+            if (current.composerOperationId == null) {
+                _state.update { it.copy(composerOperationId = operationId) }
+                if (!persistComposer()) return
+            }
+            _state.update { it.copy(saving = true, composerSubmitted = true, composerError = null) }
+            viewModelScope.launch {
+                sync.enqueueCreate(validation.request.title, operationId).fold(
+                    onSuccess = { finishLocalCreate() },
+                    onFailure = { failure ->
+                        _state.update { it.copy(saving = false, composerError = failure.apiError.message) }
+                    },
+                )
+            }
+            return
+        }
         _state.update { it.copy(saving = true, composerSubmitted = true, composerError = null) }
         viewModelScope.launch {
             val taskId = current.composerCreatedTaskId ?: repository.createBattleTask(validation.request).getOrElse { error ->
@@ -581,9 +671,19 @@ class BattlePlanViewModel internal constructor(
             _state.update {
                 it.copy(saving = false, showComposer = false, composerDraft = TaskComposerDraft(),
                     composerInitialDraft = TaskComposerDraft(), composerSubmitted = false, composerError = null,
-                    composerCreatedTaskId = null, composerNextSubtask = 0, createdTaskNotice = CreatedTaskNotice(taskId, message))
+                    composerCreatedTaskId = null, composerNextSubtask = 0, composerOperationId = null,
+                    createdTaskNotice = CreatedTaskNotice(taskId, message))
             }
             load(false)
+        }
+    }
+
+    private fun finishLocalCreate() {
+        val cleared = clearSavedComposer()
+        _state.update {
+            it.copy(saving = false, showComposer = false, composerDraft = TaskComposerDraft(),
+                composerInitialDraft = TaskComposerDraft(), composerSubmitted = false, composerError = null,
+                composerOperationId = null, message = if (cleared) it.message else "Task saved on this device. Could not clear the draft.")
         }
     }
 
@@ -598,12 +698,17 @@ class BattlePlanViewModel internal constructor(
 
     fun toggleReady(task: BattleTask) {
         if (task.status == TaskStatus.Completed) return
+        if (repository.battlePlanSync?.blocksLegacy(listOf(task.id)) == true) {
+            _state.update { it.copy(message = BattlePlanPendingMessage) }
+            return
+        }
         _state.update { it.copy(message = null) }
         readinessCoordinator.setReady(task, !task.readyToPlan)
     }
 
     fun moveTask(task: BattleTask, target: TaskStatus) {
         if (task.status == target) return
+        if (blockPending(listOf(task.id))) return
         if (task.status == TaskStatus.Completed && target != TaskStatus.Open) return
         if (target == TaskStatus.Completed || task.status == TaskStatus.Completed) {
             if (target == TaskStatus.Completed) requestCompletion(task) else setCompletion(task, false)
@@ -614,6 +719,7 @@ class BattlePlanViewModel internal constructor(
 
     fun dropTask(task: BattleTask, target: TaskStatus, targetIndex: Int) {
         if (target !in battlePlanStatuses) return
+        if (blockPending(listOf(task.id))) return
         if (task.status == TaskStatus.Completed && target != TaskStatus.Open) return
         if (task.status != target && (target == TaskStatus.Completed || task.status == TaskStatus.Completed)) {
             if (target == TaskStatus.Completed) requestCompletion(task) else setCompletion(task, false)
@@ -630,6 +736,7 @@ class BattlePlanViewModel internal constructor(
             target = target,
             targetIndex = targetIndex,
         )
+        if (blockPending(placements.map { it.taskId })) return
         optimisticReorder(placements, "Moved to ${target.label}")
         if (_state.value.selectedStatus != target) {
             _state.update { it.copy(selectedStatus = target) }
@@ -747,6 +854,7 @@ class BattlePlanViewModel internal constructor(
 
     private fun optimisticReorder(placements: List<TaskPlacement>, message: String) {
         if (_state.value.saving || placements.isEmpty()) return
+        if (blockPending(placements.map { it.taskId })) return
         val previous = _state.value.tasks
         val byId = placements.associateBy { it.taskId }
         val next = previous.map { task -> byId[task.id]?.let { task.copy(status = it.status, position = it.position) } ?: task }
@@ -757,6 +865,12 @@ class BattlePlanViewModel internal constructor(
                 onFailure = { error -> _state.update { it.copy(tasks = previous, saving = false, message = error.apiError.message) } },
             )
         }
+    }
+
+    private fun blockPending(ids: Collection<Int>): Boolean {
+        val blocked = repository.battlePlanSync?.blocksLegacy(ids) == true
+        if (blocked) _state.update { it.copy(message = BattlePlanPendingMessage) }
+        return blocked
     }
 
     private fun mutate(successMessage: String, onSuccess: () -> Unit = {}, operation: suspend () -> Result<*>) {
@@ -777,19 +891,20 @@ class BattlePlanViewModel internal constructor(
         }
     }
 
-    private fun persistComposer() {
+    private fun persistComposer(): Boolean {
         val state = _state.value
         val draft = state.composerDraft
         val initialDraft = state.composerInitialDraft
         val storage = draftStorage
         if (storage != null) {
-            runCatching {
+            val savedResult = runCatching {
                 val saved = SavedComposer(
                     state.showComposer, draft, initialDraft, state.composerCreatedTaskId, state.composerNextSubtask,
+                    state.composerOperationId,
                 )
                 storage.save(Json.encodeToString(saved))
             }.onFailure { _state.update { it.copy(composerError = "Could not retain the Task draft on this device.") } }
-            return
+            return savedResult.isSuccess
         }
         savedStateHandle[COMPOSER_VISIBLE] = state.showComposer
         savedStateHandle["battlePlan.composer.subtasks"] = ArrayList(draft.subtasks)
@@ -813,6 +928,7 @@ class BattlePlanViewModel internal constructor(
         savedStateHandle[COMPOSER_DIRTY] = draft.dirty
         savedStateHandle[COMPOSER_INITIAL_STATUS] = initialDraft.status.name
         savedStateHandle[COMPOSER_INITIAL_PROJECT_ID] = initialDraft.projectId
+        return true
     }
 
     private fun clearSavedComposer(): Boolean {

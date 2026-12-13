@@ -124,7 +124,10 @@ data class BattleTask(
     val completionPrecision: String? = null,
     val completionLocalDate: LocalDate? = null,
     val completionTimezone: String? = null,
-)
+    val localId: Int? = null,
+) {
+    val navigationId: Int get() = localId ?: id
+}
 
 internal fun List<BattleTask>.flattenBattleTasks(): List<BattleTask> =
     flatMap { task -> listOf(task) + task.sessionTasks.flattenBattleTasks() }

@@ -107,7 +107,16 @@ internal fun AccountSettings(onSignOut: () -> Unit) {
         SettingRow(identity?.email ?: "Timebox account", identity?.let {
             (if (it.admin) "Administrator" else "Member") + " · ${it.status} · This device"
         }) {
-            TextButton(onClick = onSignOut) { Text("Sign out") }
+            TextButton(onClick = {
+                val sync = planner.battlePlanSync
+                if (sync == null) onSignOut() else scope.launch {
+                    if (sync.eraseForSignOut(discard = false).isSuccess) onSignOut()
+                    else confirmation = Confirmation(
+                        "Discard local Task changes and sign out?",
+                        "Stay signed in to let changes sync, or discard the Battle Plan changes saved on this device.",
+                    ) { onSignOut() }
+                }
+            }) { Text("Sign out") }
         }
         if (identity != null) {
             SettingRow("All phones and browsers", "Connected assistants keep their access.") {

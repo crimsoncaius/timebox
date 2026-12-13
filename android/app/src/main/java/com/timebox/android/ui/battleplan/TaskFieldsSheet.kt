@@ -2,6 +2,10 @@ package com.timebox.android.ui.battleplan
 
 import com.timebox.android.ui.components.HelperText
 import android.app.TimePickerDialog
+import android.os.Build
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.view.WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS
+import android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
 import com.timebox.android.ui.showMondayDatePicker
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
@@ -29,12 +33,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -46,11 +53,13 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
 import androidx.compose.ui.platform.LocalWindowInfo
 import kotlinx.coroutines.flow.first
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.timebox.android.BuildConfig
 import com.timebox.android.data.*
 import com.timebox.android.ui.theme.TimeboxTheme
 import java.time.LocalDate
@@ -106,6 +115,7 @@ internal fun TaskFieldsSheet(
     projectLocked: Boolean = false,
     contextLabel: String? = null,
     completable: Boolean = true,
+    onRename: ((String, String) -> Unit)? = null,
     feedback: @Composable () -> Unit = {},
     content: @Composable ColumnScope.() -> Unit = {},
 ) {
@@ -121,7 +131,6 @@ internal fun TaskFieldsSheet(
     var createTitle by rememberSaveable { mutableStateOf(draft.title) }
     val completed = draft.status == TaskStatus.Completed
     val editable = !fieldsLocked && !saving && !completed && (creating || !dirty)
-    val recommendationName = if (creating) createTitle else if (field == TaskSheetField.Title) edited.title else draft.title
     val sheetDirty = dirty || (creating && createTitle.isNotBlank())
     val sheetDirtyLatest by rememberUpdatedState(sheetDirty)
     val savingLatest by rememberUpdatedState(saving)
@@ -151,18 +160,18 @@ internal fun TaskFieldsSheet(
         if (mergeTaskField(active, fieldBaseline, edited).normalized() != fieldBaseline.normalized() || (!creating && dirty)) confirmFieldDiscard = true
         else { field = null; focus.clearFocus() }
     }
-    LaunchedEffect(saving, dirty, error, submitted) {
-        if (submitted && !saving && !dirty && error == null) {
+    val inRouteDialog = BuildConfig.BATTLE_PLAN_SYNC && !creating
+    val saved = submitted && !saving && !dirty && error == null &&
+        (!inRouteDialog || edited.title == fieldBaseline.title || draft.title.trim() == edited.title.trim())
+    LaunchedEffect(saved) {
+        if (saved) {
             field = null; submitted = false; focus.clearFocus()
         }
     }
-    ModalBottomSheet(
-        onDismissRequest = ::dismiss,
-        properties = ModalBottomSheetProperties(shouldDismissOnBackPress = false),
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true, confirmValueChange = confirmSheetHide),
-        containerColor = colors.sheet.copy(alpha = 1f), contentColor = colors.on,
-    ) {
-        TaskSheetBackHandler(saving, ::dismiss)
+    val activeField = field?.takeUnless { inRouteDialog && saved }
+    val editingText = activeField == TaskSheetField.Title || activeField == TaskSheetField.Description
+    TaskSheetHost(inRouteDialog, editingText, confirmSheetHide, ::dismiss) {
+        if (!inRouteDialog || !editingText) TaskSheetBackHandler(saving, ::dismiss)
         Column(Modifier.fillMaxWidth().imePadding().fillMaxHeight(taskSheetHeightFraction(false))) {
             Row(Modifier.fillMaxWidth().padding(start = 22.dp, end = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(if (contextLabel == null) Icons.Outlined.Folder else Icons.Outlined.Repeat, null, Modifier.size(20.dp), tint = colors.onVariant)
@@ -181,7 +190,7 @@ internal fun TaskFieldsSheet(
                     }
                     if (creating) BasicTextField(createTitle, { title ->
                         createTitle = title
-                        if (com.timebox.android.BuildConfig.MULTI_USER) onChange(draft.copy(title = title))
+                        if (BuildConfig.MULTI_USER) onChange(draft.copy(title = title))
                     }, enabled = !saving && !fieldsLocked,
                         textStyle = TextStyle(color = colors.on, fontSize = 25.sp, fontWeight = FontWeight.Medium),
                         cursorBrush = SolidColor(colors.on), modifier = Modifier.weight(1f).padding(top = 7.dp, bottom = 14.dp).semantics { contentDescription = "Task title" },
@@ -208,7 +217,7 @@ internal fun TaskFieldsSheet(
                     if (draft.description.isEmpty()) TaskFieldChip(Icons.AutoMirrored.Outlined.Notes, "Description", editable) { open(TaskSheetField.Description) }
                     TaskFieldChip(Icons.Outlined.Flag, "Importance${draft.importance?.let { ": ${it.name}" }.orEmpty()}", editable) { open(TaskSheetField.Importance) }
                     TaskFieldChip(Icons.Outlined.Schedule, "Urgency${draft.urgency?.let { ": ${it.name}" }.orEmpty()}", editable) { open(TaskSheetField.Urgency) }
-                    if (!com.timebox.android.BuildConfig.MULTI_USER) {
+                    if (!BuildConfig.MULTI_USER) {
                         TaskFieldChip(Icons.Outlined.NotificationsNone, if (draft.reminderEnabled) "Reminder: ${draft.reminderDate} ${draft.reminderTime}" else "Reminder", editable) { open(TaskSheetField.Reminder) }
                     }
                     TaskFieldChip(Icons.AutoMirrored.Outlined.Label, taskTypes.firstOrNull { it.id == draft.taskTypeId }?.takeUnless { it.name == "unspecified" }?.name ?: "Unset", editable) { open(TaskSheetField.TaskType) }
@@ -227,12 +236,21 @@ internal fun TaskFieldsSheet(
                 modifier = Modifier.fillMaxWidth().padding(20.dp, 12.dp).heightIn(min = 48.dp)) { Text(if (saving) "Adding…" else if (fieldsLocked) "Retry remaining subtasks" else "Add task") }
         }
     }
-    field?.let { active ->
+    @Composable
+    fun FieldEditor(active: TaskSheetField) {
         var search by rememberSaveable(active) { mutableStateOf("") }
         val merged = mergeTaskField(active, draft, edited)
         val validation = validateTaskDraft(TaskDetailUiState(timezone = timezone).withDraft(merged.copy(title = merged.title.ifBlank { "New task" })), savedReminder = savedReminder)
         val validationMessage = (validation as? TaskDraftValidation.Invalid)?.message
         fun commit(value: TaskDetailDraft, close: Boolean = true) {
+            if (onRename != null && active in setOf(TaskSheetField.Title, TaskSheetField.Description) &&
+                value.description == fieldBaseline.description && value.title != fieldBaseline.title
+            ) {
+                edited = value
+                onRename(value.title, fieldBaseline.title)
+                submitted = true
+                return
+            }
             val next = mergeTaskField(active, draft, value)
             edited = value
             if (creating && (active == TaskSheetField.Title || active == TaskSheetField.Description)) createTitle = value.title
@@ -242,6 +260,7 @@ internal fun TaskFieldsSheet(
             else submitted = true
         }
         if (active == TaskSheetField.Title || active == TaskSheetField.Description) TaskTextPanel(
+            inRouteDialog = inRouteDialog,
             title = edited.title, description = edited.description, focusDescription = active == TaskSheetField.Description,
             saving = saving, error = validationMessage ?: error, onTitleChange = { edited = edited.copy(title = it) },
             onDescriptionChange = { edited = edited.copy(description = it) },
@@ -293,7 +312,7 @@ internal fun TaskFieldsSheet(
                     }
                     TaskSheetField.TaskType -> {
                         com.timebox.android.ui.day.TaskTypePicker(
-                            recommendationName = recommendationName, recommendationEnabled = !saving && !fieldsLocked && !completed,
+                            recommendationName = if (creating) createTitle else draft.title, recommendationEnabled = !saving && !fieldsLocked && !completed,
                             taskTypes = taskTypes,
                             query = search,
                             onQueryChange = { search = it },
@@ -323,6 +342,7 @@ internal fun TaskFieldsSheet(
             }
         }
     }
+    if (activeField != null) FieldEditor(activeField)
     if (confirmFieldDiscard) AlertDialog(onDismissRequest = { confirmFieldDiscard = false }, title = { Text("Discard this field edit?") },
         text = { Text("Other saved changes are kept.") }, confirmButton = { TextButton(onClick = { confirmFieldDiscard = false; submitted = false; field = null; focus.clearFocus(); if (!creating && dirty) onDiscard() }) { Text("Discard field edit") } },
         dismissButton = { TextButton(onClick = { confirmFieldDiscard = false }) { Text("Keep editing") } })
@@ -332,15 +352,83 @@ internal fun TaskFieldsSheet(
         dismissButton = { TextButton(onClick = { confirmDiscard = false }) { Text("Keep editing") } })
 }
 
-/** Full-screen editor for the title and description, opened from either one on the task sheet. */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun TaskTextPanel(title: String, description: String, focusDescription: Boolean, saving: Boolean, error: String?,
-    onTitleChange: (String) -> Unit, onDescriptionChange: (String) -> Unit, onSave: () -> Unit, onBack: () -> Unit) {
+private fun TaskSheetHost(
+    inRouteDialog: Boolean,
+    editingText: Boolean,
+    confirmChange: (SheetValue) -> Boolean,
+    dismiss: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
+) {
     val colors = TimeboxTheme.colors
-    Dialog(onDismissRequest = onBack, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false, dismissOnClickOutside = false)) {
-        val panelColor = colors.low.copy(alpha = 1f)
+    if (!inRouteDialog) {
+        ModalBottomSheet(
+            onDismissRequest = dismiss,
+            properties = ModalBottomSheetProperties(shouldDismissOnBackPress = false),
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true, confirmValueChange = confirmChange),
+            containerColor = colors.sheet.copy(alpha = 1f), contentColor = colors.on, content = content,
+        )
+        return
+    }
+    val window = (LocalView.current.parent as? DialogWindowProvider)?.window
+    LaunchedEffect(window) {
+        if (window == null) return@LaunchedEffect
+        window.attributes = window.attributes.apply {
+            width = MATCH_PARENT
+            height = MATCH_PARENT
+            if (Build.VERSION.SDK_INT >= 30) {
+                layoutInDisplayCutoutMode = LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                setFitInsetsTypes(0)
+            }
+        }
+        window.addFlags(FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
+        window.statusBarColor = android.graphics.Color.TRANSPARENT
+        window.navigationBarColor = android.graphics.Color.TRANSPARENT
+    }
+    LaunchedEffect(window, editingText, colors.isDark) {
+        if (window != null) {
+            val bars = WindowCompat.getInsetsController(window, window.decorView)
+            bars.isAppearanceLightStatusBars = editingText && !colors.isDark
+            bars.isAppearanceLightNavigationBars = !colors.isDark
+        }
+    }
+    val density = LocalDensity.current
+    val sheet = remember(density) {
+        SheetState(skipPartiallyExpanded = true, density = density, initialValue = SheetValue.Expanded,
+            confirmValueChange = confirmChange)
+    }
+    LaunchedEffect(sheet.currentValue) { if (sheet.currentValue == SheetValue.Hidden) dismiss() }
+    BottomSheetScaffold(
+        modifier = if (editingText) Modifier.clearAndSetSemantics { } else Modifier,
+        scaffoldState = rememberBottomSheetScaffoldState(bottomSheetState = sheet),
+        sheetPeekHeight = 0.dp, sheetSwipeEnabled = !editingText,
+        containerColor = Color.Transparent, sheetContainerColor = colors.sheet.copy(alpha = 1f),
+        sheetContentColor = colors.on, sheetContent = { Column(Modifier.navigationBarsPadding(), content = content) },
+    ) {
+        Box(Modifier.fillMaxSize().clickable(enabled = !editingText, onClickLabel = "Close task", onClick = dismiss))
+    }
+}
+
+@Composable
+private fun TaskTextHost(inRouteDialog: Boolean, saving: Boolean, onBack: () -> Unit, content: @Composable () -> Unit) {
+    if (inRouteDialog) {
+        TaskSheetBackHandler(saving, onBack)
+        content()
+    } else Dialog(onDismissRequest = onBack, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false, dismissOnClickOutside = false)) {
         val window = (LocalView.current.parent as? DialogWindowProvider)?.window
         SideEffect { window?.setDimAmount(0f) }
+        content()
+    }
+}
+
+/** Full-screen editor for the title and description, opened from either one on the task sheet. */
+@Composable
+private fun TaskTextPanel(inRouteDialog: Boolean, title: String, description: String, focusDescription: Boolean, saving: Boolean, error: String?,
+    onTitleChange: (String) -> Unit, onDescriptionChange: (String) -> Unit, onSave: () -> Unit, onBack: () -> Unit) {
+    val colors = TimeboxTheme.colors
+    TaskTextHost(inRouteDialog, saving, onBack) {
+        val panelColor = colors.low.copy(alpha = 1f)
         Surface(Modifier.fillMaxSize(), color = panelColor, contentColor = colors.on) {
             Column(Modifier.fillMaxSize().systemBarsPadding().imePadding()) {
                 Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 12.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {

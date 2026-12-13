@@ -4,6 +4,7 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.AtomicFile
+import com.timebox.android.BuildConfig
 import java.io.File
 import java.io.FileNotFoundException
 import java.security.KeyStore
@@ -17,6 +18,9 @@ import javax.crypto.spec.GCMParameterSpec
 internal interface DraftStorage : ActivityStorage {
     fun clear()
 }
+
+internal fun Context.plannerAccountStorage(accountId: UUID) =
+    AccountStorage(this, "${BuildConfig.SUPABASE_PROJECT}:${BuildConfig.DEFAULT_BASE_URL}", accountId)
 
 internal class AccountStorage(
     deployment: String,
@@ -43,6 +47,7 @@ internal class AccountStorage(
     val taskDetailDraft: DraftStorage = encryptedFile("task-detail")
     val quickFailures: ActivityStorage = encryptedFile("quick-failures")
     val assistantTasks: TaskJournalStorage = encryptedFile("assistant-tasks")
+    val battlePlan: DraftStorage = encryptedFile("battle-plan-sync-v1")
 
     override fun close() = synchronized(lock) { closed = true }
 

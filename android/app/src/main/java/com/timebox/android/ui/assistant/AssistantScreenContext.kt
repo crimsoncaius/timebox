@@ -53,7 +53,7 @@ data class AssistantScreenContext(
 
 internal fun BattlePlanUiState.assistantContext() = AssistantScreenContext(
     AssistantPage.battle_plan,
-    tasks = visibleTasks.map { Row(it.id, it.title) },
+    tasks = visibleTasks.filter { it.id > 0 && it.id !in syncPendingTaskIds }.map { Row(it.id, it.title) },
     rows = projects.map { Row(it.id, it.name) },
     selected_ids = listOfNotNull(selectedScope.projectId?.toString()),
 ).bounded()

@@ -34,6 +34,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.compositionLocalOf
@@ -42,6 +43,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.stateIn
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalAccessibilityManager
@@ -204,7 +207,9 @@ fun TimeboxApp(
     val typesState by typesViewModel.state.collectAsState()
     val settingsState by settingsViewModel.state.collectAsState()
     val battlePlanState by battlePlanViewModel.state.collectAsState()
-    val taskDetailState by taskDetailViewModel.state.collectAsState()
+    val taskDetailState = taskDetailViewModel.state.collectAsState()
+    val taskMessage by remember(taskDetailState) { derivedStateOf { taskDetailState.value.message } }
+    val taskUndoTarget by remember(taskDetailState) { derivedStateOf { taskDetailState.value.trashUndoTarget } }
     val taskCompletionNotice by taskCompletion.notice.collectAsState()
     val undoNotice by undoLifecycle.notice.collectAsState()
     val recurringState by recurringViewModel.state.collectAsState()
@@ -227,6 +232,10 @@ fun TimeboxApp(
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    val battlePlanSync = accountPlanner?.battlePlanSync
+    LaunchedEffect(battlePlanSync, lifecycleOwner) {
+        battlePlanSync?.foreground(snapshotFlow { appResumed }.stateIn(this))
     }
     val voiceRequests = accountPlanner?.assistantVoiceRequests ?: application.assistantVoiceRequests
     val voiceRequest = voiceRequests.collectAsState().value.firstOrNull()
@@ -327,7 +336,12 @@ fun TimeboxApp(
                 val entryId = backStackEntry?.id ?: return@LaunchedEffect
                 if (openedBattlePlanEntryIds.add(entryId)) battlePlanViewModel.load()
             }
-            AppRoutes.TaskDetailPattern -> routeTaskId?.let(taskDetailViewModel::load)
+            AppRoutes.TaskDetailPattern -> routeTaskId?.let { taskId ->
+                val detail = taskDetailViewModel.state.value
+                if (battlePlanSync == null || detail.taskId != taskId || detail.error != null) {
+                    taskDetailViewModel.load(taskId)
+                }
+            }
             AppRoutes.Recurring -> recurringViewModel.load(showSpinner = recurringState.templates.isEmpty())
             AppRoutes.RecurringNew -> recurringEditorViewModel.open(null)
             AppRoutes.RecurringDetailPattern -> routeTemplateId?.let { recurringViewModel.openDetail(it); recurringEditorViewModel.open(it) }
@@ -374,11 +388,11 @@ fun TimeboxApp(
             if (result == SnackbarResult.ActionPerformed) navController.navigate(AppRoutes.taskDetail(notice.taskId))
         }
     }
-    LaunchedEffect(taskDetailState.message) {
-        taskDetailState.message?.let { snackbarHostState.showSnackbar(it); taskDetailViewModel.consumeMessage() }
+    LaunchedEffect(taskMessage) {
+        taskMessage?.let { snackbarHostState.showSnackbar(it); taskDetailViewModel.consumeMessage() }
     }
-    LaunchedEffect(taskDetailState.trashUndoTarget) {
-        taskDetailState.trashUndoTarget?.let { target ->
+    LaunchedEffect(taskUndoTarget) {
+        taskUndoTarget?.let { target ->
             taskDetailViewModel.consumeTrashUndoTarget()
             battlePlanViewModel.offerUndo(target.taskId, target.title)
             battlePlanViewModel.applyRemovedTask(target.taskId)

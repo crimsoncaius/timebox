@@ -54,6 +54,7 @@ class AssistantTaskJournal(private val storage: TaskJournalStorage) {
     private val reservations = mutableMapOf<String, TaskSubmission>()
     // Task IDs are positive; key zero marks manual completion's Activity Tracking effects.
     private val active = mutableMapOf<String, Pair<String, Set<Int>>>()
+    internal var localBattlePlanBlocked: (Collection<Int>) -> Boolean = { false }
 
     @Synchronized fun records(identity: String): List<TaskSubmission> { healthy(); return data.submissions.filter { it.serverIdentity == identity } }
     @Synchronized fun closures(identity: String): List<String> { healthy(); return data.closures[identity].orEmpty() }
@@ -70,6 +71,7 @@ class AssistantTaskJournal(private val storage: TaskJournalStorage) {
     @Synchronized fun trackingBlocked(identity: String): Boolean { if (loadError != null) return true; return held(identity).any { it.affectsTracking } }
     @Synchronized fun reserve(record: TaskSubmission) {
         healthy()
+        check(!localBattlePlanBlocked(record.affectedTaskIds)) { BattlePlanPendingMessage }
         check(!blocked(record.serverIdentity, record.affectedTaskIds)) { RecoveryMessage }
         reservations[record.submissionId] = record
     }
@@ -91,8 +93,19 @@ class AssistantTaskJournal(private val storage: TaskJournalStorage) {
     }
     suspend fun <T> write(identity: String, ids: Collection<Int>, block: suspend () -> T): T {
         val token = java.util.UUID.randomUUID().toString()
-        synchronized(this) { check(!blocked(identity, ids)) { RecoveryMessage }; active[token] = identity to ids.toSet() }
+        synchronized(this) {
+            check(!localBattlePlanBlocked(ids)) { BattlePlanPendingMessage }
+            check(!blocked(identity, ids)) { RecoveryMessage }
+            active[token] = identity to ids.toSet()
+        }
         try { return block() } finally { synchronized(this) { active.remove(token) } }
+    }
+    @Synchronized internal fun <T> admitLocal(identity: String, ids: Collection<Int>, save: () -> T): T {
+        check(!blocked(identity, ids)) { RecoveryMessage }
+        check(active.values.none { (server, targets) -> server == identity && ids.any { it in targets } }) {
+            "Wait for the current Task change before saving again."
+        }
+        return save()
     }
     companion object {
         const val RecoveryMessage = "Task changes need checking in Assistant before changing this Task."

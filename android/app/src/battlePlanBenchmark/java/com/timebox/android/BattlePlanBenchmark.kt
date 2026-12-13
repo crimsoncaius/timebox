@@ -1,0 +1,312 @@
+package com.timebox.android
+
+import android.content.Intent
+import android.os.Bundle
+import android.os.SystemClock
+import android.view.Choreographer
+import android.view.inspector.WindowInspector
+import androidx.compose.ui.platform.ViewRootForTest
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.text.AnnotatedString
+import androidx.core.view.allViews
+import androidx.lifecycle.Lifecycle
+import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.runBlocking
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
+import org.junit.Test
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
+
+abstract class BattlePlanHarness {
+    protected val runner = InstrumentationRegistry.getInstrumentation()
+    protected val args = InstrumentationRegistry.getArguments()
+    protected val samples = args.getString("samples", "50").toInt()
+    private val timings = mutableMapOf<String, MutableList<Long>>()
+    private val profile = args.getString("profile") == "true"
+
+    private fun SemanticsNode.flatten(): List<SemanticsNode> = listOf(this) + children.flatMap { it.flatten() }
+
+    protected fun nodes() = WindowInspector.getGlobalWindowViews().asReversed().flatMap { window ->
+        window.allViews.filterIsInstance<ViewRootForTest>().filter { it.view.isShown }
+            .flatMap { it.semanticsOwner.rootSemanticsNode.flatten() }.filter { !it.boundsInWindow.isEmpty }
+    }
+
+    protected fun SemanticsNode.matches(label: String) =
+        config.getOrNull(SemanticsProperties.Text)?.any { it.text == label } == true ||
+            config.getOrNull(SemanticsProperties.ContentDescription)?.contains(label) == true
+
+    protected fun List<SemanticsNode>.button(label: String) = firstOrNull {
+        it.matches(label) && SemanticsActions.OnClick in it.config && SemanticsProperties.Disabled !in it.config
+    }
+
+    protected fun await(condition: List<SemanticsNode>.() -> Boolean): Long {
+        val result = CompletableFuture<Long>()
+        runner.runOnMainSync {
+            val clock = Choreographer.getInstance()
+            val deadline = SystemClock.elapsedRealtime() + 15_000
+            clock.postFrameCallback(object : Choreographer.FrameCallback {
+                override fun doFrame(frameTimeNanos: Long) {
+                    val frameStart = if (profile) SystemClock.elapsedRealtimeNanos() else 0L
+                    val current = nodes()
+                    if (profile) android.util.Log.i("PlannerFrames", "frame ${frameStart / 1000000} windows=${WindowInspector.getGlobalWindowViews().size} scanUs=${(SystemClock.elapsedRealtimeNanos() - frameStart) / 1000}")
+                    when {
+                        current.condition() -> result.complete(SystemClock.elapsedRealtimeNanos())
+                        SystemClock.elapsedRealtime() > deadline -> result.completeExceptionally(
+                            AssertionError("Timed out: ${current.flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty() }}"),
+                        )
+                        else -> clock.postFrameCallback(this)
+                    }
+                }
+            })
+        }
+        return result.get(20, TimeUnit.SECONDS)
+    }
+
+    protected fun action(label: String, text: String? = null): Long {
+        fun List<SemanticsNode>.target() = if (text == null) button(label) else firstOrNull {
+            it.matches(label) && SemanticsActions.SetText in it.config && SemanticsProperties.Disabled !in it.config
+        }
+        repeat(3) {
+            await { target() != null }
+            var start = 0L
+            runner.runOnMainSync {
+                val node = nodes().target() ?: return@runOnMainSync
+                start = SystemClock.elapsedRealtimeNanos()
+                if (profile) android.util.Log.i("PlannerFrames", "action ${start / 1000000} ${if (text == null) "click" else "type"}")
+                if (text == null) check(node.config[SemanticsActions.OnClick].action!!.invoke())
+                else check(node.config[SemanticsActions.SetText].action!!.invoke(AnnotatedString(text)))
+                if (profile) {
+                    val dispatchUs = (SystemClock.elapsedRealtimeNanos() - start) / 1000
+                    val bounds = WindowInspector.getGlobalWindowViews().map { window ->
+                        val roots = window.allViews.filterIsInstance<ViewRootForTest>().map { it.view.height }.toList()
+                        "${window.height}/$roots"
+                    }
+                    android.util.Log.i("PlannerFrames", "dispatchUs=$dispatchUs decor/compose=$bounds")
+                }
+            }
+            if (start != 0L) return start
+        }
+        error("Could not act on $label")
+    }
+
+    protected fun measure(name: String, start: Long, condition: List<SemanticsNode>.() -> Boolean) {
+        val duration = (await(condition) - start) / 1_000
+        if (profile) android.util.Log.i("PlannerFrames", "$name ${start / 1000000} elapsedUs=$duration")
+        timings.getOrPut(name) { mutableListOf() }.add(duration)
+    }
+
+    protected fun planner(test: (MainActivity, Intent) -> Unit) {
+        check(BuildConfig.APPLICATION_ID == "com.timebox.android.issue353.dev")
+        val intent = Intent(runner.targetContext, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        val start = SystemClock.elapsedRealtimeNanos()
+        val activity = runner.startActivitySync(intent) as MainActivity
+        try {
+            val admitted = await { (activity.application as TimeboxApplication).accountPlanner.value != null }
+            action("Battle Plan")
+            val ready = await { button("Filter tasks") != null && any { it.matches("Review project notes") } }
+            timings["launch"] = mutableListOf((ready - start) / 1_000)
+            timings["restore"] = mutableListOf((ready - admitted) / 1_000)
+            test(activity, intent)
+        } finally {
+            timings.forEach { (name, values) ->
+                runner.sendStatus(0, Bundle().apply { putString("stream", "$name us=${values.joinToString(",")}\n") })
+            }
+            val bytes = runner.targetContext.noBackupFilesDir.walkTopDown()
+                .filter { it.isFile && it.name.contains("battle-plan-sync-v1") }.sumOf { it.length() }
+            runner.sendStatus(0, Bundle().apply { putString("stream", "sync bytes=$bytes\n") })
+            runner.runOnMainSync { activity.finish() }
+        }
+    }
+
+}
+
+class BattlePlanRecovery : BattlePlanHarness() {
+    @Test
+    fun rejectedRename() = planner { activity, _ ->
+        val sync = checkNotNull((activity.application as TimeboxApplication).accountPlanner.value?.battlePlanSync)
+        check(!sync.writesEnabled)
+        val original = "Draft weekly plan"
+        action(original)
+        await { button("Close task") != null && count { it.matches(original) } >= 2 }
+        action(original)
+        action("Task title", "Unsaved local title")
+        action("Save")
+        await {
+            any { it.matches("Local Battle Plan edits are paused while saved changes sync.") } &&
+                any { it.config.getOrNull(SemanticsProperties.EditableText)?.text == "Unsaved local title" }
+        }
+        action("Back to task")
+        action("Keep editing")
+        action("Back to task")
+        action("Discard field edit")
+        await { button("Close task") != null && count { it.matches(original) } >= 2 }
+        check(!sync.view.value.hasUnresolvedWork)
+    }
+
+    @Test
+    fun drain() = planner { activity, _ ->
+        val sync = checkNotNull((activity.application as TimeboxApplication).accountPlanner.value?.battlePlanSync)
+        val title = args.getString("title")
+        await { sync.view.value.tasks != null && sync.view.value.pending == 0 && (title == null || button(title) != null) }
+        if (args.getString("conflict") == "true") {
+            action("Review")
+            await { any { it.matches("Attempted rename") } }
+            action("Discard attempted title")
+            await { !sync.view.value.hasUnresolvedWork }
+        } else check(!sync.view.value.hasUnresolvedWork)
+        if (args.getString("disabled") == "true") {
+            check(!sync.writesEnabled)
+            action("New task")
+            action("Task title", "Must not send")
+            action("Add task")
+            await { any { it.matches("Local Battle Plan edits are paused while saved changes sync.") } }
+            check(!sync.view.value.hasUnresolvedWork)
+        }
+    }
+
+    @Test
+    fun queueRename() = planner { _, _ ->
+        val original = requireNotNull(args.getString("title"))
+        action(original)
+        await { button("Close task") != null && count { it.matches(original) } >= 2 }
+        action(original)
+        action("Task title", "Attempted rename")
+        action("Save")
+        await { button("Attempted rename") != null && none { it.matches("Edit task") } }
+    }
+
+    @Test
+    fun chain() = planner { activity, _ ->
+        val prefix = requireNotNull(args.getString("title"))
+        val final = "$prefix final"
+        if (args.getString("verify") != "true") {
+            action("New task")
+            action("Task title", prefix)
+            measure("create", action("Add task")) { button(prefix) != null }
+            action(prefix)
+            await { button("Close task") != null && count { it.matches(prefix) } >= 2 }
+            var previous = prefix
+            for (title in listOf("$prefix second", final)) {
+                action(previous)
+                action("Task title", title)
+                measure("save", action("Save")) { button(title) != null && none { it.matches("Edit task") } }
+                previous = title
+            }
+            action("Close task")
+        }
+        await { button("Close task") == null && button(final) != null }
+        runner.runOnMainSync {
+            check(nodes().count { it.matches(final) || it.matches(prefix) || it.matches("$prefix second") } == 1)
+        }
+        action(final)
+        await { button("Close task") != null && count { it.matches(final) } >= 2 }
+        action(final)
+        await { any { it.config.getOrNull(SemanticsProperties.EditableText)?.text == final } }
+        if (args.getString("settle") == "true") {
+            val sync = checkNotNull((activity.application as TimeboxApplication).accountPlanner.value?.battlePlanSync)
+            await { !sync.view.value.hasUnresolvedWork && sync.view.value.confirmed.count { it.title == final } == 1 }
+            check(sync.view.value.tasks!!.items.count { it.title.startsWith(prefix) } == 1)
+            await { any { it.config.getOrNull(SemanticsProperties.EditableText)?.text == final } }
+        }
+    }
+
+    @Test
+    fun switchAccounts() = planner { activity, _ ->
+        val app = activity.application as TimeboxApplication
+        val alice = "Review project notes"
+        val bob = "Update reading list"
+        for ((name, expected, forbidden) in listOf(Triple("Bob", bob, alice), Triple("Alice", alice, bob))) {
+            val previous = checkNotNull(app.accountPlanner.value?.battlePlanSync)
+            runBlocking { previous.eraseForSignOut(discard = false).getOrThrow() }
+            runner.runOnMainSync { app.accountAuth.signOut() }
+            action("Continue as $name")
+            await { app.accountPlanner.value != null }
+            action("Battle Plan")
+            await {
+                check(none { it.matches(forbidden) })
+                button(expected) != null
+            }
+            check(previous.view.value.tasks == null)
+        }
+    }
+
+}
+
+class BattlePlanBenchmark : BattlePlanHarness() {
+    @Test
+    fun cold() = planner { _, _ -> }
+
+    @Test
+    fun propagation() = planner { activity, intent ->
+        val client = OkHttpClient()
+        var token: String? = null
+        fun send(path: String, body: String, method: String = "POST"): String {
+            val request = Request.Builder().url("http://10.0.2.2:18055/$path")
+                .method(method, body.toRequestBody("application/json".toMediaType()))
+            token?.let { request.header("Authorization", "Bearer $it") }
+            return client.newCall(request.build()).execute().use {
+                check(it.isSuccessful) { "HTTP ${it.code}" }
+                it.body?.string().orEmpty()
+            }
+        }
+        token = JSONObject(send("auth/v1/token?grant_type=dev", """{"profile":"alice"}""")).getString("access_token")
+        send("auth/session", """{"timezone":"Asia/Singapore"}""")
+        repeat(samples) { index ->
+            val title = if (index == samples - 1) "Draft weekly plan" else "Remote $index"
+            val background = args.getString("background") == "true"
+            if (background) {
+                runner.runOnMainSync { activity.moveTaskToBack(true) }
+                await { activity.lifecycle.currentState == Lifecycle.State.CREATED }
+            }
+            val start = SystemClock.elapsedRealtimeNanos()
+            send("tasks/1", JSONObject().put("title", title).toString(), "PATCH")
+            if (background) runner.targetContext.startActivity(intent)
+            measure("propagation", start) { button(title) != null }
+        }
+    }
+
+    @Test
+    fun admittedPlanner() = planner { activity, intent ->
+        val original = "Draft weekly plan"
+        val changed = "Draft weekly plan edited"
+        val foregroundOnly = args.getString("foregroundOnly") == "true"
+        await { button(original) != null }
+        repeat(samples) { index ->
+            action("Day")
+            await { button("Day view options") != null && button("Filter tasks") == null }
+            measure("return", action("Battle Plan")) { button(original) != null }
+            measure("detail", action(original)) { button("Close task") != null && count { it.matches(original) } >= 2 }
+            for (title in listOf(changed, original)) {
+                action(if (title == changed) original else changed)
+                measure("input", action("Task title", title)) {
+                    any { it.config.getOrNull(SemanticsProperties.EditableText)?.text == title }
+                }
+                measure("save", action("Save")) { button(title) != null && none { it.matches("Edit task") } }
+            }
+            action("Close task")
+            await { button("Close task") == null && button(original) != null }
+            if (!foregroundOnly) {
+                runner.runOnMainSync { activity.moveTaskToBack(true) }
+                await { activity.lifecycle.currentState == Lifecycle.State.CREATED }
+                val resume = SystemClock.elapsedRealtimeNanos()
+                runner.targetContext.startActivity(intent)
+                measure("resume", resume) { activity.lifecycle.currentState == Lifecycle.State.RESUMED && button(original) != null }
+            }
+            runner.sendStatus(0, Bundle().apply { putString("stream", "iteration=${index + 1}\n") })
+        }
+        action("Filter tasks")
+        repeat(samples) {
+            measure("filter", action("High")) { any { it.matches("No matching open tasks") } }
+            action("Clear all")
+            await { button(original) != null }
+        }
+    }
+}

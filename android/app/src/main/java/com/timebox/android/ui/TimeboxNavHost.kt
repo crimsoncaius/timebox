@@ -290,6 +290,7 @@ private fun NavGraphBuilder.battlePlanRoute(dependencies: TimeboxNavigationDepen
         with(models) {
             screen(dependencies, AppRoutes.BattlePlan) {
                 val battlePlanState by battlePlanViewModel.state.collectAsState()
+                val sync = LocalAccountPlanner.current?.battlePlanSync
                 val currentOptions by options
                 val notificationsAllowed = currentOptions.notificationsAllowed
                 val onRequestNotificationPermission = currentOptions.onRequestNotificationPermission
@@ -307,7 +308,10 @@ private fun NavGraphBuilder.battlePlanRoute(dependencies: TimeboxNavigationDepen
                         setHideCompleted = battlePlanViewModel::setHideCompleted,
                     ),
                     taskActions = BattlePlanTaskActions(
-                        open = { navController.navigate(AppRoutes.taskDetail(it)) },
+                        open = { taskId ->
+                            if (sync != null) taskDetailViewModel.load(taskId)
+                            navController.navigate(AppRoutes.taskDetail(taskId))
+                        },
                         toggleReady = battlePlanViewModel::toggleReady,
                         move = battlePlanViewModel::moveTask,
                         moveToBoundary = battlePlanViewModel::moveTaskToBoundary,
@@ -348,6 +352,7 @@ private fun NavGraphBuilder.battlePlanRoute(dependencies: TimeboxNavigationDepen
                         confirmPermanentDelete = battlePlanViewModel::confirmPermanentDelete,
                     ),
                     onOpenRecurring = { navController.navigate(AppRoutes.Recurring) },
+                    syncNotice = { com.timebox.android.ui.battleplan.BattlePlanSyncNotice() },
                 )
             }
         }
@@ -359,32 +364,42 @@ private fun NavGraphBuilder.taskDetailRoute(dependencies: TimeboxNavigationDepen
         with(models) {
             dialog(
                 AppRoutes.TaskDetailPattern,
-                dialogProperties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false, dismissOnBackPress = false, dismissOnClickOutside = false),
+                dialogProperties = androidx.compose.ui.window.DialogProperties(
+                    usePlatformDefaultWidth = BuildConfig.BATTLE_PLAN_SYNC, dismissOnBackPress = false, dismissOnClickOutside = false,
+                    decorFitsSystemWindows = !BuildConfig.BATTLE_PLAN_SYNC,
+                ),
                 arguments = listOf(navArgument(AppRoutes.TaskIdArg) { type = NavType.IntType }),
                 deepLinks = if (BuildConfig.MULTI_USER) emptyList() else listOf(navDeepLink { uriPattern = AppRoutes.TaskDeepLinkPattern }),
             ) {
-                val battlePlanState by battlePlanViewModel.state.collectAsState()
                 val taskDetailState by taskDetailViewModel.state.collectAsState()
                 val currentOptions by options
                 val notificationsAllowed = currentOptions.notificationsAllowed
                 val onRequestNotificationPermission = currentOptions.onRequestNotificationPermission
                 val reducedMotion = currentOptions.reducedMotion
                 val taskId = it.arguments?.getInt(AppRoutes.TaskIdArg) ?: return@dialog
+                val planner = LocalAccountPlanner.current
                 TaskDetailScreen(
                     state = taskDetailState,
-                    onTrackTask = if (taskDetailState.task?.let { it.status != TaskStatus.Completed && it.recurrenceKind != "quota_parent" && (it.parentId == null || it.recurrenceKind == "quota_session") } == true) ({
+                    onTrackTask = if (!taskDetailState.legacyActionsBlocked && taskDetailState.task?.let { it.status != TaskStatus.Completed && it.recurrenceKind != "quota_parent" && (it.parentId == null || it.recurrenceKind == "quota_session") } == true) ({
                         trackingScope.launch {
                             val activity = activityRepository
-                            val saved = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { activity.trackTask(taskDetailState.task!!) }
+                            val task = taskDetailViewModel.state.value.task ?: return@launch
+                            if (taskDetailViewModel.state.value.legacyActionsBlocked) return@launch
+                            val tracked = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                planner?.trackBattlePlanTask(task) ?: Result.success(activity.trackTask(task))
+                            }
+                            val saved = tracked.getOrDefault(false)
                             if (saved) navController.navigate(AppRoutes.today(activity.now(), activity.state.value.snapshot!!.reportingTimezone))
-                            else snackbarHostState.showSnackbar(activity.state.value.error ?: "Could not start tracking")
+                            else snackbarHostState.showSnackbar(tracked.exceptionOrNull()?.message ?: activity.state.value.error ?: "Could not start tracking")
                         }
                     }) else null,
                     onBack = { navController.popBackStack() },
                     onRetry = { taskDetailViewModel.load(taskId) },
                     onOpenTask = { navController.navigate(AppRoutes.taskDetail(it)) },
                     onTitleChange = taskDetailViewModel::setTitle,
-                    onOpenChangeHistory = { navController.navigate(AppRoutes.taskChangeHistory(taskId)) },
+                    onOpenChangeHistory = taskDetailState.task?.id?.takeIf { id ->
+                        id > 0 && !taskDetailState.legacyActionsBlocked
+                    }?.let { id -> { navController.navigate(AppRoutes.taskChangeHistory(id)) } },
                     onDescriptionChange = taskDetailViewModel::setDescription,
                     onStatusChange = taskDetailViewModel::setStatus,
                     onProjectChange = taskDetailViewModel::setProject,
@@ -424,11 +439,13 @@ private fun NavGraphBuilder.taskDetailRoute(dependencies: TimeboxNavigationDepen
                     onReopen = taskDetailViewModel::reopenTask,
                     onSave = taskDetailViewModel::save,
                     onSaveField = taskDetailViewModel::saveField,
+                    onRename = taskDetailViewModel::saveTitle.takeIf { planner?.battlePlanSync != null },
                     onCreateTaskType = taskDetailViewModel::createTaskTypeAndChoose,
                     onRequestNotificationPermission = onRequestNotificationPermission,
                     feedback = {
                         val notice = dependencies.undoLifecycle.notice.collectAsState().value
                         Column {
+                            com.timebox.android.ui.battleplan.BattlePlanSyncNotice()
                             SnackbarHost(snackbarHostState, Modifier.padding(horizontal = 16.dp)) { data ->
                                 TransientFeedback(
                                     message = data.visuals.message,

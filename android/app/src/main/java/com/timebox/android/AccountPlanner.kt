@@ -7,10 +7,12 @@ import androidx.datastore.preferences.core.emptyPreferences
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
 import com.timebox.android.auth.AccountLease
-import com.timebox.android.data.AccountStorage
 import com.timebox.android.data.ActivityRepository
 import com.timebox.android.data.AppPreferences
 import com.timebox.android.data.AssistantTaskJournal
+import com.timebox.android.data.BattlePlanSync
+import com.timebox.android.data.BattleTask
+import com.timebox.android.data.plannerAccountStorage
 import com.timebox.android.quicktracking.QuickTrackingController
 import com.timebox.android.quicktracking.QuickTrackingSpeech
 import com.timebox.android.quicktracking.VoiceAssistantRequest
@@ -48,7 +50,7 @@ internal class AccountPlanner(context: TimeboxApplication, val lease: AccountLea
         savedUi = registry.performSave()
     }
 
-    val storage = AccountStorage(context, "${BuildConfig.SUPABASE_PROJECT}:${BuildConfig.DEFAULT_BASE_URL}", lease.accountId)
+    val storage = context.plannerAccountStorage(lease.accountId)
     private val sessionPreferences = SessionPreferences()
     val preferences = AppPreferences(context, sessionPreferences, storage.partition)
     val voiceSettings get() = preferences.readSettings(sessionPreferences.data.value)
@@ -59,6 +61,10 @@ internal class AccountPlanner(context: TimeboxApplication, val lease: AccountLea
     val undoLifecycle = UndoLifecycle(scope)
     val trackingHandoff = TrackingHandoff()
     private val taskJournal = AssistantTaskJournal(storage.assistantTasks)
+    val battlePlanSync = if (BuildConfig.BATTLE_PLAN_SYNC) {
+        BattlePlanSync(storage.battlePlan, repository.accountApi, taskJournal, storage.partition,
+            { lease.active }, BuildConfig.BATTLE_PLAN_WRITES)
+    } else null
     private val recovery = context.createTaskRecovery(scope, taskJournal, repository, activityRepository, readinessCoordinator) {
         HttpAssistantTransport(repository.settings.first(), accountClient = lease.client)
     }
@@ -80,8 +86,11 @@ internal class AccountPlanner(context: TimeboxApplication, val lease: AccountLea
     val quickSpeech = QuickTrackingSpeech(context, quickTracking, this)
     init {
         repository.assistantTaskJournal = taskJournal
+        repository.battlePlanSync = battlePlanSync
+        battlePlanSync?.let { taskJournal.localBattlePlanBlocked = it::blocksLegacy }
         activityRepository.taskRecoveryBlocked = { taskJournal.trackingBlocked(storage.partition) }
         readinessCoordinator.taskRecoveryBlocked = { taskJournal.blocked(storage.partition, listOf(it)) }
+        battlePlanSync?.let { sync -> readinessCoordinator.battlePlanWriteBlocked = { sync.blocksLegacy(listOf(it)) } }
         scope.launch {
             trackingHandoff.applied.collect { (proposal, record) ->
                 assistant.proposalApplied(proposal, record, record.source)
@@ -101,6 +110,14 @@ internal class AccountPlanner(context: TimeboxApplication, val lease: AccountLea
         override fun wake() = true
         override fun save(active: Boolean, wake: Boolean) = Unit
     })
+
+    suspend fun trackBattlePlanTask(task: BattleTask): Result<Boolean> = try {
+        Result.success(if (battlePlanSync == null) activityRepository.trackTask(task) else {
+            taskJournal.write(storage.partition, listOf(task.id, 0)) { activityRepository.trackTask(task) }
+        })
+    } catch (error: IllegalStateException) {
+        Result.failure(error)
+    }
 
     override fun close() {
         savedUi = null

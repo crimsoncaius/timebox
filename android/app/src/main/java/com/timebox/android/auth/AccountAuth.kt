@@ -13,6 +13,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.time.ZoneId
+import java.util.UUID
 
 internal sealed interface AccountAuthState {
     val lease: AccountLease? get() = null
@@ -33,8 +34,9 @@ internal class AccountAuth(
     private val main: CoroutineDispatcher,
     private val now: () -> Long,
     private val timezone: () -> String,
+    private val onAccountDiscarded: (UUID) -> Unit = {},
 ) {
-    constructor(context: Context, scope: CoroutineScope) : this(
+    constructor(context: Context, scope: CoroutineScope, onAccountDiscarded: (UUID) -> Unit = {}) : this(
         scope,
         KeystoreAccountAuthStore(context.applicationContext, BuildConfig.SUPABASE_PROJECT, BuildConfig.DEFAULT_BASE_URL),
         AccountProvider.configuredHttp(),
@@ -42,6 +44,7 @@ internal class AccountAuth(
         Dispatchers.Main.immediate,
         System::currentTimeMillis,
         { ZoneId.systemDefault().id },
+        onAccountDiscarded,
     )
 
     private class Run {
@@ -186,16 +189,18 @@ internal class AccountAuth(
     }
 
     fun signOut() {
-        val (clearing, token) = synchronized(lock) {
+        val (clearing, token, accountId) = synchronized(lock) {
             val accessToken = current.grant?.bearer?.token
+            val account = current.credential?.accountId
             current.close()
             val replacement = Run()
             current = replacement
             restoreStarted = true
             mutableState.value = AccountAuthState.Checking()
-            replacement to accessToken
+            Triple(replacement, accessToken, account)
         }
         scope.launch(io) {
+            accountId?.let(onAccountDiscarded)
             discard(clearing, null)
             loaded.complete(Unit)
             if (token != null) {
@@ -292,6 +297,7 @@ internal class AccountAuth(
                 if (failure == AccountAuthFailure.PENDING_DELETION) {
                     run.lease?.close()
                     run.lease = null
+                    run.credential?.accountId?.let(onAccountDiscarded)
                     mutableState.value = AccountAuthState.PendingDeletion
                 } else if (failure.discard || run.credential == null) {
                     discard(run, failure.text)
@@ -307,7 +313,9 @@ internal class AccountAuth(
     private fun discard(run: Run, message: String?) {
         synchronized(lock) {
             if (run !== current) return
+            val accountId = run.credential?.accountId
             run.close()
+            accountId?.let(onAccountDiscarded)
             current = Run()
             val result = try {
                 store.clear()

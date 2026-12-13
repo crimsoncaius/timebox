@@ -4,6 +4,8 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.timebox.android.data.BattleTask
+import com.timebox.android.data.BattlePlanPendingMessage
+import com.timebox.android.data.BattlePlanSyncView
 import com.timebox.android.data.BattleTaskCreate
 import com.timebox.android.data.BattleTaskPatch
 import com.timebox.android.data.DraftStorage
@@ -104,6 +106,9 @@ data class TaskDetailUiState(
     val trashUndoTarget: TrashUndoTarget? = null,
     val error: String? = null,
     val message: String? = null,
+    val legacyActionsBlocked: Boolean = false,
+    val draftOperationId: String? = null,
+    val observedTitle: String? = null,
 ) {
     val isSubtask: Boolean get() = task?.parentId != null
     val subtasks: List<Subtask> get() = task?.subtasks.orEmpty()
@@ -133,13 +138,34 @@ class TaskDetailViewModel internal constructor(
     val state: StateFlow<TaskDetailUiState> = _state.asStateFlow()
     private var clockJob: Job? = null
     private var loadJob: Job? = null
+    private var draftAbsentFor: Int? = null
 
     init {
+        repository.battlePlanSync?.let { sync ->
+            viewModelScope.launch {
+                sync.view.collect { snapshot ->
+                    _state.value.taskId?.let { showSnapshot(it, snapshot) }
+                }
+            }
+            viewModelScope.launch {
+                sync.health.collect { health ->
+                    if (_state.value.taskId != null && sync.view.value.tasks == null && health.message != null) {
+                        _state.update { it.copy(loading = false, error = health.message) }
+                    }
+                }
+            }
+        }
         readinessCoordinator?.let { coordinator ->
             viewModelScope.launch {
                 coordinator.projections.collect {
                     val taskId = _state.value.taskId ?: return@collect
-                    val projected = coordinator.projectedTask(taskId) ?: return@collect
+                    val task = _state.value.task ?: return@collect
+                    val readiness = coordinator.projectedTask(task.id) ?: return@collect
+                    val projected = if (repository.battlePlanSync == null) readiness else task.copy(
+                        readyToPlan = readiness.readyToPlan,
+                        readinessPending = readiness.readinessPending,
+                        readinessFailureMessage = readiness.readinessFailureMessage,
+                    )
                     _state.update { current ->
                         if (current.taskId != taskId) return@update current
                         if (current.editing) {
@@ -161,6 +187,14 @@ class TaskDetailViewModel internal constructor(
 
     fun load(taskId: Int, showSpinner: Boolean = true) {
         loadJob?.cancel()
+        val sync = repository.battlePlanSync
+        if (sync != null) {
+            val previous = _state.value
+            if (previous.taskId != taskId) _state.value = TaskDetailUiState(taskId = taskId)
+            if (previous.error != null && sync.view.value.tasks == null) sync.retry()
+            showSnapshot(taskId, sync.view.value)
+            return
+        }
         if (showSpinner || _state.value.taskId != taskId) _state.value = TaskDetailUiState(taskId = taskId)
         loadJob = viewModelScope.launch {
             val tasksDeferred = async { repository.listBattleTasks() }
@@ -215,6 +249,52 @@ class TaskDetailViewModel internal constructor(
             ).withDraft(visibleDraft)
             anchorClock(resolvedList.serverNow, resolvedList.timezone)
         }
+    }
+
+    private fun showSnapshot(taskId: Int, snapshot: BattlePlanSyncView) {
+        val current = _state.value
+        if (current.taskId != taskId) return
+        val list = snapshot.tasks ?: return
+        val task = list.items.findSnapshotTask(taskId)
+        if (task == null) {
+            _state.value = current.copy(task = null, loading = false, saving = false, error = "Task is no longer in Battle Plan.")
+            return
+        }
+        repository.rememberBattleTaskParents(snapshot.confirmed)
+        readinessCoordinator?.mergeServerTasks(snapshot.confirmed)
+        val readiness = readinessCoordinator?.projectedTask(task.id)
+        val projected = readiness?.let {
+            task.copy(readyToPlan = it.readyToPlan, readinessPending = it.readinessPending,
+                readinessFailureMessage = it.readinessFailureMessage)
+        } ?: task
+        val zone = ZoneId.of(list.timezone)
+        val baseline = projected.toTaskDetailDraft(zone)
+        val base = current.copy(
+            loading = false, task = projected, projects = snapshot.projects, taskTypes = snapshot.taskTypes,
+            timezone = list.timezone, serverNow = list.serverNow, error = null,
+            legacyActionsBlocked = repository.battlePlanSync?.blocksLegacy(listOf(task.id)) == true,
+        )
+        _state.value = when {
+            current.editing || current.saving || current.recoveryConflict != null -> base
+            current.baselineDraft != null -> base.withDraft(baseline).copy(baselineDraft = baseline)
+            else -> {
+                val recovery = runCatching { recoverDraft(taskId) }
+                val stored = recovery.getOrNull()?.takeUnless { saved ->
+                    saved.operationId != null && saved.operationId == snapshot.acceptedRename
+                }
+                val restored = stored?.takeIf { it.baselineVersion == task.version }?.draft
+                base.withDraft(restored ?: baseline).copy(
+                    baselineDraft = baseline, editing = restored != null,
+                    draftOperationId = stored?.operationId,
+                    observedTitle = stored?.observedTitle,
+                    dirty = restored != null && restored.normalized() != baseline.normalized(),
+                    recoveryConflict = stored?.takeIf { restored == null }
+                        ?.let { TaskDetailRecoveryConflict(it.draft, it.baselineVersion, task.version) },
+                    saveError = "Could not read the saved Task draft on this device.".takeIf { recovery.isFailure },
+                )
+            }
+        }
+        anchorClock(list.serverNow, list.timezone)
     }
 
     private fun anchorClock(serverNow: Instant, timezone: String) {
@@ -317,14 +397,15 @@ class TaskDetailViewModel internal constructor(
     }
 
     fun reopenTask() {
-        val task = _state.value.task ?: return
-        if (task.status != TaskStatus.Completed || _state.value.saving || _state.value.editing) return
+        val current = _state.value
+        val task = current.task ?: return
+        if (task.status != TaskStatus.Completed || current.saving || current.editing || current.legacyActionsBlocked) return
         _state.update { it.copy(saving = true, operation = TaskDetailOperation.Reopening, message = null) }
         viewModelScope.launch {
             taskCompletion.transition(task.id, task.status, TaskStatus.Open).fold(
                 onSuccess = { saved ->
                     acceptSaved(saved)
-                    clearPersistedDraft(task.id)
+                    clearPersistedDraft(current.taskId)
                 },
                 onFailure = {
                     _state.update { it.copy(saving = false, operation = null) }
@@ -335,14 +416,15 @@ class TaskDetailViewModel internal constructor(
     }
 
     fun completeTask() {
-        val task = _state.value.task ?: return
-        if (task.status == TaskStatus.Completed || _state.value.saving || _state.value.editing) return
+        val current = _state.value
+        val task = current.task ?: return
+        if (task.status == TaskStatus.Completed || current.saving || current.editing || current.legacyActionsBlocked) return
         _state.update { it.copy(saving = true, operation = TaskDetailOperation.Completing, message = null) }
         viewModelScope.launch {
             taskCompletion.transition(task.id, task.status, TaskStatus.Completed).fold(
                 onSuccess = { saved ->
                     acceptSaved(saved)
-                    clearPersistedDraft(task.id)
+                    clearPersistedDraft(current.taskId)
                 },
                 onFailure = {
                     _state.update { it.copy(saving = false, operation = null) }
@@ -370,7 +452,7 @@ class TaskDetailViewModel internal constructor(
 
     fun toggleSubtask(task: Subtask) {
         if (_state.value.saving || _state.value.task?.status == TaskStatus.Completed) return
-        val parentTaskId = _state.value.taskId ?: return
+        val parentTaskId = _state.value.task?.id ?: return
         _state.update { it.copy(message = null, saveError = null) }
         viewModelScope.launch {
             val result = if (task.checked) repository.uncheckSubtask(task.id) else repository.checkSubtask(task.id)
@@ -447,7 +529,7 @@ class TaskDetailViewModel internal constructor(
 
     fun confirmSubtaskTrash() {
         val task = _state.value.pendingSubtaskTrash ?: return
-        val taskId = _state.value.taskId ?: return
+        val taskId = _state.value.task?.id ?: return
         _state.update { it.copy(pendingSubtaskTrash = null, saveError = null) }
         viewModelScope.launch {
             repository.trashBattleTask(task.id).fold(
@@ -482,63 +564,113 @@ class TaskDetailViewModel internal constructor(
         }
     }
 
-    fun saveField(draft: TaskDetailDraft) {
+    fun saveField(draft: TaskDetailDraft) = saveField(draft, null)
+
+    fun saveTitle(title: String, observedTitle: String) {
+        saveField(_state.value.toTaskDetailDraft().copy(title = title), observedTitle)
+    }
+
+    private fun saveField(draft: TaskDetailDraft, observedTitle: String?) {
         val current = _state.value
         if (current.saving || current.task?.status == TaskStatus.Completed || current.recoveryConflict != null) return
         _state.value = current.withDraft(draft).copy(
             editing = true,
+            draftOperationId = null,
+            observedTitle = observedTitle,
             dirty = draft.normalized() != current.baselineDraft?.normalized(),
             saveError = null,
             validationError = null,
         )
-        persistCurrentDraft()
-        if (_state.value.dirty) save() else discardChanges()
+        if (_state.value.dirty) save(persistDraft = true) else discardChanges()
     }
 
     fun setReadyImmediately(ready: Boolean) {
         val current = _state.value
         val task = current.task ?: return
         if (current.saving || current.dirty || task.status == TaskStatus.Completed) return
+        if (repository.battlePlanSync?.blocksLegacy(listOf(task.id)) == true) {
+            _state.update { it.copy(saveError = BattlePlanPendingMessage) }
+            return
+        }
         if (readinessCoordinator != null) readinessCoordinator.setReady(task, ready)
         else saveField(current.toTaskDetailDraft().copy(readyToPlan = ready))
     }
 
     private fun applySubtask(parentTaskId: Int, saved: Subtask) {
-        val current = _state.value.task?.takeIf { it.id == parentTaskId } ?: return
+        val current = _state.value.task?.takeIf { it.id == parentTaskId || it.navigationId == parentTaskId } ?: return
         applySubtasks(current.copy(subtasks = current.subtasks.map { if (it.id == saved.id) saved else it }))
     }
 
     private fun applySubtasks(task: BattleTask) {
         readinessCoordinator?.mergeServerTasks(listOf(task))
         _state.update { current ->
-            if (current.taskId != task.id) current else current.copy(task = task)
+            if (current.taskId != task.id && current.taskId != task.navigationId) current else current.copy(task = task)
         }
     }
 
     private fun acceptSaved(task: BattleTask) {
         readinessCoordinator?.mergeServerTasks(listOf(task))
-        val projected = readinessCoordinator?.projectedTask(task.id) ?: task
         val current = _state.value
-        if (current.taskId != task.id) return
+        val localId = task.localId ?: current.task?.takeIf { it.id == task.id }?.localId
+        if (current.taskId != task.id && current.taskId != localId) return
+        val projected = if (repository.battlePlanSync != null) task.copy(localId = localId)
+        else readinessCoordinator?.projectedTask(task.id) ?: task
         val zone = runCatching { ZoneId.of(current.timezone) }.getOrDefault(ZoneId.of("UTC"))
         val baseline = projected.toTaskDetailDraft(zone)
         _state.value = current.withDraft(baseline).copy(task = projected, baselineDraft = baseline,
             saving = false, editing = false, dirty = false, operation = null, saveError = null, validationError = null)
     }
 
-    fun save() {
+    fun save() = save(persistDraft = false)
+
+    private fun save(persistDraft: Boolean) {
         val current = _state.value
         val original = current.task ?: return
         val baseline = current.baselineDraft ?: return
         if (!current.editing || !current.dirty || current.saving) return
         val parsed = validateTaskDraft(current)
         if (parsed is TaskDraftValidation.Invalid) {
+            if (persistDraft) persistCurrentDraft()
             _state.update { it.copy(validationError = parsed, saveError = null) }
             return
         }
         parsed as TaskDraftValidation.Valid
         val draft = current.toTaskDetailDraft().normalized()
         val normalizedBaseline = baseline.normalized()
+        val sync = repository.battlePlanSync
+        if (sync != null && original.recurringTemplateId == null && !current.isSubtask &&
+            draft.title != normalizedBaseline.title && draft.copy(title = normalizedBaseline.title) == normalizedBaseline
+        ) {
+            val operationId = current.draftOperationId ?: java.util.UUID.randomUUID().toString()
+            val renameDraft = current.copy(draftOperationId = operationId)
+            val mayHaveDraft = current.taskId == null || draftAbsentFor != current.taskId
+            _state.value = renameDraft
+            if (mayHaveDraft && !persistCurrentDraft()) return
+            _state.update { it.copy(saving = true, validationError = null, saveError = null) }
+            viewModelScope.launch {
+                sync.enqueueRename(original, current.observedTitle ?: baseline.title, draft.title, operationId).fold(
+                    onSuccess = {
+                        val routeId = current.taskId ?: return@fold
+                        if (_state.value.taskId != routeId) return@fold
+                        _state.update { it.copy(editing = false, saving = false, dirty = false, draftOperationId = null, observedTitle = null) }
+                        showSnapshot(routeId, sync.view.value)
+                        if (mayHaveDraft) clearPersistedDraft(routeId)
+                    },
+                    onFailure = { failure ->
+                        if (_state.value.taskId == current.taskId) {
+                            _state.update { it.copy(saving = false, saveError = failure.apiError.message) }
+                            if (!mayHaveDraft) persistCurrentDraft(renameDraft)
+                        }
+                    },
+                )
+            }
+            return
+        }
+        if (persistDraft) persistCurrentDraft()
+        if (sync?.blocksLegacy(listOf(original.id)) == true) {
+            _state.update { it.copy(saveError = BattlePlanPendingMessage) }
+            return
+        }
         val readinessBoundary = readinessCoordinator?.intentVersion(original.id)
         val nonReadinessChanged = draft.copy(readyToPlan = normalizedBaseline.readyToPlan) != normalizedBaseline
         _state.update {
@@ -595,12 +727,14 @@ class TaskDetailViewModel internal constructor(
                 )
             }
             acceptSaved(saved)
-            clearPersistedDraft(original.id)
+            clearPersistedDraft(current.taskId)
         }
     }
 
     fun refreshAfterTaskCompletion(taskId: Int) {
-        if (_state.value.taskId == taskId) load(taskId, showSpinner = false)
+        val current = _state.value
+        val route = current.taskId ?: return
+        if (route == taskId || current.task?.id == taskId) load(route, showSpinner = false)
     }
 
     private fun edit(block: TaskDetailUiState.() -> TaskDetailUiState) {
@@ -612,28 +746,32 @@ class TaskDetailViewModel internal constructor(
         persistCurrentDraft()
     }
 
-    private fun persistCurrentDraft() {
-        val current = _state.value
-        val task = current.task ?: return
-        if (!current.editing) return
+    private fun persistCurrentDraft(current: TaskDetailUiState = _state.value): Boolean {
+        val task = current.task ?: return false
+        if (!current.editing) return false
         val draft = current.toTaskDetailDraft()
         val storage = draftStorage
         if (storage == null) {
-            persistTaskDetailDraft(savedStateHandle, task.id, task.version, draft)
-            return
+            persistTaskDetailDraft(savedStateHandle, current.taskId ?: task.navigationId, task.version, draft)
+            return true
         }
-        runCatching {
-            val saved = SavedTaskDetail(task.id, PersistedTaskDetailDraft(draft, task.version))
+        draftAbsentFor = null
+        return runCatching {
+            val saved = SavedTaskDetail(current.taskId ?: task.navigationId,
+                PersistedTaskDetailDraft(draft, task.version, current.draftOperationId, current.observedTitle))
             storage.save(Json.encodeToString(saved))
         }.onFailure {
             _state.update { it.copy(saveError = "Could not retain the Task draft on this device.") }
-        }
+        }.isSuccess
     }
 
     private fun recoverDraft(taskId: Int): PersistedTaskDetailDraft? {
         if (draftStorage == null) return restoreTaskDetailDraft(savedStateHandle, taskId)
-        return draftStorage.load()?.let { Json.decodeFromString<SavedTaskDetail>(it) }
+        draftAbsentFor = null
+        val draft = draftStorage.load()?.let { Json.decodeFromString<SavedTaskDetail>(it) }
             ?.takeIf { it.taskId == taskId }?.recovery
+        if (draft == null) draftAbsentFor = taskId
+        return draft
     }
 
     private fun clearPersistedDraft(taskId: Int?): Boolean {
@@ -644,6 +782,7 @@ class TaskDetailViewModel internal constructor(
         }
         return runCatching {
             if (taskId != null && recoverDraft(taskId) != null) storage.clear()
+            draftAbsentFor = taskId
         }.onFailure {
             _state.update { it.copy(saveError = "Could not clear the saved Task draft on this device.") }
         }.isSuccess
@@ -656,7 +795,12 @@ class TaskDetailViewModel internal constructor(
 private data class SavedTaskDetail(val taskId: Int, val recovery: PersistedTaskDetailDraft)
 
 @Serializable
-internal data class PersistedTaskDetailDraft(val draft: TaskDetailDraft, val baselineVersion: Int)
+internal data class PersistedTaskDetailDraft(
+    val draft: TaskDetailDraft,
+    val baselineVersion: Int,
+    val operationId: String? = null,
+    val observedTitle: String? = null,
+)
 
 private fun BattleTask.toTaskDetailDraft(zone: ZoneId): TaskDetailDraft {
     val deadlineMode = when {
@@ -862,3 +1006,8 @@ internal const val SUBTASK_TITLE_MAX_LENGTH = 500
 
 internal fun List<BattleTask>.findTask(id: Int): BattleTask? =
     firstNotNullOfOrNull { task -> task.takeIf { it.id == id } ?: task.sessionTasks.findTask(id) }
+
+private fun List<BattleTask>.findSnapshotTask(id: Int): BattleTask? =
+    firstNotNullOfOrNull { task ->
+        task.takeIf { it.id == id || it.navigationId == id } ?: task.sessionTasks.findSnapshotTask(id)
+    }
