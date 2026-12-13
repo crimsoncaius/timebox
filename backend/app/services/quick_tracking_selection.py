@@ -25,7 +25,10 @@ def ranked_types(state, message, *, limit=252):
                 phrase_match, len(set(phrase.split()) & request_words), recent.get(path, -len(recent) - 1))
 
     # ponytail: lexical ranking with recent use as a tie breaker. Revisit semantic retrieval if large catalogs miss synonyms.
-    return sorted(sorted(state["task_types"], key=str.casefold), key=rank, reverse=True)[:limit]
+    ranked = [path for path in sorted(sorted(state["task_types"], key=str.casefold), key=rank, reverse=True) if path != "unspecified"]
+    if "unspecified" in state["task_types"]:
+        ranked = ranked[: max(limit - 1, 0)] + ["unspecified"]
+    return ranked[:limit]
 
 
 QUOTED_BLOCK_NAME = re.compile(r'\b(?:named|called|block name(?: is)?)\s*:?\s*(?:"([^"\n]+)"|“([^”\n]+)”)', re.IGNORECASE)

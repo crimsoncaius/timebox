@@ -35,7 +35,7 @@ Remove local sibling tabs duplicated by the directory. Keep destination-specific
 - Details and contextual links return to their source and preserved state. Targeted links override the destination selection as needed.
 - Switching destinations does not accumulate top-level history. With the shelf closed, Back from a main destination uses normal Android exit behavior; contextual and detail returns take precedence.
 
-CONTEXT.md defines Navigation Shelf; [design notes](../navigation-shelf-design.md) record the confirmed interview decisions.
+CONTEXT.md defines Navigation Shelf; [design notes](../design/navigation-shelf-design.md) record the confirmed interview decisions.
 
 ## Quick access revision (2026-10-25; Navigate removed 2026-10-26)
 

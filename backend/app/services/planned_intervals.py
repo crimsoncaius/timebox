@@ -29,7 +29,13 @@ def interval(row, timezone):
     if row.start_at is not None:
         return utc(row.start_at), utc(row.end_at)
     midnight = dt.datetime.combine(row.day.date, dt.time(), get_zone(timezone))
-    return (midnight + dt.timedelta(minutes=row.start_minute)).astimezone(dt.UTC), (midnight + dt.timedelta(minutes=row.end_minute)).astimezone(dt.UTC)
+    start = (midnight + dt.timedelta(minutes=row.start_minute)).astimezone(dt.UTC)
+    end = (midnight + dt.timedelta(minutes=row.end_minute)).astimezone(dt.UTC)
+    # Spring-forward repeats one local hour, so a range that crosses the repeat
+    # comes back with the end before the start. Keep the span the grid asked for.
+    if end < start:
+        end = start + dt.timedelta(minutes=row.end_minute - row.start_minute)
+    return start, end
 
 
 def bounds(date, timezone):
