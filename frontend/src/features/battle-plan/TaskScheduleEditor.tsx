@@ -1,5 +1,5 @@
 import { CalendarDateField } from '../../components/CalendarDateField'
-import { defaultReminderIso, isoToZonedLocal } from '../../lib/battlePlan'
+import { defaultReminderIso, formatPlannedDate, isoToZonedLocal } from '../../lib/battlePlan'
 import { addDaysIso } from '../../lib/time'
 
 const inputClass = 'min-w-0 rounded-lg border border-[var(--task-detail-input-border)] bg-[var(--task-detail-input-surface)] px-3 py-2 text-sm text-[var(--task-detail-primary)] outline-none focus-visible:ring-1 focus-visible:ring-accent disabled:opacity-40'
@@ -32,8 +32,17 @@ export function TaskScheduleEditor({ label, value, today, timezone, onChange, er
   }
 
   return (
-    <section aria-label={label} className="space-y-2 border-t border-[var(--task-detail-divider)] py-3">
-      <h2 className="text-[13px] text-[var(--task-detail-muted)]">{label}</h2>
+    <section aria-label={label} className="border-t border-[var(--task-detail-divider)]">
+      <details className="group">
+        <summary aria-label={`Edit ${label.toLowerCase()}`} className="flex min-h-10 cursor-pointer list-none items-center justify-between gap-2 rounded-md px-1 text-sm focus-visible:outline-2 focus-visible:outline-accent">
+          <span>{label}</span>
+          <span className="flex items-center gap-1 text-xs text-on-surface-variant">
+            {date ? formatPlannedDate(date, today) : 'Add'}
+            {time ? ` · ${time}` : ''}
+            <span className="material-symbols-outlined text-[16px] group-open:rotate-180" aria-hidden>expand_more</span>
+          </span>
+        </summary>
+        <div className="space-y-2 pb-3">
       <div role="group" aria-label={`${label} quick dates`} className="flex flex-wrap gap-1">
         {([
           ['Today', today],
@@ -44,7 +53,7 @@ export function TaskScheduleEditor({ label, value, today, timezone, onChange, er
             key={name}
             type="button"
             aria-pressed={date === day}
-            className={`${actionClass} ${date === day ? 'bg-accent-tint text-accent' : 'bg-surface-container-low'}`}
+            className={`${actionClass} ${date === day ? 'bg-accent-tint text-accent dark:bg-accent-dark-tint dark:text-accent-dark' : 'bg-surface-container-low'}`}
             onClick={() => chooseDate(day)}
           >
             {name}
@@ -68,7 +77,10 @@ export function TaskScheduleEditor({ label, value, today, timezone, onChange, er
         {!reminder && time && <button type="button" className={actionClass} onClick={() => onChange(date)}>Remove time</button>}
       </div>
       {date && <button type="button" className={actionClass} onClick={() => chooseDate('')}>Clear {label.toLowerCase()}</button>}
-      {error && <p role="alert" className="text-xs text-error">{error}</p>}
+          <p className="text-xs text-on-surface-variant">Dates and times use {timezone}.</p>
+        </div>
+      </details>
+      {error && <p role="alert" className="pb-2 text-xs text-error dark:text-red-300">{error}</p>}
     </section>
   )
 }

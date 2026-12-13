@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ContextualHelp } from '../../components/ContextualHelp'
 import { Layout } from '../../components/Layout'
 import { BattlePlanSidebarFrame } from '../battle-plan/BattlePlanSidebarFrame'
@@ -8,15 +8,9 @@ import { ApiHttpError, api, TASK_TYPE_STILL_IN_USE_DETAIL, type TaskType } from 
 import {
   filterTaskTypesByQuery,
   formatTaskTypePathParts,
-  groupTaskTypesByRoot,
   pathDepth,
+  taskTypePathPrefixes,
 } from '../../lib/taskTypePaths'
-
-function saveStatusClass(saveState: 'idle' | 'saving' | 'saved' | 'error') {
-  if (saveState === 'error') return 'text-error'
-  if (saveState === 'saving' || saveState === 'saved') return 'text-tertiary'
-  return 'text-on-surface-variant'
-}
 
 function apiErrorMessage(e: unknown, fallback: string): string {
   if (e instanceof ApiHttpError) return e.detailMessage
@@ -26,6 +20,85 @@ function apiErrorMessage(e: unknown, fallback: string): string {
 
 /** Same frame as Battle Plan's own pages, since Task Types lives under Battle Plan. */
 const BATTLE_PLAN_MAIN = 'w-full px-4 py-6 sm:px-8 lg:px-10'
+const field = 'min-h-11 w-full rounded-lg border border-outline-variant/40 bg-surface-container-lowest px-3 text-base placeholder:text-on-surface-variant focus-visible:outline-2 focus-visible:outline-planned sm:text-sm'
+const primary = 'inline-flex min-h-11 shrink-0 items-center justify-center gap-1.5 rounded-lg bg-accent px-3 text-sm font-medium text-on-accent hover:brightness-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-planned disabled:opacity-40 dark:bg-accent-dark dark:text-on-accent-dark'
+const neutral = 'inline-flex min-h-11 items-center justify-center rounded-lg px-3 text-sm hover:bg-surface-container-high focus-visible:outline-2 focus-visible:outline-planned disabled:opacity-40'
+
+type TaskTypeNode = {
+  path: string
+  type?: TaskType
+  children: Map<string, TaskTypeNode>
+  tasks: number
+  blocks: number
+  goals: number
+}
+
+function taskTypeTree(types: TaskType[]) {
+  const roots = new Map<string, TaskTypeNode>()
+  for (const type of [...types].sort((a, b) => a.name.localeCompare(b.name))) {
+    let branch = roots
+    for (const path of taskTypePathPrefixes(type.name)) {
+      let node = branch.get(path)
+      if (!node) {
+        node = { path, children: new Map(), tasks: 0, blocks: 0, goals: 0 }
+        branch.set(path, node)
+      }
+      if (path === type.name) node.type = type
+      node.tasks += type.task_usage_count ?? 0
+      node.blocks += type.usage_count ?? 0
+      node.goals += type.time_goal_usage_count ?? 0
+      branch = node.children
+    }
+  }
+  return roots
+}
+
+function visibleRows(branch: Map<string, TaskTypeNode>, visiblePaths: Set<string> | null, collapsed: Set<string>): TaskTypeNode[] {
+  return [...branch.values()].flatMap(node => {
+    if (visiblePaths && !visiblePaths.has(node.path)) return []
+    if (!visiblePaths && collapsed.has(node.path)) return [node]
+    return [node, ...visibleRows(node.children, visiblePaths, collapsed)]
+  })
+}
+
+function TaskTypeActions({ type, busy, onEdit, onDelete }: {
+  type: TaskType
+  busy: boolean
+  onEdit: (mode: 'rename' | 'merge') => void
+  onDelete: () => void
+}) {
+  const [open, setOpen] = useState(false)
+  const button = useRef<HTMLButtonElement>(null)
+  const itemClass = 'block min-h-11 w-full rounded-md px-3 text-left text-sm hover:bg-surface-container-low focus-visible:outline-2 focus-visible:outline-planned'
+  function close() {
+    button.current?.focus()
+    setOpen(false)
+  }
+  return (
+    <div className="relative inline-flex"
+      onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false) }}
+      onKeyDown={event => {
+        if (open && event.key === 'Escape') {
+          event.stopPropagation()
+          close()
+        }
+      }}>
+      <button ref={button} type="button" aria-label={`More actions for ${type.name}`} aria-expanded={open}
+        aria-controls={open ? `task-type-actions-${type.id}` : undefined} disabled={busy}
+        className="grid size-11 place-items-center rounded-md text-on-surface-variant hover:bg-surface-container-high focus-visible:outline-2 focus-visible:outline-planned disabled:opacity-40"
+        onClick={() => { button.current?.focus(); setOpen(!open) }}>
+        <span className="material-symbols-outlined text-[20px]" aria-hidden="true">more_horiz</span>
+      </button>
+      {open && (
+        <div id={`task-type-actions-${type.id}`} className="absolute top-full right-0 z-10 min-w-36 rounded-lg border border-outline-variant/40 bg-surface-container-lowest p-1 shadow-md">
+          <button type="button" className={itemClass} aria-label={`Rename ${type.name}`} onClick={() => { close(); onEdit('rename') }}>Rename</button>
+          <button type="button" className={itemClass} aria-label={`Merge ${type.name}`} onClick={() => { close(); onEdit('merge') }}>Merge</button>
+          <button type="button" className={`${itemClass} text-error`} aria-label={`Delete ${type.name}`} onClick={() => { close(); onDelete() }}>Delete</button>
+        </div>
+      )}
+    </div>
+  )
+}
 
 function hasReferences(type: TaskType) {
   return [type.usage_count, type.task_usage_count, type.recurring_template_usage_count, type.time_goal_usage_count]
@@ -48,28 +121,22 @@ export function TaskTypesPage() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle')
-  const [newName, setNewName] = useState('')
-  const [editingId, setEditingId] = useState<number | null>(null)
+  const [query, setQuery] = useState('')
+  const [draftName, setDraftName] = useState<string | null>(null)
+  const [collapsed, setCollapsed] = useState(new Set<string>())
+  const [editing, setEditing] = useState<{ id: number; mode: 'rename' | 'merge' } | null>(null)
   const [renameError, setRenameError] = useState<string | null>(null)
   const [resolveDelete, setResolveDelete] = useState<TaskType | null>(null)
   const [resolveBusy, setResolveBusy] = useState(false)
 
-  const visibleTypes = useMemo(() => filterTaskTypesByQuery(types, newName), [types, newName])
-
-  const grouped = useMemo(() => groupTaskTypesByRoot(visibleTypes), [visibleTypes])
-
+  const tree = useMemo(() => taskTypeTree(types), [types])
+  const visiblePaths = query.trim() ? new Set(filterTaskTypesByQuery(types, query).flatMap(type => taskTypePathPrefixes(type.name))) : null
+  const rows = visibleRows(tree, visiblePaths, collapsed)
+  const editingType = types.find(type => type.id === editing?.id)
   const migrateTargets = useMemo(
     () => (resolveDelete ? types.filter((t) => t.id !== resolveDelete.id) : []),
     [types, resolveDelete],
   )
-
-  const displayRows = useMemo(() => {
-    let stripe = 0
-    return grouped.map((g) => ({
-      root: g.root,
-      rows: g.items.map((t) => ({ t, stripeIndex: stripe++ })),
-    }))
-  }, [grouped])
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -90,14 +157,20 @@ export function TaskTypesPage() {
   }, [load])
 
   const addType = async () => {
-    const name = newName.trim()
-    if (!name) return
+    const name = draftName?.trim()
+    if (!name || saveState === 'saving') return
     setSaveState('saving')
     setError(null)
     try {
       await api.createTaskType({ name })
       await load()
-      setNewName('')
+      setDraftName(null)
+      setQuery('')
+      setCollapsed(previous => {
+        const next = new Set(previous)
+        taskTypePathPrefixes(name).forEach(path => next.delete(path))
+        return next
+      })
       setSaveState('saved')
     } catch (e) {
       setSaveState('error')
@@ -112,7 +185,7 @@ export function TaskTypesPage() {
     try {
       await api.patchTaskType(id, { name })
       await load()
-      setEditingId(null)
+      setEditing(null)
       setSaveState('saved')
     } catch (e) {
       setSaveState('error')
@@ -134,13 +207,13 @@ export function TaskTypesPage() {
     const selected = types.find((t) => t.id === id)
     if (!selected || saveState === 'saving') return
     if (hasReferences(selected)) {
-      setEditingId((cur) => (cur === id ? null : cur))
+      setEditing(null)
       setResolveDelete(selected)
       setSaveState('idle')
       return
     }
     if (!window.confirm(`Permanently delete “${selected.name}”? This cannot be undone.`)) return
-    setEditingId((cur) => (cur === id ? null : cur))
+    setEditing(null)
     setSaveState('saving')
     setError(null)
     try {
@@ -181,212 +254,135 @@ export function TaskTypesPage() {
     }
   }
 
-  const startEdit = (t: TaskType) => {
-    setEditingId(t.id)
-    setRenameError(null)
-  }
-
-  if (loading && types.length === 0) {
-    return (
-      <Layout mainClassName={BATTLE_PLAN_MAIN}>
-        <BattlePlanSidebarFrame>
-          <p className="font-body text-on-surface-variant">Loading…</p>
-        </BattlePlanSidebarFrame>
-      </Layout>
-    )
-  }
-
   return (
     <Layout mainClassName={BATTLE_PLAN_MAIN}>
       <BattlePlanSidebarFrame>
-      <div className="flex flex-col gap-12 lg:flex-row lg:items-start lg:gap-16 xl:gap-24">
-        {/* Left: editorial intro — intentional asymmetry */}
-        <section className="min-w-0 shrink-0 lg:max-w-md lg:pt-4">
-          <div className="space-y-5">
+        <div className="min-w-0 space-y-3">
+          <header className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2">
-              <h1 className="font-headline text-[2.75rem] font-extralight leading-none tracking-tighter text-on-surface">Task Types</h1>
+              <h1 className="font-headline text-2xl font-medium tracking-tight">Task Types</h1>
               <ContextualHelp title="Task Type Paths">
-                <p>Task Types classify Tasks and Blocks. Use / to nest a Task Type Path, such as coding/ai.</p>
-                <p>Creating a nested path also creates any missing parent Task Types.</p>
+                <p>Use / to nest a Task Type, such as coding/ai. Missing parent types are created with the path.</p>
+                <p>Usage counts include nested types.</p>
               </ContextualHelp>
             </div>
-          </div>
-          <div
-            className="mt-10 inline-flex items-center gap-2 rounded-full border border-outline-variant/15 bg-surface-container-low/90 px-3 py-1.5 text-xs font-medium backdrop-blur-sm dark:border-dark-outline-variant dark:bg-dark-surface-container/50"
-            aria-live="polite"
-          >
-            <span
-              className={[
-                'h-1.5 w-1.5 shrink-0 rounded-full',
-                saveState === 'saving' && 'animate-pulse bg-tertiary',
-                saveState === 'saved' && 'bg-tertiary',
-                saveState === 'error' && 'bg-error',
-                saveState === 'idle' && 'bg-outline-variant/50',
-              ]
-                .filter(Boolean)
-                .join(' ')}
-              aria-hidden
-            />
-            <span className={['font-label tracking-tight', saveStatusClass(saveState)].join(' ')}>
-              {saveState === 'saving' && 'Saving…'}
-              {saveState === 'saved' && 'Saved'}
-              {saveState === 'error' && 'Save failed'}
-              {saveState === 'idle' && 'Up to date'}
-            </span>
-          </div>
-        </section>
+            <div className="flex w-full min-w-0 items-center gap-2 sm:w-auto">
+              <input type="search" aria-label="Filter task types" className={field} value={query}
+                placeholder="Filter task types…" onChange={event => setQuery(event.target.value)} />
+              <button type="button" className={primary} disabled={saveState === 'saving'} onClick={() => setDraftName(query)}>
+                <span className="material-symbols-outlined text-[17px]" aria-hidden="true">add</span>Add type
+              </button>
+            </div>
+          </header>
 
-        {/* Right: workspace — composer + list (tonal layering, no box borders) */}
-        <div className="min-w-0 flex-1 space-y-10">
+          {draftName !== null && (
+            <form aria-label="Add task type" className="flex flex-wrap items-center gap-2 rounded-xl border border-outline-variant/30 bg-surface-container-low p-3"
+              onSubmit={event => { event.preventDefault(); void addType() }}>
+              <label className="min-w-40 flex-1">
+                <span className="sr-only">New task type path</span>
+                <input autoFocus className={field} value={draftName} placeholder="New path, e.g. work/engineering"
+                  onChange={event => setDraftName(event.target.value)} disabled={saveState === 'saving'} />
+              </label>
+              <button type="button" className={neutral} disabled={saveState === 'saving'} onClick={() => setDraftName(null)}>Cancel</button>
+              <button type="submit" className={primary} disabled={saveState === 'saving' || !draftName.trim()}>Add</button>
+            </form>
+          )}
+
           {error && (
-            <div
-              className="rounded-2xl bg-error-container/25 px-4 py-3 text-sm text-on-error-container outline-1 outline-error/20 dark:bg-error-container/15 dark:outline-error/30"
-              role="alert"
-            >
+            <div role="alert" className="rounded-lg bg-error-container/20 px-3 py-2.5 text-sm text-error">
               {error}
             </div>
           )}
+          <p role="status" className="text-xs text-on-surface-variant empty:hidden">
+            {loading ? 'Loading task types…' : saveState === 'saving' ? 'Saving…' : saveState === 'saved' ? 'Saved' : ''}
+          </p>
 
-          {/* Composer: glass lift + gradient CTA */}
-          <section
-            className="rounded-2xl bg-surface-container-lowest/85 p-5 shadow-[0_0_40px_rgba(45,52,53,0.04)] backdrop-blur-xl dark:bg-dark-surface-container-lowest/85 dark:shadow-[0_0_40px_rgba(0,0,0,0.25)]"
-            aria-labelledby="task-types-composer-heading"
-          >
-            <h2
-              id="task-types-composer-heading"
-              className="mb-3 font-headline text-sm font-normal tracking-tight text-on-surface-variant"
-            >
-              Task type
-            </h2>
-            <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:gap-4">
-              <label className="min-w-0 flex-1">
-                <span className="sr-only">Filter saved types or enter a new task type name</span>
-                <input
-                  className="w-full rounded-xl bg-surface-container-low/80 px-4 py-3 font-body text-base font-light text-on-surface shadow-inner shadow-black/3 outline-none transition-[background-color,box-shadow] placeholder:text-on-surface-variant focus-visible:bg-surface-container-high/90 focus-visible:ring-1 focus-visible:ring-primary/20 dark:bg-dark-surface-container/60 dark:text-dark-on-surface dark:shadow-black/20 dark:focus-visible:bg-dark-surface-container-high/80"
-                  value={newName}
-                  placeholder="Search or add (e.g. work)"
-                  onChange={(e) => setNewName(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') void addType()
-                  }}
-                />
-              </label>
-              <button
-                type="button"
-                className="shrink-0 rounded-md bg-linear-to-br from-primary to-primary-dim px-5 py-3 font-headline text-sm font-light tracking-tight text-on-primary shadow-none transition-opacity hover:opacity-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary/40 dark:from-primary/90 dark:to-primary-dim/90"
-                onClick={() => void addType()}
-              >
-                Add
-              </button>
-            </div>
-          </section>
-
-          {/* Saved list: grouped by root segment, breadcrumb display, edit on demand */}
-          <section aria-labelledby="task-types-saved-heading">
-            <h2
-              id="task-types-saved-heading"
-              className="mb-4 font-headline text-sm font-normal tracking-tight text-on-surface-variant"
-            >
-              Saved types
-            </h2>
-            {types.length === 0 ? (
-              <p className="font-body text-sm font-light leading-relaxed text-on-surface-variant">
-                No Task Types yet. Add one above before adding a Day block.
-              </p>
-            ) : visibleTypes.length === 0 ? (
-              <p className="font-body text-sm font-light leading-relaxed text-on-surface-variant">
-                No matching task types.
-              </p>
-            ) : (
-              <div className="space-y-8">
-                {displayRows.map(({ root, rows }) => (
-                  <div key={root} className="space-y-2">
-                    <h3 className="font-headline text-xs font-normal uppercase tracking-[0.2em] text-on-surface-variant">
-                      {root}
-                    </h3>
-                    <ul className="space-y-2">
-                      {rows.map(({ t, stripeIndex }) => {
-                        const parts = formatTaskTypePathParts(t.name)
-                        const depth = pathDepth(t.name)
-                        const indentPx = 8 + depth * 14
-                        return (
-                          <li
-                            key={t.id}
-                            className={[
-                              'flex flex-wrap items-center gap-2 rounded-xl px-2 py-1 transition-colors sm:gap-3',
-                              stripeIndex % 2 === 0 ? 'bg-transparent' : 'bg-surface-container-low/50 dark:bg-dark-surface-container/35',
-                            ].join(' ')}
-                          >
-                              <div
-                                className="min-w-0 flex-1 py-2 font-body text-base font-light"
-                                style={{ paddingLeft: indentPx }}
-                                aria-label={`Task type ${t.name}`}
-                              >
-                                <span className="text-on-surface">
-                                  {parts.ancestorsLabel ? (
-                                    <>
-                                      <span className="text-on-surface-variant">{parts.ancestorsLabel} / </span>
-                                      <span>{parts.leafLabel}</span>
-                                    </>
-                                  ) : (
-                                    <span>{parts.leafLabel}</span>
-                                  )}
-                                </span>
-                              </div>
-                            {t.name !== 'unspecified' && (
-                              <button
-                                type="button"
-                                className="shrink-0 rounded-md border border-outline-variant/15 bg-transparent px-3 py-2 font-label text-xs uppercase tracking-wider text-on-surface-variant transition-colors hover:bg-surface-container-high focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary/30 dark:border-dark-outline-variant dark:text-dark-on-surface-variant dark:hover:bg-dark-surface-container-high"
-                                aria-label={`Rename ${t.name}`}
-                                onClick={() => startEdit(t)}
-                              >
-                                Rename
+          {types.length === 0 ? (
+            !loading && !error && <p className="rounded-xl border border-outline-variant/30 bg-surface-container-lowest p-4 text-sm text-on-surface-variant">
+              No Task Types yet. Add one above before adding a Day block.
+            </p>
+          ) : rows.length === 0 ? (
+            <p className="rounded-xl border border-outline-variant/30 bg-surface-container-lowest p-4 text-sm text-on-surface-variant">No matching task types.</p>
+          ) : (
+            <div className="rounded-xl border border-outline-variant/30 bg-surface-container-lowest">
+              <table aria-label="Task Types" className="w-full table-fixed border-collapse text-sm">
+                <colgroup>
+                  <col />
+                  <col span={3} className="w-11 sm:w-20 lg:w-24" />
+                  <col className="w-12 sm:w-14" />
+                </colgroup>
+                <thead className="text-xs text-on-surface-variant">
+                  <tr>
+                    <th scope="col" className="py-2 pl-3 text-left font-medium sm:pl-4">Name</th>
+                    <th scope="col" className="py-2 text-right font-medium">Tasks</th>
+                    <th scope="col" className="py-2 text-right font-medium">Blocks</th>
+                    <th scope="col" className="py-2 text-right font-medium">Goals</th>
+                    <th scope="col"><span className="sr-only">Actions</span></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.map(({ path, type, children, tasks, blocks, goals }) => {
+                    const { leafLabel } = formatTaskTypePathParts(path)
+                    const expanded = !collapsed.has(path)
+                    return (
+                      <tr key={path} className="border-t border-outline-variant/25 hover:bg-surface-container-low/50">
+                        <th scope="row" aria-label={`Task type ${path}`} className="py-1 text-left" title={path}>
+                          <div className="flex min-w-0 items-center gap-1 pr-1" style={{ paddingInlineStart: 4 + Math.min(pathDepth(path), 4) * 12 }}>
+                            {children.size > 0 && !visiblePaths ? (
+                              <button type="button" className="grid size-7 shrink-0 place-items-center rounded-md text-on-surface-variant hover:bg-surface-container-high focus-visible:outline-2 focus-visible:outline-planned"
+                                aria-label={`${expanded ? 'Collapse' : 'Expand'} ${path}`} aria-expanded={expanded}
+                                onClick={() => setCollapsed(previous => {
+                                  const next = new Set(previous)
+                                  if (next.has(path)) next.delete(path)
+                                  else next.add(path)
+                                  return next
+                                })}>
+                                <span className="material-symbols-outlined text-[17px]" aria-hidden="true">{expanded ? 'expand_more' : 'chevron_right'}</span>
                               </button>
-                            )}
-                            {t.name !== 'unspecified' && (
-                            <button
-                              type="button"
-                              className="shrink-0 rounded-md border border-outline-variant/15 bg-transparent p-2 text-error transition-colors hover:bg-error-container/15 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-error/30 dark:border-dark-outline-variant dark:hover:bg-error-container/10"
-                              aria-label={`Delete ${t.name}`}
-                              title={`Delete ${t.name}`}
-                              onClick={() => void attemptRemove(t.id)}
-                            >
-                              <span className="material-symbols-outlined text-[20px]" aria-hidden>
-                                delete
-                              </span>
-                            </button>)}
-                          </li>
-                        )
-                      })}
-                    </ul>
-                  </div>
-                ))}
-              </div>
-            )}
-          </section>
+                            ) : <span aria-hidden="true" className="w-7 shrink-0" />}
+                            <span className={`wrap-anywhere ${children.size ? 'font-semibold' : 'font-normal'}`}>{leafLabel}</span>
+                          </div>
+                        </th>
+                        {[tasks, blocks, goals].map((count, index) => (
+                          <td key={index} className="text-right text-xs tabular-nums text-on-surface-variant sm:text-sm">{count || '–'}</td>
+                        ))}
+                        <td className="pr-0.5 text-right sm:pr-2">
+                          {type && type.name !== 'unspecified' && (
+                            <TaskTypeActions type={type} busy={loading || saveState === 'saving'}
+                              onEdit={mode => { setEditing({ id: type.id, mode }); setRenameError(null) }}
+                              onDelete={() => void attemptRemove(type.id)} />
+                          )}
+                        </td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
-      </div>
-      {types.find(t => t.id === editingId) && <RenameTaskTypeSheet
-        key={editingId}
-        type={types.find(t => t.id === editingId)!}
-        types={types}
-        busy={saveState === 'saving'}
-        error={renameError}
-        onClose={() => setEditingId(null)}
-        onSave={(name) => void rename(editingId!, name)}
-        onMerged={() => { setEditingId(null); setSaveState('saved'); void load() }}
-      />}
-      {resolveDelete && <DeleteTaskTypeResolutionModal
-        key={resolveDelete.id}
-        taskType={resolveDelete}
-        migrateTargets={migrateTargets}
-        busy={resolveBusy}
-        onClose={() => {
-          if (!resolveBusy) setResolveDelete(null)
-        }}
-        onCascade={() => void confirmResolvedDelete()}
-        onMigrate={(targetId) => void confirmResolvedDelete(targetId)}
-      />}
+        {editing && editingType && <RenameTaskTypeSheet
+          key={editing.id}
+          type={editingType}
+          mode={editing.mode}
+          types={types}
+          busy={saveState === 'saving'}
+          error={renameError}
+          onClose={() => setEditing(null)}
+          onSave={name => void rename(editing.id, name)}
+          onMerged={() => { setEditing(null); setSaveState('saved'); void load() }}
+        />}
+        {resolveDelete && <DeleteTaskTypeResolutionModal
+          key={resolveDelete.id}
+          taskType={resolveDelete}
+          migrateTargets={migrateTargets}
+          busy={resolveBusy}
+          onClose={() => {
+            if (!resolveBusy) setResolveDelete(null)
+          }}
+          onCascade={() => void confirmResolvedDelete()}
+          onMigrate={(targetId) => void confirmResolvedDelete(targetId)}
+        />}
       </BattlePlanSidebarFrame>
     </Layout>
   )

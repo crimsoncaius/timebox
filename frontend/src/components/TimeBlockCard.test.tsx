@@ -317,7 +317,7 @@ describe('TimeBlockCard', () => {
     expect(screen.getByText('8 – 10am')).toBeInTheDocument()
   })
 
-  it('shows title and time inline for a 30-minute block', () => {
+  it('shows a title and range for a 30-minute block at default scale', () => {
     render(
       <div style={{ position: 'relative', height: 400 }}>
         <TimeBlockCard
@@ -340,8 +340,9 @@ describe('TimeBlockCard', () => {
     expect(screen.getByText(/alpha/)).toBeInTheDocument()
   })
 
-  it('keeps one card identity while adapting content density to duration', () => {
-    const hourBlock: TimeBlock = { ...block, id: 11, start_minute: 540, end_minute: 600 }
+  it('adds the leaf Task Type when a card has room for a third line', () => {
+    const hourBlock: TimeBlock = { ...block, id: 11, start_minute: 540, end_minute: 600,
+      name: 'Write notes', task_type: { ...block.task_type, name: 'work/planning' } }
     const view = render(
       <>
         <div style={{ position: 'relative', height: 60 }}>
@@ -379,38 +380,25 @@ describe('TimeBlockCard', () => {
 
     const compact = view.container.querySelector('[data-block-id="10"]') as HTMLElement
     const expanded = view.container.querySelector('[data-block-id="11"]') as HTMLElement
-    const compactStripe = compact.querySelector('[data-lane-stripe]') as HTMLElement
-    const expandedStripe = expanded.querySelector('[data-lane-stripe]') as HTMLElement
-    const compactTitle = compact.querySelector('[data-block-title]') as HTMLElement
-    const expandedTitle = expanded.querySelector('[data-block-title]') as HTMLElement
-    const compactTime = compact.querySelector('[data-block-time]') as HTMLElement
-    const expandedTime = expanded.querySelector('[data-block-time]') as HTMLElement
-
-    expect(compact).toHaveAttribute('data-content-density', 'compact')
-    expect(expanded).toHaveAttribute('data-content-density', 'expanded')
-    expect(compactStripe).toBeInTheDocument()
-    expect(expandedStripe).toBeInTheDocument()
-    expect(compactStripe.className).toBe(expandedStripe.className)
-    expect(compactTitle.className).toBe(expandedTitle.className)
-    expect(compactTime.className).toBe(expandedTime.className)
-    expect(compact.querySelector('[data-block-content]')).toHaveClass('flex-row')
-    expect(expanded.querySelector('[data-block-content]')).toHaveClass('flex-col')
+    expect(compact.querySelector('[data-block-context]')).toBeNull()
+    expect(expanded.querySelector('[data-block-context]')).toHaveTextContent(/^planning$/)
+    expect(screen.getByTitle('work/planning')).toBeInTheDocument()
     expect(compact.querySelector('[aria-label="Resize block start"]')).toBeNull()
     expect(expanded.querySelector('[aria-label="Resize block start"]')).toHaveClass('absolute')
   })
 
-  it('uses the resting paper surface for a compact block', () => {
-    const { shell } = renderCard()
-
-    expect(shell).toHaveClass('bg-paper-soft')
-    expect(shell.className).toContain('[box-shadow:var(--shadow-engrave-rest)]')
+  it('shows title and duration in a compact card while keeping the range in its description', () => {
+    const { body } = renderCard()
+    expect(body).toHaveTextContent('alpha')
+    expect(body).toHaveTextContent('30m')
+    expect(body).toHaveAccessibleDescription('alpha, 8 – 8:30am, 30m')
+    expect(screen.queryByText('8 – 8:30am')).not.toBeInTheDocument()
   })
 
-  it('uses the raised paper surface for a selected compact block', () => {
-    const { shell } = renderCard({ isSelected: true })
-
-    expect(shell).toHaveClass('bg-paper-raised')
-    expect(shell.className).toContain('[box-shadow:var(--shadow-engrave-raise)]')
+  it('retains lane identity when an Actual block is selected', () => {
+    const { shell } = renderCard({ lane: 'actual', isSelected: true })
+    expect(shell).toHaveAttribute('data-block-lane', 'actual')
+    expect(shell).toHaveAttribute('data-selected', 'true')
   })
 
   it('does not call onBlockClick twice for a tap (pointer down + click)', () => {

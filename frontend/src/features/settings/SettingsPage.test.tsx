@@ -57,4 +57,19 @@ describe('SettingsPage', () => {
     expect(screen.getByLabelText('Planned Block reminder lead time')).toBeDisabled()
     expect(screen.getByLabelText('Planned Block reminder lead time')).toHaveValue('15')
   })
+
+  it('opens a linked settings section and moves focus when jumping to another section', () => {
+    globalThis.fetch = vi.fn(async () => response({})) as typeof fetch
+    render(<MemoryRouter initialEntries={['/settings#settings-focus']}><SettingsPage /></MemoryRouter>)
+
+    const index = within(screen.getByRole('navigation', { name: 'Settings sections' }))
+    expect(index.getByRole('link', { name: 'Focus & check-ins' })).toHaveAttribute('aria-current', 'location')
+    expect(screen.getByRole('region', { name: 'Focus & check-ins' })).toHaveFocus()
+
+    const link = index.getByRole('link', { name: 'Reminders' })
+    expect(link).toHaveAttribute('href', '/settings#settings-reminders')
+    fireEvent.click(link)
+    expect(link).toHaveAttribute('aria-current', 'location')
+    expect(screen.getByRole('region', { name: 'Reminders' })).toHaveFocus()
+  })
 })

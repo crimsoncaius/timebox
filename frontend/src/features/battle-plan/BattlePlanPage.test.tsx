@@ -322,6 +322,14 @@ describe('BattlePlanPage', () => {
     vi.restoreAllMocks()
   })
 
+  it('waits for the initial collection before offering project creation', async () => {
+    render(<MemoryRouter initialEntries={['/battle-plan']}><BattlePlanPage /></MemoryRouter>)
+    expect(screen.getByText('Loading Battle Plan…')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'New project' })).not.toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'New project' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Atlas' })).toBeInTheDocument()
+  })
+
   it('renders the four columns and balanced task summary', async () => {
     render(<MemoryRouter initialEntries={['/battle-plan']}><BattlePlanPage /></MemoryRouter>)
     expect(await screen.findByText('Draft launch brief')).toBeInTheDocument()
@@ -329,8 +337,53 @@ describe('BattlePlanPage', () => {
     expect(screen.getByRole('region', { name: 'In progress tasks' })).toBeInTheDocument()
     expect(screen.getByRole('region', { name: 'Blocked tasks' })).toBeInTheDocument()
     expect(screen.getByRole('region', { name: 'Completed tasks' })).toBeInTheDocument()
-    expect(screen.getAllByText('work/deep')).not.toHaveLength(0)
-    expect(screen.getByText('U · high')).toBeInTheDocument()
+    expect(screen.getByTitle('work/deep')).toHaveTextContent('deep')
+    expect(screen.getByLabelText('Urgency: high')).toHaveTextContent('U↑')
+    expect(screen.queryByText('0/0')).not.toBeInTheDocument()
+  })
+
+  it('defaults to List on compact screens and carries search and filters when switching to Board', async () => {
+    vi.stubGlobal('matchMedia', vi.fn((query: string) => ({
+      matches: query === '(width < 1100px)',
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    })))
+    activeTasks = [
+      task(),
+      task({ id: 12, title: 'Review launch draft', urgency: 'low' }),
+      task({ id: 13, title: 'File invoices' }),
+    ]
+    const user = userEvent.setup()
+    render(<MemoryRouter><BattlePlanPage /></MemoryRouter>)
+
+    await screen.findByText('Draft launch brief')
+    expect(screen.getByRole('button', { name: 'List' })).toHaveAttribute('aria-pressed', 'true')
+    await user.type(screen.getByRole('searchbox', { name: 'Filter tasks' }), 'LAUNCH draft')
+    await user.click(screen.getByText('Filter', { exact: true }))
+    await user.click(within(screen.getByRole('group', { name: 'Urgency filter' })).getByRole('button', { name: 'high' }))
+    expect(screen.getByText('Filter (1)')).toBeVisible()
+    await user.click(screen.getByRole('button', { name: 'Board' }))
+
+    expect(screen.getByRole('button', { name: 'Board' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByText('Draft launch brief')).toBeVisible()
+    expect(screen.queryByText('Review launch draft')).not.toBeInTheDocument()
+    expect(screen.queryByText('File invoices')).not.toBeInTheDocument()
+  })
+
+  it('keeps completed tasks in a counted strip and restores them on expand', async () => {
+    activeTasks = [task(), task({ id: 12, title: 'Already done', status: 'completed' })]
+    const user = userEvent.setup()
+    render(<MemoryRouter><BattlePlanPage /></MemoryRouter>)
+
+    const completed = await screen.findByText('Already done')
+    expect(completed).toBeVisible()
+    await user.click(screen.getByLabelText('Display'))
+    await user.click(screen.getByRole('checkbox', { name: 'Collapse Completed' }))
+    expect(screen.queryByText('Already done')).not.toBeInTheDocument()
+
+    await user.click(within(screen.getByRole('region', { name: 'Completed tasks' })).getByRole('button', { name: 'Expand Completed (1)' }))
+    expect(screen.getByText('Already done')).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Reopen Task' })).toBeEnabled()
   })
 
   it('shows a Ready to Plan card state before its save finishes', async () => {
@@ -357,7 +410,6 @@ describe('BattlePlanPage', () => {
     const column = screen.getByRole('region', { name: 'Blocked tasks' })
     expect(within(column).getByRole('heading', { name: 'Draft launch brief' })).toBeInTheDocument()
     expect(activeTasks[0]).toMatchObject({ status: 'in_progress', is_blocked: true })
-    expect(within(within(column).getByRole('heading', { name: 'Draft launch brief' }).closest('article')!).getByText('Blocked')).toBeInTheDocument()
     await user.click(within(column).getByRole('heading', { name: 'Draft launch brief' }))
     expect(screen.getByLabelText('Status')).toHaveValue('blocked')
     await user.type(screen.getByLabelText('Description'), ' — updated while blocked')
@@ -578,6 +630,9 @@ describe('BattlePlanPage', () => {
     const user = userEvent.setup()
     render(<MemoryRouter initialEntries={['/battle-plan']}><BattlePlanPage /></MemoryRouter>)
     await user.click(await screen.findByText('Draft launch brief'))
+    expect(screen.getByLabelText('Reminder date')).not.toBeVisible()
+    await user.click(screen.getByLabelText('Edit reminder'))
+    await user.click(screen.getByLabelText('Edit deadline'))
     expect(screen.getByLabelText('Reminder time')).toBeDisabled()
     fireEvent.change(screen.getByLabelText('Reminder date'), { target: { value: '2099-09-19' } })
     expect(screen.getByLabelText('Deadline time')).toBeDisabled()
@@ -610,6 +665,7 @@ describe('BattlePlanPage', () => {
       expect.objectContaining({ method: 'PATCH', body: expect.stringContaining('"reminder_at":"2000-01-01T12:00:42Z"') }),
     ))
     await user.click(await screen.findByText('Draft launch brief edited'))
+    await user.click(screen.getByLabelText('Edit reminder'))
     expect(screen.getByLabelText('Reminder date')).toHaveValue('')
     expect(screen.getByLabelText('Reminder time')).toBeDisabled()
     fireEvent.change(screen.getByLabelText('Reminder date'), { target: { value: '2001-01-01' } })
@@ -624,6 +680,7 @@ describe('BattlePlanPage', () => {
     const user = userEvent.setup()
     render(<MemoryRouter initialEntries={['/battle-plan']}><BattlePlanPage /></MemoryRouter>)
     await user.click(await screen.findByText('Draft launch brief'))
+    await user.click(screen.getByLabelText('Edit deadline'))
     expect(screen.getByLabelText('Deadline time')).toHaveValue('21:45')
     await user.click(within(screen.getByRole('group', { name: 'Deadline quick dates' })).getByRole('button', { name: 'Next week' }))
     expect(screen.getByLabelText('Deadline date')).toHaveValue('2026-08-22')
@@ -1010,6 +1067,7 @@ describe('BattlePlanPage', () => {
     render(<MemoryRouter initialEntries={['/battle-plan']}><BattlePlanPage /></MemoryRouter>)
     await screen.findByText('Draft launch brief')
 
+    await user.click(screen.getByLabelText('Display'))
     await user.selectOptions(screen.getByLabelText('Sort tasks'), 'deadline')
 
     expect(screen.getByText('Draft launch brief').closest('article')).toHaveAttribute(

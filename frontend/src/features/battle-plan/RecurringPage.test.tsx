@@ -183,6 +183,7 @@ describe('RecurringPage', () => {
     render(<MemoryRouter initialEntries={['/battle-plan?view=recurring']}><RecurringPage /></MemoryRouter>)
 
     expect(await screen.findByText('3 times per week')).toBeInTheDocument()
+    expect(await screen.findByText('Tomorrow')).toBeInTheDocument()
     const sidebar = screen.getByRole('complementary', { name: 'Battle Plan lists and projects' })
     expect(within(sidebar).getByRole('button', { name: 'All Tasks' })).toBeInTheDocument()
     expect(within(sidebar).getByRole('link', { name: 'Recurring' })).toHaveClass('bg-surface-container-high')
@@ -192,10 +193,19 @@ describe('RecurringPage', () => {
     expect(within(detail).getByRole('link', { name: /Gym/ })).toHaveAttribute('href', '/battle-plan?task=17')
     await user.click(within(detail).getByRole('button', { name: 'Close recurring details' }))
 
+    const actions = screen.getByLabelText('Actions for Gym')
+    await user.click(actions)
+    const edit = screen.getByRole('button', { name: 'Edit' })
+    edit.focus()
+    await user.keyboard('{Escape}')
+    expect(edit).not.toBeVisible()
+    expect(actions).toHaveFocus()
+    await user.click(actions)
     await user.click(screen.getByRole('button', { name: 'Pause' }))
     await waitFor(() => expect(active).toHaveLength(0))
     await user.click(screen.getByRole('button', { name: 'Paused' }))
     expect(await screen.findByText('Gym')).toBeInTheDocument()
+    await user.click(screen.getByLabelText('Actions for Gym'))
     expect(screen.getByRole('button', { name: 'Resume' })).toBeInTheDocument()
   })
 
@@ -212,6 +222,7 @@ describe('RecurringPage', () => {
       weekdays: [0, 2],
       quota_count: null,
       cadence: 'Every week on Mon, Wed',
+      track_as_habit: true,
       preplanning_schedule: { slots: [
         { id: 31, key: 'morning', position: 0, weekday: 0, start_minute: 480, end_minute: 540 },
         { id: 32, key: 'afternoon', position: 1, weekday: 2, start_minute: 900, end_minute: 1440 },
@@ -222,6 +233,8 @@ describe('RecurringPage', () => {
     const user = userEvent.setup()
     render(<MemoryRouter initialEntries={['/battle-plan?view=recurring']}><RecurringPage /></MemoryRouter>)
 
+    expect(await screen.findByText('Habit')).toBeInTheDocument()
+    expect(screen.getByText('Pre-planned')).toBeInTheDocument()
     await user.click(await screen.findByRole('button', { name: 'Gym' }))
 
     const detail = screen.getByRole('dialog', { name: 'Recurring task series Gym' })
@@ -357,6 +370,7 @@ describe('RecurringPage', () => {
     render(<MemoryRouter initialEntries={['/battle-plan?view=recurring']}><RecurringPage /></MemoryRouter>)
     await screen.findByText('Every day')
 
+    await user.click(screen.getByLabelText('Actions for Gym'))
     await user.click(screen.getByRole('button', { name: 'Edit' }))
     const form = screen.getByRole('dialog', { name: 'Edit Gym' })
     expect(within(form).getByLabelText('Pre-planning start')).toHaveValue('08:00')

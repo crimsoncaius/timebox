@@ -11,6 +11,7 @@ from app.main import app
 from app.models.day import Day
 from app.models.task_type import TaskType
 from app.models.time_block import BlockLane, TimeBlock
+from app.services import chronicle_service
 
 
 def instant(value):
@@ -75,6 +76,39 @@ def test_dst_elapsed_duration_and_timezone_change(reporting):
     assert result['duration_seconds'] == 25 * 3600
     app.dependency_overrides[get_settings] = lambda: Settings(app_timezone='UTC')
     assert reporting.get('/trends?period=day&anchor=2025-11-02').json()['duration_seconds'] == 20 * 3600
+
+
+def test_planned_minutes_share_chronicle_boundaries_without_exposing_future_plans(reporting, monkeypatch):
+    app.dependency_overrides[get_settings] = lambda: Settings(app_timezone='America/New_York')
+    now = instant('2025-11-02T17:00:00Z')
+    app.dependency_overrides[capture_now] = lambda: now
+    monkeypatch.setattr(chronicle_service, 'utc_now', lambda: now)
+    with Session(get_engine()) as db:
+        kind = TaskType(name='work')
+        today = Day(date=dt.date(2025, 11, 2))
+        db.add_all([
+            TimeBlock(lane=BlockLane.planned, task_type=kind, day=Day(date=dt.date(2025, 10, 31)),
+                      start_minute=1410, end_minute=1440, start_at=instant('2025-11-01T03:30:00Z'),
+                      end_at=instant('2025-11-01T04:45:00Z')),
+            TimeBlock(lane=BlockLane.planned, task_type=kind, day=today,
+                      start_minute=0, end_minute=180),
+            TimeBlock(lane=BlockLane.planned, task_type=kind, day=today,
+                      start_minute=1080, end_minute=1140),
+            TimeBlock(lane=BlockLane.planned, task_type=kind, day=Day(date=dt.date(2025, 11, 3)),
+                      start_minute=60, end_minute=120),
+        ])
+        db.commit()
+
+    report = reporting.get('/trends?period=month').json()
+    assert report['planned_minutes'] == {'2025-11-01': 45, '2025-11-02': 300}
+    assert report['duration_seconds'] == 0
+    assert report['types'] == []
+    chronicle = reporting.get('/days/chronicle?month=2025-11').json()
+    assert {day['date']: day['planned_minutes'] for day in chronicle['days']} == {
+        '2025-11-01': 45, '2025-11-02': 300,
+    }
+    october = reporting.get('/days/chronicle?month=2025-10').json()
+    assert [(day['date'], day['planned_minutes']) for day in october['days']] == [('2025-10-31', 30)]
 
 
 def test_presets_empty_and_validation(reporting):

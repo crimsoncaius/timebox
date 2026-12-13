@@ -13,8 +13,6 @@ function Harness() {
 }
 beforeEach(() => {
   localStorage.clear()
-  HTMLDialogElement.prototype.showModal = function () { this.setAttribute('open', '') }
-  HTMLDialogElement.prototype.close = function () { this.removeAttribute('open') }
 })
 it('starts with the approved defaults, independently saves changes and restores them on a new visit', () => {
   const view = render(<Harness />)

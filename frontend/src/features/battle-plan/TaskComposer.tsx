@@ -26,6 +26,8 @@ const chipBase = 'flex h-[30px] items-center rounded-full text-xs transition-[ba
 
 export function TaskComposer({
   status,
+  primary = false,
+  dismissRequest,
   projects,
   taskTypes,
   fixedProjectId,
@@ -35,6 +37,8 @@ export function TaskComposer({
   onCreateTaskTypePath,
 }: {
   status: TaskStatus
+  primary?: boolean
+  dismissRequest?: () => void
   projects: Project[]
   taskTypes: TaskType[]
   fixedProjectId: number | null | undefined
@@ -43,7 +47,8 @@ export function TaskComposer({
   onCreate: (task: BattleTaskWrite) => Promise<void>
   onCreateTaskTypePath: (path: string) => Promise<TaskType>
 }) {
-  const [open, setOpen] = useState(false)
+  const [expanded, setExpanded] = useState(false)
+  const open = expanded || !!dismissRequest
   const [busy, setBusy] = useState(false)
   const [title, setTitle] = useState('')
   const [description, setDescription] = useState('')
@@ -75,6 +80,8 @@ export function TaskComposer({
   }, [openPicker])
 
   const reset = () => {
+    dismissRequest?.()
+    setExpanded(false)
     setTitle('')
     setDescription('')
     setProjectId(fixedProjectId == null ? '' : String(fixedProjectId))
@@ -89,7 +96,6 @@ export function TaskComposer({
   const close = () => {
     if (busy) return
     reset()
-    setOpen(false)
   }
 
   const updateTitle = (value: string) => {
@@ -123,25 +129,24 @@ export function TaskComposer({
     setOpenPicker(null)
   }
 
-  if (!open) {
-    return (
+  return (
+    <>
       <button
         type="button"
-        aria-label={`Add ${STATUS_LABELS[status]} task`}
-        className="mb-3 flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-sm text-on-surface-variant transition hover:bg-surface-container-lowest/70 hover:text-on-surface"
-        onClick={() => setOpen(true)}
+        aria-label={primary ? 'New task' : `Add ${STATUS_LABELS[status]} task`}
+        aria-expanded={open}
+        title={primary ? undefined : `Add ${STATUS_LABELS[status]} task`}
+        className={`inline-flex shrink-0 items-center justify-center gap-1 rounded-lg focus-visible:outline-2 focus-visible:outline-accent ${primary ? 'min-h-10 bg-accent px-2.5 text-sm font-medium text-on-accent hover:bg-accent/90 dark:bg-accent-dark dark:text-on-accent-dark' : 'ml-auto size-8 text-on-surface-variant hover:bg-surface-container'}`}
+        onClick={() => open ? close() : setExpanded(true)}
       >
-        <span className="material-symbols-outlined text-[18px] text-primary" aria-hidden>add</span>
-        Add task
+        <span className="material-symbols-outlined text-[18px]" aria-hidden>add</span>
+        {primary ? 'New task' : null}
       </button>
-    )
-  }
-
-  return (
+    {open ? (
     <form
       ref={formRef}
       aria-label="New task"
-      className="mb-3 rounded-2xl border border-outline-variant/25 bg-surface-container-lowest px-4 pb-3 pt-4 shadow-[0_0_32px_rgba(45,52,53,0.045)]"
+      className={`relative mb-2 min-w-0 basis-full rounded-xl border border-outline-variant/60 bg-surface-container-lowest p-3 ${primary ? 'ml-auto max-w-sm' : ''}`}
       onKeyDown={(event) => {
         if (event.key !== 'Escape') return
         event.preventDefault()
@@ -171,7 +176,6 @@ export function TaskComposer({
             reminder_at: null,
           })
           reset()
-          setOpen(false)
         } catch {
           // The page owns the API error message; keep this draft intact for retry.
         } finally {
@@ -278,6 +282,8 @@ export function TaskComposer({
         </button>
       </div>
     </form>
+    ) : null}
+    </>
   )
 }
 
@@ -300,7 +306,7 @@ function AttributeChip({
 }) {
   const isSet = Boolean(value)
   return (
-    <div className="relative" data-picker={label.toLowerCase()}>
+    <div data-picker={label.toLowerCase()}>
       <div className={[
         chipBase,
         open
@@ -352,7 +358,7 @@ function ChipMenu({ label, options, extra }: {
   extra?: React.ReactNode
 }) {
   return (
-    <div role="menu" aria-label={label} className="absolute left-0 top-[38px] z-30 min-w-[196px] rounded-xl border border-outline-variant/30 bg-surface-container-lowest p-1.5 shadow-[0_18px_40px_rgba(45,52,53,0.16)]">
+    <div role="menu" aria-label={label} className="absolute inset-x-3 z-40 mt-1 rounded-xl border border-outline-variant/60 bg-surface-container-lowest p-1.5 shadow-lg">
       {options.map((option) => (
         <button
           key={option.label}

@@ -1,9 +1,16 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AppRoutes } from './App'
 import type { BattleTask } from './lib/api'
+
+async function expectCompletedWithoutReadiness() {
+  const completed = within(await screen.findByRole('region', { name: 'Completed tasks' }))
+  expect(await completed.findByRole('heading', { name: 'Server completed task' })).toBeInTheDocument()
+  expect(completed.queryByRole('button', { name: /Ready to Plan/ })).not.toBeInTheDocument()
+  expect(completed.queryByRole('status', { name: 'Server completed task readiness' })).not.toBeInTheDocument()
+}
 
 function jsonResponse(data: unknown, status = 200) {
   return new Response(JSON.stringify(data), {
@@ -234,10 +241,7 @@ describe('Ready to Plan persistence resilience', () => {
     await user.click(screen.getByRole('link', { name: 'Day' }))
     await user.click(screen.getByRole('link', { name: 'Battle Plan' }))
 
-    const completed = await screen.findByRole('region', { name: 'Completed tasks' })
-    expect(within(completed).getByRole('heading', { name: 'Server completed task' })).toBeInTheDocument()
-    expect(within(completed).getByRole('button', { name: 'Add Server completed task to Ready to Plan' })).toBeDisabled()
-    expect(within(completed).getByRole('button', { name: 'Add Server completed task to Ready to Plan' })).not.toHaveAttribute('aria-busy')
+    await expectCompletedWithoutReadiness()
     expect(screen.queryByRole('alert', { name: 'Server completed task readiness error' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Retry Ready to Plan for Server completed task' })).not.toBeInTheDocument()
     expect(transport.patchRequests).toHaveLength(1)
@@ -254,8 +258,7 @@ describe('Ready to Plan persistence resilience', () => {
     transport.setServerTasks([completedBattleTask()])
     transport.patchRequests[0].reject(409, 'Completed tasks cannot be Ready to Plan')
 
-    const completed = await screen.findByRole('region', { name: 'Completed tasks' })
-    expect(within(completed).getByRole('button', { name: 'Add Server completed task to Ready to Plan' })).toBeDisabled()
+    await expectCompletedWithoutReadiness()
     expect(screen.queryByRole('alert', { name: 'Server completed task readiness error' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Retry Ready to Plan for Server completed task' })).not.toBeInTheDocument()
     expect(transport.patchRequests).toHaveLength(1)
@@ -287,10 +290,8 @@ describe('Ready to Plan persistence resilience', () => {
     await user.click(screen.getByRole('link', { name: 'Day' }))
     await user.click(screen.getByRole('link', { name: 'Battle Plan' }))
     await screen.findByRole('region', { name: 'Completed tasks' })
-    transport.patchRequests[0].resolve(battleTask({ ready_to_plan: true, version: 3 }))
-
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Add Server completed task to Ready to Plan' })).not.toHaveAttribute('aria-busy'))
-    expect(screen.getByRole('button', { name: 'Add Server completed task to Ready to Plan' })).toBeDisabled()
+    await act(async () => { transport.patchRequests[0].resolve(battleTask({ ready_to_plan: true, version: 3 })) })
+    await expectCompletedWithoutReadiness()
     expect(screen.queryByRole('alert', { name: 'Server completed task readiness error' })).not.toBeInTheDocument()
   })
 
@@ -305,10 +306,8 @@ describe('Ready to Plan persistence resilience', () => {
     await user.click(screen.getByRole('link', { name: 'Day' }))
     await user.click(screen.getByRole('link', { name: 'Battle Plan' }))
     await screen.findByRole('region', { name: 'Completed tasks' })
-    transport.patchRequests[0].reject(409, 'Completed tasks cannot be Ready to Plan')
-
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Add Server completed task to Ready to Plan' })).not.toHaveAttribute('aria-busy'))
-    expect(screen.getByRole('button', { name: 'Add Server completed task to Ready to Plan' })).toBeDisabled()
+    await act(async () => { transport.patchRequests[0].reject(409, 'Completed tasks cannot be Ready to Plan') })
+    await expectCompletedWithoutReadiness()
     expect(screen.queryByRole('alert', { name: 'Server completed task readiness error' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Retry Ready to Plan for Server completed task' })).not.toBeInTheDocument()
   })

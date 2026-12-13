@@ -59,8 +59,9 @@ function mockNowLineGeometry(lineTop: number, timelineTop: number, viewportHeigh
   Object.defineProperty(window, 'innerHeight', { configurable: true, value: viewportHeight })
   vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
     const top = this.dataset.testid === 'day-timeline' ? timelineTop : lineTop
+    const height = this.hasAttribute('data-day-lane-heading') ? 0 : 2
     return {
-      x: 0, y: top, top, right: 300, bottom: top + 2, left: 0, width: 300, height: 2,
+      x: 0, y: top, top, right: 300, bottom: top + height, left: 0, width: 300, height,
       toJSON: () => ({}),
     }
   })
@@ -330,9 +331,9 @@ describe('DayTimeline hour gutter placement', () => {
     }))
     const gutter = view.container.querySelector('[data-hour="540"]')?.parentElement?.parentElement
     expect(gutter?.className).toMatch(/col-start-1/)
-    expect(gutter?.className).toMatch(/row-start-2/)
+    expect(gutter?.className).toMatch(/row-start-1/)
     const planned = view.container.querySelector('[data-day-lane="planned"]')
-    expect(planned?.className).toMatch(/row-start-2/)
+    expect(planned?.className).toMatch(/row-start-1/)
   })
 })
 
@@ -412,9 +413,10 @@ describe('DayTimeline authoritative clock', () => {
         start_at: '2026-06-01T09:00:00Z', end_at: null, created_at: '', updated_at: '' },
     }] }} readOnly={false} draft={null} selectedBlockId={null}
       onLaneSlotClick={vi.fn()} onPatchBlock={onPatchBlock} /></DragDropProvider>)
-    expect(screen.getByText('9 – 10:23am')).toBeInTheDocument()
+    expect(screen.getByText('09:00 – Now')).toBeInTheDocument()
+    expect(screen.getByText('1h 23m live')).toBeInTheDocument()
     const block = screen.getByRole('button', { name: 'Edit actual block' })
-    expect(block).toHaveAccessibleDescription('Work, 9 – 10:23am, 1h 23m')
+    expect(block).toHaveAccessibleDescription('Work, 9 – 10:23am, 1h 23m, Tracking live')
     expect(parseFloat(block.parentElement!.style.height)).toBeCloseTo((623.35 - 540) / 30 * 46)
     const line = screen.getByTestId('day-now-line').firstElementChild as HTMLElement
     expect(parseFloat(line.style.top)).toBeCloseTo(623.35 / 30 * 46)
@@ -461,10 +463,10 @@ describe('DayTimeline authoritative clock', () => {
       onLaneSlotClick={vi.fn()} onPatchBlock={onPatchBlock} /></DragDropProvider>)
     const line = screen.getByTestId('day-now-line').firstElementChild as HTMLElement
     expect(line.style.top).toBe('1104px')
-    expect(screen.getByText('11am – 12pm')).toBeInTheDocument()
+    expect(screen.getByText('1h live')).toBeInTheDocument()
     act(() => vi.advanceTimersByTime(60_000))
     expect(parseFloat(line.style.top)).toBeCloseTo(1105.5333)
-    expect(screen.getByText('11am – 12:01pm')).toBeInTheDocument()
+    expect(screen.getByText('1h 1m live')).toBeInTheDocument()
     expect(onPatchBlock).not.toHaveBeenCalled()
   })
 

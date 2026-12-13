@@ -89,6 +89,7 @@ class DayListItem(BaseModel):
 class ChronicleDayRead(BaseModel):
     date: date
     planned_count: int = 0
+    planned_minutes: float | None = Field(default=None, exclude_if=lambda minutes: minutes is None)
     actual_count: int = 0
     has_completion: bool = False
     actual_blocks: list[ActualBlockDayProjectionRead] = Field(default_factory=list)

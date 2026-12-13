@@ -55,7 +55,7 @@ export function AssistantHost() {
       else setOpenedAt(location.key)
     }
     function shortcut(event: KeyboardEvent) {
-      if (event.defaultPrevented || event.repeat || event.isComposing || event.altKey || event.shiftKey || !(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 'k') return
+      if (event.defaultPrevented || event.repeat || event.isComposing || event.altKey || !event.shiftKey || !(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 'k') return
       event.preventDefault()
       open()
     }

@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { AssistantPage, ChangeHistoryPage } from './AssistantPage'
+import { AssistantTranscript } from './AssistantTranscript'
 import { fetchJson, fetchVoid } from '../../lib/api/client'
 import { TaskSubmissionStore } from './taskSubmissions'
 import { ids, taskProposalPayload, taskResult } from './taskFixtures'
@@ -40,6 +41,30 @@ beforeEach(async () => {
     if (path === '/assistant/current') return { id: null }
     return separateReviewFeed(path) ? emptyPage : page
   })
+})
+
+it('prefills date-aware starter prompts without sending a message or creating a conversation', async () => {
+  const user = userEvent.setup()
+  const snapshot = fake.repo.getSnapshot().snapshot!
+  const end = '2026-10-23T10:45:00Z'
+  fake.repo.publish({ ...snapshot, records: [{
+    ...record, end_at: end, created_at: record.start_at, updated_at: end,
+    task_type: { id: record.task_type_id, name: record.task_type.name, created_at: record.start_at, updated_at: end },
+    task_id: null, task: null, note: null, planned_block_id: null,
+  }] })
+  render(<MemoryRouter><AssistantTranscript getScreen={() => ({
+    page: 'day', date: '2026-10-23', tasks: [{ id: '1', label: 'Draft release notes' }],
+  })} /></MemoryRouter>)
+  const ready = await screen.findByRole('button', { name: /Help me plan today from 1 Ready to Plan task/ })
+  expect(screen.getByText(/Ask about Fri, Oct 23/)).toBeVisible()
+  await user.click(ready)
+  const composer = screen.getByRole('textbox', { name: 'Message Assistant' })
+  expect(composer).toHaveValue('Help me plan today from 1 Ready to Plan task')
+  expect(composer).toHaveFocus()
+  await user.click(screen.getByRole('button', { name: /Review 1h 15m of untracked time for today/ }))
+  expect(composer).toHaveValue('Review 1h 15m of untracked time for today')
+  expect(vi.mocked(fetchJson).mock.calls.map(([path, init]) => [path, init?.method])).toEqual([['/assistant/current', undefined]])
+  expect(fetchVoid).not.toHaveBeenCalled()
 })
 it('opens paginated history and restores the server’s current conversation on a fresh visit', async () => {
   const user = userEvent.setup()
@@ -462,6 +487,7 @@ it('opens planner history without depending on Assistant services', async () => 
 
 it('acknowledges external agent changes alongside existing receipts and uncertain commands', async () => {
   const user = userEvent.setup()
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValue(true)
   const external = change(23, { source: 'mcp', summary: 'Completed Draft agenda', details: ['Removed one planned block'], needs_review: true })
   let acknowledged = false
   vi.mocked(fetchVoid).mockRejectedValueOnce(new Error('Connection lost')).mockImplementation(async () => { acknowledged = true })
@@ -482,6 +508,9 @@ it('acknowledges external agent changes alongside existing receipts and uncertai
   expect(screen.getByText(/Waiting to check recording/)).toBeVisible()
   const acknowledge = within(externalChanges).getByRole('button', { name: 'Mark reviewed' })
   await user.click(acknowledge)
+  expect(confirm).toHaveBeenCalledWith(expect.stringContaining('Completed Draft agenda'))
+  expect(fetchVoid).not.toHaveBeenCalled()
+  await user.click(acknowledge)
   expect(await within(externalChanges).findByRole('alert')).toHaveTextContent('Connection lost')
   expect(acknowledge).toBeVisible()
   await user.click(acknowledge)
@@ -492,10 +521,12 @@ it('acknowledges external agent changes alongside existing receipts and uncertai
   expect(await screen.findByText('Completed Draft agenda')).toBeVisible()
   expect(screen.getByText('Reviewed')).toBeVisible()
   expect(screen.queryByText(/Private spoken command/)).toBeNull()
+  confirm.mockRestore()
 })
 
 it('filters and reorders the ledger from the first page and reviews a grouped change in place', async () => {
   const user = userEvent.setup()
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
   const external = change(9, { source: 'mcp', summary: 'Completed Workshop', details: ['Completed the task', 'Stopped tracking'], needs_review: true })
   vi.mocked(fetchJson).mockImplementation(async path => {
     if (path === '/change-history?limit=50') return { items: [change(12)], next_before: 12 }
@@ -524,12 +555,41 @@ it('filters and reorders the ledger from the first page and reviews a grouped ch
   expect(screen.queryByText(external.summary)).toBeNull()
   await user.click(screen.getByRole('button', { name: 'Later changes' }))
   expect(await screen.findByText('2 entries')).toBeVisible()
-  expect(screen.queryByText('Stopped tracking')).toBeNull()
+  expect(screen.getByText('Stopped tracking')).not.toBeVisible()
   await user.click(screen.getByText(external.summary))
   expect(screen.getByText('Stopped tracking')).toBeVisible()
   await user.click(screen.getByRole('button', { name: 'Mark reviewed' }))
   expect(await screen.findAllByText('Reviewed')).toHaveLength(2)
   expect(screen.getByRole('button', { name: /Completed Workshop/ })).toHaveFocus()
+  confirm.mockRestore()
+})
+
+it('groups entries by reporting date and folds consecutive additions across pages', async () => {
+  const user = userEvent.setup()
+  fake.repo.publish({ ...fake.repo.getSnapshot().snapshot!, reporting_timezone: 'Asia/Singapore' })
+  const goal = (id: number, occurred_at: string, name: string) => change(id, {
+    occurred_at, summary: `Added Time Goal for “${name}”`, details: ['Period every week'],
+  })
+  vi.mocked(fetchJson).mockImplementation(async path => {
+    if (path === '/change-history?limit=50') return { items: [goal(13, '2026-10-23T16:01:00Z', 'Focus')], next_before: 13 }
+    if (path === '/change-history?limit=50&before=13') return { items: [
+      goal(12, '2026-10-23T16:00:10Z', 'Learning'),
+      goal(11, '2026-10-23T15:59:59Z', 'Writing'),
+    ], next_before: null }
+    throw new Error(`Unexpected request: ${path}`)
+  })
+  render(<MemoryRouter initialEntries={['/change-history']}><ChangeHistoryPage plannerOnly /></MemoryRouter>)
+  expect(await screen.findByText('Added Time Goal for “Focus”')).toBeVisible()
+  await user.click(screen.getByRole('button', { name: 'Earlier changes' }))
+  const burst = await screen.findByRole('button', { name: /Added 2 Time Goals/ })
+  expect(burst).toHaveAttribute('aria-expanded', 'false')
+  expect(screen.getByText('Added Time Goal for “Writing”')).toBeVisible()
+  expect(screen.getByText('Added Time Goal for “Focus”')).not.toBeVisible()
+  expect(screen.getByRole('heading', { name: /Sat, Oct 24/ })).toBeVisible()
+  expect(screen.getByRole('heading', { name: /Fri, Oct 23/ })).toBeVisible()
+  await user.click(burst)
+  expect(screen.getByText('Added Time Goal for “Focus”')).toBeVisible()
+  expect(screen.getByText('Added Time Goal for “Learning”')).toBeVisible()
 })
 
 it('acknowledges only the receipt revision inspected from the ledger and refreshes its status', async () => {
@@ -545,8 +605,7 @@ it('acknowledges only the receipt revision inspected from the ledger and refresh
     throw new Error(`Unexpected request: ${path}`)
   })
   render(<MemoryRouter initialEntries={['/change-history']}><ChangeHistoryPage plannerOnly={false} /></MemoryRouter>)
-  await user.click(await screen.findByText('Renamed Morning Plan'))
-  await user.click(screen.getByRole('button', { name: 'View receipt' }))
+  await user.click(await screen.findByRole('button', { name: 'View receipt' }))
   await user.click(await screen.findByRole('button', { name: 'Looks right' }))
   expect(fetchJson).toHaveBeenCalledWith('/assistant/reviews/acknowledge', {
     method: 'POST', body: JSON.stringify({ items: [{ id: row.id, revision: row.revision }] }),
@@ -577,7 +636,6 @@ it('pages the privacy-safe feed in order and opens the exact receipt in its exis
   expect(await screen.findByText('Renamed Morning Plan')).toBeVisible()
   expect(screen.getAllByText(receipt.summary)).toHaveLength(1)
   expect(screen.getAllByRole('listitem')).toHaveLength(3)
-  await user.click(screen.getByText(receipt.summary))
   await user.click(screen.getByRole('button', { name: 'View receipt' }))
   const details = await screen.findByRole('dialog', { name: /10:00/ })
   expect(within(details).getByText('“Gym now”')).toBeVisible()

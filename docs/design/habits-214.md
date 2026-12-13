@@ -13,7 +13,7 @@ Android-first Chronicle view showing each Habit's Habit Periods for one Calendar
   - Monthly habits show month-to-date progress.
 - Paused and ended weeks omit the row, but past active weeks keep it. Deleted series vanish everywhere.
 - Opt-in lives on the routine sheet and in an Add habit picker in the view.
-- No streaks, consistency percentages or other gamification in v1.
+- Show progress through daily completions in v1. We may explore streaks later if they help people reflect on their routines. Consistency percentages and other gamification are outside this release.
 
 ## Round 1 — row layout at phone width
 

@@ -40,7 +40,10 @@ import { errorMessage } from '../../lib/errors'
 import { useInspectorDismiss } from './useInspectorDismiss'
 import { GoogleCalendar } from '../calendar/GoogleCalendar'
 import { PlanningDraftEditor, PlanningDraftList, PlanningTimeEntry } from './PlanningDrafts'
+import { ReadyToPlanDrawer } from './ReadyToPlanDrawer'
 import { commitPlanningSession, plannedOccupancy, type PlanningPlacement, type PlanningSession } from './planningSession'
+
+const toolbarButton = 'inline-flex min-h-8 items-center justify-center gap-1 rounded-md px-2 text-sm whitespace-nowrap hover:bg-surface-container-low focus-visible:outline-2 focus-visible:outline-planned disabled:opacity-50 dark:hover:bg-dark-surface-container pointer-coarse:min-h-10 pointer-coarse:min-w-10'
 
 function formatDisplayDate(isoDate: string): string {
   const [y, m, d] = isoDate.split('-').map(Number)
@@ -72,6 +75,7 @@ export function TodayPage() {
   const { preferences: dayView, change: changeDayView, storageError } = useDayViewPreferences()
   const trackingVisible = dayView.tracking
   const [viewOpen, setViewOpen] = useState(false)
+  const closeView = useCallback(() => setViewOpen(false), [])
   const [timelineZoom, setTimelineZoom] = useState(1)
   const readiness = useReadinessCoordinator()
   const { date } = useParams<{ date: string }>()
@@ -134,6 +138,18 @@ export function TodayPage() {
   const [blockDragActive, setBlockDragActive] = useState(false)
   const timelineRef = useRef<HTMLDivElement>(null)
   const inspectorRef = useRef<HTMLElement>(null)
+  const observeToolbar = useCallback((toolbar: HTMLElement | null) => {
+    const workspace = toolbar?.parentElement
+    if (!toolbar || !workspace || typeof ResizeObserver === 'undefined') return
+    const update = () => workspace.style.setProperty('--day-toolbar-height', `${toolbar.offsetHeight}px`)
+    const observer = new ResizeObserver(update)
+    observer.observe(toolbar)
+    update()
+    return () => {
+      observer.disconnect()
+      workspace.style.removeProperty('--day-toolbar-height')
+    }
+  }, [])
   const resetTimelineZoom = () => {
     const restoreCentre = captureTimelineCentre(timelineRef.current)
     setTimelineZoom(1)
@@ -236,6 +252,11 @@ export function TodayPage() {
       end_minute: projection.end_minute,
     }
   }, [day, selectedBlockRef])
+
+  const inspectorOpen = selectedBlock != null || draft != null
+  useEffect(() => {
+    if (inspectorOpen && !inspectorIsRail) inspectorRef.current?.focus({ preventScroll: true })
+  }, [inspectorIsRail, inspectorOpen])
 
   useEffect(() => {
     if (!selectedBlockRef || !day) return
@@ -438,12 +459,7 @@ export function TodayPage() {
     setInspectorDirty(false)
     setSelectedBlockRef(null)
     setDraft({ lane: 'actual', ...gap })
-    requestAnimationFrame(() => {
-      const inspector = inspectorRef.current
-      if (!inspector) return
-      inspector.focus({ preventScroll: true })
-      if (!inspectorIsRail) inspector.scrollIntoView({ block: 'center' })
-    })
+    requestAnimationFrame(() => inspectorRef.current?.focus({ preventScroll: true }))
   }
 
   const selectReadyTask = useCallback((taskId: number | null) => {
@@ -807,7 +823,18 @@ export function TodayPage() {
     setError(null)
   }
 
+  const selectedPlanId = selectedBlock?.lane === 'planned' && activityState.snapshot ? selectedBlock.id : null
+  const currentActivity = activityState.snapshot?.current
   const inspectorSharedProps = {
+    tracking: selectedPlanId != null && currentActivity?.planned_block_id === selectedPlanId,
+    onStartTracking: selectedPlanId != null ? async () => {
+      await activityRepository.refresh()
+      const selectedPlan = activityRepository.getSnapshot().snapshot?.plans?.find(plan => plan.id === selectedPlanId)
+      if (!selectedPlan) throw new Error('This plan is unavailable. Refresh Day before tracking.')
+      if (!await activityRepository.adoptPlan(selectedPlan, currentActivity?.id ?? null)) {
+        throw new Error(activityRepository.getSnapshot().error || 'Could not start tracking. Check the current activity.')
+      }
+    } : undefined,
     onOpenActual: (id: number) => { if (!tryDiscardIfNeeded()) return; setSelectedBlockRef({ id, lane: 'actual' }); setInspectorDirty(false) },
     day,
     taskTypes,
@@ -839,234 +866,223 @@ export function TodayPage() {
     },
   }
 
-  const inspectorOpen = selectedBlock != null || draft != null
   const readyTasks = allBattleTasks.filter(task => task.ready_to_plan && !planSession?.placements.some(item => item.task.id === task.id))
   const planningTask = readyTasks.find((task) => task.id === planningTaskId) ?? null
   const dayPlanningDrafts = planSession?.placements.filter(placement => placement.date === day.date) ?? []
   const editingPlanningDraft = dayPlanningDrafts.find(placement => placement.task.id === editingPlanTaskId)
+  const plannedTotal = formatBlockDuration(day.planned_minutes ?? day.time_blocks.reduce((sum, block) =>
+    block.lane === 'planned' ? sum + (block.duration_minutes ?? block.end_minute - block.start_minute) : sum, 0))
+  const actualTotal = formatBlockDuration(day.actual_minutes ?? day.actual_blocks.reduce((sum, block) =>
+    sum + (block.duration_minutes ?? block.end_minute - block.start_minute), 0))
+  const shortDate = new Date(`${day.date}T12:00:00Z`).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC' })
+  const planUnavailable = inspectorBusy || planningTaskBusyId != null || planningSaves > 0 || blockDragActive || readyTaskDragging
+  const openTracking = () => {
+    changeDayView('tracking', true)
+    closeView()
+    requestAnimationFrame(() => document.querySelector('[aria-label="Activity tracking"]')?.scrollIntoView({ block: 'center' }))
+  }
+  const readyDrawer = <ReadyToPlanDrawer
+    tasks={readyTasks}
+    selectedTaskId={planningTaskId}
+    dragInstance={inspectorIsRail ? 'desktop' : 'mobile'}
+    busyTaskId={planningTaskBusyId}
+    disabled={planSaving}
+    startCollapsed={!inspectorIsRail}
+    onSelect={selectReadyTask}
+  />
 
   return (
-    <Layout mainClassName="w-full max-w-none bg-transparent px-6 py-6 lg:px-8 xl:px-10 dark:bg-dark-surface">
+    <Layout mainClassName="w-full max-w-none bg-transparent px-2 pb-3 sm:px-4 lg:px-6">
       <DragDropProvider onDragStart={(event) => { if (event.operation.source?.type === READY_TASK_DRAG_TYPE) setReadyTaskDragging(true) }} onDragMove={onReadyTaskDragPosition} onDragOver={onReadyTaskDragPosition} onDragEnd={onReadyTaskDragEnd}>
-      <div className="flex flex-col gap-8 xl:flex-row xl:gap-0 xl:items-stretch">
-        <div className="min-w-0 min-h-0 flex-1 xl:pr-4">
-          <span data-testid="day-date" className="sr-only">
-            {day.date}
-          </span>
-          <section data-day-toolbar className="sticky top-20 z-40 -mx-1 mb-4 bg-surface px-1 py-2 dark:bg-dark-background lg:top-24">
-            <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-              <div>
-                <h1 className="font-headline text-2xl font-light leading-tight tracking-tight text-on-surface sm:text-3xl">
-                  <time dateTime={day.date} title={formatDisplayDate(day.date)} aria-label={formatDisplayDate(day.date)}>{new Date(`${day.date}T12:00:00Z`).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC' })}</time>
+        <span data-testid="day-date" className="sr-only">
+          {day.date}
+        </span>
+        <section ref={observeToolbar} data-day-toolbar className="sticky top-[var(--app-header-height,52px)] z-40 rounded-t-lg border border-outline-variant/30 bg-surface dark:border-dark-surface-container dark:bg-[#151413]">
+          <div className="flex min-h-11 min-w-0 items-center gap-2 px-2 sm:px-3" data-testid="day-nav">
+            <div className="flex min-w-0 items-center rounded-md border border-outline-variant/40 bg-white dark:border-dark-outline-variant dark:bg-dark-background">
+              <button type="button" className={toolbarButton} aria-label="Previous day" disabled={planSaving}
+                onClick={() => pickDay(addDaysIso(day.date, -1))}>
+                <span aria-hidden className="material-symbols-outlined text-base">chevron_left</span>
+              </button>
+              <div className="relative flex min-h-8 min-w-0 items-center border-x border-outline-variant/25 px-2 dark:border-dark-outline-variant pointer-coarse:min-h-10" title={`${formatDisplayDate(day.date)} · ${day.meta.timezone}`}>
+                <h1 className="pointer-events-none relative z-10 flex min-w-0 items-center gap-0.5 font-headline text-base font-medium tracking-tight min-[390px]:text-xl">
+                  <time dateTime={day.date} className="truncate">{shortDate}</time>
+                  {dayView.calendar && !planSaving && <span aria-hidden className="material-symbols-outlined text-base text-on-surface-variant max-[360px]:!hidden">expand_more</span>}
                 </h1>
-                <p className="font-body text-xs leading-relaxed text-on-surface-variant">
-                  Timezone {day.meta.timezone}.
-                </p>
+                {dayView.calendar && !planSaving && <div className="absolute inset-0 [&>div]:size-full">
+                  <DayCalendarPopover value={day.date} todayIso={day.meta.today} onSelect={pickDay} iconOnly portal
+                    triggerClassName={`${toolbarButton} size-full rounded-none [&>span]:sr-only`} />
+                </div>}
               </div>
-              <div
-                className="flex flex-wrap items-center gap-2"
-                data-testid="day-nav"
-              >
-                <button
-                  type="button"
-                  className="min-h-11 min-w-11 rounded-full border border-outline-variant/15 px-3 font-headline text-sm text-on-surface transition-colors hover:bg-surface-container-high dark:border-dark-outline-variant dark:text-dark-on-surface dark:hover:bg-dark-surface-container-high"
-                  aria-label="Previous day"
-                  disabled={planSaving}
-                  onClick={() => pickDay(addDaysIso(day.date, -1))}
-                >
-                  ←<span className="hidden sm:inline"> Prev</span>
-                </button>
-                {dayView.calendar && <DayCalendarPopover
-                  value={day.date}
-                  todayIso={day.meta.today}
-                  onSelect={pickDay}
-                  triggerClassName="inline-flex min-h-11 items-center gap-2 rounded-full bg-surface-container px-3 text-sm text-on-surface dark:bg-dark-surface-container dark:text-dark-on-surface"
-                />}
-                <button
-                  type="button"
-                  className="min-h-11 min-w-11 rounded-full border border-outline-variant/15 px-3 font-headline text-sm text-on-surface transition-colors hover:bg-surface-container-high dark:border-dark-outline-variant dark:text-dark-on-surface dark:hover:bg-dark-surface-container-high"
-                  aria-label="Next day"
-                  disabled={planSaving}
-                  onClick={() => pickDay(addDaysIso(day.date, 1))}
-                >
-                  <span className="hidden sm:inline">Next </span>→
-                </button>
-                <button type="button" disabled={planSaving} className="min-h-11 rounded-full px-3 text-sm disabled:opacity-50" onClick={() => pickDay(day.meta.today)}>Today</button>
-            <button type="button" className="min-h-11 px-3 text-sm text-actual dark:text-actual-dark" onClick={() => {
-              changeDayView('tracking', true)
-              requestAnimationFrame(() => document.querySelector('[aria-label="Activity tracking"]')?.scrollIntoView({ block: 'center' }))
-            }}>{activityState.snapshot?.current ? 'Tracking active' : 'Tracking'}</button>
-            <button type="button" className="min-h-11 rounded-full border border-outline-variant/40 px-4 text-sm dark:border-dark-outline-variant" onClick={() => setViewOpen(true)}>View</button>
-            {!planMode && <button type="button" data-plan-mode-control disabled={inspectorBusy || planningTaskBusyId != null || planningSaves > 0 || blockDragActive || readyTaskDragging}
-              className="min-h-11 rounded-full border border-planned-border px-4 text-sm font-medium text-planned hover:bg-planned-surface disabled:opacity-50"
-              onClick={beginPlanning}>Plan mode</button>}
-            {!planMode && taskTypes.length === 0 && <button type="button" className="min-h-11 rounded-full bg-primary px-3 text-sm text-on-primary" onClick={() => onLaneSlotClick('planned', 8 * 60, 8 * 60 + SLOT_MINUTES)}>Create plan</button>}
-
-              </div>
+              <button type="button" className={toolbarButton} aria-label="Next day" disabled={planSaving}
+                onClick={() => pickDay(addDaysIso(day.date, 1))}>
+                <span aria-hidden className="material-symbols-outlined text-base">chevron_right</span>
+              </button>
             </div>
-            {planSession && <section aria-label="Plan mode" className="mt-2 rounded-xl bg-surface-container-low px-3 py-2">
-              <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-                <p role="status" className="text-sm text-on-surface-variant">{planSession.placements.length === 0 ? 'Choose a Ready to Plan task' : `${planSession.placements.length} ${planSession.placements.length === 1 ? 'draft' : 'drafts'}`}</p>
-                <div className="ml-auto flex items-center gap-2">
-                  <button type="button" disabled={planSaving} className="min-h-10 rounded-lg px-3 text-sm disabled:opacity-50" onClick={cancelPlanning}>Cancel planning</button>
-                  <button type="button" disabled={planSaving || !planSession.placements.length}
-                    className="min-h-10 rounded-lg bg-accent px-3 text-sm font-medium text-on-accent disabled:opacity-50 dark:bg-accent-dark dark:text-on-accent-dark"
-                    onClick={() => void savePlanning()}>{planSaving ? 'Saving plans…' : 'Save plan'}</button>
+            <div className="hidden sm:flex">
+              <button type="button" className={toolbarButton} disabled={planSaving} onClick={() => pickDay(day.meta.today)}>Today</button>
+            </div>
+            <div role="group" aria-label="Day totals" className="ml-1 hidden items-center gap-3 whitespace-nowrap text-xs tabular-nums text-on-surface-variant md:flex">
+              <span className="flex items-center gap-1"><i aria-hidden className="size-2 rounded-[2px] border border-planned bg-planned-surface dark:border-planned-dark dark:bg-accent-dark-tint" />Planned <strong className="font-semibold text-on-surface">{plannedTotal}</strong></span>
+              <span className="flex items-center gap-1"><i aria-hidden className="size-2 rounded-[2px] bg-actual dark:bg-actual-dark" />Actual <strong className="font-semibold text-on-surface">{actualTotal}</strong></span>
+            </div>
+            <div data-day-view className="relative ml-auto shrink-0">
+              <button type="button" aria-haspopup="dialog" aria-expanded={viewOpen} aria-controls={viewOpen ? 'day-view-options' : undefined}
+                aria-label="View" className={`${toolbarButton} border border-outline-variant/40 dark:border-dark-outline-variant`}
+                onClick={() => setViewOpen(open => !open)}>
+                <span className="hidden sm:inline">View</span>
+                <span aria-hidden className="material-symbols-outlined text-base sm:!hidden">more_horiz</span>
+                <span aria-hidden className="material-symbols-outlined text-base max-sm:!hidden">expand_more</span>
+              </button>
+              {viewOpen && <DayViewOptions id="day-view-options" preferences={dayView} onChange={changeDayView} zoom={timelineZoom} onZoomChange={setTimelineZoom} onResetZoom={resetTimelineZoom} onClose={closeView} storageError={storageError}>
+                <div className="flex flex-wrap gap-x-2 sm:hidden">
+                  <button type="button" className={toolbarButton} disabled={planSaving} onClick={() => { closeView(); pickDay(day.meta.today) }}>Today</button>
+                  {!planMode && <button type="button" data-plan-mode-control className={toolbarButton} disabled={planUnavailable}
+                    onClick={() => { closeView(); beginPlanning() }}>Plan mode</button>}
                 </div>
+                <p className="py-2 text-xs tabular-nums text-on-surface-variant md:hidden">Planned {plannedTotal} · Actual {actualTotal}</p>
+                <p className="py-2 text-xs text-on-surface-variant">Timezone {day.meta.timezone}</p>
+                <button type="button" className={toolbarButton} onClick={openTracking}>{activityState.snapshot?.current ? 'Open active tracking' : 'Open Activity Tracking'}</button>
+              </DayViewOptions>}
+            </div>
+            {!planMode && <div className="hidden sm:flex">
+              <button type="button" data-plan-mode-control disabled={planUnavailable}
+                className="inline-flex min-h-8 items-center rounded-md bg-accent px-3 text-sm font-medium whitespace-nowrap text-on-accent hover:bg-planned/90 disabled:opacity-50 dark:bg-accent-dark dark:text-on-accent-dark pointer-coarse:min-h-10"
+                onClick={beginPlanning}>Plan mode</button>
+            </div>}
+          </div>
+          {planSession && <section aria-label="Plan mode" className="mt-2 rounded-xl bg-surface-container-low px-3 py-2">
+            <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+              <p role="status" className="text-sm text-on-surface-variant">{planSession.placements.length === 0 ? 'Choose a Ready to Plan task' : `${planSession.placements.length} ${planSession.placements.length === 1 ? 'draft' : 'drafts'}`}</p>
+              <div className="ml-auto flex items-center gap-2">
+                <button type="button" disabled={planSaving} className="min-h-10 rounded-lg px-3 text-sm disabled:opacity-50" onClick={cancelPlanning}>Cancel planning</button>
+                <button type="button" disabled={planSaving || !planSession.placements.length}
+                  className="min-h-10 rounded-lg bg-accent px-3 text-sm font-medium text-on-accent disabled:opacity-50 dark:bg-accent-dark dark:text-on-accent-dark"
+                  onClick={() => void savePlanning()}>{planSaving ? 'Saving plans…' : 'Save plan'}</button>
               </div>
-              {planSession.error && <p role="alert" className="mt-1 text-sm text-error dark:text-error-container">{planSession.error}</p>}
-            </section>}
-            <div aria-hidden="true" className="mt-2 grid grid-cols-[3rem_1fr_1fr] gap-x-1 text-center text-xs uppercase tracking-wide sm:grid-cols-[3.5rem_1fr_1fr] sm:gap-x-2">
-              <span /><span className="text-planned">Planned</span><span className="text-actual">Actual</span>
             </div>
-          </section>
+            {planSession.error && <p role="alert" className="mt-1 text-sm text-error dark:text-error-container">{planSession.error}</p>}
+          </section>}
+          {!inspectorIsRail && readyDrawer}
+        </section>
 
-          {viewOpen && <DayViewOptions preferences={dayView} onChange={changeDayView} zoom={timelineZoom} onZoomChange={setTimelineZoom} onResetZoom={resetTimelineZoom} onClose={() => setViewOpen(false)} storageError={storageError} />}
+        <div className="flex flex-col border-x border-outline-variant/30 dark:border-dark-surface-container xl:flex-row xl:items-start">
+          <div className="min-w-0 flex-1">
 
-          <GoogleCalendar date={day.date} onChanged={() => { void load(); void activityRepository.refresh() }} />
-          {!planMode && taskTypes.length === 0 && (
-            <div className="mb-6 rounded-xl border border-outline-variant/30 bg-surface-container-low/80 px-4 py-3 text-sm text-on-surface-variant">
-              Choose a time in the Planned lane to create your first plan. A Task Type is optional.{' '}
-              <button type="button" className="min-h-11 px-2 font-medium text-primary underline" onClick={() => onLaneSlotClick('planned', 8 * 60, 8 * 60 + SLOT_MINUTES)}>Create first plan</button>{' '}
-              <Link to="/task-types" className="text-primary underline">
-                Manage Task Types
-              </Link>{' '}
-            </div>
-          )}
+            <GoogleCalendar date={day.date} onChanged={() => { void load(); void activityRepository.refresh() }} />
+            {!planMode && taskTypes.length === 0 && (
+              <div className="mb-6 rounded-xl border border-outline-variant/30 bg-surface-container-low/80 px-4 py-3 text-sm text-on-surface-variant">
+                Choose a time in the Planned lane to create your first plan. A Task Type is optional.{' '}
+                <button type="button" className="min-h-11 px-2 font-medium text-primary underline" onClick={() => onLaneSlotClick('planned', 8 * 60, 8 * 60 + SLOT_MINUTES)}>Create first plan</button>{' '}
+                <Link to="/task-types" className="text-primary underline">
+                  Manage Task Types
+                </Link>{' '}
+              </div>
+            )}
 
-          {error && (
-            <div role="alert" className="mb-6 rounded-xl border border-error-container bg-error-container/20 px-4 py-3 text-sm text-on-error-container">
-              {error}
-            </div>
-          )}
+            {error && (
+              <div role="alert" className="mb-6 rounded-xl border border-error-container bg-error-container/20 px-4 py-3 text-sm text-on-error-container">
+                {error}
+              </div>
+            )}
 
-          {dayNotice && !notice ? <TransientFeedback floating title={dayNotice} /> : null}
-          {notice && <UndoNotice key={notice.id} notice={notice}
-            onDismiss={dismiss} onFailure={setError} />}
+            {dayNotice && !notice ? <TransientFeedback floating title={dayNotice} /> : null}
+            {notice && <UndoNotice key={notice.id} notice={notice}
+              onDismiss={dismiss} onFailure={setError} />}
 
-          {recordPreview && <RecordingPreview plannedBlock={day?.time_blocks.find(block => block.id === recordPreview.blockId && block.lane === 'planned')} preview={recordPreview.result} timezone={day?.meta.timezone ?? 'UTC'} error={error}
-            onCancel={() => setRecordPreview(null)} onConfirm={async () => {
-              try { await recordActualAsPlanned(recordPreview.blockId, recordPreview.result) } catch { /* Error is shown by the page. */ }
-            }} />}
+            {recordPreview && <RecordingPreview plannedBlock={day?.time_blocks.find(block => block.id === recordPreview.blockId && block.lane === 'planned')} preview={recordPreview.result} timezone={day?.meta.timezone ?? 'UTC'} error={error}
+              onCancel={() => setRecordPreview(null)} onConfirm={async () => {
+                try { await recordActualAsPlanned(recordPreview.blockId, recordPreview.result) } catch { /* Error is shown by the page. */ }
+              }} />}
 
-          {planMode && readyTasksError && <div role="alert" className="mb-3 flex flex-wrap items-center gap-2 text-sm text-error dark:text-error-container">
-            <span>{readyTasksError}</span>
-            <button type="button" disabled={planSaving} className="min-h-10 px-2 underline" onClick={() => void load()}>Retry tasks</button>
-          </div>}
-          {!!planSession?.placements.length && <PlanningDraftList placements={planSession.placements} saving={planSaving} onEdit={editPlanningDraft} />}
-          {editingPlanningDraft && <PlanningDraftEditor key={editingPlanningDraft.task.id} placement={editingPlanningDraft}
-            onClose={() => setEditingPlanTaskId(null)}
-            onApply={(start, end) => updatePlanningDraft(editingPlanningDraft, start, end)}
-            onRemove={() => removePlanningDraft(editingPlanningDraft.task.id)} />}
+            {planMode && readyTasksError && <div role="alert" className="mb-3 flex flex-wrap items-center gap-2 text-sm text-error dark:text-error-container">
+              <span>{readyTasksError}</span>
+              <button type="button" disabled={planSaving} className="min-h-10 px-2 underline" onClick={() => void load()}>Retry tasks</button>
+            </div>}
+            {!!planSession?.placements.length && <PlanningDraftList placements={planSession.placements} saving={planSaving} onEdit={editPlanningDraft} />}
+            {editingPlanningDraft && <PlanningDraftEditor key={editingPlanningDraft.task.id} placement={editingPlanningDraft}
+              onClose={() => setEditingPlanTaskId(null)}
+              onApply={(start, end) => updatePlanningDraft(editingPlanningDraft, start, end)}
+              onRemove={() => removePlanningDraft(editingPlanningDraft.task.id)} />}
 
-          <div className="mb-6 xl:hidden">
-            <ReadyToPlanDrawer
-              tasks={readyTasks}
-              selectedTaskId={planningTaskId}
-              dragInstance="mobile"
-              busyTaskId={planningTaskBusyId}
-              disabled={planSaving}
-              onSelect={selectReadyTask}
-            />
+            {planningTask && planMode && !planSaving ? (
+              <PlanningTimeEntry key={planningTask.id} title={planningTask.title} onPlace={minute => onLaneSlotClick('planned', minute, minute + SLOT_MINUTES)} />
+            ) : planningTask && !planMode ? (
+              <p className="mb-3 rounded-xl bg-primary/8 px-4 py-2.5 text-sm text-on-surface">
+                <strong>{planningTask.title}</strong> is selected. Choose a time in the <strong>Planned</strong> lane.
+              </p>
+            ) : null}
+
+            {readyTaskDragging && readyDropPreview && (
+              <div role="status" className="fixed bottom-4 left-1/2 z-80 -translate-x-1/2 rounded-lg bg-surface p-3 shadow-lg">
+                {readyDropPreview.start === null ? NO_NEARBY_BLOCK_SPACE
+                  : `${formatTimeRangeGcal12(readyDropPreview.start, readyDropPreview.start + SLOT_MINUTES)} · ${formatBlockDuration(SLOT_MINUTES)}`}
+              </div>
+            )}
+            <ActivityTracking controlsVisible={trackingVisible} taskTypes={taskTypes} onChanged={() => {
+              void api.getDay(date).then(setDay).catch(() => {})
+            }} />
+            {needsElapsedDayView(day) && <ReportingDayActuals day={day} onSelect={id => onBlockClick(id, 'actual')} />}
+            <section
+              className="pb-24"
+              data-auto-scroll-to-now={String(!hasBlockLanding || scrollToNowRequest > 0)}
+            >
+              <DayTimeline
+                now={activityRepository.now}
+                zoom={timelineZoom}
+                onZoomChange={setTimelineZoom}
+                ref={timelineRef}
+                day={needsElapsedDayView(day) ? { ...day, actual_blocks: [] } : day}
+                readOnly={planSaving}
+                savedBlocksReadOnly={planMode}
+                planningDrafts={dayPlanningDrafts.map(({ task, start_minute, end_minute }) => ({ id: task.id, title: task.title, start_minute, end_minute }))}
+                onPlanningDraftClick={taskId => setEditingPlanTaskId(taskId)}
+                draft={draft}
+                placementSelected={planningTask != null && !planSaving && !readyTaskDragging}
+                placementPreview={readyDropPreview?.start != null ? { start: readyDropPreview.start, end: readyDropPreview.start + SLOT_MINUTES } : null}
+                onPlacementError={setError}
+                selectedBlockId={selectedBlockId}
+                selectedBlockLane={selectedBlockRef?.lane}
+                onLaneSlotClick={onLaneSlotClick}
+                onDraftTimeChange={onDraftTimeChange}
+                onLogGap={planMode || blockDragActive || needsElapsedDayView(day) ? undefined : onLogGap}
+                onPatchBlock={patchBlock}
+                onBlockClick={onBlockClick}
+                onBlockDragSessionChange={setBlockDragActive}
+                autoScrollToNow={!hasBlockLanding || scrollToNowRequest > 0}
+                scrollToNowRequest={scrollToNowRequest}
+              />
+            </section>
           </div>
 
-          {planningTask && planMode && !planSaving ? (
-            <PlanningTimeEntry key={planningTask.id} title={planningTask.title} onPlace={minute => onLaneSlotClick('planned', minute, minute + SLOT_MINUTES)} />
-          ) : planningTask && !planMode ? (
-            <p className="mb-3 rounded-xl bg-primary/8 px-4 py-2.5 text-sm text-on-surface">
-              <strong>{planningTask.title}</strong> is selected. Choose a time in the <strong>Planned</strong> lane.
-            </p>
-          ) : null}
-
-          {readyTaskDragging && readyDropPreview && (
-            <div role="status" className="fixed bottom-4 left-1/2 z-80 -translate-x-1/2 rounded-lg bg-surface p-3 shadow-lg">
-              {readyDropPreview.start === null ? NO_NEARBY_BLOCK_SPACE
-                : `${formatTimeRangeGcal12(readyDropPreview.start, readyDropPreview.start + SLOT_MINUTES)} · ${formatBlockDuration(SLOT_MINUTES)}`}
-            </div>
-          )}
-          <ActivityTracking controlsVisible={trackingVisible} taskTypes={taskTypes} onChanged={() => {
-            void api.getDay(date).then(setDay).catch(() => {})
-          }} />
-          {needsElapsedDayView(day) && <ReportingDayActuals day={day} onSelect={id => onBlockClick(id, 'actual')} />}
-          <section
-            className="overflow-x-auto pb-24"
-            data-auto-scroll-to-now={String(!hasBlockLanding || scrollToNowRequest > 0)}
-          >
-            <DayTimeline
-              now={activityRepository.now}
-              zoom={timelineZoom}
-              onZoomChange={setTimelineZoom}
-              ref={timelineRef}
-              day={needsElapsedDayView(day) ? { ...day, actual_blocks: [] } : day}
-              readOnly={planSaving}
-              savedBlocksReadOnly={planMode}
-              planningDrafts={dayPlanningDrafts.map(({ task, start_minute, end_minute }) => ({ id: task.id, title: task.title, start_minute, end_minute }))}
-              onPlanningDraftClick={taskId => setEditingPlanTaskId(taskId)}
-              draft={draft}
-              placementSelected={planningTask != null && !planSaving && !readyTaskDragging}
-              placementPreview={readyDropPreview?.start != null ? { start: readyDropPreview.start, end: readyDropPreview.start + SLOT_MINUTES } : null}
-              onPlacementError={setError}
-              selectedBlockId={selectedBlockId}
-              onLaneSlotClick={onLaneSlotClick}
-              onDraftTimeChange={onDraftTimeChange}
-              onLogGap={planMode || blockDragActive || needsElapsedDayView(day) ? undefined : onLogGap}
-              onPatchBlock={patchBlock}
-              onBlockClick={onBlockClick}
-              onBlockDragSessionChange={setBlockDragActive}
-              autoScrollToNow={!hasBlockLanding || scrollToNowRequest > 0}
-              scrollToNowRequest={scrollToNowRequest}
-            />
-          </section>
-        </div>
-
-        {/* One editor owns the draft across rail/sheet layout changes. */}
-        <div
-          className={`${inspectorOpen ? '' : 'hidden xl:block '}w-full shrink-0 xl:w-[min(28rem,100%)] xl:max-w-md xl:pl-6`}
-          data-testid="day-inspector-rail"
-        >
-          <aside
+          {/* One editor owns the draft across rail/sheet layout changes. */}
+          {(inspectorIsRail || inspectorOpen) && <aside
             ref={inspectorRef}
             tabIndex={-1}
             role={inspectorIsRail ? 'complementary' : 'dialog'}
             aria-label={inspectorIsRail ? 'Block details' : draft?.lane === 'actual' ? 'New Actual Block' : selectedBlock?.lane === 'actual' ? 'Actual Block' : undefined}
-            aria-modal={!inspectorIsRail && inspectorOpen ? true : undefined}
+            aria-modal={!inspectorIsRail || undefined}
             aria-labelledby={inspectorIsRail || (draft?.lane ?? selectedBlock?.lane) === 'actual' ? undefined : 'block-panel-title'}
             data-inspector={inspectorIsRail ? 'rail' : 'sheet'}
-            className={`w-full overflow-y-auto bg-surface-container-low xl:sticky xl:top-32 xl:mt-0 xl:max-h-[calc(100dvh-8.5rem)] dark:bg-dark-surface-container-low${blockDragActive ? ' pointer-events-none' : ''}`}
+            data-testid="day-inspector-rail"
+            className={`${inspectorIsRail
+              ? 'sticky top-[calc(var(--app-header-height,52px)+var(--day-toolbar-height,46px))] z-30 w-80 shrink-0 flex-col border-l border-outline-variant/30 dark:border-dark-surface-container'
+              : 'fixed inset-x-0 bottom-0 z-80 max-h-[min(80dvh,44rem)] overflow-y-auto rounded-t-xl border border-outline-variant/35 shadow-lg dark:border-dark-outline-variant'} ${inspectorIsRail && inspectorOpen ? 'flex h-[calc(100dvh-var(--app-header-height,52px)-var(--day-toolbar-height,46px))]' : ''} bg-white dark:bg-[#151413]${blockDragActive ? ' pointer-events-none' : ''}`}
           >
-            {selectedBlock == null && draft == null ? (
-              <ReadyToPlanDrawer
-                tasks={readyTasks}
-                selectedTaskId={planningTaskId}
-                dragInstance="desktop"
-                busyTaskId={planningTaskBusyId}
-                disabled={planSaving}
-                onSelect={selectReadyTask}
+            {inspectorOpen && <div className={inspectorIsRail ? 'min-h-0 flex-1 overflow-y-auto' : undefined}>
+              <TimeBlockInspectorContent
+                key={selectedBlock ? `block-${selectedBlock.lane}-${selectedBlock.id}` : `draft-${draft?.lane}-${draft?.start_minute}-${draft?.end_minute}`}
+                variant={inspectorIsRail ? 'rail' : 'sheet'}
+                block={selectedBlock}
+                draft={draft}
+                {...inspectorSharedProps}
               />
-            ) : (
-              <div className="transition-opacity duration-150">
-                <TimeBlockInspectorContent
-                  key={
-                    selectedBlock != null
-                      ? `block-${selectedBlock.lane}-${selectedBlock.id}`
-                      : draft != null
-                        ? `draft-${draft.lane}-${draft.start_minute}-${draft.end_minute}`
-                        : 'none'
-                  }
-                  variant={inspectorIsRail ? 'rail' : 'sheet'}
-                  block={selectedBlock}
-                  draft={draft}
-                  {...inspectorSharedProps}
-                />
-              </div>
-            )}
-          </aside>
-        </div>
+            </div>}
+            {inspectorIsRail && <div className="shrink-0">{readyDrawer}</div>}
+          </aside>}
 
-      </div>
+        </div>
       </DragDropProvider>
     </Layout>
   )
 }
-
-import { ReadyToPlanDrawer } from './ReadyToPlanDrawer'

@@ -4,9 +4,10 @@ An exact plan is one record even across midnight. Day positions are projections;
 metadata edits never replace its instants with rounded display minutes.
 """
 import datetime as dt
+from collections.abc import Iterator
 
-from sqlalchemy import select
-from sqlalchemy.orm import joinedload, object_session
+from sqlalchemy import and_, or_, select
+from sqlalchemy.orm import contains_eager, joinedload, object_session
 
 from app.core.time import get_zone
 from app.models.activity import ActivityState
@@ -38,6 +39,35 @@ def bounds(date, timezone):
 
 def rows(db):
     return list(db.scalars(select(TimeBlock).options(joinedload(TimeBlock.day)).where(TimeBlock.lane == BlockLane.planned).order_by(TimeBlock.id)))
+
+
+def daily_minutes(
+    db, first: dt.date, last: dt.date, timezone: str,
+) -> Iterator[tuple[dt.date, float]]:
+    start, _ = bounds(first, timezone)
+    _, end = bounds(last, timezone)
+    zone = get_zone(timezone)
+    plans = db.scalars(
+        select(TimeBlock).join(TimeBlock.day).options(contains_eager(TimeBlock.day)).where(
+            TimeBlock.lane == BlockLane.planned,
+            or_(
+                and_(TimeBlock.start_at.is_(None), Day.date.between(first, last)),
+                and_(TimeBlock.start_at < end, TimeBlock.end_at > start),
+            ),
+        )
+    )
+    for plan in plans:
+        left, right = interval(plan, timezone)
+        if plan.start_at is None:
+            yield plan.day.date, max(0, (right - left).total_seconds() / 60)
+            continue
+        left, right = max(left, start), min(right, end)
+        while left < right:
+            date = left.astimezone(zone).date()
+            _, day_end = bounds(date, timezone)
+            split = min(right, day_end)
+            yield date, (split - left).total_seconds() / 60
+            left = split
 
 
 def on_day(db, date, timezone):

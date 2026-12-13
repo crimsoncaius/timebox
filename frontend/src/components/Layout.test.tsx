@@ -2,6 +2,7 @@ import { fireEvent, render, screen, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Layout } from './Layout'
+import { getActivityRepository } from '../features/activity/activityRepository'
 
 function response(data: unknown) {
   return new Response(JSON.stringify(data), { status: 200, headers: { 'Content-Type': 'application/json' } })
@@ -66,5 +67,34 @@ describe('Layout navigation', () => {
     fireEvent.click(screen.getByText('Save shortcuts'))
     expect(screen.queryByRole('navigation', { name: 'Shortcuts' })).toBeNull()
     expect(screen.getByRole('link', { name: 'Day' })).toBeVisible()
+  })
+
+  it('remembers the collapsed rail and keeps destinations named', () => {
+    const page = renderAt('/history')
+    fireEvent.click(screen.getByRole('button', { name: 'Collapse navigation' }))
+    page.unmount()
+    renderAt('/habits')
+    expect(screen.getByRole('button', { name: 'Expand navigation' })).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.getByRole('link', { name: 'Habits' })).toHaveAttribute('title', 'Habits')
+  })
+
+  it('uses keyboard search for navigation and requires a separate tracking confirmation', () => {
+    const quickTrack = vi.spyOn(getActivityRepository(), 'quickTrack').mockResolvedValue(null)
+    renderAt('/history')
+    fireEvent.keyDown(window, { key: 'k', metaKey: true })
+    const query = screen.getByRole('textbox', { name: 'Search commands and pages' })
+    fireEvent.change(query, { target: { value: 'habits' } })
+    fireEvent.keyDown(query, { key: 'Enter' })
+    expect(screen.getByRole('link', { name: 'Habits' })).toHaveAttribute('aria-current', 'page')
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+    const tracking = screen.getByRole('textbox', { name: 'Search commands and pages' })
+    fireEvent.change(tracking, { target: { value: 'Reading 10 minutes ago' } })
+    fireEvent.keyDown(tracking, { key: 'Enter' })
+    expect(quickTrack).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: /Review tracking for/ }))
+    expect(screen.getByRole('textbox', { name: /What are you tracking/ })).toHaveValue('Reading 10 minutes ago')
+    expect(quickTrack).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Apply tracking' }))
+    expect(quickTrack).toHaveBeenCalledExactlyOnceWith('Reading 10 minutes ago')
   })
 })

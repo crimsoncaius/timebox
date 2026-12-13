@@ -1,5 +1,10 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { untrackedGaps } from '../../components/DayTimelineGaps'
 import { fetchJson, fetchVoid } from '../../lib/api/client'
+import { formatBlockDuration } from '../../lib/duration'
+import { calendarIsoDateInTimeZone, minuteInTimeZone } from '../../lib/time'
+import { activityDay } from '../activity/activityDay'
+import { getActivityRepository, type ActivitySnapshot } from '../activity/activityRepository'
 import { AssistantCards } from './AssistantCards'
 import { applyAssistantEvent, hasAssistantReply, type Exchange } from './assistantExchange'
 import { MarkdownAnswer } from './MarkdownAnswer'
@@ -25,12 +30,35 @@ type ScreenProps = {
   onNavigation?: (data: Record<string, unknown>) => void
 }
 
+const starterDate = new Intl.DateTimeFormat(undefined, { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC' })
+
+function conversationStarters(screen: AssistantScreen | undefined, now: Date, snapshot: ActivitySnapshot | null) {
+  const timezone = snapshot?.reporting_timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone
+  const today = calendarIsoDateInTimeZone(now, timezone)
+  const date = screen?.page === 'day' ? screen.date ?? today : today
+  const day = date === today ? 'today' : date
+  const ready = screen?.page === 'day' && screen.tasks?.length
+  const trackedDay = snapshot && activityDay(date, snapshot, null, now.getTime())
+  const gaps = trackedDay ? untrackedGaps(trackedDay, today, now, minuteInTimeZone(now.toISOString(), timezone)) : []
+  const minutes = gaps.reduce((total, gap) => total + (Date.parse(gap.end_at) - Date.parse(gap.start_at)) / 60_000, 0)
+  return {
+    dateLabel: starterDate.format(new Date(`${date}T00:00:00Z`)),
+    prompts: [
+      { category: 'Day', text: `Help me plan ${day} from ${ready ? `${ready} Ready to Plan ${ready === 1 ? 'task' : 'tasks'}` : 'my Ready to Plan tasks'}` },
+      { category: 'Tracking', text: minutes > 0 ? `Review ${formatBlockDuration(minutes)} of untracked time for ${day}` : `Review my tracked time for ${day}` },
+      { category: 'Trends', text: 'Compare planned vs. actual hours this week' },
+    ],
+  }
+}
+
 export function AssistantConversation(props: ScreenProps) {
   const [submissions] = useState(createTaskSubmissions)
   return <AssistantTranscript {...props} submissions={submissions} savedTaskResults={<SavedTaskResults store={submissions} />} />
 }
 
 export function AssistantTranscript({ savedTaskResults, submissions, getScreen, onNavigation }: ScreenProps & { savedTaskResults?: ReactNode; submissions?: TaskSubmissionStore }) {
+  const repository = getActivityRepository()
+  const { snapshot } = useSyncExternalStore(repository.subscribe, repository.getSnapshot)
   const [draft, setDraft] = useState('')
   const [historyRevision, setHistoryRevision] = useState(0)
   const [exchanges, setExchanges] = useState<Exchange[]>([])
@@ -192,6 +220,7 @@ export function AssistantTranscript({ savedTaskResults, submissions, getScreen, 
 
   async function newConversation() {
     if (closingRef.current || (active.current && !conversation.current)) return
+    if ((active.current || history.running) && !window.confirm('Stop the current response and start a new conversation?')) return
     closingRef.current = true
     setClosing(true)
     setControlError('')
@@ -212,7 +241,8 @@ export function AssistantTranscript({ savedTaskResults, submissions, getScreen, 
   }
 
   const last = exchanges.at(-1)
-  return <div className="assistant-conversation">
+  const starter = !history.loading && !exchanges.length ? conversationStarters(getScreen?.(), new Date(repository.now()), snapshot) : null
+  return <div className={`assistant-conversation${starter ? ' assistant-conversation-start' : ''}`}>
     <div className="assistant-conversation-actions">
       <ConversationHistory disabled={busy || history.loading || closing} onOpen={history.open} />
       {(exchanges.length > 0 || conversation.current) && <button type="button" disabled={closing || history.loading || stopping || (busy && !canClose)} onClick={() => void newConversation()}>
@@ -227,7 +257,10 @@ export function AssistantTranscript({ savedTaskResults, submissions, getScreen, 
     {savedTaskResults}
     {history.loading && !closing && <p role="status">Loading conversation…</p>}
     {history.error && <p role="alert">{history.error}</p>}
-    {!history.loading && exchanges.length === 0 && <div className="assistant-intro"><h2>What’s on your mind?</h2><p>Ask about your day, your tasks, or your tracked time.</p></div>}
+    {starter && <div className="assistant-intro">
+      <h2>What’s on your mind?</h2>
+      <p>Ask about {starter.dateLabel}, schedule Ready to Plan tasks, or review tracked time.</p>
+    </div>}
     <div aria-live="polite">{exchanges.map(exchange => <article className="assistant-exchange" key={historyRevision + ':' + exchange.run}>
       <p className="assistant-question">{exchange.question}</p>
       {exchange.saved && <SavedProposalStates attempt={exchange.saved} />}
@@ -251,12 +284,24 @@ export function AssistantTranscript({ savedTaskResults, submissions, getScreen, 
       setDraft('')
       void send(question)
     }} className="assistant-composer">
-      <label htmlFor="tracking-command">Message Assistant</label>
-      <div>
-        <input ref={input} id="tracking-command" maxLength={4000} value={draft} onChange={event => setDraft(event.target.value)} placeholder="What’s on your mind?" />
+      <label className="sr-only" htmlFor="tracking-command">Message Assistant</label>
+      <input ref={input} id="tracking-command" maxLength={4000} value={draft} onChange={event => setDraft(event.target.value)} placeholder="Ask or give an instruction…" />
         {busy ? <button disabled={closing || stopping} type="button" onClick={stop}>Stop</button>
-          : <button disabled={composerBlocked || !draft.trim()} type="submit">Send →</button>}
-      </div>
+          : <button disabled={composerBlocked || !draft.trim()} type="submit" aria-label="Send →">
+            Send <span aria-hidden className="material-symbols-outlined">arrow_forward</span>
+          </button>}
     </form>
+    {starter && <ul className="assistant-starters" aria-label="Starter prompts" role="list">
+      {starter.prompts.map(({ category, text }) => <li key={category}>
+        <button type="button" disabled={composerBlocked || busy} onClick={() => {
+          setDraft(text)
+          input.current?.focus()
+        }}>
+          <span aria-hidden className="material-symbols-outlined">auto_awesome</span>
+          <span>{text}</span>
+          <small>{category}</small>
+        </button>
+      </li>)}
+    </ul>}
   </div>
 }

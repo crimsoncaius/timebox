@@ -12,6 +12,11 @@ function jsonResponse(data: unknown, status = 200) {
   })
 }
 
+async function rowAction(user: ReturnType<typeof userEvent.setup>, name: string, action: 'Rename' | 'Merge' | 'Delete') {
+  await user.click(await screen.findByRole('button', { name: `More actions for ${name}` }))
+  await user.click(screen.getByRole('button', { name: `${action} ${name}` }))
+}
+
 describe('TaskTypesPage', () => {
   const originalFetch = globalThis.fetch
 
@@ -84,14 +89,14 @@ describe('TaskTypesPage', () => {
       return fallback(input, init)
     })
     renderPage()
-    await user.click(await screen.findByRole('button', { name: 'Delete Routine' }))
+    await rowAction(user, 'Routine', 'Delete')
     const dialog = await screen.findByRole('dialog')
     expect(dialog).toHaveTextContent('2 Recurring Task Series')
     expect(dialog).toHaveTextContent('Recurring Task Series remain, with their task type cleared.')
     expect(confirm).not.toHaveBeenCalled()
     await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
     expect(deletes).toEqual([])
-    await user.click(screen.getByRole('button', { name: 'Delete Routine' }))
+    await rowAction(user, 'Routine', 'Delete')
     await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: /Remove task type/ }))
     await waitFor(() => expect(deletes).toHaveLength(1))
     expect(deletes[0]).toContain('clear_task_references=true')
@@ -99,7 +104,7 @@ describe('TaskTypesPage', () => {
     expect(deletes[0]).not.toContain('migrate_blocks_to')
     if (reject) {
       expect(await screen.findByRole('alert')).toHaveTextContent('Task type still has saved subpaths')
-      expect(screen.getByRole('button', { name: 'Delete Routine' })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'More actions for Routine' })).toBeInTheDocument()
     } else {
       await waitFor(() => expect(screen.queryByRole('button', { name: 'Delete Routine' })).not.toBeInTheDocument())
     }
@@ -123,7 +128,7 @@ describe('TaskTypesPage', () => {
       return fallback(input, init)
     })
     renderPage()
-    await user.click(await screen.findByRole('button', { name: 'Delete research' }))
+    await rowAction(user, 'research', 'Delete')
     const dialog = screen.getByRole('dialog')
     expect(dialog).toHaveTextContent('1 active task, 2 archived tasks, and 3 trashed tasks')
     expect(dialog).toHaveTextContent('Restoring archived or trashed tasks will not restore their type.')
@@ -159,7 +164,7 @@ describe('TaskTypesPage', () => {
       return fallback(input, init)
     })
     renderPage()
-    await user.click(await screen.findByRole('button', { name: 'Delete reading' }))
+    await rowAction(user, 'reading', 'Delete')
     const dialog = screen.getByRole('dialog')
     expect(dialog).toHaveTextContent('2 Time Goals')
     expect(dialog).toHaveTextContent('active and ended goals')
@@ -171,7 +176,7 @@ describe('TaskTypesPage', () => {
       await user.selectOptions(within(dialog).getByLabelText('Target task type'), '52')
     }
     await user.click(button)
-    await waitFor(() => expect(screen.queryByRole('button', { name: 'Delete reading' })).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'More actions for reading' })).not.toBeInTheDocument())
     expect(deletes).toHaveLength(1)
     expect(Object.fromEntries(deletes[0].searchParams)).toEqual({ clear_task_references: 'true', ...params })
   })
@@ -201,7 +206,7 @@ describe('TaskTypesPage', () => {
       return fallback(input, init)
     })
     renderPage()
-    await user.click(await screen.findByRole('button', { name: 'Delete reading' }))
+    await rowAction(user, 'reading', 'Delete')
     if (blocks) {
       await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: /Delete type and all time blocks/ }))
       expect(confirm).not.toHaveBeenCalled()
@@ -220,15 +225,53 @@ describe('TaskTypesPage', () => {
     expect(within(sidebar).getByRole('link', { name: 'Recurring' })).toBeInTheDocument()
   })
 
-  it('renders editorial headings, composer, and empty saved types', async () => {
+  it('discloses nested types, shows branch usage, and offers an explicit merge action', async () => {
+    const user = userEvent.setup()
+    const fallback = globalThis.fetch
+    globalThis.fetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      if (!String(input).endsWith('/task-types')) return fallback(input, init)
+      return Promise.resolve(jsonResponse([
+        { id: 1, name: 'work', task_usage_count: 1, created_at: '', updated_at: '' },
+        { id: 2, name: 'work/reading', task_usage_count: 3, usage_count: 8, time_goal_usage_count: 2, created_at: '', updated_at: '' },
+        { id: 3, name: 'personal', created_at: '', updated_at: '' },
+      ]))
+    })
+    renderPage()
+
+    const work = (await screen.findByRole('rowheader', { name: 'Task type work' })).closest('tr')!
+    expect(within(work).getAllByRole('cell').slice(0, 3).map(cell => cell.textContent)).toEqual(['4', '8', '2'])
+    expect(screen.getByRole('rowheader', { name: 'Task type work/reading' })).toHaveTextContent('reading')
+    await user.click(within(work).getByRole('button', { name: 'Collapse work' }))
+    expect(screen.queryByRole('rowheader', { name: 'Task type work/reading' })).not.toBeInTheDocument()
+    const filter = screen.getByRole('searchbox', { name: 'Filter task types' })
+    await user.type(filter, 'reading')
+    expect(screen.getByRole('rowheader', { name: 'Task type work/reading' })).toBeInTheDocument()
+    await user.clear(filter)
+    expect(screen.queryByRole('rowheader', { name: 'Task type work/reading' })).not.toBeInTheDocument()
+
+    const actions = within(work).getByRole('button', { name: 'More actions for work' })
+    await user.click(actions)
+    await user.tab()
+    await user.keyboard('{Escape}')
+    expect(actions).toHaveFocus()
+    expect(actions).toHaveAttribute('aria-expanded', 'false')
+
+    await rowAction(user, 'work', 'Merge')
+    const dialog = screen.getByRole('dialog', { name: 'Merge task types' })
+    const target = within(dialog).getByRole('combobox', { name: 'Task type to keep' })
+    expect(within(target).queryByRole('option', { name: 'work/reading' })).not.toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: 'Review merge' })).toBeDisabled()
+    await user.selectOptions(target, 'personal')
+    expect(within(dialog).getByRole('button', { name: 'Review merge' })).toBeEnabled()
+  })
+
+  it('renders the Task Types toolbar and empty state', async () => {
     renderPage()
 
     expect(await screen.findByRole('heading', { name: 'Task Types', level: 1 })).toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: 'Task type' })).toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: 'Saved types' })).toBeInTheDocument()
-    expect(screen.getByPlaceholderText('Search or add (e.g. work)')).toBeInTheDocument()
+    expect(screen.getByRole('searchbox', { name: 'Filter task types' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Add type' })).toBeInTheDocument()
     expect(await screen.findByText('No Task Types yet. Add one above before adding a Day block.')).toBeInTheDocument()
-    expect(screen.getByText('Up to date')).toBeInTheDocument()
   })
 
   it('lists task types from GET /task-types', async () => {
@@ -259,7 +302,7 @@ describe('TaskTypesPage', () => {
     renderPage()
 
     expect(await screen.findByLabelText('Task type Deep work')).toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: 'Rename Deep work' }))
+    await rowAction(user, 'Deep work', 'Rename')
     expect(await screen.findByRole('textbox', { name: 'Task type path' })).toHaveValue('Deep work')
   })
 
@@ -301,10 +344,10 @@ describe('TaskTypesPage', () => {
 
     await screen.findByRole('heading', { name: 'Task Types' })
 
-    const composer = screen.getByRole('heading', { name: 'Task type' }).closest('section')
-    expect(composer).toBeTruthy()
-    const input = within(composer!).getByPlaceholderText('Search or add (e.g. work)')
+    const input = screen.getByRole('searchbox', { name: 'Filter task types' })
     await user.type(input, 'work')
+    await user.click(screen.getByRole('button', { name: 'Add type' }))
+    expect(screen.getByRole('textbox', { name: 'New task type path' })).toHaveValue('work')
     await user.click(screen.getByRole('button', { name: 'Add' }))
 
     expect(globalThis.fetch).toHaveBeenCalledWith(
@@ -317,11 +360,11 @@ describe('TaskTypesPage', () => {
 
     expect(await screen.findByLabelText('Task type work')).toBeInTheDocument()
     expect(input).toHaveValue('')
-    await user.click(screen.getByRole('button', { name: 'Rename work' }))
+    await rowAction(user, 'work', 'Rename')
     expect(await screen.findByRole('textbox', { name: 'Task type path' })).toHaveValue('work')
   })
 
-  it('filters saved types as the user types in the composer', async () => {
+  it('filters saved types as the user types', async () => {
     const user = userEvent.setup()
     globalThis.fetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
@@ -348,9 +391,7 @@ describe('TaskTypesPage', () => {
     expect(await screen.findByLabelText('Task type coding')).toBeInTheDocument()
     expect(screen.getByLabelText('Task type gym')).toBeInTheDocument()
 
-    const composer = screen.getByRole('heading', { name: 'Task type' }).closest('section')
-    expect(composer).toBeTruthy()
-    const input = within(composer!).getByPlaceholderText('Search or add (e.g. work)')
+    const input = screen.getByRole('searchbox', { name: 'Filter task types' })
     await user.type(input, 'gym')
 
     expect(screen.getByLabelText('Task type gym')).toBeInTheDocument()
@@ -379,15 +420,13 @@ describe('TaskTypesPage', () => {
 
     await screen.findByLabelText('Task type work')
 
-    const composer = screen.getByRole('heading', { name: 'Task type' }).closest('section')
-    expect(composer).toBeTruthy()
-    const input = within(composer!).getByPlaceholderText('Search or add (e.g. work)')
+    const input = screen.getByRole('searchbox', { name: 'Filter task types' })
     await user.type(input, 'nomatchxyz')
 
     expect(screen.getByText('No matching task types.')).toBeInTheDocument()
   })
 
-  it('clearing the composer shows all saved types again', async () => {
+  it('clearing the filter shows all saved types again', async () => {
     const user = userEvent.setup()
     globalThis.fetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
@@ -412,9 +451,7 @@ describe('TaskTypesPage', () => {
 
     expect(await screen.findByLabelText('Task type coding')).toBeInTheDocument()
 
-    const composer = screen.getByRole('heading', { name: 'Task type' }).closest('section')
-    expect(composer).toBeTruthy()
-    const input = within(composer!).getByPlaceholderText('Search or add (e.g. work)')
+    const input = screen.getByRole('searchbox', { name: 'Filter task types' })
     await user.type(input, 'gym')
     expect(screen.queryByLabelText('Task type coding')).not.toBeInTheDocument()
 
@@ -451,8 +488,7 @@ describe('TaskTypesPage', () => {
     }) as typeof fetch
 
     renderPage()
-    await screen.findByRole('button', { name: 'Rename coding' })
-    await user.click(screen.getByRole('button', { name: 'Rename coding' }))
+    await rowAction(user, 'coding', 'Rename')
     const input = await screen.findByRole('textbox', { name: 'Task type path' })
     await user.clear(input)
     await user.type(input, 'development')
@@ -495,7 +531,7 @@ describe('TaskTypesPage', () => {
     renderPage()
     expect(await screen.findByLabelText('Task type Deep work')).toBeInTheDocument()
 
-    await user.click(screen.getByRole('button', { name: 'Delete Deep work' }))
+    await rowAction(user, 'Deep work', 'Delete')
 
     expect(window.confirm).toHaveBeenCalledWith(
       'Permanently delete “Deep work”? This cannot be undone.',
@@ -541,7 +577,7 @@ describe('TaskTypesPage', () => {
     renderPage()
     expect(await screen.findByLabelText('Task type Deep work')).toBeInTheDocument()
 
-    await user.click(screen.getByRole('button', { name: 'Delete Deep work' }))
+    await rowAction(user, 'Deep work', 'Delete')
 
     expect(window.confirm).toHaveBeenCalledWith(
       'Permanently delete “Deep work”? This cannot be undone.',
@@ -565,9 +601,8 @@ describe('TaskTypesPage', () => {
       return Promise.resolve(jsonResponse({ today: '2026-04-13', timezone: 'UTC' }))
     }) as typeof fetch
     renderPage()
-    await user.click(await screen.findByRole('button', { name: 'Rename coding' }))
-    expect(screen.queryByRole('button', { name: 'Rename unspecified' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Delete unspecified' })).not.toBeInTheDocument()
+    await rowAction(user, 'coding', 'Rename')
+    expect(screen.queryByRole('button', { name: 'More actions for unspecified' })).not.toBeInTheDocument()
     const field = screen.getByRole('textbox', { name: 'Task type path' })
     await user.clear(field)
     await user.type(field, 'exercise')

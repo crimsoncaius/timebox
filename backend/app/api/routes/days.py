@@ -74,7 +74,7 @@ def chronicle_month(
             first = dt.date.fromisoformat(f"{month}-01")
         except ValueError as exc:
             raise HTTPException(status_code=422, detail="Invalid Chronicle month") from exc
-    return chronicle_service.read_month(db, first, settings)
+    return chronicle_service.read_month(db, first, settings, include_planned_minutes=True)
 
 
 @router.get("/{date}", response_model=DayRead)

@@ -614,7 +614,10 @@ export class ActivityRepository {
     if (result) { this.feedback = `Tracking ${task.title}`; this.publish(this.state.error) }
     return result
   }
-  adoptPlan = (plan: ActivityPlan) => this.command(this.state.snapshot?.current ? 'switch' : 'start', plan.task_type_id, plan.name ?? undefined, false, { task_id: plan.task_id, planned_block_id: plan.id, note: plan.note })
+  adoptPlan = (plan: ActivityPlan, targetId = this.state.snapshot?.current?.id ?? null) => this.command(
+    targetId == null ? 'start' : 'switch', plan.task_type_id, plan.name ?? undefined, false,
+    { task_id: plan.task_id, planned_block_id: plan.id, note: plan.note }, { targetId },
+  )
   retry = () => this.refresh()
 }
 let shared: ActivityRepository | undefined

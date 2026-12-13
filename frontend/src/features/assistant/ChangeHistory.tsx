@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { fetchJson, fetchVoid } from '../../lib/api/client'
 import { errorMessage } from '../../lib/errors'
+import { addDaysIso, calendarIsoDateInTimeZone } from '../../lib/time'
 import './change-history.css'
 
 const sourceLabels = {
@@ -106,6 +107,43 @@ type HistoryPage = { items: ChangeHistoryEntry[]; next_before: number | null }
 type RowError = { id: number; message: string }
 
 type HistoryScope = { scope: 'all' | 'pending'; taskId?: never } | { scope: 'task'; taskId: number }
+const burstWindowMs = 2 * 60_000
+const burstKinds = { 'Time Goal': 'Time Goals', 'Task Type': 'Task Types', Project: 'Projects' }
+const dayLabel = new Intl.DateTimeFormat(undefined, { timeZone: 'UTC', weekday: 'short', month: 'short', day: 'numeric' })
+const dayWithYear = new Intl.DateTimeFormat(undefined, { timeZone: 'UTC', weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' })
+
+function additionKind(item: ChangeHistoryEntry) {
+  if (item.needs_review || item.review_id != null || item.attempt_status || item.details.length > 1) return
+  return (Object.keys(burstKinds) as (keyof typeof burstKinds)[]).find(kind =>
+    item.summary === `Added ${kind}` || item.summary.startsWith(`Added ${kind} `))
+}
+
+function historyDays(items: ChangeHistoryEntry[], timezone: string, order: string) {
+  const days = new Map<string, ChangeHistoryEntry[][]>()
+  for (const item of items) {
+    const date = calendarIsoDateInTimeZone(item.occurred_at, timezone)
+    const day = days.get(date) ?? []
+    days.set(date, day)
+    const group = day.at(-1)
+    const first = group?.[0]
+    const kind = additionKind(item)
+    if (group && first && kind && first.source === item.source && additionKind(first) === kind
+      && Math.abs(Date.parse(item.occurred_at) - Date.parse(first.occurred_at)) <= burstWindowMs) {
+      group.push(item)
+    } else day.push([item])
+  }
+  return [...days].sort(([a], [b]) => order === 'oldest' ? a.localeCompare(b) : b.localeCompare(a))
+}
+
+function entityLabel(item: ChangeHistoryEntry) {
+  if (item.review_id != null) return 'Actual'
+  const kind = /^\w+ (Actual Block|Planned Block|Time Goal|Task Type|Project|Task|Subtask|Habit|Recurring Series)(?= |$)/.exec(item.summary)?.[1]
+  return kind === 'Actual Block' ? 'Actual' : kind === 'Planned Block' ? 'Planned' : kind
+}
+
+function LedgerSource({ item }: { item: ChangeHistoryEntry }) {
+  return <span className="ledger-source"><span className="material-symbols-outlined" aria-hidden>{sourceIcons[item.source]}</span>{sourceLabels[item.source]}</span>
+}
 
 function reviewStatus(item: ChangeHistoryEntry) {
   if (item.attempt_status === 'failed') return 'Failed'
@@ -115,26 +153,63 @@ function reviewStatus(item: ChangeHistoryEntry) {
   if (item.source === 'assistant') return 'Confirmed'
 }
 
-function LedgerRow({ item, pending, date, time, children }: {
-  item: ChangeHistoryEntry; pending: boolean; date: string; time: string; children: ReactNode
+function LedgerRow({ item, pending, time, children }: {
+  item: ChangeHistoryEntry; pending: boolean; time: string; children?: ReactNode
 }) {
   const [expanded, setExpanded] = useState(pending)
+  const detailId = useId()
   const status = reviewStatus(item)
-  const interactive = item.details.length > 0 || !!children
-  const cells = <>
-    <time dateTime={item.occurred_at}>{date}<span>{time}</span></time>
-    <span className="ledger-source"><span className="material-symbols-outlined" aria-hidden>{sourceIcons[item.source]}</span>{sourceLabels[item.source]}</span>
-    <span className="ledger-summary">{item.summary}{item.details.length > 1 && <small>{item.details.length} changes</small>}</span>
-    {status && <span className="ledger-status" data-status={status}>{status}</span>}
-    {interactive && <span className="material-symbols-outlined ledger-arrow" aria-hidden>{expanded ? 'expand_less' : 'expand_more'}</span>}
+  const entity = entityLabel(item)
+  const summary = <>
+    {entity && <span className="ledger-entity" data-entity={entity}>{entity}</span>}
+    <span>{item.summary}</span>
   </>
   return <li className="change-history-row">
-    {interactive ? <button type="button" className="ledger-row" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{cells}</button>
-      : <div className="ledger-row">{cells}</div>}
-    {interactive && expanded && <div className="ledger-detail">
-      {!!item.details.length && <ul role="list">{item.details.map((detail, index) => <li key={index}>{detail}</li>)}</ul>}
-      {children}
-    </div>}
+    <div className="ledger-row">
+      <time dateTime={item.occurred_at}>{time}</time>
+      {item.details.length > 0 ? <button type="button" className="ledger-summary" aria-expanded={expanded}
+        aria-controls={detailId} onClick={() => setExpanded(!expanded)}>
+        {summary}
+        <span className="ledger-disclosure">
+          {item.details.length === 1 ? 'Details' : `${item.details.length} changes`}
+          <span className="material-symbols-outlined" aria-hidden>{expanded ? 'expand_less' : 'expand_more'}</span>
+        </span>
+      </button> : <div className="ledger-summary">{summary}</div>}
+      <span className="ledger-meta">
+        <LedgerSource item={item} />
+        {status && <span className="ledger-status" data-status={status}>{status}</span>}
+      </span>
+    </div>
+    {item.details.length > 0 && <ul id={detailId} className="ledger-detail" role="list" hidden={!expanded}>
+      {item.details.map((detail, index) => <li key={index}>{detail}</li>)}
+    </ul>}
+    {children}
+  </li>
+}
+
+function LedgerBurst({ items, time }: { items: ChangeHistoryEntry[]; time: Intl.DateTimeFormat }) {
+  const [expanded, setExpanded] = useState(false)
+  const detailId = useId()
+  const first = items[0]
+  const kind = additionKind(first)!
+  const label = `${items.length} ${burstKinds[kind]}`
+  return <li className="change-history-row">
+    <div className="ledger-row">
+      <time dateTime={first.occurred_at}>{time.format(Date.parse(first.occurred_at))}</time>
+      <button type="button" className="ledger-summary" aria-expanded={expanded} aria-controls={detailId}
+        onClick={() => setExpanded(!expanded)}>
+        <span className="ledger-entity" data-entity={kind}>{label}</span>
+        <span>Added {label}</span>
+        <span className="ledger-disclosure">
+          {expanded ? 'Collapse' : 'Expand'}
+          <span className="material-symbols-outlined" aria-hidden>{expanded ? 'expand_less' : 'expand_more'}</span>
+        </span>
+      </button>
+      <LedgerSource item={first} />
+    </div>
+    <ol id={detailId} className="ledger-burst-list" role="list" hidden={!expanded}>
+      {items.map(item => <LedgerRow key={item.id} item={item} pending={false} time={time.format(Date.parse(item.occurred_at))} />)}
+    </ol>
   </li>
 }
 
@@ -156,11 +231,10 @@ export function ChangeHistory({ timezone, scope, taskId, refreshKey = 0, onOpenR
   const [announcement, setAnnouncement] = useState('')
   const acknowledged = useRef(new Set<number>())
   const request = useRef(0)
-  const heading = useRef<HTMLHeadingElement>(null)
+  const heading = useRef<HTMLElement>(null)
   const pending = scope === 'pending'
-  const date = new Intl.DateTimeFormat(undefined, { timeZone: timezone, month: 'short', day: 'numeric' })
-  const year = new Intl.DateTimeFormat(undefined, { timeZone: timezone, year: 'numeric' })
-  const currentYear = year.format()
+  const today = calendarIsoDateInTimeZone(new Date(), timezone)
+  const yesterday = addDaysIso(today, -1)
   const time = new Intl.DateTimeFormat(undefined, { timeZone: timezone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
 
   const load = useCallback(async (before: number | null = null) => {
@@ -198,6 +272,7 @@ export function ChangeHistory({ timezone, scope, taskId, refreshKey = 0, onOpenR
   }, [load, refreshKey])
 
   async function acknowledge(item: ChangeHistoryEntry, button: HTMLButtonElement) {
+    if (!window.confirm(`Mark “${item.summary}” reviewed? The change stays in All changes.`)) return
     setAcknowledging(item.id)
     setAckError(null)
     setAnnouncement('')
@@ -233,9 +308,11 @@ export function ChangeHistory({ timezone, scope, taskId, refreshKey = 0, onOpenR
   }
 
   const count = page?.items.length ?? 0
+  const days = historyDays(page?.items ?? [], timezone, order)
+  const rememberHeading = (element: HTMLElement | null) => { heading.current = element }
   return <div className="change-history">
-    {pending && <h3 className="assistant-review-group-title" ref={heading} tabIndex={-1}>External agent changes</h3>}
-    {!pending && <div className="ledger-tools" ref={heading} tabIndex={-1}>
+    {pending && <h3 className="assistant-review-group-title" ref={rememberHeading} tabIndex={-1}>External agent changes</h3>}
+    {!pending && <div className="ledger-tools" ref={rememberHeading} tabIndex={-1}>
       <LedgerFilter label="Changed by" options={sources} value={source} onChange={next => { setPage(null); setSource(next) }} />
       <LedgerFilter label="Sort changes" options={orders} value={order} onChange={next => { setPage(null); setOrder(next) }} />
       {page && <small aria-live="polite">{count}{page.next_before != null ? '+' : ''} {count === 1 && page.next_before == null ? 'entry' : 'entries'}</small>}
@@ -246,29 +323,34 @@ export function ChangeHistory({ timezone, scope, taskId, refreshKey = 0, onOpenR
     {page && !loading && !loadError && !page.items.length && <p className="change-history-empty">
       {pending ? 'No external agent changes to review.' : source ? 'No changes from this source.' : scope === 'task' ? 'No changes recorded for this task yet.' : 'No changes recorded yet.'}
     </p>}
-    {!!count && <div className="ledger-row ledger-labels" aria-hidden><span>When</span><span>Changed by</span><span>Change</span><span>Review</span></div>}
-    {!!page?.items.length && <ol className="change-history-list" role="list">
-      {page.items.map(item => {
-        const instant = new Date(item.occurred_at)
-        const day = date.format(instant) + (year.format(instant) === currentYear ? '' : ` ${year.format(instant)}`)
-        const canAcknowledge = item.source === 'mcp' && item.needs_review
-        const hasReceipt = item.review_id != null && !!onOpenReceipt
-        const reviewAttempt = item.attempt_status && item.needs_review && onReview
-        return <LedgerRow key={item.id} item={item} pending={pending} date={day} time={time.format(instant)}>
-          {(canAcknowledge || hasReceipt || reviewAttempt) && <div className="change-history-actions">
-            {canAcknowledge && <button type="button" className="change-history-action" aria-disabled={acknowledging !== null}
-              onClick={event => { if (acknowledging === null) void acknowledge(item, event.currentTarget) }}>
-              {acknowledging === item.id ? 'Marking reviewed…' : 'Mark reviewed'}
-            </button>}
-            {reviewAttempt && <button type="button" className="change-history-action" onClick={onReview}>Review commands</button>}
-            {hasReceipt && <button type="button" className="change-history-action" aria-haspopup="dialog" aria-disabled={openingReceipt !== null}
-              onClick={() => void openReceipt(item)}>{openingReceipt === item.id ? 'Opening receipt…' : 'View receipt'}</button>}
-            {ackError?.id === item.id && <p role="alert" className="change-history-error">{ackError.message}</p>}
-            {receiptError?.id === item.id && <p role="alert" className="change-history-error">{receiptError.message}</p>}
-          </div>}
-        </LedgerRow>
-      })}
-    </ol>}
+    {days.map(([date, groups]) => <section key={date} className="ledger-day">
+      <h3 className="ledger-day-heading"><time dateTime={date}>
+        {date === today ? 'Today · ' : date === yesterday ? 'Yesterday · ' : ''}
+        {(date.slice(0, 4) === today.slice(0, 4) ? dayLabel : dayWithYear).format(new Date(`${date}T00:00:00Z`))}
+      </time></h3>
+      <ol className="change-history-list" role="list">
+        {groups.map(items => {
+          const item = items[0]
+          if (items.length > 1) return <LedgerBurst key={item.id} items={items} time={time} />
+          const canAcknowledge = item.source === 'mcp' && item.needs_review
+          const hasReceipt = item.review_id != null && !!onOpenReceipt
+          const reviewAttempt = item.attempt_status && item.needs_review && onReview
+          return <LedgerRow key={item.id} item={item} pending={pending} time={time.format(Date.parse(item.occurred_at))}>
+            {(canAcknowledge || hasReceipt || reviewAttempt) && <div className="change-history-actions">
+              {canAcknowledge && <button type="button" className="change-history-action" aria-disabled={acknowledging !== null}
+                onClick={event => { if (acknowledging === null) void acknowledge(item, event.currentTarget) }}>
+                {acknowledging === item.id ? 'Marking reviewed…' : 'Mark reviewed'}
+              </button>}
+              {reviewAttempt && <button type="button" className="change-history-action" onClick={onReview}>Review commands</button>}
+              {hasReceipt && <button type="button" className="change-history-action" aria-haspopup="dialog" aria-disabled={openingReceipt !== null}
+                onClick={() => void openReceipt(item)}>{openingReceipt === item.id ? 'Opening receipt…' : 'View receipt'}</button>}
+              {ackError?.id === item.id && <p role="alert" className="change-history-error">{ackError.message}</p>}
+              {receiptError?.id === item.id && <p role="alert" className="change-history-error">{receiptError.message}</p>}
+            </div>}
+          </LedgerRow>
+        })}
+      </ol>
+    </section>)}
     {page?.next_before != null && <button type="button" className="change-history-action change-history-earlier" disabled={loading} onClick={() => void load(page.next_before)}>{order === 'oldest' ? 'Later changes' : 'Earlier changes'}</button>}
   </div>
 }

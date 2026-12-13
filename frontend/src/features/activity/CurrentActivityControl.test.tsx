@@ -33,6 +33,17 @@ async function openPanel(name: RegExp) {
 
 afterEach(() => { vi.unstubAllGlobals(); localStorage.clear() })
 
+it('targets the displayed activity when stopping and surfaces a rejected stop', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => response(snapshot())))
+  const repository = new ActivityRepository(localStorage, work => work())
+  await repository.refresh()
+  const command = vi.spyOn(repository, 'command').mockResolvedValue(false)
+  render(<CurrentActivityControl repository={repository} />)
+  await userEvent.click(screen.getByRole('button', { name: 'Stop current activity now' }))
+  expect(command).toHaveBeenCalledWith('stop', undefined, undefined, false, undefined, { targetId: current.id })
+  expect(await screen.findByRole('alert')).toHaveTextContent('Could not stop tracking')
+})
+
 it('edits start, name, Task Type and Supporting Note through the journal and keeps recording through reload', async () => {
   let online = true
   vi.stubGlobal('fetch', vi.fn(async () => {

@@ -13,6 +13,21 @@ const report: TrendsReport = {
 }
 afterEach(() => vi.restoreAllMocks())
 
+it('announces each day of a stacked chart and toggles the planned outline', async () => {
+  vi.spyOn(api, 'trends').mockResolvedValue({ ...report, planned_minutes: { '2026-09-18': 150, '2026-09-19': 60 } })
+  render(<TrendsPanel active onDrill={() => {}} />)
+  const user = userEvent.setup()
+
+  const dailyTotal = await screen.findByRole('img', { name: /Friday, 18 September 2026, 2h 0m recorded, 2h 30m planned, work \/ coding 1h 30m, work 0h 30m/ })
+  expect(dailyTotal).toBeVisible()
+  expect(screen.getByRole('img', { name: /Saturday, 19 September 2026, Today, 0h 0m recorded, 1h 0m planned/ })).toBeVisible()
+  expect(screen.getByRole('img', { name: /Sunday, 20 September 2026, upcoming/ })).toBeVisible()
+  expect(screen.getByText('Active days only')).toBeVisible()
+
+  await user.click(screen.getByRole('checkbox', { name: 'Show planned outline' }))
+  expect(dailyTotal).toHaveAccessibleName('Friday, 18 September 2026, 2h 0m recorded, work / coding 1h 30m, work 0h 30m')
+})
+
 it('expands child totals on the range scale and drills direct time separately', async () => {
   vi.spyOn(api, 'trends').mockResolvedValue(report)
   const onDrill = vi.fn()

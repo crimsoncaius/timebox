@@ -128,7 +128,8 @@ export function TaskDetailPanel({
   }, [isDirty, isSaving, onClose])
 
   useEffect(() => {
-    titleRef.current?.focus()
+    const firstControl = titleRef.current ?? dialogRef.current?.querySelector('button')
+    firstControl?.focus()
     const previousFocus = previousFocusRef.current
     return () => previousFocus?.focus()
   }, [])
@@ -143,8 +144,11 @@ export function TaskDetailPanel({
       if (event.key !== 'Tab') return
 
       const focusable = Array.from(dialogRef.current?.querySelectorAll<HTMLElement>(
-        'button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])',
-      ) ?? [])
+        'button, input, textarea, select, summary, a[href], [tabindex]',
+      ) ?? []).filter((control) => {
+        const closedSection = control.closest('details:not([open])')
+        return !control.matches(':disabled, [tabindex="-1"]') && (!closedSection || closedSection.firstElementChild === control)
+      })
       if (focusable.length === 0) return
       const first = focusable[0]
       const last = focusable[focusable.length - 1]
@@ -163,7 +167,13 @@ export function TaskDetailPanel({
   const save = async () => {
     if (!canSave) return
     const invalid = Array.from(dialogRef.current?.querySelectorAll<HTMLInputElement>('input') ?? []).find(input => !input.checkValidity())
-    if (invalid) { invalid.reportValidity(); invalid.focus(); return }
+    if (invalid) {
+      const schedule = invalid.closest('details')
+      if (schedule) schedule.open = true
+      invalid.reportValidity()
+      invalid.focus()
+      return
+    }
     if (reminderInstant && Date.parse(reminderInstant) <= Date.now()) {
       setReminderSaveError('Reminder must be in the future')
       return
@@ -217,19 +227,36 @@ export function TaskDetailPanel({
 
   if (task.status === 'completed') {
     return (
-      <div className="fixed inset-0 z-80 flex items-start justify-center overflow-y-auto bg-black/45 px-4 py-10" onMouseDown={(event) => { if (event.target === event.currentTarget) requestClose() }}>
-        <section ref={dialogRef} role="dialog" aria-modal="true" aria-label="Task details" className="w-full max-w-2xl rounded-2xl bg-surface p-6 shadow-2xl dark:bg-dark-surface">
-          <header className="flex items-start justify-between gap-4">
-            <div><p className="text-xs uppercase tracking-widest text-on-surface-variant">Completed Task</p><h1 className="mt-2 font-headline text-3xl font-light">{task.title}</h1></div>
+      <div className="fixed inset-0 z-80 flex items-center justify-center bg-black/45 p-3 sm:p-6" onMouseDown={(event) => { if (event.target === event.currentTarget) requestClose() }}>
+        <section ref={dialogRef} role="dialog" aria-modal="true" aria-label="Task details" className="flex max-h-full w-full max-w-2xl flex-col overflow-hidden rounded-2xl bg-surface shadow-2xl">
+          <header className="flex items-center justify-between gap-4 border-b border-outline-variant/60 px-4 py-2 sm:px-5">
+            <span className="text-sm font-medium text-actual">Completed Task</span>
             {closeButton}
           </header>
-          {task.description ? <p className="mt-4 whitespace-pre-wrap text-sm text-on-surface-variant">{task.description}</p> : null}
-          <section className="mt-6" aria-label="Subtasks">
-            <h2 className="text-xs uppercase tracking-widest text-on-surface-variant">Subtasks</h2>
-            <div className="mt-2 space-y-2">{task.subtasks.map((item) => <p key={item.id} className="rounded-xl bg-surface-container-low px-3 py-2 text-sm">{item.checked ? '✓' : '○'} {item.title}</p>)}</div>
-          </section>
-          {plannedDates.length ? <section className="mt-6"><h2 className="text-xs uppercase tracking-widest text-on-surface-variant">Planned Dates</h2><div className="mt-2 flex flex-wrap gap-2">{plannedDates.map((value) => <Link key={value} to={`/day/${value}`} className="rounded-lg bg-surface-container-low px-3 py-2 text-sm">{formatPlannedDate(value, today)}</Link>)}</div></section> : null}
-          <button type="button" onClick={() => void onSetCompletion(task.id, false)} className="mt-8 w-full rounded-xl bg-primary px-4 py-3 text-sm font-medium text-on-primary">Reopen Task</button>
+          <div className="min-h-0 overflow-y-auto overscroll-contain p-4 sm:p-5">
+            <h2 className="wrap-anywhere font-headline text-2xl font-medium">{task.title}</h2>
+            {task.description ? <p className="mt-3 whitespace-pre-wrap wrap-anywhere text-sm text-on-surface-variant">{task.description}</p> : null}
+            {task.subtasks.length ? (
+              <section className="mt-5" aria-label="Subtasks">
+                <h3 className="text-sm font-medium">Subtasks</h3>
+                <div className="mt-2 space-y-1">{task.subtasks.map((item) => <p key={item.id} className="rounded-lg bg-surface-container-low px-3 py-2 text-sm">{item.checked ? '✓' : '○'} {item.title}</p>)}</div>
+              </section>
+            ) : null}
+            {plannedDates.length ? <section className="mt-5"><h3 className="text-sm font-medium">Planned Dates</h3><div className="mt-2 flex flex-wrap gap-2">{plannedDates.map((value) => <Link key={value} to={`/day/${value}`} className="rounded-lg bg-surface-container-low px-3 py-2 text-sm">{formatPlannedDate(value, today)}</Link>)}</div></section> : null}
+          </div>
+          <footer className="flex flex-wrap items-center justify-end gap-3 border-t border-outline-variant/60 px-4 py-2 sm:px-5">
+            {error ? <p role="alert" className="mr-auto text-sm text-error dark:text-red-300">{error}</p> : null}
+            <button type="button" disabled={isSaving} onClick={async () => {
+              setIsSaving(true)
+              try {
+                await onSetCompletion(task.id, false)
+              } catch {
+                // The page displays the request error.
+              } finally {
+                setIsSaving(false)
+              }
+            }} className="min-h-10 rounded-lg bg-accent px-4 text-sm font-medium text-on-accent disabled:opacity-50 dark:bg-accent-dark dark:text-on-accent-dark">Reopen Task</button>
+          </footer>
         </section>
       </div>
     )
@@ -237,7 +264,7 @@ export function TaskDetailPanel({
 
   return (
     <div
-      className="fixed inset-0 z-80 flex items-start justify-center overflow-y-auto bg-black/45 px-4 py-6 min-[720px]:px-6 min-[720px]:py-14"
+      className="fixed inset-0 z-80 flex items-center justify-center bg-black/45 p-3 sm:p-6"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) requestClose()
       }}
@@ -247,53 +274,51 @@ export function TaskDetailPanel({
         role="dialog"
         aria-modal="true"
         aria-label="Task details"
-        className="task-detail-dialog relative w-full max-w-[61rem] overflow-hidden rounded-2xl border border-[var(--task-detail-border)] bg-[var(--task-detail-dialog)] font-body text-[var(--task-detail-primary)] shadow-[var(--task-detail-shadow)]"
+        className="task-detail-dialog flex max-h-[min(45rem,100%)] w-full max-w-[55rem] flex-col overflow-hidden rounded-2xl border border-[var(--task-detail-border)] bg-[var(--task-detail-dialog)] font-body text-[var(--task-detail-primary)] shadow-[var(--task-detail-shadow)]"
         onMouseDown={(event) => event.stopPropagation()}
       >
-        <div className="h-[53px] border-b border-[var(--task-detail-divider)] bg-[var(--task-detail-rail)] min-[720px]:hidden" aria-hidden />
-        <div className="absolute top-3 right-4 z-10">{closeButton}</div>
+        <header className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--task-detail-divider)] px-4 py-2 sm:px-5">
+          <p className="flex min-w-0 items-center gap-2 text-sm">
+            <span className="truncate text-on-surface-variant">{task.project?.name ?? 'Admin'}</span>
+            <span className="material-symbols-outlined text-[16px] text-on-surface-variant" aria-hidden>chevron_right</span>
+            <span className="shrink-0 font-medium">Task details</span>
+          </p>
+          {closeButton}
+        </header>
 
-        <fieldset disabled={isSaving} className="grid min-w-0 min-[720px]:grid-cols-[minmax(0,1fr)_22rem]">
-          <main className="flex min-w-0 flex-col gap-6 px-5 py-7 min-[480px]:px-9 min-[720px]:px-9 min-[720px]:py-8">
-            {task.recurrence_kind !== 'quota_parent' ? <button type="button" disabled={isDirty || isSaving} onClick={async () => {
-              if (await getActivityRepository().trackTask(task)) requestClose()
-              else setTrackingError(getActivityRepository().state.error ?? 'Could not start tracking')
-            }}>Track Task</button> : null}
-            {trackingError ? <p role="alert">{trackingError}</p> : null}
-            {saveError ? <p role="alert" className="text-sm text-error">{saveError} Your draft is kept. Try Save again.</p> : null}
-            <p role="status" className="text-xs text-on-surface-variant">{isSaving ? 'Saving task…' : isDirty ? 'Unsaved changes — choose Save when ready.' : 'Task saved'}</p>
-            {error ? <div role="alert" className="rounded-xl bg-error-container/20 px-4 py-3 text-sm text-on-error-container">{error}</div> : null}
+        <div className="min-h-0 overflow-y-auto overscroll-contain">
+        <fieldset disabled={isSaving} className="grid min-w-0 min-[720px]:grid-cols-[minmax(0,1fr)_19rem]">
+          <div className="flex min-w-0 flex-col gap-4 p-4 sm:p-5">
             <div>
-              <p className="mb-2.5 font-label text-[11px] uppercase tracking-[0.18em] text-[var(--task-detail-muted)]">Task details</p>
               <input
                 ref={titleRef}
                 aria-label="Title"
                 placeholder="Untitled task"
                 value={draft.title}
                 onChange={(event) => setDraftField('title', event.target.value)}
-                className="w-full border-0 bg-transparent p-0 font-headline text-[28px] font-light tracking-[-0.02em] text-[var(--task-detail-primary)] outline-none transition-colors duration-120 placeholder:text-[var(--task-detail-title-placeholder)] hover:bg-[var(--task-detail-field-hover)]"
+                className="w-full rounded-md bg-transparent px-1 py-0.5 font-headline text-xl font-medium tracking-tight text-[var(--task-detail-primary)] placeholder:text-on-surface-variant focus-visible:outline-2 focus-visible:outline-accent sm:text-2xl"
               />
             </div>
 
             <textarea
-              rows={5}
+              rows={3}
               aria-label="Description"
               placeholder="Notes and context"
               value={draft.description}
               onChange={(event) => setDraftField('description', event.target.value)}
-              className="w-full resize-y border-0 border-l-2 border-[var(--task-detail-rule)] bg-transparent py-0.5 pr-0 pl-4 text-sm leading-[1.7] text-[var(--task-detail-primary)] outline-none transition-colors duration-120 placeholder:text-[var(--task-detail-muted)] hover:bg-[var(--task-detail-field-hover)]"
+              className="w-full resize-y rounded-lg border border-[var(--task-detail-divider)] bg-transparent p-2 text-sm leading-relaxed text-[var(--task-detail-primary)] placeholder:text-on-surface-variant focus-visible:outline-2 focus-visible:outline-accent"
             />
 
             <section>
               <div className="flex items-center justify-between border-b border-[var(--task-detail-divider)] pb-2.5">
-                <h2 className="font-label text-[11px] uppercase tracking-[0.18em] text-[var(--task-detail-muted)]">Subtasks</h2>
-                <span className="text-xs text-[var(--task-detail-muted)]">{task.subtasks.length}</span>
+                <h2 className="text-sm font-medium">Subtasks</h2>
+                <span className="text-xs text-on-surface-variant tabular-nums">{task.subtasks.length}</span>
               </div>
 
               {task.subtasks.length > 0 ? (
                 <div className="divide-y divide-[var(--task-detail-divider)]">
                   {task.subtasks.map((subtask) => (
-                    <div key={subtask.id} className="group flex items-center gap-3 py-3">
+                    <div key={subtask.id} className="group flex items-center gap-3 py-2">
                       <input
                         type="checkbox"
                         aria-label={`${subtask.checked ? 'Uncheck' : 'Check'} subtask ${subtask.title}`}
@@ -344,10 +369,20 @@ export function TaskDetailPanel({
               <summary className="min-h-11 cursor-pointer content-center text-sm font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent">Change History</summary>
               {showHistory && <ChangeHistory scope="task" taskId={task.id} timezone={timezone} refreshKey={task.updated_at} />}
             </details>
-          </main>
+          </div>
 
-          <aside className="flex min-w-0 flex-col border-t border-[var(--task-detail-divider)] bg-[var(--task-detail-rail)] min-[720px]:border-t-0 min-[720px]:border-l min-[720px]:pt-[52px]">
-            <div className="flex flex-col px-6 pb-2">
+          <aside aria-label="Task properties" className="min-w-0 border-t border-[var(--task-detail-divider)] bg-[var(--task-detail-rail)] min-[720px]:border-t-0 min-[720px]:border-l">
+            <div className="flex flex-col px-4 py-3 sm:px-5">
+              {task.recurrence_kind !== 'quota_parent' ? (
+                <button type="button" disabled={isDirty || isSaving} className="mb-2 inline-flex min-h-10 items-center justify-center gap-1.5 rounded-lg bg-done px-3 text-sm font-medium text-on-done hover:bg-done/90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:opacity-50 dark:bg-done-dark dark:text-on-done-dark" onClick={async () => {
+                  if (await getActivityRepository().trackTask(task)) requestClose()
+                  else setTrackingError(getActivityRepository().state.error ?? 'Could not start tracking')
+                }}>
+                  <span className="material-symbols-outlined text-[18px]" aria-hidden>play_arrow</span>
+                  Track Task
+                </button>
+              ) : null}
+              {trackingError ? <p role="alert" className="text-sm text-error dark:text-red-300">{trackingError}</p> : null}
               <PropertySelect label="Status" value={draft.status} onChange={(value) => setDraftField('status', value as TaskStatus)}>
                 {TASK_STATUSES.map((status) => <option key={status} value={status}>{STATUS_LABELS[status]}</option>)}
               </PropertySelect>
@@ -367,7 +402,9 @@ export function TaskDetailPanel({
 
               <div className="border-t border-[var(--task-detail-divider)] py-3">
                 <TaskTypePathCombobox
-        key={task.id} recommendationName={draft.title} recommendationEnabled={!isSaving}
+                  key={task.id}
+                  recommendationName={draft.title}
+                  recommendationEnabled={!isSaving}
                   label="Task type"
                   allowUnset
                   taskTypes={taskTypes}
@@ -380,7 +417,6 @@ export function TaskDetailPanel({
               <div>
                 <TaskScheduleEditor label="Deadline" value={draft.deadline} today={today} timezone={timezone} onChange={(value) => setDraftField('deadline', value)} />
                 <TaskScheduleEditor label="Reminder" value={draft.reminder} today={today} timezone={timezone} onChange={(value) => setDraftField('reminder', value)} error={reminderError || reminderSaveError} />
-                <p className="pb-3 text-xs text-on-surface-variant">Dates and times use {timezone}.</p>
               </div>
 
               {plannedDates.length > 0 ? (
@@ -410,7 +446,7 @@ export function TaskDetailPanel({
                   aria-pressed={task.ready_to_plan}
                   aria-busy={readinessPending || undefined}
                   onClick={() => void onPatch(task.id, { ready_to_plan: !task.ready_to_plan })}
-                  className={`flex w-full items-center justify-center gap-2 rounded-[10px] px-4 py-2.5 text-[13px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--task-detail-secondary)] disabled:opacity-50 ${task.ready_to_plan ? 'bg-primary/12 text-primary' : 'border border-[var(--task-detail-input-border)] text-[var(--task-detail-secondary)] hover:border-[var(--task-detail-input-hover)] hover:text-[var(--task-detail-primary)]'}`}
+                  className={`flex w-full items-center justify-center gap-2 rounded-[10px] px-4 py-2.5 text-[13px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--task-detail-secondary)] disabled:opacity-50 ${task.ready_to_plan ? 'bg-accent-tint text-accent dark:bg-accent-dark-tint dark:text-accent-dark' : 'border border-[var(--task-detail-input-border)] text-on-surface-variant hover:border-[var(--task-detail-input-hover)] hover:text-on-surface'}`}
                 >
                   <span className="material-symbols-outlined text-[18px]" aria-hidden>{task.ready_to_plan ? 'event_available' : 'event_upcoming'}</span>
                   {task.ready_to_plan ? 'Ready to Plan' : 'Add to Ready to Plan'}
@@ -420,18 +456,22 @@ export function TaskDetailPanel({
                 <ContextualHelp title="Ready to Plan">Planning readiness is separate from work status.</ContextualHelp>
               </div>
             </div>
-
-            <footer className="mt-auto flex items-center justify-between gap-3 border-t border-[var(--task-detail-divider)] px-6 py-4">
-              <button type="button" onClick={() => void confirmTrash(task)} className="flex items-center gap-2 border-0 bg-transparent p-0 text-[13px] text-[#9f403d] transition-colors duration-120 ease-out hover:text-[#b8514d] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#b8514d]">
-                <span className="material-symbols-outlined text-[18px]" aria-hidden>delete</span>
-                Move to Trash
-              </button>
-              <button type="button" disabled={!canSave} onClick={() => void save()} className="rounded-[10px] bg-[#5d5e61] px-5 py-[9px] text-[13px] font-medium text-[#f7f7fa] transition-colors duration-120 ease-out hover:bg-[#6b6c70] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--task-detail-secondary)] disabled:cursor-default disabled:opacity-40 disabled:hover:bg-[#5d5e61]">
-                {isSaving ? 'Saving…' : 'Save'}
-              </button>
-            </footer>
           </aside>
         </fieldset>
+        </div>
+        <footer className="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t border-[var(--task-detail-divider)] bg-[var(--task-detail-dialog)] px-4 py-2 sm:px-5">
+          {saveError || error ? <p role="alert" className="basis-full text-sm text-error dark:text-red-300">{saveError ? `${saveError} Your draft is kept. Try Save again.` : error}</p> : null}
+          <button type="button" disabled={isSaving} onClick={() => void confirmTrash(task)} className="inline-flex min-h-10 items-center gap-1.5 rounded-lg px-2 text-sm text-error hover:bg-error/10 focus-visible:outline-2 focus-visible:outline-error disabled:opacity-50 dark:text-red-300">
+            <span className="material-symbols-outlined text-[18px]" aria-hidden>delete</span>
+            Move to Trash
+          </button>
+          <div className="ml-auto flex flex-wrap items-center justify-end gap-x-3 gap-y-1">
+            {isDirty && !isSaving ? <p role="status" className="text-xs text-on-surface-variant">Unsaved changes</p> : null}
+            <button type="button" disabled={!canSave} onClick={() => void save()} className="min-h-10 rounded-lg bg-accent px-4 text-sm font-medium text-on-accent hover:bg-accent/90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:cursor-default disabled:opacity-40 dark:bg-accent-dark dark:text-on-accent-dark">
+              {isSaving ? 'Saving…' : 'Save'}
+            </button>
+          </div>
+        </footer>
       </section>
     </div>
   )

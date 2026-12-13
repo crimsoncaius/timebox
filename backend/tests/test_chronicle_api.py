@@ -28,7 +28,7 @@ def test_opening_day_does_not_save_it_and_only_live_plans_appear(client):
         json={"lane": "planned", "task_type_id": task_type["id"], "start_minute": 540, "end_minute": 600},
     )
     assert saved.status_code == 200, saved.text
-    assert [(row["date"], row["planned_count"]) for row in _month(client, date)] == [(str(date), 1)]
+    assert [(row["date"], row["planned_count"], row["planned_minutes"]) for row in _month(client, date)] == [(str(date), 1, 60)]
 
     block_id = saved.json()["planned_blocks"][0]["id"]
     assert client.delete(f"/days/{date}/blocks/{block_id}").status_code == 200
@@ -61,7 +61,7 @@ def test_completion_only_date_survives_archive_but_not_trash(client):
     completed = client.post(f"/tasks/{task['id']}/complete")
     assert completed.status_code == 200, completed.text
     assert _month(client, date) == [{
-        "date": str(date), "planned_count": 0, "actual_count": 0,
+        "date": str(date), "planned_count": 0, "planned_minutes": 0, "actual_count": 0,
         "has_completion": True, "actual_blocks": [],
     }]
 

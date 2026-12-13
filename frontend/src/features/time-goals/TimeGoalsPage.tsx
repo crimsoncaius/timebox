@@ -6,9 +6,10 @@ import { formatBlockDuration } from '../../lib/duration'
 import { TimeGoalDeleteDialog, TimeGoalEditor } from './TimeGoalDialog'
 import { defaultGoalStart, formatGoalDate, formatGoalRange, shiftGoalDate } from './goalDates'
 
-const secondaryButton = 'min-h-11 rounded-lg bg-surface-container-low px-3 py-2 text-sm font-medium hover:bg-surface-container-high disabled:opacity-40'
-const primaryButton = 'min-h-11 rounded-lg bg-planned px-4 py-2 text-sm font-medium text-white disabled:opacity-40 dark:text-[#0a1f3d]'
+const secondaryButton = 'min-h-11 rounded-lg bg-surface-container-low px-3 py-2 text-sm font-medium hover:bg-surface-container-high focus-visible:outline-2 focus-visible:outline-planned disabled:opacity-40'
+const primaryButton = 'inline-flex min-h-11 items-center gap-1.5 rounded-lg bg-accent px-3 py-2 text-sm font-medium text-on-accent hover:brightness-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-planned disabled:opacity-40 dark:bg-accent-dark dark:text-on-accent-dark'
 const weekdays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
+const dayMs = 86_400_000
 
 type GoalAction = { kind: 'create' } | { kind: 'edit' | 'delete'; goal: TimeGoal }
 type LoadError = { message: string } & (
@@ -26,7 +27,63 @@ function outcomeLabel(period: TimeGoal['period']) {
   }
 }
 
-function GoalCard({ goal, week, pending, blocked, onSelect, onEdit, onDelete }: {
+function expectedPace(period: TimeGoal['period'], week: TimeGoalsWeek) {
+  if (week.today < period.start || week.today > period.end || period.outcome === 'excused') return null
+  const clock = new Intl.DateTimeFormat('en-GB', {
+    hour: 'numeric', minute: '2-digit', second: '2-digit', hourCycle: 'h23', timeZone: week.timezone,
+  }).format(new Date(week.captured_at))
+  const [hour, minute, second] = clock.split(':').map(Number)
+  const todayFraction = (hour * 3600 + minute * 60 + second) / 86_400
+  const start = Date.parse(period.start)
+  const elapsed = (Date.parse(week.today) - start) / dayMs + todayFraction
+  const length = (Date.parse(period.end) - start) / dayMs + 1
+  return elapsed / length
+}
+
+function GoalRow({ goal, week, selected, onSelect }: {
+  goal: TimeGoal
+  week: TimeGoalsWeek
+  selected: boolean
+  onSelect: () => void
+}) {
+  const { period } = goal
+  const credited = formatBlockDuration(period.duration_seconds / 60)
+  const target = formatBlockDuration(period.target_minutes)
+  const pace = goal.end_date === null ? expectedPace(period, week) : null
+  const paceText = pace === null ? undefined : `Expected pace ${Math.round(pace * 100)}%`
+  const paceDifference = pace === null ? 0 : Math.round(period.duration_seconds / 60 - pace * period.target_minutes)
+  return (
+    <li title={paceText} className={`relative rounded-lg border px-3 py-2.5 ${selected
+      ? 'border-planned-border bg-planned-surface'
+      : 'border-outline-variant/30 bg-surface-container-lowest hover:bg-surface-container-low'}`}>
+      <button type="button" aria-pressed={selected} aria-controls="time-goal-detail" onClick={onSelect}
+        className="block w-full text-left after:absolute after:inset-0 after:rounded-lg focus-visible:outline-none focus-visible:after:outline-2 focus-visible:after:outline-offset-2 focus-visible:after:outline-planned">
+        <span className="block text-sm font-semibold wrap-anywhere">{goal.task_type}</span>
+      </button>
+      <div className="mt-1 flex flex-wrap items-baseline justify-between gap-x-2 text-xs tabular-nums">
+        <span className="font-medium">{credited} / {target}</span>
+        <span className={period.outcome === 'met' ? 'text-actual' : 'text-on-surface-variant'}>{outcomeLabel(period)}</span>
+      </div>
+      <div className="relative mt-2">
+        <progress
+          className="block h-1.5 w-full overflow-hidden rounded-full bg-surface-container-high [&::-moz-progress-bar]:bg-actual [&::-webkit-progress-bar]:bg-surface-container-high [&::-webkit-progress-value]:bg-actual"
+          aria-label={`${goal.task_type} progress`}
+          aria-valuetext={`${credited} of ${target}${paceText ? ` · ${paceText}` : ''}`}
+          max={period.target_minutes * 60}
+          value={Math.min(period.duration_seconds, period.target_minutes * 60)}
+        />
+        {pace !== null && <span aria-hidden="true" className="absolute -inset-y-0.5 w-0.5 -translate-x-1/2 rounded-full bg-on-surface-variant ring-1 ring-surface-container-lowest" style={{ left: `${pace * 100}%` }} />}
+      </div>
+      {pace !== null && (
+        <p className="mt-1.5 text-xs text-on-surface-variant">
+          {paceDifference === 0 ? 'On pace' : `${formatBlockDuration(Math.abs(paceDifference))} ${paceDifference < 0 ? 'behind' : 'ahead of'} pace`}
+        </p>
+      )}
+    </li>
+  )
+}
+
+function GoalDetail({ goal, week, pending, blocked, onSelect, onEdit, onDelete }: {
   goal: TimeGoal
   week: TimeGoalsWeek
   pending: 'week' | number | null
@@ -37,92 +94,74 @@ function GoalCard({ goal, week, pending, blocked, onSelect, onEdit, onDelete }: 
 }) {
   const { period } = goal
   const cadence = goal.interval === 1 ? `Every ${goal.unit}` : `Every ${goal.interval} ${goal.unit}s`
-  const credited = formatBlockDuration(period.duration_seconds / 60)
-  const target = formatBlockDuration(period.target_minutes)
   const blockTime = new Intl.DateTimeFormat(undefined, {
     month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZone: week.timezone,
   })
 
   return (
-    <details className="group rounded-2xl bg-surface-container-lowest px-4 py-5 shadow-[0_0_24px_rgba(45,52,53,0.04)] sm:px-6">
-      <summary className="cursor-pointer list-none space-y-3 rounded-md focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-planned [&::-webkit-details-marker]:hidden">
-        <div className="flex items-start justify-between gap-3">
-          <div className="min-w-0">
-            <h2 className="wrap-break-word font-headline text-xl font-light">{goal.task_type}</h2>
-            <p className="mt-1 text-sm text-on-surface-variant">{formatGoalRange(period.start, period.end)} · {cadence}</p>
-          </div>
-          <span className="material-symbols-outlined shrink-0 text-on-surface-variant group-open:rotate-180" aria-hidden="true">expand_more</span>
-        </div>
-        <div className="flex flex-wrap justify-between gap-2 text-sm tabular-nums">
-          <span>{credited} / {target}</span>
-          <span className={period.outcome === 'met' ? 'text-actual' : 'text-on-surface-variant'}>{outcomeLabel(period)}</span>
-        </div>
-        <progress
-          className="block h-1.5 w-full overflow-hidden rounded-full [&::-moz-progress-bar]:bg-actual [&::-webkit-progress-bar]:bg-surface-container-high [&::-webkit-progress-value]:bg-actual"
-          aria-label={`${goal.task_type} progress`}
-          aria-valuetext={`${credited} of ${target}`}
-          max={period.target_minutes * 60}
-          value={Math.min(period.duration_seconds, period.target_minutes * 60)}
-        />
+    <section id="time-goal-detail" aria-labelledby="time-goal-detail-title"
+      className="min-w-0 scroll-mt-24 space-y-4 rounded-xl border border-outline-variant/30 bg-surface-container-lowest p-3 sm:p-4 md:sticky md:top-24 lg:top-28">
+      <header className="space-y-1">
+        <h2 id="time-goal-detail-title" className="font-headline text-xl font-medium tracking-tight wrap-anywhere">{goal.task_type}</h2>
+        <p className="text-xs text-on-surface-variant">{formatGoalRange(period.start, period.end)} · {cadence}</p>
         {goal.end_date ? (
           <p className="text-xs text-on-surface-variant">Ended {formatGoalDate(goal.end_date)}</p>
         ) : goal.next_target_minutes !== null ? (
           <p className="text-xs text-on-surface-variant">Target changes to {formatBlockDuration(goal.next_target_minutes)} on {formatGoalDate(goal.next_target_date)}.</p>
         ) : null}
-      </summary>
-      <div className="mt-5 space-y-5 border-t border-outline-variant/20 pt-5">
-        <div className="grid grid-cols-7 gap-1 sm:gap-2" role="group" aria-label={`Periods for ${goal.task_type}`}>
-          {weekdays.map((label, index) => {
-            const date = shiftGoalDate(week.week_start, index)
-            const active = date >= goal.start_date && date <= week.today && (!goal.end_date || date <= goal.end_date)
-            const selected = active && date >= period.start && date <= period.end
-            const duration = formatBlockDuration((goal.days[date] ?? 0) / 60)
-            return (
-              <button key={date} type="button"
-                aria-label={`${formatGoalDate(date)}${active ? `, ${duration}` : ''}`}
-                aria-pressed={selected} disabled={blocked || !active}
-                onClick={() => onSelect(goal.id, date)}
-                className={`min-h-14 min-w-0 rounded-lg px-1 py-2 text-center text-xs tabular-nums focus-visible:outline-2 focus-visible:outline-planned disabled:opacity-50 ${selected
-                  ? 'bg-planned-surface text-planned ring-1 ring-inset ring-planned-border'
-                  : 'bg-surface-container-low text-on-surface-variant hover:bg-surface-container-high'}`}
-              >
-                <span className="block">{label}</span>
-                <span className="mt-1 block wrap-break-word font-medium">{active ? duration : '–'}</span>
-              </button>
-            )
-          })}
-        </div>
-        {pending === goal.id && <p role="status" className="text-sm text-on-surface-variant">Loading period…</p>}
-        <section aria-label="Actual Blocks" aria-busy={pending === goal.id}>
-          <h3 className="font-headline text-lg font-light">Actual Blocks</h3>
-          {period.blocks.length === 0 ? (
-            <p className="mt-2 text-sm text-on-surface-variant">No recorded time in this period.</p>
-          ) : (
-            <>
-              <ul className="mt-2 divide-y divide-outline-variant/20">
-                {[...period.blocks].reverse().map(block => (
-                  <li key={block.id} className="flex justify-between gap-3 py-3 text-sm">
-                    <div className="min-w-0 wrap-break-word">
-                      <span>{block.name.trim() || block.task_type}</span>
-                      <p className="mt-1 text-xs text-on-surface-variant">
-                        {blockTime.format(new Date(block.start_at))} · {block.end_at ? blockTime.format(new Date(block.end_at)) : 'Running'}
-                      </p>
-                      <p className="text-xs text-on-surface-variant">{block.task_type}</p>
-                    </div>
-                    <span className="shrink-0 tabular-nums">{formatBlockDuration(block.credited_seconds / 60)}</span>
-                  </li>
-                ))}
-              </ul>
-              <p className="mt-2 text-xs text-on-surface-variant">Durations show time credited within this period.</p>
-            </>
-          )}
-        </section>
-        <div className="flex flex-wrap gap-2">
-          {goal.end_date === null && <button type="button" disabled={blocked} className={secondaryButton} onClick={onEdit}>Edit goal</button>}
-          <button type="button" disabled={blocked} className={`${secondaryButton} text-error`} onClick={onDelete}>Delete goal</button>
-        </div>
+      </header>
+      <div className="grid grid-cols-7 gap-1 sm:gap-2" role="group" aria-label={`Periods for ${goal.task_type}`}>
+        {weekdays.map((label, index) => {
+          const date = shiftGoalDate(week.week_start, index)
+          const active = date >= goal.start_date && date <= week.today && (!goal.end_date || date <= goal.end_date)
+          const selected = active && date >= period.start && date <= period.end
+          const seconds = goal.days[date] ?? 0
+          const duration = formatBlockDuration(seconds / 60)
+          return (
+            <button key={date} type="button"
+              aria-label={`${formatGoalDate(date)}${active ? `, ${duration}` : ''}`}
+              aria-pressed={selected} disabled={blocked || !active}
+              onClick={() => onSelect(goal.id, date)}
+              className={`min-h-12 min-w-0 rounded-lg px-0.5 py-1.5 text-center text-xs tabular-nums focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-planned ${selected ? 'ring-1 ring-inset ring-planned' : ''} ${active && seconds > 0
+                ? 'bg-done-tint text-done dark:bg-done-dark-tint dark:text-done-dark'
+                : 'bg-surface-container-low text-on-surface-variant enabled:hover:bg-surface-container-high'}`}
+            >
+              <span className="block">{label}</span>
+              <span className="mt-1 block wrap-break-word font-medium">{active ? duration : '–'}</span>
+            </button>
+          )
+        })}
       </div>
-    </details>
+      {pending === goal.id && <p role="status" className="text-sm text-on-surface-variant">Loading period…</p>}
+      <section aria-label="Actual Blocks" aria-busy={pending === goal.id}>
+        <h3 className="font-headline text-lg font-light">Actual Blocks</h3>
+        {period.blocks.length === 0 ? (
+          <p className="mt-2 text-sm text-on-surface-variant">No recorded time in this period.</p>
+        ) : (
+          <>
+            <ul className="mt-2 divide-y divide-outline-variant/20">
+              {[...period.blocks].reverse().map(block => (
+                <li key={block.id} className="flex justify-between gap-3 py-2.5 text-sm">
+                  <div className="min-w-0 wrap-break-word">
+                    <span>{block.name.trim() || block.task_type}</span>
+                    <p className="mt-1 text-xs text-on-surface-variant">
+                      {blockTime.format(new Date(block.start_at))} · {block.end_at ? blockTime.format(new Date(block.end_at)) : 'Running'}
+                    </p>
+                    <p className="text-xs text-on-surface-variant">{block.task_type}</p>
+                  </div>
+                  <span className="shrink-0 tabular-nums">{formatBlockDuration(block.credited_seconds / 60)}</span>
+                </li>
+              ))}
+            </ul>
+            <p className="mt-2 text-xs text-on-surface-variant">Durations show time credited within this period.</p>
+          </>
+        )}
+      </section>
+      <div className="flex flex-wrap gap-2">
+        {goal.end_date === null && <button type="button" disabled={blocked} className={secondaryButton} onClick={onEdit}>Edit goal</button>}
+        <button type="button" disabled={blocked} className={`${secondaryButton} text-error`} onClick={onDelete}>Delete goal</button>
+      </div>
+    </section>
   )
 }
 
@@ -131,6 +170,7 @@ export function TimeGoalsPage() {
   const [pending, setPending] = useState<'week' | number | null>('week')
   const [error, setError] = useState<LoadError | null>(null)
   const [action, setAction] = useState<GoalAction | null>(null)
+  const [selectedGoalId, setSelectedGoalId] = useState<number | null>(null)
   const request = useRef<AbortController | null>(null)
   const anchors = useRef<{ week: string; dates: Map<number, string> } | null>(null)
   const [params, setParams] = useSearchParams()
@@ -157,6 +197,7 @@ export function TimeGoalsPage() {
       if (signal.aborted) return
       if (selection?.week !== next.week_start) anchors.current = { week: next.week_start, dates: new Map() }
       setReport(next)
+      setSelectedGoalId(id => next.goals.some(goal => goal.id === id) ? id : next.goals[0]?.id ?? null)
     } catch (cause) {
       if (!signal.aborted) setError({
         kind: 'week', week, message: cause instanceof Error ? cause.message : 'Could not load Time Goals.',
@@ -214,20 +255,21 @@ export function TimeGoalsPage() {
   const currentWeek = report && defaultGoalStart(report.today, 'week')
   const isCurrentWeek = currentWeek === report?.week_start
   const blocked = pending !== null || action !== null
+  const selectedGoal = report?.goals.find(goal => goal.id === selectedGoalId) ?? report?.goals[0]
   return (
-    <Layout>
-      <div className="max-w-3xl space-y-7 sm:space-y-9">
-        <header className="flex flex-wrap items-center justify-between gap-4">
-          <h1 className="font-headline text-[2.75rem] font-extralight leading-none tracking-tighter">Time Goals</h1>
-          <button type="button" className={primaryButton} disabled={!report || blocked} onClick={() => setAction({ kind: 'create' })}>Add Time Goal</button>
+    <Layout mainClassName="w-full max-w-7xl px-4 py-6 sm:px-8 lg:px-10">
+      <div className="space-y-3">
+        <header className="flex flex-wrap items-center justify-between gap-3">
+          <h1 className="font-headline text-2xl font-medium tracking-tight">Time Goals</h1>
+          <button type="button" className={primaryButton} disabled={!report || blocked} onClick={() => setAction({ kind: 'create' })}>
+            <span className="material-symbols-outlined text-[17px]" aria-hidden="true">add</span>Add Time Goal
+          </button>
         </header>
         {report && (
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <p className="font-headline text-lg font-light">{isCurrentWeek ? 'This week' : formatGoalRange(report.week_start, shiftGoalDate(report.week_start, 6))}</p>
-              <p className="text-xs text-on-surface-variant">
-                {isCurrentWeek && <>{formatGoalRange(report.week_start, shiftGoalDate(report.week_start, 6))} · </>}
-                {report.timezone}
+              <p className="text-sm text-on-surface-variant">
+                {isCurrentWeek && 'This week · '}{formatGoalRange(report.week_start, shiftGoalDate(report.week_start, 6))} · {report.timezone}
               </p>
             </div>
             <div className="flex items-center gap-2" role="group" aria-label="Week navigation">
@@ -265,20 +307,26 @@ export function TimeGoalsPage() {
           </div>
         )}
         {pending === 'week' && <p role="status" className="text-sm text-on-surface-variant">Loading Time Goals…</p>}
-        {report && (report.goals.length === 0 ? (
+        {report && (!selectedGoal ? (
           <div className="rounded-2xl bg-surface-container-low p-6">
             <h2 className="font-headline text-xl font-light">No Time Goals for this week</h2>
             <p className="mt-2 text-sm text-on-surface-variant">Choose a Task Type and a repeating target. Progress comes from your Actual Blocks.</p>
           </div>
         ) : (
-          <div className="space-y-3">
-            {report.goals.map(goal => (
-              <GoalCard key={goal.id} goal={goal} week={report} pending={pending} blocked={blocked}
-                onSelect={(id, date) => void selectPeriod(id, date)}
-                onEdit={() => setAction({ kind: 'edit', goal })}
-                onDelete={() => setAction({ kind: 'delete', goal })}
-              />
-            ))}
+          <div className="grid items-start gap-4 md:grid-cols-[minmax(0,0.85fr)_minmax(0,1fr)]">
+            <ul aria-label="Time Goals" className="grid gap-2">
+              {report.goals.map(goal => (
+                <GoalRow key={goal.id} goal={goal} week={report} selected={goal.id === selectedGoal.id} onSelect={() => {
+                  setSelectedGoalId(goal.id)
+                  if (!window.matchMedia?.('(min-width: 48rem)').matches) document.getElementById('time-goal-detail')?.scrollIntoView?.({ block: 'nearest' })
+                }} />
+              ))}
+            </ul>
+            <GoalDetail goal={selectedGoal} week={report} pending={pending} blocked={blocked}
+              onSelect={(id, date) => void selectPeriod(id, date)}
+              onEdit={() => setAction({ kind: 'edit', goal: selectedGoal })}
+              onDelete={() => setAction({ kind: 'delete', goal: selectedGoal })}
+            />
           </div>
         ))}
       </div>

@@ -104,7 +104,7 @@ colors:
   now-line: "#9f403d"
   now-line-dark: "#f2a09a"
   dark-background: "#0c0a09"
-  dark-surface: "#121212"
+  dark-surface: "#0c0a09"
   dark-surface-container-lowest: "#0c0a09"
   dark-surface-container-low: "#1c1917"
   dark-surface-container: "#292524"
@@ -209,9 +209,10 @@ spacing:
   2xl: 32px
   3xl: 48px
   4xl: 64px
-  page-x: 48px
-  page-y: 48px
-  sidebar-width: 256px
+  page-x: 24px
+  page-y: 24px
+  sidebar-width: 232px
+  sidebar-collapsed: 56px
   nav-gap: 8px
   card-padding: 20px
   panel-padding: 24px
@@ -283,15 +284,15 @@ components:
     backgroundColor: "{colors.surface}"
     textColor: "{colors.on-surface}"
     width: "{spacing.sidebar-width}"
-    padding: "{spacing.2xl}"
+    padding: "{spacing.sm}"
   topbar:
     backgroundColor: "{colors.surface}"
     textColor: "{colors.on-surface}"
-    height: 80px
-    padding: "{spacing.xl}"
+    height: 52px
+    padding: "{spacing.page-x}"
   page-title:
     textColor: "{colors.on-surface}"
-    typography: "{typography.display-lg}"
+    typography: "{typography.headline-md}"
   supporting-copy:
     textColor: "{colors.on-surface-variant}"
     typography: "{typography.body-lg}"
@@ -353,21 +354,21 @@ components:
     textColor: "{colors.actual}"
     typography: "{typography.label-sm}"
   timeline-lane-planned:
-    backgroundColor: "{colors.planned-surface}"
+    backgroundColor: "{colors.surface-container-lowest}"
     textColor: "{colors.on-surface}"
     rounded: "{rounded.none}"
   timeline-lane-actual:
-    backgroundColor: "{colors.actual-surface}"
+    backgroundColor: "{colors.surface-container-lowest}"
     textColor: "{colors.on-surface}"
     rounded: "{rounded.none}"
   timeline-block-planned:
-    backgroundColor: "{colors.planned-tint}"
+    backgroundColor: "{colors.planned-surface}"
     textColor: "{colors.on-surface}"
     typography: "{typography.timeline-block}"
     rounded: "{rounded.md}"
     padding: 6px
   timeline-block-actual:
-    backgroundColor: "{colors.actual-tint}"
+    backgroundColor: "#cbe8e3"
     textColor: "{colors.on-surface}"
     typography: "{typography.timeline-block}"
     rounded: "{rounded.md}"
@@ -444,9 +445,9 @@ Keep loading, saving, disabled, failed, and recoverable states legible. Actions 
 
 ## Web rules
 
-The frontmatter describes the web baseline: 44px editorial page titles, a 4px spacing unit, spacious desktop sections, and CSS radii and elevation. Desktop uses a fixed left navigation rail with textual labels, outlined icons, a left selection rule, and muted inactive items. Android's Home directory and Shortcut Bar do not replace web navigation.
+Use one page heading (20–24px), a 52px sticky header and one 232px desktop navigation rail. The rail includes Battle Plan lists and projects and collapses to a 56px icon strip. Android's Home directory and Shortcut Bar do not replace web navigation.
 
-Use 48px desktop page padding and 32–64px section separation where space permits; adapt to narrower viewports rather than carrying these dimensions unchanged. The baseline timeline has 46px half-hour slots, a 56px gutter, and an 8px lane gap before zoom. Keep surrounding controls compact enough that the timeline remains dominant.
+Use 24px desktop page padding by default and reduce it for dense workspaces and smaller screens. The baseline timeline has 46px half-hour slots, a 56px gutter, and an 8px lane gap before zoom. On white lanes, outline Planned blocks in blue and fill Actual blocks with solid teal tint. Keep the same distinction on dark surfaces.
 
 Manrope serves editorial titles, headings, and the web's display/navigation treatment; Inter serves body and dense controls. The 40px icon-button recipe is a web visual size, not an Android touch-target requirement.
 

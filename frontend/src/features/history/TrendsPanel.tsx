@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react'
 import { api } from '../../lib/api'
-import { canAdvanceTrendRange, dayCountLabel, shiftTrendRange, showsCurrentTrendRange, trendDuration, trendRangeDayCount, trendRangeHeading, type TrendNode, type TrendRange, type TrendsReport } from './trends'
+import { canAdvanceTrendRange, dayCountLabel, OTHER_SERIES_COLOR, shiftTrendRange, showsCurrentTrendRange, trendChartData, trendDuration, trendRangeDayCount, trendRangeHeading, type TrendNode, type TrendRange, type TrendsReport } from './trends'
 import { errorMessage } from '../../lib/errors'
 import { CustomRangePicker } from './CustomRangePicker'
+import { TrendsChart } from './TrendsChart'
 
 type Period = 'day' | 'week' | 'month' | 'custom'
 type Drill = (name: string, days: Record<string, number>, range: TrendRange) => void
@@ -20,6 +21,7 @@ export function TrendsPanel({ active, onDrill, initialRange }: { active: boolean
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
   const [retry, setRetry] = useState(0)
+  const [showPlanned, setShowPlanned] = useState(true)
   const customError = period !== 'custom' ? ''
     : !custom.start || !custom.end ? 'Choose a start and end date.'
     : custom.start > custom.end ? 'Start date must be on or before end date.'
@@ -68,7 +70,7 @@ export function TrendsPanel({ active, onDrill, initialRange }: { active: boolean
     setAnchor(shiftTrendRange(report.start, period, step))
     setReport(null)
   }
-  return <section className="max-w-2xl space-y-6 pb-10" aria-label="Recorded time by Task Type">
+  return <section className="space-y-5 pb-10" aria-label="Recorded time by Task Type">
     <div className="flex flex-col gap-3 border-b border-outline-variant/30 pb-4 dark:border-dark-outline-variant md:flex-row md:items-center">
       <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1 min-[480px]:flex-nowrap">
         {/* One width in both states so the arrows never move. Below 480px the heading takes its own line above them. */}
@@ -97,30 +99,60 @@ export function TrendsPanel({ active, onDrill, initialRange }: { active: boolean
     {customError && <p role="alert" className="text-sm text-on-error-container">{customError}</p>}
     {loading && <p role="status" className="text-sm text-on-surface-variant">Updating recorded time…</p>}
     {error && <div role="alert"><p>{error}</p><button className={control} onClick={() => setRetry(x => x + 1)}>Retry</button></div>}
-    {report && <>
-      <div><p className="font-headline text-5xl font-extralight tracking-tight" data-testid="trends-total">{trendDuration(report.duration_seconds)}</p><p className="mt-2 text-sm text-on-surface-variant">Recorded time · {report.timezone}</p></div>
-      {report.types.length === 0 ? <p>No recorded time in this range.</p> : <>
-        <div>
-          <div className={`flex items-center pb-2 text-xs ${muted}`}>
-            <h2 className="flex-1">Task Type</h2><span className={shareColumn}>Share</span><span className={`${timeColumn} text-right`}>Time</span><span className={`${percentColumn} text-right`}>%</span>
-          </div>
-          <div className="divide-y divide-surface-container-low border-y border-surface-container-low dark:divide-dark-surface-container dark:border-dark-surface-container">
-            {report.types.map(node => <div key={node.path}><TypeNode node={node} total={report.duration_seconds} depth={0} onDrill={period === 'day' ? null : (name, days) => onDrill(name, days, { period, start: report.start, end: report.end })} /></div>)}
-          </div>
-        </div>
-      </>}
-    </>}
+    {report && <TrendsReportBody report={report} showPlanned={showPlanned} onShowPlanned={setShowPlanned}
+      onDrill={period === 'day' ? null : (name, days) => onDrill(name, days, { period, start: report.start, end: report.end })} />}
   </section>
 }
 
 const muted = 'text-on-surface-variant dark:text-dark-on-surface-variant'
-const shareColumn = 'w-14 shrink-0 pr-2'
-const timeColumn = 'w-20 shrink-0'
-const percentColumn = 'w-16 shrink-0'
+const shareColumn = 'w-[20%] shrink-0 pr-2 sm:w-[28%] xl:w-[220px]'
+const timeColumn = 'w-14 shrink-0 sm:w-24'
+const percentColumn = 'w-12 shrink-0 sm:w-16'
+
+function TrendsReportBody({ report, showPlanned, onShowPlanned, onDrill }: {
+  report: TrendsReport
+  showPlanned: boolean
+  onShowPlanned: (show: boolean) => void
+  onDrill: NodeDrill
+}) {
+  const data = trendChartData(report)
+  const plannedTotal = Object.values(data.planned).reduce((sum, seconds) => sum + seconds, 0)
+  const planDifference = report.duration_seconds - plannedTotal
+  const colors = new Map(data.series.map(series => [series.path, series.color]))
+  const value = 'font-headline text-xl font-semibold tracking-tight sm:text-2xl'
+  return <>
+    <dl className="grid grid-cols-2 gap-3 border-b border-outline-variant/40 pb-4 tabular-nums sm:grid-cols-3 sm:gap-5">
+      <div>
+        <dt className={`text-xs font-medium ${muted}`}>Recorded time</dt>
+        <dd className={value} data-testid="trends-total">{trendDuration(report.duration_seconds)}</dd>
+        <dd className={`text-xs ${muted}`}>{report.timezone} · {data.activeDays} active {data.activeDays === 1 ? 'day' : 'days'}</dd>
+      </div>
+      <div>
+        <dt className={`text-xs font-medium ${muted}`}>Daily average</dt>
+        <dd className={value}>{data.activeDays ? trendDuration(data.average) : '—'}</dd>
+        <dd className={`text-xs ${muted}`}>Active days only</dd>
+      </div>
+      {report.planned_minutes && <div>
+        <dt className={`text-xs font-medium ${muted}`}>Planned total</dt>
+        <dd className={value}>{trendDuration(plannedTotal)}</dd>
+        {plannedTotal > 0 && <dd className={`text-xs ${muted}`}>{planDifference > 0 ? '+' : planDifference < 0 ? '−' : ''}{trendDuration(Math.abs(planDifference))} vs plan{report.end > report.today ? ' through Today' : ''}</dd>}
+      </div>}
+    </dl>
+    {(report.duration_seconds > 0 || plannedTotal > 0) && <TrendsChart key={`${report.start}:${report.end}`} report={report} data={data} showPlanned={showPlanned} onShowPlanned={onShowPlanned} />}
+    {report.types.length === 0 ? <p className={muted}>No recorded time in this range.</p> : <div>
+      <div className={`flex items-center pb-2 text-xs ${muted}`}>
+        <h2 className="flex-1">Task Type</h2><span className={shareColumn}>Share</span><span className={`${timeColumn} text-right`}>Actual</span><span className={`${percentColumn} text-right`}>%</span>
+      </div>
+      <div className="divide-y divide-outline-variant/40 border-y border-outline-variant/40">
+        {report.types.map(node => <div key={node.path}><TypeNode node={node} total={report.duration_seconds} depth={0} onDrill={onDrill} colors={colors} /></div>)}
+      </div>
+    </div>}
+  </>
+}
 
 // One ledger row: tree guides and a chevron slot for depth, then fixed Share, Time and % columns.
 // Every bar shares the range-total scale; top-level rows are taller and heavier than their children.
-function TypeNode({ node, total, depth, onDrill }: { node: TrendNode; total: number; depth: number; onDrill: NodeDrill }) {
+function TypeNode({ node, total, depth, onDrill, colors }: { node: TrendNode; total: number; depth: number; onDrill: NodeDrill; colors: Map<string, string> }) {
   const [expanded, setExpanded] = useState(false)
   const direct = node.path.endsWith('/')
   const children = [...node.children]
@@ -129,10 +161,10 @@ function TypeNode({ node, total, depth, onDrill }: { node: TrendNode; total: num
   const percentage = node.duration_seconds / total * 100
   const top = depth === 0
   const label = <>
-    {Array.from({ length: Math.min(depth, 4) }, (_, i) => <span key={i} aria-hidden className="flex w-[18px] shrink-0 justify-center self-stretch"><span className="w-px bg-outline-variant dark:bg-dark-outline-variant" /></span>)}
+    {Array.from({ length: Math.min(depth, 4) }, (_, i) => <span key={i} aria-hidden className="flex w-2 shrink-0 justify-center self-stretch sm:w-[18px]"><span className="w-px bg-outline-variant dark:bg-dark-outline-variant" /></span>)}
     <span aria-hidden className={`material-symbols-outlined w-[22px] shrink-0 text-[18px] ${muted}`}>{node.children.length ? expanded ? 'expand_more' : 'chevron_right' : ''}</span>
     <span className={`min-w-0 flex-1 truncate ${top ? 'text-[15px] font-medium' : 'text-sm'} ${direct ? `italic ${muted}` : ''}`}>{direct ? '(direct)' : node.name}</span>
-    <span aria-hidden className={shareColumn}><span className={`block ${top ? 'h-2' : 'h-[5px]'} overflow-hidden rounded-full bg-surface-container-low dark:bg-dark-surface-container`}><span className={`block h-full ${top ? 'bg-on-surface dark:bg-dark-on-surface' : 'bg-on-surface-variant dark:bg-dark-on-surface-variant'}`} style={{ width: `${percentage}%` }} /></span></span>
+    <span aria-hidden className={shareColumn}><span className={`block ${top ? 'h-2' : 'h-[5px]'} overflow-hidden rounded-full bg-surface-container-low dark:bg-dark-surface-container`}><span className="block h-full" style={{ width: `${percentage}%`, backgroundColor: colors.get(direct ? node.path.slice(0, -1) : node.path) ?? OTHER_SERIES_COLOR }} /></span></span>
   </>
   const totals = <>
     <span className={`${timeColumn} text-right ${top ? 'text-sm font-medium' : 'text-[13px]'}`}>{trendDuration(node.duration_seconds)}</span>
@@ -147,6 +179,6 @@ function TypeNode({ node, total, depth, onDrill }: { node: TrendNode; total: num
         {totals}
       </button> : <div className="flex shrink-0 items-center tabular-nums">{totals}</div>}
     </div>
-    {expanded && children.map(child => <TypeNode key={child.path} node={child} total={total} depth={depth + 1} onDrill={onDrill} />)}
+    {expanded && children.map(child => <TypeNode key={child.path} node={child} total={total} depth={depth + 1} onDrill={onDrill} colors={colors} />)}
   </>
 }

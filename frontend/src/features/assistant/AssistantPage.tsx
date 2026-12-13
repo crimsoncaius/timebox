@@ -11,9 +11,15 @@ import { ReviewCorrectionDialog } from './ReviewCorrectionDialog'
 import { ReviewDetailsDialog } from './ReviewDetailsDialog'
 import type { ReviewPage } from './reviewRows'
 import { TrackingReceipts, type OpenReceipt } from './TrackingReceipts'
-import './assistant.css'
 
 type ReviewView = 'needs-review' | 'all-changes' | 'reviewed-receipts'
+const main = 'w-full px-4 py-5 sm:px-8 lg:px-10'
+const page = 'assistant-page relative mx-auto max-w-5xl'
+const heading = 'min-w-0 break-words font-headline text-xl font-medium tracking-tight sm:text-2xl'
+const toolbar = 'flex flex-wrap items-center gap-x-4 gap-y-2'
+const segments = 'inline-flex min-w-0 flex-wrap items-center gap-1 rounded-lg bg-surface-container p-1'
+const segment = 'min-h-9 cursor-pointer rounded-md px-3 text-sm text-on-surface-variant hover:text-on-surface aria-[current=page]:bg-surface-container-lowest aria-pressed:bg-surface-container-lowest aria-[current=page]:text-on-surface aria-pressed:text-on-surface focus-visible:outline-2 focus-visible:outline-accent pointer-coarse:min-h-11'
+const control = 'inline-flex min-h-9 cursor-pointer items-center gap-1.5 rounded-lg border border-outline-variant bg-surface-container-lowest px-3 text-sm hover:bg-surface-container-low focus-visible:outline-2 focus-visible:outline-accent pointer-coarse:min-h-11'
 
 export function AssistantPage({ conversation }: { conversation?: ReactNode } = {}) {
   const [params, setParams] = useSearchParams()
@@ -27,19 +33,21 @@ export function AssistantPage({ conversation }: { conversation?: ReactNode } = {
     }
     setParams(next)
   }
-  return <Layout><section className="assistant-page">
-    <header><h1>Assistant</h1></header>
-    <nav aria-label="Assistant sections" className="assistant-tabs">
-      <button type="button" aria-current={!reviewing ? 'page' : undefined} onClick={() => select(false)}>Conversation</button>
-      <button type="button" aria-current={reviewing ? 'page' : undefined} onClick={() => select(true)}>Review</button>
-    </nav>
+  return <Layout mainClassName={main}><section className={page}>
+    <header className={`${toolbar} mb-4`}>
+      <h1 className={heading}>Assistant</h1>
+      <nav aria-label="Assistant sections" className={segments}>
+        <button type="button" className={segment} aria-current={!reviewing ? 'page' : undefined} onClick={() => select(false)}>Conversation</button>
+        <button type="button" className={segment} aria-current={reviewing ? 'page' : undefined} onClick={() => select(true)}>Review</button>
+      </nav>
+    </header>
     <div hidden={reviewing}>{conversation ?? <AssistantConversation getScreen={() => ({ page: 'assistant' })} />}</div>
     {reviewing && <ReviewHub />}
   </section></Layout>
 }
 
 export function ChangeHistoryPage({ plannerOnly }: { plannerOnly: boolean }) {
-  return <Layout><section className="assistant-page"><ReviewHub standalone plannerOnly={plannerOnly} /></section></Layout>
+  return <Layout mainClassName={main}><section className={page}><ReviewHub standalone plannerOnly={plannerOnly} /></section></Layout>
 }
 
 function ReviewHub({ standalone = false, plannerOnly = false }: { standalone?: boolean; plannerOnly?: boolean }) {
@@ -58,29 +66,28 @@ function ReviewHub({ standalone = false, plannerOnly = false }: { standalone?: b
     setParams(next)
   }
   return <section aria-labelledby="change-history-heading" className="assistant-review">
-    <div className="assistant-review-heading">
-      <div>
-        <div className="flex items-center gap-2">
-          <Heading id="change-history-heading">Change History</Heading>
-          {view === 'needs-review' && !plannerOnly ? <ContextualHelp title="Review activity">
-            <p>Correct anything that doesn’t look right.</p>
-            <p>Marking a change reviewed doesn’t undo it. It stays in All changes.</p>
-          </ContextualHelp> : <ContextualHelp title="Review changes">Marking a change reviewed doesn’t undo it. It stays in All changes.</ContextualHelp>}
-        </div>
-        {view === 'reviewed-receipts' && <p>Revisit reviewed tracking receipts and past commands.</p>}
+    <header className={toolbar}>
+      <div className="flex min-w-0 items-center gap-2">
+        <Heading id="change-history-heading" className={heading}>Change History</Heading>
+        {view === 'needs-review' && !plannerOnly ? <ContextualHelp title="Review activity">
+          <p>Correct anything that doesn’t look right.</p>
+          <p>Reviewed changes stay in All changes.</p>
+        </ContextualHelp> : <ContextualHelp title="Review changes">Reviewed changes stay in All changes.</ContextualHelp>}
       </div>
-      <button type="button" onClick={refresh}>Refresh</button>
-    </div>
-    <div className="assistant-review-toolbar">
-      <div className="assistant-filters" role="group" aria-label="Change History view">
-        <button type="button" aria-pressed={view === 'all-changes'} onClick={() => select('all-changes')}>All changes</button>
-        <button type="button" aria-pressed={view === 'needs-review'} onClick={() => select('needs-review')}>Needs review</button>
+      <div className={segments} role="group" aria-label="Change History view">
+        <button type="button" className={segment} aria-pressed={view === 'all-changes'} onClick={() => select('all-changes')}>All changes</button>
+        <button type="button" className={segment} aria-pressed={view === 'needs-review'} onClick={() => select('needs-review')}>Needs review</button>
       </div>
-      {!plannerOnly && view !== 'needs-review' && <button type="button" className="assistant-review-archive"
-        onClick={() => select(view === 'all-changes' ? 'reviewed-receipts' : 'all-changes')}>
-        {view === 'all-changes' ? 'Reviewed receipts' : 'Back to all changes'}
-      </button>}
-    </div>
+      <div className="flex flex-wrap items-center gap-2 sm:ml-auto">
+        {!plannerOnly && view !== 'needs-review' && <button type="button" className={control}
+          onClick={() => select(view === 'all-changes' ? 'reviewed-receipts' : 'all-changes')}>
+          {view === 'all-changes' ? 'Reviewed receipts' : 'Back to all changes'}
+        </button>}
+        <button type="button" className={control} aria-label="Refresh" title="Refresh" onClick={refresh}>
+          <span aria-hidden className="material-symbols-outlined text-lg">refresh</span>
+        </button>
+      </div>
+    </header>
     <ReviewContent key={view} view={view} refreshKey={refreshKey} onSaved={refresh} plannerOnly={plannerOnly} onReview={() => select('needs-review')} />
   </section>
 }

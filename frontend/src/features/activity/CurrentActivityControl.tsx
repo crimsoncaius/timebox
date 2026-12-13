@@ -2,7 +2,7 @@ import { useEffect, useState, useSyncExternalStore } from 'react'
 import { api, type ActualBlock, type BattleTask } from '../../lib/api'
 import { fetchJson } from '../../lib/api/client'
 import { blockIdentityText } from '../../lib/blockIdentity'
-import { formatRunningTime } from '../../lib/duration'
+import { formatBlockDuration, formatRunningTime } from '../../lib/duration'
 import { errorMessage } from '../../lib/errors'
 import { ActivityActualEditor } from './ActivityActualEditor'
 import { ActivitySwitchDialog } from './ActivitySwitchDialog'
@@ -15,19 +15,22 @@ type ActivityPanel = { view: 'summary' } | { view: 'details' | 'notes'; actual: 
 
 const actionClass = 'min-h-11 rounded-lg px-3 text-left font-medium hover:bg-surface-container dark:hover:bg-dark-surface-container-high'
 
-function RunningTime({ actual, repository }: { actual: ActualBlock; repository: ActivityRepository }) {
+function RunningTime({ actual, repository, compact = false }: { actual: ActualBlock; repository: ActivityRepository; compact?: boolean }) {
   const [now, setNow] = useState(repository.now)
   useEffect(() => {
     const timer = setInterval(() => setNow(repository.now()), 1000)
     return () => clearInterval(timer)
   }, [repository])
-  return <span className="shrink-0 tabular-nums">{formatRunningTime((now - Date.parse(actual.start_at)) / 1000, false)}</span>
+  const seconds = Math.max(0, Math.floor((now - Date.parse(actual.start_at)) / 1000))
+  const label = seconds < 60 ? `${seconds}s` : formatBlockDuration(seconds / 60)
+  return <span className="shrink-0 whitespace-nowrap tabular-nums">{compact ? label : formatRunningTime(seconds, false)}</span>
 }
 
 export function CurrentActivityControl({ repository = getActivityRepository() }: { repository?: ActivityRepository } = {}) {
   const { snapshot, offline, pending, busy: syncing, error } = useSyncExternalStore(repository.subscribe, repository.getSnapshot)
   const [panel, setPanel] = useState<ActivityPanel | null>(null)
   const [busy, setBusy] = useState(false)
+  const [stopError, setStopError] = useState('')
   useEffect(() => {
     if (!repository.getSnapshot().snapshot) void repository.refresh()
   }, [repository])
@@ -38,14 +41,29 @@ export function CurrentActivityControl({ repository = getActivityRepository() }:
   const close = () => { if (!busy) setPanel(null) }
   const back = () => setPanel({ view: 'summary' })
 
+  async function stop() {
+    if (!current || busy || syncing) return
+    setBusy(true)
+    setStopError('')
+    try {
+      const stopped = await repository.command('stop', undefined, undefined, false, undefined, { targetId: current.id })
+      if (!stopped) setStopError(repository.getSnapshot().error || 'Could not stop tracking. Check the current activity.')
+    } finally { setBusy(false) }
+  }
+
   return <>
-    {current && <button type="button" aria-label={`Current Activity: ${identity}`} aria-haspopup="dialog" aria-expanded={panel !== null} title={identity ?? undefined}
-      className="inline-flex min-h-11 min-w-0 max-w-[min(38vw,14rem)] items-center gap-2 rounded-full bg-done-tint px-3 text-xs font-medium text-done hover:bg-done-border focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent dark:bg-done-dark-tint dark:text-done-dark dark:hover:bg-done-dark-border"
+    {current && <div className="flex min-w-0 max-w-72 items-center rounded-full bg-done-tint text-done dark:bg-done-dark-tint dark:text-done-dark">
+      <button type="button" aria-label={`Current Activity: ${identity}`} aria-haspopup="dialog" aria-expanded={panel !== null} title={identity ?? undefined}
+      className="inline-flex min-h-11 min-w-0 items-center gap-1 rounded-l-full pl-2 text-xs font-medium hover:bg-done-border focus-visible:outline-2 focus-visible:outline-accent sm:min-h-9 sm:gap-2 sm:pl-3 dark:hover:bg-done-dark-border"
       onClick={back}>
-      <span className="size-2 shrink-0 rounded-full bg-current" aria-hidden="true" />
-      <span className="truncate">{identity}</span>
-      <span className="hidden sm:inline" aria-hidden="true"><RunningTime actual={current} repository={repository} /></span>
-    </button>}
+      <span className="hidden size-2 shrink-0 rounded-full bg-current sm:inline" aria-hidden="true" />
+      <span className="hidden truncate min-[420px]:inline">{identity}</span>
+      <RunningTime actual={current} repository={repository} compact />
+      </button>
+      <button type="button" disabled={syncing || busy} aria-label="Stop current activity now" title="Stop current activity now" onClick={() => void stop()}
+        className="grid size-11 shrink-0 place-items-center rounded-full hover:bg-done-border disabled:opacity-50 sm:size-9 dark:hover:bg-done-dark-border"><span className="size-3 rounded-xs bg-current" aria-hidden /></button>
+    </div>}
+    {stopError && <div role="alert" className="absolute top-full right-2 max-w-sm rounded-lg border border-outline-variant bg-surface p-3 text-sm shadow-lg">{stopError} <button className="underline" onClick={() => setStopError('')}>Dismiss</button></div>}
     {panel && <ActivitySwitchDialog open onClose={close} title={panel.view === 'details' ? 'Edit current activity' : panel.view === 'notes' ? 'Current activity notes' : 'Current Activity'}>
       {panel.view === 'summary' && (current ? (
         <div className="space-y-3">

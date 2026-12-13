@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session, joinedload
 
 from app.models.time_block import BlockLane, TimeBlock
 from app.schemas.trends import TrendNode, TrendsRead
+from app.services import planned_intervals
 
 
 def actual_segments(db: Session, start: dt.date, end: dt.date, timezone: str, now: dt.datetime):
@@ -40,6 +41,11 @@ def actual_segments(db: Session, start: dt.date, end: dt.date, timezone: str, no
 
 def report(db: Session, start: dt.date, end: dt.date, timezone: str, now: dt.datetime) -> TrendsRead:
     zone = ZoneInfo(timezone)
+    today = now.astimezone(zone).date()
+    planned_minutes: dict[dt.date, float] = defaultdict(float)
+    if start <= today:
+        for day, minutes in planned_intervals.daily_minutes(db, start, min(end, today), timezone):
+            planned_minutes[day] += minutes
     direct = defaultdict(lambda: defaultdict(float))
     for record, day, left, right in actual_segments(db, start, end, timezone, now):
         direct[record.task_type.name][day] += (right - left).total_seconds()
@@ -68,5 +74,6 @@ def report(db: Session, start: dt.date, end: dt.date, timezone: str, now: dt.dat
         for node in children:
             sort(node.children)
     sort(roots)
-    return TrendsRead(start=start, end=end, today=now.astimezone(zone).date(), timezone=timezone,
-                      captured_at=now, duration_seconds=sum(n.duration_seconds for n in roots), types=roots)
+    return TrendsRead(start=start, end=end, today=today, timezone=timezone, captured_at=now,
+                      duration_seconds=sum(n.duration_seconds for n in roots), types=roots,
+                      planned_minutes=planned_minutes)

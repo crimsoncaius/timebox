@@ -2,10 +2,8 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { MemoryRouter } from 'react-router-dom'
-import type { DayRead, TaskType, TimeBlock } from '../lib/api'
+import { api, type DayRead, type TaskType, type TimeBlock } from '../lib/api'
 import { TimeBlockInspectorContent } from './TimeBlockInspectorContent'
-
-// This suite covers the legacy form; ActivityActualEditor is tested separately.
 
 const taskTypes: TaskType[] = [
   { id: 1, name: 'work', created_at: '', updated_at: '' },
@@ -60,15 +58,15 @@ describe('TimeBlockInspectorContent', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('Connection lost')
     expect(screen.getByLabelText('Note')).toHaveValue('Keep this supporting note')
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Retry save' })))
-    expect(save).toHaveBeenLastCalledWith({ task_type_id: 1, name: null, note: 'Keep this supporting note' })
+    expect(save).toHaveBeenLastCalledWith({ note: 'Keep this supporting note' })
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 
-  it('shows read-only start and end as HH:MM', () => {
+  it('shows one editable range in whole minutes', () => {
     render(
       <MemoryRouter>
       <TimeBlockInspectorContent variant="sheet"
-        block={makeBlock()}
+        block={makeBlock({ start_at: '2026-06-01T08:30:42Z', end_at: '2026-06-01T10:00:42Z' })}
         draft={null}
         day={emptyDay}
         taskTypes={taskTypes}
@@ -79,9 +77,150 @@ describe('TimeBlockInspectorContent', () => {
       />
       </MemoryRouter>,
     )
-    expect(screen.getByText('08:30')).toBeInTheDocument()
-    expect(screen.getByText('10:00')).toBeInTheDocument()
-    expect(screen.queryByRole('spinbutton')).not.toBeInTheDocument()
+    expect(screen.getByLabelText('Start')).toHaveValue('08:30')
+    expect(screen.getByLabelText('End')).toHaveValue('10:00')
+    expect(screen.getByText('1h 30m')).toBeInTheDocument()
+    expect(screen.queryByText(/:42/)).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Save times' })).not.toBeInTheDocument()
+  })
+
+  it('saves on Enter once, keeps the pending edit through a layout change, and undoes the saved range', async () => {
+    const original = makeBlock()
+    const edited = makeBlock({ end_minute: 601 })
+    const getDay = vi.spyOn(api, 'getDay').mockResolvedValue({ ...emptyDay, time_blocks: [edited] })
+    let finish!: () => void
+    const onSave = vi.fn().mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve }))
+      .mockResolvedValue(undefined)
+    const onBusyChange = vi.fn()
+    const onDirtyChange = vi.fn()
+    const props = { draft: null, day: emptyDay, taskTypes, onClose: vi.fn(), onSave, onBusyChange, onDirtyChange,
+      onDelete: vi.fn(), onCreateTaskTypePath: noopCreate }
+    const view = render(<TimeBlockInspectorContent block={original} variant="rail" {...props} />)
+    const end = screen.getByLabelText('End')
+    fireEvent.change(end, { target: { value: '10:01' } })
+    expect(onDirtyChange).toHaveBeenLastCalledWith(true)
+    fireEvent.keyDown(end, { key: 'Enter' })
+    fireEvent.blur(end)
+    expect(onSave).toHaveBeenCalledExactlyOnceWith({ start_minute: 510, end_minute: 601 })
+    expect(onBusyChange).toHaveBeenLastCalledWith(true)
+    expect(screen.getByRole('button', { name: 'Close' })).toBeDisabled()
+
+    view.rerender(<TimeBlockInspectorContent block={edited} variant="sheet" {...props} />)
+    expect(screen.getByLabelText('End')).toBe(end)
+    expect(end).toHaveValue('10:01')
+    await act(async () => finish())
+    expect(onBusyChange).toHaveBeenLastCalledWith(false)
+    expect(onDirtyChange).toHaveBeenLastCalledWith(false)
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Undo' })))
+    expect(getDay).toHaveBeenCalledWith(emptyDay.date)
+    expect(onSave).toHaveBeenNthCalledWith(2, { start_minute: 510, end_minute: 600 })
+    view.rerender(<TimeBlockInspectorContent block={original} variant="sheet" {...props} />)
+    expect(end).toHaveValue('10:00')
+    expect(screen.queryByRole('button', { name: 'Undo' })).not.toBeInTheDocument()
+  })
+
+  it('keeps an invalid range for correction, then saves a one-minute interval on blur with retry', async () => {
+    const onSave = vi.fn().mockRejectedValueOnce(new Error('Block overlaps another block')).mockResolvedValue(undefined)
+    const props = { draft: null, day: emptyDay, taskTypes, onClose: vi.fn(), onSave,
+      onDelete: vi.fn(), onCreateTaskTypePath: noopCreate }
+    const view = render(<TimeBlockInspectorContent block={makeBlock()} variant="rail" {...props} />)
+    const start = screen.getByLabelText('Start')
+    const end = screen.getByLabelText('End')
+    fireEvent.change(start, { target: { value: '09:59' } })
+    fireEvent.blur(start, { relatedTarget: end })
+    expect(onSave).not.toHaveBeenCalled()
+    fireEvent.change(end, { target: { value: '09:58' } })
+    fireEvent.blur(end)
+    expect(onSave).not.toHaveBeenCalled()
+    expect(screen.getByRole('alert')).toHaveTextContent('end after the start')
+    fireEvent.change(end, { target: { value: '10:00' } })
+    fireEvent.blur(end)
+    expect(await screen.findByRole('alert')).toHaveTextContent('overlaps')
+    expect(start).toHaveValue('09:59')
+    expect(end).toHaveValue('10:00')
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Retry times' })))
+    expect(onSave).toHaveBeenCalledTimes(2)
+    expect(onSave).toHaveBeenLastCalledWith({ start_minute: 599, end_minute: 600 })
+    view.rerender(<TimeBlockInspectorContent block={makeBlock({ start_minute: 599 })} variant="rail" {...props} />)
+    expect(screen.getByText('1m')).toBeInTheDocument()
+  })
+
+  it('preserves a time draft through a conflicting refresh and requires re-editing the latest range', () => {
+    const onSave = vi.fn()
+    const props = { variant: 'rail' as const, draft: null, day: emptyDay, taskTypes, onClose: vi.fn(), onSave,
+      onDelete: vi.fn(), onCreateTaskTypePath: noopCreate }
+    const view = render(<TimeBlockInspectorContent block={makeBlock()} {...props} />)
+    const end = screen.getByLabelText('End')
+    fireEvent.change(end, { target: { value: '10:05' } })
+    view.rerender(<TimeBlockInspectorContent block={makeBlock({ start_minute: 525 })} {...props} />)
+    fireEvent.keyDown(end, { key: 'Enter' })
+    expect(onSave).not.toHaveBeenCalled()
+    expect(end).toHaveValue('10:05')
+    expect(screen.getByRole('alert')).toHaveTextContent('The saved times changed')
+    fireEvent.click(screen.getByRole('button', { name: 'Use saved times' }))
+    expect(screen.getByLabelText('Start')).toHaveValue('08:45')
+    expect(end).toHaveValue('10:00')
+  })
+
+  it('checks the server before Undo and leaves a newer saved interval in place', async () => {
+    const latest = makeBlock({ start_minute: 525, end_minute: 604 })
+    vi.spyOn(api, 'getDay').mockResolvedValue({ ...emptyDay, time_blocks: [latest] })
+    const onSave = vi.fn().mockResolvedValue(undefined)
+    const props = { variant: 'rail' as const, draft: null, day: emptyDay, taskTypes, onClose: vi.fn(), onSave,
+      onDelete: vi.fn(), onCreateTaskTypePath: noopCreate }
+    const view = render(<TimeBlockInspectorContent block={makeBlock()} {...props} />)
+    fireEvent.change(screen.getByLabelText('End'), { target: { value: '10:04' } })
+    await act(async () => fireEvent.blur(screen.getByLabelText('End')))
+    view.rerender(<TimeBlockInspectorContent block={makeBlock({ end_minute: 604 })} {...props} />)
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Undo' })))
+    expect(screen.getByRole('alert')).toHaveTextContent('The saved times changed')
+    expect(onSave).toHaveBeenCalledExactlyOnceWith({ start_minute: 510, end_minute: 604 })
+  })
+
+  it('withholds Undo when the previous time cannot be restored by a minute patch', async () => {
+    const original = makeBlock({ end_at: '2026-06-01T10:00:42Z', start_at: '2026-06-01T08:30:00Z' })
+    const onSave = vi.fn().mockResolvedValue(undefined)
+    const props = { variant: 'rail' as const, draft: null, day: emptyDay, taskTypes, onClose: vi.fn(), onSave,
+      onDelete: vi.fn(), onCreateTaskTypePath: noopCreate }
+    const view = render(<TimeBlockInspectorContent block={original} {...props} />)
+    fireEvent.change(screen.getByLabelText('End'), { target: { value: '10:05' } })
+    await act(async () => fireEvent.blur(screen.getByLabelText('End')))
+    view.rerender(<TimeBlockInspectorContent block={{ ...original, end_at: '2026-06-01T10:05:00Z', end_minute: 605 }} {...props} />)
+    expect(onSave).toHaveBeenCalledExactlyOnceWith({ start_minute: 510, end_minute: 605 })
+    expect(screen.queryByRole('button', { name: 'Undo' })).not.toBeInTheDocument()
+  })
+
+  it('waits for a metadata write before starting a time write', async () => {
+    let finish!: () => void
+    const onSave = vi.fn().mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve }))
+      .mockResolvedValue(undefined)
+    render(<TimeBlockInspectorContent block={makeBlock()} variant="rail" draft={null} day={emptyDay} taskTypes={taskTypes}
+      onClose={vi.fn()} onSave={onSave} onDelete={vi.fn()} onCreateTaskTypePath={noopCreate} />)
+    const note = screen.getByLabelText('Note')
+    fireEvent.change(note, { target: { value: 'Meeting follow-up' } })
+    fireEvent.blur(note)
+    const end = screen.getByLabelText('End')
+    fireEvent.change(end, { target: { value: '10:15' } })
+    fireEvent.blur(end)
+    expect(onSave).toHaveBeenCalledExactlyOnceWith({ note: 'Meeting follow-up' })
+    await act(async () => finish())
+    expect(onSave).toHaveBeenCalledTimes(2)
+    expect(onSave).toHaveBeenLastCalledWith({ start_minute: 510, end_minute: 615 })
+  })
+
+  it('offers a primary Start tracking action and disables it for the running block', async () => {
+    const onStartTracking = vi.fn().mockResolvedValue(undefined)
+    const props = { block: makeBlock(), variant: 'rail' as const, draft: null, day: emptyDay, taskTypes, onClose: vi.fn(),
+      onSave: vi.fn(), onDelete: vi.fn(), onCreateTaskTypePath: noopCreate, onStartTracking }
+    const view = render(<TimeBlockInspectorContent {...props} />)
+    const start = screen.getByRole('button', { name: 'Start tracking' })
+    await act(async () => {
+      fireEvent.click(start)
+      fireEvent.click(start)
+    })
+    expect(onStartTracking).toHaveBeenCalledTimes(1)
+    view.rerender(<TimeBlockInspectorContent {...props} tracking />)
+    expect(screen.getByRole('button', { name: 'Tracking this block' })).toBeDisabled()
   })
 
   describe.each(['rail', 'sheet'] as const)('%s field synchronization', (variant) => {

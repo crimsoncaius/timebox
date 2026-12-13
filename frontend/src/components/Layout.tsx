@@ -1,12 +1,13 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link, NavLink, useLocation } from 'react-router-dom'
 import { getActivityRepository } from '../features/activity/activityRepository'
 import { CurrentActivityControl } from '../features/activity/CurrentActivityControl'
-import { QuickTrackingControl } from '../features/activity/QuickTrackingControl'
+import { CommandBar } from '../features/activity/CommandBar'
 import { api } from '../lib/api'
 import { plannerKey } from '../lib/plannerSession'
 import { calendarIsoDateInTimeZone } from '../lib/time'
 import { ThemeToggle } from './ThemeToggle'
+import { NavigationRail } from './NavigationRail'
 
 const destinations = [
   { label: 'Day', icon: 'calendar_today', to: '/' },
@@ -23,6 +24,7 @@ const destinations = [
 type Destination = typeof destinations[number]
 const defaultShortcuts = destinations.filter(item => ['/', '/history', '/battle-plan', '/assistant'].includes(item.to))
 const shortcutKey = 'timebox.shortcuts.v1'
+const railKey = 'timebox.rail.collapsed'
 const iconButton = 'inline-grid size-11 shrink-0 place-items-center rounded-full hover:bg-surface-container-low dark:hover:bg-dark-surface-container-high disabled:opacity-30'
 
 function readShortcuts() {
@@ -82,7 +84,25 @@ export function Layout({ children, mainClassName }: { children: ReactNode; mainC
   const [today, setToday] = useState<string | null>(null)
   const [shortcuts, setShortcuts] = useState(readShortcuts)
   const [editing, setEditing] = useState(false)
+  const [rail, setRail] = useState<HTMLDivElement | null>(null)
+  const [collapsed, setCollapsed] = useState(() => {
+    try { return localStorage.getItem(plannerKey(railKey)) === 'true' } catch { return false }
+  })
   const menu = useRef<HTMLDialogElement>(null)
+  useEffect(() => {
+    try { localStorage.setItem(plannerKey(railKey), String(collapsed)) } catch { return }
+  }, [collapsed])
+  useEffect(() => {
+    function toggleRail(event: KeyboardEvent) {
+      if (event.key !== '[' || event.defaultPrevented || event.repeat || event.isComposing || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
+      if (!window.matchMedia?.('(min-width: 1024px)').matches || menu.current?.closest('[inert]') || document.querySelector('dialog[open]')) return
+      if (event.target instanceof HTMLElement && (event.target.isContentEditable || event.target.closest('input, textarea, select, [role="textbox"]'))) return
+      event.preventDefault()
+      setCollapsed(value => !value)
+    }
+    window.addEventListener('keydown', toggleRail)
+    return () => window.removeEventListener('keydown', toggleRail)
+  }, [])
   useEffect(() => {
     const repository = getActivityRepository()
     void api.health().then(health => setToday(health.today)).catch(() => setToday(null))
@@ -93,44 +113,56 @@ export function Layout({ children, mainClassName }: { children: ReactNode; mainC
   }, [])
   const subview = `${pathname}?view=${new URLSearchParams(search).get('view')}`
   const selected = pathname.startsWith('/day/') ? '/' : destinations.find(item => item.to === subview)?.to ?? pathname
-  function link(item: Destination, mobile = false) {
+  const href = (item: Destination) => item.to === '/' && today ? `/day/${today}` : item.to
+  function link(item: Destination, mobile = false, compact = false) {
     const active = selected === item.to
-    return <Link key={item.to} to={item.to === '/' && today ? `/day/${today}` : item.to}
+    const shape = mobile ? 'grow flex-col justify-center gap-0.5 px-3 text-[10px] whitespace-nowrap' : compact ? 'justify-center' : 'gap-3 px-3 text-sm lg:min-h-9'
+    return <Link key={item.to} to={href(item)} title={compact ? item.label : undefined}
       aria-label={mobile ? `${item.label} mobile navigation` : item.label} aria-current={active ? 'page' : undefined}
       onClick={() => menu.current?.close()}
-      className={`flex min-h-11 items-center rounded-xl font-headline ${mobile ? 'grow flex-col justify-center gap-0.5 px-3 text-[10px] whitespace-nowrap' : 'gap-3 px-3 tracking-tight'} ${active ? 'bg-surface-container-low font-medium dark:bg-dark-surface-container-high' : 'text-on-surface-variant hover:bg-surface-container-low dark:text-dark-on-surface-variant dark:hover:bg-dark-surface-container-high'}`}>
-      <Icon name={item.icon} />{item.label}
+      className={`flex min-h-11 items-center rounded-lg font-headline ${shape} ${active ? 'bg-accent/10 font-semibold text-accent dark:text-accent-dark' : 'text-on-surface-variant hover:bg-surface-container-low dark:hover:bg-dark-surface-container-high'}`}>
+      <Icon name={item.icon} />{!compact && item.label}
     </Link>
   }
-  const directory = <nav aria-label="Pages" className="flex flex-col gap-1">
-    {shortcuts.map(item => link(item))}
-    {shortcuts.length > 0 && <hr className="my-2 border-outline-variant/50 dark:border-dark-outline-variant" />}
-    {destinations.filter(item => !shortcuts.includes(item)).map(item => link(item))}
-    <button className="mt-3 flex min-h-11 items-center gap-3 px-3 text-sm hover:underline" onClick={() => { menu.current?.close(); setEditing(true) }}><Icon name="tune" />Edit shortcuts</button>
-  </nav>
+  function directory(desktop: boolean) {
+    const compact = desktop && collapsed
+    const nested = desktop && !compact && (pathname === '/battle-plan' || pathname === '/task-types')
+    const pages = [...shortcuts, ...destinations.filter(item => !shortcuts.includes(item))]
+    return <nav aria-label="Pages" className="flex flex-col gap-0.5">
+      {pages.map((item, index) => <Fragment key={item.to}>
+        {index > 0 && index === shortcuts.length && <hr className="my-2 border-outline-variant/50" />}
+        {!(nested && (item.to === '/task-types' || item.to === '/battle-plan?view=recurring')) && link(item, false, compact)}
+        {desktop && item.to === '/battle-plan' && <div ref={setRail} hidden={compact} className="ml-5 border-l border-outline-variant/50 pl-1 empty:hidden" />}
+      </Fragment>)}
+      <button aria-label="Edit shortcuts" title="Edit shortcuts" className={`mt-2 flex min-h-11 items-center gap-3 text-sm text-on-surface-variant hover:underline ${compact ? 'justify-center' : 'px-3'}`} onClick={() => { menu.current?.close(); setEditing(true) }}><Icon name="tune" />{!compact && 'Edit shortcuts'}</button>
+    </nav>
+  }
+  const toggleLabel = collapsed ? 'Expand navigation' : 'Collapse navigation'
   return <div className="min-h-screen bg-surface font-body text-on-surface selection:bg-primary-container selection:text-on-primary-container dark:bg-dark-background dark:text-dark-on-surface">
-    <aside className="fixed top-0 left-0 z-60 hidden h-screen w-64 overflow-y-auto bg-surface px-6 py-8 dark:bg-dark-background lg:block">
-      <h1 className="mb-8 px-3 font-headline text-lg font-medium tracking-widest uppercase">Timebox</h1>
-      {directory}
+    <aside className={`fixed inset-y-0 left-0 z-60 hidden overflow-y-auto border-r border-outline-variant/40 bg-surface pb-4 lg:block ${collapsed ? 'w-14 px-1' : 'w-[232px] px-2'}`}>
+      <div className={`sticky top-0 z-20 mb-2 flex h-(--app-header-height) items-center bg-surface ${collapsed ? 'justify-center' : 'justify-between pl-3'}`}>
+        {!collapsed && <span className="font-headline text-lg font-bold tracking-tight">Timebox</span>}
+        <button className={iconButton} aria-label={toggleLabel} aria-expanded={!collapsed} aria-keyshortcuts="[" title={`${toggleLabel} ([)`} onClick={() => setCollapsed(!collapsed)}><Icon name={collapsed ? 'left_panel_open' : 'left_panel_close'} /></button>
+      </div>
+      {directory(true)}
     </aside>
     <dialog ref={menu} aria-label="Navigation" className="m-auto max-h-[90dvh] w-80 rounded-2xl bg-surface p-4 text-on-surface backdrop:bg-black/50 dark:bg-dark-background dark:text-dark-on-surface">
       <div className="flex items-center justify-between pl-3">Timebox<button aria-label="Close navigation" className={iconButton} onClick={() => menu.current?.close()}><Icon name="close" /></button></div>
-      {directory}
+      {directory(false)}
     </dialog>
     {editing && <ShortcutEditor shortcuts={shortcuts} save={setShortcuts} close={() => setEditing(false)} />}
-    <div className="min-h-screen pb-20 lg:ml-64 lg:pb-0">
-      <header data-app-header className="sticky top-0 z-50 flex h-20 w-full items-center bg-surface px-2 dark:bg-dark-background sm:gap-2 sm:px-8 lg:h-24 lg:px-12">
+    <div className={`min-h-screen pb-20 lg:pb-0 ${collapsed ? 'lg:ml-14' : 'lg:ml-[232px]'}`}>
+      <header data-app-header className="sticky top-0 z-50 flex h-(--app-header-height) w-full items-center border-b border-outline-variant/40 bg-surface px-1 sm:gap-2 sm:px-4 lg:px-6">
         <button aria-label="Open navigation" className={`${iconButton} lg:hidden`} onClick={() => menu.current?.showModal()}><Icon name="menu" /></button>
-        <span className="mr-auto hidden font-headline text-xl font-light tracking-tighter sm:inline lg:hidden">Timebox</span>
+        <CommandBar pages={[...destinations.map(item => ({ ...item, to: href(item) })), { label: 'Settings', icon: 'settings', to: '/settings' }]} />
         <CurrentActivityControl />
-        <div className="ml-auto flex shrink-0 items-center sm:gap-2">
-          <QuickTrackingControl />
-          <button className={iconButton} aria-label="Ask Assistant" title="Ask Assistant (Ctrl/⌘ K)" onClick={() => window.dispatchEvent(new Event('timebox:assistant-open'))}><Icon name="auto_awesome" /></button>
-          <NavLink to="/settings" aria-label="Settings" className="flex min-h-11 min-w-11 items-center justify-center gap-2 rounded-full text-sm hover:bg-surface-container-low sm:px-3 dark:hover:bg-dark-surface-container"><Icon name="settings" /><span className="hidden sm:inline">Settings</span></NavLink>
+        <div className="flex shrink-0 items-center">
+          <button className={`${iconButton} max-[359px]:hidden`} aria-label="Ask Assistant" title="Ask Assistant (Ctrl/⌘ Shift K)" onClick={() => window.dispatchEvent(new Event('timebox:assistant-open'))}><Icon name="auto_awesome" /></button>
+          <NavLink to="/settings" aria-label="Settings" title="Settings" className={iconButton}><Icon name="settings" /></NavLink>
           <ThemeToggle />
         </div>
       </header>
-      <main className={mainClassName ?? 'w-full max-w-7xl px-4 py-12 sm:px-8 lg:px-12'}>{children}</main>
+      <main className={mainClassName ?? 'w-full max-w-7xl px-4 py-6 sm:px-6'}><NavigationRail.Provider value={rail}>{children}</NavigationRail.Provider></main>
     </div>
     {shortcuts.length > 0 && <nav aria-label="Shortcuts" className="fixed inset-x-0 bottom-0 z-70 flex overflow-x-auto border-t border-outline-variant/20 bg-surface/95 p-2 backdrop-blur-xl dark:border-dark-outline-variant dark:bg-dark-background/95 lg:hidden">
       {shortcuts.map(item => link(item, true))}

@@ -29,11 +29,11 @@ export function TaskTypeFilterMenu({ taskTypes, tasks, selected, onChange }: {
   const toggle = (key: string) => onChange(toggleTaskTypeFilter(selected, key, types))
 
   return (
-    <details className="relative">
+    <details>
       <summary className="cursor-pointer list-none rounded-full bg-surface-container-lowest px-3 py-2 text-xs dark:bg-dark-surface-container">
         Task types{selected.length ? ` · ${selected.length}` : ''}
       </summary>
-      <div className="absolute left-0 top-11 z-40 w-80 rounded-2xl bg-surface-container-lowest p-3 shadow-xl dark:bg-dark-surface-container-high">
+      <div className="mt-2 rounded-lg border border-outline-variant/50 p-2">
         {chosen.length || selected.includes('unset') ? (
           <div className="mb-2 flex flex-wrap gap-1.5" aria-label="Chosen task types">
             {chosen.map((type) => {

@@ -19,28 +19,23 @@ export function SettingsSection({ id, title, scope, description, children }: {
 }) {
   return (
     <section
-      className="overflow-hidden rounded-2xl bg-surface-container-low/70 dark:bg-dark-surface-container/35"
+      id={id}
+      className="scroll-mt-[4.5rem]"
       aria-labelledby={`${id}-heading`}
+      tabIndex={-1}
     >
-      <header className="flex items-start justify-between gap-4 px-5 pb-3 pt-5">
-        <div className="min-w-0">
-          <h2
-            id={`${id}-heading`}
-            className="font-headline text-lg font-light tracking-tight text-on-surface dark:text-dark-on-surface"
-          >
-            {title}
-          </h2>
-          {description && (
-            <p className="mt-1 max-w-lg text-sm leading-relaxed text-on-surface-variant dark:text-dark-on-surface-variant">
-              {description}
-            </p>
-          )}
-        </div>
-        <span className="mt-1 shrink-0 rounded-full border border-outline-variant/25 px-2.5 py-1 font-label text-[10px] font-medium uppercase tracking-[0.16em] text-on-surface-variant dark:border-dark-outline-variant dark:text-dark-on-surface-variant">
+      <header className="mb-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+        <h2 id={`${id}-heading`} className="font-headline text-xl font-medium tracking-tight">
+          {title}
+        </h2>
+        <span className="rounded-md bg-surface-container-low px-2 py-1 text-xs text-on-surface-variant dark:bg-dark-surface-container">
           {scope === 'shared' ? 'All devices' : 'This device'}
         </span>
       </header>
-      <div className="space-y-2 px-3 pb-3">{children}</div>
+      {description && <p className="mb-3 max-w-prose text-sm leading-relaxed text-on-surface-variant">{description}</p>}
+      <div className="divide-y divide-outline-variant/25 rounded-lg border border-outline-variant/25 bg-surface-container-lowest dark:divide-dark-outline-variant dark:border-dark-outline-variant dark:bg-dark-surface-container-low [&>form]:p-3.5 [&>section]:m-0 [&>section]:p-3.5">
+        {children}
+      </div>
     </section>
   )
 }
@@ -58,12 +53,12 @@ export function SettingsRow({ label, htmlFor, description, disabled, footer, chi
   return (
     <div
       className={[
-        'rounded-xl bg-surface-container-lowest/55 px-4 py-4 transition-opacity dark:bg-dark-surface-container-low/60',
+        'px-3.5 py-2.5 transition-opacity',
         disabled && 'opacity-50',
       ].filter(Boolean).join(' ')}
     >
-      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
-        <div className="min-w-[10rem] flex-1">
+      <div className="flex min-h-10 flex-wrap items-center justify-between gap-x-4 gap-y-2">
+        <div className="min-w-0 flex-[1_1_9rem]">
           {htmlFor ? <label htmlFor={htmlFor} className={labelClassName}>{label}</label> : <p className={labelClassName}>{label}</p>}
           {description && (
             <p className="mt-0.5 text-sm leading-relaxed text-on-surface-variant dark:text-dark-on-surface-variant">{description}</p>
@@ -83,7 +78,7 @@ export function SettingsToggle({ checked, onChange, label, disabled }: {
   disabled?: boolean
 }) {
   return (
-    <label className="relative inline-flex shrink-0 cursor-pointer items-center has-[:disabled]:cursor-not-allowed">
+    <label className="relative inline-flex min-h-11 shrink-0 cursor-pointer items-center has-[:disabled]:cursor-not-allowed has-[:disabled]:opacity-50">
       <input
         type="checkbox"
         className="peer sr-only"
@@ -93,11 +88,11 @@ export function SettingsToggle({ checked, onChange, label, disabled }: {
         aria-label={label}
       />
       <span
-        className="block h-7 w-12 rounded-full border border-outline-variant/15 bg-outline-variant/25 transition-colors peer-focus-visible:ring-1 peer-focus-visible:ring-primary/30 peer-checked:border-tertiary/50 peer-checked:bg-tertiary dark:border-dark-outline-variant dark:bg-dark-surface-container-high dark:peer-checked:bg-tertiary"
+        className="block h-6 w-10 rounded-full border border-outline bg-surface-container-high transition-colors peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-accent peer-checked:border-accent peer-checked:bg-accent dark:border-dark-outline dark:peer-checked:border-accent-dark dark:peer-checked:bg-accent-dark"
         aria-hidden
       />
       <span
-        className="pointer-events-none absolute left-0.5 top-0.5 z-10 h-6 w-6 rounded-full bg-surface-container-lowest shadow-[0_0_24px_rgba(45,52,53,0.04)] transition-transform peer-checked:translate-x-5 dark:bg-dark-on-surface"
+        className="pointer-events-none absolute left-1 size-4 rounded-full bg-outline transition-transform peer-checked:translate-x-4 peer-checked:bg-on-accent motion-reduce:transition-none dark:bg-dark-on-surface-variant dark:peer-checked:bg-on-accent-dark"
         aria-hidden
       />
     </label>

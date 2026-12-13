@@ -126,6 +126,32 @@ describe('HabitsPage', () => {
     expect(await screen.findByRole('button', { name: /Stretch.*Met/ })).toHaveAttribute('aria-pressed', 'true')
   })
 
+  it('shows checklist progress and counts fully done groups once even when collapsed', async () => {
+    const completed = { ...missed, date: monday, state: 'met' } satisfies HabitDay
+    const tuesday = '2026-12-08'
+    mockApi(() => week(monday, [{
+      ...routine,
+      tracked: false,
+      items: [
+        { item_id: 80, title: 'Stretch', days: [completed, { ...completed, date: tuesday }], total: routine.total },
+        { item_id: 81, title: 'Walk', days: [{ ...missed, date: monday }, { ...completed, date: tuesday }], total: routine.total },
+        { item_id: 82, title: 'Cycle', days: [{ ...missed, date: monday, state: 'excused', tickable: false }], total: routine.total },
+      ],
+    }]))
+
+    const user = showPage()
+    const group = await screen.findByRole('row', { name: /Morning routine.*3 items/ })
+    expect(within(group).getByText('1 of 2 checklist items done')).toBeInTheDocument()
+    expect(within(group).getByText('2 of 2 checklist items done')).toBeInTheDocument()
+    const footer = screen.getByRole('row', { name: /Done per day/ })
+    expect(within(footer).getAllByRole('cell').slice(0, 2).map(cell => cell.textContent)).toEqual(['0', '1'])
+
+    await user.click(within(group).getByRole('button', { name: '3 items' }))
+    expect(screen.queryByRole('row', { name: /Stretch/ })).not.toBeInTheDocument()
+    expect(within(group).getByText('1 of 2 checklist items done')).toBeInTheDocument()
+    expect(within(footer).getAllByRole('cell')[1]).toHaveTextContent('1')
+  })
+
   it('adds quota sessions beyond target and preserves the confirmed count after a failed write', async () => {
     let count = 3
     let rejected = false

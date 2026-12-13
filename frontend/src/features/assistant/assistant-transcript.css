@@ -1,6 +1,257 @@
+.assistant-conversation {
+  max-width: 46rem;
+  margin-inline: auto;
+}
+
 .assistant-conversation-actions {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+@media (min-width: 56rem) {
+  section.assistant-page .assistant-conversation-actions {
+    position: absolute;
+    inset: 0 0 auto auto;
+    margin: 0;
+  }
+}
+
+.assistant-conversation-actions button,
+.assistant-dialog > button,
+.assistant-dialog footer button,
+.assistant-overlay-header :is(a, button) {
+  display: inline-flex;
+  min-height: 36px;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border: 1px solid var(--color-outline-variant);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-container-lowest);
+  font-size: .875rem;
+  cursor: pointer;
+}
+
+.assistant-conversation-actions button:hover:not(:disabled),
+.assistant-dialog footer button:hover:not(:disabled),
+.assistant-overlay-header :is(a, button):hover {
+  background: var(--color-surface-container-low);
+}
+
+.assistant-conversation-actions .material-symbols-outlined,
+.assistant-composer .material-symbols-outlined,
+.assistant-starters .material-symbols-outlined {
+  font-size: 18px;
+}
+
+.assistant-conversation-start :is(.assistant-intro, .assistant-composer, .assistant-starters) {
+  max-width: 29rem;
+  margin-inline: auto;
+}
+
+.assistant-intro {
+  padding-top: clamp(12px, 3vw, 32px);
+}
+
+.assistant-intro h2, .assistant-overlay-header h2, .assistant-dialog h2 {
+  font-family: var(--font-headline);
+  font-size: 1.375rem;
+  font-weight: 500;
+  letter-spacing: -.025em;
+  line-height: 1.25;
+}
+
+.assistant-intro p {
+  margin-top: 6px;
+  font-size: .875rem;
+  color: var(--color-on-surface-variant);
+}
+
+.assistant-exchange {
+  padding-block: 12px;
+}
+
+.assistant-question {
+  width: fit-content;
+  max-width: 85%;
+  margin-inline-start: auto;
+  padding: 10px 14px;
+  border-radius: var(--radius-lg);
+  background: var(--color-surface-container);
+  overflow-wrap: anywhere;
+}
+
+.assistant-composer {
+  display: flex;
+  gap: 8px;
+  margin-block: 16px 0;
+  padding: 6px;
+  border: 1px solid var(--color-outline-variant);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface-container-lowest);
+}
+
+.assistant-composer:focus-within {
+  border-color: var(--color-accent);
+}
+
+.assistant-composer input {
+  flex: 1;
+  min-width: 0;
+  padding-inline: 8px;
+  font-size: 1rem;
+}
+
+.assistant-composer input:focus {
+  outline: none;
+}
+
+.assistant-composer input::placeholder {
+  color: var(--color-on-surface-variant);
+}
+
+.assistant-composer button,
+.assistant-dialog footer button:last-child {
+  display: inline-flex;
+  min-height: 36px;
+  align-items: center;
+  gap: 6px;
+  padding-inline: 10px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  font-size: .875rem;
+  font-weight: 550;
+  background: var(--color-accent);
+  color: var(--color-on-accent);
+}
+
+.dark :is(.assistant-composer button, .assistant-dialog footer button:last-child) {
+  color: var(--color-on-accent-dark);
+}
+
+.assistant-composer button:hover:not(:disabled),
+.assistant-dialog footer button:last-child:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--color-accent), var(--color-on-accent) 12%);
+}
+
+.assistant-conversation button:disabled,
+.assistant-dialog button:disabled {
+  opacity: .5;
+  cursor: default;
+}
+
+.assistant-exchange button,
+.assistant-proposal button {
+  min-height: 36px;
+  padding: 6px 10px;
+  border-radius: var(--radius-md);
+  font-size: .875rem;
+}
+
+.assistant-exchange button:hover:not(:disabled),
+.assistant-proposal button:hover:not(:disabled) {
+  filter: brightness(.92);
+  cursor: pointer;
+}
+
+.assistant-starters {
+  display: grid;
+  gap: 6px;
+  margin-top: 12px;
+}
+
+.assistant-starters button {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  width: 100%;
+  min-height: 44px;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-outline-variant);
+  background: var(--color-surface-container-lowest);
+  text-align: start;
+  font-size: .875rem;
+}
+
+.assistant-starters button:hover:not(:disabled) {
+  border-color: var(--color-accent);
+  background: var(--color-surface-container-low);
+}
+
+.assistant-starters .material-symbols-outlined { color: var(--color-accent); }
+.assistant-starters small {
+  color: var(--color-on-surface-variant);
+  font-size: .75rem;
+}
+
+.assistant-composer button:not(:disabled),
+.assistant-starters button:not(:disabled) { cursor: pointer; }
+
+.assistant-conversation :is(button, a, summary):focus-visible,
+.assistant-dialog :focus-visible,
+.assistant-overlay-header :is(a, button):focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+.assistant-dialog, .assistant-overlay {
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  max-height: calc(100dvh - 2rem);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: clamp(16px, 4vw, 24px);
+  border-radius: var(--radius-xl);
+  background: var(--color-surface-container-lowest);
+  color: var(--color-on-surface);
+  box-shadow: 0 12px 40px rgb(0 0 0 / .14);
+}
+
+.assistant-dialog { width: min(30rem, calc(100% - 2rem)); }
+.assistant-overlay { width: min(42rem, calc(100% - 2rem)); }
+.assistant-dialog::backdrop, .assistant-overlay::backdrop { background: rgb(0 0 0 / .36); }
+
+.assistant-overlay-header,
+.assistant-overlay-header > div,
+.assistant-dialog footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.assistant-overlay-header { justify-content: space-between; margin-bottom: 14px; }
+.assistant-overlay .assistant-intro { padding-top: 6px; }
+.assistant-dialog p { margin-block: 8px; font-size: .875rem; color: var(--color-on-surface-variant); }
+.assistant-dialog p[role=alert] { color: var(--color-error); }
+.dark .assistant-dialog p[role=alert] { color: var(--color-error-container); }
+.assistant-dialog label { display: block; margin-block: 14px; font-size: .875rem; }
+.assistant-dialog label > :is(input, select) {
+  display: block;
+  width: 100%;
+  margin-top: 5px;
+  padding: 8px;
+  border: 1px solid var(--color-outline-variant);
+  border-radius: var(--radius-md);
+}
+
+.assistant-dialog footer { justify-content: flex-end; margin-top: 18px; }
+
+@media (pointer: coarse) {
+  .assistant-conversation-actions button,
+  .assistant-composer button,
+  .assistant-exchange button,
+  .assistant-proposal button,
+  .assistant-overlay-header :is(a, button),
+  .assistant-dialog footer button {
+    min-height: 44px;
+  }
 }
 
 .assistant-tool-status {

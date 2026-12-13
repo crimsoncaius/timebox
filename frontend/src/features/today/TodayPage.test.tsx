@@ -272,12 +272,30 @@ describe('TodayPage inspector rail', () => {
     )
 
     const rail = await screen.findByRole('complementary', { name: 'Block details' })
+    const queue = within(rail).getByRole('region', { name: 'Ready to Plan tasks' })
     expect(within(rail).queryByLabelText('Task type', { exact: true })).not.toBeInTheDocument()
 
     await user.click(screen.getAllByRole('button', { name: /Edit planned block/i })[0]!)
 
     await expect(screen.findByLabelText('Task type', { exact: true })).resolves.toHaveValue('alpha')
     expect(within(rail).getByLabelText('Task type', { exact: true })).toBeInTheDocument()
+    expect(within(rail).getByRole('region', { name: 'Ready to Plan tasks' })).toBe(queue)
+  })
+
+  it('shows daily totals and dismisses the anchored View without closing block details', async () => {
+    const user = userEvent.setup()
+    render(<MemoryRouter initialEntries={['/day/2026-06-01']}><Routes><Route path="/day/:date" element={<TodayPage />} /></Routes></MemoryRouter>)
+    expect(await screen.findByRole('group', { name: 'Day totals' })).toHaveTextContent('Planned 1hActual 0m')
+    await user.click(screen.getAllByRole('button', { name: 'Edit planned block' })[0]!)
+    const trigger = screen.getByRole('button', { name: 'View' })
+    await user.click(trigger)
+    const popover = screen.getByRole('dialog', { name: 'Day view' })
+    expect(trigger).toHaveAttribute('aria-controls', popover.id)
+    expect(popover.contains(document.activeElement)).toBe(true)
+    await user.keyboard('{Escape}')
+    expect(popover).not.toBeInTheDocument()
+    expect(trigger).toHaveFocus()
+    expect(screen.getByRole('textbox', { name: 'Name' })).toBeInTheDocument()
   })
 
   it('creates the first plan from an empty Day without requiring a Task Type', async () => {
@@ -912,7 +930,7 @@ describe('TodayPage inspector rail', () => {
     await screen.findByLabelText('Task type', { exact: true })
     expect(within(rail).getByLabelText('Task type', { exact: true })).toBeInTheDocument()
 
-    await user.click(screen.getByText('Timezone UTC.'))
+    await user.click(screen.getByTestId('day-nav'))
 
     await waitFor(() => {
       expect(within(rail).queryByLabelText('Task type', { exact: true })).not.toBeInTheDocument()
@@ -939,7 +957,7 @@ describe('TodayPage inspector rail', () => {
     await user.clear(note)
     await user.type(note, 'draft note')
 
-    await user.click(screen.getByText('Timezone UTC.'))
+    await user.click(screen.getByTestId('day-nav'))
 
     expect(confirmSpy).toHaveBeenCalled()
     expect(screen.getByLabelText('Task type', { exact: true })).toHaveValue('alpha')

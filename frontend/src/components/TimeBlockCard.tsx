@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { BlockLane, TimeBlock } from '../lib/api'
 import {
+  formatMinuteLabel24,
   formatTimeRangeGcal12,
   SLOT_MINUTES,
 } from '../lib/time'
@@ -8,6 +9,8 @@ import { nearestBlockStart, NO_NEARBY_BLOCK_SPACE, blockRangeAvailable } from '.
 import type { TimeBlockLike } from '../lib/time'
 import { blockPrimaryIdentity, blockSecondaryIdentity } from '../lib/blockIdentity'
 import { formatBlockDuration } from '../lib/duration'
+import { formatTaskTypePathParts } from '../lib/taskTypePaths'
+import './DayTimeline.css'
 
 /** Ignore tiny jitter before moving a block. */
 const SWIPE_AXIS_DEAD_ZONE_PX = 8
@@ -34,6 +37,7 @@ export function TimeBlockCard({
   isSelected = false,
   onPlacementError,
   recordDurationMinutes,
+  running = false,
 }: {
   block: TimeBlock
   lane: BlockLane
@@ -63,8 +67,9 @@ export function TimeBlockCard({
   isSelected?: boolean
   /** Whole-record length of an Actual Block, which may extend beyond this Day. */
   recordDurationMinutes?: number
+  running?: boolean
 }) {
-  const timeEditingDisabled = suppliedTimeEditingDisabled || !!block.google_calendar
+  const timeEditingDisabled = suppliedTimeEditingDisabled || running || !!block.google_calendar
   const [drag, setDrag] = useState<DragState | null>(null)
   const [pendingLayout, setPendingLayout] = useState<{
     start: number
@@ -342,90 +347,69 @@ export function TimeBlockCard({
 
   const displayLabel = blockPrimaryIdentity(block)
   const secondaryLabel = blockSecondaryIdentity(block)
-  const timeRangeLabel = drag?.kind === 'move' && drag.invalid ? NO_NEARBY_BLOCK_SPACE : formatTimeRangeGcal12(displayStart, displayEnd)
-  const durationLabel = drag?.kind === 'move' && drag.invalid ? null : formatBlockDuration(
-    drag || pendingLayout ? Math.floor(displayEnd) - Math.floor(displayStart) : recordDurationMinutes ?? block.duration_minutes ?? Math.floor(displayEnd) - Math.floor(displayStart))
-  const compactContent = heightPx < 64
-  const showText = heightPx >= 22
-  const showGrooves = heightPx >= 64 || drag?.kind === 'resize'
-
-  const isDragging = drag != null
-  const dragKind =
-    drag?.kind === 'move'
-      ? 'move'
-      : drag?.kind === 'resize' ? 'resize' : undefined
-
-  const laneStripeColor =
-    lane === 'planned' ? 'bg-planned' : 'bg-actual'
-
-  const shellClassName = (() => {
-    const base = 'absolute left-1 right-1 flex flex-col overflow-hidden rounded-md transition-[box-shadow,background-color,border-color] duration-150'
-    if (dragKind === 'move') {
-      return `${base} z-30 cursor-grabbing border-0 bg-paper-raised [box-shadow:var(--shadow-engrave-drag)] rotate-[-1.2deg]`
-    }
-    if (dragKind === 'resize') {
-      return `${base} z-30 border-0 bg-paper-raised [box-shadow:var(--shadow-engrave-raise)]`
-    }
-    if (isSelected) {
-      return `${base} z-20 border-0 bg-paper-raised [box-shadow:var(--shadow-engrave-raise)]`
-    }
-    return `${base} z-10 border-0 bg-paper-soft [box-shadow:var(--shadow-engrave-rest)]`
-  })()
+  const invalidMove = drag?.kind === 'move' && drag.invalid
+  const timeRangeLabel = formatTimeRangeGcal12(displayStart, displayEnd)
+  const visibleTimeRange = running ? `${formatMinuteLabel24(Math.floor(displayStart))} – Now` : timeRangeLabel
+  const durationLabel = formatBlockDuration(
+    (!drag && !pendingLayout ? recordDurationMinutes ?? block.duration_minutes : null) ?? Math.floor(displayEnd) - Math.floor(displayStart),
+  )
+  const contentDensity = heightPx < 18 ? 'marker' : heightPx < 36 ? 'compact' : heightPx < 60 ? 'standard' : 'expanded'
+  const canResize = !readOnly && !timeEditingDisabled && drag?.kind !== 'move' && (heightPx >= 64 || drag?.kind === 'resize')
+  const content = contentDensity === 'marker' ? null : (
+    <span data-block-content className="day-block-content">
+      <span className="day-block-name">
+        {running && <span className="day-block-live-dot" aria-hidden />}
+        <span data-block-title className="truncate">{displayLabel}</span>
+      </span>
+      {invalidMove ? <span data-block-time>{NO_NEARBY_BLOCK_SPACE}</span> : (
+        <span data-block-time>
+          {contentDensity !== 'compact' && <span data-block-range>{visibleTimeRange}</span>}
+          {(contentDensity !== 'standard' || running) && <span data-block-duration>{durationLabel}{running ? ' live' : ''}</span>}
+          {contentDensity === 'standard' && !running && <span className="day-block-narrow-duration" data-block-duration>{durationLabel}</span>}
+        </span>
+      )}
+      {contentDensity === 'expanded' && secondaryLabel && (
+        <span data-block-context className="truncate" title={secondaryLabel}>{formatTaskTypePathParts(secondaryLabel).leafLabel}</span>
+      )}
+    </span>
+  )
 
   return (
     <div
       data-block
       data-block-id={block.id}
-      data-invalid={drag?.kind === 'move' && drag.invalid ? 'true' : undefined}
+      data-block-lane={lane}
+      data-running={running || undefined}
+      data-invalid={invalidMove || undefined}
       data-selected={isSelected ? 'true' : undefined}
-      data-dragging={isDragging ? 'true' : undefined}
-      data-drag-kind={dragKind}
-      data-content-density={compactContent ? 'compact' : 'expanded'}
-      className={shellClassName}
+      data-dragging={drag != null || undefined}
+      data-drag-kind={drag?.kind}
+      data-content-density={contentDensity}
+      className="day-block absolute inset-x-1 flex flex-col rounded-md"
       style={{
         top: displayTop,
         height: heightPx,
-        backgroundColor: showText ? undefined : `var(--color-${lane})`,
       }}
     >
-      {!readOnly && !timeEditingDisabled && showGrooves && dragKind !== 'move' && (
+      {canResize && (
         <button
           type="button"
           aria-label="Resize block start"
-          className={[
-            'absolute inset-x-0 top-0 z-20 h-2 cursor-ns-resize border-0',
-            'bg-paper-groove-bg hover:bg-paper-groove-bg-strong',
-            '[box-shadow:var(--shadow-groove-inner)]',
-            "before:content-[''] before:absolute before:left-1/2 before:-translate-x-1/2",
-            'before:top-[2px] before:h-[1px] before:w-9',
-            isSelected ? 'before:bg-paper-rule-ink' : 'before:bg-paper-rule',
-            "after:content-[''] after:absolute after:left-1/2 after:-translate-x-1/2",
-            'after:top-[4.5px] after:h-[1px] after:w-9',
-            isSelected ? 'after:bg-paper-rule-ink' : 'after:bg-paper-rule',
-          ].join(' ')}
+          className="day-resize-handle absolute top-0"
           onPointerDown={(e) => startResize('start', e)}
         />
       )}
       {readOnly ? (
         <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden text-left">
-          {showText && <CardContent
-            compact={compactContent}
-            displayLabel={displayLabel}
-            timeRangeLabel={timeRangeLabel}
-            durationLabel={durationLabel}
-            note={block.note}
-            secondaryLabel={secondaryLabel}
-            laneStripeColor={laneStripeColor}
-            isSelected={isSelected}
-          />}
+          {content}
         </div>
       ) : (
         <button
           type="button"
           aria-label={`Edit ${lane} block`}
-          aria-description={`${[displayLabel, secondaryLabel].filter(Boolean).join(", ")}, ${[timeRangeLabel, durationLabel].filter(Boolean).join(", ")}`}
-          className={`relative flex min-h-0 min-w-0 flex-1 touch-none overflow-hidden border-0 bg-transparent text-left select-none ${
-            drag?.kind === 'move' ? 'cursor-grabbing' : 'cursor-grab'
+          aria-description={[displayLabel, secondaryLabel, timeRangeLabel, durationLabel, running ? 'Tracking live' : null].filter(Boolean).join(', ')}
+          className={`relative flex min-h-0 min-w-0 flex-1 touch-none overflow-hidden rounded-[inherit] border-0 bg-transparent text-left select-none ${
+            timeEditingDisabled ? 'cursor-pointer' : drag?.kind === 'move' ? 'cursor-grabbing' : 'cursor-grab'
           }`}
           onPointerDown={onBodyPointerDown}
           onClick={(e) => {
@@ -444,109 +428,17 @@ export function TimeBlockCard({
             onBlockClick?.()
           }}
         >
-          {showText && <CardContent
-            compact={compactContent}
-            displayLabel={displayLabel}
-            timeRangeLabel={timeRangeLabel}
-            durationLabel={durationLabel}
-            note={block.note}
-            secondaryLabel={secondaryLabel}
-            laneStripeColor={laneStripeColor}
-            isSelected={isSelected}
-          />}
+          {content}
         </button>
       )}
-      {!readOnly && !timeEditingDisabled && showGrooves && dragKind !== 'move' && (
+      {canResize && (
         <button
           type="button"
           aria-label="Resize block end"
-          className={[
-            'absolute inset-x-0 bottom-0 z-20 h-2 cursor-ns-resize border-0',
-            'bg-paper-groove-bg hover:bg-paper-groove-bg-strong',
-            '[box-shadow:var(--shadow-groove-inner)]',
-            "before:content-[''] before:absolute before:left-1/2 before:-translate-x-1/2",
-            'before:top-[2px] before:h-[1px] before:w-9',
-            isSelected ? 'before:bg-paper-rule-ink' : 'before:bg-paper-rule',
-            "after:content-[''] after:absolute after:left-1/2 after:-translate-x-1/2",
-            'after:top-[4.5px] after:h-[1px] after:w-9',
-            isSelected ? 'after:bg-paper-rule-ink' : 'after:bg-paper-rule',
-          ].join(' ')}
+          className="day-resize-handle absolute bottom-0"
           onPointerDown={(e) => startResize('end', e)}
         />
       )}
     </div>
-  )
-}
-
-function CardContent({
-  compact,
-  displayLabel,
-  timeRangeLabel,
-  durationLabel,
-  note,
-  secondaryLabel,
-  laneStripeColor,
-  isSelected,
-}: {
-  compact: boolean
-  displayLabel: string
-  timeRangeLabel: string
-  durationLabel: string | null
-  note: string | null
-  secondaryLabel: string | null
-  laneStripeColor: string
-  isSelected: boolean
-}) {
-  const titleClassName = `min-w-0 shrink truncate font-body leading-tight text-on-surface ${
-    isSelected ? 'text-[13.5px] font-semibold' : 'text-[12.5px] font-medium'
-  }`
-  const timeClassName = 'shrink-0 truncate text-[10.5px] font-mono leading-tight text-on-surface-variant'
-
-  return (
-    <>
-      <span
-        aria-hidden
-        data-lane-stripe
-        className={`absolute top-2 bottom-2 left-0 w-[3px] rounded-[2px] ${laneStripeColor}`}
-      />
-      <span
-        data-block-content
-        className={`@container flex min-h-0 min-w-0 flex-1 overflow-hidden px-3 py-0 ${
-          compact
-            ? 'flex-row items-center gap-1.5'
-            : 'flex-col items-stretch justify-center gap-0.5'
-        }`}
-      >
-        <span data-block-title className={titleClassName}>{displayLabel}</span>
-        {compact ? <span aria-hidden className="shrink-0 text-on-surface-variant">·</span> : null}
-        {compact ? (
-          <span data-block-time className={timeClassName}>
-            {timeRangeLabel}
-            {durationLabel ? (
-              // Block Duration is the first thing to go when a one-line card is too narrow.
-              <span data-block-duration className="hidden @[15rem]:inline">{' · '}{durationLabel}</span>
-            ) : null}
-          </span>
-        ) : (
-          // Taller cards wrap Block Duration beneath the range when the card is narrow.
-          <span data-block-time className={timeClassName}>
-            <span className="flex flex-wrap gap-x-1">
-              <span>{timeRangeLabel}</span>
-              {durationLabel ? <span data-block-duration>· {durationLabel}</span> : null}
-            </span>
-          </span>
-        )}
-        {secondaryLabel ? (
-          <span data-block-context className="min-h-0 truncate font-body text-[9px] leading-tight text-on-surface-variant">
-            {secondaryLabel}
-          </span>
-        ) : null}
-        {!compact && note ? (
-          <span className="min-h-0 truncate font-body text-[9px] leading-tight text-outline-variant">
-            {note}
-          </span>
-        ) : null}
-      </span>
-    </>
   )
 }

@@ -16,4 +16,5 @@ export type TrendsReport = {
   captured_at: string
   duration_seconds: number
   types: TrendNode[]
+  planned_minutes?: Record<string, number>
 }

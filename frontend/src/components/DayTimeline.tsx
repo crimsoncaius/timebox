@@ -26,16 +26,8 @@ export const PLANNED_LANE_DROP_ID = 'day-planned-lane'
 
 type TimelinePlanningDraft = TimeBlockLike & { title: string }
 
-const laneHeaderPlanned =
-  'font-label text-xs font-semibold uppercase tracking-[0.08em] text-planned dark:text-planned-dark pb-1'
-const laneHeaderActual =
-  'font-label text-xs font-semibold uppercase tracking-[0.08em] text-actual dark:text-actual-dark pb-1'
-
-function laneSurfaceClass(lane: BlockLane) {
-  return lane === 'planned'
-    ? 'border-planned-border/80 bg-planned-surface/95 dark:border-planned-dark-border dark:bg-planned-dark-surface'
-    : 'border-actual-border/80 bg-actual-surface/95 dark:border-actual-dark-border dark:bg-actual-dark-surface'
-}
+const timelineColumns = 'grid grid-cols-[2.5rem_minmax(0,1fr)_minmax(0,1fr)] gap-x-1 sm:grid-cols-[3.5rem_minmax(0,1fr)_minmax(0,1fr)] sm:gap-x-2'
+const laneHeader = 'px-1 py-1.5 font-label text-xs font-semibold'
 
 export const DayTimeline = forwardRef<
   HTMLDivElement,
@@ -50,6 +42,7 @@ export const DayTimeline = forwardRef<
     draft: BlockDraftPlacement | null
     /** When set, the matching block shows selected affordance on the timeline. */
     selectedBlockId: number | null
+    selectedBlockLane?: BlockLane
     onLaneSlotClick: (lane: BlockLane, startMin: number, endMin: number) => void
     onDraftTimeChange?: (startMin: number, endMin: number) => void
     onPatchBlock: (
@@ -85,6 +78,7 @@ export const DayTimeline = forwardRef<
     readOnly,
     draft,
     selectedBlockId,
+    selectedBlockLane,
     onLaneSlotClick,
     onDraftTimeChange,
     onPatchBlock,
@@ -285,107 +279,109 @@ export const DayTimeline = forwardRef<
   }, [autoScrollToNow, day, isTodayInTz, planningDrafts, scrollToNowRequest, showNowLine, slotHeightPx])
 
   return (
-    <>
     <div
       ref={(node) => {
         timelineRef.current = node
         if (typeof ref === 'function') ref(node)
         else if (ref) ref.current = node
       }}
-      className="grid grid-cols-[auto_minmax(0,1fr)_minmax(0,1fr)] gap-x-1 gap-y-1.5 sm:gap-x-2"
+      className="bg-white dark:bg-[#151413]"
       data-testid="day-timeline"
     >
-      <div className="w-12 shrink-0 sm:w-14" aria-hidden />
-      <h3 className={laneHeaderPlanned}>Planned</h3>
-      <h3 className={laneHeaderActual}>Actual</h3>
-
-      <div className="col-start-1 row-start-2 w-12 shrink-0 select-none border-r border-outline-variant/25 pr-1.5 text-right font-body text-[11px] text-timeline-label sm:w-14 dark:border-dark-outline-variant dark:text-dark-on-surface-variant">
-        <div style={{ height: totalHeight }} className="relative">
-          {Array.from({ length: slotCount }, (_, i) => {
-            const m = visibleStartMin + i * SLOT_MINUTES
-            const showLabel = m % 60 === 0 || i === 0
-            return (
-              <div
-                key={m}
-                data-hour={m}
-                className={
-                  m % 60 === 0
-                    ? 'absolute w-full border-t border-timeline-grid-strong pt-0.5 dark:border-dark-outline-variant'
-                    : 'absolute w-full border-t border-timeline-grid-soft dark:border-dark-surface-container'
-                }
-                style={{ top: i * slotHeightPx, height: slotHeightPx }}
-              >
-                {showLabel ? formatHourLabelGcal12(m) : ''}
-              </div>
-            )
-          })}
-        </div>
+      <div data-day-lane-heading className={`${timelineColumns} sticky top-[calc(var(--app-header-height,52px)+var(--day-toolbar-height,46px))] z-35 border-b border-timeline-grid-soft bg-white pr-1 sm:pr-2 dark:border-dark-surface-container dark:bg-[#151413]`}>
+        <div aria-hidden />
+        <h2 className={`${laneHeader} text-planned dark:text-planned-dark`}>Planned</h2>
+        <h2 className={`${laneHeader} text-actual dark:text-actual-dark`}>Actual</h2>
       </div>
 
-      <Lane
-        laneRef={plannedRef}
-        lane="planned"
-        placementSelected={placementSelected}
-        placementPreview={placementPreview}
-        savedBlocksReadOnly={savedBlocksReadOnly}
-        planningDrafts={planningDrafts}
-        onPlanningDraftClick={onPlanningDraftClick}
-        onPlacementError={onPlacementError}
-        slotHeightPx={slotHeightPx}
-        totalHeight={totalHeight}
-        slotCount={slotCount}
-        visibleStartMin={visibleStartMin}
-        visibleEndMin={visibleEndMin}
-        blocks={blocksFor('planned')}
-        draft={draft?.lane === 'planned' ? draft : null}
-        readOnly={readOnly}
-        onLaneClick={(e) => onLaneClick('planned', e)}
-        onPatchBlock={onPatchBlock}
-        onBlockClick={onBlockClick}
-        onDraftTimeChange={onDraftTimeChange}
-        selectedBlockId={selectedBlockId}
-        onBlockDragSessionChange={onBlockDragSessionChange}
-      />
-      <Lane
-        laneRef={actualRef}
-        lane="actual"
-        runningBlockIds={day.actual_blocks.filter(p => p.actual_block.end_at == null).map(p => p.actual_block.id)}
-        slotHeightPx={slotHeightPx}
-        totalHeight={totalHeight}
-        slotCount={slotCount}
-        visibleStartMin={visibleStartMin}
-        visibleEndMin={visibleEndMin}
-        placementEndMin={isTodayInTz ? Math.floor(nowMinuteOfDay) : actualPlacementEnd(day)}
-        gaps={onLogGap && !readOnly && !savedBlocksReadOnly ? untrackedGaps(day, todayInTz, currentInstant, nowMinuteOfDay) : undefined}
-        onLogGap={onLogGap}
-        blocks={blocksFor('actual')}
-        onPlacementError={onPlacementError}
-        draft={draft?.lane === 'actual' ? draft : null}
-        readOnly={readOnly || savedBlocksReadOnly}
-        onLaneClick={(e) => onLaneClick('actual', e)}
-        onPatchBlock={onPatchBlock}
-        onBlockClick={onBlockClick}
-        onDraftTimeChange={onDraftTimeChange}
-        selectedBlockId={selectedBlockId}
-        onBlockDragSessionChange={onBlockDragSessionChange}
-      />
-
-      {showNowLine && (
-        <div
-          className="pointer-events-none relative z-18 col-start-2 col-span-2 row-start-2"
-          style={{ height: totalHeight }}
-          data-testid="day-now-line"
-          aria-hidden
-        >
-          <div
-            ref={nowLineRef}
-            className="absolute left-0 right-0 border-t-2 border-now-line"
-            style={{ top: nowLineTopPx, transform: 'translateY(-1px)' }}
-          />
+      <div className={`${timelineColumns} pr-1 sm:pr-2`}>
+        <div className="col-start-1 row-start-1 select-none pr-1 text-right font-body text-[11px] tabular-nums text-timeline-label dark:text-dark-on-surface-variant">
+          <div style={{ height: totalHeight }} className="relative">
+            {Array.from({ length: slotCount }, (_, i) => {
+              const m = visibleStartMin + i * SLOT_MINUTES
+              const showLabel = m % 60 === 0 || i === 0
+              return (
+                <div
+                  key={m}
+                  data-hour={m}
+                  className={
+                    m % 60 === 0
+                      ? 'absolute w-full border-t border-timeline-grid-strong pt-0.5 dark:border-dark-outline-variant'
+                      : 'absolute w-full border-t border-timeline-grid-soft dark:border-dark-surface-container'
+                  }
+                  style={{ top: i * slotHeightPx, height: slotHeightPx }}
+                >
+                  {showLabel ? formatHourLabelGcal12(m) : ''}
+                </div>
+              )
+            })}
+          </div>
         </div>
-      )}
+
+        <Lane
+          laneRef={plannedRef}
+          lane="planned"
+          placementSelected={placementSelected}
+          placementPreview={placementPreview}
+          savedBlocksReadOnly={savedBlocksReadOnly}
+          planningDrafts={planningDrafts}
+          onPlanningDraftClick={onPlanningDraftClick}
+          onPlacementError={onPlacementError}
+          slotHeightPx={slotHeightPx}
+          totalHeight={totalHeight}
+          slotCount={slotCount}
+          visibleStartMin={visibleStartMin}
+          visibleEndMin={visibleEndMin}
+          blocks={blocksFor('planned')}
+          draft={draft?.lane === 'planned' ? draft : null}
+          readOnly={readOnly}
+          onLaneClick={(e) => onLaneClick('planned', e)}
+          onPatchBlock={onPatchBlock}
+          onBlockClick={onBlockClick}
+          onDraftTimeChange={onDraftTimeChange}
+          selectedBlockId={selectedBlockLane === 'actual' ? null : selectedBlockId}
+          onBlockDragSessionChange={onBlockDragSessionChange}
+        />
+        <Lane
+          laneRef={actualRef}
+          lane="actual"
+          showsRunningActual={isTodayInTz}
+          slotHeightPx={slotHeightPx}
+          totalHeight={totalHeight}
+          slotCount={slotCount}
+          visibleStartMin={visibleStartMin}
+          visibleEndMin={visibleEndMin}
+          placementEndMin={isTodayInTz ? Math.floor(nowMinuteOfDay) : actualPlacementEnd(day)}
+          gaps={onLogGap && !readOnly && !savedBlocksReadOnly ? untrackedGaps(day, todayInTz, currentInstant, nowMinuteOfDay) : undefined}
+          onLogGap={onLogGap}
+          blocks={blocksFor('actual')}
+          onPlacementError={onPlacementError}
+          draft={draft?.lane === 'actual' ? draft : null}
+          readOnly={readOnly || savedBlocksReadOnly}
+          onLaneClick={(e) => onLaneClick('actual', e)}
+          onPatchBlock={onPatchBlock}
+          onBlockClick={onBlockClick}
+          onDraftTimeChange={onDraftTimeChange}
+          selectedBlockId={selectedBlockLane === 'planned' ? null : selectedBlockId}
+          onBlockDragSessionChange={onBlockDragSessionChange}
+        />
+
+        {showNowLine && (
+          <div
+            className="pointer-events-none relative z-18 col-start-2 col-span-2 row-start-1"
+            style={{ height: totalHeight }}
+            data-testid="day-now-line"
+            aria-hidden
+          >
+            <div
+              ref={nowLineRef}
+              className="absolute inset-x-0 border-t border-now-line before:absolute before:-top-[4px] before:-left-0.5 before:size-1.5 before:rounded-full before:bg-now-line dark:border-[#f2a09a] dark:before:bg-[#f2a09a]"
+              style={{ top: nowLineTopPx, transform: 'translateY(-1px)' }}
+            />
+          </div>
+        )}
+      </div>
     </div>
-    </>
   )
 })
 
@@ -401,7 +397,7 @@ function scrollCurrentTimeIntoView(line: HTMLElement, timeline: HTMLElement, vie
 }
 
 function timelineTopInset() {
-  return ['[data-app-header]', '[data-day-toolbar]'].reduce((height, selector) =>
+  return ['[data-app-header]', '[data-day-toolbar]', '[data-day-lane-heading]'].reduce((height, selector) =>
     height + (document.querySelector(selector)?.getBoundingClientRect().height ?? 0), 0)
 }
 
@@ -574,7 +570,7 @@ function DraftBlockOverlay({
   const draftTop =
     ((displayStart - visibleStartMin) / SLOT_MINUTES) * slotHeightPx
   const draftHeight = ((displayEnd - displayStart) / SLOT_MINUTES) * slotHeightPx
-  const showGrooves = !readOnly && onDraftTimeChange && draftHeight >= 36
+  const showHandles = !readOnly && onDraftTimeChange && (draftHeight >= 36 || drag?.kind === 'resize') && drag?.kind !== 'move'
 
   const laneLabel = lane === 'planned' ? 'Planned' : 'Actual'
 
@@ -595,11 +591,11 @@ function DraftBlockOverlay({
       onPointerDown={(e) => e.stopPropagation()}
       onClick={(e) => e.stopPropagation()}
     >
-      {showGrooves && (
+      {showHandles && (
         <button
           type="button"
           aria-label={`Resize draft block start (${laneLabel})`}
-          className="h-2 w-full shrink-0 cursor-ns-resize border-0 bg-on-surface/10 hover:bg-on-surface/20 dark:bg-dark-on-surface/10 dark:hover:bg-dark-on-surface/20"
+          className="day-resize-handle absolute top-0"
           onPointerDown={(e) => startDraftDrag('start', e)}
         />
       )}
@@ -608,11 +604,11 @@ function DraftBlockOverlay({
         onPointerDown={e => startDraftDrag('move', e)}>
         {draftHeight >= 18 && (drag?.invalid ? NO_NEARBY_BLOCK_SPACE : `${formatTimeRangeGcal12(displayStart, displayEnd)} · ${formatBlockDuration(displayEnd - displayStart)}`)}
       </button>}
-      {showGrooves && (
+      {showHandles && (
         <button
           type="button"
           aria-label={`Resize draft block end (${laneLabel})`}
-          className="h-2 w-full shrink-0 cursor-ns-resize border-0 bg-on-surface/10 hover:bg-on-surface/20 dark:bg-dark-on-surface/10 dark:hover:bg-dark-on-surface/20"
+          className="day-resize-handle absolute bottom-0"
           onPointerDown={(e) => startDraftDrag('end', e)}
         />
       )}
@@ -623,7 +619,7 @@ function DraftBlockOverlay({
 function Lane({
   laneRef,
   lane,
-  runningBlockIds = [],
+  showsRunningActual = false,
   slotHeightPx,
   totalHeight,
   slotCount,
@@ -650,7 +646,7 @@ function Lane({
 }: {
   laneRef: React.RefObject<HTMLDivElement | null>
   lane: BlockLane
-  runningBlockIds?: number[]
+  showsRunningActual?: boolean
   slotHeightPx: number
   totalHeight: number
   slotCount: number
@@ -697,10 +693,10 @@ function Lane({
   )
   /**
    * Explicit grid placement so the `[data-testid="day-now-line"]` overlay's
-   * `col-start-2 col-span-2 row-start-2` (definite position) cannot evict the
+   * `col-start-2 col-span-2 row-start-1` (definite position) cannot evict the
    * auto-placed lanes — or the hour gutter — into an implicit row.
    */
-  const gridPlacement = lane === 'planned' ? 'col-start-2 row-start-2' : 'col-start-3 row-start-2'
+  const gridPlacement = lane === 'planned' ? 'col-start-2 row-start-1' : 'col-start-3 row-start-1'
   const collisionBlocks = draft ? [...blocks, { id: -1, ...draft }] : blocks
   return (
     <div
@@ -708,7 +704,7 @@ function Lane({
       data-day-lane={lane}
       data-slot-height={slotHeightPx}
       role="presentation"
-      className={`relative min-w-0 border ${gridPlacement} ${laneSurfaceClass(lane)} ${readOnly ? '' : 'cursor-crosshair'} ${isDropTarget ? 'z-10 ring-2 ring-inset ring-primary/45' : ''}`}
+      className={`relative min-w-0 border-x border-timeline-grid-soft dark:border-dark-surface-container ${gridPlacement} ${readOnly ? '' : 'cursor-crosshair'} ${isDropTarget ? 'z-10 ring-2 ring-inset ring-primary/45' : ''}`}
       style={{ height: totalHeight }}
       onClick={onLaneClick}
     >
@@ -737,7 +733,8 @@ function Lane({
             visibleEndMin={placementEndMin}
             slotHeightPx={slotHeightPx}
             readOnly={readOnly || savedBlocksReadOnly}
-            timeEditingDisabled={runningBlockIds.includes(b.id)}
+            timeEditingDisabled={lane === 'actual' && b.end_at === null}
+            running={showsRunningActual && b.end_at === null}
             recordDurationMinutes={b.record_duration_minutes}
             sameLaneBlocks={collisionBlocks}
             onPlacementError={onPlacementError}
@@ -768,10 +765,10 @@ function Lane({
         const duration = formatBlockDuration((Date.parse(gap.end_at) - Date.parse(gap.start_at)) / 60_000)
         return <button key={gap.start_at} type="button"
           aria-label={`Log untracked time, ${formatTimeRangeGcal12(gap.start_minute, gap.end_minute)}, ${duration}`}
-          className="absolute inset-x-1 z-1 flex min-w-0 items-start justify-between gap-2 overflow-hidden rounded-md border border-dashed border-actual/60 bg-actual-surface px-2 text-left text-[11px] leading-4 text-on-surface-variant hover:border-actual hover:bg-actual/10 focus-visible:outline-2 focus-visible:outline-actual"
+          className="day-untracked-gap absolute inset-x-1 z-1 flex min-w-0 items-center justify-between gap-1 overflow-hidden rounded-md px-2 text-left text-[11px] leading-4 text-on-surface-variant focus-visible:outline-2 focus-visible:outline-actual"
           style={{ top: (gap.start_minute - visibleStartMin) / SLOT_MINUTES * slotHeightPx, height }}
           onClick={event => { event.stopPropagation(); onLogGap?.(gap) }}>
-          {height >= 18 && <><span className="truncate">Untracked · {duration}</span><span className="shrink-0 font-semibold text-actual">Log</span></>}
+          {height >= 18 && <><span className="truncate">{duration} untracked</span><span className="shrink-0 font-semibold text-actual dark:text-actual-dark">Log</span></>}
         </button>
       })}
       {draft != null && (

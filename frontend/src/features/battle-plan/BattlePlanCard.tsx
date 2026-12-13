@@ -6,11 +6,11 @@ import { useSortable } from '@dnd-kit/react/sortable'
 import {
   deadlineBadge,
   plannedDateSummary,
-  taskColumn,
   type DeadlineBadge as DeadlineBadgeValue,
   type PlannedDateSummary as PlannedDateSummaryValue,
 } from '../../lib/battlePlan'
-import type { BattleTask, TaskStatus } from '../../lib/api'
+import type { BattleTask, PriorityLevel, TaskStatus } from '../../lib/api'
+import { formatTaskTypePathParts } from '../../lib/taskTypePaths'
 import { ReadinessFailureNotice } from '../readiness/ReadinessFailureNotice'
 
 const cardSensors = [
@@ -22,9 +22,12 @@ const cardSensors = [
     },
   }),
 ]
+const priorityArrows: Record<PriorityLevel, string> = { high: '↑', medium: '–', low: '↓' }
+const iconAction = 'inline-grid size-7 shrink-0 place-items-center rounded-md text-on-surface-variant hover:bg-surface-container focus-visible:outline-2 focus-visible:outline-accent'
 
 export function BattlePlanCard({
   task,
+  view,
   readinessPending,
   index,
   column,
@@ -40,6 +43,7 @@ export function BattlePlanCard({
 }: {
   onMoveProject: (task: BattleTask) => void
   task: BattleTask
+  view: 'board' | 'list'
   readinessPending: boolean
   index: number
   column: TaskStatus
@@ -52,6 +56,8 @@ export function BattlePlanCard({
   onToggleReady: (id: number, ready: boolean) => Promise<void>
   onSetTaskCompletion: (id: number, completed: boolean) => Promise<void>
 }) {
+  const isCompleted = task.status === 'completed'
+  const list = view === 'list'
   const { ref, isDragging } = useSortable({
     id: task.id,
     index,
@@ -62,19 +68,71 @@ export function BattlePlanCard({
     // React owns cross-column placement. Optimistic DOM reparenting can make
     // React remove a card from the wrong column after a successful drop.
     plugins: (defaults) => defaults.filter((plugin) => plugin !== OptimisticSortingPlugin),
-    disabled: task.status === 'completed',
+    disabled: isCompleted,
   })
   const [subtasksOpen, setSubtasksOpen] = useState(false)
   const [subtaskTitle, setSubtaskTitle] = useState('')
   const [addingSubtask, setAddingSubtask] = useState(false)
   const [busySubtaskId, setBusySubtaskId] = useState<number | null>(null)
+  const [changingCompletion, setChangingCompletion] = useState(false)
   const due = deadlineBadge(task, serverNowIso, timezone)
   const planned = plannedDateSummary(task.planned_dates, serverNowIso, timezone)
   const completed = task.subtasks.filter((subtask) => subtask.checked).length
   const recurrenceLabel = recurrenceAccessibleName(task)
+  const taskType = task.task_type ? formatTaskTypePathParts(task.task_type.name) : null
   const progressLabel = task.subtasks.length === 0
     ? `Add a subtask to ${task.title}`
     : `${completed} of ${task.subtasks.length} subtasks completed for ${task.title}`
+
+  const readyButton = !isCompleted ? (
+    <button
+      type="button"
+      aria-label={`${task.ready_to_plan ? 'Remove' : 'Add'} ${task.title} ${task.ready_to_plan ? 'from' : 'to'} Ready to Plan`}
+      aria-pressed={task.ready_to_plan}
+      aria-busy={readinessPending || undefined}
+      title={task.ready_to_plan ? 'Remove from Ready to Plan' : 'Add to Ready to Plan'}
+      className={`${iconAction} ${task.ready_to_plan ? 'bg-accent-tint text-accent dark:bg-accent-dark-tint dark:text-accent-dark' : ''}`}
+      onPointerDown={(event) => event.stopPropagation()}
+      onClick={(event) => {
+        event.stopPropagation()
+        void onToggleReady(task.id, !task.ready_to_plan)
+      }}
+    >
+      <span className="material-symbols-outlined text-[16px]" aria-hidden>{task.ready_to_plan ? 'event_available' : 'event_upcoming'}</span>
+    </button>
+  ) : null
+
+  const metadata = (
+    <div className={`flex min-w-0 flex-wrap items-center text-xs text-on-surface-variant ${list ? 'gap-x-1.5' : 'gap-x-2'}`}>
+      {planned ? <PlannedDateRow summary={planned} /> : null}
+      {due ? <DeadlineBadge badge={due} /> : null}
+      {task.subtasks.length > 0 || !isCompleted ? (
+        <button
+          type="button"
+          title={progressLabel}
+          aria-label={progressLabel}
+          aria-expanded={subtasksOpen}
+          aria-controls={subtasksOpen ? `task-${task.id}-subtasks` : undefined}
+          className="inline-flex min-h-6 shrink-0 items-center gap-0.5 rounded px-0.5 text-[11px] tabular-nums hover:bg-surface-container focus-visible:outline-2 focus-visible:outline-accent"
+          onPointerDown={(event) => event.stopPropagation()}
+          onClick={(event) => {
+            event.stopPropagation()
+            setSubtasksOpen((current) => !current)
+          }}
+        >
+          <span className="material-symbols-outlined text-[14px]" aria-hidden>account_tree</span>
+          {task.subtasks.length > 0 ? `${completed}/${task.subtasks.length}` : null}
+        </button>
+      ) : null}
+      {task.urgency || task.importance ? (
+        <span className={`shrink-0 whitespace-nowrap ${list ? 'hidden sm:inline' : ''}`}>
+          {task.urgency ? <span role="img" title={`Urgency: ${task.urgency}`} aria-label={`Urgency: ${task.urgency}`}>U{priorityArrows[task.urgency]}</span> : null}
+          {task.urgency && task.importance ? ' ' : null}
+          {task.importance ? <span role="img" title={`Importance: ${task.importance}`} aria-label={`Importance: ${task.importance}`}>I{priorityArrows[task.importance]}</span> : null}
+        </span>
+      ) : null}
+    </div>
+  )
 
   return (
     <article
@@ -83,10 +141,9 @@ export function BattlePlanCard({
       data-dragging={isDragging ? 'true' : undefined}
       tabIndex={0}
       aria-label={[
-        task.status === 'completed' ? task.title : `Move ${task.title}`,
+        isCompleted ? task.title : `Move ${task.title}`,
         recurrenceLabel,
       ].filter(Boolean).join('. ')}
-      title={task.status === 'completed' ? 'Completed Task' : undefined}
       onClick={() => onOpen()}
       onKeyDown={(event) => {
         if (event.currentTarget !== event.target || event.key !== 'Enter') return
@@ -94,103 +151,86 @@ export function BattlePlanCard({
         onOpen()
       }}
       className={[
-        `group rounded-2xl bg-surface-container-lowest p-4 shadow-[0_0_32px_rgba(45,52,53,0.045)] transition-opacity dark:bg-dark-surface-container-lowest ${task.status === 'completed' ? 'cursor-default' : 'cursor-grab active:cursor-grabbing'}`,
+        `group min-w-0 transition-opacity focus-visible:outline-2 focus-visible:outline-accent ${isCompleted ? 'cursor-pointer' : 'cursor-grab active:cursor-grabbing'}`,
+        list ? 'px-2 py-0.5 hover:bg-surface-container-low' : 'rounded-xl border border-outline-variant/60 bg-surface-container-lowest px-2.5 pt-2 pb-1.5 hover:border-outline',
         isDragging ? 'opacity-45' : 'opacity-100',
       ].join(' ')}
     >
-      <div className="flex items-start gap-2">
-        <div className="min-w-0 flex-1 text-left">
-          <h3 className="font-headline text-base font-normal leading-snug tracking-tight text-on-surface dark:text-dark-on-surface">
-            {task.title}
-          </h3>
-        </div>
-        <details className="relative" onPointerDown={(event) => event.stopPropagation()} onClick={(event) => event.stopPropagation()}>
-          <summary aria-label={`Actions for ${task.title}`} className="cursor-pointer list-none rounded-full p-1.5">
-            <span className="material-symbols-outlined" aria-hidden>more_vert</span>
-          </summary>
-          <div className="absolute right-0 z-40 w-48 rounded-xl bg-surface-container-lowest p-2 shadow-xl dark:bg-dark-surface-container-high">
-            <button type="button" className="w-full rounded-lg p-2 text-left text-sm disabled:opacity-50" disabled={task.status === 'completed'} onClick={(event) => {
-              event.currentTarget.closest('details')?.removeAttribute('open')
-              onMoveProject(task)
-            }}>Move to project</button>
-          </div>
-        </details>
-        <span
-          aria-hidden
-          className="-mr-1 -mt-1 rounded-full p-1.5 text-on-surface-variant/55 opacity-60 transition hover:bg-surface-container-low group-hover:opacity-100 dark:text-dark-on-surface-variant dark:hover:bg-dark-surface-container"
-        >
-          <span className="material-symbols-outlined text-[18px]" aria-hidden>drag_indicator</span>
-        </span>
-      </div>
-
-      <div className="mt-3 block w-full text-left">
-        <div className="flex flex-wrap gap-1.5">
-          {task.project ? <MetaChip>{task.project.name}</MetaChip> : <MetaChip>Admin</MetaChip>}
-          {taskColumn(task) === 'blocked' ? <MetaChip>Blocked</MetaChip> : null}
-          {task.task_type ? <MetaChip>{task.task_type.name}</MetaChip> : null}
-          {task.urgency ? <MetaChip>U · {task.urgency}</MetaChip> : null}
-          {task.importance ? <MetaChip>I · {task.importance}</MetaChip> : null}
-          {recurrenceLabel ? (
-            <span
-              aria-label={recurrenceLabel}
-              className="inline-flex max-w-full items-center gap-1 rounded-full bg-surface-container-low px-2 py-1 text-[10px] font-medium text-on-surface-variant dark:bg-dark-surface-container dark:text-dark-on-surface-variant"
-            >
-              <span className="material-symbols-outlined text-[12px]" aria-hidden>repeat</span>
-              <span aria-hidden>Recurring</span>
-            </span>
-          ) : null}
-          {(task.outstanding_occurrence_count ?? 1) > 1 ? (
-            <MetaChip>{task.outstanding_occurrence_count} outstanding</MetaChip>
-          ) : null}
-          {task.recurrence_kind === 'quota_parent' && task.quota_period_start && task.quota_period_end ? (
-            <MetaChip>
-              {formatQuotaPeriod(task.quota_period_start, task.quota_period_end)} · {task.quota_completed ?? 0}/{task.expected_sessions ?? 0}
-            </MetaChip>
-          ) : null}
-        </div>
-      </div>
-
-      {planned ? <div className="mt-3"><PlannedDateRow summary={planned} /></div> : null}
-      <div className={`${planned ? 'mt-1.5' : 'mt-3'} flex flex-wrap items-center justify-between gap-2`}>
-        {due ? <DeadlineBadge badge={due} /> : <span />}
-        <div className="flex items-center gap-1">
-          <button
-            type="button"
-            aria-label={`${task.ready_to_plan ? 'Remove' : 'Add'} ${task.title} ${task.ready_to_plan ? 'from' : 'to'} Ready to Plan`}
-            aria-pressed={task.ready_to_plan}
-            aria-busy={readinessPending || undefined}
-            disabled={task.status === 'completed'}
-            title={task.ready_to_plan ? 'Remove from Ready to Plan' : 'Add to Ready to Plan'}
-            className={`flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-[10px] font-medium uppercase tracking-wide transition ${task.ready_to_plan ? 'bg-primary/12 text-primary' : 'text-on-surface-variant hover:bg-surface-container-low hover:text-on-surface'}`}
-            onPointerDown={(event) => event.stopPropagation()}
-            onClick={(event) => {
-              event.stopPropagation()
-              void onToggleReady(task.id, !task.ready_to_plan)
-            }}
-          >
-            <span className="material-symbols-outlined text-[14px]" aria-hidden>{task.ready_to_plan ? 'event_available' : 'event_upcoming'}</span>
-            {task.ready_to_plan ? 'Ready' : 'Plan'}
-          </button>
-          {readinessPending ? (
-            <span role="status" aria-label={`${task.title} readiness`} className="text-[10px] text-on-surface-variant">Saving…</span>
-          ) : null}
-          <button
+      <div className={`grid grid-cols-[auto_minmax(0,1fr)_auto] gap-x-1.5 ${list ? 'min-h-9 items-center' : 'items-start'}`}>
+        <button
           type="button"
-          aria-label={progressLabel}
-          aria-expanded={subtasksOpen}
-          aria-controls={`task-${task.id}-subtasks`}
-          className="flex shrink-0 items-center gap-1 rounded-lg px-1.5 py-1 text-xs text-on-surface-variant transition hover:bg-surface-container-low hover:text-on-surface dark:text-dark-on-surface-variant dark:hover:bg-dark-surface-container"
+          aria-label={isCompleted ? 'Reopen Task' : 'Complete Task'}
+          title={isCompleted ? 'Reopen Task' : 'Complete Task'}
+          disabled={changingCompletion}
+          className={`${iconAction} group/check cursor-pointer disabled:opacity-50 ${list ? 'max-sm:size-9' : ''}`}
           onPointerDown={(event) => event.stopPropagation()}
-          onClick={(event) => {
+          onClick={async (event) => {
             event.stopPropagation()
-            setSubtasksOpen((current) => !current)
+            if (changingCompletion) return
+            setChangingCompletion(true)
+            try {
+              await onSetTaskCompletion(task.id, !isCompleted)
+            } catch {
+              // The page displays the request error.
+            } finally {
+              setChangingCompletion(false)
+            }
           }}
         >
-          <span className="material-symbols-outlined text-[15px]" aria-hidden>account_tree</span>
-          {completed}/{task.subtasks.length}
-          </button>
+          <span className={`inline-grid size-[18px] place-items-center rounded-full border ${isCompleted ? 'border-done bg-done text-on-done dark:border-done-dark dark:bg-done-dark dark:text-on-done-dark' : 'border-outline group-hover/check:border-accent group-hover/check:text-accent dark:group-hover/check:border-accent-dark dark:group-hover/check:text-accent-dark'}`}>
+            <span className={`material-symbols-outlined text-[13px] ${isCompleted ? '' : 'invisible group-hover/check:visible group-focus-visible/check:visible'}`} aria-hidden>check</span>
+          </span>
+        </button>
+        <div className={`min-w-0 ${list ? 'min-[720px]:flex min-[720px]:items-center min-[720px]:gap-3' : 'pt-1'}`}>
+          <h3 title={task.title} className={`text-sm font-medium leading-[1.3] text-on-surface ${list ? 'truncate min-[720px]:min-w-0 min-[720px]:flex-1' : 'line-clamp-2 wrap-anywhere'} ${isCompleted ? 'text-on-surface-variant line-through' : ''}`}>
+            {task.title}
+          </h3>
+          <div className={`flex min-w-0 items-center gap-x-2 ${list ? 'max-[480px]:flex-col max-[480px]:items-start min-[720px]:w-[55%]' : 'mt-1'}`}>
+            <span className={`flex min-w-0 max-w-full items-center gap-1 text-[11px] leading-4 text-on-surface-variant ${list ? 'min-[480px]:flex-1' : ''}`}>
+              <span className="truncate" title={task.project?.name ?? 'Admin'}>{task.project?.name ?? 'Admin'}</span>
+              {taskType ? <><span aria-hidden>·</span><span className="truncate" title={taskType.fullLabel}>{taskType.leafLabel}</span></> : null}
+              {recurrenceLabel ? (
+                <span role="img" aria-label={recurrenceLabel} className="inline-flex shrink-0 items-center gap-0.5" title={recurrenceLabel}>
+                  <span className="material-symbols-outlined text-[13px]" aria-hidden>repeat</span>
+                  <span aria-hidden className={list ? 'hidden lg:inline' : 'max-md:hidden'}>Recurring</span>
+                </span>
+              ) : null}
+            </span>
+            {list ? metadata : null}
+          </div>
+          {(task.outstanding_occurrence_count ?? 1) > 1 || (task.recurrence_kind === 'quota_parent' && task.quota_period_start && task.quota_period_end) ? (
+            <div className="mt-0.5 flex flex-wrap gap-x-2 text-[11px] text-on-surface-variant tabular-nums">
+              {(task.outstanding_occurrence_count ?? 1) > 1 ? <span>{task.outstanding_occurrence_count} outstanding</span> : null}
+              {task.recurrence_kind === 'quota_parent' && task.quota_period_start && task.quota_period_end ? (
+                <span>{formatQuotaPeriod(task.quota_period_start, task.quota_period_end)} · {task.quota_completed ?? 0}/{task.expected_sessions ?? 0}</span>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+        <div className="flex items-center">
+          {list ? readyButton : null}
+          {!isCompleted ? (
+            <details className="relative" onPointerDown={(event) => event.stopPropagation()} onClick={(event) => event.stopPropagation()}>
+              <summary aria-label={`Actions for ${task.title}`} className={`${iconAction} cursor-pointer list-none`}>
+                <span className="material-symbols-outlined text-[17px]" aria-hidden>more_horiz</span>
+              </summary>
+              <div className="absolute right-0 z-40 w-44 rounded-lg border border-outline-variant/60 bg-surface-container-lowest p-1 shadow-lg">
+                <button type="button" className="w-full rounded-md p-2 text-left text-sm hover:bg-surface-container-low" onClick={(event) => {
+                  event.currentTarget.closest('details')?.removeAttribute('open')
+                  onMoveProject(task)
+                }}>Move to project</button>
+              </div>
+            </details>
+          ) : null}
         </div>
       </div>
+      {!list && (!isCompleted || planned || due || task.subtasks.length || task.urgency || task.importance) ? (
+        <div className="mt-0.5 flex min-h-7 items-center justify-between gap-1 pl-1">
+          {metadata}
+          {readyButton}
+        </div>
+      ) : null}
+      {readinessPending ? <span role="status" aria-label={`${task.title} readiness`} className="sr-only">Saving Ready to Plan…</span> : null}
       <ReadinessFailureNotice task={task} className="mt-2" />
 
       {subtasksOpen ? (
@@ -264,17 +304,6 @@ export function BattlePlanCard({
           </form> : null}
         </section>
       ) : null}
-      <button
-        type="button"
-        className="mt-3 w-full rounded-xl bg-primary/10 px-3 py-2 text-xs font-medium text-primary"
-        onPointerDown={(event) => event.stopPropagation()}
-        onClick={(event) => {
-          event.stopPropagation()
-          void onSetTaskCompletion(task.id, task.status !== 'completed')
-        }}
-      >
-        {task.status === 'completed' ? 'Reopen Task' : 'Complete Task'}
-      </button>
     </article>
   )
 }
@@ -294,19 +323,10 @@ function recurrenceAccessibleName(task: BattleTask) {
 
 function PlannedDateRow({ summary }: { summary: PlannedDateSummaryValue }) {
   const fullLabel = `Planned ${summary.relativeLabel ? `${summary.relativeLabel} · ` : ''}${summary.dateLabel}${summary.additionalCount ? ` +${summary.additionalCount}` : ''}`
-  const toneClass = {
-    today: 'bg-planned/10 text-planned dark:bg-planned/12',
-    future: 'bg-surface-container-low text-on-surface-variant dark:bg-dark-surface-container dark:text-dark-on-surface-variant',
-    past: 'bg-surface-container-low/55 text-on-surface-variant/65 dark:bg-dark-surface-container/55 dark:text-dark-on-surface-variant/65',
-  }[summary.tone]
   return (
-    <span aria-label={fullLabel} className={`inline-flex max-w-full items-center gap-1 rounded-md px-1.5 py-1 text-[10px] font-medium ${toneClass}`}>
-      <span className="material-symbols-outlined text-[12px]" aria-hidden>event</span>
-      <span aria-hidden className="truncate">
-        Planned{' '}
-        {summary.relativeLabel ? <>{summary.relativeLabel} · </> : null}
-        {summary.dateLabel}{summary.additionalCount ? ` +${summary.additionalCount}` : ''}
-      </span>
+    <span role="img" aria-label={fullLabel} title={fullLabel} className={`inline-flex min-w-0 items-center gap-0.5 whitespace-nowrap ${summary.tone === 'past' ? 'text-on-surface-variant' : 'font-medium text-planned'}`}>
+      <span className="material-symbols-outlined text-[13px]" aria-hidden>event</span>
+      <span aria-hidden className="truncate">{summary.relativeLabel ?? summary.dateLabel}{summary.additionalCount ? ` +${summary.additionalCount}` : ''}</span>
     </span>
   )
 }
@@ -319,25 +339,13 @@ function formatQuotaPeriod(start: string, end: string) {
 }
 
 function DeadlineBadge({ badge }: { badge: DeadlineBadgeValue }) {
-  const toneClass = {
-    overdue: 'bg-error-container/45 text-error dark:bg-error/15',
-    today: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/55 dark:text-emerald-300',
-    tomorrow: 'bg-amber-100 text-amber-800 dark:bg-amber-950/55 dark:text-amber-300',
-    upcoming: 'bg-violet-100 text-violet-800 dark:bg-violet-950/55 dark:text-violet-300',
-    later: 'bg-surface-container-low text-on-surface-variant dark:bg-dark-surface-container dark:text-dark-on-surface-variant',
-  }[badge.tone]
+  const toneClass = badge.tone === 'overdue'
+    ? 'font-semibold text-error dark:text-red-300'
+    : badge.tone === 'today' ? 'font-semibold text-on-surface' : 'text-on-surface-variant'
   return (
-    <span className={`inline-flex max-w-full items-center gap-1 rounded-md px-1.5 py-1 text-[10px] font-medium ${toneClass}`}>
-      <span className="material-symbols-outlined text-[12px]" aria-hidden>calendar_today</span>
+    <span role="img" aria-label={`Deadline: ${badge.label}`} title={`Deadline: ${badge.label}`} className={`inline-flex min-w-0 max-w-full items-center gap-0.5 whitespace-nowrap ${toneClass}`}>
+      <span className="material-symbols-outlined text-[13px]" aria-hidden>flag</span>
       <span className="truncate">{badge.label}</span>
-    </span>
-  )
-}
-
-function MetaChip({ children }: { children: React.ReactNode }) {
-  return (
-    <span className="max-w-full truncate rounded-full bg-surface-container-low px-2 py-1 font-label text-[10px] uppercase tracking-[0.09em] text-on-surface-variant dark:bg-dark-surface-container dark:text-dark-on-surface-variant">
-      {children}
     </span>
   )
 }

@@ -23,3 +23,4 @@ class TrendsRead(BaseModel):
     captured_at: dt.datetime
     duration_seconds: float
     types: list[TrendNode]
+    planned_minutes: dict[dt.date, float] = Field(default_factory=dict)

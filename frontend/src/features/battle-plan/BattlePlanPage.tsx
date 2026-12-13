@@ -1,6 +1,6 @@
 import { DragDropProvider, useDroppable, type DragEndEvent } from '@dnd-kit/react'
 import { isSortable } from '@dnd-kit/react/sortable'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore, type ComponentProps } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { Layout } from '../../components/Layout'
 import {
@@ -40,14 +40,32 @@ import { useUndoNotice } from '../../components/useUndoNotice'
 import { useReadinessCoordinator } from '../readiness/readinessCoordinator'
 
 type Scope = BattlePlanScope
+type TaskView = 'board' | 'list'
 type SortMode = 'manual' | 'deadline' | 'urgency' | 'importance'
 type NullableFilter = PriorityLevel | 'unset'
+
+const taskViews = { board: 'Board', list: 'List' } satisfies Record<TaskView, string>
+const listStatusOrder: TaskStatus[] = ['in_progress', 'open', 'blocked', 'completed']
+const compactViewport = '(width < 1100px)'
+const toolbarControl = 'flex min-h-10 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 text-sm hover:bg-surface-container focus-visible:outline-2 focus-visible:outline-accent'
+
+function subscribeToViewport(onChange: () => void) {
+  const query = window.matchMedia?.(compactViewport)
+  query?.addEventListener?.('change', onChange)
+  return () => query?.removeEventListener?.('change', onChange)
+}
+
+function isCompactViewport() {
+  return window.matchMedia?.(compactViewport).matches ?? false
+}
 
 type Preferences = {
   version: 1
   scope: Scope
   sort: SortMode
+  view: TaskView | null
   hideCompleted: boolean
+  collapseCompleted: boolean
   urgency: NullableFilter[]
   importance: NullableFilter[]
   taskTypes: string[]
@@ -57,7 +75,9 @@ const DEFAULT_PREFERENCES: Preferences = {
   version: 1,
   scope: 'all',
   sort: 'manual',
+  view: null,
   hideCompleted: false,
+  collapseCompleted: false,
   urgency: [],
   importance: [],
   taskTypes: [],
@@ -66,7 +86,8 @@ const DEFAULT_PREFERENCES: Preferences = {
 function readPreferences(): Preferences {
   try {
     const parsed = JSON.parse(localStorage.getItem(BATTLE_PLAN_STORAGE_KEY) ?? '') as Preferences
-    return parsed?.version === 1 ? { ...DEFAULT_PREFERENCES, ...parsed } : DEFAULT_PREFERENCES
+    if (parsed?.version !== 1) return DEFAULT_PREFERENCES
+    return { ...DEFAULT_PREFERENCES, ...parsed, view: parsed.view === 'board' || parsed.view === 'list' ? parsed.view : null }
   } catch {
     return DEFAULT_PREFERENCES
   }
@@ -133,6 +154,9 @@ export function BattlePlanPage() {
     ? requestedTaskIdValue
     : null
   const [preferences, setPreferences] = useState<Preferences>(readPreferences)
+  const [query, setQuery] = useState('')
+  const compact = useSyncExternalStore(subscribeToViewport, isCompactViewport)
+  const view = preferences.view ?? (compact ? 'list' : 'board')
   const collection = requestedCollection
   const [loadedCollection, setLoadedCollection] = useState<TaskCollection | null>(null)
   const [storedTasks, setTasks] = useState<BattleTask[]>([])
@@ -225,6 +249,7 @@ export function BattlePlanPage() {
   }), [preferences.scope, tasks])
 
   const visibleTasks = useMemo(() => {
+    const terms = query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean)
     const matchesNullable = (selected: NullableFilter[], value: PriorityLevel | null) =>
       selected.length === 0 || selected.includes(value ?? 'unset')
     const taskTypeCoverage = preferences.taskTypes.length > 0 ? taskTypeFilterCoverage(preferences.taskTypes, taskTypes) : null
@@ -236,7 +261,10 @@ export function BattlePlanPage() {
         const key = task.task_type_id == null ? 'unset' : String(task.task_type_id)
         if (!taskTypeCoverage.has(key)) return false
       }
-      return true
+      if (terms.length === 0) return true
+      const searchable = [task.title, task.description, task.project?.name ?? 'Admin', task.task_type?.name]
+        .join(' ').toLocaleLowerCase()
+      return terms.every((term) => searchable.includes(term))
     })
     return [...rows].sort((left, right) => {
       if (preferences.sort === 'deadline') return deadlineRank(left) - deadlineRank(right) || left.position - right.position
@@ -244,7 +272,7 @@ export function BattlePlanPage() {
       if (preferences.sort === 'importance') return priorityRank(right.importance) - priorityRank(left.importance) || left.position - right.position
       return left.position - right.position
     })
-  }, [preferences, scopeFiltered, taskTypes])
+  }, [preferences, query, scopeFiltered, taskTypes])
 
   const columns = useMemo(() => Object.fromEntries(
     TASK_STATUSES.map((status) => [status, visibleTasks.filter((task) => taskColumn(task) === status)]),
@@ -409,14 +437,16 @@ export function BattlePlanPage() {
   const activeProject = preferences.scope.startsWith('project:')
     ? projects.find((project) => project.id === Number(preferences.scope.slice(8))) ?? null
     : null
+  const fixedProjectId = preferences.scope === 'all' ? undefined : preferences.scope === 'admin' ? null : Number(preferences.scope.slice(8))
+  const statusOrder = view === 'list' ? listStatusOrder : TASK_STATUSES
+  const displayedStatuses = preferences.hideCompleted ? statusOrder.filter((status) => status !== 'completed') : statusOrder
+  const collapsedCompleted = view === 'board' && preferences.collapseCompleted && !preferences.hideCompleted
+  const composerProps = { projects, taskTypes, fixedProjectId, timezone, serverNowIso: screenNowIso, onCreate: createTask, onCreateTaskTypePath: createTaskTypePath }
 
   return (
-    <Layout mainClassName="w-full px-4 py-6 sm:px-8 lg:px-10">
-      <div className="mb-6 flex items-center justify-between lg:hidden">
-        <button type="button" className="min-h-11 rounded-xl bg-surface-container-low px-3 py-2 text-sm dark:bg-dark-surface-container" aria-expanded={mobileSidebar} onClick={() => setMobileSidebar(true)}>Lists & projects</button>
-      </div>
-      <div className="flex min-h-[calc(100vh-9rem)] gap-6">
-        <BattlePlanSidebar
+    <Layout mainClassName="w-full min-w-0 px-3 py-3 sm:px-5 sm:py-4">
+      <div className="flex min-w-0">
+        {loadedCollection === collection && <BattlePlanSidebar
           open={mobileSidebar}
           collection={collection}
           scope={preferences.scope}
@@ -427,69 +457,120 @@ export function BattlePlanPage() {
           onCollection={(state) => { void switchCollection(state); setMobileSidebar(false) }}
           onNewProject={() => { setProjectEditorCount(0); setProjectEditor(null) }}
           onEditProject={(project) => void openProject(project)}
-        />
+        />}
 
         <section className="min-w-0 flex-1">
-          <header className="mb-4 flex flex-col gap-4 xl:flex-row xl:items-end xl:justify-between">
-            <div>
-              <h1 className="mt-2 font-headline text-[2.5rem] font-extralight leading-none tracking-tighter">
-                {collection === 'archived' ? 'Archive' : collection === 'trash' ? 'Trash' : activeProject?.name ?? (preferences.scope === 'admin' ? 'Admin' : 'All Tasks')}
-              </h1>
-            </div>
-            {collection === 'active' ? (
-              <div className="flex flex-wrap items-center gap-2">
-                <select aria-label="Sort tasks" value={preferences.sort} onChange={(event) => setPrefs({ sort: event.target.value as SortMode })} className="min-h-11 rounded-xl bg-surface-container-low px-3 py-2 text-sm outline-none transition-shadow focus-visible:ring-1 focus-visible:ring-primary/25 dark:bg-dark-surface-container">
-                  <option value="manual">Manual order</option>
-                  <option value="deadline">Deadline</option>
-                  <option value="urgency">Urgency</option>
-                  <option value="importance">Importance</option>
-                </select>
-                <label className="flex items-center gap-2 rounded-xl bg-surface-container-low px-3 py-2 text-sm dark:bg-dark-surface-container">
-                  <input type="checkbox" checked={preferences.hideCompleted} onChange={(event) => setPrefs({ hideCompleted: event.target.checked })} /> Hide completed
-                </label>
-                {columns.completed.length > 0 ? (
-                  <button type="button" className="rounded-xl bg-surface-container-low px-3 py-2 text-sm dark:bg-dark-surface-container" onClick={async () => { await api.archiveBattleTasks(columns.completed.map((task) => task.id)); await loadActive() }}>
-                    Archive completed ({columns.completed.length})
-                  </button>
-                ) : null}
-              </div>
+          <header className="relative z-30 mb-2 flex flex-wrap items-center gap-x-3 gap-y-1">
+            <h1 className="mr-auto min-w-0 truncate font-headline text-xl font-semibold tracking-tight sm:text-2xl">
+              {collection === 'archived' ? 'Archive' : collection === 'trash' ? 'Trash' : activeProject?.name ?? (preferences.scope === 'admin' ? 'Admin' : 'All Tasks')}
+            </h1>
+            <button type="button" className="min-h-10 rounded-lg px-2 text-sm text-on-surface-variant hover:bg-surface-container lg:hidden" aria-expanded={mobileSidebar} onClick={() => setMobileSidebar(true)}>Lists & projects</button>
+            {collection === 'active' && loadedCollection === collection ? (
+                <TaskComposer key={preferences.scope} status="open" primary {...composerProps}
+                  dismissRequest={searchParams.get('new') === 'task' ? () => setSearchParams({}, { replace: true }) : undefined} />
             ) : null}
           </header>
 
           {error && loadedCollection === collection ? <div role="alert" className="mb-5 rounded-xl bg-error-container/20 px-4 py-3 text-sm text-on-error-container">{error}</div> : null}
           {loadedCollection !== collection ? <p className="text-on-surface-variant">Loading Battle Plan…</p> : collection === 'active' ? (
             <>
-              <TaskFilters preferences={preferences} taskTypes={taskTypes} tasks={scopeFiltered} onChange={setPrefs} />
-              <nav aria-label="Task statuses" className="mt-4 grid grid-cols-2 gap-2 lg:hidden">
-                {TASK_STATUSES.map(status => <a key={status} href={`#tasks-${status}`} className="flex min-h-11 items-center justify-between rounded-lg bg-surface-container-low px-3 text-sm dark:bg-dark-surface-container">
-                  <span>{STATUS_LABELS[status]}</span><span className="tabular-nums">{columns[status].length}</span>
-                </a>)}
-              </nav>
-              <DragDropProvider onDragEnd={(event) => void handleDragEnd(event)}>
-                <div data-testid="battle-plan-board" className="mt-4 pb-2 lg:overflow-x-auto">
-                  <div className="grid min-w-0 grid-cols-1 gap-4 lg:min-w-[64rem] lg:grid-cols-4">
-                    {TASK_STATUSES.map((status) => (
-                      <KanbanColumn
-                        key={status}
-                        status={status}
-                        tasks={columns[status]}
-                        projects={projects}
-                        taskTypes={taskTypes}
-                        scope={preferences.scope}
-                        timezone={timezone}
-                        serverNowIso={screenNowIso}
-                        onCreate={createTask}
-                        onOpen={openTask}
-                        onAddSubtask={addSubtask}
-                        onRenameSubtask={(id, title) => patchTask(id, { title })}
-                        onSetSubtaskChecked={setSubtaskChecked}
-                        onMoveProject={setMovingTask}
-                        onToggleReady={setReadyToPlan}
-                        onSetTaskCompletion={setTaskCompletion}
-                        onCreateTaskTypePath={createTaskTypePath}
-                      />
-                    ))}
+              <div
+                role="group"
+                aria-label="Task toolbar"
+                className="relative z-20 mb-3 flex flex-wrap items-center gap-1.5 border-b border-outline-variant/40 pb-2"
+                onBlur={(event) => {
+                  if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) {
+                    event.currentTarget.querySelector('details[name="battle-plan-toolbar"][open]')?.removeAttribute('open')
+                  }
+                }}
+                onKeyDown={(event) => {
+                  if (event.key !== 'Escape' || !(event.target instanceof Element)) return
+                  const panel = event.target.closest('details[open]')
+                  if (!panel) return
+                  panel.removeAttribute('open')
+                  panel.querySelector('summary')?.focus()
+                }}
+              >
+                <label className="flex h-10 min-w-full flex-1 items-center gap-1.5 rounded-lg border border-outline-variant/60 bg-surface-container-lowest px-2 text-on-surface-variant focus-within:outline-2 focus-within:outline-accent sm:min-w-40 sm:max-w-64">
+                  <span className="material-symbols-outlined text-[18px]" aria-hidden>search</span>
+                  <input type="search" aria-label="Filter tasks" placeholder="Filter tasks…" value={query} onChange={(event) => setQuery(event.target.value)} className="min-w-0 flex-1 bg-transparent text-sm text-on-surface outline-none placeholder:text-on-surface-variant" />
+                </label>
+                <TaskFilters preferences={preferences} taskTypes={taskTypes} tasks={scopeFiltered} onChange={setPrefs} />
+                <div role="group" aria-label="Task view" className="ml-auto flex rounded-lg bg-surface-container-low p-0.5">
+                  {(Object.keys(taskViews) as TaskView[]).map((mode) => (
+                    <button type="button" key={mode} aria-pressed={view === mode} onClick={() => setPrefs({ view: mode })} className={`min-h-9 rounded-md px-2.5 text-sm focus-visible:outline-2 focus-visible:outline-accent ${view === mode ? 'bg-surface-container-lowest font-medium text-on-surface shadow-xs' : 'text-on-surface-variant hover:bg-surface-container'}`}>
+                      {taskViews[mode]}
+                    </button>
+                  ))}
+                </div>
+                <details name="battle-plan-toolbar">
+                  <summary aria-label="Display" title="Display" className={`${toolbarControl} cursor-pointer list-none`}>
+                    <span className="material-symbols-outlined text-[18px]" aria-hidden>tune</span>
+                    <span className="hidden min-[360px]:inline">Display</span>
+                  </summary>
+                  <div className="absolute right-0 top-full mt-1 grid w-56 gap-1 rounded-xl border border-outline-variant/60 bg-surface-container-lowest p-2 text-sm shadow-lg">
+                    <label className="grid gap-1 px-2 py-1">
+                      <span>Sort tasks</span>
+                      <select value={preferences.sort} onChange={(event) => setPrefs({ sort: event.target.value as SortMode })} className="h-9 rounded-lg bg-surface-container-low px-2 focus-visible:outline-2 focus-visible:outline-accent">
+                        <option value="manual">Manual order</option>
+                        <option value="deadline">Deadline</option>
+                        <option value="urgency">Urgency</option>
+                        <option value="importance">Importance</option>
+                      </select>
+                    </label>
+                    <label className={toolbarControl}>
+                      <input type="checkbox" checked={preferences.hideCompleted} onChange={(event) => setPrefs({ hideCompleted: event.target.checked })} /> Hide completed
+                    </label>
+                    {view === 'board' && !preferences.hideCompleted ? (
+                      <label className={toolbarControl}>
+                        <input type="checkbox" checked={preferences.collapseCompleted} onChange={(event) => setPrefs({ collapseCompleted: event.target.checked })} /> Collapse Completed
+                      </label>
+                    ) : null}
+                    {columns.completed.length > 0 ? (
+                      <button type="button" className={toolbarControl} onClick={async () => {
+                        try {
+                          await api.archiveBattleTasks(columns.completed.map((task) => task.id))
+                          await loadActive()
+                        } catch (cause) {
+                          setError(errorMessage(cause))
+                        }
+                      }}>
+                        Archive completed ({columns.completed.length})
+                      </button>
+                    ) : null}
                   </div>
+                </details>
+              </div>
+              {query.trim() && visibleTasks.length === 0 ? <p role="status" className="mb-3 px-2 text-sm text-on-surface-variant">No tasks match your search.</p> : null}
+              <DragDropProvider onDragEnd={(event) => void handleDragEnd(event)}>
+                <div
+                  data-testid={`battle-plan-${view}`}
+                  className={view === 'board' ? 'grid min-w-0 grid-cols-1 gap-2.5 md:grid-cols-[var(--battle-plan-columns)]' : 'min-w-0 space-y-2.5'}
+                  style={view === 'board' ? {
+                    '--battle-plan-columns': collapsedCompleted
+                      ? 'repeat(3,minmax(0,1fr)) 2.5rem'
+                      : `repeat(${displayedStatuses.length},minmax(0,1fr))`,
+                  } as React.CSSProperties : undefined}
+                >
+                  {displayedStatuses.map((status) => (
+                    <TaskGroup
+                      key={status}
+                      status={status}
+                      view={view}
+                      isCollapsed={status === 'completed' && collapsedCompleted}
+                      onToggleCollapsed={status === 'completed' && view === 'board' ? () => setPrefs({ collapseCompleted: !collapsedCompleted }) : undefined}
+                      tasks={columns[status]}
+                      scope={preferences.scope}
+                      composerProps={composerProps}
+                      onOpen={openTask}
+                      onAddSubtask={addSubtask}
+                      onRenameSubtask={(id, title) => patchTask(id, { title })}
+                      onSetSubtaskChecked={setSubtaskChecked}
+                      onMoveProject={setMovingTask}
+                      onToggleReady={setReadyToPlan}
+                      onSetTaskCompletion={setTaskCompletion}
+                    />
+                  ))}
                 </div>
               </DragDropProvider>
             </>
@@ -517,7 +598,7 @@ export function BattlePlanPage() {
 
       {selectedTask && collection === 'active' ? (
         <TaskDetailPanel
-          key={selectedTask.id}
+          key={`${selectedTask.id}:${selectedTask.status === 'completed'}`}
           task={selectedTask}
           readinessPending={readiness.stateFor(selectedTask.id).pending}
           error={error}
@@ -577,65 +658,53 @@ export function BattlePlanPage() {
   )
 }
 
-function KanbanColumn({ status, tasks, projects, taskTypes, scope, timezone, serverNowIso, onCreate, onOpen, onAddSubtask, onRenameSubtask, onSetSubtaskChecked, onToggleReady, onSetTaskCompletion, onMoveProject, onCreateTaskTypePath }: {
+function TaskGroup({ status, view, isCollapsed, onToggleCollapsed, tasks, scope, composerProps, onOpen, ...cardActions }: {
   status: TaskStatus
+  view: TaskView
+  isCollapsed: boolean
+  onToggleCollapsed?: () => void
   tasks: BattleTask[]
-  projects: Project[]
-  taskTypes: TaskType[]
   scope: Scope
-  timezone: string
-  serverNowIso: string
-  onCreate: (task: BattleTaskWrite) => Promise<void>
+  composerProps: Omit<ComponentProps<typeof TaskComposer>, 'status' | 'primary'>
   onOpen: (id: number) => void
-  onAddSubtask: (parentId: number, title: string) => Promise<void>
-  onRenameSubtask: (id: number, title: string) => Promise<void>
-  onSetSubtaskChecked: (id: number, checked: boolean) => Promise<void>
-  onMoveProject: (task: BattleTask) => void
-  onToggleReady: (id: number, ready: boolean) => Promise<void>
-  onSetTaskCompletion: (id: number, completed: boolean) => Promise<void>
-  onCreateTaskTypePath: (path: string) => Promise<TaskType>
-}) {
+} & Pick<ComponentProps<typeof BattlePlanCard>, 'onAddSubtask' | 'onRenameSubtask' | 'onSetSubtaskChecked' | 'onMoveProject' | 'onToggleReady' | 'onSetTaskCompletion'>) {
   const readiness = useReadinessCoordinator()
   const { ref, isDropTarget } = useDroppable({ id: `column:${status}`, accept: 'battle-task' })
-  const fixedProjectId = scope === 'all'
-    ? undefined
-    : scope === 'admin'
-      ? null
-      : Number(scope.slice(8))
+  const dropClass = isDropTarget ? 'ring-2 ring-accent' : ''
+  if (isCollapsed) {
+    return (
+      <section ref={ref} aria-label="Completed tasks" className={`rounded-xl border border-outline-variant/60 bg-surface-container-low ${dropClass}`}>
+        <button type="button" aria-label={`Expand Completed (${tasks.length})`} aria-expanded={false} onClick={onToggleCollapsed} className="flex min-h-10 w-full items-center gap-2 rounded-xl px-2 text-sm font-medium hover:bg-surface-container focus-visible:outline-2 focus-visible:outline-accent md:flex-col md:px-0 md:py-2">
+          <span className="material-symbols-outlined text-[18px]" aria-hidden>unfold_more</span>
+          <span className="md:[writing-mode:vertical-rl]">Completed</span>
+          <span className="text-xs text-on-surface-variant tabular-nums">{tasks.length}</span>
+        </button>
+      </section>
+    )
+  }
   return (
-    <section ref={ref} id={`tasks-${status}`} aria-label={`${STATUS_LABELS[status]} tasks`} className={`scroll-mt-24 rounded-2xl bg-surface-container-low p-3 transition-colors dark:bg-dark-surface-container-low lg:min-h-72 ${isDropTarget ? 'ring-1 ring-primary/30' : ''}`}>
-      <div className="flex items-center justify-between px-1.5 pb-3 pt-1">
-        <h2 className="font-headline text-sm font-normal tracking-tight">{STATUS_LABELS[status]}</h2>
-        <span className="text-[13px] text-outline">{tasks.length}</span>
+    <section ref={ref} id={`tasks-${status}`} aria-label={`${STATUS_LABELS[status]} tasks`} className={`min-w-0 scroll-mt-16 rounded-xl transition-colors ${view === 'board' ? 'min-h-28 bg-surface-container-low p-2 md:min-h-72' : 'border border-outline-variant/60'} ${dropClass}`}>
+      <div className={`flex min-h-8 flex-wrap items-center gap-x-2 px-2 ${view === 'list' ? 'rounded-t-xl bg-surface-container-low' : ''}`}>
+        <h2 className="text-sm font-semibold">{STATUS_LABELS[status]}</h2>
+        <span className="text-xs text-on-surface-variant tabular-nums">{tasks.length}</span>
+        {onToggleCollapsed ? <button type="button" aria-label="Collapse Completed" aria-expanded={true} onClick={onToggleCollapsed} className="ml-auto inline-grid size-8 shrink-0 place-items-center rounded-md text-on-surface-variant hover:bg-surface-container focus-visible:outline-2 focus-visible:outline-accent">
+          <span className="material-symbols-outlined text-[18px]" aria-hidden>unfold_less</span>
+        </button> : null}
+        <TaskComposer key={scope} status={status} {...composerProps} />
       </div>
-      <TaskComposer
-        key={`${scope}:${status}`}
-        status={status}
-        projects={projects}
-        taskTypes={taskTypes}
-        fixedProjectId={fixedProjectId}
-        timezone={timezone}
-        serverNowIso={serverNowIso}
-        onCreate={onCreate}
-        onCreateTaskTypePath={onCreateTaskTypePath}
-      />
-      <div className="space-y-3">
+      <div className={view === 'board' ? 'mt-2 space-y-2' : 'divide-y divide-outline-variant/50'}>
         {tasks.map((task, index) => (
           <BattlePlanCard
             key={task.id}
             task={task}
+            view={view}
             readinessPending={readiness.stateFor(task.id).pending}
             index={index}
             column={status}
-            timezone={timezone}
-            serverNowIso={serverNowIso}
+            timezone={composerProps.timezone}
+            serverNowIso={composerProps.serverNowIso}
             onOpen={(id = task.id) => onOpen(id)}
-            onAddSubtask={onAddSubtask}
-            onRenameSubtask={onRenameSubtask}
-            onSetSubtaskChecked={onSetSubtaskChecked}
-            onMoveProject={onMoveProject}
-            onToggleReady={onToggleReady}
-            onSetTaskCompletion={onSetTaskCompletion}
+            {...cardActions}
           />
         ))}
       </div>
@@ -645,27 +714,29 @@ function KanbanColumn({ status, tasks, projects, taskTypes, scope, timezone, ser
 
 function TaskFilters({ preferences, taskTypes, tasks, onChange }: { preferences: Preferences; taskTypes: TaskType[]; tasks: BattleTask[]; onChange: (change: Partial<Preferences>) => void }) {
   const toggle = <T,>(values: T[], value: T) => values.includes(value) ? values.filter((item) => item !== value) : [...values, value]
+  const count = preferences.urgency.length + preferences.importance.length + preferences.taskTypes.length
   return (
-    <details className="rounded-2xl bg-surface-container-low/70 p-3 dark:bg-dark-surface-container-low/70">
-      <summary className="flex min-h-11 cursor-pointer items-center gap-2 text-sm">
-        Filters{(preferences.urgency.length + preferences.importance.length + preferences.taskTypes.length) > 0 ? ` (${preferences.urgency.length + preferences.importance.length + preferences.taskTypes.length} active)` : ''}
-        <span aria-hidden className="material-symbols-outlined text-lg">expand_more</span>
+    <details name="battle-plan-toolbar">
+      <summary className={`${toolbarControl} cursor-pointer list-none`}>
+        <span className="material-symbols-outlined text-[16px]" aria-hidden>filter_list</span>
+        Filter{count > 0 ? ` (${count})` : ''}
       </summary>
-      <div className="flex flex-wrap items-start gap-3 pt-2">
-      <FilterGroup label="Urgency" values={[...PRIORITY_LEVELS, 'unset']} selected={preferences.urgency} onToggle={(value) => onChange({ urgency: toggle(preferences.urgency, value as NullableFilter) })} />
-      <FilterGroup label="Importance" values={[...PRIORITY_LEVELS, 'unset']} selected={preferences.importance} onToggle={(value) => onChange({ importance: toggle(preferences.importance, value as NullableFilter) })} />
-      <TaskTypeFilterMenu taskTypes={taskTypes} tasks={tasks} selected={preferences.taskTypes} onChange={(next) => onChange({ taskTypes: next })} />
-      {(preferences.urgency.length || preferences.importance.length || preferences.taskTypes.length) ? <button type="button" className="px-2 py-2 text-xs text-on-surface-variant" onClick={() => onChange({ urgency: [], importance: [], taskTypes: [] })}>Clear filters</button> : null}
+      <div className="absolute inset-x-0 top-full z-10 grid max-w-sm gap-2 rounded-xl border border-outline-variant/60 bg-surface-container-lowest p-3 shadow-lg sm:left-40">
+        <FilterGroup label="Urgency" selected={preferences.urgency} onToggle={(value) => onChange({ urgency: toggle(preferences.urgency, value) })} />
+        <FilterGroup label="Importance" selected={preferences.importance} onToggle={(value) => onChange({ importance: toggle(preferences.importance, value) })} />
+        <TaskTypeFilterMenu taskTypes={taskTypes} tasks={tasks} selected={preferences.taskTypes} onChange={(next) => onChange({ taskTypes: next })} />
+        {count > 0 ? <button type="button" className="justify-self-start rounded-md px-2 py-2 text-sm text-accent dark:text-accent-dark" onClick={() => onChange({ urgency: [], importance: [], taskTypes: [] })}>Clear filters</button> : null}
       </div>
     </details>
   )
 }
 
-function FilterGroup({ label, values, selected, onToggle }: { label: string; values: string[]; selected: string[]; onToggle: (value: string) => void }) {
+function FilterGroup({ label, selected, onToggle }: { label: string; selected: NullableFilter[]; onToggle: (value: NullableFilter) => void }) {
+  const values: NullableFilter[] = [...PRIORITY_LEVELS, 'unset']
   return (
     <div role="group" aria-label={`${label} filter`} className="flex flex-wrap items-center gap-1.5">
-      <span className="px-1 text-[10px] uppercase tracking-[0.12em] text-on-surface-variant">{label}</span>
-      {values.map((value) => <button key={value} type="button" aria-pressed={selected.includes(value)} onClick={() => onToggle(value)} className={`min-h-11 min-w-11 rounded-full px-3 text-xs capitalize ${selected.includes(value) ? 'bg-primary text-on-primary' : 'bg-surface-container-lowest dark:bg-dark-surface-container'}`}>{value}</button>)}
+      <span className="w-20 pl-1 text-xs text-on-surface-variant">{label}</span>
+      {values.map((value) => <button key={value} type="button" aria-pressed={selected.includes(value)} onClick={() => onToggle(value)} className={`min-h-9 min-w-10 rounded-lg px-2 text-xs capitalize focus-visible:outline-2 focus-visible:outline-accent ${selected.includes(value) ? 'bg-accent-tint font-medium text-accent dark:bg-accent-dark-tint dark:text-accent-dark' : 'hover:bg-surface-container-low'}`}>{value}</button>)}
     </div>
   )
 }

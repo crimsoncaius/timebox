@@ -4,8 +4,9 @@ import { useEffect, type RefObject } from 'react'
 const KEEPS_SELECTION = [
   '[role="dialog"]',
   '[data-inspector]',
-  '[data-ready-task-id]',
+  '[data-ready-drawer]',
   '[data-plan-mode-control]',
+  '[data-day-view]',
 ]
 
 /**

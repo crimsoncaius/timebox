@@ -8,7 +8,9 @@ its debug route with the real Android and web Day timelines.
 
 - Blocks use their actual duration, including one-minute Planned Blocks.
 - Planned strips are blue; Actual strips are green. Text appears at 22dp and
-  resize grooves at 64dp on Android (equivalent CSS pixels on web).
+  resize grooves at 64dp on Android (equivalent CSS pixels on web). On web,
+  eligible handles appear on mouse hover, keyboard focus or selection and
+  remain visible during resizing. Touch users always see eligible handles.
 - Both lanes share anchored pinch zoom, bounded at 0.5–12×. The toolbar shows
   Zoom and Reset without plus/minus buttons. Reset changes only zoom.
 - Tapping opens details without zooming. Exact start/end fields support blocks

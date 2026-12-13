@@ -59,7 +59,7 @@ describe('HistoryPage', () => {
     expect(await screen.findByTestId('chronicle-month-heading')).toBeInTheDocument()
     expect(screen.getByRole('tab', { name: 'Calendar' })).toHaveAttribute('aria-selected', 'true')
     await user.click(screen.getByRole('tab', { name: 'Trends' }))
-    expect(screen.getByRole('heading', { level: 1, name: 'Trends' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { level: 1, name: 'Chronicle' })).toBeInTheDocument()
     expect(await screen.findByText('No recorded time in this range.')).toBeInTheDocument()
     expect(screen.queryByTestId('chronicle-month-heading')).not.toBeInTheDocument()
   })
@@ -92,6 +92,17 @@ describe('HistoryPage', () => {
     render(<MemoryRouter initialEntries={['/history']}><HistoryPage /></MemoryRouter>)
 
     expect(await screen.findByTestId('chronicle-month-heading')).toHaveTextContent('February 1980')
+  })
+
+  it('marks Today from the reporting date and shows planned hours on a planned-only day', async () => {
+    days = [{ date: '1980-02-27', planned_count: 1, planned_minutes: 90, actual_count: 0, has_completion: false, actual_blocks: [] }]
+    render(<MemoryRouter><HistoryPage /></MemoryRouter>)
+
+    const today = await screen.findByRole('link', { name: /1980-02-27, .*1h 30m planned/ })
+    expect(today).toHaveAttribute('aria-current', 'date')
+    expect(today).toHaveAttribute('href', '/day/1980-02-27')
+    expect(today).toHaveTextContent('1h 30m')
+    expect(screen.getByText('recorded across 0 active days · 1h 30m planned')).toBeVisible()
   })
 
   it('returns to the reporting month from an older month and cannot browse ahead', async () => {

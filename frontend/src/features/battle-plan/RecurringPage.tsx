@@ -31,10 +31,18 @@ import { RecurringHabitTracking } from './RecurringHabitTracking'
 
 const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
 const buttonClass = 'min-h-11 rounded-xl px-3.5 py-2 text-sm font-medium transition focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary/30'
+const seriesColumns = 'md:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,.85fr)]'
 
 function displayDate(value: string | null) {
   if (!value) return '—'
   return new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' }).format(new Date(`${value}T12:00:00Z`))
+}
+
+function nextOccurrenceLabel(date: string, today: string | null) {
+  if (date === today) return 'Today'
+  const days = today ? (Date.parse(date) - Date.parse(today)) / 86_400_000 : 0
+  if (days === 1) return 'Tomorrow'
+  return days > 1 ? `${displayDate(date)} · in ${days}d` : displayDate(date)
 }
 
 function displayWindow(start: string, end: string) {
@@ -69,6 +77,7 @@ export function RecurringPage() {
   const latestLoadRequest = useRef(0)
   const selectedId = Number(searchParams.get('recurring')) || null
   const selected = templates.find((template) => template.id === selectedId) ?? null
+  const visibleTemplates = templates.filter((template) => template.status === status)
   const formApplicationToday = editing?.start_date ?? applicationToday
 
   const load = useCallback(async (nextStatus: RecurrenceStatus) => {
@@ -140,11 +149,11 @@ export function RecurringPage() {
   }
 
   return (
-    <Layout mainClassName="w-full px-4 py-6 sm:px-8 lg:px-10">
+    <Layout mainClassName="w-full px-4 py-5 sm:px-6 lg:px-8">
       <div className="mb-6 flex items-center justify-between lg:hidden">
         <button type="button" aria-expanded={mobileSidebar} className="min-h-11 rounded-xl bg-surface-container-low px-3 py-2 text-sm dark:bg-dark-surface-container" onClick={() => setMobileSidebar(true)}>Lists & projects</button>
       </div>
-      <div className="flex min-h-[calc(100vh-9rem)] gap-6">
+      <div className="flex gap-6">
         <BattlePlanSidebar
           open={mobileSidebar}
           collection="active"
@@ -160,47 +169,55 @@ export function RecurringPage() {
         />
 
         <section className="min-w-0 max-w-6xl flex-1">
-          <header className="flex flex-col gap-5 sm:flex-row sm:items-end sm:justify-between">
-          <div>
-            <p className="font-label text-xs uppercase tracking-[0.18em] text-on-surface-variant">Battle Plan</p>
-            <h1 className="mt-2 font-headline text-[2.5rem] font-extralight leading-none tracking-tighter">Recurring</h1>
-            <ContextualHelp title="Recurring tasks">Recurring Task Series create independent Battle Plan Tasks seven days ahead.</ContextualHelp>
-          </div>
-          <button type="button" disabled={!applicationToday} className={`${buttonClass} bg-primary text-on-primary hover:bg-primary-dim disabled:cursor-wait disabled:opacity-50`} onClick={() => { if (applicationToday) setCreating(true) }}>
-            New recurring task
-          </button>
+          <header className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+            <div className="flex items-center">
+              <h1 className="font-headline text-2xl font-medium tracking-tight">Recurring</h1>
+              <ContextualHelp title="Recurring tasks">Recurring Task Series create independent Battle Plan Tasks seven days ahead.</ContextualHelp>
+            </div>
+            <button type="button" disabled={!applicationToday} className="inline-flex min-h-11 items-center gap-1.5 rounded-lg bg-accent px-3 text-sm font-medium text-on-accent hover:bg-accent/90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:cursor-wait disabled:opacity-50 dark:bg-accent-dark dark:text-on-accent-dark dark:hover:bg-accent-dark/90" onClick={() => { if (applicationToday) setCreating(true) }}>
+              <span className="material-symbols-outlined text-base" aria-hidden>add</span>
+              New recurring task
+            </button>
           </header>
 
-        <div className="mt-8 flex gap-1 rounded-xl bg-surface-container-low p-1 sm:w-fit dark:bg-dark-surface-container-low">
-          {(['active', 'paused', 'ended'] as RecurrenceStatus[]).map((value) => (
-            <button key={value} type="button" onClick={() => { setStatus(value); setSearchParams({ view: 'recurring' }); void load(value) }} className={`${buttonClass} capitalize ${status === value ? 'bg-surface-container-lowest shadow-sm dark:bg-dark-surface-container-high' : 'text-on-surface-variant'}`}>
-              {value[0].toUpperCase() + value.slice(1)}
-            </button>
-          ))}
-        </div>
-
-        {dateError && <div role="alert" className="mt-5 text-sm text-error">{dateError} <button type="button" className="min-h-11 underline" onClick={() => setDateRetry(value => value + 1)}>Retry date</button></div>}
-        {error ? <div role="alert" className="mt-5 rounded-xl bg-error-container/20 px-4 py-3 text-sm text-on-error-container">{error}</div> : null}
-        {loading ? <p className="mt-8 text-on-surface-variant">Loading recurring tasks…</p> : null}
-        {!loading && templates.length === 0 ? (
-          <div className="mt-8 rounded-2xl border border-dashed border-outline-variant/30 px-6 py-14 text-center">
-            <p className="font-headline text-lg font-light">No {status} recurring tasks</p>
-            <p className="mt-2 text-sm text-on-surface-variant">Create a schedule or period quota to populate this view.</p>
+          <div role="group" aria-label="Recurring task status" className="mt-4 flex w-fit flex-wrap gap-1 rounded-lg bg-surface-container-low p-1 dark:bg-dark-surface-container-low">
+            {(['active', 'paused', 'ended'] as const).map((value) => (
+              <button key={value} type="button" aria-pressed={status === value} onClick={() => { setStatus(value); setSearchParams({ view: 'recurring' }); void load(value) }} className="min-h-11 rounded-md px-3 text-sm font-medium text-on-surface-variant hover:bg-surface-container focus-visible:outline-2 focus-visible:outline-accent aria-pressed:bg-surface-container-lowest aria-pressed:text-on-surface dark:hover:bg-dark-surface-container dark:aria-pressed:bg-dark-surface-container-high">
+                {value[0].toUpperCase() + value.slice(1)}
+              </button>
+            ))}
           </div>
-        ) : null}
 
-        <div className="mt-6 overflow-hidden rounded-2xl border border-outline-variant/15 dark:border-dark-outline-variant/30">
-          {templates.map((template) => (
-            <TemplateRow
-              key={template.id}
-              template={template}
-              selected={template.id === selectedId}
-              onSelect={() => setSearchParams({ view: 'recurring', recurring: String(template.id) })}
-              onEdit={() => setEditing(template)}
-              onLifecycle={(action) => void lifecycle(template, action)}
-            />
-          ))}
-        </div>
+          {dateError && <div role="alert" className="mt-4 text-sm text-error dark:text-error-container">{dateError} <button type="button" className="min-h-11 underline" onClick={() => setDateRetry(value => value + 1)}>Retry date</button></div>}
+          {error && <div role="alert" className="mt-4 rounded-lg bg-error-container/15 px-4 py-3 text-sm text-on-error-container dark:text-error-container">{error}</div>}
+          {loading && <p role="status" className="mt-5 text-sm text-on-surface-variant">Loading recurring tasks…</p>}
+          {!loading && !error && visibleTemplates.length === 0 && (
+            <div className="mt-4 rounded-lg border border-dashed border-outline-variant/35 px-4 py-8 text-center dark:border-dark-outline-variant">
+              <p className="font-headline text-base font-medium">No {status} recurring tasks</p>
+              {status === 'active' && <p className="mt-1 text-sm text-on-surface-variant">Create a schedule or period quota to populate this view.</p>}
+            </div>
+          )}
+
+          {visibleTemplates.length > 0 && (
+            <div className="mt-4 rounded-lg border border-outline-variant/25 bg-surface-container-lowest dark:border-dark-outline-variant dark:bg-dark-surface-container-low">
+              <div aria-hidden className="hidden grid-cols-[minmax(0,1fr)_2.75rem] gap-2 border-b border-outline-variant/25 px-3.5 py-2.5 text-xs font-medium text-on-surface-variant md:grid dark:border-dark-outline-variant">
+                <div className={`grid gap-3 ${seriesColumns}`}><span>Series</span><span>Schedule</span><span>Next</span><span>Features</span></div>
+              </div>
+              <ul role="list" aria-label={`${status} recurring tasks`} className="divide-y divide-outline-variant/25 dark:divide-dark-outline-variant">
+                {visibleTemplates.map((template) => (
+                  <TemplateRow
+                    key={template.id}
+                    template={template}
+                    today={applicationToday}
+                    selected={template.id === selectedId}
+                    onSelect={() => setSearchParams({ view: 'recurring', recurring: String(template.id) })}
+                    onEdit={() => setEditing(template)}
+                    onLifecycle={(action) => void lifecycle(template, action)}
+                  />
+                ))}
+              </ul>
+            </div>
+          )}
         </section>
       </div>
 
@@ -248,33 +265,71 @@ export function RecurringPage() {
   )
 }
 
-function TemplateRow({ template, selected, onSelect, onEdit, onLifecycle }: {
+function TemplateRow({ template, today, selected, onSelect, onEdit, onLifecycle }: {
   template: RecurringTemplate
+  today: string | null
   selected: boolean
   onSelect: () => void
   onEdit: () => void
   onLifecycle: (action: 'pause' | 'resume' | 'end') => void
 }) {
+  const actions = useRef<HTMLDetailsElement>(null)
+  const trigger = useRef<HTMLElement>(null)
+  const metadataId = `series-${template.id}`
+  const conflicts = template.preplanning_schedule?.unavailable_slots?.length ?? 0
+  const habit = template.track_as_habit ? 'Habit' : template.checklist_items.some((item) => item.track_as_habit) ? 'Checklist habits' : null
+  const preplanning = template.preplanning_mode === 'ready_to_plan' ? 'Ready to Plan' : template.preplanning_schedule ? 'Pre-planned' : null
+  const menuButton = 'block min-h-11 w-full rounded-md px-3 text-left text-sm hover:bg-surface-container-low focus-visible:outline-2 focus-visible:outline-accent dark:hover:bg-dark-surface-container-high'
+
+  const closeActions = () => {
+    trigger.current?.focus()
+    if (actions.current) actions.current.open = false
+  }
+
   return (
-    <article className={`grid gap-3 border-b border-outline-variant/15 bg-surface-container-lowest px-4 py-4 last:border-b-0 sm:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)_minmax(8rem,.7fr)_auto] sm:items-center dark:border-dark-outline-variant/30 dark:bg-dark-surface-container-lowest ${selected ? 'ring-1 ring-inset ring-primary/25' : ''}`}>
-      <button type="button" aria-label={template.title} className="min-h-11 min-w-0 text-left" onClick={onSelect}>
-        <span className="block truncate font-headline text-base">{template.title}</span>
-        {!!template.preplanning_schedule?.unavailable_slots?.length && <span className="mt-1 block text-sm text-warn">{template.preplanning_schedule.unavailable_slots.length} planned {template.preplanning_schedule.unavailable_slots.length === 1 ? 'slot needs' : 'slots need'} attention</span>}
-        {template.task_type ? <span className="mt-1 block truncate text-xs text-on-surface-variant">{template.task_type.name}</span> : null}
+    <li className={`grid grid-cols-[minmax(0,1fr)_2.75rem] items-start gap-2 rounded-md px-3.5 py-1 md:items-center ${selected ? 'bg-accent-tint dark:bg-accent-dark-tint' : 'hover:bg-surface-container-low/70 dark:hover:bg-dark-surface-container/60'}`}>
+      <button type="button" aria-label={template.title} aria-describedby={`${metadataId}-schedule ${metadataId}-next ${metadataId}-features`} onClick={onSelect} className={`grid min-h-11 min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 rounded-md py-2 text-left focus-visible:outline-2 focus-visible:outline-accent ${seriesColumns}`}>
+        <span className="col-span-2 min-w-0 md:col-span-1">
+          <span className="block wrap-anywhere text-sm font-medium">{template.title}</span>
+          {(template.task_type || template.checklist_items.length > 0) && <span className="mt-0.5 block wrap-anywhere text-xs text-on-surface-variant">
+            {[template.task_type?.name, template.checklist_items.length ? `${template.checklist_items.length} ${template.checklist_items.length === 1 ? 'item' : 'items'}` : null].filter(Boolean).join(' · ')}
+          </span>}
+          {conflicts > 0 && <span className="mt-0.5 block text-xs text-[#8a5300] dark:text-[#f0b86b]">{conflicts} planned {conflicts === 1 ? 'slot needs' : 'slots need'} attention</span>}
+        </span>
+        <span id={`${metadataId}-schedule`} className="text-xs text-on-surface-variant md:text-sm">{template.cadence}</span>
+        <span id={`${metadataId}-next`} className="text-right text-xs text-on-surface-variant tabular-nums md:text-left md:text-sm">
+          <span className="md:sr-only">Next: </span>
+          {template.next_occurrence
+            ? <time dateTime={template.next_occurrence}>{nextOccurrenceLabel(template.next_occurrence, today)}</time>
+            : <><span aria-hidden>—</span><span className="sr-only">None scheduled</span></>}
+        </span>
+        <span id={`${metadataId}-features`} className="col-span-2 flex flex-wrap gap-1.5 empty:hidden md:col-span-1">
+          {[habit, preplanning].filter((feature) => feature !== null).map((feature) => (
+            <span key={feature} className="rounded-md bg-surface-container px-1.5 py-0.5 text-xs text-on-surface-variant dark:bg-dark-surface-container">{feature}</span>
+          ))}
+        </span>
       </button>
-      <button type="button" className="min-h-11 text-left text-sm text-on-surface-variant" onClick={onSelect}>{template.cadence}</button>
-      <button type="button" className="min-h-11 text-left text-xs text-on-surface-variant" onClick={onSelect}>
-        <span className="block font-label uppercase tracking-wide">Next</span>
-        <span className="mt-1 block text-sm text-on-surface">{displayDate(template.next_occurrence)}</span>
-      </button>
-      <div className="flex flex-wrap items-center justify-end gap-1.5">
-        <span className="rounded-full bg-surface-container px-2 py-1 text-[10px] uppercase tracking-wide text-on-surface-variant dark:bg-dark-surface-container">{template.status}</span>
-        <button type="button" className={`${buttonClass} px-2.5 py-1.5 text-xs text-on-surface-variant hover:bg-surface-container-low`} onClick={onEdit}>Edit</button>
-        {template.status === 'active' ? <button type="button" className={`${buttonClass} px-2.5 py-1.5 text-xs hover:bg-surface-container-low`} onClick={() => onLifecycle('pause')}>Pause</button> : null}
-        {template.status === 'paused' ? <button type="button" className={`${buttonClass} px-2.5 py-1.5 text-xs hover:bg-surface-container-low`} onClick={() => onLifecycle('resume')}>Resume</button> : null}
-        {template.status !== 'ended' ? <button type="button" className={`${buttonClass} px-2.5 py-1.5 text-xs text-error hover:bg-error-container/10`} onClick={() => onLifecycle('end')}>End</button> : null}
-      </div>
-    </article>
+      <details
+        ref={actions}
+        className="relative"
+        onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false }}
+        onKeyDown={(event) => {
+          if (event.key !== 'Escape' || !event.currentTarget.open) return
+          event.preventDefault()
+          closeActions()
+        }}
+      >
+        <summary ref={trigger} aria-label={`Actions for ${template.title}`} className="grid size-11 cursor-pointer list-none place-items-center rounded-md text-on-surface-variant hover:bg-surface-container focus-visible:outline-2 focus-visible:outline-accent dark:hover:bg-dark-surface-container-high [&::-webkit-details-marker]:hidden">
+          <span className="material-symbols-outlined text-xl" aria-hidden>more_horiz</span>
+        </summary>
+        <div className="absolute top-full right-0 z-20 min-w-32 rounded-lg border border-outline-variant/25 bg-surface-container-lowest p-1 shadow-sm dark:border-dark-outline-variant dark:bg-dark-surface-container">
+          <button type="button" className={menuButton} onClick={() => { closeActions(); onEdit() }}>Edit</button>
+          {template.status === 'active' && <button type="button" className={menuButton} onClick={() => { closeActions(); onLifecycle('pause') }}>Pause</button>}
+          {template.status === 'paused' && <button type="button" className={menuButton} onClick={() => { closeActions(); onLifecycle('resume') }}>Resume</button>}
+          {template.status !== 'ended' && <button type="button" className={`${menuButton} text-error dark:text-error-container`} onClick={() => { closeActions(); onLifecycle('end') }}>End</button>}
+        </div>
+      </details>
+    </li>
   )
 }
 
@@ -285,7 +340,7 @@ function TemplateDetail({ template, today, onChanged, onHabitTrackingChanged, on
     <div className="fixed inset-0 z-90 flex justify-end bg-black/25" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
       <aside ref={dialog} role="dialog" aria-modal="true" className="h-full w-full max-w-lg overflow-y-auto bg-surface p-6 shadow-2xl dark:bg-dark-background" aria-label={`Recurring task series ${template.title}`}>
         <div className="flex items-start justify-between gap-4">
-          <div><p className="font-label text-xs uppercase tracking-[0.16em] text-on-surface-variant">{template.status}</p><h2 className="mt-2 font-headline text-3xl font-light">{template.title}</h2></div>
+          <div className="min-w-0"><h2 className="wrap-anywhere font-headline text-2xl font-medium tracking-tight">{template.title}</h2><p className="mt-1 text-xs capitalize text-on-surface-variant">{template.status}</p></div>
           <button type="button" aria-label="Close recurring details" onClick={onClose} className="min-h-11 min-w-11 rounded-full p-2 hover:bg-surface-container-low">×</button>
         </div>
         {template.description ? <p className="mt-5 whitespace-pre-wrap text-sm leading-relaxed text-on-surface-variant">{template.description}</p> : null}
@@ -641,7 +696,7 @@ function TemplateForm({ initialMode, template, applicationToday, taskTypes, onCl
         <header className="flex items-start justify-between gap-4 px-5 pt-[26px] pb-[18px] sm:px-7">
           <div>
             <p className="font-label text-[11px] uppercase tracking-[0.18em] text-[var(--task-detail-muted)]">Recurring task series</p>
-            <h2 className="mt-2 font-headline text-[28px] font-light tracking-[-0.02em]">{template ? template.title : 'New recurring task'}</h2>
+            <h2 className="mt-2 wrap-anywhere font-headline text-2xl font-medium tracking-tight">{template ? template.title : 'New recurring task'}</h2>
           </div>
           <button type="button" aria-label="Close recurring form" onClick={requestClose} className="min-h-11 min-w-11 border-0 bg-transparent p-1.5 text-[var(--task-detail-secondary)] transition-colors duration-120 ease-out hover:text-[var(--task-detail-primary)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--task-detail-secondary)]">
             <span className="material-symbols-outlined text-[20px]" aria-hidden>close</span>
@@ -667,7 +722,7 @@ function TemplateForm({ initialMode, template, applicationToday, taskTypes, onCl
         <section className="border-t border-[var(--task-detail-divider)] px-5 py-[18px] sm:px-7 sm:py-[22px]">
           <SectionHeading>The task</SectionHeading>
           <input autoFocus required aria-label="Title" placeholder="Untitled recurring task" value={title} onChange={(event) => setTitle(event.target.value)} className="w-full border-0 bg-transparent p-0 font-headline text-2xl font-light tracking-[-0.02em] text-[var(--task-detail-primary)] outline-none placeholder:text-[var(--task-detail-title-placeholder)]" />
-          <textarea rows={2} aria-label="Description" placeholder="Notes and context" value={description} onChange={(event) => setDescription(event.target.value)} className="mt-3.5 w-full resize-y border-0 border-l-2 border-l-[var(--color-paper-rule)] bg-transparent py-0.5 pr-0 pl-3.5 text-sm leading-[1.7] text-[var(--task-detail-primary)] outline-none placeholder:text-[var(--task-detail-muted)]" />
+          <textarea rows={2} aria-label="Description" placeholder="Notes and context" value={description} onChange={(event) => setDescription(event.target.value)} className="mt-3.5 w-full resize-y border-0 border-l-2 border-l-[var(--color-outline-variant)] bg-transparent py-0.5 pr-0 pl-3.5 text-sm leading-[1.7] text-[var(--task-detail-primary)] outline-none placeholder:text-[var(--task-detail-muted)]" />
           <div className="mt-[18px] grid gap-3.5 sm:grid-cols-2">
             <TaskTypePathCombobox
         key={template?.id ?? "new"} recommendationName={title} recommendationEnabled={!saving}

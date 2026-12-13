@@ -80,7 +80,6 @@ it('reads a selected day’s period and preserves the reporting week across a fa
   expect(screen.getByText('1h 15m to go')).toBeInTheDocument()
   expect(screen.getByRole('button', { name: 'Next week' })).toBeDisabled()
 
-  await user.click(screen.getByText('learning', { selector: 'h2' }))
   const blocks = screen.getByRole('region', { name: 'Actual Blocks' })
   expect(within(blocks).getByText('Read the chapter')).toBeInTheDocument()
   expect(within(blocks).getByText('learning/reading')).toBeInTheDocument()
@@ -171,8 +170,7 @@ it('schedules a target without rewriting history, replaces the cadence, and can 
     }
   })
 
-  await user.click(await screen.findByRole('heading', { name: 'learning' }))
-  await user.click(screen.getByRole('button', { name: 'Edit goal' }))
+  await user.click(await screen.findByRole('button', { name: 'Edit goal' }))
   const editor = screen.getByRole('dialog', { name: 'Edit Time Goal' })
   const hours = within(editor).getByLabelText('Target hours')
   expect(within(editor).getByText(/Takes effect Dec 11/)).toBeInTheDocument()
@@ -194,7 +192,7 @@ it('schedules a target without rewriting history, replaces the cadence, and can 
   expect(await screen.findByText(/Every week/)).toBeInTheDocument()
 
   await user.click(screen.getByRole('button', { name: 'Previous week' }))
-  await user.click(await screen.findByText(/Ended Dec 10/))
+  expect(await screen.findByText(/Ended Dec 10/)).toBeInTheDocument()
   expect(screen.queryByRole('button', { name: 'Edit goal' })).not.toBeInTheDocument()
   await user.click(screen.getByRole('button', { name: 'Delete goal' }))
   const confirmation = screen.getByRole('dialog', { name: 'Delete this goal?' })
@@ -205,4 +203,25 @@ it('schedules a target without rewriting history, replaces the cadence, and can 
   await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Delete goal' }))
   await waitFor(() => expect(deletes).toBe(1))
   expect(await screen.findByText('No Time Goals for this week')).toBeInTheDocument()
+})
+
+it('shows one selected goal and calculates current pace in the reporting timezone', async () => {
+  const user = setup(url => url.pathname.endsWith('/time-goals') ? week([
+    goal,
+    { ...goal, id: 8, task_type: 'exercise', period: { ...goal.period, duration_seconds: 0, blocks: [] }, days: {} },
+  ]) : undefined)
+
+  const learning = await screen.findByRole('button', { name: 'learning' })
+  const exercise = screen.getByRole('button', { name: 'exercise' })
+  expect(learning).toHaveAttribute('aria-pressed', 'true')
+  expect(screen.getByText('55m behind pace')).toBeInTheDocument()
+  expect(screen.getByRole('progressbar', { name: 'learning progress' })).toHaveAttribute('aria-valuetext', expect.stringContaining('Expected pace 83%'))
+  expect(screen.getByText('Read the chapter')).toBeInTheDocument()
+
+  await user.click(exercise)
+  expect(learning).toHaveAttribute('aria-pressed', 'false')
+  expect(exercise).toHaveAttribute('aria-pressed', 'true')
+  expect(screen.getByRole('heading', { name: 'exercise' })).toBeInTheDocument()
+  expect(screen.queryByText('Read the chapter')).not.toBeInTheDocument()
+  expect(screen.getAllByRole('region', { name: 'Actual Blocks' })).toHaveLength(1)
 })

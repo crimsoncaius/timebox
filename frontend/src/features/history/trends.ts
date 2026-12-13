@@ -1,4 +1,32 @@
+import type { TrendNode, TrendsReport } from '../../lib/api/trends'
+
 export type { TrendNode, TrendsReport } from '../../lib/api/trends'
+
+const SERIES_COLORS = ['#795cba', '#a15a00', '#a7447f', '#56752a']
+export const OTHER_SERIES_COLOR = '#747b83'
+
+function recordedTypes(nodes: TrendNode[]): TrendNode[] {
+  return nodes.flatMap(node => [...(node.direct_seconds > 0 ? [node] : []), ...recordedTypes(node.children)])
+}
+
+export function trendChartData(report: TrendsReport) {
+  const ranked = recordedTypes(report.types).sort((a, b) => b.direct_seconds - a.direct_seconds || a.path.localeCompare(b.path))
+  const series = ranked.slice(0, SERIES_COLORS.length).map((node, i) => ({ path: node.path, label: node.path.replaceAll('/', ' / '), days: node.direct_days, color: SERIES_COLORS[i] }))
+  const otherDays: Record<string, number> = {}
+  for (const node of ranked.slice(SERIES_COLORS.length)) {
+    for (const [day, seconds] of Object.entries(node.direct_days)) otherDays[day] = (otherDays[day] ?? 0) + seconds
+  }
+  if (ranked.length > SERIES_COLORS.length) {
+    series.push({ path: '', label: 'Other task types', days: otherDays, color: OTHER_SERIES_COLOR })
+  }
+  const recorded: Record<string, number> = {}
+  for (const node of report.types) {
+    for (const [day, seconds] of Object.entries(node.days)) recorded[day] = (recorded[day] ?? 0) + seconds
+  }
+  const planned = Object.fromEntries(Object.entries(report.planned_minutes ?? {}).map(([day, minutes]) => [day, minutes * 60]))
+  const activeDays = Object.values(recorded).filter(seconds => seconds > 0).length
+  return { series, recorded, planned, activeDays, average: activeDays ? report.duration_seconds / activeDays : 0 }
+}
 
 export function trendDuration(seconds: number) {
   if (seconds > 0 && seconds < 60) return '<1m'

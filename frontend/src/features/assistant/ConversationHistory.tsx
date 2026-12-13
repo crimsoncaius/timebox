@@ -7,7 +7,9 @@ import { endpoint, readableError, type ConversationEntry, type HistoryPage, type
 export function ConversationHistory({ disabled, onOpen }: { disabled: boolean; onOpen: (id: string) => Promise<boolean> }) {
   const [visible, setVisible] = useState(false)
   return <>
-    <button type="button" disabled={disabled} onClick={() => setVisible(true)}>Conversation history</button>
+    <button type="button" aria-label="Conversation history" disabled={disabled} onClick={() => setVisible(true)}>
+      <span aria-hidden className="material-symbols-outlined">history</span> History
+    </button>
     {visible && <HistoryDialog onClose={() => setVisible(false)} onOpen={onOpen} />}
   </>
 }
@@ -51,8 +53,9 @@ function HistoryDialog({ onClose, onOpen }: { onClose: () => void; onOpen: (id: 
     {loading && <p role="status">Loading conversations…</p>}
     {error && <p role="alert">{error}</p>}
     {!loading && !error && !items.length && <p>No saved conversations yet.</p>}
-    {items.length > 0 && <ul>{items.map(item => <li key={item.conversation_id}>
-      <button type="button" disabled={opening} onClick={() => void open(item.conversation_id)}>{item.title}</button>
+    {items.length > 0 && <ul className="mt-3 divide-y divide-outline-variant">{items.map(item => <li key={item.conversation_id} className="py-1">
+      <button type="button" className="min-h-9 cursor-pointer text-start font-medium hover:underline pointer-coarse:min-h-11"
+        disabled={opening} onClick={() => void open(item.conversation_id)}>{item.title}</button>
       <p><time dateTime={item.updated_at}>{new Date(item.updated_at).toLocaleString()}</time></p>
       {item.preview && item.preview !== item.title && <p>{item.preview}</p>}
     </li>)}</ul>}

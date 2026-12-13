@@ -15,7 +15,7 @@ const fullDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'full', timeZon
 const monthName = new Intl.DateTimeFormat(undefined, { month: 'short', timeZone: 'UTC' })
 const control = 'inline-flex min-h-11 items-center justify-center rounded-xl px-3 text-sm font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:opacity-40 aria-disabled:opacity-40'
 const neutralControl = `${control} bg-surface-container-low hover:bg-surface-container dark:bg-dark-surface-container-low dark:hover:bg-dark-surface-container`
-const primaryControl = `${control} bg-primary text-on-primary hover:bg-primary-dim`
+const primaryControl = `${control} gap-1.5 bg-accent text-on-accent hover:brightness-95 dark:bg-accent-dark dark:text-on-accent-dark`
 const muted = 'text-on-surface-variant dark:text-dark-on-surface-variant'
 const collapsedGroupsKey = 'timebox:habits:collapsed-groups'
 
@@ -38,6 +38,18 @@ function cadence(habit: Habit) {
 
 type QuotaDay = { templateId: number; date: string }
 type LoadError = { date?: string; message: string }
+
+function checklistProgress(habit: Habit, date: string) {
+  let done = 0
+  let due = 0
+  for (const item of habit.items) {
+    const day = item.days.find(day => day.date === date)
+    if (!day || day.state === 'not_due' || day.state === 'excused') continue
+    due++
+    if (day.state === 'met') done++
+  }
+  return { done, due }
+}
 
 function readCollapsedGroups() {
   try {
@@ -120,15 +132,17 @@ export function HabitsPage() {
   const busy = loading || saving
   const quota = quotaDay && week?.habits.find((habit) => habit.template_id === quotaDay.templateId)
   const sessionDay = quota && quota.days.find((day) => day.date === quotaDay?.date)
+  const dates = week ? weekdays.map((_, index) => addDaysIso(week.week_start, index)) : []
+  const rows = week?.habits.map(habit => ({ habit, checklist: dates.map(date => checklistProgress(habit, date)) })) ?? []
 
   return (
-    <Layout>
-      <header className="flex flex-wrap items-end justify-between gap-4">
-        <h1 className="font-headline text-[2.75rem] font-extralight leading-none tracking-[-0.04em]">Habits</h1>
-        <button type="button" className={primaryControl} disabled={busy} onClick={() => setAdding(true)}>Add habit</button>
+    <Layout mainClassName="w-full max-w-7xl px-4 py-6 sm:px-8 lg:px-10">
+      <header className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="font-headline text-2xl font-medium tracking-tight">Habits</h1>
+        <button type="button" className={primaryControl} disabled={busy} onClick={() => setAdding(true)}><Icon name="add" />Add habit</button>
       </header>
 
-      <section className="mt-9" aria-label="Habit week" aria-busy={busy}>
+      <section className="mt-3" aria-label="Habit week" aria-busy={busy}>
         {loadError && (
           <div className="mb-4 flex flex-wrap items-center gap-x-3 text-sm text-error dark:text-error-container" role="alert">
             <span>{loadError.message}</span>
@@ -141,7 +155,7 @@ export function HabitsPage() {
         {week && (
           <>
             <div className="mb-4 flex flex-wrap items-center gap-x-4 gap-y-2 sm:justify-between">
-              <h2 className="font-headline text-xl font-light tabular-nums" aria-live="polite">
+              <h2 className={`text-sm font-medium tabular-nums ${muted}`} aria-live="polite">
                 {weekDate.formatRange(calendarDate(week.week_start), calendarDate(addDaysIso(week.week_start, 6)))}
               </h2>
               <div className="flex gap-1.5">
@@ -158,32 +172,29 @@ export function HabitsPage() {
               </div>
             </div>
             {week.habits.length ? (
-              <div className="rounded-xl bg-surface-container-lowest dark:bg-dark-surface-container-low">
+              <div className="max-w-5xl rounded-xl border border-outline-variant/30 bg-surface-container-lowest">
                 <table aria-label="Weekly habits" className="w-full table-fixed border-collapse text-sm">
                   <colgroup>
-                    <col className="w-[27%] sm:w-auto" />
-                    <col span={7} className="w-[8.5%] sm:w-12 md:w-14" />
-                    <col className="w-[13.5%] sm:w-20 md:w-24" />
+                    <col className="w-[27%]" />
+                    <col span={7} className="w-[8.5%]" />
+                    <col className="w-[13.5%]" />
                   </colgroup>
                   <thead className={muted}>
                     <tr>
                       <th scope="col" className="py-3 pl-2 text-left text-xs font-medium sm:pl-4">Habit</th>
-                      {weekdays.map((label, index) => {
-                        const date = addDaysIso(week.week_start, index)
-                        return (
+                      {dates.map((date, index) => (
                           <th key={date} scope="col" className="py-2 text-center text-xs font-medium">
                             <time dateTime={date} aria-current={date === week.today ? 'date' : undefined} className={date === week.today ? 'text-accent dark:text-accent-dark' : undefined}>
-                              <span className="block">{label}</span>
+                              <span className="block">{weekdays[index]}</span>
                               <span className="block font-semibold tabular-nums">{Number(date.slice(8))}</span>
                             </time>
                           </th>
-                        )
-                      })}
+                      ))}
                       <th scope="col" className="py-3 text-center text-xs font-medium">Total</th>
                     </tr>
                   </thead>
-                  {week.habits.map((habit) => (
-                    <HabitRows key={habit.template_id} habit={habit} busy={busy} expanded={!collapsed.has(habit.template_id)}
+                  {rows.map(({ habit, checklist }) => (
+                    <HabitRows key={habit.template_id} habit={habit} checklist={checklist} dates={dates} today={week.today} busy={busy} expanded={!collapsed.has(habit.template_id)}
                       onToggle={() => setCollapsed((previous) => {
                         const next = new Set(previous)
                         if (next.has(habit.template_id)) next.delete(habit.template_id)
@@ -194,6 +205,24 @@ export function HabitsPage() {
                       onQuota={(day) => { setSaveError(null); setQuotaDay(day) }}
                     />
                   ))}
+                  <tfoot className={`${rowRule} bg-surface-container-low/50 text-xs ${muted}`}>
+                    <tr>
+                      <th scope="row" className="py-2.5 pl-2 text-left font-medium sm:pl-4">Done per day</th>
+                      {dates.map((date, index) => (
+                        <td key={date} className="text-center tabular-nums">
+                          {date > week.today ? '–' : rows.filter(({ habit, checklist }) => {
+                            if (habit.tracked) {
+                              const state = habit.days.find(day => day.date === date)?.state
+                              return state === 'met' || state === 'count'
+                            }
+                            const { done, due } = checklist[index]
+                            return due > 0 && done === due
+                          }).length}
+                        </td>
+                      ))}
+                      <td />
+                    </tr>
+                  </tfoot>
                 </table>
               </div>
             ) : (
@@ -240,20 +269,32 @@ export function HabitsPage() {
 
 const rowRule = 'border-t border-outline-variant/25 dark:border-dark-outline-variant/50'
 
-function HabitRows({ habit, busy, expanded, onToggle, onRecord, onQuota }: {
+function HabitRows({ habit, checklist, dates, today, busy, expanded, onToggle, onRecord, onQuota }: {
   habit: Habit
+  checklist: ReturnType<typeof checklistProgress>[]
+  dates: string[]
+  today: string
   busy: boolean
   expanded: boolean
   onToggle: () => void
   onRecord: (target: HabitTarget, done: boolean) => Promise<void>
   onQuota: (target: QuotaDay) => void
 }) {
-  const cells = (days: HabitDay[], title: string, itemId?: number) => days.map((day) => {
-    const target = { templateId: habit.template_id, date: day.date, itemId }
-    const quota = habit.mode === 'quota' && itemId === undefined
+  const renderCells = (days: HabitDay[], title: string, itemId?: number) => dates.map((date, index) => {
+    const day = days.find(day => day.date === date)
+    const parent = itemId === undefined
+    const recordedDay = day && (!parent || habit.tracked) ? day : undefined
+    const target = { templateId: habit.template_id, date, itemId }
+    const quota = habit.mode === 'quota' && parent
+    const progress = parent ? checklist[index] : null
+    const groupState = progress?.due ? 'upcoming' : day?.state === 'not_due' ? 'not_due' : 'excused'
     return (
-      <td key={day.date} className="py-1 text-center">
-        <DayCell day={day} title={title} busy={busy} quota={quota} onClick={() => quota ? onQuota(target) : void onRecord(target, day.state !== 'met')} />
+      <td key={date} className="py-1 text-center">
+        {recordedDay && <DayCell day={recordedDay} title={title} busy={busy} quota={quota}
+          onClick={() => quota ? onQuota(target) : void onRecord(target, recordedDay.state !== 'met')} />}
+        {progress && progress.due > 0 && date <= today ? (
+          <ChecklistCell {...progress} compact={!!recordedDay} today={date === today} />
+        ) : !recordedDay && day && <DayCell day={{ ...day, state: groupState, tickable: false }} title={title} busy={busy} quota={false} />}
       </td>
     )
   })
@@ -263,24 +304,38 @@ function HabitRows({ habit, busy, expanded, onToggle, onRecord, onQuota }: {
       <tr className={rowRule} data-habit-id={habit.tracked ? habit.template_id : undefined}>
         <th scope="row" className="py-2.5 pr-1 pl-2 text-left font-normal sm:pl-4">
           <Link data-habit-label to={`${recurringPath}&recurring=${habit.template_id}&status=${habit.status}`} className="block wrap-anywhere font-semibold hover:underline focus-visible:outline-2 focus-visible:outline-accent">{habit.title}</Link>
-          <div className={`mt-0.5 text-xs ${muted}`}>{cadence(habit)}</div>
-          {habit.items.length > 0 && (
-            <button type="button" className={`inline-flex min-h-6 items-center gap-0.5 text-xs hover:underline ${muted}`} aria-expanded={expanded} onClick={onToggle}>
-              <Icon name={expanded ? 'expand_less' : 'expand_more'} />
-              <span>{habit.items.length} {habit.items.length === 1 ? 'item' : 'items'}</span>
-            </button>
-          )}
+          <div className={`mt-0.5 flex flex-wrap items-center gap-x-2 text-xs ${muted}`}>
+            <span>{cadence(habit)}</span>
+            {habit.items.length > 0 && (
+              <button type="button" className="inline-flex min-h-6 items-center gap-0.5 rounded hover:underline focus-visible:outline-2 focus-visible:outline-accent" aria-expanded={expanded} onClick={onToggle}>
+                <Icon name={expanded ? 'expand_less' : 'expand_more'} />
+                <span>{habit.items.length} {habit.items.length === 1 ? 'item' : 'items'}</span>
+              </button>
+            )}
+          </div>
         </th>
-        {habit.tracked ? <>{cells(habit.days, habit.title)}<TotalCell total={habit.total} /></> : <td colSpan={8} />}
+        {renderCells(habit.days, habit.title)}
+        {habit.tracked ? <TotalCell total={habit.total} /> : <td />}
       </tr>
       {expanded && habit.items.map((item) => (
         <tr key={item.item_id} data-habit-id={`${habit.template_id}:${item.item_id}`} className="bg-surface-container-low/50 dark:bg-dark-surface-container/40">
           <th data-habit-label scope="row" className={`py-2.5 pr-1 pl-4 text-left text-xs font-medium wrap-anywhere sm:pl-8 ${muted}`}>{item.title}</th>
-          {cells(item.days, `${habit.title} / ${item.title}`, item.item_id)}
+          {renderCells(item.days, `${habit.title} / ${item.title}`, item.item_id)}
           <TotalCell total={item.total} />
         </tr>
       ))}
     </tbody>
+  )
+}
+
+function ChecklistCell({ done, due, compact, today }: { done: number; due: number; compact: boolean; today: boolean }) {
+  const color = done === due ? cells.met.color : done > 0 ? cells.partial.color : cells.missed.color
+  const description = `${done} of ${due} checklist items done`
+  return (
+    <span className={`mx-auto flex w-[calc(100%-3px)] max-w-11 items-center justify-center rounded-md text-[11px] font-semibold tabular-nums ${compact ? 'mt-0.5 min-h-5' : 'min-h-9'} ${color} ${today ? 'ring-1 ring-inset ring-accent dark:ring-accent-dark' : ''}`} title={description}>
+      <span aria-hidden="true">{done}/{due}</span>
+      <span className="sr-only">{description}</span>
+    </span>
   )
 }
 
@@ -290,7 +345,7 @@ const cells: Record<HabitDay['state'], { label: string; symbol: string; color: s
   upcoming: { label: 'Upcoming', symbol: '', color: 'ring-1 ring-inset ring-outline-variant/55' },
   open: { label: 'Open', symbol: '', color: 'text-accent ring-1 ring-inset ring-accent dark:text-accent-dark dark:ring-accent-dark' },
   met: { label: 'Met', symbol: 'check', color: 'bg-done text-on-done dark:bg-done-dark dark:text-on-done-dark' },
-  missed: { label: 'Missed', symbol: 'close', color: `bg-surface-container-low dark:bg-dark-surface-container ${muted}` },
+  missed: { label: 'Missed', symbol: '', color: `bg-surface-container-low dark:bg-dark-surface-container ${muted}` },
   partial: { label: 'Partially met', symbol: '', color: 'bg-done-tint text-done dark:bg-done-dark-tint dark:text-done-dark' },
   count: { label: 'Recorded', symbol: '', color: 'bg-done text-on-done dark:bg-done-dark dark:text-on-done-dark' },
   empty: { label: 'No sessions', symbol: '', color: `bg-surface-container-low dark:bg-dark-surface-container ${muted}` },
@@ -301,7 +356,7 @@ function DayCell({ day, title, busy, quota, onClick }: {
   title: string
   busy: boolean
   quota: boolean
-  onClick: () => void
+  onClick?: () => void
 }) {
   const { label, symbol, color } = cells[day.state]
   const showCount = quota && ['met', 'missed', 'partial', 'count', 'open', 'empty'].includes(day.state)
@@ -315,7 +370,7 @@ function DayCell({ day, title, busy, quota, onClick }: {
   }
   return (
     <button type="button" aria-label={name} aria-haspopup={quota ? 'dialog' : undefined} aria-pressed={quota ? undefined : day.state === 'met'}
-      aria-disabled={busy} title={description} onClick={() => { if (!busy) onClick() }}
+      aria-disabled={busy} title={description} onClick={() => { if (!busy) onClick?.() }}
       className={`${classes} cursor-pointer hover:brightness-90 aria-disabled:cursor-wait focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent`}>
       <span aria-hidden>{content}</span>
     </button>

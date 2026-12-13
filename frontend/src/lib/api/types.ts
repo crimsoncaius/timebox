@@ -273,6 +273,7 @@ export interface DayListItem {
 export interface ChronicleDay {
   date: string
   planned_count: number
+  planned_minutes?: number
   actual_count: number
   has_completion: boolean
   actual_blocks: ActualBlockDayProjection[]

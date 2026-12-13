@@ -37,7 +37,8 @@ export function HistoryPage() {
     }, { replace: true })
   const [highlight, setHighlight] = useState<Highlight | null>(null)
   const [rows, setRows] = useState<ChronicleDay[]>([])
-  const [applicationMonth, setApplicationMonth] = useState<CalendarMonth | null>(null)
+  const [today, setToday] = useState('')
+  const applicationMonth = today ? calendarMonthFromIso(today) : null
   const viewMonth = useMemo(() => month ? calendarMonthFromIso(month) : null, [month])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -47,7 +48,7 @@ export function HistoryPage() {
     void api.chronicleMonth(month).then((data) => {
       if (!active) return
       setRows(data.days)
-      setApplicationMonth(calendarMonthFromIso(data.today))
+      setToday(data.today)
       setError(null)
       setLoading(false)
     }).catch((cause) => {
@@ -86,32 +87,29 @@ export function HistoryPage() {
   }, [viewMonth, showMonth])
 
   return (
-    <Layout>
-      <section className="mb-16 flex items-end justify-between gap-8">
-        <div className="max-w-2xl">
-          <h1 className="mb-2 font-headline text-[2.75rem] font-extralight leading-none tracking-tighter text-on-surface">
-            {view === 'trends' ? 'Trends' : 'Chronicle of focus'}
-          </h1>
+    <Layout mainClassName="w-full px-3 py-5 sm:px-8 lg:px-10">
+      <section data-chronicle-toolbar className="mb-5 flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-outline-variant/40 pb-3 dark:border-dark-outline-variant">
+        <div className="flex items-center gap-1.5">
+          <h1 className="font-headline text-2xl font-medium tracking-tight text-on-surface">Chronicle</h1>
           {view === 'calendar' && <ContextualHelp title="Calendar">
             Browse planned, recorded, and completed days through today. Any date opens in Day.
           </ContextualHelp>}
         </div>
+        <div role="tablist" aria-label="Chronicle view" className="flex rounded-lg bg-surface-container-low p-0.5 dark:bg-dark-surface-container">
+          {(['calendar', 'trends'] as const).map((option) => (
+            <button
+              key={option}
+              type="button"
+              role="tab"
+              aria-selected={view === option}
+              onClick={() => selectView(option)}
+              className={`rounded-md px-3 py-1.5 text-sm ${view === option ? 'bg-surface-container-lowest font-medium text-on-surface shadow-sm dark:bg-dark-surface-container-highest' : 'text-on-surface-variant dark:text-dark-on-surface-variant'}`}
+            >
+              {option === 'calendar' ? 'Calendar' : 'Trends'}
+            </button>
+          ))}
+        </div>
       </section>
-
-      <div role="tablist" aria-label="Chronicle view" className="mb-10 flex border-b border-outline-variant/30 dark:border-dark-outline-variant">
-        {(['calendar', 'trends'] as const).map((option) => (
-          <button
-            key={option}
-            type="button"
-            role="tab"
-            aria-selected={view === option}
-            onClick={() => selectView(option)}
-            className={`-mb-px flex-1 border-b-2 py-3 font-headline text-base font-light tracking-tight transition-colors sm:flex-none sm:px-10 ${view === option ? 'border-on-surface text-on-surface dark:border-dark-on-surface dark:text-dark-on-surface' : 'border-transparent text-on-surface-variant hover:text-on-surface dark:text-dark-on-surface-variant'}`}
-          >
-            {option === 'calendar' ? 'Calendar' : 'Trends'}
-          </button>
-        ))}
-      </div>
 
       <div hidden={view !== 'trends'}>
         <TrendsPanel active={view === 'trends'} initialRange={initialTrendRange} onDrill={(name, days, range) => {
@@ -139,6 +137,7 @@ export function HistoryPage() {
         <ChronicleMonthGrid
           year={visibleMonth.y}
           month={visibleMonth.m}
+          today={today}
           byDate={byDate}
           highlightedDays={highlight?.days}
           highlightedType={highlight?.name}

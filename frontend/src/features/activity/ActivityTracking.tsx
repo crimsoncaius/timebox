@@ -87,7 +87,7 @@ export function ActivityTracking({ taskTypes, onChanged, repository = getActivit
       <div className={focus ? "text-2xl" : undefined}><span aria-label="Running time">{formatRunningTime(runningSeconds, focus)}</span><span className="block text-xs">Running Time</span>{planSeconds !== null && <span className="block text-sm text-planned dark:text-planned-dark">{planClock}</span>}</div>
       <button className="py-2" disabled={disabled} onClick={() => { setEditingCurrent(false); setTypeId(''); setName(''); setTargetId(current.id); setTiming(null); setTimingError(null); setSwitching(true) }}>Switch</button>
       {!focus && <button className="py-2" disabled={disabled} onClick={() => { setTargetId(current.id); setTiming(null); setTimingError(null); setStopping(true) }}>Stop</button>}
-    </> : <button className="py-2" disabled={disabled || !!starting} onClick={() => start('track')}>Start tracking</button>}
+    </> : <button className="rounded-lg bg-done px-3 py-2 text-on-done disabled:opacity-50 dark:bg-done-dark dark:text-on-done-dark" disabled={disabled || !!starting} onClick={() => start('track')}>Start tracking</button>}
     {!focus && <button disabled={disabled || !!starting || focusState.planning || focusState.entering} onClick={() => current ? void focusController.enter(repository) : start('focus')}>Focus</button>}
   </>
   const controlRow = focus
@@ -130,7 +130,7 @@ export function ActivityTracking({ taskTypes, onChanged, repository = getActivit
       {selectionFields}
       {starting === 'focus' ? <p>Focus opens once tracking starts.</p> : null}
       {startError ? <p role="alert">{startError}</p> : null}
-      <div className="flex justify-end gap-4"><button type="button" onClick={() => setStarting(null)}>Cancel</button><button className="rounded-lg bg-[linear-gradient(135deg,#5d5e61_0%,#515255_100%)] px-4 py-2 text-on-primary disabled:opacity-40" disabled={disabled || !typeId}>Start</button></div>
+      <div className="flex justify-end gap-4"><button type="button" onClick={() => setStarting(null)}>Cancel</button><button className="rounded-lg bg-done px-4 py-2 text-on-done disabled:opacity-40 dark:bg-done-dark dark:text-on-done-dark" disabled={disabled || !typeId}>Start</button></div>
     </form> : null}
     {(switching && !planNowAvailable) || stopping ? <ActivitySwitchDialog open={switching} onClose={() => setSwitching(false)}><form aria-label={stopping ? "Stop tracking" : "Switch activity"} className={switching ? "space-y-3" : "ml-auto mt-2 max-w-md space-y-3 rounded-xl bg-surface-container-low p-4 dark:bg-dark-surface-container"} onSubmit={async (event) => {
       event.preventDefault()
@@ -148,7 +148,7 @@ export function ActivityTracking({ taskTypes, onChanged, repository = getActivit
       {!stopping && state.snapshot?.switch_history_ready && current ? <SwitchActivityTimeline key={targetId} records={state.snapshot.records} plans={state.snapshot.plans ?? []} selected={selectedAt} now={now} zone={zone} nextActivity={blockIdentityText(nextIdentity)} currentStart={Date.parse(current.start_at)} enabled={!disabled && current.id === targetId} onSelect={at => { setTiming(at == null || at >= now ? null : activityTimeValue(new Date(at).toISOString(), zone)); setTimingError(null) }} /> :
         <section aria-label="After this change"><h3>After this change</h3><p>{current ? blockIdentityText(current) : "Unnamed activity"} ends {timing?.local.replace("T", " ") ?? "now"}.</p><p>{stopping ? "Time after this is unrecorded." : `${blockIdentityText(nextIdentity)} starts at the same time and continues.`}</p></section>}
       {timingError ? <p role="alert">{timingError}</p> : null}
-      <div className="flex justify-end gap-4"><button type="button" onClick={() => { setSwitching(false); setStopping(false) }}>Cancel</button><button className="rounded-lg bg-[linear-gradient(135deg,#5d5e61_0%,#515255_100%)] px-4 py-2 text-on-primary disabled:opacity-40" disabled={disabled || (!stopping && !typeId)}>{stopping ? "Stop tracking" : "Switch activity"}</button></div>
+      <div className="flex justify-end gap-4"><button type="button" onClick={() => { setSwitching(false); setStopping(false) }}>Cancel</button><button className="rounded-lg bg-done px-4 py-2 text-on-done disabled:opacity-40 dark:bg-done-dark dark:text-on-done-dark" disabled={disabled || (!stopping && !typeId)}>{stopping ? "Stop tracking" : "Switch activity"}</button></div>
     </form></ActivitySwitchDialog> : null}
   </div>
 }
