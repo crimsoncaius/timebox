@@ -20,7 +20,9 @@ frontend/dist/
 
 # Generated review artifacts and downloaded attachments
 /artifacts/
+backend/artifacts/
 /.codex-remote-attachments/
+/.impeccable/
 /screenshots/
 /.gradle-agent/
 
@@ -44,6 +46,7 @@ frontend/dist/
 htmlcov/
 .pytest_cache/
 coverage/
+backend/tests/.fresh-migration-*/
 
 # OS
 .DS_Store

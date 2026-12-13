@@ -131,7 +131,7 @@ The visual source of truth is [DESIGN.md](DESIGN.md). Native Android setup and b
 - **Battle Plan:** Projects and admin tasks, subtasks, status and priority metadata, deadlines, reminders, manual ordering, archive, and trash.
 - **Recurring:** Scheduled and quota-based templates with preview, pause, resume, end, and deletion workflows.
 - **Task types:** Reusable hierarchical slash-path categories shared by blocks, tasks, and recurring templates.
-- **Settings:** One page grouped the same way on web and Android: Day & time (day window and Reporting Time Zone, shared by all devices), then device-only Focus & check-ins, reminders and notifications, appearance, and (Android) server connection.
+- **Settings:** One page grouped the same way on web and Android: Day & time (Reporting Time Zone, shared by all devices), then device-only Focus & check-ins, reminders and notifications, appearance, and (Android) server connection.
 
 ## API assumptions
 
@@ -141,7 +141,7 @@ The visual source of truth is [DESIGN.md](DESIGN.md). Native Android setup and b
 - **Day preview:** `GET /days/{date}/preview` returns renderable day data without creating a missing day. The Android client uses it for adjacent pages during an interactive swipe.
 - **Day and Chronicle reads:** `GET /days/{date}` renders missing dates without saving a Day row. `GET /days/chronicle?month=YYYY-MM` returns qualifying dates for the requested month, defaulting to the current month in the Reporting Time Zone. Empty saved Day rows stay stored but do not appear in Chronicle.
 - **E2E / SQLite:** Setting `AUTO_CREATE_TABLES=1` lets the API create tables on startup (used by Playwright). Do **not** use this for production Postgres; use Alembic instead.
-- **Day window:** Configure the visible hours under **Settings** (`GET`/`PATCH /settings`); changes apply to all days.
+- **Whole-day timeline:** Every Day spans midnight to midnight in the Reporting Time Zone; see [ADR 0020](docs/adr/0020-day-always-shows-whole-day.md).
 - **Task types:** Manage reusable **path** categories under **Task types** (`GET`/`POST`/`PATCH`/`DELETE /task-types`). Names are canonical lowercase slash paths (e.g. `coding`, `coding/ai`, `exercise/cardio`); creating a deep path materializes ancestors; renames cascade to descendants. Every stored Block references a Task Type. Planned Block creation may omit `task_type_id`: the backend uses a linked Task's type when available or atomically materializes `unspecified`. Planned Blocks may also include an optional 500-character Block Name and a separate optional `note`. See the [Task Type path decisions](docs/adr/0005-task-type-copied-then-independent.md), especially [path matching and canonicalization](docs/adr/0007-task-type-path-matching-and-canonicalization.md).
 - **Battle Plan:** `/projects`, `/tasks`, and `/reminders` provide project organization, nested tasks, lifecycle actions, Ready to Plan state, and reminder delivery.
 - **Recurring work:** `/recurring-templates` supports previews and the complete template lifecycle. Generated tasks retain their recurrence metadata and can enter Ready to Plan like ordinary tasks.

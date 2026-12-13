@@ -68,7 +68,6 @@ import com.timebox.android.ui.chronicle.HabitsViewModel
 import com.timebox.android.ui.components.TransientFeedback
 import com.timebox.android.ui.day.DayScreen
 import com.timebox.android.ui.day.DayViewModel
-import com.timebox.android.ui.prototype.prototypeRoutes
 import com.timebox.android.ui.settings.SettingsScreen
 import com.timebox.android.ui.settings.SettingsViewModel
 import com.timebox.android.ui.theme.ThemePreviewScreen
@@ -143,7 +142,6 @@ internal fun TimeboxNavHost(dependencies: TimeboxNavigationDependencies, startDe
             }
         },
     ) {
-        if (!BuildConfig.MULTI_USER) prototypeRoutes()
         dayRoute(dependencies)
         chronicleRoute(dependencies)
         battlePlanRoute(dependencies)

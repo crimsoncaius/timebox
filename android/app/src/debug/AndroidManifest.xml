@@ -2,50 +2,5 @@
     <application>
         <activity android:name=".ui.calendar.GoogleCalendarReviewActivity" android:exported="true" android:label="Calendar settings review" android:theme="@style/Theme.Timebox" />
         <activity android:name=".ui.assistant.AssistantTaskReviewActivity" android:exported="true" android:label="Assistant native review" android:theme="@style/Theme.Timebox" />
-        <activity
-            android:name=".ui.day.prototype.DayHeaderPrototypeActivity"
-            android:exported="true"
-            android:label="Day header prototype"
-            android:theme="@style/Theme.Timebox">
-            <intent-filter>
-                <action android:name="android.intent.action.VIEW" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
-                <data android:host="prototype" android:pathPrefix="/day-header" android:scheme="timebox" />
-            </intent-filter>
-        </activity>
-        <activity android:name=".MainActivity">
-            <intent-filter>
-                <action android:name="android.intent.action.VIEW" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="timebox" android:host="prototype" android:path="/assistant-polish" />
-                <data android:scheme="timebox" android:host="prototype" android:path="/review-queue" />
-            </intent-filter>
-            <intent-filter>
-                <action android:name="android.intent.action.VIEW" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="timebox" android:host="prototype" android:path="/goal-archive" />
-            </intent-filter>
-            <intent-filter>
-                <action android:name="android.intent.action.VIEW" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="timebox" android:host="prototype" android:path="/task-sheet" />
-            </intent-filter>
-            <intent-filter>
-                <action android:name="android.intent.action.VIEW" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="timebox" android:host="prototype" android:path="/recurring-details" />
-            </intent-filter>
-            <intent-filter>
-                <action android:name="android.intent.action.VIEW" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="timebox" android:host="prototype" android:path="/habits" />
-            </intent-filter>
-        </activity>
     </application>
 </manifest>
