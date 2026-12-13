@@ -57,6 +57,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import com.timebox.android.data.AppSettings
 import com.timebox.android.reminders.DailyReminder
 import com.timebox.android.reminders.PlannedBlockReminderSettings
 import com.timebox.android.reminders.plannedBlockLeadLabel
@@ -192,6 +193,24 @@ fun SettingsScreen(
                             onCheckedChange = { value -> scope.launch { preferences.setPersonalSpeechHints(value) } })
                     }
                 }
+            }
+        }
+
+        SettingsGroup(title = "Assistant changes", scope = "This device") {
+            val preferences = rememberPlannerPreferences()
+            val settings by preferences.settings.collectAsState(initial = AppSettings("", "", null))
+            val scope = rememberCoroutineScope()
+            SettingRow(title = "Review Ambient changes later", description = "Let the page button and Quick Assistant start, switch or stop live tracking with Undo.") {
+                TimeboxSwitch(checked = settings.ambientReviewLater, label = "Review Ambient changes later",
+                    onCheckedChange = { value -> scope.launch { preferences.setAmbientReviewLater(value) } })
+            }
+            SettingRow(title = "Review Internal changes later", description = "Let the Assistant chat start, switch or stop live tracking with Undo.") {
+                TimeboxSwitch(checked = settings.internalReviewLater, label = "Review Internal changes later",
+                    onCheckedChange = { value -> scope.launch { preferences.setInternalReviewLater(value) } })
+            }
+            SettingRow(title = "Always confirm changes", description = "Ask before applying an Assistant change, including live Quick Tracking.") {
+                TimeboxSwitch(checked = settings.alwaysConfirmChanges, label = "Always confirm changes",
+                    onCheckedChange = { value -> scope.launch { preferences.setAlwaysConfirmChanges(value) } })
             }
         }
 

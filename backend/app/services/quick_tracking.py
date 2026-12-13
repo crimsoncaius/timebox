@@ -1,4 +1,5 @@
 """Interpret without mutation; admit quick commands through the ordinary journal."""
+import asyncio
 import datetime as dt
 from typing import Literal
 from uuid import UUID, uuid4
@@ -12,14 +13,15 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.db.session import get_engine
-from app.models.activity import ActivityOperation
+from app.models.activity import ActivityOperation, ActivityState
 from app.models.assistant import AssistantAttempt, AssistantConversation, AssistantTrackingReview
 from app.models.task_type import TaskType
 from app.schemas.time_block import ActualBlockRead, LinkedTaskRead
 from app.services import activity_service
 from app.services import quick_tracking_interpretation as language
 from app.services.activity_reconciliation import instant
-from app.services.quick_tracking_selection import block_name, linked_task
+from app.services.assistant_specialists import HANDOFF_DESTINATIONS
+from app.services.quick_tracking_selection import block_name, linked_task, task_title
 
 tracer = trace.get_tracer(__name__)
 
@@ -44,6 +46,26 @@ class QuickRequest(BaseModel):
     attempt_id: UUID | None = None
     device_id: UUID | None = None
     allow_assistant: bool = Field(default=False, exclude_if=lambda value: not value)
+    ambient_v1: bool = Field(default=False, exclude_if=lambda value: not value)
+
+
+def _observe_specialist(task):
+    if not task.cancelled():
+        task.exception()
+
+
+async def _interpret_ambient(state, message, reference):
+    from app.services import assistant_ambient
+
+    specialist = asyncio.create_task(language.interpret_specialist(state, message, reference))
+    try:
+        destination = await assistant_ambient.decide(message, {"page": "quick"}, {})
+        if destination not in HANDOFF_DESTINATIONS and destination != "clarify":
+            return await specialist
+        return language.Decision(action=None), {}, {"choice": destination}
+    finally:
+        specialist.cancel()
+        specialist.add_done_callback(_observe_specialist)
 
 
 async def interpret(body: QuickRequest):
@@ -70,21 +92,31 @@ async def _interpret(body: QuickRequest):
             if existing.tracking_mode != "quick" or existing.context_inputs["request"] != request:
                 raise HTTPException(409, "Request ID already used.")
             return {**existing.context_inputs["result"], "retry_window_seconds": retry_window_seconds()}
-        snapshot = activity_service.read(db, get_settings().app_timezone)
-    if reference.astimezone(ZoneInfo(snapshot.reporting_timezone)).date() != received.astimezone(ZoneInfo(snapshot.reporting_timezone)).date():
+        if body.ambient_v1:
+            activity = db.get(ActivityState, 1)
+            timezone = (activity.reporting_timezone if activity else None) or get_settings().app_timezone
+            types = dict(db.execute(select(TaskType.id, TaskType.name).where(TaskType.is_merged.is_(False))).tuples().all())
+            recent = {}
+        else:
+            snapshot = activity_service.read(db, get_settings().app_timezone)
+            timezone = snapshot.reporting_timezone
+            types = {t.id: t.name for t in snapshot.task_types}
+            recent = dict.fromkeys(row.task_type.name for row in sorted(snapshot.records, key=lambda row: row.start_at, reverse=True))
+    zone = ZoneInfo(timezone)
+    if reference.astimezone(zone).date() != received.astimezone(zone).date():
         raise HTTPException(409, "This command is from an earlier day. Correct the activity in Day.")
-    types = {t.id: t.name for t in snapshot.task_types}
     current = None
     if body.current:
         if body.current.task_type_id not in types:
             raise HTTPException(409, "Task Types changed. Refresh Activity Tracking and retry.")
         current = {"task_type": types[body.current.task_type_id], "block_name": body.current.name, "end": None}
-    recent = dict.fromkeys(row.task_type.name for row in sorted(snapshot.records, key=lambda row: row.start_at, reverse=True))
-    state = {"timezone": snapshot.reporting_timezone, "task_types": list(types.values()),
+    state = {"timezone": timezone, "task_types": list(types.values()),
              "recent_types": list(recent), "blocks": [current] if current else [],
              "allow_assistant": body.allow_assistant}
-    decision, usage, validation = await language.interpret_workflow(state, body.message, reference)
-    assistant = body.allow_assistant and validation.get("choice") == "assistant"
+    workflow = _interpret_ambient if body.ambient_v1 else language.interpret_workflow
+    decision, usage, validation = await workflow(state, body.message, reference)
+    choice = validation.get("choice")
+    assistant = (body.ambient_v1 and choice in HANDOFF_DESTINATIONS) or (body.allow_assistant and choice == "assistant")
     task_type_id = next((i for i, name in types.items() if name == decision.task_type), None)
     end = validation.get("effective_end")
     result = {"request_id": str(body.request_id), "question": body.message, "source": body.source,
@@ -92,12 +124,16 @@ async def _interpret(body: QuickRequest):
               "effective_at": validation.get("effective_at"), "received_at": reference.isoformat(),
               "effective_end": end, "retry_window_seconds": retry_window_seconds(),
               "block_name": block_name(body.message, decision.task_type) if decision.action == "track" else None,
-              "timezone": snapshot.reporting_timezone, "timing": validation.get("timing"),
+              "timezone": timezone, "timing": validation.get("timing"),
               "message": validation.get("rejection") or ("Ready to record." if decision.action else "No tracking change requested." if validation.get("choice") == "no_change" else "Please describe one activity to track."),
               "usage": usage}
     if assistant:
         result.update(action=None, task_type_id=None, effective_at=None, effective_end=None,
                       block_name=None, assistant=True, message="Continue in Assistant.")
+        if body.ambient_v1:
+            result["destination"] = choice
+    elif choice == "clarify":
+        result.update(clarification=True, message=validation.get("question") or "What would you like Timebox to do?")
     with Session(get_engine()) as db:
         activity_service._lock(db)
         existing = db.scalar(select(AssistantAttempt).where(AssistantAttempt.run_id == str(body.request_id)))
@@ -105,13 +141,19 @@ async def _interpret(body: QuickRequest):
             if existing.tracking_mode != "quick" or existing.context_inputs["request"] != request:
                 raise HTTPException(409, "Request ID already used.")
             return {**existing.context_inputs["result"], "retry_window_seconds": retry_window_seconds()}
-        task = None if assistant else linked_task(db, body.message, task_type_id, instant(end) if end else None)
+        task = linked_task(db, body.message, task_type_id, instant(end) if end else None) if result["action"] == "track" else None
+        if body.ambient_v1 and result["action"] == "track" and task is None and task_title(body.message, explicit=True):
+            result.update(action=None, task_type_id=None, effective_at=None, effective_end=None, block_name=None,
+                          clarification=True, message="Which saved Task should I link to this activity?")
+            validation["choice"] = "clarify"
         result.update(task_id=task.id if task else None, task=LinkedTaskRead.model_validate(task).model_dump(mode="json") if task else None)
         conversation = str(uuid4())
         db.add(AssistantConversation(id=conversation, capabilities=["quick_tracking_v1"], closed_at=received))
         db.flush()
         settings = get_settings()
-        model = settings.openai_assistant_model if settings.openai_api_key else settings.quick_tracking_decision_model
+        model = settings.openai_assistant_model if settings.openai_api_key else (
+            settings.assistant_chat_model if body.ambient_v1 else settings.quick_tracking_decision_model
+        )
         db.add(AssistantAttempt(run_id=str(body.request_id), conversation_id=conversation, question=body.message,
             model=model, status="completed", tracking_mode="quick",
             context_inputs={"request": request, "result": result, "validation": validation}))

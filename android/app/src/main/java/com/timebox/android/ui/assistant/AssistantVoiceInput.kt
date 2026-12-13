@@ -167,7 +167,8 @@ internal fun AssistantMic(speech: AssistantSpeech, enabled: Boolean, command: Bo
     val capture by rememberUpdatedState(onCapture)
     fun start() {
         val screen = capture()
-        speech.listen(screen, command) { currentOnText(it, screen) }
+        val submit = currentOnText
+        speech.listen(screen, command) { if (command) submit(it, screen) else currentOnText(it, screen) }
     }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (currentEnabled && owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {

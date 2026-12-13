@@ -18,6 +18,7 @@ from app.schemas.time_block import ActualBlockRead
 from app.services import actual_block_service as actuals
 
 INF = dt.datetime.max.replace(tzinfo=dt.UTC)
+ASSISTANT_ONLINE_DEVICE = "assistant-online"
 
 
 def instant(value):
@@ -254,7 +255,8 @@ def prepare(db, state, body, operations, timezone="UTC"):
     intent = {"ranges": ranges}
     if body.quick_tracking_id and body.kind == "add":
         intent["quick_add_guard"] = {"start": stamp(start), "end": stamp(end)}
-    if body.kind in {"switch", "start"} or body.quick_tracking_id:
+    if (body.kind in {"switch", "start"} or body.quick_tracking_id
+            or (body.kind == "stop" and body.device_id == ASSISTANT_ONLINE_DEVICE)):
         restore_start = min(instant(part["start"]) for part in ranges)
         if end == INF:
             # Preserve the full identity of an Actual Block split by a transition.

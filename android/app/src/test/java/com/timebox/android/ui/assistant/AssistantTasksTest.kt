@@ -287,6 +287,33 @@ class AssistantTasksTest {
         assertEquals(proposal, controller.state.value.exchanges.single().taskProposal)
     }
 
+    @Test fun `unrelated ambient answer preserves a pending creation but cannot revive a suspended draft`() = runTest {
+        val create = Fake(listOf("started", "task_proposal", "completed")) { data ->
+            val target = data.getValue("review_targets").jsonArray.first().jsonObject.changed("before" to JsonNull)
+            data.changed("review_targets" to JsonArray(listOf(target)))
+        }
+        val api = object : AssistantTransport by create {
+            override suspend fun createAmbient() = create.conversation
+            override fun streamAmbient(conversation: String, run: String, message: String, reviewLater: Boolean,
+                                       screen: AssistantScreenContext, voice: Boolean, quick: AssistantQuickHandoff?) = flow {
+                val source = if (message == "Create") create else Fake(listOf("started", "text_delta", "completed"))
+                source.stream(conversation, run, message).collect { event ->
+                    if (event.kind == "completed" && screen.page == AssistantPage.habits)
+                        emit(event.copy(data = event.data.changed("preserve_task_drafts" to JsonPrimitive(true))))
+                    else emit(event)
+                }
+            }
+        }
+        val controller = AssistantController(backgroundScope, ambient = true) { api }
+        controller.send("Create", screen = AssistantScreenContext(AssistantPage.battle_plan)); runCurrent()
+        val operation = controller.state.value.exchanges.single().taskProposal!!.operationId
+        controller.send("How many sessions?", screen = AssistantScreenContext(AssistantPage.habits)); runCurrent()
+        assertEquals("pending", controller.state.value.taskChanges[operation]!!.status)
+        controller.send("Change that", screen = AssistantScreenContext(AssistantPage.day)); runCurrent()
+        controller.send("How many sessions?", screen = AssistantScreenContext(AssistantPage.habits)); runCurrent()
+        assertEquals("suspended", controller.state.value.taskChanges[operation]!!.status)
+    }
+
     @Test fun `creation stays suspended after failed followup until explicitly kept`() = runTest {
         val create = Fake(listOf("started", "task_proposal", "completed")) { data ->
             val target = data.getValue("review_targets").jsonArray.first().jsonObject.changed("before" to JsonNull)

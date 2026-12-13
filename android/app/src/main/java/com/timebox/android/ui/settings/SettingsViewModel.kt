@@ -44,16 +44,12 @@ class SettingsViewModel(private val repository: TimeboxRepository) : ViewModel()
         viewModelScope.launch {
             if (!connectionPrimed) {
                 val stored = repository.settings.first()
-                val reminders = repository.dailyReminders.first()
-                val plannedBlockReminders = repository.plannedBlockReminders.first()
                 connectionPrimed = true
-                _state.update {
-                    it.copy(
-                        baseUrlInput = stored.baseUrl, apiKeyInput = stored.apiKey, dailyReminders = reminders,
-                        plannedBlockReminders = plannedBlockReminders,
-                    )
-                }
+                _state.update { it.copy(baseUrlInput = stored.baseUrl, apiKeyInput = stored.apiKey) }
             }
+            val daily = repository.dailyReminders.first()
+            val planned = repository.plannedBlockReminders.first()
+            _state.update { it.copy(dailyReminders = daily, plannedBlockReminders = planned) }
             runCatching { repository.getActivity() }.fold(
                 onSuccess = { snapshot -> _state.update { it.copy(timezone = snapshot.reportingTimezone, reportingZoneInput = snapshot.reportingTimezone) } },
                 onFailure = { error -> _state.update { it.copy(message = error.apiError.message) } },

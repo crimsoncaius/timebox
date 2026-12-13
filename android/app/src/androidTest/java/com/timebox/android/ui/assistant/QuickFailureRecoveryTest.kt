@@ -96,7 +96,7 @@ class QuickFailureRecoveryTest {
             assertEquals(0, sends)
             assertEquals(failed.occurredAt, controller!!.preview.value!!.result.effectiveAt)
             val retriedRequest = controller!!.preview.value!!.result.requestId
-            assertNotEquals(failed.requestIds.single(), retriedRequest)
+            assertEquals(failed.requestIds.single(), retriedRequest)
             val changed = ActualBlockDto(8, 2, TaskTypeDto(2, "Meals"), startAt = now.minusSeconds(60).toString(),
                 createdAt = now.toString(), updatedAt = now.toString())
             snapshot = snapshot.copy(cursor = 1, current = changed, records = listOf(changed))

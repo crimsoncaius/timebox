@@ -62,6 +62,15 @@ data class ChronicleUiState(
 /** The Trends range a Calendar highlight was drilled from. */
 data class TrendHighlightRange(val period: String, val start: LocalDate, val end: LocalDate)
 
+data class TrendSelection(
+    val period: String,
+    val anchor: LocalDate?,
+    val customStart: LocalDate?,
+    val customEnd: LocalDate?,
+) : java.io.Serializable
+
+internal val ChronicleUiState.trendSelection get() = TrendSelection(period, anchor, customStart, customEnd)
+
 class ChronicleViewModel(private val repository: TimeboxRepository) : ViewModel() {
 
     private val _state = MutableStateFlow(ChronicleUiState())
@@ -70,7 +79,11 @@ class ChronicleViewModel(private val repository: TimeboxRepository) : ViewModel(
     private var calendarJob: Job? = null
     private var calendarInitialized = false
 
-    fun open() {
+    fun open(date: LocalDate? = null) {
+        if (date != null) {
+            calendarInitialized = true
+            _state.update { it.copy(monthStart = date.withDayOfMonth(1)) }
+        }
         load()
     }
 
@@ -106,12 +119,16 @@ class ChronicleViewModel(private val repository: TimeboxRepository) : ViewModel(
     fun shiftMonth(months: Long) {
         val next = _state.value.monthStart.plusMonths(months)
         if (next.isAfter(_state.value.today.withDayOfMonth(1))) return
-        _state.update { it.copy(monthStart = next) }
-        load()
+        open(next)
     }
 
-    fun selectView(view: ChronicleView) {
-        _state.update { it.copy(view = view) }
+    fun selectView(view: ChronicleView, selection: TrendSelection? = null) {
+        _state.update { current ->
+            if (view == ChronicleView.Trends && selection != null && selection != current.trendSelection) {
+                current.copy(view = view, period = selection.period, anchor = selection.anchor, trends = null,
+                    customStart = selection.customStart, customEnd = selection.customEnd)
+            } else current.copy(view = view)
+        }
         if (view == ChronicleView.Trends) loadTrends()
     }
 
@@ -169,9 +186,9 @@ class ChronicleViewModel(private val repository: TimeboxRepository) : ViewModel(
         val latest = days.keys.maxOrNull()?.let(LocalDate::parse) ?: return
         _state.update {
             val range = it.trends?.let { report -> TrendHighlightRange(it.period, LocalDate.parse(report.start), LocalDate.parse(report.end)) }
-            it.copy(view = ChronicleView.Calendar, monthStart = latest.withDayOfMonth(1), highlightedDays = days, highlightedType = path, highlightedRange = range)
+            it.copy(view = ChronicleView.Calendar, highlightedDays = days, highlightedType = path, highlightedRange = range)
         }
-        load()
+        open(latest)
     }
 
     fun clearHighlights() = _state.update { it.copy(highlightedDays = emptyMap(), highlightedType = null, highlightedRange = null) }

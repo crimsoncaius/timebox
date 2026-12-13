@@ -19,6 +19,20 @@ keep an explicit retry/text path. Leaving capture stops the mic and requests a
 final result; switching to typing or rotating cancels capture. A retained draft never
 executes automatically after restart or reconnect.
 
+On updated Android clients, Quick Assistant defaults to the Tracking Agent.
+With `ambient_v1`, one full model interprets the command while the optional
+[Ambient router](assistant.md#ambient-and-internal-agents) checks its destination.
+A redirect discards the tracking result. The server verifies the original Quick
+request ID and text before handing off to a page specialist or Internal. Explicit
+“Ask Timebox” skips tracking and goes directly to a new Internal conversation.
+
+Live starts, switches and stops can save with Undo. Turn off **Review Ambient
+changes later** or enable **Always confirm changes** to review those too.
+Android requires confirmation for historical changes and checks the activity
+snapshot before recording. Retries reuse the journal identity. The server checks
+the operation against the stored interpretation; the journal protocol does not
+carry separate proof of the confirmation tap.
+
 Quick Tracking and both Assistant microphones use Android speech recognition by
 default. Android's default service may process audio and vocabulary online. With
 no network, Timebox prefers an installed on-device recognizer where available.
@@ -59,7 +73,7 @@ guardrail, not a guarantee: a second reading may be unavailable or both can be
 wrong. The Assistant composer still lets you edit the preferred transcript.
 See the [recording sheet and offline benchmark](experiments/voice-benchmark.md).
 
-For clients that support Assistant routing, standalone “Open Battle Plan” and
+For legacy clients that support Assistant routing, standalone “Open Battle Plan” and
 “Open Chronicle” go straight to Conversation without a tracking model call.
 This hands off the request; it does not directly open the named screen.
 For a command like “Track writing blog named Weekly Wrap”, Quick Tracking

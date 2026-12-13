@@ -44,6 +44,7 @@ class QuickTrackingActivity : ComponentActivity() {
     private var setup by mutableStateOf(false)
     private var assistantAssigned by mutableStateOf(false)
     private var typing by mutableStateOf(false)
+    private var deviceLocked by mutableStateOf(false)
     private var started = false
     private var source = "assistant"
     private val permission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -75,6 +76,7 @@ class QuickTrackingActivity : ComponentActivity() {
         setContent {
             val settings by app.repository.settings.collectAsState(AppSettings("", "", null))
             val capture by app.quickTracking.state.collectAsState()
+            val preview by app.quickTracking.preview.collectAsState()
             val lifecycleState by lifecycle.currentStateFlow.collectAsState()
             LaunchedEffect(capture.assistantRequest, lifecycleState, setup) {
                 val request = capture.assistantRequest ?: return@LaunchedEffect
@@ -84,6 +86,7 @@ class QuickTrackingActivity : ComponentActivity() {
             }
             TimeboxTheme(darkTheme = settings.darkTheme ?: isSystemInDarkTheme()) {
                 if (!setup) {
+                    val confirmation = preview?.takeUnless { it.retry }
                     QuickTrackingOverlay(capture, speech.listening, speech.status, speech.settings != null,
                         onClose = { speech.finish(); finish() },
                         onRetry = {
@@ -110,7 +113,22 @@ class QuickTrackingActivity : ComponentActivity() {
                         },
                         onSubmitText = { app.quickTracking.submit(it, source) },
                         onUndo = app.quickTracking::undo,
-                        onAssistant = { capture.assistantRequest?.let(::unlockAssistant) })
+                        onAssistant = { capture.assistantRequest?.let(::unlockAssistant) },
+                        onStop = app.quickTracking::stop,
+                        onReview = if (confirmation != null && deviceLocked) ({ unlockDevice { deviceLocked = false } }) else null)
+                    if (confirmation != null && !deviceLocked && lifecycleState == Lifecycle.State.RESUMED) {
+                        QuickConfirmationDialog(confirmation, capture.busy,
+                            onConfirm = {
+                                if (!getSystemService(KeyguardManager::class.java).isDeviceLocked) app.quickTracking.confirmRetry()
+                                else deviceLocked = true
+                            },
+                            onCancel = app.quickTracking::cancelConfirmation,
+                            onReviewLater = if (settings.ambientReviewLater) ({
+                                app.quickTracking.cancelPreview()
+                                app.quickTracking.edit("")
+                                finish()
+                            }) else null)
+                    }
                 } else Surface(color = TimeboxTheme.colors.bg, modifier = Modifier.fillMaxSize()) {
                     Column(Modifier.safeDrawingPadding().imePadding().fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -146,6 +164,7 @@ class QuickTrackingActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        deviceLocked = getSystemService(KeyguardManager::class.java).isDeviceLocked
         updateRole()
         if (!started) {
             started = true
@@ -193,15 +212,20 @@ class QuickTrackingActivity : ComponentActivity() {
     }
 
     private fun unlockAssistant(request: VoiceAssistantRequest) {
+        unlockDevice { openAssistant(request) }
+    }
+
+    private fun unlockDevice(onUnlocked: () -> Unit) {
         val keyguard = getSystemService(KeyguardManager::class.java)
-        if (!keyguard.isDeviceLocked) openAssistant(request)
+        if (!keyguard.isDeviceLocked) onUnlocked()
         else keyguard.requestDismissKeyguard(this, object : KeyguardManager.KeyguardDismissCallback() {
-            override fun onDismissSucceeded() { openAssistant(request) }
+            override fun onDismissSucceeded() { onUnlocked() }
         })
     }
 
     private fun openAssistant(request: VoiceAssistantRequest) {
         if (isFinishing || app.quickTracking.state.value.assistantRequest !== request ||
+            app.quickTracking.endpoint.value != request.endpoint ||
             getSystemService(KeyguardManager::class.java).isDeviceLocked) return
         app.quickTracking.edit("")
         app.assistantVoiceRequests.update { it + request }

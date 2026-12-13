@@ -111,8 +111,17 @@ def proposal_tool(name, args_model, kind, description):
             return json.dumps({"error": "A saved running conversation that supports these proposals is required."}), None
         try:
             args = args_model.model_validate(arguments)
-            result = await asyncio.to_thread(proposals.propose, kind, args, context["conversation_id"],
-                                             context["run_id"], context["sent_at"], device=context.get("device_settings"))
+            if kind == "habit_ticks" and context.get("replace_habit_review"):
+                from app.services import assistant_commands
+
+                replacement = await asyncio.to_thread(assistant_commands._replace, args, context["conversation_id"],
+                    context["run_id"], context["sent_at"], context["replace_habit_review"])
+                if "proposal" not in replacement:
+                    raise ValueError(replacement["text"])
+                result = replacement["proposal"]
+            else:
+                result = await asyncio.to_thread(proposals.propose, kind, args, context["conversation_id"],
+                                                 context["run_id"], context["sent_at"], device=context.get("device_settings"))
         except ValueError as error:
             return json.dumps({"error": str(error)}), None
         except Exception:

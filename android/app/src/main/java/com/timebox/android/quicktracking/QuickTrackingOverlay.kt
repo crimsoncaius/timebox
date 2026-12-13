@@ -42,11 +42,13 @@ internal fun QuickTrackingOverlay(
     onSubmitText: (String) -> Unit = {},
     onUndo: () -> Unit = {},
     onAssistant: () -> Unit = {},
+    onStop: () -> Unit = {},
+    onReview: (() -> Unit)? = null,
 ) {
     var draft by rememberSaveable { mutableStateOf("") }
     val assistantReady = capture.assistantRequest != null
-    val showEditor = typing && !capture.busy && !capture.saved && !assistantReady
-    val error = if (!listening && !capture.busy && !capture.saved && !assistantReady) speechStatus ?: capture.message else null
+    val showEditor = typing && !capture.busy && !capture.saved && !assistantReady && onReview == null
+    val error = if (!listening && !capture.busy && !capture.saved && !assistantReady && onReview == null) speechStatus ?: capture.message else null
     val state = when {
         assistantReady -> "Assistant request ready"
         capture.saved -> capture.message ?: "Activity recorded"
@@ -88,7 +90,11 @@ internal fun QuickTrackingOverlay(
                 }
                 return@Column
             }
-            if (assistantReady) {
+            if (onReview != null) {
+                TextButton(onClick = onReview, colors = ButtonDefaults.textButtonColors(contentColor = Color.White)) { Text("Review change") }
+            } else if (capture.canStop) {
+                TextButton(onClick = onStop, colors = ButtonDefaults.textButtonColors(contentColor = Color.White)) { Text("Stop") }
+            } else if (assistantReady) {
                 TextButton(onClick = onAssistant, colors = ButtonDefaults.textButtonColors(contentColor = Color.White)) {
                     Text("Open Assistant")
                 }
@@ -100,13 +106,15 @@ internal fun QuickTrackingOverlay(
                     Text(error, color = Color.White, textAlign = TextAlign.Center,
                         modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        TextButton(onClick = onRetry, colors = ButtonDefaults.textButtonColors(contentColor = Color.White)) { Text(if (speechStatus == null && capture.text.isNotBlank()) "Review command" else "Retry") }
+                        if (capture.failureId != null || capture.text.isBlank()) {
+                            TextButton(onClick = onRetry, colors = ButtonDefaults.textButtonColors(contentColor = Color.White)) { Text(if (speechStatus == null && capture.text.isNotBlank()) "Review command" else "Retry") }
+                        }
                         if (hasSettings) TextButton(onClick = onSettings, colors = ButtonDefaults.textButtonColors(contentColor = Color.White)) { Text("Settings") }
                         else if (speechStatus == null && capture.text.isNotBlank()) TextButton(onClick = onSpeakAgain, colors = ButtonDefaults.textButtonColors(contentColor = Color.White)) { Text("Speak again") }
                     }
                 }
             }
-            if (!typing && !capture.busy && !capture.saved && !assistantReady) {
+            if (!typing && !capture.busy && !capture.saved && !assistantReady && onReview == null) {
                 TextButton(onClick = onType, colors = ButtonDefaults.textButtonColors(contentColor = Color.White)) { Text("Type activity") }
             }
             Box(Modifier.fillMaxWidth().height(144.dp).padding(horizontal = 24.dp), contentAlignment = Alignment.Center) {

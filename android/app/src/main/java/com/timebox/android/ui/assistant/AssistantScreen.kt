@@ -33,11 +33,13 @@ import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import com.timebox.android.TimeboxApplication
+import com.timebox.android.data.assistantIdentity
 import com.timebox.android.ui.theme.TimeboxTheme
 import java.time.LocalDate
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.flow.update
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.jsonPrimitive
 
 @Composable
 fun AssistantScreen(
@@ -49,6 +51,10 @@ fun AssistantScreen(
     val state by controller.state.collectAsState()
     LaunchedEffect(controller) { controller.restoreConversation() }
     val application = LocalContext.current.applicationContext as TimeboxApplication
+    val latestTracking = state.exchanges.lastOrNull()?.trackingResult
+    LaunchedEffect(latestTracking) {
+        if (latestTracking != null) application.activityRepository.refresh()
+    }
     LaunchedEffect(state.planningChanges.filterValues { it.status == "applied" }.keys) {
         if (state.planningChanges.values.any { it.status == "applied" }) application.activityRepository.refresh()
     }
@@ -72,8 +78,6 @@ fun AssistantScreen(
     val composerFocus = remember { FocusRequester() }
     val colors = TimeboxTheme.colors
     var follow by rememberSaveable { mutableStateOf(true) }
-    val voiceRequests by application.assistantVoiceRequests.collectAsState()
-    val voiceRequest = voiceRequests.firstOrNull()
     LaunchedEffect(list) {
         snapshotFlow { list.isScrollInProgress to list.canScrollForward }.collect { (scrolling, more) ->
             if (scrolling) follow = !more
@@ -131,32 +135,7 @@ fun AssistantScreen(
                         Icon(Icons.Outlined.AutoAwesome, null, Modifier.size(16.dp), tint = colors.onVariant)
                         Text("Assistant", style = TimeboxTheme.type.bodySmall, color = colors.onVariant)
                     }
-                    exchange.proposal?.let { proposal ->
-                        val savedStatus = exchange.historicalTrackingStatus
-                        if (savedStatus != null) HistoricalTrackingProposal(proposal, savedStatus) else tracking?.Card(proposal)
-                    }
-                    exchange.planningProposal?.let { proposal ->
-                        PlanningProposalCard(proposal, state.planningChanges[proposal.id] ?: PlanningProposalState(), exchange.status) {
-                            controller.planningAction(proposal, it)
-                        }
-                    }
-                    (listOfNotNull(exchange.taskProposal) + state.refreshedTaskProposals.filter { it.runId == exchange.taskProposal?.runId }).forEach { proposal ->
-                        val saved = recoveryState.items.lastOrNull { it.record.operationId == proposal.operationId }
-                        val current = state.taskChanges[proposal.operationId] ?: TaskChangeState()
-                        val localCreation = proposal.creationOnly && saved?.record?.resolved == true && saved.result?.receipt == null && current.status in setOf("pending", "suspended", "replaced", "cancelled")
-                        val shown = if (saved == null || localCreation) current else current.copy(status = if (!saved.record.resolved) "unknown" else saved.result?.status ?: current.status, result = saved.result ?: current.result)
-                        if (state.historyClosed || state.historyRunning) HistoricalTaskProposal(proposal, shown, onOpenTask)
-                        else TaskChangeCard(proposal, shown.copy(busy = shown.busy || recoveryState.busy, status = if (recoveryState.operationId == proposal.operationId) recoveryState.phase ?: shown.status else shown.status), onOpenTask,
-                            { controller.descriptionReview(proposal) }, { if (saved != null) recovery?.foreground() else controller.checkTask(proposal) },
-                            { controller.dismissTask(proposal) }, { controller.refreshTask(proposal) },
-                            onConfirm = if (recovery != null) ({ controller.confirmTask(proposal) }) else null,
-                            onKeep = if (!state.busy) ({ controller.keepTask(proposal) }) else null,
-                            confirmationBlocked = if (state.busy && proposal.creationOnly) "Updating your proposal…" else if (!recoveryState.online) "Connect before confirming Task changes. Nothing is queued offline." else null,
-                            onUndo = if (recovery != null && saved != null && saved.record.resolved && !recoveryState.busy && recoveryState.online && saved.record.kind == "confirm") ({ recovery.undo(saved) }) else null)
-                    }
-                    DomainProposalSlot(controller, exchange)
-                    AssistantReadCards(exchange, onOpenTask, onOpenDay, onOpenTrends)
-                    if (exchange.answer.isNotEmpty()) SelectionContainer { AssistantMarkdown(exchange.answer) }
+                    AssistantExchangeContent(controller, state, exchange, recoveryState, tracking, onOpenTask, onOpenDay, onOpenTrends)
                     if (exchange.status == "Response in progress") Text(exchange.status, style = TimeboxTheme.type.bodySmall)
                     if (index == state.exchanges.lastIndex && state.busy) Text(
                         if (state.readingPlan) "Reading saved data…" else if (exchange.answer.isEmpty() && exchange.cards.isEmpty() && exchange.taskCards.isEmpty()) "Thinking…" else "Writing response…",
@@ -166,7 +145,7 @@ fun AssistantScreen(
                             Text(exchange.status, style = MaterialTheme.typography.labelLarge)
                             exchange.error?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
                             Text("This attempt won’t be used in later answers.", style = MaterialTheme.typography.bodySmall)
-                            if (index == state.exchanges.lastIndex && !state.busy && !state.historyClosed && !state.historyLoading && state.ended == null) TextButton(onClick = { follow = true; controller.retry() }) { Text("Retry response") }
+                            if (!exchange.reviewLater && index == state.exchanges.lastIndex && !state.busy && !state.historyClosed && !state.historyLoading && state.ended == null) TextButton(onClick = { follow = true; controller.retry() }) { Text("Retry response") }
                         }
                     }
 
@@ -183,9 +162,6 @@ fun AssistantScreen(
         }
         }
         state.historyError?.let { Text(it, Modifier.padding(horizontal = 20.dp), color = MaterialTheme.colorScheme.error) }
-        if (voiceRequest != null && !state.canSendMessage) {
-            TextButton(onClick = { application.assistantVoiceRequests.update { it.drop(1) } }) { Text("Dismiss queued voice request") }
-        }
         if (state.ended != null) Button(onClick = ::reset, modifier = Modifier.fillMaxWidth().padding(12.dp)) { Text("New conversation") }
         else if (state.historyLoading) Text("Loading conversation…", Modifier.padding(20.dp))
         else if (state.historyClosed || state.historyRunning || state.historyRestoreFailed) {
@@ -199,11 +175,146 @@ fun AssistantScreen(
             if (state.exchanges.isEmpty()) "What’s on your mind?" else "Ask a follow-up…",
             controller::stop, {
                 follow = true
-                controller.send(draft, screen = AssistantScreenContext(AssistantPage.assistant), voice = dictated)
+                val settings = application.voiceSettings
+                controller.send(draft, reviewLater = settings.allowInternalTracking, expectedServer = settings.assistantIdentity(),
+                    screen = AssistantScreenContext(AssistantPage.assistant), voice = dictated)
                 draft = ""
                 dictated = false
             })
     }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun AmbientConversation(
+    controller: AssistantController,
+    onDismiss: () -> Unit,
+    onSend: ((String) -> String?)?,
+    onOpenInternal: ((AssistantExchange) -> Unit)?,
+    onOpenDestination: ((AssistantExchange, AssistantNavigation) -> Unit)?,
+    onOpenTask: (Int) -> Unit,
+    onOpenDay: (LocalDate) -> Unit,
+    onOpenTrends: (LocalDate, LocalDate) -> Unit,
+) {
+    val state by controller.state.collectAsState()
+    val recoveryState = controller.taskRecovery?.state?.collectAsState()?.value ?: TaskRecoveryState()
+    val tracking = rememberProposalTracking(controller, state, onOpenDay)
+    val list = rememberLazyListState()
+    var draft by rememberSaveable { mutableStateOf("") }
+    val focus = androidx.compose.ui.platform.LocalFocusManager.current
+    LaunchedEffect(controller) { controller.restoreAmbientConversation() }
+    val latest = state.exchanges.lastOrNull()
+    var follow by remember(latest?.runId) { mutableStateOf(true) }
+    LaunchedEffect(list, latest?.runId) {
+        snapshotFlow { list.isScrollInProgress to list.canScrollForward }.collect { (scrolling, more) ->
+            if (scrolling) follow = !more
+        }
+    }
+    LaunchedEffect(latest?.runId, latest?.hasProposal, latest?.status) {
+        if (latest != null && follow) list.requestScrollToItem(state.exchanges.lastIndex)
+    }
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        Column(Modifier.fillMaxWidth().fillMaxHeight(0.85f).imePadding().padding(horizontal = 20.dp)) {
+            Text("Ambient Assistant", style = TimeboxTheme.type.screenTitle)
+            LazyColumn(
+                Modifier.fillMaxWidth().weight(1f), state = list, contentPadding = PaddingValues(vertical = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(20.dp),
+            ) {
+                itemsIndexed(state.exchanges, key = { _, exchange -> exchange.runId }) { index, exchange ->
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (exchange.question.isNotBlank()) Text(exchange.question, style = TimeboxTheme.type.sectionTitle)
+                        if (exchange.internalConversationId != null) {
+                            if (onOpenInternal != null && exchange.status.isNotEmpty() && exchange.status != "Response in progress") TextButton(onClick = { onOpenInternal(exchange) }) {
+                                Text("Open in Assistant")
+                            }
+                        } else {
+                            AssistantExchangeContent(controller, state, exchange, recoveryState, tracking, onOpenTask, onOpenDay, onOpenTrends)
+                            exchange.navigation?.let { destination ->
+                                if (onOpenDestination != null) TextButton(onClick = { onOpenDestination(exchange, destination) }) { Text("Open destination") }
+                            }
+                        }
+                        val status = exchange.error ?: when {
+                            exchange.status == "Stopped" -> "Stopped"
+                            index == state.exchanges.lastIndex && state.busy && exchange.answer.isEmpty() -> "Working…"
+                            else -> null
+                        }
+                        status?.let { Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = TimeboxTheme.type.bodySmall) }
+                    }
+                }
+            }
+            state.historyError?.let { Text(it, style = TimeboxTheme.type.bodySmall) }
+            if (state.needsAmbientRefresh && !state.historyLoading) TextButton(onClick = controller::restoreAmbientConversation) {
+                Text("Refresh the previous response")
+            }
+            Row(Modifier.fillMaxWidth().padding(bottom = 12.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (onSend != null) OutlinedTextField(draft, { if (it.length <= 4000) draft = it },
+                    Modifier.weight(1f), label = { Text("Ask Timebox") }, maxLines = 4)
+                if (state.busy && state.exchanges.lastOrNull()?.status.isNullOrEmpty()) TextButton(onClick = controller::stop) { Text("Stop") }
+                else if (onSend != null) Button(enabled = state.canSendMessage && draft.isNotBlank(), onClick = {
+                    focus.clearFocus()
+                    if (onSend(draft) != null) draft = ""
+                }) { Text("Send") }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun AssistantExchangeContent(
+    controller: AssistantController, state: AssistantState, exchange: AssistantExchange, recoveryState: TaskRecoveryState,
+    tracking: ProposalTracking?, onOpenTask: (Int) -> Unit, onOpenDay: (LocalDate) -> Unit, onOpenTrends: (LocalDate, LocalDate) -> Unit,
+) {
+    val recovery = controller.taskRecovery
+    if (exchange.reviewLater && (exchange.proposal != null || exchange.trackingResult != null || exchange.status == "Interrupted")) {
+        val message = exchange.trackingFeedback()
+        if (message != null) Text(message, style = TimeboxTheme.type.body)
+        val pending = exchange.trackingResult?.get("status")?.jsonPrimitive?.content == "pending"
+        if ((message == null || pending) && exchange.status in setOf("Complete", "Interrupted")) {
+            TextButton(onClick = { controller.checkTracking(exchange.runId) }) { Text("Check activity result") }
+        }
+        if (exchange.trackingResult?.get("undo_available")?.jsonPrimitive?.booleanOrNull == true) {
+            val scope = rememberCoroutineScope()
+            val application = LocalContext.current.applicationContext as TimeboxApplication
+            var busy by remember(exchange.runId) { mutableStateOf(false) }
+            var error by remember(exchange.runId) { mutableStateOf<String?>(null) }
+            TextButton(enabled = !busy, onClick = {
+                busy = true
+                scope.launch {
+                    controller.undoTracking(exchange).onSuccess { application.activityRepository.refresh() }
+                        .onFailure { error = it.message ?: "Check activity before trying again." }
+                    busy = false
+                }
+            }) { Text("Undo tracking change") }
+            error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        }
+    } else exchange.proposal?.let { proposal ->
+        val savedStatus = exchange.historicalTrackingStatus
+        if (savedStatus != null) HistoricalTrackingProposal(proposal, savedStatus)
+        else if (!controller.ambient || exchange.status == "Complete") tracking?.Card(proposal)
+    }
+    exchange.planningProposal?.let { proposal ->
+        PlanningProposalCard(proposal, state.planningChanges[proposal.id] ?: PlanningProposalState(), exchange.status) {
+            controller.planningAction(proposal, it)
+        }
+    }
+    (listOfNotNull(exchange.taskProposal) + state.refreshedTaskProposals.filter { it.runId == exchange.taskProposal?.runId }).forEach { proposal ->
+        val saved = recoveryState.items.lastOrNull { it.record.operationId == proposal.operationId }
+        val current = state.taskChanges[proposal.operationId] ?: TaskChangeState()
+        val localCreation = proposal.creationOnly && saved?.record?.resolved == true && saved.result?.receipt == null && current.status in setOf("pending", "suspended", "replaced", "cancelled")
+        val shown = if (saved == null || localCreation) current else current.copy(status = if (!saved.record.resolved) "unknown" else saved.result?.status ?: current.status, result = saved.result ?: current.result)
+        if (state.historyClosed || state.historyRunning) HistoricalTaskProposal(proposal, shown, onOpenTask)
+        else TaskChangeCard(proposal, shown.copy(busy = shown.busy || recoveryState.busy, status = if (recoveryState.operationId == proposal.operationId) recoveryState.phase ?: shown.status else shown.status), onOpenTask,
+            { controller.descriptionReview(proposal) }, { if (saved != null) recovery?.foreground() else controller.checkTask(proposal) },
+            { controller.dismissTask(proposal) }, { controller.refreshTask(proposal) },
+            onConfirm = if (recovery != null) ({ controller.confirmTask(proposal) }) else null,
+            onKeep = if (!state.busy) ({ controller.keepTask(proposal) }) else null,
+            confirmationBlocked = if (state.busy && proposal.creationOnly) "Updating your proposal…" else if (!recoveryState.online) "Connect before confirming Task changes. Nothing is queued offline." else null,
+            onUndo = if (recovery != null && saved != null && saved.record.resolved && !recoveryState.busy && recoveryState.online && saved.record.kind == "confirm") ({ recovery.undo(saved) }) else null)
+    }
+    DomainProposalSlot(controller, exchange)
+    AssistantReadCards(exchange, onOpenTask, onOpenDay, onOpenTrends)
+    if (exchange.answer.isNotEmpty()) SelectionContainer { AssistantMarkdown(exchange.answer) }
 }
 
 @Composable

@@ -37,7 +37,7 @@ import java.util.UUID
     }
 }
 
-data class QuickRetryPreview(val failureId: String, val result: QuickInterpretation, val fingerprint: String, val title: String)
+data class QuickRetryPreview(val failureId: String, val result: QuickInterpretation, val fingerprint: String, val title: String, val retry: Boolean = true)
 class SpeechCaptureException(val code: Int) : Exception("Speech recognition failed")
 
 /** No exception messages/URLs/headers: only class names and source locations leave the device. */

@@ -1,0 +1,233 @@
+import asyncio
+import json
+from uuid import uuid4
+
+import pytest
+from langchain_core.messages import AIMessage
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.api.routes import assistant
+from app.core.config import get_settings
+from app.db.session import get_engine
+from app.models.assistant import AssistantAttempt
+from app.models.assistant_domain import AssistantDomainProposal
+from app.models.battle_plan import Task
+from app.services import assistant_agent, assistant_ambient, assistant_commands
+from tests.test_ambient_conversations import DAY, PATH, ambient, submit
+from tests.test_ambient_undo import snapshot
+from tests.test_ambient_undo import task_type_id as task_type_id
+from tests.test_assistant import decode
+from tests.test_assistant import isolated_assistant as isolated_assistant
+from tests.test_assistant_domain import completions, tool_call
+from tests.test_assistant_tracking import proposal_turn, scripted
+from tests.test_habits import create
+
+
+def reply(text):
+    return AIMessage(content=text, response_metadata={"finish_reason": "stop"})
+
+
+def test_ambient_habit_correction_replaces_review_and_cancel_dismisses_it(client, monkeypatch):
+    habit = create(client, title="Reading", mode="quota", weekdays=[], quota_count=2)
+    models = iter(scripted(tool_call("propose_habit_ticks", {"changes": [
+        {"template_id": habit, "date": {"kind": "day_offset", "days": offset}, "action": "tick"}
+    ]}), reply("Confirm below.")) for offset in (0, -1))
+    monkeypatch.setattr(get_settings(), "subq_api_key", None)
+    monkeypatch.setattr(assistant_agent, "create_models", lambda: [next(models)])
+    key = ambient(client)
+
+    def send(message):
+        events = decode(submit(client, key, message, screen={"page": "habits"},
+                               capabilities=["ambient_v1", "domain_proposals_v1"]))
+        assert events[-1][0] == "completed", events
+        return [data for kind, data in events if kind == "domain_proposal" or "dismissed_proposal_id" in data]
+
+    original, = send("Tick Reading")
+    replacement, dismissed = send("Actually, yesterday")
+    assert dismissed["dismissed_proposal_id"] == original["proposal_id"]
+    assert replacement["changes"][0]["date"] != original["changes"][0]["date"]
+    cancelled, = send("cancel")
+    assert cancelled["dismissed_proposal_id"] == replacement["proposal_id"]
+    with Session(get_engine()) as db:
+        assert db.scalars(select(AssistantDomainProposal.status)).all() == ["dismissed", "dismissed"]
+    assert completions() == 0
+
+
+@pytest.mark.parametrize("surface", ["ambient", "internal"])
+@pytest.mark.parametrize("historical", [False, True])
+def test_tracking_authority_and_retryable_undo(client, monkeypatch, task_type_id, surface, historical):
+    key = ambient(client) if surface == "ambient" else client.post(PATH).json()["conversation_id"]
+    run = str(uuid4())
+    args = {"action": "track", "task_type_paths": ["Reading"]}
+    if historical:
+        args["minutes_ago"] = 15
+    monkeypatch.setattr(get_settings(), "subq_api_key", None)
+    monkeypatch.setattr(assistant_agent, "create_models", lambda: [proposal_turn(args, "Reading.")])
+    events = decode(submit(client, key, "Track Reading", run_id=run, tracking_mode="review_later",
+                           screen=DAY if surface == "ambient" else {"page": "assistant"},
+                           capabilities=[surface + "_v1", "tracking_proposal_v1"]))
+    kinds = [kind for kind, data in events]
+    assert kinds[-1] == "completed" and kinds.count("tracking_proposal") == 1, events
+    if historical:
+        assert "confirmation_required" in kinds and "tracking_result" not in kinds
+        assert snapshot().current is None
+        return
+    receipt, = [data for kind, data in events if kind == "tracking_result"]
+    assert receipt["status"] == "recorded" and receipt["undo_available"]
+    assert snapshot().current.task_type_id == task_type_id
+    for _ in range(2):
+        assert client.post(f"/assistant/runs/{run}/undo").json() == {"status": "undone"}
+        assert snapshot().current is None
+
+
+def test_day_to_habits_discards_speculative_tool_and_only_reviews_once(client, monkeypatch):
+    habit = create(client, title="Reading", mode="quota", weekdays=[], quota_count=2)
+    started = asyncio.Event()
+    dispatched = []
+    models = iter([
+        scripted(tool_call("read_tasks", {"mode": "search", "planning_date": DAY["date"]}), reply("Losing text")),
+        scripted(tool_call("read_habits", {}), tool_call("propose_habit_ticks", {"changes": [
+            {"template_id": habit, "date": {"kind": "day_offset", "days": -1}, "action": "tick"}
+        ]}), reply("Confirm below.")),
+    ])
+    original = assistant_agent.call_model
+
+    async def model(*args):
+        result = await original(*args)
+        started.set()
+        return result
+
+    async def route(*args):
+        await asyncio.wait_for(started.wait(), 3)
+        return "habits"
+
+    monkeypatch.setattr(assistant_ambient, "decide", route)
+    monkeypatch.setattr(assistant_agent, "call_model", model)
+    monkeypatch.setattr(assistant_agent, "create_models", lambda: [next(models)])
+    monkeypatch.setattr(assistant_agent, "read_tasks", lambda *args, **kwargs: dispatched.append(args))
+    events = decode(submit(client, ambient(client), "Tick Reading yesterday",
+                           capabilities=["ambient_v1", "answer_reset_v1", "domain_proposals_v1"]))
+    assert events[1][0] == "navigation" and events[1][1]["page"] == "habits", events
+    assert events[-1][0] == "completed" and "Losing text" not in str(events)
+    proposal, = [data for kind, data in events if kind == "domain_proposal"]
+    assert proposal["changes"][0]["template_id"] == habit
+    assert not dispatched and completions() == 0
+
+
+@pytest.mark.parametrize("choice,confidence", [("internal", 0.79), ("bogus", 1), ("internal", True), ("timeout", 1)])
+def test_invalid_route_falls_back_to_full_specialist_with_original_order(client, monkeypatch, choice, confidence):
+    with Session(get_engine()) as db:
+        first = Task(title="A", ready_to_plan=True)
+        second = Task(title="B", ready_to_plan=True)
+        db.add_all([first, second])
+        db.commit()
+        rows = [{"id": str(task.id), "label": task.title} for task in (second, first)]
+
+    async def route(url, key, payload, timeout):
+        assert payload["state"]["origin"] == {"page": "day", "date": DAY["date"]}
+        assert set(payload["questions"]["owner"]["criteria"]) == {
+            "continue", "habits", "internal", "clarify", "battle_plan", "chronicle", "trends", "recurring",
+            "goals", "settings", "task_types", "change_history",
+        }
+        if choice == "timeout":
+            raise TimeoutError
+        return {"answers": {"owner": {"type": "choice", "confidence": confidence, "choice": choice}}}
+
+    original = assistant_agent.call_model
+
+    async def model(target, messages):
+        if messages[-1].type == "tool":
+            return await original(target, messages)
+        screen = next(item.content for item in messages if item.content.startswith("Screen when"))
+        selected = json.loads(screen[screen.index("{"):])["tasks"][1]
+        return tool_call("propose_planning_change", {"change": {"action": "commit_plan", "placements": [{
+            "task_id": int(selected["id"]), "date": {"kind": "day_offset", "days": 1},
+            "start_minute": 900, "end_minute": 960,
+        }]}})
+
+    monkeypatch.setattr(get_settings(), "subq_api_key", "fake")
+    monkeypatch.setattr(assistant_commands, "_request", route)
+    monkeypatch.setattr(assistant_agent, "create_models", lambda: [scripted(reply("Confirm below."))])
+    monkeypatch.setattr(assistant_agent, "call_model", model)
+    events = decode(submit(client, ambient(client), "Schedule the second task tomorrow at three",
+                           screen={**DAY, "tasks": rows}, capabilities=["ambient_v1", "planning_proposal_v1"]))
+    assert not any(kind in ("handoff", "navigation") for kind, _ in events)
+    assert events[-1][0] == "completed", events
+    proposal, = [data for kind, data in events if kind == "planning_proposal"]
+    assert client.post(f"/assistant/planning-proposals/{proposal['proposal_id']}/confirm").status_code == 200
+    with Session(get_engine()) as db:
+        assert [task.title for task in db.scalars(select(Task).where(Task.ready_to_plan))] == ["B"]
+
+
+def test_escalation_without_router_never_publishes_the_page_answer(client, monkeypatch):
+    models = iter([scripted(tool_call("handoff_to_internal", {})), scripted(reply("Combined result"))])
+    monkeypatch.setattr(assistant_agent, "create_models", lambda: [next(models)])
+    monkeypatch.setattr(get_settings(), "subq_api_key", None)
+    events = decode(submit(client, ambient(client), "Compare my plan to trends and goals"))
+    assert [kind for kind, data in events] == ["started", "handoff", "text_delta", "completed"], events
+    assert events[2][1]["text"] == "Combined result"
+
+
+@pytest.mark.parametrize("destination", ["internal", "battle_plan", "trends"])
+def test_quick_redirect_is_verified_consumed_once_and_not_routed_twice(client, monkeypatch, destination):
+    requests = []
+
+    async def route(message, screen, references):
+        requests.append(screen)
+        return destination
+
+    monkeypatch.setattr(assistant_ambient, "decide", route)
+    monkeypatch.setattr(assistant_agent, "create_models", lambda: [scripted(reply("Combined result"))])
+    key = ambient(client)
+    message = "Compare everything"
+    request = str(uuid4())
+    result = client.post("/assistant/quick-tracking", json={"request_id": request, "message": message,
+                                                         "source": "tile", "ambient_v1": True})
+    assert result.json()["destination"] == destination
+    assert not client.get(PATH).json()["items"]
+    fields = {"screen": {"page": "quick"}, "quick_request_id": request}
+    assert submit(client, key, "different request", **fields).status_code == 409
+    events = decode(submit(client, key, message, **fields))
+    assert events[-1][0] == "completed", events
+    if destination == "internal":
+        assert events[1][0] == "handoff"
+    else:
+        assert events[1][0] == "navigation" and events[1][1]["page"] == destination
+    assert submit(client, key, message, **fields).status_code == 409
+    assert requests == [{"page": "quick"}]
+    assert len(client.get(PATH).json()["items"]) == int(destination == "internal")
+
+
+@pytest.mark.parametrize("after_selection", [False, True])
+def test_stop_while_routing_or_after_selection_revokes_speculation(monkeypatch, after_selection):
+    key = assistant.assistant_storage.ensure_current([], surface="ambient")
+    run = str(uuid4())
+    started = asyncio.Event()
+
+    async def route(*args):
+        if after_selection:
+            return "continue"
+        started.set()
+        await asyncio.Future()
+
+    async def agent(*args, specialist, **kwargs):
+        await specialist.authorize([])
+        started.set()
+        await asyncio.Future()
+        yield "text_delta", {"text": "Private guess"}
+
+    async def scenario():
+        response = await assistant.send(key, assistant.MessageRequest(message="Start reading", screen=DAY,
+            run_id=run, capabilities=["ambient_v1"], tracking_mode="review_later"))
+        await asyncio.wait_for(started.wait(), 3)
+        await assistant.stop(key, run)
+        return [frame async for frame in response.body_iterator]
+
+    monkeypatch.setattr(assistant_ambient, "decide", route)
+    monkeypatch.setattr(assistant_agent, "agent_events", agent)
+    frames = asyncio.run(scenario())
+    assert len(frames) == 2 and "event: stopped" in frames[-1]
+    with Session(get_engine()) as db:
+        attempt = db.scalars(select(AssistantAttempt)).one()
+        assert attempt.status == "stopped" and not attempt.answer and not attempt.tracking_result

@@ -95,6 +95,24 @@ class AssistantHistoryTest {
         assertEquals("resume:$conversation", api.calls.last())
     }
 
+    @Test fun `restoring a handoff selects its saved answer and keeps the prior conversation available`() = runTest {
+        val target = UUID.randomUUID().toString()
+        val selection = Selection().apply { write("test", conversation) }
+        val api = Transport(handoff = target)
+        val controller = AssistantController(backgroundScope, historySelection = selection) { api }
+        controller.restoreConversation()
+        runCurrent()
+        controller.restoreHandoff(target, "test") { assertTrue(it) }
+        runCurrent()
+
+        assertEquals(target, selection.read("test"))
+        assertEquals("Combined answer", controller.state.value.exchanges.single().answer)
+        controller.openConversation(conversation) { assertTrue(it) }
+        runCurrent()
+        assertEquals("Saved answer", controller.state.value.exchanges.single().answer)
+        assertEquals(listOf("read:$conversation", "read:$target", "resume:$conversation"), api.calls)
+    }
+
     @Test fun `transcript restores server task cards and proposal results`() {
         val fixture = Json.parseToJsonElement(javaClass.getResource("/assistant-tasks.json")!!.readText()).jsonObject
         val review = fixture.getValue("proposal").jsonObject
@@ -140,10 +158,12 @@ class AssistantHistoryTest {
         override fun write(server: String, conversation: String?) { values[server] = conversation }
     }
 
-    private inner class Transport(private val closed: Boolean = false) : AssistantTransport {
+    private inner class Transport(private val closed: Boolean = false, private val handoff: String? = null) : AssistantTransport {
         val calls = mutableListOf<String>()
         override suspend fun openConversation(id: String, resume: Boolean): AssistantTranscript {
             calls += if (resume) "resume:$id" else "read:$id"
+            if (id == handoff) return AssistantTranscript(id, emptySet(),
+                AssistantState(exchanges = listOf(AssistantExchange("Compare plans", "Combined answer", "Complete"))), emptyList())
             return saved(closed && !resume)
         }
         override suspend fun create(): String = error("History must reuse the conversation ID")

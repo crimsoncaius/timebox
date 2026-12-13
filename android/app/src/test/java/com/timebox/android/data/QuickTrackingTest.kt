@@ -1,6 +1,8 @@
 package com.timebox.android.data
 
 import com.timebox.android.data.remote.*
+import com.timebox.android.quicktracking.VoiceAssistantRequest
+import com.timebox.android.quicktracking.needsQuickConfirmation
 import com.timebox.android.quicktracking.quickTrackingTime
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.*
@@ -9,6 +11,18 @@ import java.time.Instant
 import java.util.UUID
 
 class QuickTrackingTest {
+    @Test fun trackingPreferencesAreIndependentUnlessConfirmationIsRequired() {
+        val defaults = AppSettings("", "", null)
+        assertTrue(defaults.allowAmbientTracking)
+        assertFalse(defaults.allowInternalTracking)
+        val reversed = defaults.copy(ambientReviewLater = false, internalReviewLater = true)
+        assertFalse(reversed.allowAmbientTracking)
+        assertTrue(reversed.allowInternalTracking)
+        val locked = defaults.copy(internalReviewLater = true, alwaysConfirmChanges = true)
+        assertFalse(locked.allowAmbientTracking)
+        assertFalse(locked.allowInternalTracking)
+    }
+
     private val now = Instant.parse("2026-10-24T10:00:00Z")
     private val type = TaskTypeDto(1, "Work")
     private val row = ActualBlockDto(1, 1, type, startAt = "2026-10-24T09:00:00Z", createdAt = "2026-10-24T09:00:00Z", updatedAt = "2026-10-24T09:00:00Z")
@@ -22,6 +36,32 @@ class QuickTrackingTest {
         assertEquals(ActivityKind.Stop, quickTrackingKind(result("stop", "2026-10-24T08:30:00Z"), snapshot, now))
         assertTrue(runCatching { quickTrackingKind(result(at = "2026-10-23T23:59:00Z"), snapshot, now) }.isFailure)
         assertTrue(runCatching { quickTrackingKind(result(at = "2026-10-24T10:01:00Z"), snapshot, now) }.isFailure)
+    }
+
+    @Test fun onlyLiveReversibleTrackingChangesCanSkipConfirmation() {
+        val live = result(at = now.toString(), timing = "now")
+        assertFalse(needsQuickConfirmation(live, snapshot, ActivityKind.Switch, alwaysConfirm = false))
+        assertTrue(needsQuickConfirmation(live, snapshot, ActivityKind.Switch, alwaysConfirm = true))
+        assertTrue(needsQuickConfirmation(live.copy(taskId = 35), snapshot, ActivityKind.Switch, alwaysConfirm = false))
+        assertTrue(needsQuickConfirmation(result(), snapshot, ActivityKind.Switch, alwaysConfirm = false))
+        assertTrue(needsQuickConfirmation(live, snapshot, ActivityKind.Edit, alwaysConfirm = false))
+        assertFalse(needsQuickConfirmation(live, snapshot, null, alwaysConfirm = true))
+        val later = row.copy(endAt = now.plusSeconds(60).toString())
+        val history = snapshot.copy(current = null, records = listOf(later))
+        assertTrue(needsQuickConfirmation(live, history, ActivityKind.Start, alwaysConfirm = false))
+    }
+
+    @Test fun handoffUsesItsOwnStableIdentityWhileExplicitRequestsAreNew() {
+        val quickId = UUID.randomUUID().toString()
+        val handoff = VoiceAssistantRequest.handoff("What is on my plan?", "test", quickId)
+        assertEquals(quickId, handoff.quickRequestId)
+        assertFalse(handoff.directInternal)
+        assertNotEquals(quickId, handoff.handoffRunId)
+        assertEquals(handoff, VoiceAssistantRequest.handoff(handoff.text, handoff.endpoint, quickId))
+        val direct = VoiceAssistantRequest(handoff.text, handoff.endpoint)
+        assertTrue(direct.directInternal)
+        assertNull(direct.quickRequestId)
+        assertNotEquals(direct.handoffRunId, VoiceAssistantRequest(direct.text, direct.endpoint).handoffRunId)
     }
 
     @Test fun explicitNameLinkAndEarlierRangeReachTheJournalReducer() {

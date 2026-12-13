@@ -6,20 +6,33 @@ Corrections from Review use the same journal and acknowledge the saved revision 
 import datetime as dt
 import hashlib
 import json
-from uuid import UUID
+from contextlib import nullcontext
+from uuid import UUID, uuid4
 
 from fastapi import HTTPException
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
+from app.db.activity_admission import admission
 from app.db.session import get_engine
-from app.models.activity import ActivityOperation
-from app.models.assistant import AssistantAttempt, AssistantTrackingReview
+from app.models.activity import ActivityOperation, ActivityState
+from app.models.assistant import (
+    AssistantAttempt,
+    AssistantConversation,
+    AssistantTaskProposal,
+    AssistantTrackingReview,
+)
+from app.models.assistant_change import AssistantChange
+from app.models.assistant_domain import AssistantDomainProposal
+from app.models.task_type import TaskType
 from app.models.time_block import TimeBlock
 from app.schemas.activity import ActivityCommand
 from app.schemas.time_block import ActualBlockRead
-from app.services import activity_service
+from app.services import activity_service, actual_block_service
+from app.services.activity_reconciliation import ASSISTANT_ONLINE_DEVICE
+from app.services.assistant_limits import TASK_ADMISSION_SECONDS
 from app.services.change_history import capture
 
 
@@ -34,6 +47,11 @@ def configure(run_id, mode):
         row = db.scalar(select(AssistantAttempt).where(AssistantAttempt.run_id == run_id))
         row.tracking_mode = mode
         db.commit()
+
+
+def activity_cursor() -> int:
+    with admission(get_engine(), timeout=TASK_ADMISSION_SECONDS) as bind, Session(bind) as db:
+        return db.scalar(select(ActivityState.cursor).where(ActivityState.id == 1)) or 0
 
 
 def _record(db, state, row):
@@ -68,17 +86,41 @@ def _view(db, state, row):
 
 def _command(db, state, *, kind, operation_id, at, target=None, **fields):
     now = dt.datetime.now(dt.UTC)
-    device = "assistant-online"
+    device = ASSISTANT_ONLINE_DEVICE
     sequence = (db.scalar(select(func.max(ActivityOperation.sequence)).where(ActivityOperation.device_id == device)) or 0) + 1
     return ActivityCommand(operation_id=operation_id, device_id=device, sequence=sequence, action_at=now,
         calibration={"server_at": now, "offset_ms": 0}, base_cursor=state.cursor, kind=kind,
         target_id=target.id if target else None, effective={"mode": "instant", "at": at}, **fields)
 
 
-def execute_run(run_id):
+def _check_live_tracking(db, attempt, proposal, state, expected_cursor):
+    conversation = db.get(AssistantConversation, attempt.conversation_id)
+    if attempt.stop_requested_at is not None or conversation.closed_at is not None:
+        raise ValueError("The tracking request was stopped.")
+    if any(db.scalar(select(model.id).where(model.run_id == attempt.run_id).limit(1)) is not None
+           for model in (AssistantTaskProposal, AssistantChange, AssistantDomainProposal)):
+        raise ValueError("Review all proposed changes before applying any of them.")
+    if proposal.get("at") is not None or proposal.get("task") or proposal.get("planned_block"):
+        raise ValueError("Tracking at a stated time or linking work needs confirmation.")
+    if state.cursor != expected_cursor:
+        raise ValueError("Activity changed while the request was running. Review the current activity and try again.")
+    if proposal["action"] == "track":
+        choices = proposal["task_types"]
+        if len(choices) != 1:
+            raise ValueError("Choose a single Task Type before tracking.")
+        selected = choices[0]
+        task_type = db.get(TaskType, selected["id"])
+        if task_type is None or task_type.is_merged or task_type.name != selected["path"]:
+            raise ValueError("The selected Task Type changed. Choose it again before tracking.")
+
+
+def execute_run(run_id: str, *, expected_cursor: int | None = None):
     """Only explicitly opted-in, completed Tracking Proposals can execute here."""
-    try:
-        with Session(get_engine()) as db:
+    guarded = expected_cursor is not None
+    engine = get_engine()
+    boundary = admission(engine, exclusive=True, timeout=TASK_ADMISSION_SECONDS) if guarded else nullcontext(engine)
+    with boundary as bind, Session(bind) as db:
+        try:
             state = activity_service._lock(db)
             attempt = db.scalar(select(AssistantAttempt).where(AssistantAttempt.run_id == run_id))
             if not attempt or attempt.tracking_mode != "review_later" or attempt.status != "completed":
@@ -93,6 +135,8 @@ def execute_run(run_id):
                 raise ValueError("Changes to recorded time need confirmation. Send it again without Review later.")
             if instant(proposal["expires_at"]) < dt.datetime.now(dt.UTC):
                 raise ValueError("The tracking request expired. Send a new command.")
+            if guarded:
+                _check_live_tracking(db, attempt, proposal, state, expected_cursor)
             snapshot = activity_service._snapshot(db, state, get_settings().app_timezone)
             current = db.get(TimeBlock, snapshot.current.id) if snapshot.current else None
             stop = proposal["action"] == "stop"
@@ -102,8 +146,16 @@ def execute_run(run_id):
             selected = None if stop else next(iter(proposal["task_types"]), None)
             if not stop and not selected:
                 raise ValueError("No existing Task Type matched. Use normal confirmation to choose one.")
+            at = instant(proposal["at"] or proposal["proposed_at"])
+            if guarded:
+                if (current and at <= instant(current.start_at)) or any(
+                    record.end_at and at < instant(record.end_at) for record in snapshot.records
+                ):
+                    raise ValueError("This tracking command would overwrite recorded time. Review the current activity first.")
+                if current and current.task_id is not None:
+                    actual_block_service.validate_item(db, current.task_type_id, current.task_id)
             command = _command(db, state, kind=kind, operation_id=proposal["proposal_id"],
-                at=instant(proposal["at"] or proposal["proposed_at"]), target=current,
+                at=at, target=current,
                 task_type_id=selected["id"] if selected else None, name=proposal.get("block_name"), selection_snapshot=True,
                 task_id=(proposal.get("task") or {}).get("id"), planned_block_id=(proposal.get("planned_block") or {}).get("id"))
             old_source = snapshot.provenance.get(current.id, f"baseline:{current.id}") if current else None
@@ -111,6 +163,10 @@ def execute_run(run_id):
             after = activity_service.execute(db, command, get_settings().app_timezone, commit=False)
             if after.acknowledgement.outcome != "applied":
                 raise ValueError("Tracking changed before this command could apply. Review the current activity and try again.")
+            if guarded:
+                operation = db.get(ActivityOperation, str(command.operation_id))
+                if not (operation and operation.intent and operation.intent.get("switch_undo")):
+                    raise ValueError("This tracking command could not be undone. No change was saved.")
             source = old_source if stop else str(command.operation_id)
             block = next((item for item in after.records if after.provenance.get(item.id) == source), None)
             if block is None:
@@ -126,12 +182,15 @@ def execute_run(run_id):
             db.flush()
             result = {"status": "recorded", "review_id": row.id, "action": kind,
                       "name": block.name or block.task_type.name, "at": after.acknowledgement.effective_at.isoformat()}
+            if guarded:
+                result["undo_available"] = True
             attempt.tracking_result = result
             db.commit()
             return result
-    except ValueError as error:
-        with Session(get_engine()) as db:
-            activity_service._lock(db)
+        except ValueError as error:
+            db.rollback()
+            if not guarded:
+                activity_service._lock(db)
             attempt = db.scalar(select(AssistantAttempt).where(AssistantAttempt.run_id == run_id))
             if attempt and attempt.tracking_result:
                 return attempt.tracking_result
@@ -139,7 +198,44 @@ def execute_run(run_id):
                 attempt.tracking_result = {"status": "not_recorded", "message": str(error)}
                 db.commit()
                 return attempt.tracking_result
+            raise HTTPException(409, str(error)) from None
+
+
+def undo_run(run_id: str) -> dict[str, str]:
+    try:
+        with admission(get_engine(), exclusive=True, timeout=TASK_ADMISSION_SECONDS) as bind, Session(bind) as db:
+            state = activity_service._lock(db)
+            attempt = db.scalar(select(AssistantAttempt).where(AssistantAttempt.run_id == run_id))
+            if attempt is None:
+                raise HTTPException(404, "Response not found")
+            result = attempt.tracking_result or {}
+            if result.get("status") == "undone":
+                return result
+            if result.get("status") != "recorded" or result.get("undo_available") is not True:
+                raise ValueError("Undo is unavailable for this tracking request.")
+            review = db.get(AssistantTrackingReview, result["review_id"])
+            operation = db.get(ActivityOperation, review.operation_id) if review and review.run_id == run_id else None
+            inverse = operation.intent.get("switch_undo") if operation and operation.intent else None
+            if not inverse or operation.device_id != ASSISTANT_ONLINE_DEVICE:
+                raise ValueError("Undo is unavailable for this tracking request.")
+            for part in inverse["ranges"]:
+                data = part["data"]
+                if data and data.get("task_id") is not None and part["end"] is None:
+                    actual_block_service.validate_item(db, data["task_type_id"], data["task_id"])
+            command = _command(db, state, kind="undo_switch", operation_id=uuid4(),
+                at=dt.datetime.now(dt.UTC), undo_operation_id=operation.operation_id)
+            capture(db, "assistant")
+            after = activity_service.execute(db, command, get_settings().app_timezone, commit=False)
+            if after.acknowledgement.outcome != "applied":
+                raise ValueError("Undo is unavailable because the affected activity changed.")
+            result = {"status": "undone"}
+            attempt.tracking_result = result
+            db.commit()
+            return result
+    except ValueError as error:
         raise HTTPException(409, str(error)) from None
+    except IntegrityError:
+        raise HTTPException(409, "Undo is unavailable because the affected activity changed.") from None
 
 
 def result(run_id):

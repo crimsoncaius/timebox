@@ -2,6 +2,7 @@ package com.timebox.android.ui
 
 import android.provider.Settings
 import android.app.KeyguardManager
+import android.content.Intent
 import androidx.compose.runtime.saveable.rememberSaveable
 import com.timebox.android.ui.components.LocalNavigationBlockers
 import com.timebox.android.ui.components.LocalNavigationDockInset
@@ -12,6 +13,7 @@ import com.timebox.android.ui.components.navigationDestinations
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -23,6 +25,10 @@ import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -30,6 +36,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -61,14 +68,28 @@ import androidx.navigation.compose.rememberNavController
 import com.timebox.android.BuildConfig
 import com.timebox.android.TimeboxApplication
 import com.timebox.android.data.TimeboxRepository
+import com.timebox.android.data.assistantIdentity
+import com.timebox.android.quicktracking.QuickTrackingActivity
+import com.timebox.android.ui.assistant.AmbientConversation
+import com.timebox.android.ui.assistant.AssistantExchange
 import com.timebox.android.ui.assistant.AssistantMic
+import com.timebox.android.ui.assistant.AssistantNavigation
 import com.timebox.android.ui.assistant.AssistantPage
+import com.timebox.android.ui.assistant.AssistantQuickHandoff
 import com.timebox.android.ui.assistant.AssistantScreenContext
+import com.timebox.android.ui.assistant.AssistantState
 import com.timebox.android.ui.assistant.AssistantDockCaptions
 import com.timebox.android.ui.assistant.DockCaption
+import com.timebox.android.ui.assistant.DomainProposalStatus
+import com.timebox.android.ui.assistant.ProposalStatus
+import com.timebox.android.ui.assistant.assistantContext
+import com.timebox.android.ui.assistant.calendarContext
 import com.timebox.android.ui.assistant.canSendMessage
 import com.timebox.android.ui.assistant.dockCaption
 import com.timebox.android.ui.assistant.rememberAssistantSpeech
+import com.timebox.android.ui.assistant.trackingFeedback
+import com.timebox.android.ui.assistant.trendStart
+import com.timebox.android.ui.assistant.trendsContext
 import com.timebox.android.ui.undo.UndoNoticeHost
 import com.timebox.android.ui.battleplan.BattlePlanUiState
 import com.timebox.android.ui.battleplan.BattlePlanViewModel
@@ -79,6 +100,8 @@ import com.timebox.android.ui.chronicle.ChronicleView
 import com.timebox.android.ui.chronicle.ChronicleViewModel
 import com.timebox.android.ui.chronicle.HabitsViewModel
 import com.timebox.android.ui.chronicle.TimeGoalsViewModel
+import com.timebox.android.ui.chronicle.TrendSelection
+import com.timebox.android.ui.chronicle.trendSelection
 import com.timebox.android.ui.components.TransientFeedback
 import com.timebox.android.ui.day.DayViewModel
 import com.timebox.android.ui.focus.FocusMode
@@ -90,11 +113,18 @@ import com.timebox.android.ui.theme.TimeboxTheme
 import com.timebox.android.ui.types.TypesViewModel
 import java.time.LocalDate
 import java.time.ZoneId
-import java.time.temporal.ChronoUnit
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonPrimitive
+
+private const val AmbientBackDate = "ambientBackDate"
+private const val AmbientTrends = "ambientTrends"
+private data class AmbientOrigin(val navigationVersion: Int, val date: String?, val server: String)
+internal val LocalDayPlanningAssistant = compositionLocalOf<(@Composable () -> Unit)?> { null }
 
 @Composable
 @OptIn(ExperimentalLayoutApi::class)
@@ -201,6 +231,8 @@ fun TimeboxApp(
     val voiceRequest = if (accountPlanner == null) application.assistantVoiceRequests.collectAsState().value.firstOrNull() else null
     val assistant = if (accountPlanner == null) application.assistant else null
     val assistantState = assistant?.state?.collectAsState()?.value
+    val ambient = if (accountPlanner == null) application.ambientAssistant else null
+    val ambientState = ambient?.state?.collectAsState()?.value
     val routeDateArgument = backStackEntry?.arguments?.getString(AppRoutes.DateArg)
     val routeDate = routeDateArgument?.let {
         runCatching { LocalDate.parse(it) }.getOrNull()
@@ -209,37 +241,39 @@ fun TimeboxApp(
     val routeBlockId = backStackEntry?.arguments?.getInt(AppRoutes.BlockIdArg)?.takeIf { it >= 0 }
     val routeTemplateId = backStackEntry?.arguments?.getInt(AppRoutes.TemplateIdArg)
     val context = LocalContext.current
-    LaunchedEffect(voiceRequest, appResumed, assistantState?.canSendMessage, assistantState?.busy, assistantState?.historyLoading, route, backStackEntry?.id) {
-        if (assistant == null || voiceRequest == null || !appResumed || backStackEntry == null ||
-            context.getSystemService(KeyguardManager::class.java).isDeviceLocked) return@LaunchedEffect
-        if (assistant.state.value.canSendMessage) {
-            if (focused) focusController.exit()
-            assistant.send(voiceRequest.text, expectedServer = voiceRequest.endpoint, voice = true)
-            application.assistantVoiceRequests.update { it.drop(1) }
-        } else if (!assistant.state.value.busy && !assistant.state.value.historyLoading && route != AppRoutes.Assistant) {
-            if (focused) focusController.exit()
-            navController.navigate(AppRoutes.Assistant) { launchSingleTop = true }
+    fun displayedDate(route: String?) = when (route) {
+        AppRoutes.DayPattern -> dayViewModel.state.value.date
+        AppRoutes.Habits -> habitsViewModel.state.value.week?.weekStart
+        AppRoutes.TimeGoals -> goalsViewModel.state.value.goals?.weekStart
+        AppRoutes.Chronicle -> chronicleViewModel.state.value.monthStart
+        else -> null
+    }
+    fun saveAssistantPosition() {
+        val entry = navController.currentBackStackEntry ?: return
+        displayedDate(entry.destination.route)?.let { entry.savedStateHandle[AmbientBackDate] = it.toString() }
+        if (entry.destination.route == AppRoutes.Trends) {
+            entry.savedStateHandle[AmbientTrends] = chronicleViewModel.state.value.trendSelection
         }
+    }
+    fun openAssistantPage(destination: AssistantNavigation) {
+        val page = destination.page
+        if (page == AssistantPage.quick) {
+            context.startActivity(Intent(context, QuickTrackingActivity::class.java).putExtra("source", "app"))
+            return
+        }
+        val date = destination.anchorDate
+        if (navController.currentDestination?.route == page.route && (date == null || date == displayedDate(page.route))) return
+        saveAssistantPosition()
+        val target = if (page == AssistantPage.day) AppRoutes.day(date ?: dayViewModel.state.value.date) else page.route
+        navController.navigate(target)
+        if (date != null) navController.currentBackStackEntry?.savedStateHandle?.set(AmbientBackDate, date.toString())
     }
     LaunchedEffect(assistant, appResumed, backStackEntry != null) {
         if (assistant == null || !appResumed || backStackEntry == null) return@LaunchedEffect
         assistant.navigation.collect { destination ->
             if (focusController.state.value.active) focusController.exit()
-            val date = destination.date
-            val target = if (destination.page == AssistantPage.day) {
-                AppRoutes.day(date ?: dayViewModel.state.value.today ?: dayViewModel.state.value.date)
-            } else destination.page.route
-            if (navController.currentDestination?.route != destination.page.route || destination.page == AssistantPage.day) {
-                navController.navigate(target) { launchSingleTop = true }
-            }
-            if (date != null) when (destination.page) {
-                AssistantPage.day -> dayViewModel.goToDate(date)
-                AssistantPage.habits -> habitsViewModel.load(date.minusDays((date.dayOfWeek.value - 1).toLong()))
-                AssistantPage.goals -> goalsViewModel.load(date.minusDays((date.dayOfWeek.value - 1).toLong()))
-                AssistantPage.chronicle -> chronicleViewModel.shiftMonth(ChronoUnit.MONTHS.between(
-                    chronicleViewModel.state.value.monthStart, date.withDayOfMonth(1)))
-                else -> Unit
-            }
+            openAssistantPage(if (destination.page == AssistantPage.day && destination.date == null)
+                destination.copy(date = dayViewModel.state.value.today) else destination)
         }
     }
     val snackbarHostState = remember { SnackbarHostState() }
@@ -248,31 +282,40 @@ fun TimeboxApp(
     val openedSettingsEntryIds = remember { mutableSetOf<String>() }
 
     LaunchedEffect(route, routeDate, routeTaskId, routeTemplateId, routeBlockId, backStackEntry?.id) {
+        val assistantDate = backStackEntry?.savedStateHandle?.remove<String>(AmbientBackDate)?.let(LocalDate::parse)
         when (route) {
             AppRoutes.DayPattern -> {
                 val entryId = backStackEntry?.id ?: return@LaunchedEffect
                 // A Day entry's argument seeds selection once. Returning from another tab
                 // must retain any newer date selected inside the mounted screen.
                 val firstOpen = openedDayEntryIds.add(entryId)
-                val openingToday = firstOpen && routeDateArgument == AppRoutes.TodayArg
-                if (openingToday) dayViewModel.openToday()
-                else if (firstOpen) {
-                    routeDate?.let(dayViewModel::goToDate)
-                    if (routeBlockId != null) dayViewModel.noteBlockLanding()
+                if (assistantDate != null) {
+                    if (dayViewModel.state.value.date == assistantDate) dayViewModel.load(assistantDate)
+                    else dayViewModel.goToDate(assistantDate)
+                } else if (firstOpen && routeDateArgument == AppRoutes.TodayArg) dayViewModel.openToday()
+                else {
+                    if (firstOpen) {
+                        routeDate?.let(dayViewModel::goToDate)
+                        if (routeBlockId != null) dayViewModel.noteBlockLanding()
+                    }
+                    dayViewModel.start()
                 }
-                if (!openingToday) dayViewModel.start()
                 dayViewModel.refreshTaskTypes()
                 dayViewModel.refreshReadyToPlan()
             }
             AppRoutes.Chronicle, AppRoutes.Trends, AppRoutes.Habits, AppRoutes.TimeGoals -> {
+                if (route == AppRoutes.Habits && assistantDate != null) habitsViewModel.load(assistantDate)
+                if (route == AppRoutes.TimeGoals && assistantDate != null) goalsViewModel.load(assistantDate)
                 dayState.day?.today?.let(chronicleViewModel::setToday)
+                val selection = backStackEntry?.savedStateHandle?.remove<TrendSelection>(AmbientTrends)
+                    ?: assistantDate?.takeIf { route == AppRoutes.Trends }?.let { TrendSelection("day", it, null, null) }
                 chronicleViewModel.selectView(when (route) {
                     AppRoutes.Trends -> ChronicleView.Trends
                     AppRoutes.Habits -> ChronicleView.Habits
                     AppRoutes.TimeGoals -> ChronicleView.TimeGoals
                     else -> ChronicleView.Calendar
-                })
-                if (route == AppRoutes.Chronicle) chronicleViewModel.open()
+                }, selection)
+                if (route == AppRoutes.Chronicle) chronicleViewModel.open(assistantDate)
             }
             AppRoutes.Types -> typesViewModel.load()
             AppRoutes.Settings -> {
@@ -348,11 +391,22 @@ fun TimeboxApp(
             if (route == AppRoutes.TaskDetailPattern) routeTaskId?.let(taskDetailViewModel::load)
         }
     }
+    fun refreshVisibleReport() {
+        when (navController.currentDestination?.route) {
+            AppRoutes.Chronicle -> chronicleViewModel.load()
+            AppRoutes.Trends -> chronicleViewModel.loadTrends()
+            AppRoutes.TimeGoals -> goalsViewModel.refresh()
+            AppRoutes.Habits -> habitsViewModel.refresh()
+            AppRoutes.Recurring -> recurringViewModel.load(showSpinner = false)
+            AppRoutes.Types -> typesViewModel.load()
+        }
+    }
     LaunchedEffect(repository) {
         repository.assistantTasksChanged.collect { ids ->
-            dayViewModel.refreshAfterTaskCompletion()
-            battlePlanViewModel.refreshAfterTaskCompletion()
+            if (dayViewModel.state.value.hasLoadedDay) dayViewModel.refreshAfterTaskCompletion()
+            if (openedBattlePlanEntryIds.isNotEmpty()) battlePlanViewModel.refreshAfterTaskCompletion()
             ids.forEach { taskDetailViewModel.refreshAfterTaskCompletion(it) }
+            refreshVisibleReport()
         }
     }
     LaunchedEffect(taskCompletionNotice?.id) {
@@ -505,18 +559,18 @@ fun TimeboxApp(
         )
     }
 
-    val speech = if (assistantState != null) rememberAssistantSpeech(assistantState.busy) else null
+    val speech = if (assistantState != null) rememberAssistantSpeech(assistantState.busy || ambientState?.busy == true) else null
     val page = AssistantPage.entries.firstOrNull { it.route == route }
-        ?: AssistantPage.chronicle.takeIf { route == AppRoutes.Trends }
     val collapsedHabitGroups by rememberPlannerPreferences().collapsedHabitGroups.collectAsState(initial = emptySet())
+    val habitWeek = habitsState.week
+    val habitDate = habitWeek?.let { (it.today.takeIf { today -> today >= it.weekStart && today < it.weekStart.plusDays(7) } ?: it.weekStart).toString() }
     fun captureScreen(page: AssistantPage): AssistantScreenContext {
-        val habitWeek = habitsState.week
         return when (page) {
             AssistantPage.day -> AssistantScreenContext(page, dayState.date.toString(),
-                tasks = dayState.readyTasks.map { AssistantScreenContext.Row(it.id, it.title) },
-                selected_ids = listOfNotNull(dayState.accessibilityPlanningTaskId?.toString()))
-            AssistantPage.habits -> AssistantScreenContext(page,
-                habitWeek?.let { (it.today.takeIf { today -> today >= it.weekStart && today < it.weekStart.plusDays(7) } ?: it.weekStart).toString() },
+                tasks = dayState.readyTasks.filterNot { it.id in dayState.planningDrafts }
+                    .map { AssistantScreenContext.Row(it.id, it.title) },
+                selected_ids = listOfNotNull(dayState.accessibilityPlanningTaskId?.toString())).bounded()
+            AssistantPage.habits -> AssistantScreenContext(page, habitDate,
                 habits = habitWeek?.habits.orEmpty().flatMap { habit ->
                     buildList {
                         if (habit.tracked) add(AssistantScreenContext.Row(habit.templateId, habit.title))
@@ -524,36 +578,219 @@ fun TimeboxApp(
                             add(AssistantScreenContext.Row("${habit.templateId}:${item.itemId}", item.title))
                         }
                     }
-                })
-            AssistantPage.battle_plan -> AssistantScreenContext(page,
-                tasks = battlePlanState.visibleTasks.map { AssistantScreenContext.Row(it.id, it.title) })
-            AssistantPage.chronicle -> AssistantScreenContext(page,
-                (if (route == AppRoutes.Trends) chronicleState.anchor else chronicleState.monthStart)?.toString())
-            AssistantPage.goals -> AssistantScreenContext(page, goalsState.goals?.weekStart?.toString())
-            else -> AssistantScreenContext(page)
-        }.bounded()
+                }).bounded()
+            AssistantPage.battle_plan -> battlePlanState.assistantContext()
+            AssistantPage.chronicle -> chronicleState.calendarContext()
+            AssistantPage.trends -> chronicleState.trendsContext()
+            AssistantPage.goals -> goalsState.assistantContext()
+            AssistantPage.recurring -> recurringState.assistantContext()
+            AssistantPage.task_types -> typesState.assistantContext()
+            AssistantPage.settings, AssistantPage.change_history, AssistantPage.assistant, AssistantPage.quick -> AssistantScreenContext(page)
+        }
     }
-    val latestVoice = assistantState?.exchanges?.lastOrNull()?.takeIf { it.voice }
+    val latestAmbient = ambientState?.exchanges?.lastOrNull()
     var dismissedVoiceRun by rememberSaveable { mutableStateOf<String?>(null) }
+    var ambientPanelOpen by rememberSaveable { mutableStateOf(false) }
+    var appliedAmbientNavigation by rememberSaveable { mutableStateOf<String?>(null) }
+    var restoredAmbientHandoff by rememberSaveable { mutableStateOf<String?>(null) }
+    var failedAmbientHandoff by rememberSaveable { mutableStateOf<String?>(null) }
+    var navigationVersion by remember { mutableStateOf(0) }
+    DisposableEffect(navController) {
+        val listener = androidx.navigation.NavController.OnDestinationChangedListener { _, _, _ -> navigationVersion++ }
+        navController.addOnDestinationChangedListener(listener)
+        onDispose { navController.removeOnDestinationChangedListener(listener) }
+    }
+    var ambientOrigin by remember { mutableStateOf<AmbientOrigin?>(null) }
+    var ambientOriginRun by rememberSaveable { mutableStateOf<String?>(null) }
+    val ambientDate = when (page) {
+        AssistantPage.day -> dayState.date.toString()
+        AssistantPage.habits -> habitDate
+        AssistantPage.goals -> goalsState.goals?.weekStart?.toString()
+        AssistantPage.chronicle -> chronicleState.monthStart.toString()
+        AssistantPage.trends -> chronicleState.trendStart
+        else -> null
+    }
+    val selection = when (page) {
+        AssistantPage.trends -> chronicleState.trendSelection
+        AssistantPage.habits -> collapsedHabitGroups
+        AssistantPage.day -> dayState.accessibilityPlanningTaskId
+        AssistantPage.recurring -> recurringState.selectedStatus
+        AssistantPage.task_types -> typesState.input
+        AssistantPage.battle_plan -> listOf(battlePlanState.collection, battlePlanState.selectedScope,
+            battlePlanState.selectedStatus, battlePlanState.sort, battlePlanState.urgencyFilter, battlePlanState.importanceFilter,
+            battlePlanState.taskTypeFilter, battlePlanState.hideCompleted)
+        else -> null
+    }
+    LaunchedEffect(ambientDate, selection, appResumed) { navigationVersion++ }
+    fun origin(date: String? = ambientDate, server: String = application.voiceSettings.assistantIdentity()) =
+        AmbientOrigin(navigationVersion, date, server)
+    fun sendAmbient(text: String, screen: AssistantScreenContext, voice: Boolean, origin: AmbientOrigin,
+                    quick: AssistantQuickHandoff? = null): String? {
+        val settings = application.voiceSettings
+        val run = ambient?.send(text.take(4000), reviewLater = settings.allowAmbientTracking,
+            expectedServer = origin.server, screen = screen, voice = voice, quick = quick) ?: return null
+        ambientOrigin = origin
+        ambientOriginRun = run
+        dismissedVoiceRun = null
+        return run
+    }
+    LaunchedEffect(voiceRequest, appResumed, ambientState?.canSendMessage, backStackEntry?.id) {
+        if (voiceRequest == null || !appResumed || ambientState?.canSendMessage != true || backStackEntry == null ||
+            context.getSystemService(KeyguardManager::class.java).isDeviceLocked) return@LaunchedEffect
+        if (focused && voiceRequest.directInternal) focusController.exit()
+        val timezone = ZoneId.of(currentActivity.snapshot?.reportingTimezone ?: "UTC")
+        val date = activityRepository.now().atZone(timezone).toLocalDate()
+        sendAmbient(voiceRequest.text, AssistantScreenContext(AssistantPage.quick, date.toString()), true,
+            origin(server = voiceRequest.endpoint),
+            AssistantQuickHandoff(voiceRequest.handoffRunId, voiceRequest.directInternal, voiceRequest.quickRequestId))
+        application.assistantVoiceRequests.update { if (it.firstOrNull() == voiceRequest) it.drop(1) else it }
+    }
+    val trackingResult = latestAmbient?.trackingResult
+    val trackingStatus = trackingResult?.get("status")?.jsonPrimitive?.contentOrNull
+    LaunchedEffect(latestAmbient?.runId, trackingStatus) {
+        if (trackingStatus == "recorded") activityRepository.refresh()
+        if (trackingStatus == "recorded" || trackingStatus == "undone") refreshVisibleReport()
+    }
+    var offeredAmbientUndo by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(latestAmbient?.runId, trackingResult, undoContext, appResumed) {
+        val exchange = latestAmbient ?: return@LaunchedEffect
+        if (!appResumed || route != AppRoutes.DayPattern || undoContext == null ||
+            exchange.runId != ambientOriginRun || exchange.runId == offeredAmbientUndo ||
+            trackingResult?.get("undo_available")?.jsonPrimitive?.booleanOrNull != true) return@LaunchedEffect
+        val message = exchange.trackingFeedback() ?: "Activity updated"
+        val notice = undoLifecycle.offer(undoContext, "activity change", message, undo = {
+            ambient.undoTracking(exchange).onSuccess {
+                activityRepository.refresh()
+                dayViewModel.load(showSpinner = false)
+            }
+        })
+        if (notice >= 0) offeredAmbientUndo = exchange.runId
+    }
+    LaunchedEffect(ambient, assistant) {
+        for (controller in listOfNotNull(ambient, assistant)) {
+            launch {
+                var previous = controller.domainProposals.states.value
+                controller.domainProposals.states.collect { states ->
+                    val applied = states.filter { (id, state) ->
+                        state.status == DomainProposalStatus.Applied && id in previous && previous[id]?.status != DomainProposalStatus.Applied
+                    }
+                    previous = states
+                    if (applied.isEmpty()) return@collect
+                    controller.state.value.exchanges.mapNotNull { it.domainProposal }.filter { it.id in applied }.forEach { proposal ->
+                        when (proposal.kind) {
+                            "habit_ticks" -> habitsViewModel.refresh()
+                            "time_goal" -> goalsViewModel.refresh()
+                            "setting" -> {
+                                settingsViewModel.load(null)
+                                if (!proposal.appliesOnDevice) {
+                                    activityRepository.refresh()
+                                    if (dayViewModel.state.value.hasLoadedDay) dayViewModel.load(showSpinner = false)
+                                    refreshVisibleReport()
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            launch {
+                var previous = controller.state.value
+                controller.state.collect { state ->
+                    val planningApplied = state.planningAppliedSince(previous)
+                    val trackingApplied = state.proposals !== previous.proposals && state.proposals.any { (id, proposal) ->
+                        proposal.status == ProposalStatus.Applied && previous.proposals[id]?.status == ProposalStatus.Pending
+                    }
+                    previous = state
+                    if (planningApplied) {
+                        if (dayViewModel.state.value.hasLoadedDay) {
+                            dayViewModel.load(showSpinner = false)
+                            dayViewModel.refreshTaskTypes()
+                            dayViewModel.refreshReadyToPlan()
+                        }
+                        if (openedBattlePlanEntryIds.isNotEmpty()) battlePlanViewModel.load(showSpinner = false)
+                        activityRepository.refresh()
+                    }
+                    if (planningApplied || trackingApplied) refreshVisibleReport()
+                }
+            }
+        }
+    }
     val voiceFeedbackTimeout = accessibilityManager?.calculateRecommendedTimeoutMillis(7_000L,
         containsText = true, containsControls = true) ?: 7_000L
 
     CompositionLocalProvider(LocalReadyToPlanRetry provides readinessCoordinator::retry, LocalNavigationBlockers provides navigationBlockers) {
     Box(modifier = Modifier.fillMaxSize().background(colors.bg)) {
         val editing = navigationBlockers.value > 0 || battlePlanEditing(route, battlePlanState) ||
-            (route == AppRoutes.Types && typesState.renaming != null) ||
+            (route == AppRoutes.Types && (typesState.renaming != null || typesState.pendingCascade != null)) ||
+            (route == AppRoutes.Recurring && recurringState.pendingDelete != null) ||
             (route == AppRoutes.DayPattern && (dayState.sheetOpen || dayState.isPlanningMode))
+        val canLeavePage = !editing && !isImeVisible && !focused && !shelfOpen && !shortcutEditorOpen
+        val editingSettings = route == AppRoutes.Settings && (settingsState.connectionDirty || settingsState.connectionBusy ||
+            settingsState.saving || (settingsState.timezone != null && settingsState.reportingZoneInput != settingsState.timezone))
+        val mayAutoNavigate = appResumed && canLeavePage && !editingSettings && latestAmbient?.runId == ambientOriginRun &&
+            ambientOrigin?.let { it == origin() } == true
+        val latestMayAutoNavigate by rememberUpdatedState(mayAutoNavigate)
+        fun openAmbientDestination(exchange: AssistantExchange, destination: AssistantNavigation) {
+            if (exchange.expectedServer != application.voiceSettings.assistantIdentity()) return
+            ambientPanelOpen = false
+            openAssistantPage(destination)
+            appliedAmbientNavigation = exchange.runId
+        }
+        fun openInternalHandoff(exchange: AssistantExchange, automatic: Boolean) {
+            val id = exchange.internalConversationId ?: return
+            if (assistant == null || exchange.expectedServer != application.voiceSettings.assistantIdentity()) return
+            val startingEntry = navController.currentBackStackEntry?.id
+            fun showInternal() {
+                if (navController.currentBackStackEntry?.id != startingEntry || (automatic && !latestMayAutoNavigate)) return
+                saveAssistantPosition()
+                ambientPanelOpen = false
+                dismissedVoiceRun = exchange.runId
+                navController.navigate(AppRoutes.Assistant) { launchSingleTop = true }
+            }
+            if (restoredAmbientHandoff == id && automatic) return
+            assistant.restoreHandoff(id, exchange.expectedServer, resume = !automatic,
+                canSelect = { !automatic || (latestMayAutoNavigate && navController.currentDestination?.route != AppRoutes.Assistant) }) { opened ->
+                if (opened) {
+                    restoredAmbientHandoff = id
+                    failedAmbientHandoff = null
+                    showInternal()
+                } else failedAmbientHandoff = id
+            }
+        }
+        LaunchedEffect(latestAmbient?.navigation, latestAmbient?.runId, appResumed) {
+            val exchange = latestAmbient ?: return@LaunchedEffect
+            val destination = exchange.navigation ?: return@LaunchedEffect
+            if (mayAutoNavigate && ambientOrigin == origin() && exchange.runId != appliedAmbientNavigation)
+                openAmbientDestination(exchange, destination)
+        }
+        LaunchedEffect(latestAmbient?.internalConversationId, latestAmbient?.status, appResumed, route,
+            assistantState?.busy, assistantState?.historyLoading) {
+            val exchange = latestAmbient ?: return@LaunchedEffect
+            val destination = exchange.internalConversationId ?: return@LaunchedEffect
+            if (exchange.status == "Complete" && mayAutoNavigate && route != AppRoutes.Assistant && assistantState?.busy == false &&
+                !assistantState.historyLoading && destination != failedAmbientHandoff && destination != restoredAmbientHandoff) {
+                openInternalHandoff(exchange, automatic = true)
+            }
+        }
         val showNavigation = !focused && navigationDestinations.any { it.route == route } &&
             shouldShowBottomNavigation(editing, isImeVisible, route == AppRoutes.TaskDetailPattern)
-        val voiceAction: (@Composable () -> Unit)? = if (assistant != null && assistantState != null && speech != null && page != null && page != AssistantPage.assistant) {
+        val showPlanningAssistant = route == AppRoutes.DayPattern && dayState.isPlanningMode &&
+            dayState.planningDrafts.isEmpty() && !dayState.sheetOpen && !focused && !shortcutEditorOpen &&
+            navigationBlockers.value == 0 && !isImeVisible
+        val voiceAction: (@Composable () -> Unit)? = if (ambientState != null && speech != null && page?.supportsAmbient == true) {
             {
                 key(route) {
-                    AssistantMic(speech, enabled = assistantState.canSendMessage, command = true,
-                        onCapture = {
-                            dismissedVoiceRun = latestVoice?.runId
-                            captureScreen(page)
-                        }) { text, screen ->
-                        assistant.send(text.take(4000), screen = screen, voice = true)
+                    var capturedOrigin by remember { mutableStateOf<AmbientOrigin?>(null) }
+                    Row {
+                        IconButton(onClick = { ambientPanelOpen = true }) {
+                            Icon(Icons.Outlined.AutoAwesome, "Open Ambient Assistant")
+                        }
+                        AssistantMic(speech, enabled = ambientState.canSendMessage,
+                            command = true, onCapture = {
+                                dismissedVoiceRun = latestAmbient?.runId
+                                captureScreen(page).also { capturedOrigin = origin(it.date) }
+                            }) { text, screen ->
+                            if (screen != null) capturedOrigin?.let { sendAmbient(text, screen, true, it) }
+                        }
                     }
                 }
             }
@@ -561,23 +798,35 @@ fun TimeboxApp(
         val dockShortcuts = if (route == AppRoutes.Settings) emptyList() else shortcuts.orEmpty()
         val dockAvailable = showNavigation && (dockShortcuts.isNotEmpty() || voiceAction != null)
         val showDock = dockAvailable && !shelfOpen
-        val canCapture = showNavigation && voiceAction != null && !shortcutEditorOpen
+        val canCapture = (showNavigation || showPlanningAssistant) && voiceAction != null && !shortcutEditorOpen
         LaunchedEffect(canCapture) { if (!canCapture) speech?.cancel() }
         val capture = speech?.status?.takeIf { canCapture }?.let { status ->
             val active = speech.listening || speech.finishing
             DockCaption(speech.partialTranscript, status, capturing = active, error = !active)
         }
-        val exchange = latestVoice?.takeIf {
-            showNavigation && !shelfOpen && !shortcutEditorOpen && route != AppRoutes.Assistant &&
-                capture == null && it.runId != dismissedVoiceRun
+        val exchange = latestAmbient?.takeIf {
+            it.runId == ambientOriginRun && (canLeavePage || showPlanningAssistant) && !shelfOpen && !shortcutEditorOpen &&
+                capture == null && !ambientPanelOpen && it.runId != dismissedVoiceRun &&
+                !(it.runId == appliedAmbientNavigation && it.answer.isBlank() && !it.hasProposal &&
+                    it.cards.isEmpty() && it.taskCards.isEmpty() && it.trackingResult == null &&
+                    it.status == "Complete")
         }
-        LaunchedEffect(exchange?.runId, exchange?.status, voiceFeedbackTimeout, appResumed) {
-            if (appResumed && exchange?.status == "Complete" && !exchange.hasProposal) {
+        LaunchedEffect(exchange?.runId, exchange?.status, voiceFeedbackTimeout, appResumed, appliedAmbientNavigation) {
+            if (appResumed && exchange?.status == "Complete" && !exchange.hasProposal &&
+                exchange.internalConversationId == null && (exchange.navigation == null || exchange.runId == appliedAmbientNavigation)) {
                 delay(voiceFeedbackTimeout)
                 dismissedVoiceRun = exchange.runId
             }
         }
-        val caption = capture ?: remember(exchange) { exchange?.dockCaption() }
+        val caption = capture ?: exchange?.dockCaption()?.let {
+            when {
+                exchange.internalConversationId != null && exchange.status == "Complete" ->
+                    it.copy(reply = if (exchange.internalConversationId == failedAmbientHandoff) "Could not open the conversation." else "Continued in Assistant.", action = "Open")
+                exchange.navigation != null && exchange.runId != appliedAmbientNavigation -> it.copy(action = "Open")
+                exchange.trackingResult != null -> it.copy(reply = exchange.trackingFeedback() ?: it.reply)
+                else -> it
+            }
+        }
         val feedbackBottom = if (showDock || caption != null) navigationHeight + 12.dp else 24.dp
         LaunchedEffect(showNavigation) { if (!showNavigation) shelfOpen = false }
         val behindEditor = if (shortcutEditorOpen) Modifier.clearAndSetSemantics {} else Modifier
@@ -593,6 +842,7 @@ fun TimeboxApp(
             ) {
                 Box(Modifier.fillMaxSize().imePadding().then(behindEditor)) {
                     CompositionLocalProvider(
+                        LocalDayPlanningAssistant provides voiceAction.takeIf { showPlanningAssistant },
                         LocalOpenNavigationShelf provides if (showNavigation) ({ shelfOpen = true }) else null,
                         com.timebox.android.ui.components.LocalScreenBack provides if ((showNavigation || route == AppRoutes.TaskChangeHistoryPattern) && navController.previousBackStackEntry != null) ({
                             navController.popBackStack()
@@ -610,15 +860,44 @@ fun TimeboxApp(
                 .then(if (showDock) Modifier else Modifier.navigationBarsPadding()),
                 horizontalAlignment = Alignment.CenterHorizontally) {
                 if (caption != null) AssistantDockCaptions(caption, onOpen = {
-                    dismissedVoiceRun = exchange?.runId
-                    navController.navigate(AppRoutes.Assistant) { launchSingleTop = true }
+                    if (exchange != null) {
+                        if (canLeavePage && exchange.internalConversationId != null && exchange.status == "Complete") {
+                            openInternalHandoff(exchange, automatic = false)
+                        } else {
+                            val destination = exchange.navigation
+                            if (canLeavePage && destination != null && exchange.runId != appliedAmbientNavigation)
+                                openAmbientDestination(exchange, destination)
+                            else ambientPanelOpen = true
+                        }
+                    }
                 }, onDismiss = {
                     if (capture != null) speech?.cancel() else dismissedVoiceRun = exchange?.runId
-                })
+                }, onStop = if (exchange != null && exchange.status.isEmpty() && ambientState?.busy == true)
+                    ambient?.let { it::stop } else null)
                 if (showDock) NavigationDock(dockShortcuts, route, { selectDestination(it, fromShortcut = true) },
                     resetScroll = shortcutEditorOpen, trailingAction = voiceAction)
             }
         }
+        if (ambientPanelOpen && ambient != null) AmbientConversation(
+            ambient, onDismiss = { ambientPanelOpen = false },
+            onSend = if (page?.supportsAmbient == true) { text ->
+                val screen = captureScreen(page)
+                sendAmbient(text, screen, false, origin(screen.date))
+            } else null,
+            onOpenInternal = if (canLeavePage) ({ openInternalHandoff(it, automatic = false) }) else null,
+            onOpenDestination = if (canLeavePage) ({ exchange, destination ->
+                ambientPanelOpen = false
+                openAmbientDestination(exchange, destination)
+            }) else null,
+            onOpenTask = { ambientPanelOpen = false; saveAssistantPosition(); navController.navigate(AppRoutes.taskDetail(it)) },
+            onOpenDay = { ambientPanelOpen = false; openAssistantPage(AssistantNavigation(AssistantPage.day, it)) },
+            onOpenTrends = { start, end ->
+                ambientPanelOpen = false
+                saveAssistantPosition()
+                chronicleViewModel.openRange(start, end)
+                navController.navigate(AppRoutes.Trends)
+            },
+        )
 
         if (route != AppRoutes.TaskDetailPattern) {
             SnackbarHost(snackbarHostState, Modifier.align(Alignment.BottomCenter).padding(horizontal = 16.dp)
@@ -661,8 +940,15 @@ fun TimeboxApp(
     }
 }
 
+internal fun AssistantState.planningAppliedSince(previous: AssistantState): Boolean =
+    planningChanges !== previous.planningChanges && previous.exchanges.any { exchange ->
+        val id = exchange.planningProposal?.id ?: return@any false
+        planningChanges[id]?.status == "applied" && previous.planningChanges[id]?.status != "applied"
+    }
+
 internal fun battlePlanEditing(route: String, state: BattlePlanUiState): Boolean =
-    route == AppRoutes.BattlePlan && (state.showComposer || state.projectEditor != null)
+    route == AppRoutes.BattlePlan && (state.showComposer || state.projectEditor != null ||
+        state.projectDeleteSummary != null || state.pendingTrashTask != null || state.permanentDeleteTask != null)
 
 internal fun shouldShowBottomNavigation(
     taskComposerVisible: Boolean,

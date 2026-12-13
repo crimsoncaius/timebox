@@ -40,12 +40,19 @@ DATED_PAGES = {"day", "habits", "goals", "chronicle"}
 NAVIGATE = re.compile(r"\b(open|show|navigate|go|switch|take me|one more)\b", re.I)
 HABIT = re.compile(r"\b(tick|untick|check|uncheck|mark|did|done|count|log|record|finished|completed)\b", re.I)
 COMPOUND = re.compile(r"\b(and|then|also)\b|[,;]", re.I)
-SIMPLE_NAVIGATION = re.compile(
-    r"(?:please )?(?:open|show(?: me)?|go to|switch to|take me to|navigate to) "
-    r"(?:the )?(?:day|habits|assistant|(?:time )?goals|settings|chronicle|battle plan|recurring"
-    r"|(?:yesterday|today|tomorrow)(?:['’]s day)?|day for (?:yesterday|today|tomorrow))",
-    re.I,
-)
+
+
+def navigation_pattern(names):
+    alternatives = "|".join(map(re.escape, names))
+    return re.compile(
+        r"(?:please )?(?:open|show(?: me)?|go to|switch to|take me to|navigate to) "
+        rf"(?:the )?(?:(?P<page>{alternatives})(?: page)?"
+        r"|(?:day for )?(?P<relative>yesterday|today|tomorrow)(?:['’]s day)?)",
+        re.I,
+    )
+
+
+SIMPLE_NAVIGATION = navigation_pattern([*PAGES.values(), "goals"])
 CORRECT = re.compile(r"^(?:actually|instead|oops|no[, ]|(?:please )?(?:change|correct|replace)\b)", re.I)
 CANCEL = re.compile(
     r"(?:please )?(?:never mind|nevermind|(?:cancel|discard|dismiss)(?: (?:that|this|it|the (?:habit )?preview))?)[.!]?",
@@ -138,6 +145,18 @@ def _pending(db, conversation_id, now):
     if any(a.tracking_proposal and tracking_status(a, now) in ("pending", "confirmation_unknown") for a in tracking):
         return None
     return rows[0]
+
+
+def pending_habit_review(conversation_id, now):
+    with Session(get_engine()) as db:
+        pending = _pending(db, conversation_id, now)
+        return domain.public(pending) if pending else None
+
+
+def lifecycle_action(message):
+    for action, pattern in (("cancel", CANCEL), ("undo", UNDO), ("recall", RECALL)):
+        if pattern.fullmatch(message.strip()):
+            return action
 
 
 def _context(screen, conversation_id, now, *, read_habits, correction):
@@ -365,9 +384,8 @@ async def decide(
     """Return the screen command outcome, or let the full Assistant handle the request."""
     message = message.strip()
     try:
-        for action, pattern in (("cancel", CANCEL), ("undo", UNDO), ("recall", RECALL)):
-            if pattern.fullmatch(message):
-                return await asyncio.to_thread(_lifecycle, action, conversation_id, run_id, now)
+        if action := lifecycle_action(message):
+            return await asyncio.to_thread(_lifecycle, action, conversation_id, run_id, now)
         settings = get_settings()
         snap_key, terra_key = settings.subq_api_key, settings.openai_api_key
         navigation = allow_navigation and bool(NAVIGATE.search(message))

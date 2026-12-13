@@ -3,8 +3,9 @@
 Android streams a conversation from the existing FastAPI backend. Conversations
 and response attempts are captured in the application's database without
 automatic expiry. Android and Web can reopen saved Assistant Conversations.
-The LangGraph graph allows up to five read rounds, then at most one proposal
-(`propose_tracking` or `propose_task_changes`), then a tool-free answer (ADR 0017).
+The LangGraph runtime allows up to five read rounds, then proposals, then a
+tool-free answer. Only a Task proposal and a Tracking proposal can appear
+together, at most one of each. Every other proposal must stand alone.
 Independent reads in one round run concurrently (`ASSISTANT_READ_CONCURRENCY`,
 one at a time on SQLite); results keep request order (ADR 0024). No reads can
 follow a proposal; tool validation failures also consume their allowance. Each
@@ -36,6 +37,55 @@ older acknowledged exchanges contribute a rolling summary (see Conversation hist
 Android acknowledges the previous completed response before sending the next
 message. A lost acknowledgement can be repeated without regenerating an answer.
 
+## Ambient and Internal Agents
+
+Apply migration `050_ambient_turns` before updating Android. Downgrade is blocked
+while Ambient conversations exist so they cannot appear in Internal history.
+The side AI button and dock microphone share one **Ambient Agent** conversation
+across Day, Battle Plan, Habits, Calendar (Chronicle), Trends, Time Goals,
+Recurring, Task Types, Settings and Change History. Each starts a full model
+with its own instructions and allowed tools. Calendar, Trends and Change History
+are read-only. Battle Plan can propose Task and Project edits or schedule saved
+Tasks; Recurring manages series rather than individual Tasks. Settings separates
+device preferences from the shared Reporting Time Zone.
+Android requests it with `POST /assistant/conversations` using `surface: "ambient"`
+and `ambient_v1` in `capabilities`. It is separate from Assistant history and
+the selected **Internal Agent** chat. The Assistant composer sends `internal_v1`
+for both submitted text and dictation. Internal uses the full tool set directly.
+
+Explicit navigation such as “Open Habits”, “Open Settings” or “Show me tomorrow”
+needs no model. Relative dates use the Reporting Time Zone at submission. For
+“Tick Reading yesterday”, Day starts its first model call alongside the optional
+SubQ Snap router. The router sees the request, origin page and date, bounded
+prior references and the supported scopes. Its choices are `continue`, another
+supported page, `internal` for cross-domain work, or `clarify`. It never grants
+permission to write. Without `SUBQ_API_KEY`, or on timeout, invalid output or
+confidence below 0.8, the original agent decides whether to proceed, ask a
+question or escalate to Internal.
+
+Only the selected agent may publish text or run tools. If Habits wins, Day loses
+that authority before cancellation, and Habits can propose a tick for review.
+Cancellation is best effort and the discarded model call may still cost money.
+An Internal handoff moves the same run to a new conversation, leaves a link in
+Ambient and preserves the prior chat. If you moved or are editing, use **Open**
+instead of switching automatically. See the [design](design/ambient-and-internal-agents.md)
+for each specialist's responsibilities and handoff rules.
+
+Only Day and Battle Plan can replace a pending Ambient Task creation draft.
+Android pauses the draft while routing. For other owners and navigation-only
+turns, `completed` includes `preserve_task_drafts: true` so the draft becomes
+available again. This does not reopen a previously suspended draft.
+
+**Settings → Assistant changes** controls live tracking separately for Ambient
+(on by default) and Internal (off by default). **Always confirm changes** overrides
+both. An Internal handoff always requires confirmation. Only a single reversible
+live start, switch or stop may save immediately. New links, stated times, multiple
+choices and mixed proposals require review. If tracking changed during the request,
+the server refuses the save. Check an interrupted save by run ID rather than
+resending. **Refresh the previous response** retrieves the saved Ambient turn
+without starting another one. `POST /assistant/runs/{run_id}/undo` returns the same result on retry
+and refuses to overwrite newer activity.
+
 ## Voice commands
 
 Both Android microphones use the [voice capture settings](quick-tracking.md#android-capture),
@@ -46,17 +96,18 @@ instead of sending. Dictation inside the conversation stays an editable draft.
 Tap the microphone beside the Android shortcuts to start the Ambient Assistant.
 Dock captions show interim words when the speech service provides them. Tap Stop
 to finish or × to cancel before sending. Only the final transcript is sent with
-`input_mode=voice` and `screen`. The page, date and ordered Habit or Task rows
+`input_mode=voice` and `screen`. The page, displayed dates and available ordered rows
 come from when listening started, even if you switch planner tabs while speaking.
 
 The reply appears beneath the transcript as it arrives. **Open** shows the full
 conversation. **Review** opens proposed changes for confirmation without applying
-them. Dismissing captions after sending does not cancel the request. Navigation
-commands take effect after the completed stream event.
+them. Dismissing captions after sending does not cancel the request. Use Stop
+to cancel. An Ambient redirect can navigate while the response is still streaming.
 A correction can replace a single pending Habit review. Undo can propose an
 untick for a verified single completion made on its Habit date.
 
-With direct OpenAI configured, `SUBQ_API_KEY` enables a bounded decision for
+On older clients without an Ambient specialist, the legacy command
+router still applies. With direct OpenAI configured, `SUBQ_API_KEY` enables a bounded decision for
 simple navigation and single-Habit commands. Confidence below 0.8, an invalid
 choice or a provider failure sends the command to the configured OpenAI model.
 Complex commands go directly to that model. The full Assistant handles requests
@@ -252,8 +303,9 @@ needs `start < end`; edit's `start`/`end` are new edges (null keeps the edge); `
 Android applies a confirmed schema 2 proposal through the activity journal only while the observed `target` or
 `planned_block` still matches local state: Start/Switch with the Task or Planned Block, Count toward plan when the
 running activity already matches the adopted Planned Block, `Add` for backfill (carrying `planned_block_id`), `Edit`
-for edits (append composes the local note), `Edit` then `Add` for a split, and `Delete`. Review later executes
-only live track/stop (with links); recorded-time changes are reported as not recorded.
+for edits (append composes the local note), `Edit` then `Add` for a split, and `Delete`.
+Legacy Review later allows live track/stop with links. Ambient and Internal
+require explicit confirmation for new links and changes to recorded time.
 
 A response may carry one Tracking Proposal and one task change proposal, each its own card, confirmed separately.
 They can be requested together in one batch or in successive calls; reads end at the first proposal.

@@ -54,8 +54,10 @@ def block_name(message, task_type=None):
     return name if 0 < len(name) <= 500 else None
 
 
-def task_title(message):
+def task_title(message, *, explicit=False):
     match = TASK_TITLE.search(message)
+    if explicit and match and re.match(r"work(?:ed|ing)? on\b", match.group(), re.IGNORECASE):
+        return None
     return next(group for group in match.groups() if group).strip() if match else None
 
 

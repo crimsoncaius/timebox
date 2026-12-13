@@ -121,7 +121,12 @@ class Conversations:
         item = self.items.get(key)
         if item and item.run_id == run_id:
             item.cancel()
-        await asyncio.to_thread(assistant_storage.stop, key, run_id, owner=self.worker_id)
+        target = await asyncio.to_thread(assistant_storage.stop, key, run_id, owner=self.worker_id)
+        if target and (not item or item.run_id != run_id):
+            for active in self.items.values():
+                if active.run_id == run_id:
+                    active.cancel()
+                    break
 
     async def acknowledge(self, key, run_id):
         await asyncio.to_thread(assistant_storage.acknowledge, key, run_id)

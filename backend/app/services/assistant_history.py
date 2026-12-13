@@ -9,7 +9,12 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, aliased, defer
 
 from app.db.session import get_engine
-from app.models.assistant import AssistantAttempt, AssistantConversation, AssistantTaskProposal
+from app.models.assistant import (
+    AssistantAmbientTurn,
+    AssistantAttempt,
+    AssistantConversation,
+    AssistantTaskProposal,
+)
 from app.models.assistant_change import AssistantChange
 from app.models.assistant_domain import AssistantDomainProposal
 from app.services import (
@@ -62,7 +67,7 @@ def list_conversations(limit, before):
             questions.order_by(AssistantAttempt.id).limit(1).scalar_subquery(),
             questions.order_by(AssistantAttempt.id.desc()).limit(1).scalar_subquery(),
             last_update,
-        )
+        ).where(assistant_storage.conversation_surface("internal"))
         if before:
             get_conversation(db, before)
             cursor = aliased(AssistantConversation)
@@ -122,6 +127,14 @@ def domain_history(proposal, attempt_status, now):
 
 def transcript(db, row):
     now = dt.datetime.now(dt.UTC)
+    handoffs = []
+    if row.surface == "ambient":
+        handoffs = [{**link, "created_at": timestamp(link.created_at)} for link in db.execute(select(
+            AssistantAttempt.run_id, AssistantAttempt.conversation_id, AssistantAttempt.question,
+            AssistantAttempt.created_at, AssistantAttempt.status)
+            .join(AssistantAmbientTurn, AssistantAmbientTurn.run_id == AssistantAttempt.run_id)
+            .where(AssistantAmbientTurn.origin_id == row.id, AssistantAmbientTurn.destination == "internal")
+            .order_by(AssistantAttempt.id)).mappings()]
     attempts = list(db.scalars(select(AssistantAttempt).where(
         AssistantAttempt.conversation_id == row.id,
     ).options(defer(AssistantAttempt.snapshots), defer(AssistantAttempt.context_inputs)).order_by(AssistantAttempt.id)))
@@ -145,6 +158,7 @@ def transcript(db, row):
         **metadata(row, attempts[0].question if attempts else None, attempts[-1].question if attempts else None,
                    max((attempt.updated_at for attempt in attempts), default=None)),
         "capabilities": row.capabilities,
+        **({"handoffs": handoffs} if row.surface == "ambient" else {}),
         "attempts": [{
             "run_id": attempt.run_id,
             "question": attempt.question,

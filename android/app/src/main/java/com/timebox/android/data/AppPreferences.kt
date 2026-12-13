@@ -27,8 +27,13 @@ data class AppSettings(
     val darkTheme: Boolean?,
     val cloudTranscription: Boolean = false,
     val personalSpeechHints: Boolean = false,
+    val ambientReviewLater: Boolean = true,
+    val alwaysConfirmChanges: Boolean = false,
+    val internalReviewLater: Boolean = false,
 ) {
     val isConfigured: Boolean get() = baseUrl.isNotBlank()
+    val allowAmbientTracking: Boolean get() = ambientReviewLater && !alwaysConfirmChanges
+    val allowInternalTracking: Boolean get() = internalReviewLater && !alwaysConfirmChanges
 }
 
 /** Device-local Battle Plan navigation state. Server data is never stored here. */
@@ -86,6 +91,9 @@ class AppPreferences(context: Context, private val store: DataStore<Preferences>
         val navigationShortcuts = stringPreferencesKey("navigation_shortcuts")
         val personalSpeechHints = booleanPreferencesKey("personal_speech_hints")
         val cloudTranscription = booleanPreferencesKey("cloud_transcription")
+        val ambientReviewLater = booleanPreferencesKey("ambient_review_later")
+        val internalReviewLater = booleanPreferencesKey("internal_review_later")
+        val alwaysConfirmChanges = booleanPreferencesKey("always_confirm_changes")
         val baseUrl = stringPreferencesKey("base_url")
         val apiKey = stringPreferencesKey("api_key")
         val darkTheme = booleanPreferencesKey("dark_theme")
@@ -152,6 +160,9 @@ class AppPreferences(context: Context, private val store: DataStore<Preferences>
             darkTheme = if (prefs[Keys.darkThemeSet] == true) prefs[Keys.darkTheme] else null,
             cloudTranscription = prefs[Keys.cloudTranscription] ?: false,
             personalSpeechHints = prefs[Keys.personalSpeechHints] ?: false,
+            ambientReviewLater = prefs[Keys.ambientReviewLater] ?: true,
+            internalReviewLater = prefs[Keys.internalReviewLater] ?: false,
+            alwaysConfirmChanges = prefs[Keys.alwaysConfirmChanges] ?: false,
         )
     }
 
@@ -221,6 +232,18 @@ class AppPreferences(context: Context, private val store: DataStore<Preferences>
 
     suspend fun setPersonalSpeechHints(enabled: Boolean) {
         store.edit { it[Keys.personalSpeechHints] = enabled }
+    }
+
+    suspend fun setAmbientReviewLater(enabled: Boolean) {
+        store.edit { it[Keys.ambientReviewLater] = enabled }
+    }
+
+    suspend fun setInternalReviewLater(enabled: Boolean) {
+        store.edit { it[Keys.internalReviewLater] = enabled }
+    }
+
+    suspend fun setAlwaysConfirmChanges(enabled: Boolean) {
+        store.edit { it[Keys.alwaysConfirmChanges] = enabled }
     }
 
     suspend fun setDarkTheme(dark: Boolean) {

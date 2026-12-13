@@ -10,6 +10,7 @@ import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Mic
+import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -22,6 +23,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.timebox.android.ui.theme.TimeboxTheme
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonPrimitive
 
 internal data class DockCaption(
     val transcript: String,
@@ -31,6 +34,20 @@ internal data class DockCaption(
     val error: Boolean = false,
     val streaming: Boolean = false,
 )
+
+internal fun AssistantExchange.trackingFeedback(): String? {
+    val result = trackingResult ?: return null
+    result["message"]?.jsonPrimitive?.contentOrNull?.let { return it }
+    if (result["status"]?.jsonPrimitive?.contentOrNull == "undone") return "Activity change undone."
+    if (result["status"]?.jsonPrimitive?.contentOrNull != "recorded") return null
+    val name = result["name"]?.jsonPrimitive?.contentOrNull ?: return "Activity updated."
+    return when (result["action"]?.jsonPrimitive?.contentOrNull) {
+        "start" -> "Started tracking $name."
+        "switch" -> "Switched to $name."
+        "stop" -> "Stopped tracking $name."
+        else -> "Recorded $name."
+    }
+}
 
 internal fun AssistantExchange.dockCaption(): DockCaption {
     val review = status == "Complete" && hasProposal
@@ -53,7 +70,7 @@ internal fun AssistantExchange.dockCaption(): DockCaption {
 }
 
 @Composable
-internal fun AssistantDockCaptions(caption: DockCaption, onOpen: () -> Unit, onDismiss: () -> Unit) {
+internal fun AssistantDockCaptions(caption: DockCaption, onOpen: () -> Unit, onDismiss: () -> Unit, onStop: (() -> Unit)? = null) {
     val colors = TimeboxTheme.colors
     val type = TimeboxTheme.type
     Surface(
@@ -72,6 +89,9 @@ internal fun AssistantDockCaptions(caption: DockCaption, onOpen: () -> Unit, onD
                 } else {
                     Text(caption.transcript.ifEmpty { "Voice input" }, Modifier.weight(1f),
                         style = type.body, color = colors.onVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                if (onStop != null) IconButton(onClick = onStop) {
+                    Icon(Icons.Outlined.Stop, "Stop Ambient Assistant", Modifier.size(18.dp), tint = colors.onVariant)
                 }
                 IconButton(onClick = onDismiss) {
                     Icon(Icons.Outlined.Close, if (caption.capturing) "Cancel voice input" else "Dismiss captions",

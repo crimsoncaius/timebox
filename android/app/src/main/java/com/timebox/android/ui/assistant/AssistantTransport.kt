@@ -20,6 +20,7 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 data class AssistantEvent(val kind: String, val data: JsonObject)
+data class AssistantQuickHandoff(val runId: String, val directInternal: Boolean, val quickRequestId: String?)
 class AssistantEndedException(message: String) : IOException(message)
 class ReviewRejectedException(val status: Int, message: String) : IOException(message)
 class AssistantHttpException(val statusCode: Int, message: String) : IOException(message)
@@ -37,11 +38,15 @@ interface AssistantTransport {
     suspend fun currentConversation(): AssistantTranscript? = null
     fun stream(conversation: String, run: String, message: String, reviewLater: Boolean,
                screen: AssistantScreenContext?, voice: Boolean): Flow<AssistantEvent> = stream(conversation, run, message, reviewLater)
+    fun streamAmbient(conversation: String, run: String, message: String, reviewLater: Boolean,
+                      screen: AssistantScreenContext, voice: Boolean, quick: AssistantQuickHandoff?): Flow<AssistantEvent> =
+        stream(conversation, run, message, reviewLater, screen, voice)
     fun stream(conversation: String, run: String, message: String, reviewLater: Boolean): Flow<AssistantEvent> = stream(conversation, run, message)
     val serverIdentity: String get() = "test"
     suspend fun taskStatuses(records: List<com.timebox.android.data.TaskSubmission>): List<TaskOperationResult> = error("Task recovery unavailable")
     suspend fun confirmTask(record: com.timebox.android.data.TaskSubmission): TaskOperationResult? = error("Task confirmation unavailable")
     suspend fun create(previousConversation: String?): String = create()
+    suspend fun createAmbient(): String = error("Ambient Assistant unavailable")
     val supportsActivityCards: Boolean get() = false
     val supportsTrackingProposals: Boolean get() = false
     val supportsPlanningProposals: Boolean get() = false
@@ -173,15 +178,20 @@ class HttpAssistantTransport(
         supportsDomainProposals = "domain_proposals_v1" in granted
     }
 
-    private fun conversationRequest(previousConversation: String? = null) = buildJsonObject {
+    private fun conversationRequest(previousConversation: String? = null, ambient: Boolean = false) = buildJsonObject {
         previousConversation?.let { put("previous_conversation_id", it) }
-        put("capabilities", capabilities)
+        if (ambient) put("surface", "ambient")
+        put("capabilities", if (ambient) JsonArray(capabilities + JsonPrimitive("ambient_v1")) else capabilities)
     }
 
-    override suspend fun create(previousConversation: String?): String = kotlinx.coroutines.withContext(Dispatchers.IO) { execute(request("conversations", body = conversationRequest(previousConversation))).use {
+    override suspend fun create(previousConversation: String?): String = createConversation(conversationRequest(previousConversation))
+    override suspend fun createAmbient(): String = createConversation(conversationRequest(ambient = true), ambient = true)
+
+    private suspend fun createConversation(body: JsonObject, ambient: Boolean = false): String = kotlinx.coroutines.withContext(Dispatchers.IO) { execute(request("conversations", body = body)).use {
         check(it)
         val result = ApiFactory.json.parseToJsonElement(it.body!!.string()).jsonObject
         val granted = result["capabilities"]?.jsonArray?.map { value -> value.jsonPrimitive.content }.orEmpty()
+        if (ambient && "ambient_v1" !in granted) throw IOException("This server does not support Ambient Assistant.")
         readCapabilities(granted)
         result.getValue("conversation_id").jsonPrimitive.content
     } }
@@ -276,16 +286,30 @@ class HttpAssistantTransport(
         stream(conversation, run, message, reviewLater, screen = null, voice = false)
 
     override fun stream(conversation: String, run: String, message: String, reviewLater: Boolean,
-                        screen: AssistantScreenContext?, voice: Boolean): Flow<AssistantEvent> = callbackFlow {
+                        screen: AssistantScreenContext?, voice: Boolean): Flow<AssistantEvent> =
+        streamMessage(conversation, run, message, reviewLater, screen, voice,
+            capability = "internal_v1".takeIf { screen?.page == AssistantPage.assistant })
+
+    override fun streamAmbient(conversation: String, run: String, message: String, reviewLater: Boolean,
+                               screen: AssistantScreenContext, voice: Boolean, quick: AssistantQuickHandoff?): Flow<AssistantEvent> =
+        streamMessage(conversation, run, message, reviewLater, screen, voice, "ambient_v1", quick)
+
+    private fun streamMessage(conversation: String, run: String, message: String, reviewLater: Boolean,
+                              screen: AssistantScreenContext?, voice: Boolean, capability: String?,
+                              quick: AssistantQuickHandoff? = null): Flow<AssistantEvent> = callbackFlow {
         readCapabilities(capabilities.map { it.jsonPrimitive.content })
         // A missing report only makes device settings unknown to the Assistant.
         val reported = runCatching { deviceSettings?.invoke() }.getOrNull()
         val call = client.newCall(request("conversations/$conversation/messages", body = buildJsonObject {
             put("run_id", run); put("message", message); put("tracking_mode", if (reviewLater) "review_later" else "confirm")
-            put("capabilities", capabilities)
+            put("capabilities", if (capability == null) capabilities else JsonArray(capabilities + JsonPrimitive(capability)))
             reported?.let { put("device_settings", it) }
             screen?.let { put("screen", Json.encodeToJsonElement(AssistantScreenContext.serializer(), it.bounded())) }
             if (voice) put("input_mode", "voice")
+            quick?.let {
+                put("direct_internal", it.directInternal)
+                it.quickRequestId?.let { id -> put("quick_request_id", id) }
+            }
         }))
         val reader = launch(Dispatchers.IO) {
             try {

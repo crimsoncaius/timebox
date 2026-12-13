@@ -234,9 +234,105 @@ class AssistantControllerTest {
         assertTrue(exchange.reviewLater)
         assertEquals("recorded", exchange.trackingResult?.get("status")?.jsonPrimitive?.content)
         assertEquals("Interrupted", exchange.status)
+        controller.retry(); runCurrent()
         assertEquals(1, api.streams)
         controller.send("Next command"); runCurrent()
         assertFalse(api.reviewLater)
+    }
+
+    @Test fun `ambient navigation is visible before a silent response completes`() = runTest {
+        val api = Fake()
+        val controller = AssistantController(backgroundScope, ambient = true) { api }
+        val original = AssistantScreenContext(AssistantPage.day, "2026-12-12",
+            tasks = listOf(AssistantScreenContext.Row(35, "Write report")))
+        controller.send("Open Habits", screen = original, voice = true)
+        runCurrent()
+        api.emit("started")
+        api.emitData("navigation") { put("page", "habits"); put("date", "2026-12-11") }
+        runCurrent()
+
+        assertEquals(original, api.ambientScreen)
+        assertEquals(AssistantNavigation(AssistantPage.habits, LocalDate.parse("2026-12-11")),
+            controller.state.value.exchanges.single().navigation)
+        assertTrue(controller.state.value.busy)
+        api.emit("completed")
+        api.emit("eof")
+        runCurrent()
+        assertEquals("Complete", controller.state.value.exchanges.single().status)
+        assertEquals("", controller.state.value.exchanges.single().answer)
+        assertEquals(1, api.ambientCreates)
+        assertEquals(0, api.creates)
+    }
+
+    @Test fun `interrupted ambient run refreshes and acknowledges without sending it twice`() = runTest {
+        val api = Fake()
+        val controller = AssistantController(backgroundScope, ambient = true) { api }
+        val screen = AssistantScreenContext(AssistantPage.day)
+        val run = checkNotNull(controller.send("My plan?", screen = screen))
+        runCurrent()
+        api.emit("started")
+        api.emit("eof")
+        runCurrent()
+        assertTrue(controller.state.value.needsAmbientRefresh)
+        val completed = AssistantExchange("My plan?", answer = "Reading", status = "Complete", runId = run)
+        api.transcript = AssistantTranscript("ambient-1", emptySet(), AssistantState(listOf(completed)), listOf(run))
+        controller.retry()
+        runCurrent()
+        assertEquals(1, api.streams)
+        assertEquals(completed.copy(expectedServer = api.serverIdentity), controller.state.value.exchanges.single())
+        controller.send("What time?", screen = screen)
+        runCurrent()
+        assertEquals(listOf("ambient-1" to run), api.ackTargets)
+        assertEquals(2, api.streams)
+    }
+
+    @Test fun `quick handoff streams once and acknowledges the internal conversation`() = runTest {
+        val api = Fake()
+        val controller = AssistantController(backgroundScope, ambient = true) { api }
+        val quick = AssistantQuickHandoff("00000000-0000-0000-0000-000000000011", false,
+            "00000000-0000-0000-0000-000000000012")
+        val target = "00000000-0000-0000-0000-000000000013"
+        val screen = AssistantScreenContext(AssistantPage.quick)
+        controller.send("Compare trends and goals", reviewLater = true, screen = screen, voice = true, quick = quick)
+        runCurrent()
+        api.emit("started")
+        api.emitData("handoff") { put("conversation_id", target) }
+        api.emitData("confirmation_required") {}
+        api.emit("text_delta", "Combined answer")
+        api.emit("completed")
+        api.emit("eof")
+        runCurrent()
+
+        val exchange = controller.state.value.exchanges.single()
+        assertEquals(quick, api.quickHandoff)
+        assertEquals(quick.runId, exchange.runId)
+        assertEquals("Complete", exchange.status)
+        assertEquals("Combined answer", exchange.answer)
+        assertEquals(target, exchange.internalConversationId)
+        assertFalse(exchange.reviewLater)
+        assertEquals(listOf(target to quick.runId), api.ackTargets)
+        assertNull(controller.send("Compare trends and goals", screen = screen, quick = quick))
+        assertEquals(1, api.streams)
+    }
+
+    @Test fun `stop after handoff keeps the run stopped even if the old stream sends more events`() = runTest {
+        val api = Fake()
+        val controller = AssistantController(backgroundScope, ambient = true) { api }
+        val run = controller.send("Compare trends and goals", screen = AssistantScreenContext(AssistantPage.day))
+        runCurrent()
+        api.emit("started")
+        api.emitData("handoff") { put("conversation_id", "00000000-0000-0000-0000-000000000013") }
+        runCurrent()
+        controller.stop()
+        runCurrent()
+        api.emit("text_delta", "Late answer")
+        api.emit("completed")
+        runCurrent()
+
+        assertEquals("Stopped", controller.state.value.exchanges.single().status)
+        assertEquals("", controller.state.value.exchanges.single().answer)
+        assertEquals(listOf("ambient-1" to run), api.stopTargets)
+        assertTrue(api.ackTargets.isEmpty())
     }
 
     private class Fake : AssistantTransport {
@@ -246,21 +342,36 @@ class AssistantControllerTest {
         var run = ""
         var sequence = 0
         var creates = 0
+        var ambientCreates = 0
+        var transcript: AssistantTranscript? = null
+        override suspend fun refreshTranscript(id: String) = transcript
         var stops = 0
         var deletes = 0
         var acks = 0
         var ackFailures = 0
         var streams = 0
         var reviewLater = false
+        var ambientScreen: AssistantScreenContext? = null
+        var quickHandoff: AssistantQuickHandoff? = null
+        val ackTargets = mutableListOf<Pair<String, String>>()
+        val stopTargets = mutableListOf<Pair<String, String>>()
+        override fun streamAmbient(conversation: String, run: String, message: String, reviewLater: Boolean,
+                                   screen: AssistantScreenContext, voice: Boolean, quick: AssistantQuickHandoff?): Flow<AssistantEvent> {
+            ambientScreen = screen
+            quickHandoff = quick
+            return stream(conversation, run, message, reviewLater)
+        }
         override fun stream(conversation: String, run: String, message: String, reviewLater: Boolean): Flow<AssistantEvent> {
             this.reviewLater = reviewLater
             return stream(conversation, run, message)
         }
         override suspend fun create() = "conversation-${++creates}"
+        override suspend fun createAmbient() = "ambient-${++ambientCreates}"
         override suspend fun delete(conversation: String) { deletes++ }
-        override suspend fun stop(conversation: String, run: String) { stops++ }
+        override suspend fun stop(conversation: String, run: String) { stops++; stopTargets += conversation to run }
         override suspend fun acknowledge(conversation: String, run: String) {
             acks++
+            ackTargets += conversation to run
             if (ackFailures > 0) { ackFailures--; throw java.io.IOException("Connection lost") }
         }
         override fun stream(conversation: String, run: String, message: String): Flow<AssistantEvent> {
@@ -269,8 +380,11 @@ class AssistantControllerTest {
             return events.takeWhile { it.kind != "eof" }
         }
         suspend fun emit(kind: String, text: String = "") {
+            emitData(kind) { put("text", text); put("message", text) }
+        }
+        suspend fun emitData(kind: String, fields: JsonObjectBuilder.() -> Unit) {
             events.emit(AssistantEvent(kind, buildJsonObject {
-                put("run_id", run); put("sequence", ++sequence); put("text", text); put("message", text)
+                put("run_id", run); put("sequence", ++sequence); fields()
             }))
         }
     }

@@ -12,6 +12,7 @@ class AssistantConversation(Base):
     __tablename__ = "assistant_conversations"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    surface: Mapped[str] = mapped_column(String(12), nullable=False, server_default="internal")
     capabilities: Mapped[list] = mapped_column(JSON, nullable=False)
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     resumed_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
@@ -47,6 +48,16 @@ class AssistantAttempt(Base):
     stop_requested_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class AssistantAmbientTurn(Base):
+    __tablename__ = "assistant_ambient_turns"
+
+    run_id: Mapped[str] = mapped_column(ForeignKey("assistant_attempts.run_id"), primary_key=True)
+    origin_id: Mapped[str] = mapped_column(ForeignKey("assistant_conversations.id"), index=True)
+    quick_request_id: Mapped[str | None] = mapped_column(ForeignKey("assistant_attempts.run_id"), unique=True)
+    screen: Mapped[dict] = mapped_column(JSON)
+    destination: Mapped[str | None] = mapped_column(String(16))
 
 
 class AssistantQuery(Base):

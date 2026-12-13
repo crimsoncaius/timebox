@@ -69,13 +69,19 @@ class TimeboxApplication : Application() {
                 repository.assistantTasksChanged.emit(record.affectedTaskIds)
             },
         )
+    private suspend fun assistantTransport() =
+        com.timebox.android.ui.assistant.HttpAssistantTransport(repository.settings.first(),
+            deviceSettings = { com.timebox.android.ui.assistant.AndroidDeviceSettings(this).snapshot() })
+
     val assistant by lazy {
         com.timebox.android.ui.assistant.AssistantController(
             assistantScope, taskRecovery, com.timebox.android.ui.assistant.AndroidAssistantConversationSelection(this),
-        ) {
-            com.timebox.android.ui.assistant.HttpAssistantTransport(repository.settings.first(),
-                deviceSettings = { com.timebox.android.ui.assistant.AndroidDeviceSettings(this).snapshot() })
-        }
+            isCurrentServer = { it == assistantServerIdentity }, transportFactory = ::assistantTransport,
+        )
+    }
+    val ambientAssistant by lazy {
+        com.timebox.android.ui.assistant.AssistantController(assistantScope, taskRecovery, ambient = true,
+            isCurrentServer = { it == assistantServerIdentity }, transportFactory = ::assistantTransport)
     }
     val focusController by lazy { com.timebox.android.ui.focus.FocusController(com.timebox.android.ui.focus.AndroidFocusStorage(this)) }
     /** Assistant ↔ Day: prefilled tracking sheets, their results, and View in Day landings. */
@@ -141,10 +147,13 @@ class TimeboxApplication : Application() {
         repository = TimeboxRepository(preferences).also { it.assistantTaskJournal = taskJournal }
         voiceSettings = runBlocking { repository.settings.first() }
         assistantServerIdentity = voiceSettings.assistantIdentity()
-        applicationScope.launch {
+        applicationScope.launch(Dispatchers.Main.immediate) {
             repository.settings.collect {
+                val identity = it.assistantIdentity()
+                val accountChanged = identity != assistantServerIdentity
                 voiceSettings = it
-                assistantServerIdentity = it.assistantIdentity()
+                assistantServerIdentity = identity
+                if (accountChanged) ambientAssistant.resetAmbientAccount()
             }
         }
         readinessCoordinator = createReadyToPlanCoordinator(repository, applicationScope)
@@ -176,10 +185,16 @@ class TimeboxApplication : Application() {
         }
         // Tracking Proposal cards follow changes made elsewhere: a prefilled sheet on Day, or Undo.
         applicationScope.launch(Dispatchers.Main) {
-            trackingHandoff.applied.collect { (proposal, record) -> assistant.proposalApplied(proposal, record, record.source) }
+            trackingHandoff.applied.collect { (proposal, record) ->
+                assistant.proposalApplied(proposal, record, record.source)
+                ambientAssistant.proposalApplied(proposal, record, record.source)
+            }
         }
         applicationScope.launch(Dispatchers.Main) {
-            activityRepository.undoneOperations.collect(assistant::operationUndone)
+            activityRepository.undoneOperations.collect {
+                assistant.operationUndone(it)
+                ambientAssistant.operationUndone(it)
+            }
         }
         plannedBlockReminders = PlannedBlockReminders(this, activityRepository, preferences.plannedBlockReminders)
             .also { it.createChannel() }

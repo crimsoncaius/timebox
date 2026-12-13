@@ -162,6 +162,7 @@ fun DayScreen(
             DayCalendarHeader(
                 showCalendar = calendarVisible,
                 viewAction = {
+                    com.timebox.android.ui.LocalDayPlanningAssistant.current?.invoke()
                     androidx.compose.material3.IconButton(onClick = { viewOpen = true }) {
                         androidx.compose.material3.Icon(androidx.compose.material.icons.Icons.Outlined.Tune, contentDescription = "Day view options", tint = TimeboxTheme.colors.onVariant)
                     }
@@ -583,7 +584,7 @@ internal fun AutoScrollTimelineToNowOnce(
     scrollToNowRequest: Int = 0,
     landing: LandingTarget? = null,
 ) {
-    var completed by remember(day.date, scrollToNowRequest, landing?.key) { mutableStateOf(false) }
+    var completed by rememberSaveable(day.date, scrollToNowRequest, landing?.key) { mutableStateOf(false) }
     val slotHeight = timelineSlotHeight()
     val slotHeightPx = with(LocalDensity.current) { slotHeight.toPx() }
     val headroomPx = with(LocalDensity.current) { 24.dp.toPx() }

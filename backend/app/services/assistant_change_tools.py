@@ -56,13 +56,13 @@ def validation_message(error):
 read_google_calendar_tool.handle_validation_error = validation_message
 
 
-def proposal_tool(context):
-    @tool(assistant_changes.TOOL_NAME, args_schema=assistant_changes.ProposePlanningChangeArgs.model_json_schema(),
+def proposal_tool(context, schema=assistant_changes.ProposePlanningChangeArgs):
+    @tool(assistant_changes.TOOL_NAME, args_schema=schema.model_json_schema(),
           response_format="content_and_artifact")
     async def propose_planning_change(**arguments):
         """Prepare one plan, calendar, project, task type or recurring series change for explicit online confirmation."""
         try:
-            args = assistant_changes.ProposePlanningChangeArgs.model_validate(arguments)
+            args = schema.model_validate(arguments)
         except ValueError:
             return json.dumps({"error": "Invalid planning change. Supply the required fields for one supported action."}), None
         try:

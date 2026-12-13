@@ -5,6 +5,8 @@ import android.os.Build
 import android.view.accessibility.AccessibilityManager
 import com.timebox.android.BuildConfig
 import com.timebox.android.data.*
+import com.timebox.android.data.remote.ActivityKind
+import com.timebox.android.data.remote.ActivitySnapshotDto
 import com.timebox.android.data.remote.ApiFactory
 import com.timebox.android.ui.assistant.HttpAssistantTransport
 import kotlinx.coroutines.*
@@ -18,9 +20,34 @@ data class QuickCaptureState(
     val text: String = "", val busy: Boolean = false, val message: String? = null, val saved: Boolean = false,
     val recorded: Boolean = false, val failureId: String? = null, val undoId: String? = null, val undoFeedback: Boolean = false,
     val assistantRequest: VoiceAssistantRequest? = null,
+    val canStop: Boolean = false,
 )
 
-data class VoiceAssistantRequest(val text: String, val endpoint: String)
+data class VoiceAssistantRequest(
+    val text: String,
+    val endpoint: String,
+    val directInternal: Boolean = true,
+    val handoffRunId: String = UUID.randomUUID().toString(),
+    val quickRequestId: String? = null,
+) {
+    companion object {
+        fun handoff(text: String, endpoint: String, requestId: String) = VoiceAssistantRequest(
+            text, endpoint, directInternal = false,
+            handoffRunId = UUID.nameUUIDFromBytes("timebox:quick-handoff:$requestId".toByteArray(Charsets.UTF_8)).toString(),
+            quickRequestId = requestId,
+        )
+    }
+}
+
+internal fun needsQuickConfirmation(result: QuickInterpretation, snapshot: ActivitySnapshotDto, kind: ActivityKind?, alwaysConfirm: Boolean): Boolean {
+    if (kind == null) return false
+    if (alwaysConfirm || kind !in setOf(ActivityKind.Start, ActivityKind.Switch, ActivityKind.Stop) ||
+        result.timing != "now" || result.effectiveEnd != null || result.taskId != null) return true
+    val at = Instant.parse(result.effectiveAt)
+    return at != Instant.parse(result.receivedAt) || snapshot.records.any { record ->
+        record.endAt?.let { Instant.parse(it) > at } ?: (Instant.parse(record.startAt) > at)
+    }
+}
 
 private val askAssistant = Regex("^ask (?:timebox|the assistant)\\b[\\s,:]*", RegexOption.IGNORE_CASE)
 
@@ -56,6 +83,7 @@ class QuickTrackingController(context: Context, private val repository: TimeboxR
     private val mutableEndpoint = MutableStateFlow("")
     val endpoint = mutableEndpoint.asStateFlow()
     private var active: String? = null
+    private var running: Job? = null
     private var replacement: String? = null
     private var syncing = false
     fun close() { scope.cancel() }
@@ -63,7 +91,13 @@ class QuickTrackingController(context: Context, private val repository: TimeboxR
     init {
         scope.launch {
             repository.settings.collect { settings ->
-                mutableEndpoint.value = settings.assistantIdentity()
+                val identity = settings.assistantIdentity()
+                if (mutableEndpoint.value.isNotEmpty() && mutableEndpoint.value != identity) {
+                    stop()
+                    cancelPreview()
+                    edit("")
+                }
+                mutableEndpoint.value = identity
                 if (legacy.contains("text")) {
                     save(QuickFailure(endpoint = legacy.getString("endpoint", "").orEmpty(), deviceId = deviceId,
                         command = legacy.getString("text", null), occurredAt = Instant.EPOCH.toString(),
@@ -99,6 +133,13 @@ class QuickTrackingController(context: Context, private val repository: TimeboxR
     }
     fun edit(text: String) { if (!state.value.busy) mutableState.value = QuickCaptureState(text) }
     fun cancelPreview() { mutablePreview.value = null }
+    fun cancelConfirmation() {
+        val proposed = preview.value?.takeUnless { it.retry } ?: return
+        if (state.value.busy) return
+        update(proposed.failureId) { it.copy(status = "information", reason = "Change cancelled.", retryable = false) }
+        cancelPreview()
+        edit("")
+    }
     fun replaceCurrent(): Boolean {
         val id = state.value.failureId ?: return true
         return try { speakAgain(id); true } catch (_: Exception) {
@@ -139,23 +180,33 @@ class QuickTrackingController(context: Context, private val repository: TimeboxR
     private fun diagnostic(error: Throwable, stage: String, requestId: String?) =
         quickDiagnostic(error, stage, requestId, BuildConfig.VERSION_NAME, Build.VERSION.RELEASE)
 
-    private fun run(id: String?, text: String = "", work: suspend () -> Unit) {
-        if (state.value.busy) return
-        mutableState.value = QuickCaptureState(text, busy = true)
+    private fun run(id: String?, text: String = "", canStop: Boolean = false, work: suspend () -> Unit) {
+        if (state.value.busy || running != null) return
+        mutableState.value = QuickCaptureState(text, busy = true, canStop = canStop)
         active = id
-        scope.launch {
+        val job = scope.launch(start = CoroutineStart.LAZY) {
             try { work() }
             catch (cancelled: CancellationException) { throw cancelled }
             catch (error: Exception) {
+                currentCoroutineContext().ensureActive()
                 mutablePreview.value = null
                 try { fail(active, error) } catch (_: Exception) { mutableState.value = QuickCaptureState(message = "Could not retain this failure on the device. Check Day before repeating the command.") }
             }
-            finally { active = null }
+            finally { active = null; running = null }
         }
+        running = job
+        job.start()
+    }
+    fun stop() {
+        if (!state.value.canStop) return
+        val id = active
+        running?.cancel()
+        if (id != null) update(id) { it.copy(status = "information", reason = "Request stopped.", retryable = false) }
+        mutableState.value = QuickCaptureState(message = "Request stopped.")
     }
     fun submit(text: String, source: String) {
         if (text.isBlank()) return
-        run(null, text) {
+        run(null, text, canStop = true) {
             if (text.length > 4000) {
                 mutableState.value = QuickCaptureState(message = "Use at most 4,000 characters.")
                 return@run
@@ -167,7 +218,7 @@ class QuickTrackingController(context: Context, private val repository: TimeboxR
                 return@run
             }
             val record = create(text, source); save(record); active = record.id
-            val (result, fingerprint) = interpret(record.id)
+            val (result, fingerprint) = interpret(record.id, ambient = true)
             if (result.action == null) noAction(record.id, result) else apply(record.id, result, fingerprint)
         }
     }
@@ -200,7 +251,7 @@ class QuickTrackingController(context: Context, private val repository: TimeboxR
         }
     }
 
-    private suspend fun interpret(id: String): Pair<QuickInterpretation, String> {
+    private suspend fun interpret(id: String, ambient: Boolean = false): Pair<QuickInterpretation, String> {
         val settings = repository.settings.first()
         val record = entry(id)
         check(record.endpoint == settings.assistantIdentity()) { "Return to the original server to recover this command." }
@@ -213,6 +264,7 @@ class QuickTrackingController(context: Context, private val repository: TimeboxR
             put("device_id", deviceId)
             put("message", record.command); put("source", record.source); put("reference_at", record.occurredAt)
             put("allow_assistant", true)
+            if (ambient) put("ambient_v1", true)
             activity.state.value.snapshot?.current?.let { current ->
                 putJsonObject("current") { put("task_type_id", current.taskTypeId); put("name", current.name) }
             }
@@ -220,6 +272,7 @@ class QuickTrackingController(context: Context, private val repository: TimeboxR
         val requestId = request.getValue("request_id").jsonPrimitive.content
         update(id) { it.copy(request = request, requestIds = (it.requestIds + requestId).distinct(), stage = "interpretation", status = "uncertain", reason = "Checking command") }
         val result = transport(settings).interpretQuick(request)
+        currentCoroutineContext().ensureActive()
         check(repository.settings.first().assistantIdentity() == record.endpoint) { "Return to the original server to recover this command." }
         check(result.requestId == requestId) { "The interpretation did not match this command." }
         update(id) { it.copy(result = result) }
@@ -229,14 +282,27 @@ class QuickTrackingController(context: Context, private val repository: TimeboxR
     private fun noAction(id: String, result: QuickInterpretation) {
         val record = entry(id)
         val message = if (result.assistant) "Continue in Assistant." else result.message
-        val information = result.assistant || message == "No tracking change requested."
+        val information = result.assistant || result.clarification || message == "No tracking change requested."
         update(id) { it.copy(status = if (information) "information" else "failed", reason = message, retryable = false) }
         val command = record.command.orEmpty()
-        val request = if (result.assistant && command.isNotBlank()) VoiceAssistantRequest(command, record.endpoint) else null
+        val request = if (result.assistant && command.isNotBlank()) VoiceAssistantRequest.handoff(command, record.endpoint, result.requestId) else null
         mutableState.value = QuickCaptureState(command, message = message, failureId = if (information) null else id, assistantRequest = request)
     }
-    private suspend fun apply(id: String, result: QuickInterpretation, fingerprint: String) {
-        check(repository.settings.first().assistantIdentity() == entry(id).endpoint) { "Return to the original server to recover this command." }
+    private suspend fun apply(id: String, result: QuickInterpretation, fingerprint: String, confirmed: Boolean = false) {
+        val settings = repository.settings.first()
+        check(settings.assistantIdentity() == entry(id).endpoint) { "Return to the original server to recover this command." }
+        currentCoroutineContext().ensureActive()
+        val ambient = entry(id).request?.get("ambient_v1")?.jsonPrimitive?.booleanOrNull == true
+        if (!confirmed && (ambient || settings.alwaysConfirmChanges) && !activity.hasQuickOperation(result.requestId)) {
+            check(activity.quickFingerprint() == fingerprint) { "Activity changed while listening. Retry your command." }
+            val snapshot = checkNotNull(activity.state.value.snapshot)
+            val kind = quickTrackingKind(result, snapshot, activity.now())
+            if (needsQuickConfirmation(result, snapshot, kind, !settings.allowAmbientTracking)) {
+                prepareReview(id, result, fingerprint, snapshot, retry = false)
+                return
+            }
+        }
+        mutableState.value = state.value.copy(canStop = false)
         update(id) { it.copy(stage = "recording", status = "uncertain", reason = "Checking whether this was recorded", retryable = false) }
         val message = activity.applyQuick(result, fingerprint)
         val recorded = activity.hasQuickOperation(result.requestId)
@@ -275,24 +341,34 @@ class QuickTrackingController(context: Context, private val repository: TimeboxR
             check(!record.expired(activity.now(), activity.state.value.snapshot!!.reportingTimezone, window)) { "This command is too old to retry. Correct the activity in Day." }
             check(record.command != null && record.retryable) { "Speak again to replace this command." }
             val snapshotBefore = checkNotNull(activity.state.value.snapshot)
+            val ambient = record.request?.get("ambient_v1")?.jsonPrimitive?.booleanOrNull == true
             val resultInvalid = record.result?.let { it.timezone != snapshotBefore.reportingTimezone ||
-                (it.action == "track" && snapshotBefore.taskTypes.none { type -> type.id == it.taskTypeId }) } ?: true
+                (it.action == "track" && snapshotBefore.taskTypes.none { type -> type.id == it.taskTypeId }) } ?: !ambient
             if (resultInvalid) update(id) { it.copy(request = null, result = null) }
             else update(id) { it.copy(result = it.result?.copy(retryWindowSeconds = window)) }
-            val (result, fingerprint) = interpret(id)
+            val (result, fingerprint) = interpret(id, ambient)
             if (result.action == null) noAction(id, result) else {
                 val snapshot = checkNotNull(activity.state.value.snapshot)
                 quickTrackingKind(result, snapshot, activity.now())
-                val title = if (result.action == "stop") "Stop tracking" else {
-                    val type = snapshot.taskTypes.first { it.id == result.taskTypeId }.name
-                    val verb = if (result.effectiveEnd == null) "Track" else "Record"
-                    "$verb ${activityIdentityText(result.blockName, result.task?.title, type)}"
-                }
-                mutablePreview.value = QuickRetryPreview(id, result, fingerprint, title)
-                update(id) { it.copy(status = "failed", reason = "Ready to retry. Confirm the activity and time.", retryable = true) }
-                mutableState.value = QuickCaptureState(record.command, message = "Confirm retry in Review.")
+                prepareReview(id, result, fingerprint, snapshot, retry = true)
             }
         }
+    }
+    private fun prepareReview(id: String, result: QuickInterpretation, fingerprint: String, snapshot: ActivitySnapshotDto, retry: Boolean) {
+        val title = if (result.action == "stop") {
+            val at = Instant.parse(result.effectiveAt)
+            val target = snapshot.records.firstOrNull { record ->
+                Instant.parse(record.startAt) < at && (record.endAt == null || Instant.parse(record.endAt) >= at)
+            } ?: snapshot.current
+            if (target == null) "Stop tracking" else "Stop tracking ${activityIdentityText(target.name, target.task?.title, target.taskType.name)}"
+        } else {
+            val type = snapshot.taskTypes.first { it.id == result.taskTypeId }.name
+            val verb = if (result.effectiveEnd == null) "Track" else "Record"
+            "$verb ${activityIdentityText(result.blockName, result.task?.title, type)}"
+        }
+        update(id) { it.copy(status = "failed", reason = "Waiting for confirmation. Review the activity and time.", retryable = true) }
+        mutablePreview.value = QuickRetryPreview(id, result, fingerprint, title, retry)
+        mutableState.value = QuickCaptureState(entry(id).command.orEmpty(), message = "Confirm the activity change.")
     }
     fun confirmRetry() {
         val proposed = preview.value ?: return
@@ -302,8 +378,9 @@ class QuickTrackingController(context: Context, private val repository: TimeboxR
             if (activity.quickFingerprint() != proposed.fingerprint) {
                 mutablePreview.value = null
                 update(proposed.failureId) { it.copy(status = "failed", reason = "Activity changed. Review a fresh retry preview.", retryable = true) }
-                mutableState.value = QuickCaptureState(message = "Activity changed. Retry again to review the updated result.")
-            } else apply(proposed.failureId, proposed.result, proposed.fingerprint)
+                mutableState.value = QuickCaptureState(entry(proposed.failureId).command.orEmpty(),
+                    message = "Activity changed. Review the updated result.", failureId = proposed.failureId)
+            } else apply(proposed.failureId, proposed.result, proposed.fingerprint, confirmed = true)
         }
     }
 

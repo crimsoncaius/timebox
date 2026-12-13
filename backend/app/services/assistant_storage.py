@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.core.time import as_utc
 from app.db.session import get_engine
-from app.models.assistant import AssistantAttempt, AssistantConversation
+from app.models.assistant import AssistantAmbientTurn, AssistantAttempt, AssistantConversation
 from app.models.assistant_domain import AssistantDomainProposal
 from app.services import assistant_runs
 from app.services.assistant_limits import MAX_CONTEXT_EXCHANGES
@@ -21,6 +21,10 @@ from app.services.assistant_tracking import replay_proposal
 
 
 class CaptureError(Exception):
+    pass
+
+
+class OwnershipLost(CaptureError):
     pass
 
 
@@ -36,11 +40,16 @@ def conversation_of(run_id):
         return db.scalar(select(AssistantAttempt.conversation_id).where(AssistantAttempt.run_id == run_id))
 
 
-def latest_conversation(db, *, lock=False):
+def conversation_surface(surface):
+    return (AssistantConversation.surface == surface) & ~cast(
+        AssistantConversation.capabilities, String).contains('"quick_tracking_v1"', autoescape=True)
+
+
+def latest_conversation(db, *, lock=False, surface="internal"):
     # Quick captures have their own closed audit rows. Closing the latest chat
     # explicitly must never cause an older thread to resurface.
     query = (select(AssistantConversation)
-             .where(~cast(AssistantConversation.capabilities, String).contains('"quick_tracking_v1"', autoescape=True))
+             .where(conversation_surface(surface))
              .order_by(func.coalesce(AssistantConversation.resumed_at, AssistantConversation.created_at).desc(), AssistantConversation.id.desc()).limit(1))
     row = db.scalar(query.with_for_update() if lock else query)
     return row if row and row.closed_at is None else None
@@ -52,12 +61,12 @@ def current_id():
         return row.id if row else None
 
 
-def ensure_current(capabilities):
+def ensure_current(capabilities, *, surface="internal"):
     try:
         with write_session("current") as db:
-            row = latest_conversation(db, lock=True)
+            row = latest_conversation(db, lock=True, surface=surface)
             if row is None:
-                row = AssistantConversation(id=str(uuid4()), capabilities=capabilities, created_at=dt.datetime.now(dt.UTC))
+                row = AssistantConversation(id=str(uuid4()), capabilities=capabilities, surface=surface, created_at=dt.datetime.now(dt.UTC))
                 db.add(row)
             else:
                 row.capabilities = list(dict.fromkeys([*row.capabilities, *capabilities]))
@@ -76,6 +85,8 @@ def create(key, capabilities, previous_conversation_id=None):
                 previous = db.get(AssistantConversation, previous_conversation_id, with_for_update=True)
                 if previous is None:
                     raise HTTPException(404, "Previous conversation not found")
+                if previous.surface != "internal":
+                    raise HTTPException(409, "A new chat cannot close Ambient history.")
                 previous.closed_at = previous.closed_at or dt.datetime.now(dt.UTC)
                 close_pending(db, previous_conversation_id)
             db.add(AssistantConversation(id=key, capabilities=capabilities, created_at=dt.datetime.now(dt.UTC)))
@@ -181,18 +192,24 @@ def answer_without_schedule(attempt):
     return answer
 
 
-def begin(key, run_id, question, model, owner=None, capabilities=None):
+def begin(key, run_id, question, model, owner=None, capabilities=None, *, screen=None, quick_request_id=None):
     """Save the question; with an ``owner`` the attempt is a leased run that
     excludes any other live run of the conversation on every worker."""
     try:
         with write_session(key) as db:
             lease = assistant_runs.admit(db, key, owner, dt.datetime.now(dt.UTC)) if owner else {}
+            row = db.get(AssistantConversation, key, with_for_update=True)
+            if owner and (row is None or row.closed_at is not None or (row.surface == "ambient") != (screen is not None)):
+                raise HTTPException(409, "The conversation does not match this entry point.")
             if capabilities:
-                row = db.get(AssistantConversation, key, with_for_update=True)
                 row.capabilities = list(dict.fromkeys([*row.capabilities, *capabilities]))
             db.add(AssistantAttempt(conversation_id=key, run_id=run_id, question=question, model=model, **lease))
-            from app.services.assistant_task_operations import suspend_creations
-            suspend_creations(db, key)
+            if screen is not None:
+                db.flush()
+                db.add(AssistantAmbientTurn(run_id=run_id, origin_id=key, screen=screen, quick_request_id=quick_request_id))
+            else:
+                from app.services.assistant_task_operations import suspend_creations
+                suspend_creations(db, key)
             db.commit()
     except IntegrityError:
         raise HTTPException(409, "This response attempt already exists. Please retry as a new attempt.") from None
@@ -200,14 +217,77 @@ def begin(key, run_id, question, model, owner=None, capabilities=None):
         raise HTTPException(503, "Your message could not be saved. Please retry.") from None
 
 
+def quick_destination(request_id, message):
+    from app.services.assistant_specialists import HANDOFF_DESTINATIONS
+
+    with Session(get_engine()) as db:
+        quick = db.scalar(select(AssistantAttempt).where(
+            AssistantAttempt.run_id == request_id, AssistantAttempt.tracking_mode == "quick",
+            AssistantAttempt.status == "completed", AssistantAttempt.question == message))
+        result = (quick.context_inputs or {}).get("result", {}) if quick else {}
+        destination = result.get("destination", "internal")
+        if not result.get("assistant") or result.get("action") or destination not in HANDOFF_DESTINATIONS:
+            raise HTTPException(409, "This Quick Assistant request cannot be handed off.")
+        return destination, dt.datetime.fromisoformat(result["received_at"])
+
+
+TASK_DRAFT_OWNERS = {"day", "battle_plan"}
+
+
+def select_owner(key, run_id, worker, destination, inputs):
+    from app.services.assistant_task_operations import suspend_creations
+
+    target = str(uuid4()) if destination == "internal" else key
+    with write_session("current" if target != key else None, key, target) as db:
+        origin = db.get(AssistantConversation, key, with_for_update=True)
+        attempt = db.scalar(select(AssistantAttempt).where(AssistantAttempt.run_id == run_id).with_for_update())
+        turn = db.get(AssistantAmbientTurn, run_id)
+        now = dt.datetime.now(dt.UTC)
+        if (origin.closed_at or not assistant_runs.is_live(attempt, now) or attempt.stop_requested_at
+                or attempt.owner != worker or attempt.conversation_id != key or turn.destination is not None):
+            raise OwnershipLost("This request no longer owns the response.")
+        turn.destination = destination
+        attempt.context_inputs = inputs
+        if target != key:
+            db.add(AssistantConversation(id=target, capabilities=origin.capabilities, created_at=now))
+            db.flush()
+            attempt.conversation_id = target
+            attempt.tracking_mode = "confirm"
+        elif destination in TASK_DRAFT_OWNERS:
+            suspend_creations(db, key)
+        db.commit()
+    return target
+
+
+def previous_screen(key):
+    with Session(get_engine()) as db:
+        row = db.execute(select(AssistantAmbientTurn, AssistantAttempt.tracking_result, AssistantAttempt.question).join(
+            AssistantAttempt, AssistantAmbientTurn.run_id == AssistantAttempt.run_id).where(
+            AssistantAmbientTurn.origin_id == key, AssistantAttempt.acknowledged.is_(True),
+            AssistantAttempt.status == "completed").order_by(AssistantAttempt.id.desc()).limit(1)).first()
+        if row and row[0].destination not in ("internal", "navigation"):
+            turn, receipt, question = row
+            receipt = receipt or {}
+            return turn.screen, question if turn.destination == "clarify" else None, {
+                field: receipt[field] for field in ("review_id", "status", "action", "at") if field in receipt
+            }
+        return {}, None, {}
+
+
 def capture(run_id, answer, reads, card, status="running", error=None, proposal=None):
     cards = displayed_cards(card)
     card = cards[0] if len(cards) == 1 else cards or None
     try:
         with write_session(conversation_of(run_id)) as db:
-            db.execute(update(AssistantAttempt).where(AssistantAttempt.run_id == run_id).values(
+            query = update(AssistantAttempt).where(AssistantAttempt.run_id == run_id)
+            if status in ("running", "completed"):
+                query = query.where(or_(AssistantAttempt.owner.is_(None), (
+                    assistant_runs.live(dt.datetime.now(dt.UTC)) & AssistantAttempt.stop_requested_at.is_(None))))
+            saved = db.execute(query.values(
                 answer=answer, snapshots=reads, displayed_plan=card, tracking_proposal=proposal, status=status, error=error,
             ))
+            if not saved.rowcount:
+                raise OwnershipLost("This request no longer owns the response.")
             from app.services.assistant_task_operations import finish_source
             finish_source(db, run_id, status)
             db.commit()
@@ -249,10 +329,18 @@ def stop(key, run_id, owner=None):
     request, which its owner honours at the next heartbeat (ADR 0023)."""
     try:
         with write_session(key) as db:
+            target = db.scalar(select(AssistantAttempt.conversation_id).where(
+                AssistantAttempt.run_id == run_id).with_for_update())
+            if target != key:
+                turn = db.get(AssistantAmbientTurn, run_id)
+                if not turn or turn.origin_id != key:
+                    return None
+                key = target
             if not assistant_runs.request_stop(db, key, run_id, owner, dt.datetime.now(dt.UTC)):
                 from app.services.assistant_task_operations import finish_source
                 finish_source(db, run_id, "stopped")
             db.commit()
+            return key
     except SQLAlchemyError:
         raise HTTPException(503, "The stopped status could not be saved. Please retry.") from None
 

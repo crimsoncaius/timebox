@@ -37,6 +37,14 @@ data class AssistantHistoryPage(val items: List<AssistantHistoryItem>, val next:
 data class AssistantTranscript(val id: String, val capabilities: Set<String>, val state: AssistantState, val unacknowledged: List<String>,
                                val domainChanges: Map<String, DomainProposalState> = emptyMap()) {
     companion object {
+        private fun status(value: String) = when (value) {
+            "completed" -> "Complete"
+            "stopped" -> "Stopped"
+            "interrupted" -> "Interrupted"
+            "running" -> "Response in progress"
+            else -> error("Unsupported response status")
+        }
+
         fun parse(data: JsonObject): AssistantTranscript {
             val id = data.uuid("conversation_id")
             val pending = mutableListOf<String>()
@@ -44,16 +52,10 @@ data class AssistantTranscript(val id: String, val capabilities: Set<String>, va
             val planningChanges = mutableMapOf<String, PlanningProposalState>()
             val domainChanges = mutableMapOf<String, DomainProposalState>()
             val refreshed = mutableListOf<TaskChangeProposal>()
-            val exchanges = data.getValue("attempts").jsonArray.map { value ->
+            val attempts = data.getValue("attempts").jsonArray.map { value ->
                 val attempt = value.jsonObject
                 val runId = attempt.uuid("run_id")
-                val status = when (attempt.text("status")) {
-                    "completed" -> "Complete"
-                    "stopped" -> "Stopped"
-                    "interrupted" -> "Interrupted"
-                    "running" -> "Response in progress"
-                    else -> error("Unsupported response status")
-                }
+                val status = status(attempt.text("status"))
                 if (status == "Complete" && !attempt.getValue("acknowledged").jsonPrimitive.boolean) pending += runId
                 val cards = mutableListOf<AssistantCard>()
                 val taskCards = mutableListOf<AssistantTaskCard>()
@@ -91,7 +93,7 @@ data class AssistantTranscript(val id: String, val capabilities: Set<String>, va
                         }
                     }
                 }
-                AssistantExchange(
+                (attempt.optionalText("created_at") ?: "") to AssistantExchange(
                     question = attempt.text("question"),
                     answer = attempt.text("answer"),
                     status = status,
@@ -110,6 +112,16 @@ data class AssistantTranscript(val id: String, val capabilities: Set<String>, va
                     historicalTrackingStatus = attempt.optionalText("tracking_proposal_status"),
                 )
             }
+            val handoffs = (data["handoffs"] as? JsonArray).orEmpty().map { value ->
+                val handoff = value.jsonObject
+                (handoff.optionalText("created_at") ?: "\uffff") to AssistantExchange(
+                    question = handoff.optionalText("question").orEmpty(),
+                    status = status(handoff.optionalText("status") ?: "completed"),
+                    runId = handoff.uuid("run_id"),
+                    internalConversationId = handoff.uuid("conversation_id"),
+                )
+            }
+            val exchanges = (attempts + handoffs).sortedBy { it.first }.map { it.second }
             val capabilities = data.getValue("capabilities").jsonArray.map { it.jsonPrimitive.content }.toSet()
             return AssistantTranscript(id, capabilities, AssistantState(
                 exchanges = exchanges,

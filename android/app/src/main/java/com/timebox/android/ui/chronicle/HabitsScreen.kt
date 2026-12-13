@@ -143,6 +143,7 @@ fun HabitsScreen(viewModel: HabitsViewModel, state: HabitsUiState, onCreateRouti
     }
     var sessionSheet by remember { mutableStateOf<Pair<Int, LocalDate>?>(null) }
     var addSheet by remember { mutableStateOf(false) }
+    val weekScroll = rememberScrollState()
     if (addSheet || sessionSheet != null) com.timebox.android.ui.components.HideNavigate()
     val week = state.week
     val preferences = rememberPlannerPreferences()
@@ -219,7 +220,7 @@ fun HabitsScreen(viewModel: HabitsViewModel, state: HabitsUiState, onCreateRouti
                             onHorizontalDrag = { change, amount -> change.consume(); drag += amount },
                         )
                     }
-                    .verticalScroll(rememberScrollState())
+                    .verticalScroll(weekScroll)
                     .padding(horizontal = TimeboxDimens.screenPadding)
                     .padding(bottom = TimeboxDimens.bottomInset + LocalNavigationDockInset.current)
                     .testTag("habits-week"),

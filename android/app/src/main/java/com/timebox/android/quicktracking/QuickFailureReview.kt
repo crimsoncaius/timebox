@@ -120,21 +120,32 @@ fun QuickFailureReview(controller: AssistantController, history: Boolean, onOpen
         }
         if (next != null) TextButton(onClick = { scope.launch { load(true) } }) { Text("Earlier commands") }
     }
-    preview?.let { proposed ->
-        AlertDialog(onDismissRequest = { if (!capture.busy) recovery.cancelPreview() },
-            title = { Text("Confirm retry") },
-            text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(proposed.result.question)
-                Text(proposed.title)
-                Text(quickTrackingTime(proposed.result))
-                Text(if (proposed.result.effectiveEnd == null)
-                    "This uses the original command time and may replace recorded activity from that time onward."
-                else "This records the original interval if it still has no recorded activity.")
-                capture.message?.let { Text(it) }
-            } },
-            confirmButton = { TextButton(enabled = !capture.busy, onClick = recovery::confirmRetry) { Text("Record activity") } },
-            dismissButton = { TextButton(enabled = !capture.busy, onClick = recovery::cancelPreview) { Text("Cancel") } })
+    preview?.takeIf { it.retry }?.let { proposed ->
+        QuickConfirmationDialog(proposed, capture.busy, recovery::confirmRetry, recovery::cancelPreview)
     }
+}
+
+@Composable
+internal fun QuickConfirmationDialog(
+    proposed: QuickRetryPreview,
+    busy: Boolean,
+    onConfirm: () -> Unit,
+    onCancel: () -> Unit,
+    onReviewLater: (() -> Unit)? = null,
+) {
+    AlertDialog(onDismissRequest = { if (!busy) onCancel() },
+        title = { Text(if (proposed.retry) "Confirm retry" else "Confirm activity change") },
+        text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(proposed.result.question)
+            Text(proposed.title)
+            Text(quickTrackingTime(proposed.result))
+            Text(if (proposed.result.effectiveEnd == null)
+                "This uses the original command time and may replace recorded activity from that time onward."
+            else "This records the original interval if it still has no recorded activity.")
+            if (onReviewLater != null) TextButton(enabled = !busy, onClick = onReviewLater) { Text("Review later") }
+        } },
+        confirmButton = { TextButton(enabled = !busy, onClick = onConfirm) { Text(if (proposed.retry) "Record activity" else "Confirm") } },
+        dismissButton = { TextButton(enabled = !busy, onClick = onCancel) { Text("Cancel") } })
 }
 
 private val retryDate = DateTimeFormatter.ofPattern("d MMM")

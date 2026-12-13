@@ -227,6 +227,7 @@ def test_migration_can_store_records_and_survive_engine_reopen(tmp_path, monkeyp
         load_migration("046_stream_J_assistant_run_leases").upgrade()
         summary.upgrade()
         load_migration("047_assistant_resume").upgrade()
+        load_migration("050_ambient_turns").upgrade()
     monkeypatch.setattr(assistant_storage, "get_engine", lambda: engine)
     key = asyncio.run(Conversations().create(["plan_card_v1"]))
     run = str(uuid4())
@@ -245,6 +246,12 @@ def test_migration_can_store_records_and_survive_engine_reopen(tmp_path, monkeyp
         assert db.scalar(select(func.count()).select_from(AssistantAttempt)) == 1
         assert db.get(AssistantConversation, key).context_summary == "Persisted summary"
     with engine.begin() as connection, Operations.context(MigrationContext.configure(connection)):
+        connection.exec_driver_sql("UPDATE assistant_conversations SET surface = 'ambient'")
+        with pytest.raises(RuntimeError, match="expose Ambient history"):
+            load_migration("050_ambient_turns").downgrade()
+        assert "assistant_ambient_turns" in inspect(connection).get_table_names()
+        connection.exec_driver_sql("UPDATE assistant_conversations SET surface = 'internal'")
+        load_migration("050_ambient_turns").downgrade()
         load_migration("047_assistant_resume").downgrade()
         summary.downgrade()
         assert "context_summary" not in {c["name"] for c in inspect(connection).get_columns("assistant_conversations")}

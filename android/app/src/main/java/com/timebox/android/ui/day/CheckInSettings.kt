@@ -28,7 +28,7 @@ internal fun checkInThresholdLabel(minutes: Int): String = when {
     val repository = app.activityRepository
     val status by app.checkIns.status.collectAsState()
     val state by repository.state.collectAsState()
-    val settings = remember(state) { repository.checkInPreferences() }
+    val settings = state.checkInPreferences
     val scope = rememberCoroutineScope()
     var choosingThreshold by remember { mutableStateOf(false) }
     fun save(next: CheckInPreferences) = scope.launch {
