@@ -9,6 +9,7 @@ import android.os.Looper
 import android.provider.Settings
 import android.speech.RecognitionListener
 import android.speech.SpeechRecognizer
+import com.timebox.android.AccountPlanner
 import com.timebox.android.VoiceInput
 import com.timebox.android.VoiceResult
 import com.timebox.android.nativeVoice
@@ -19,13 +20,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 
 /** Process-owned: leaving capture stops the microphone, but retains its final transcription. */
-class QuickTrackingSpeech(private val context: Context, private val capture: QuickTrackingController) : RecognitionListener {
+class QuickTrackingSpeech internal constructor(private val context: Context, private val capture: QuickTrackingController,
+                                              planner: AccountPlanner? = null) : RecognitionListener {
     var listening by mutableStateOf(false)
         private set
     var status by mutableStateOf<String?>(null)
     var settings by mutableStateOf<Intent?>(null)
     private var recognizer: SpeechRecognizer? = null
-    private val input = VoiceInput(context)
+    private val input = VoiceInput(context, planner)
     private var generation = 0
     private var source = "assistant"
     private var finishing = false

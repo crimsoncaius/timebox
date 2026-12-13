@@ -31,16 +31,25 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import com.timebox.android.AccountPlanner
+import com.timebox.android.BuildConfig
+import com.timebox.android.auth.AccountAuthState
+import com.timebox.android.data.AppPreferences
 import com.timebox.android.R
 import com.timebox.android.TimeboxApplication
 import com.timebox.android.data.AppSettings
 import com.timebox.android.ui.theme.TimeboxTheme
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 
 class QuickTrackingActivity : ComponentActivity() {
     private val app get() = application as TimeboxApplication
-    private val speech get() = app.quickSpeech
+    private var planner: AccountPlanner? = null
+    private lateinit var tracking: QuickTrackingController
+    private lateinit var speech: QuickTrackingSpeech
     private var setup by mutableStateOf(false)
     private var assistantAssigned by mutableStateOf(false)
     private var typing by mutableStateOf(false)
@@ -48,17 +57,19 @@ class QuickTrackingActivity : ComponentActivity() {
     private var started = false
     private var source = "assistant"
     private val permission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (typing) return@registerForActivityResult
-        if (!granted) { speech.status = "Microphone permission is off."; speech.settings = appSettingsIntent(); app.quickTracking.captureFailed(speech.status!!, source) }
-        else if (!isFinishing && lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) speech.listen(source)
+        if (typing || !::tracking.isInitialized || isFinishing || planner?.lease?.active == false) return@registerForActivityResult
+        if (!granted) { speech.status = "Microphone permission is off."; speech.settings = appSettingsIntent(); tracking.captureFailed(speech.status!!, source) }
+        else if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) requestListen()
     }
     private val assistantRole = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { updateRole() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         if (intent.getBooleanExtra("setup", false)) setTheme(R.style.Theme_Timebox)
         super.onCreate(savedInstanceState)
-        onBackPressedDispatcher.addCallback(this) { if (!setup) speech.finish(); finish() }
-        if (Build.VERSION.SDK_INT < 27) {
+        onBackPressedDispatcher.addCallback(this) { if (!setup && ::speech.isInitialized) speech.finish(); finish() }
+        if (BuildConfig.MULTI_USER) {
+            if (Build.VERSION.SDK_INT >= 27) setShowWhenLocked(false)
+        } else if (Build.VERSION.SDK_INT < 27) {
             @Suppress("DEPRECATION")
             window.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON)
         }
@@ -68,15 +79,40 @@ class QuickTrackingActivity : ComponentActivity() {
         source = intent.getStringExtra("source")?.takeIf { it in listOf("tile", "app") } ?: "assistant"
         setup = intent.getBooleanExtra("setup", false)
         typing = savedInstanceState?.getBoolean("typing") ?: false
-        if (savedInstanceState == null && app.quickTracking.state.value.saved && !setup) app.quickTracking.edit("")
+        if (!BuildConfig.MULTI_USER) {
+            bind(null, savedInstanceState != null)
+            return
+        }
+        app.accountAuth.restore()
+        lifecycleScope.launch {
+            combine(app.accountAuth.state, app.accountPlanner) { state, graph -> state to graph }.collect { (state, graph) ->
+                if (isFinishing) return@collect
+                if (planner != null) {
+                    if (state !is AccountAuthState.Active || state.lease !== planner?.lease) finish()
+                } else if (state is AccountAuthState.Active) {
+                    if (graph != null && graph.lease === state.lease && graph.lease.active) bind(graph, savedInstanceState != null)
+                } else if (state !is AccountAuthState.Checking) {
+                    android.widget.Toast.makeText(this@QuickTrackingActivity, "Open Timebox and sign in to track activity.", android.widget.Toast.LENGTH_LONG).show()
+                    finish()
+                }
+            }
+        }
+    }
+
+    private fun bind(graph: AccountPlanner?, restored: Boolean) {
+        planner = graph
+        tracking = graph?.quickTracking ?: app.quickTracking
+        speech = graph?.quickSpeech ?: app.quickSpeech
+        val deviceSettings = graph?.repository?.settings ?: AppPreferences(app).settings
+        if (!restored && tracking.state.value.saved && !setup) tracking.edit("")
         // Rotation or process recreation never submits or reopens the microphone by itself.
-        started = savedInstanceState != null
-        if (started && !typing && !setup && !speech.listening && !app.quickTracking.state.value.busy && !app.quickTracking.state.value.saved)
+        started = restored
+        if (started && !typing && !setup && !speech.listening && !tracking.state.value.busy && !tracking.state.value.saved)
             speech.status = "Listening stopped. Tap Retry when ready."
         setContent {
-            val settings by app.repository.settings.collectAsState(AppSettings("", "", null))
-            val capture by app.quickTracking.state.collectAsState()
-            val preview by app.quickTracking.preview.collectAsState()
+            val settings by deviceSettings.collectAsState(AppSettings("", "", null))
+            val capture by tracking.state.collectAsState()
+            val preview by tracking.preview.collectAsState()
             val lifecycleState by lifecycle.currentStateFlow.collectAsState()
             LaunchedEffect(capture.assistantRequest, lifecycleState, setup) {
                 val request = capture.assistantRequest ?: return@LaunchedEffect
@@ -91,41 +127,41 @@ class QuickTrackingActivity : ComponentActivity() {
                         onClose = { speech.finish(); finish() },
                         onRetry = {
                             if (speech.status == null && capture.text.isNotBlank()) {
-                                app.reviewRequested.value = true
+                                (graph?.reviewRequested ?: app.reviewRequested).value = true
                                 startActivity(Intent(this, com.timebox.android.MainActivity::class.java))
                                 finish()
                             }
-                            else if (app.quickTracking.replaceCurrent()) requestListen()
+                            else if (tracking.replaceCurrent()) requestListen()
                         },
                         onSettings = { speech.settings?.let { startActivity(it) } },
-                        onSpeakAgain = { if (app.quickTracking.replaceCurrent()) requestListen() },
+                        onSpeakAgain = { if (tracking.replaceCurrent()) requestListen() },
                         typing = typing,
                         onType = {
                             speech.cancel()
                             speech.status = null
                             speech.settings = null
-                            app.quickTracking.edit("")
+                            tracking.edit("")
                             typing = true
                         },
                         onSpeak = {
                             typing = false
-                            if (app.quickTracking.replaceCurrent()) requestListen()
+                            if (tracking.replaceCurrent()) requestListen()
                         },
-                        onSubmitText = { app.quickTracking.submit(it, source) },
-                        onUndo = app.quickTracking::undo,
+                        onSubmitText = { tracking.submit(it, source) },
+                        onUndo = tracking::undo,
                         onAssistant = { capture.assistantRequest?.let(::unlockAssistant) },
-                        onStop = app.quickTracking::stop,
+                        onStop = tracking::stop,
                         onReview = if (confirmation != null && deviceLocked) ({ unlockDevice { deviceLocked = false } }) else null)
                     if (confirmation != null && !deviceLocked && lifecycleState == Lifecycle.State.RESUMED) {
                         QuickConfirmationDialog(confirmation, capture.busy,
                             onConfirm = {
-                                if (!getSystemService(KeyguardManager::class.java).isDeviceLocked) app.quickTracking.confirmRetry()
+                                if (!getSystemService(KeyguardManager::class.java).isDeviceLocked) tracking.confirmRetry()
                                 else deviceLocked = true
                             },
-                            onCancel = app.quickTracking::cancelConfirmation,
+                            onCancel = tracking::cancelConfirmation,
                             onReviewLater = if (settings.ambientReviewLater) ({
-                                app.quickTracking.cancelPreview()
-                                app.quickTracking.edit("")
+                                tracking.cancelPreview()
+                                tracking.edit("")
                                 finish()
                             }) else null)
                     }
@@ -155,20 +191,25 @@ class QuickTrackingActivity : ComponentActivity() {
             }
             LaunchedEffect(capture.saved, capture.undoId, capture.busy, setup) {
                 if (capture.saved && !capture.busy && !setup) {
-                    delay(if (capture.undoId == null) 900 else app.quickTracking.undoTimeoutMillis)
+                    delay(if (capture.undoId == null) 900 else tracking.undoTimeoutMillis)
                     finish()
                 }
             }
         }
+        if (lifecycle.currentState == Lifecycle.State.RESUMED) startCapture()
     }
 
     override fun onResume() {
         super.onResume()
         deviceLocked = getSystemService(KeyguardManager::class.java).isDeviceLocked
         updateRole()
-        if (!started) {
+        if (::tracking.isInitialized) startCapture()
+    }
+
+    private fun startCapture() {
+        if (!started && !isFinishing && planner?.lease?.active != false) {
             started = true
-            val capture = app.quickTracking.state.value
+            val capture = tracking.state.value
             if (!setup && !typing && !speech.listening && !capture.busy && capture.message == null) {
                 requestListen()
             }
@@ -178,11 +219,11 @@ class QuickTrackingActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        if (!app.quickTracking.state.value.busy) {
+        if (!::tracking.isInitialized || !tracking.state.value.busy) {
             source = intent.getStringExtra("source")?.takeIf { it in listOf("tile", "app") } ?: "assistant"
             setup = intent.getBooleanExtra("setup", false)
             typing = false
-            if (app.quickTracking.state.value.saved) app.quickTracking.edit("")
+            if (::tracking.isInitialized && tracking.state.value.saved) tracking.edit("")
             // Dispatch may bring a stopped task forward; start only after it resumes.
             started = false
         }
@@ -193,21 +234,25 @@ class QuickTrackingActivity : ComponentActivity() {
         super.onSaveInstanceState(outState)
     }
 
-    override fun onUserLeaveHint() { if (!setup) speech.finish(); super.onUserLeaveHint() }
+    override fun onUserLeaveHint() { if (!setup && ::speech.isInitialized) speech.finish(); super.onUserLeaveHint() }
     override fun onStop() {
-        if (!setup) {
+        if (!setup && ::speech.isInitialized) {
             if (isChangingConfigurations) speech.cancel() else speech.finish()
         }
         super.onStop()
     }
 
     private fun requestListen() {
-        if (app.quickTracking.state.value.busy) return
+        if (tracking.state.value.busy || planner?.lease?.active == false) return
+        if (BuildConfig.MULTI_USER && getSystemService(KeyguardManager::class.java).isDeviceLocked) {
+            speech.status = "Unlock your phone to track activity."
+            return
+        }
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) speech.listen(source)
         else if (getSystemService(KeyguardManager::class.java).isDeviceLocked) {
             speech.status = "Unlock your phone to enable microphone access."
             speech.settings = appSettingsIntent()
-            app.quickTracking.captureFailed(speech.status!!, source)
+            tracking.captureFailed(speech.status!!, source)
         } else permission.launch(Manifest.permission.RECORD_AUDIO)
     }
 
@@ -224,11 +269,11 @@ class QuickTrackingActivity : ComponentActivity() {
     }
 
     private fun openAssistant(request: VoiceAssistantRequest) {
-        if (isFinishing || app.quickTracking.state.value.assistantRequest !== request ||
-            app.quickTracking.endpoint.value != request.endpoint ||
+        if (isFinishing || planner?.lease?.active == false || tracking.state.value.assistantRequest !== request ||
+            tracking.endpoint.value != request.endpoint ||
             getSystemService(KeyguardManager::class.java).isDeviceLocked) return
-        app.quickTracking.edit("")
-        app.assistantVoiceRequests.update { it + request }
+        tracking.edit("")
+        (planner?.assistantVoiceRequests ?: app.assistantVoiceRequests).update { it + request }
         startActivity(Intent(this, com.timebox.android.MainActivity::class.java).addFlags(
             Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))
         finish()

@@ -5,6 +5,25 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
 }
 
+val accountApi = providers.gradleProperty("accountApiBaseUrl").orNull
+val accountProject = providers.gradleProperty("accountSupabaseProject").orNull
+val accountKey = providers.gradleProperty("accountSupabasePublishableKey").orNull
+val callbackHost = providers.gradleProperty("accountCallbackHost").orNull
+val reviewCallbackHost = providers.gradleProperty("reviewCallbackHost").orNull
+val host = """(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}"""
+val accounts = listOf(accountApi, accountProject, accountKey, callbackHost).any { it != null }
+if (accounts) {
+    require(accountApi?.matches(Regex("https://$host/")) == true) { "Set accountApiBaseUrl to an HTTPS origin ending in /" }
+    require(callbackHost?.matches(Regex(host)) == true) { "Set accountCallbackHost to the verified App Link host" }
+    require(accountProject?.matches(Regex("[a-z0-9]{20}")) == true) { "Invalid accountSupabaseProject" }
+    require(accountKey?.matches(Regex("sb_publishable_[A-Za-z0-9_-]+")) == true) { "Invalid accountSupabasePublishableKey" }
+    require(listOf("reviewApiBaseUrl", "reviewSupabaseProject", "reviewSupabasePublishableKey", "reviewCallbackHost").none {
+        providers.gradleProperty(it).isPresent
+    }) { "Do not mix account and emulator review endpoints" }
+}
+
+androidComponents.beforeVariants(androidComponents.selector().withBuildType("release")) { it.enable = accounts }
+
 android {
     namespace = "com.timebox.android"
     compileSdk = 34
@@ -21,6 +40,27 @@ android {
         buildConfigField("boolean", "MULTI_USER", "false")
         buildConfigField("String", "SUPABASE_PROJECT", "\"\"")
         buildConfigField("String", "SUPABASE_PUBLISHABLE_KEY", "\"\"")
+        buildConfigField("String", "CALLBACK_HOST", "\"\"")
+        manifestPlaceholders["callbackHost"] = "oauth"
+        manifestPlaceholders["callbackScheme"] = "com.timebox.authproof"
+        manifestPlaceholders["verifyCallback"] = "false"
+    }
+
+    if (accounts) {
+        for (variant in listOf("debug", "release")) {
+            buildTypes.getByName(variant) {
+                buildConfigField("boolean", "MULTI_USER", "true")
+                buildConfigField("String", "DEFAULT_BASE_URL", "\"$accountApi\"")
+                buildConfigField("String", "SUPABASE_PROJECT", "\"$accountProject\"")
+                buildConfigField("String", "SUPABASE_PUBLISHABLE_KEY", "\"$accountKey\"")
+                buildConfigField("String", "CALLBACK_HOST", "\"$callbackHost\"")
+                manifestPlaceholders["callbackHost"] = callbackHost!!
+                manifestPlaceholders["callbackScheme"] = "https"
+                manifestPlaceholders["verifyCallback"] = "true"
+                resValue("string", "review_app_name", if (variant == "debug" && providers.gradleProperty("reviewApplicationIdSuffix").isPresent) "Timebox Review" else "Timebox")
+            }
+            sourceSets.getByName(variant).manifest.srcFile("src/accountReview/AndroidManifest.xml")
+        }
     }
 
     buildTypes {
@@ -42,18 +82,25 @@ android {
             val apiUrl = providers.gradleProperty("reviewApiBaseUrl").getOrElse("http://10.0.2.2:8001/")
             val projectRef = providers.gradleProperty("reviewSupabaseProject").orNull
             val publishableKey = providers.gradleProperty("reviewSupabasePublishableKey").orNull
-            if (projectRef != null || publishableKey != null) {
+            if (projectRef != null || publishableKey != null || reviewCallbackHost != null) {
                 require(applicationIdSuffix == ".issue353") { "Use -PreviewApplicationIdSuffix=.issue353 for account review" }
                 require(projectRef != null && projectRef.matches(Regex("[a-z0-9]{20}"))) { "Invalid reviewSupabaseProject" }
                 require(publishableKey != null && publishableKey.matches(Regex("sb_publishable_[A-Za-z0-9_-]+"))) { "Invalid reviewSupabasePublishableKey" }
                 require(apiUrl == "http://10.0.2.2:18053/") { "Use the isolated planner review API" }
+                if (reviewCallbackHost != null) {
+                    require(reviewCallbackHost.matches(Regex(host))) { "Invalid reviewCallbackHost" }
+                    buildConfigField("String", "CALLBACK_HOST", "\"$reviewCallbackHost\"")
+                    manifestPlaceholders["callbackHost"] = reviewCallbackHost
+                    manifestPlaceholders["callbackScheme"] = "https"
+                    manifestPlaceholders["verifyCallback"] = "true"
+                }
                 buildConfigField("boolean", "MULTI_USER", "true")
                 buildConfigField("String", "SUPABASE_PROJECT", "\"$projectRef\"")
                 buildConfigField("String", "SUPABASE_PUBLISHABLE_KEY", "\"$publishableKey\"")
                 resValue("string", "review_app_name", "Timebox Review")
                 sourceSets.getByName("debug").manifest.srcFile("src/accountReview/AndroidManifest.xml")
             }
-            buildConfigField("String", "DEFAULT_BASE_URL", "\"${apiUrl.replace("\\", "\\\\").replace("\"", "\\\"")}\"")
+            if (!accounts) buildConfigField("String", "DEFAULT_BASE_URL", "\"${apiUrl.replace("\\", "\\\\").replace("\"", "\\\"")}\"")
         }
         release {
             isMinifyEnabled = true
@@ -61,7 +108,6 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
-            buildConfigField("String", "DEFAULT_BASE_URL", "\"\"")
         }
     }
 

@@ -56,7 +56,8 @@ class GoogleCalendarSettingsTest {
             TimeboxTheme {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
                     GoogleCalendarSettings(snapshot, null, if (offline) "Cannot reach Timebox." else null, null, false,
-                        selection, { selection = it }, {}, {}, { offline = false }, { reviews++ }, {}, {}, {})
+                        selection, { selection = it }, onConnect = {}, onRefresh = {}, onRetry = { offline = false },
+                        onReview = { reviews++ }, onDisconnect = {}, onForget = {}, onDismissError = {})
                 }
             }
         }
@@ -82,7 +83,9 @@ class GoogleCalendarSettingsTest {
         var retries = 0
         compose.setContent {
             TimeboxTheme {
-                GoogleCalendarSettings(null, null, "Cannot reach Timebox.", null, false, null, {}, {}, {}, { retries++ }, {}, {}, {}, {})
+                GoogleCalendarSettings(null, null, "Cannot reach Timebox.", null, false, null, {},
+                    onConnect = {}, onRefresh = {}, onRetry = { retries++ }, onReview = {},
+                    onDisconnect = {}, onForget = {}, onDismissError = {})
             }
         }
         compose.onNodeWithText("Connect Google Calendar").assertDoesNotExist()

@@ -34,6 +34,8 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import com.timebox.android.TimeboxApplication
 import com.timebox.android.data.assistantIdentity
+import com.timebox.android.ui.LocalAccountPlanner
+import com.timebox.android.ui.plannerActivityRepository
 import com.timebox.android.ui.theme.TimeboxTheme
 import java.time.LocalDate
 import kotlinx.coroutines.delay
@@ -43,7 +45,7 @@ import kotlinx.serialization.json.jsonPrimitive
 
 @Composable
 fun AssistantScreen(
-    controller: AssistantController = (LocalContext.current.applicationContext as TimeboxApplication).assistant,
+    controller: AssistantController = LocalAccountPlanner.current?.assistant ?: (LocalContext.current.applicationContext as TimeboxApplication).assistant,
     onOpenTask: (Int) -> Unit = {},
     onOpenDay: (LocalDate) -> Unit = {},
     onOpenTrends: (LocalDate, LocalDate) -> Unit = { _, _ -> },
@@ -51,12 +53,14 @@ fun AssistantScreen(
     val state by controller.state.collectAsState()
     LaunchedEffect(controller) { controller.restoreConversation() }
     val application = LocalContext.current.applicationContext as TimeboxApplication
+    val activity = plannerActivityRepository()
+    val planner = LocalAccountPlanner.current
     val latestTracking = state.exchanges.lastOrNull()?.trackingResult
     LaunchedEffect(latestTracking) {
-        if (latestTracking != null) application.activityRepository.refresh()
+        if (latestTracking != null) activity.refresh()
     }
     LaunchedEffect(state.planningChanges.filterValues { it.status == "applied" }.keys) {
-        if (state.planningChanges.values.any { it.status == "applied" }) application.activityRepository.refresh()
+        if (state.planningChanges.values.any { it.status == "applied" }) activity.refresh()
     }
     val recovery = controller.taskRecovery
     val recoveryState by (recovery?.state ?: remember { kotlinx.coroutines.flow.MutableStateFlow(TaskRecoveryState()) }).collectAsState()
@@ -175,7 +179,7 @@ fun AssistantScreen(
             if (state.exchanges.isEmpty()) "What’s on your mind?" else "Ask a follow-up…",
             controller::stop, {
                 follow = true
-                val settings = application.voiceSettings
+                val settings = planner?.voiceSettings ?: application.voiceSettings
                 controller.send(draft, reviewLater = settings.allowInternalTracking, expectedServer = settings.assistantIdentity(),
                     screen = AssistantScreenContext(AssistantPage.assistant), voice = dictated)
                 draft = ""
@@ -275,13 +279,13 @@ internal fun AssistantExchangeContent(
         }
         if (exchange.trackingResult?.get("undo_available")?.jsonPrimitive?.booleanOrNull == true) {
             val scope = rememberCoroutineScope()
-            val application = LocalContext.current.applicationContext as TimeboxApplication
+            val activity = plannerActivityRepository()
             var busy by remember(exchange.runId) { mutableStateOf(false) }
             var error by remember(exchange.runId) { mutableStateOf<String?>(null) }
             TextButton(enabled = !busy, onClick = {
                 busy = true
                 scope.launch {
-                    controller.undoTracking(exchange).onSuccess { application.activityRepository.refresh() }
+                    controller.undoTracking(exchange).onSuccess { activity.refresh() }
                         .onFailure { error = it.message ?: "Check activity before trying again." }
                     busy = false
                 }

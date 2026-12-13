@@ -12,7 +12,6 @@ from uuid import UUID, uuid4
 from fastapi import HTTPException
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.db.activity_admission import admission
@@ -32,6 +31,7 @@ from app.schemas.activity import ActivityCommand
 from app.schemas.time_block import ActualBlockRead
 from app.services import activity_service, actual_block_service
 from app.services.activity_reconciliation import ASSISTANT_ONLINE_DEVICE
+from app.services.assistant_db import assistant_session
 from app.services.assistant_limits import TASK_ADMISSION_SECONDS
 from app.services.change_history import capture
 
@@ -43,14 +43,14 @@ def instant(value):
 
 
 def configure(run_id, mode):
-    with Session(get_engine()) as db:
+    with assistant_session(get_engine()) as db:
         row = db.scalar(select(AssistantAttempt).where(AssistantAttempt.run_id == run_id))
         row.tracking_mode = mode
         db.commit()
 
 
 def activity_cursor() -> int:
-    with admission(get_engine(), timeout=TASK_ADMISSION_SECONDS) as bind, Session(bind) as db:
+    with admission(get_engine(), timeout=TASK_ADMISSION_SECONDS) as bind, assistant_session(bind) as db:
         return db.scalar(select(ActivityState.cursor).where(ActivityState.id == 1)) or 0
 
 
@@ -119,7 +119,7 @@ def execute_run(run_id: str, *, expected_cursor: int | None = None):
     guarded = expected_cursor is not None
     engine = get_engine()
     boundary = admission(engine, exclusive=True, timeout=TASK_ADMISSION_SECONDS) if guarded else nullcontext(engine)
-    with boundary as bind, Session(bind) as db:
+    with boundary as bind, assistant_session(bind) as db:
         try:
             state = activity_service._lock(db)
             attempt = db.scalar(select(AssistantAttempt).where(AssistantAttempt.run_id == run_id))
@@ -203,7 +203,7 @@ def execute_run(run_id: str, *, expected_cursor: int | None = None):
 
 def undo_run(run_id: str) -> dict[str, str]:
     try:
-        with admission(get_engine(), exclusive=True, timeout=TASK_ADMISSION_SECONDS) as bind, Session(bind) as db:
+        with admission(get_engine(), exclusive=True, timeout=TASK_ADMISSION_SECONDS) as bind, assistant_session(bind) as db:
             state = activity_service._lock(db)
             attempt = db.scalar(select(AssistantAttempt).where(AssistantAttempt.run_id == run_id))
             if attempt is None:
@@ -239,7 +239,7 @@ def undo_run(run_id: str) -> dict[str, str]:
 
 
 def result(run_id):
-    with Session(get_engine()) as db:
+    with assistant_session(get_engine()) as db:
         row = db.scalar(select(AssistantAttempt).where(AssistantAttempt.run_id == run_id))
         if not row:
             raise HTTPException(404, "Response not found")
@@ -248,7 +248,7 @@ def result(run_id):
 
 
 def listing(before=None, reviewed=False):
-    with Session(get_engine()) as db:
+    with assistant_session(get_engine()) as db:
         state = activity_service._lock(db)
         query = select(AssistantTrackingReview).where(AssistantTrackingReview.reviewed_at.is_not(None) if reviewed else AssistantTrackingReview.reviewed_at.is_(None))
         if before:
@@ -263,7 +263,7 @@ def listing(before=None, reviewed=False):
 
 
 def acknowledge(items):
-    with Session(get_engine()) as db:
+    with assistant_session(get_engine()) as db:
         state = activity_service._lock(db)
         for item in items:
             row = db.get(AssistantTrackingReview, item["id"])
@@ -276,7 +276,7 @@ def acknowledge(items):
 
 
 def correct(review_id, body):
-    with Session(get_engine()) as db:
+    with assistant_session(get_engine()) as db:
         state = activity_service._lock(db)
         row = db.get(AssistantTrackingReview, review_id)
         if not row:

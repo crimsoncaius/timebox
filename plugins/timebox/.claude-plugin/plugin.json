@@ -1,6 +1,6 @@
 {
   "name": "timebox",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Manage Timebox tasks, plans, activity, routines and goals, and read progress reports.",
   "author": { "name": "Timebox" },
   "mcpServers": {

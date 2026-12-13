@@ -7,12 +7,12 @@ from zoneinfo import ZoneInfo
 
 from langchain_core.tools import tool
 from pydantic import Field
-from sqlalchemy.orm import Session
 
 from app.api.routes.change_history import history
 from app.core.config import get_settings
 from app.core.time import utc_now
 from app.db.session import get_engine
+from app.services.assistant_db import assistant_session
 from app.services.assistant_tasks import SavedId, Strict
 from app.services.reporting import reporting_settings
 
@@ -57,7 +57,7 @@ def _entry(row, zone):
 
 def _read(args):
     now = utc_now()
-    with Session(get_engine(), autoflush=False) as db:
+    with assistant_session(get_engine(), autoflush=False) as db:
         zone = ZoneInfo(reporting_settings(db, get_settings()).app_timezone)
         page = history(db, before=args.before, task_id=args.task_id, source=args.source, order=args.order,
                        limit=args.limit if args.view == "all" else MAX_SCAN)

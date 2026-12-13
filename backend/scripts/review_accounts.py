@@ -44,10 +44,18 @@ def main():
     )
     settings.cors_origins = "http://127.0.0.1:4174"
     settings.cors_origin_regex = None
+    settings.google_client_id = settings.google_client_secret = None
+    settings.google_redirect_uri = settings.google_token_key = None
     settings.jev_api_key = None
     settings.openrouter_api_key = None
     settings.openai_api_key = None
     settings.subq_api_key = None
+    os.environ.update(
+        TIMEBOX_OAUTH_ISSUER=f"http://127.0.0.1:{API_PORT}",
+        TIMEBOX_MCP_PUBLIC_URL="http://127.0.0.1:8765/mcp",
+        TIMEBOX_MCP_CONSENT_URL="http://127.0.0.1:4174/",
+        TIMEBOX_MCP_REDIRECT_URIS="",
+    )
     with disposable_database() as (admin, runtime):
         owner, provider = uuid4(), uuid4()
         with admin.begin() as connection:
@@ -66,7 +74,7 @@ def main():
             connection.execute(sa.insert(Invitation), [dict(row, issued_at=utc_now()) for row in rows])
         settings.database_url = runtime.url.render_as_string(hide_password=False)
         get_engine.cache_clear()
-        app = create_app()
+        app = create_app(review=True)
         web = subprocess.Popen(
             ["node_modules/.bin/vite", "--mode", "multi-user", "--host", "127.0.0.1", "--port", "4174"],
             cwd="../frontend",

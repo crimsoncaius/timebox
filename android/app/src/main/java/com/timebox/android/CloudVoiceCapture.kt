@@ -71,7 +71,7 @@ internal class SpeechWindow {
     }
 }
 
-internal class VoiceInput(context: Context) {
+internal class VoiceInput(context: Context, private val planner: AccountPlanner?) {
     private val app = context.applicationContext as TimeboxApplication
     private var cloud: CloudVoiceCapture? = null
     private var nativeRetry = false
@@ -81,13 +81,16 @@ internal class VoiceInput(context: Context) {
 
     fun startCloud(screen: AssistantScreenContext?, onFinishing: () -> Unit, onPartial: (String) -> Unit,
                    onResult: (VoiceResult) -> Unit): Boolean {
-        val settings = app.voiceSettings
-        hints = app.voiceHints(settings, screen)
+        val settings = if (BuildConfig.MULTI_USER) {
+            check(planner != null && planner === app.accountPlanner.value && planner.lease.active)
+            planner.voiceSettings
+        } else app.voiceSettings
+        hints = app.voiceHints(settings, screen, planner)
         offline = app.getSystemService(ConnectivityManager::class.java).activeNetwork == null
         val retry = nativeRetry
         nativeRetry = false
         if (retry || offline || Build.VERSION.SDK_INT < 33 || !settings.cloudTranscription || !settings.canUploadVoice()) return false
-        val capture = CloudVoiceCapture(app, settings, hints)
+        val capture = CloudVoiceCapture(app, settings, hints, planner)
         cloud = capture
         capture.start(onFinishing, onPartial) { result ->
             nativeRetry = result.retryWithAndroid
@@ -112,14 +115,20 @@ internal class VoiceInput(context: Context) {
 }
 
 private class CloudVoiceCapture(private val app: TimeboxApplication, private val settings: AppSettings,
-                                private val hints: List<String>) {
+                                private val hints: List<String>, private val planner: AccountPlanner?) {
     @Volatile private var stopped = false
     private var job: Job? = null
 
     fun stop() { stopped = true }
     fun cancel() { job?.cancel() }
 
-    private suspend fun unchanged() = app.repository.settings.first().copy(darkTheme = settings.darkTheme) == settings
+    private suspend fun unchanged(): Boolean {
+        val current = if (BuildConfig.MULTI_USER) {
+            if (planner == null || planner !== app.accountPlanner.value || !planner.lease.active) return false
+            planner.voiceSettings
+        } else app.repository.settings.first()
+        return current.copy(darkTheme = settings.darkTheme) == settings
+    }
 
     @RequiresApi(33)
     fun start(onFinishing: () -> Unit, onPartial: (String) -> Unit, onResult: (VoiceResult) -> Unit) {
@@ -136,7 +145,7 @@ private class CloudVoiceCapture(private val app: TimeboxApplication, private val
                         window.full -> VoiceResult(error = "Recording reached 30 seconds. Try a shorter request.")
                         !window.heardSpeech -> VoiceResult(error = "No speech heard. Try again.")
                         else -> transcribeRecording(::unchanged, backup::await) {
-                            HttpAssistantTransport(settings).transcribe(pcm, hints)
+                            HttpAssistantTransport(settings, accountClient = planner?.lease?.client).transcribe(pcm, hints)
                         }
                     }
                 } finally { backup.close() }

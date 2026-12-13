@@ -2,6 +2,7 @@
 
 import argparse
 import os
+import re
 import time
 from datetime import date, datetime
 from pathlib import Path
@@ -14,7 +15,9 @@ import httpx
 import planning_tools
 import routine_tools
 import tracking_tools
+from account_oauth import AccountVerifier, LocalAuthorization, secure_url
 from dotenv import load_dotenv
+from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.auth.provider import AccessToken
 from mcp.server.auth.settings import AuthSettings
 from mcp.server.fastmcp import FastMCP
@@ -86,9 +89,8 @@ class OwnerTokenVerifier:
         )
 
 
-def hosted_options():
-    resource = https_url("TIMEBOX_MCP_PUBLIC_URL")
-    issuer = https_url("TIMEBOX_OAUTH_ISSUER")
+def hosted_options(verifier):
+    resource, issuer = verifier.resource, verifier.issuer
     public = urlsplit(resource)
     if public.path != "/mcp":
         raise ValueError("TIMEBOX_MCP_PUBLIC_URL must end in /mcp at the domain root.")
@@ -99,9 +101,9 @@ def hosted_options():
             required_scopes=[SCOPE],
             validate_token_resource=True,
         ),
-        "token_verifier": OwnerTokenVerifier(issuer, resource),
+        "token_verifier": verifier,
         "transport_security": TransportSecuritySettings(
-            allowed_hosts=[public.netloc], allowed_origins=[f"https://{public.netloc}"]
+            allowed_hosts=[public.netloc], allowed_origins=[f"{public.scheme}://{public.netloc}"]
         ),
     }
 
@@ -183,15 +185,46 @@ def task_details(task):
     }
 
 
-def create_server(*, port=8765, hosted=False):
+def create_server(*, port=8765, hosted=False, local_http=False, planner_app=None):
     base_url = os.environ.get("TIMEBOX_API_URL", "http://127.0.0.1:8000")
-    api_key = os.environ.get("TIMEBOX_API_KEY")
     headers = {"X-Timebox-Protocol": "activity-online-v1", "X-Timebox-Source": "mcp"}
-    if api_key:
-        headers["X-API-Key"] = api_key
-    options = hosted_options() if hosted else {}
+    mode = os.getenv("TIMEBOX_MCP_MODE", "accounts")
+    options = {}
+    local = None
+    transport = {}
+    if planner_app is not None:
+        if not hosted or mode != "accounts" or not getattr(planner_app.state, "mcp_enabled", False):
+            raise ValueError("Shared hosting requires account OAuth.")
+        base_url = https_url("TIMEBOX_OAUTH_ISSUER")
+        if https_url("TIMEBOX_MCP_PUBLIC_URL") != base_url + "/mcp":
+            raise ValueError("Shared hosting requires /mcp at the API origin.")
+        transport = {"transport": httpx.ASGITransport(app=planner_app, raise_app_exceptions=False)}
+    if mode == "legacy":
+        if api_key := os.environ.get("TIMEBOX_API_KEY"):
+            headers["X-API-Key"] = api_key
+        if hosted:
+            options = hosted_options(OwnerTokenVerifier(https_url("TIMEBOX_OAUTH_ISSUER"), https_url("TIMEBOX_MCP_PUBLIC_URL")))
+    elif mode == "benchmark":
+        if hosted or not local_http or not re.fullmatch(r"http://127\.0\.0\.1:[0-9]+", base_url):
+            raise ValueError("Benchmark credentials require local HTTP and a loopback backend.")
+        headers["Authorization"] = "Bearer " + required("TIMEBOX_MCP_BENCHMARK_TOKEN")
+    elif mode == "accounts":
+        base_url = secure_url(base_url)
+        resource = f"http://127.0.0.1:{port}/mcp"
+        if hosted:
+            resource = https_url("TIMEBOX_MCP_PUBLIC_URL")
+        elif not local_http:
+            resource = os.getenv("TIMEBOX_MCP_PUBLIC_URL", resource)
+        verifier = AccountVerifier(os.getenv("TIMEBOX_OAUTH_ISSUER", base_url), resource, **transport)
+        if hosted or local_http:
+            options = hosted_options(verifier)
+        else:
+            local = LocalAuthorization(verifier)
+    else:
+        raise ValueError("Unknown TIMEBOX_MCP_MODE.")
     server = FastMCP(
         "Timebox",
+        log_level="WARNING",
         host="127.0.0.1",
         port=port,
         stateless_http=True,
@@ -224,7 +257,20 @@ def create_server(*, port=8765, hosted=False):
     async def request(method, path, *, params=None, **kwargs):
         query = {k: str(v) for k, v in (params or {}).items() if v is not None}
         try:
-            async with httpx.AsyncClient(base_url=base_url, headers=headers, timeout=15) as client:
+            request_headers = headers
+            if mode == "accounts":
+                grant = await local.access() if local else get_access_token()
+                if not grant or SCOPE not in grant.scopes:
+                    raise ValueError("Connect your Timebox account first.")
+                preview = method == "POST" and (path == "/recurring-templates/preview" or path.endswith("/merge-preview"))
+                if method != "GET" and not preview and "timebox.write" not in grant.scopes:
+                    raise ValueError("Read-only Timebox grant. Reconnect and explicitly allow writes.")
+                request_headers = {**headers, "Authorization": "Bearer " + grant.token}
+                if path == "/health":
+                    path = "/planner/health"
+                elif path == "/activity/commands":
+                    path = "/mcp/activity/commands"
+            async with httpx.AsyncClient(base_url=base_url, headers=request_headers, timeout=15, **transport) as client:
                 response = await client.request(method, path, params=query, **kwargs)
         except httpx.RequestError:
             message = "Timebox could not be reached."
@@ -350,7 +396,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     load_dotenv(Path.home() / ".config" / "timebox" / "mcp.env", interpolate=False)
     try:
-        server = create_server(port=args.port, hosted=args.transport == "hosted-http")
+        server = create_server(port=args.port, hosted=args.transport == "hosted-http", local_http=args.transport == "local-http")
     except ValueError as exc:
         parser.error(str(exc))
     server.run(transport="stdio" if args.transport == "stdio" else "streamable-http")

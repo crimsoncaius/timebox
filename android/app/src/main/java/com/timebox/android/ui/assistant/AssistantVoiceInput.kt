@@ -8,6 +8,8 @@ import android.os.Handler
 import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.SpeechRecognizer
+import com.timebox.android.AccountPlanner
+import com.timebox.android.ui.LocalAccountPlanner
 import com.timebox.android.VoiceInput
 import com.timebox.android.VoiceResult
 import com.timebox.android.nativeVoice
@@ -41,7 +43,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.timebox.android.ui.theme.TimeboxTheme
 
-internal class AssistantSpeech(private val context: Context) {
+internal class AssistantSpeech(private val context: Context, planner: AccountPlanner?) {
     var listening by mutableStateOf(false)
         private set
     var finishing by mutableStateOf(false)
@@ -52,7 +54,7 @@ internal class AssistantSpeech(private val context: Context) {
         private set
 
     private var recognizer: SpeechRecognizer? = null
-    private val input = VoiceInput(context)
+    private val input = VoiceInput(context, planner)
     private val handler = Handler(Looper.getMainLooper())
     private val timeout = Runnable { fail("Voice input did not finish. Try again.") }
 
@@ -143,7 +145,8 @@ internal class AssistantSpeech(private val context: Context) {
 internal fun rememberAssistantSpeech(busy: Boolean): AssistantSpeech {
     val context = LocalContext.current.applicationContext
     val owner = LocalLifecycleOwner.current
-    val speech = remember(context) { AssistantSpeech(context) }
+    val planner = LocalAccountPlanner.current
+    val speech = remember(context, planner) { AssistantSpeech(context, planner) }
     DisposableEffect(speech, owner) {
         val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_STOP) speech.cancel() }
         owner.lifecycle.addObserver(observer)

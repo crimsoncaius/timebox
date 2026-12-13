@@ -29,7 +29,11 @@ class GoogleMoveRejected(GoogleUnavailable):
 
 
 def configured(settings):
-    return all((settings.api_key, settings.google_client_id, settings.google_client_secret,
+    return bool(settings.api_key) and oauth_configured(settings)
+
+
+def oauth_configured(settings):
+    return all((settings.google_client_id, settings.google_client_secret,
                 settings.google_redirect_uri, settings.google_token_key))
 
 
@@ -44,8 +48,10 @@ def unseal(settings, value):
         raise GoogleUnavailable("Google credentials cannot be read. Restore the encryption key or reconnect Google Calendar.") from exc
 
 
-def authorize(settings, now, *, moves=False):
+def authorize(settings, now, *, moves=False, owner=None):
     nonce, verifier = secrets.token_urlsafe(32), secrets.token_urlsafe(64)
+    if owner is not None:
+        nonce = seal(settings, {"calendar_owner": str(owner), "nonce": nonce})
     import base64
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
     url = "https://accounts.google.com/o/oauth2/v2/auth?" + urlencode(dict(

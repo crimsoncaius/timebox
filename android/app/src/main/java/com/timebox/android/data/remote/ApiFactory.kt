@@ -33,6 +33,7 @@ object ApiFactory {
     }
 
     fun create(baseUrl: String, apiKeyProvider: () -> String): TimeboxApi {
+        check(!BuildConfig.MULTI_USER) { "Signed-in planners require an active account session." }
         val logging = HttpLoggingInterceptor().apply {
             level = if (BuildConfig.DEBUG) {
                 HttpLoggingInterceptor.Level.BASIC

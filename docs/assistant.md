@@ -39,7 +39,7 @@ message. A lost acknowledgement can be repeated without regenerating an answer.
 
 ## Ambient and Internal Agents
 
-Apply migration `050_ambient_turns` before updating Android. Downgrade is blocked
+Apply migration `052_ambient_turns` before updating Android. Downgrade is blocked
 while Ambient conversations exist so they cannot appear in Internal history.
 The side AI button and dock microphone share one **Ambient Agent** conversation
 across Day, Battle Plan, Habits, Calendar (Chronicle), Trends, Time Goals,

@@ -25,12 +25,13 @@ import java.time.format.DateTimeFormatter
 fun QuickFailureReview(controller: AssistantController, history: Boolean, onOpenDay: (LocalDate) -> Unit) {
     val context = LocalContext.current
     val app = context.applicationContext as TimeboxApplication
-    val recovery = app.quickTracking
+    val recovery = com.timebox.android.ui.LocalAccountPlanner.current?.quickTracking ?: app.quickTracking
+    val repository = com.timebox.android.ui.plannerActivityRepository()
     val local by recovery.failures.collectAsState()
     val endpoint by recovery.endpoint.collectAsState()
     val capture by recovery.state.collectAsState()
     val preview by recovery.preview.collectAsState()
-    val activity by app.activityRepository.state.collectAsState()
+    val activity by repository.state.collectAsState()
     val scope = rememberCoroutineScope()
     var remote by remember(endpoint, history) { mutableStateOf<List<JsonObject>>(emptyList()) }
     var error by remember(endpoint, history) { mutableStateOf<String?>(null) }
@@ -77,7 +78,7 @@ fun QuickFailureReview(controller: AssistantController, history: Boolean, onOpen
                 Text(record.reason, style = TimeboxTheme.type.body)
                 if (!owned) Text("Retry requires the originating phone and original server.", style = TimeboxTheme.type.bodySmall)
                 if (record.status == "uncertain") Text("Waiting to check recording. Reconnect this phone before retrying.", style = TimeboxTheme.type.bodySmall)
-                val expired = record.expired(now = app.activityRepository.now(), timezone = zone.id, windowSeconds = retryWindow)
+                val expired = record.expired(now = repository.now(), timezone = zone.id, windowSeconds = retryWindow)
                 if (expired && record.command != null && record.status == "failed") Text("Too old to retry safely. Correct the activity in Day.", style = TimeboxTheme.type.bodySmall)
                 if (record.history.isNotEmpty()) {
                     var expanded by remember(record.id) { mutableStateOf(false) }
@@ -87,7 +88,7 @@ fun QuickFailureReview(controller: AssistantController, history: Boolean, onOpen
                 if (!history && owned && record.status == "failed") {
                     Row {
                         if (record.retryable && !expired) TextButton(enabled = !capture.busy, onClick = { recovery.retry(record.id) }) { Text("Retry command") }
-                        if (record.requestIds.none(app.activityRepository::hasQuickOperation)) TextButton(enabled = !capture.busy, onClick = {
+                        if (record.requestIds.none(repository::hasQuickOperation)) TextButton(enabled = !capture.busy, onClick = {
                             try {
                                 recovery.speakAgain(record.id)
                                 context.startActivity(Intent(context, QuickTrackingActivity::class.java).putExtra("source", "app"))

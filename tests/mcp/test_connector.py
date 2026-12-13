@@ -22,6 +22,7 @@ ISSUER = "https://identity.example.test/realm"
 class HostedConnectorTests(unittest.TestCase):
     def setUp(self):
         environment = {
+            "TIMEBOX_MCP_MODE": "legacy",
             "TIMEBOX_MCP_PUBLIC_URL": PUBLIC,
             "TIMEBOX_OAUTH_ISSUER": ISSUER,
             "TIMEBOX_OAUTH_INTROSPECTION_URL": ISSUER + "/introspect",

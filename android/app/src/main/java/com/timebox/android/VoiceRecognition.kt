@@ -1,6 +1,5 @@
 package com.timebox.android
 
-import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
@@ -16,16 +15,18 @@ private const val maxResults = 5
 private val appTerms = listOf("Timebox", "Ask Timebox", "Battle Plan", "Chronicle", "Quick Tracking", "Ready to Plan", "Task Types", "Time Goals")
 
 internal fun AppSettings.canUploadVoice(): Boolean {
-    if (BuildConfig.MULTI_USER || apiKey.isBlank()) return false
+    if (BuildConfig.MULTI_USER) {
+        if (accountPartition.isNullOrBlank() || apiKey.isNotBlank()) return false
+    } else if (accountPartition != null || apiKey.isBlank()) return false
     val url = try { ApiFactory.validatedBaseUrl(baseUrl).toHttpUrl() } catch (_: IllegalArgumentException) { return false }
     return url.isHttps || (BuildConfig.DEBUG && (url.host == "127.0.0.1" ||
         (url.host == "10.0.2.2" && Build.FINGERPRINT.startsWith("google/sdk_gphone"))))
 }
 
-internal fun Context.voiceHints(settings: AppSettings, screen: AssistantScreenContext?): List<String> {
-    val app = applicationContext as TimeboxApplication
-    if (Build.VERSION.SDK_INT < 33 || BuildConfig.MULTI_USER || !settings.personalSpeechHints) return appTerms
-    return personalVoiceHints(app.activityRepository.state.value.snapshot, screen)
+internal fun TimeboxApplication.voiceHints(settings: AppSettings, screen: AssistantScreenContext?, planner: AccountPlanner?): List<String> {
+    if (Build.VERSION.SDK_INT < 33 || !settings.personalSpeechHints) return appTerms
+    val activities = if (BuildConfig.MULTI_USER) requireNotNull(planner).activityRepository else activityRepository
+    return personalVoiceHints(activities.state.value.snapshot, screen)
 }
 
 internal fun personalVoiceHints(snapshot: ActivitySnapshotDto?, screen: AssistantScreenContext?): List<String> = sequence {

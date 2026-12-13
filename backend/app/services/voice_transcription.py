@@ -2,12 +2,16 @@ import asyncio
 import base64
 import io
 import wave
+from uuid import UUID
 
 import httpx
 from fastapi import HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.core.config import get_settings
+from app.db.session import get_engine
+from app.services.account_context import current_owner
+from app.services.accounts import bind_planner
 
 SAMPLE_RATE = 16_000
 MAX_BYTES = SAMPLE_RATE * 2 * 30
@@ -38,9 +42,15 @@ class Recording(BaseModel):
         return base64.b64encode(buffer.getvalue()).decode("ascii")
 
 
+def check_voice_owner(owner: UUID) -> None:
+    with get_engine().connect() as connection:
+        bind_planner(connection, owner)
+
+
 async def transcribe(request: Request) -> dict[str, str]:
     settings = get_settings()
-    if not settings.api_key or not settings.openrouter_api_key:
+    owner = current_owner.get()
+    if not settings.openrouter_api_key or (owner is None and not settings.api_key):
         raise HTTPException(503, "Cloud transcription is not configured.")
     body = bytearray()
     async for chunk in request.stream():
@@ -56,6 +66,8 @@ async def transcribe(request: Request) -> dict[str, str]:
         "model": MODEL, "language": "en", "input_audio": {"data": audio, "format": "wav"},
         "provider": {"data_collection": "deny"}, "keyterms": recording.hints,
     }
+    if owner is not None:
+        await asyncio.to_thread(check_voice_owner, owner)
     try:
         async with asyncio.timeout(8), httpx.AsyncClient() as client:
             response = await client.post("https://openrouter.ai/api/v1/audio/transcriptions", json=payload,
@@ -67,4 +79,6 @@ async def transcribe(request: Request) -> dict[str, str]:
     text = result.get("text") if isinstance(result, dict) else None
     if not isinstance(text, str) or not 0 < len(text.strip()) <= 4000:
         raise HTTPException(502, "No usable transcript.")
+    if owner is not None:
+        await asyncio.to_thread(check_voice_owner, owner)
     return {"text": text.strip()}

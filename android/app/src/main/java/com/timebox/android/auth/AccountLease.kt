@@ -50,7 +50,7 @@ internal class AccountLease(
     }
 
     private fun authenticate(chain: Interceptor.Chain): Response {
-        val request = chain.request()
+        val request = chain.request().newBuilder().removeHeader("X-API-Key").build()
         val call = chain.call()
         verifyOrigin(request.url)
         val initial = getBearer(call)
@@ -84,7 +84,7 @@ internal class AccountLease(
     }
 
     private fun validate(call: Call, response: Response): Response {
-        if (response.code == 403) denied(this)
+        if (response.code == 401 || response.code == 403) denied(this)
         if (active && !call.isCanceled()) return response
         response.close()
         throw closedAccountLease()

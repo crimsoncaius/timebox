@@ -26,7 +26,7 @@ fun DomainProposalSlot(controller: AssistantController, exchange: AssistantExcha
     val proposal = exchange.domainProposal ?: return
     val states by controller.domainProposals.states.collectAsState()
     val assistantState by controller.state.collectAsState()
-    val readOnly = (exchange.historicalDomain && proposal.appliesOnDevice) || assistantState.historyClosed
+    val readOnly = ((exchange.historicalDomain || com.timebox.android.BuildConfig.MULTI_USER) && proposal.appliesOnDevice) || assistantState.historyClosed
     val app = LocalContext.current.applicationContext as TimeboxApplication
     val device = remember(app) { AndroidDeviceSettings(app) }
     DomainProposalCard(proposal, states[proposal.id] ?: DomainProposalState(DomainProposalStatus.Dismissed),

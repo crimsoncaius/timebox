@@ -27,6 +27,7 @@ from app.models.task_type import TaskType
 from app.models.time_goal import TimeGoal
 from app.schemas.time_goal import TimeGoalCreate
 from app.services import activity_service, time_goals
+from app.services.assistant_db import assistant_session
 from app.services.assistant_domain_reads import OUTCOMES, PLANNED_BLOCK_LEADS, DeviceSettings, SettingName
 from app.services.assistant_limits import DOMAIN_PROPOSAL_SECONDS, MAX_HABIT_CHANGES, TASK_ADMISSION_SECONDS
 from app.services.assistant_task_intents import DateIntent, resolve_date
@@ -482,7 +483,7 @@ APPLY = {"habit_ticks": apply_habit_ticks, "time_goal": apply_time_goal, "settin
 def propose(kind, args, conversation_id, run_id, anchor, *, device=None, now=None):
     """Validate against current state and save an immutable pending proposal."""
     now = now or utc_now()
-    with admission(get_engine()) as connection, Session(bind=connection, autoflush=False, expire_on_commit=False) as db:
+    with admission(get_engine()) as connection, assistant_session(connection, autoflush=False, expire_on_commit=False) as db:
         if kind == "habit_ticks":
             applier, (review, guards) = "server", propose_habit_ticks(db, args, anchor, now)
         elif kind == "time_goal":
@@ -497,7 +498,7 @@ def propose(kind, args, conversation_id, run_id, anchor, *, device=None, now=Non
 
 
 def validate_event(data, conversation_id, run_id):
-    with Session(get_engine()) as db:
+    with assistant_session(get_engine()) as db:
         row = db.get(AssistantDomainProposal, data.get("proposal_id"))
         if row is None or row.conversation_id != conversation_id or row.run_id != run_id or public(row) != data:
             raise RuntimeError("Invalid domain proposal")
@@ -505,41 +506,39 @@ def validate_event(data, conversation_id, run_id):
 
 
 def get(proposal_id):
-    with Session(get_engine()) as db:
+    with assistant_session(get_engine()) as db:
         row = db.get(AssistantDomainProposal, proposal_id)
         if row is None:
             raise Refused("missing", "Proposal not found.", 404)
         return public(row)
 
 
-def _decide(connection, proposal_id, status, receipt=None, now=None):
-    connection.execute(update(AssistantDomainProposal).where(AssistantDomainProposal.id == proposal_id,
-                                                             AssistantDomainProposal.status == "pending")
-                       .values(status=status, receipt=receipt, decided_at=now or utc_now()))
-    connection.commit()
+def _decide(db, proposal_id, status, receipt=None, now=None):
+    db.execute(update(AssistantDomainProposal).where(AssistantDomainProposal.id == proposal_id,
+                                                     AssistantDomainProposal.status == "pending")
+               .values(status=status, receipt=receipt, decided_at=now or utc_now()))
+    db.commit()
 
 
 def dismiss(proposal_id):
     with admission(get_engine(), exclusive=True, timeout=TASK_ADMISSION_SECONDS) as connection:
-        with Session(bind=connection) as db:
+        with assistant_session(connection) as db:
             if db.get(AssistantDomainProposal, proposal_id) is None:
                 raise Refused("missing", "Proposal not found.", 404)
-        connection.rollback()
-        _decide(connection, proposal_id, "dismissed")
+            _decide(db, proposal_id, "dismissed")
     return get(proposal_id)
 
 
 def confirm(proposal_id, *, now=None):
     """Apply a pending server proposal once; repeating returns the saved outcome."""
     now = now or utc_now()
-    with admission(get_engine(), exclusive=True, timeout=TASK_ADMISSION_SECONDS) as connection:
-        with Session(bind=connection, autoflush=False, expire_on_commit=False) as db:
-            row = db.get(AssistantDomainProposal, proposal_id)
-            if row is None:
-                raise Refused("missing", "Proposal not found.", 404)
-            attempt = db.scalar(select(AssistantAttempt.status).where(AssistantAttempt.run_id == row.run_id))
-            snapshot = public(row)
-        connection.rollback()
+    with (admission(get_engine(), exclusive=True, timeout=TASK_ADMISSION_SECONDS) as connection,
+          assistant_session(connection, autoflush=False) as outer):
+        row = outer.get(AssistantDomainProposal, proposal_id)
+        if row is None:
+            raise Refused("missing", "Proposal not found.", 404)
+        attempt = outer.scalar(select(AssistantAttempt.status).where(AssistantAttempt.run_id == row.run_id))
+        snapshot = public(row)
         if row.status == "applied":
             return snapshot
         if row.status in TERMINAL:
@@ -549,35 +548,30 @@ def confirm(proposal_id, *, now=None):
         if attempt != "completed":
             raise Refused("pending", "The response that proposed this did not finish. Ask the Assistant again.")
         if as_utc(row.expires_at) <= now:
-            _decide(connection, proposal_id, "expired", now=now)
+            _decide(outer, proposal_id, "expired", now=now)
             raise Refused("expired", "This proposal expired. Ask the Assistant again.")
         try:
-            # The claim begins the outer transaction; service commits only release savepoints.
-            claimed = connection.execute(update(AssistantDomainProposal).where(
+            claimed = outer.execute(update(AssistantDomainProposal).where(
                 AssistantDomainProposal.id == proposal_id, AssistantDomainProposal.status == "pending")
                 .values(status="applying")).rowcount
             if claimed != 1:
-                connection.rollback()
                 return snapshot
-            with Session(bind=connection, join_transaction_mode="create_savepoint", autoflush=False,
+            with Session(bind=outer.connection(), join_transaction_mode="create_savepoint", autoflush=False,
                          expire_on_commit=False) as db:
                 fresh = db.get(AssistantDomainProposal, proposal_id)
                 with assistant_group(db):
                     result = APPLY[fresh.kind](db, fresh, now)
                 db.commit()
             receipt = {"outcome": "applied", "committed_at": now.isoformat(), **result}
-            connection.execute(update(AssistantDomainProposal).where(AssistantDomainProposal.id == proposal_id)
-                               .values(status="applied", receipt=receipt, decided_at=now))
-            connection.commit()
+            outer.execute(update(AssistantDomainProposal).where(AssistantDomainProposal.id == proposal_id)
+                          .values(status="applied", receipt=receipt, decided_at=now))
+            outer.commit()
         except Stale as error:
-            connection.rollback()
-            _decide(connection, proposal_id, "stale", {"outcome": "stale", "message": str(error)}, now)
+            outer.rollback()
+            _decide(outer, proposal_id, "stale", {"outcome": "stale", "message": str(error)}, now)
             raise Refused("stale", f"{error} Nothing was changed; ask the Assistant again.") from None
         except (ValueError, OverflowError) as error:
-            connection.rollback()
-            _decide(connection, proposal_id, "rejected", {"outcome": "rejected", "message": str(error)}, now)
+            outer.rollback()
+            _decide(outer, proposal_id, "rejected", {"outcome": "rejected", "message": str(error)}, now)
             raise Refused("rejected", f"{error} Nothing was changed.", 422) from None
-        except BaseException:
-            connection.rollback()
-            raise
     return get(proposal_id)

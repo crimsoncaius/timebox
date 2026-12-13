@@ -6,10 +6,12 @@ export type AccountSession = {
   timezone: string
   signal: AbortSignal
   accessToken: () => string
+  recheck: () => void
+  reauthenticate: () => Promise<void>
   signOut: () => Promise<void>
 }
 
-type State = 'checking' | 'signed-out' | 'failed' | 'invalid' | 'refused' | 'unavailable' | AccountSession
+type State = 'checking' | 'signed-out' | 'failed' | 'invalid' | 'refused' | 'unavailable' | 'recoverable' | 'recovery-failed' | AccountSession
 
 export function createStagingAuth(supabaseUrl: string, publishableKey: string) {
   const callback = new URL(location.href)
@@ -17,12 +19,21 @@ export function createStagingAuth(supabaseUrl: string, publishableKey: string) {
   const failed = callback.searchParams.has('error') || callback.searchParams.has('error_code') ||
     /[&#](error|access_token|refresh_token)=/.test(callback.hash)
   const code = callback.searchParams.get('code')
-  if (failed || code !== null) history.replaceState(null, '', redirectTo)
+  const storageKey = `timebox-staging:${supabaseUrl}`
+  const returnKey = `${storageKey}:return`
+  if (failed || code !== null) {
+    const destination = sessionStorage.getItem(returnKey)
+    sessionStorage.removeItem(returnKey)
+    const clean = new URL(destination === '/settings' ? '/settings' : '/', location.origin)
+    const requestId = destination?.startsWith('mcp:') ? destination.slice(4) : callback.searchParams.get('mcp')
+    if (requestId) clean.searchParams.set('mcp', requestId)
+    history.replaceState(null, '', clean)
+  }
 
   const { auth } = createClient(supabaseUrl, publishableKey, {
     auth: {
       flowType: 'pkce', detectSessionInUrl: false, persistSession: true, autoRefreshToken: true,
-      storageKey: `timebox-staging:${supabaseUrl}`,
+      storageKey,
     },
   })
   let state: State = 'checking'
@@ -59,20 +70,26 @@ export function createStagingAuth(supabaseUrl: string, publishableKey: string) {
     reset('checking')
     try {
       const { error } = await auth.signOut({ scope: 'local' })
-      publish(error ? 'failed' : 'signed-out')
+      if (error) throw error
+      publish('signed-out')
     } catch {
+      localStorage.removeItem(storageKey)
       publish('failed')
     } finally {
       leaving = false
     }
   }
 
-  async function signIn() {
+  async function signIn(reauthenticate = false) {
     if (session) await signOut()
     if (disposed || session) return
     if (!crypto.subtle) return publish('failed')
     publish('checking')
     try {
+      const requestId = new URL(location.href).searchParams.get('mcp')
+      if (requestId) sessionStorage.setItem(returnKey, `mcp:${requestId}`)
+      else if (reauthenticate && location.pathname === '/settings') sessionStorage.setItem(returnKey, '/settings')
+      else sessionStorage.removeItem(returnKey)
       const { error } = await auth.signInWithOAuth({
         provider: 'google', options: { redirectTo, queryParams: { prompt: 'select_account' } },
       })
@@ -82,26 +99,38 @@ export function createStagingAuth(supabaseUrl: string, publishableKey: string) {
     }
   }
 
-  async function verify(current: Session) {
+  async function verify(current: Session, recover = false) {
     request?.abort()
     request = new AbortController()
     const { signal } = request
     if (!lifetime) publish('checking')
     try {
-      const response = await fetch(`${import.meta.env.VITE_API_BASE_URL || '/api'}/auth/session`, {
+      const prefix = import.meta.env.VITE_API_BASE_URL || '/api'
+      const authorization = `Bearer ${current.access_token}`
+      if (recover) {
+        const result = await fetch(`${prefix}/account/recover`, {
+          method: 'POST', headers: { Authorization: authorization }, redirect: 'error',
+          signal: AbortSignal.any([signal, AbortSignal.timeout(12_000)]),
+        })
+        if (signal.aborted) return
+        if (!result.ok) return reset([401, 428].includes(result.status) ? 'invalid' : 'recovery-failed')
+      }
+      const response = await fetch(`${prefix}/auth/session`, {
         method: 'POST',
-        headers: { Authorization: `Bearer ${current.access_token}`, 'Content-Type': 'application/json' },
+        headers: { Authorization: authorization, 'Content-Type': 'application/json' },
         body: JSON.stringify({ timezone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
         signal: AbortSignal.any([signal, AbortSignal.timeout(12_000)]),
         redirect: 'error',
       })
       if (signal.aborted) return
-      if (response.status === 403) return reset('refused')
+      if (response.status === 403) {
+        const body = await response.json().catch(() => null)
+        if (!signal.aborted) reset(body?.detail === 'Account pending deletion' ? 'recoverable' : lifetime ? 'invalid' : 'refused')
+        return
+      }
+      if (response.status === 428) return reset('invalid')
       if (response.status === 401) {
         if (refreshing) return reset('invalid')
-        lifetime?.abort()
-        lifetime = undefined
-        publish('checking')
         refreshing = true
         const { error, data } = await auth.refreshSession()
         if (session === current && refreshing) {
@@ -131,12 +160,20 @@ export function createStagingAuth(supabaseUrl: string, publishableKey: string) {
           accountSignal.throwIfAborted()
           return verifiedToken
         },
+        recheck() {
+          if (!accountSignal.aborted && !request && session?.access_token === verifiedToken && !refreshing) void verify(session)
+        },
+        async reauthenticate() {
+          if (!accountSignal.aborted) await signIn(true)
+        },
         async signOut() {
           if (!accountSignal.aborted) await signOut()
         },
       })
     } catch {
       if (!signal.aborted) reset('unavailable')
+    } finally {
+      if (request?.signal === signal) request = undefined
     }
   }
 
@@ -181,7 +218,8 @@ export function createStagingAuth(supabaseUrl: string, publishableKey: string) {
       listeners.clear()
       return auth.dispose()
     },
-    signIn, signOut,
+    signIn: () => signIn(), signOut,
+    recover: () => session && (state === 'recoverable' || state === 'recovery-failed') && verify(session, true),
     retry: () => session && verify(session),
   }
 }

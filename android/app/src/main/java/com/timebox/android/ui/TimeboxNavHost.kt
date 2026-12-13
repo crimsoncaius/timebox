@@ -153,7 +153,7 @@ internal fun TimeboxNavHost(dependencies: TimeboxNavigationDependencies, startDe
         recurringDetailRoute(dependencies)
         editRecurringRoute(dependencies)
         typesRoute(dependencies)
-        if (!BuildConfig.MULTI_USER) assistantRoute(dependencies)
+        assistantRoute(dependencies)
         reviewRoute(dependencies, AppRoutes.Review)
         reviewRoute(dependencies, AppRoutes.TaskChangeHistoryPattern,
             listOf(navArgument(AppRoutes.TaskIdArg) { type = NavType.IntType }))
@@ -168,7 +168,7 @@ private fun NavGraphBuilder.reviewRoute(dependencies: TimeboxNavigationDependenc
         val application = LocalContext.current.applicationContext as TimeboxApplication
         val openQueue by entry.savedStateHandle.getStateFlow(AppRoutes.OpenReviewQueue, false).collectAsState()
         AssistantReviewScreen(
-            controller = if (BuildConfig.MULTI_USER) null else application.assistant,
+            controller = LocalAccountPlanner.current?.assistant ?: application.assistant,
             onOpenDay = { dependencies.navController.navigate(AppRoutes.day(it)) },
             modifier = Modifier.fillMaxSize(),
             taskId = entry.arguments?.getInt(AppRoutes.TaskIdArg)?.takeIf { it > 0 },

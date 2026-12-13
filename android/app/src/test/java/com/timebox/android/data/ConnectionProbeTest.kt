@@ -10,6 +10,12 @@ import org.junit.Test
 
 class ConnectionProbeTest {
     @Test fun probeChecksEnteredAddressAndKeyWithoutMutatingConfiguredConnection() = runBlocking {
+        if (com.timebox.android.BuildConfig.MULTI_USER) {
+            assertThrows(IllegalStateException::class.java) {
+                com.timebox.android.data.remote.ApiFactory.create("http://127.0.0.1/") { "test-key" }
+            }
+            return@runBlocking
+        }
         val server = ServerSocket(0, 2, java.net.InetAddress.getByName("127.0.0.1"))
         var receivedKey: String? = null
         val responder = thread(isDaemon = true) {

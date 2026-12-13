@@ -15,7 +15,7 @@ from zoneinfo import ZoneInfo
 
 from langchain_core.tools import tool
 from pydantic import Field, StringConstraints
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm import joinedload
 
 from app.core.config import get_settings
 from app.core.time import as_utc, utc_now
@@ -23,6 +23,7 @@ from app.db.session import get_engine
 from app.models.battle_plan import Task
 from app.models.time_block import TimeBlock
 from app.services import actual_block_service, chronicle_service, time_goals
+from app.services.assistant_db import assistant_session
 from app.services.assistant_domain_reads import goal_summary, resolve_week
 from app.services.assistant_domain_tools import current_context
 from app.services.assistant_task_intents import TimeIntent, resolve_time
@@ -165,7 +166,7 @@ def _recording_overlap(db, args, settings, now, *, sent_at, sent_zone):
 
 
 def _read(function, args, **kwargs):
-    with Session(get_engine(), autoflush=False) as db:
+    with assistant_session(get_engine(), autoflush=False) as db:
         settings = reporting_settings(db, get_settings())
         try:
             return function(db, args, settings, utc_now(), **kwargs)

@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import select
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm import joinedload
 
 from app.core.config import get_settings
 from app.core.time import today_in_tz, utc_now
@@ -20,6 +20,7 @@ from app.db.activity_admission import admission
 from app.db.session import get_engine
 from app.models.time_goal import TimeGoal
 from app.services import time_goals
+from app.services.assistant_db import assistant_session
 from app.services.recurrence import habits
 from app.services.reporting import reporting_settings
 
@@ -122,7 +123,7 @@ def read_habits(args: ReadHabitsArgs) -> dict:
     week = resolve_week(args.week, today)
     if week > today + dt.timedelta(days=6 - today.weekday()):
         return {"error": "Choose this week or an earlier week."}
-    with admission(get_engine()) as connection, Session(bind=connection, autoflush=False) as db:
+    with admission(get_engine()) as connection, assistant_session(connection, autoflush=False) as db:
         result = habits.read_week(db, week, settings, today=today)
         db.commit()
     return {
@@ -143,7 +144,7 @@ def read_habits(args: ReadHabitsArgs) -> dict:
 
 
 def reporting_settings_now():
-    with Session(get_engine(), autoflush=False) as db:
+    with assistant_session(get_engine(), autoflush=False) as db:
         return reporting_settings(db, get_settings())
 
 
@@ -174,7 +175,7 @@ def read_time_goals(args: ReadTimeGoalsArgs) -> dict:
     settings, now = reporting_settings_now(), utc_now()
     today = now.astimezone(ZoneInfo(settings.app_timezone)).date()
     week = resolve_week(args.week, today)
-    with Session(get_engine(), autoflush=False) as db:
+    with assistant_session(get_engine(), autoflush=False) as db:
         try:
             result = time_goals.read_week(db, week, settings.app_timezone, now)
         except ValueError as error:

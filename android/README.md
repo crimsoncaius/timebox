@@ -13,7 +13,7 @@ both talk to the same FastAPI backend, and neither shares code with the other.
 | **Recurring** | Scheduled and quota-based templates with preview, create/edit, pause, resume, end, and delete flows. |
 | **Chronicle** | Month grid through the current reporting month; dates with Planned Blocks, Actual Blocks, or Task Completion show activity. Any cell opens that date in Day. |
 | **Types** | Slash-path task types grouped by root, with usage counts and delete. |
-| **Settings** | Day-window steppers, full-24h toggle, dark theme, and the server address / API key for this device. |
+| **Settings** | Account controls, reporting time zone, Calendar, Quick Tracking and dark theme. Only legacy debug has manual server settings. |
 
 The earlier Day Review screen has been removed. Reporting is expected to be redesigned,
 and the old screen may not return; the read-only day-summary endpoint remains available
@@ -47,6 +47,46 @@ Once the wrapper exists you can also build from PowerShell at the repository roo
 
 On macOS or Linux, set `JAVA_HOME` to JDK 17+ and run `./gradlew assembleDebug` from this directory.
 
+## Configured account builds (#343, #350, #353, #354, #358)
+
+To build against an isolated HTTPS deployment, supply all four `account` properties.
+From `android/` with JDK 17, replace these non-working example values with the
+staging API origin (including the final slash), 20-character Supabase project ref,
+**publishable** key and verified callback hostname:
+
+```sh
+./gradlew testDebugUnitTest assembleDebug -PreviewApplicationIdSuffix=.issue353 \
+  -PaccountApiBaseUrl=https://api.example.com/ \
+  -PaccountSupabaseProject=abcdefghijklmnopqrst \
+  -PaccountSupabasePublishableKey=sb_publishable_test \
+  -PaccountCallbackHost=app.example.com
+```
+
+Never put secrets, service-role credentials or shared API keys in a build.
+These settings apply to debug and release; the Gradle release variant is disabled
+without them. Do not mix them with emulator review endpoint overrides. Use the
+[APK review rules](../docs/agents/apk-distribution.md) for branch builds. The
+example uses the same package as the emulator-only Google review below; installing
+one replaces the other. Dev stays local and must never be distributed.
+
+Before testing the real browser round trip:
+
+1. Serve `https://<callback-host>/.well-known/assetlinks.json` with the App Link
+   association for the exact installed application ID (including any review suffix)
+   and signing certificate SHA-256. Never authorize a debug certificate on production.
+2. Allow `https://<callback-host>/callback/*` in the same Supabase project's
+   redirect list. Keep callback paths and query strings out of logs and analytics.
+3. Verify Android lists the host as verified for that package, then test an invited
+   staging identity. A matching one-time path and PKCE exchange are required; a
+   browser returning to a web page instead of the app is not a successful check.
+
+Planner, Calendar, Assistant and Quick Tracking use the active account's bearer,
+not the Supabase publishable key or a saved server key. Sign-out removes the
+credential and closes the account's in-memory state. Android Keystore protects
+the browser attempt and refresh credential. Encrypted drafts, pending operations
+and Quick Tracking failures are partitioned by deployment and account. The theme
+and Day visibility stay on the device; the reporting time zone belongs to the planner.
+
 ## Local accounts without Google (#353)
 
 Use **Timebox Dev** on an Android emulator to work on the planner without a
@@ -75,7 +115,7 @@ Use Timebox Review for the Google browser handoff and callback.
 
 ## Google sign-in review (#353)
 
-The ordinary app still uses the server and API key settings below. To test accounts, use
+To test Google login against a disposable local planner, use
 **Timebox Review** (`com.timebox.android.issue353`) on an assigned Android emulator.
 It installs beside the ordinary app. It cannot connect to a production planner.
 
@@ -86,15 +126,22 @@ It installs beside the ordinary app. It cannot connect to a production planner.
 2. In another terminal, also from `backend/`, run `.venv/bin/python -m scripts.build_review_android`
    with JDK 17 and the Android SDK configured. It reads the disposable project's
    publishable key through the Supabase CLI, runs the debug unit tests, builds the APK
-   and prints its path, size and SHA-256.
+   and prints its path, size and SHA-256. To test verified HTTPS App Links instead
+   of the custom scheme, set `ORG_GRADLE_PROJECT_reviewCallbackHost` to the bare
+   staging hostname for this command only. The host must serve the `.issue353`
+   debug certificate association at `/.well-known/assetlinks.json`. This changes
+   the callback only; the planner API remains on the emulator loopback alias.
 3. Follow the [T3 install and launch steps](../docs/agents/t3-devices.md#steps) with
    `com.timebox.android.issue353`. Launch with `--activity com.timebox.android.MainActivity`.
    Reinstalling retains any existing review session.
    The API is fixed at `http://10.0.2.2:18053/`, the emulator alias for the host.
 4. Select **Sign in with Google** and choose an invited test account in the browser.
    The [test provider](../scripts/auth-proof/android/README.md#configure-a-test-provider)
-   must allow `com.timebox.authproof://oauth/callback/*`. If the standalone proof is
-   installed too, choose **Timebox Review** for the callback.
+   must allow `https://<staging-host>/callback/*` for HTTPS review or
+   `com.timebox.authproof://oauth/callback/*` for the default build. For HTTPS,
+   confirm Android verified the host and opened **Timebox Review** directly.
+   For the custom scheme, choose **Timebox Review** if the standalone proof is
+   installed too.
 
 ### Check account isolation
 
@@ -107,17 +154,27 @@ It installs beside the ordinary app. It cannot connect to a production planner.
 - Rotate with unsaved text in a task field. Check the screen and text survive.
   If connectivity drops at token expiry, restore it and tap **Retry**. Check that
   the same account's editor reopens without losing the text.
-- Sign out in Settings. Relaunch and open `timebox://day` while signed out. Both
-  paths must show sign-in. Sign in as B. The theme should remain, but neither A's
-  task nor A's draft should appear. Sign back in as A to recover the draft.
+- Open Assistant and Quick Tracking, then sign out in Settings. Relaunch and check
+  that the planner and Quick Tracking tile require sign-in. Sign in as B. The theme
+  should remain, but A's tasks, drafts, Calendar events, Assistant thread and Quick
+  Tracking failures should not appear. Sign back in as A to recover the draft.
 - On a cold start without connectivity, check that the planner stays closed.
   Restore connectivity and retry. A refused account must not open Day.
+- Change the device zone across midnight without changing the reporting day.
+  Explicitly change the planner zone in **Settings → Day & time** and verify that
+  historical days regroup on both clients, preserving elapsed time across DST.
+- With a disposable member, check Calendar consent separately from sign-in, review
+  and revoke an assistant, and save a JSON export. After 15 minutes, check that
+  protected changes ask for fresh sign-in (HTTP 428). Local sign-out must leave a
+  browser session active; **Sign out all** must end both without revoking grants.
+  Confirm deletion and check that only explicit recovery after fresh login reopens
+  the planner during the 30-day window.
 
 Record only outcomes and redacted screenshots. Never capture the Google account
 chooser, callback URLs, authorization headers or tokens. The private callback scheme
 and emulator HTTP endpoint are for this review only. They are not a verified HTTPS
-App Link or a distribution configuration. Assistant, Calendar, quick tracking and
-background reminders are unavailable in this build.
+App Link or a distribution configuration. Calendar and Assistant require their own
+backend configuration. Background reminders and check-ins stay off in account builds.
 
 ## UI regression tests
 
@@ -127,13 +184,14 @@ been removed; theme contrast checks remain in `VisualAccessibilityTest`, and
 `ThemeCompositionTest` checks the actual Compose content-color provider.
 Run device tests through the [managed emulator helper](../docs/agents/android-emulators.md).
 
-## Pointing the app at your API
+## Legacy single-user debug only
 
-Debug builds default to `http://10.0.2.2:8001/`, which is the emulator's alias for
+Debug builds without account or Google review configuration default to
+`http://10.0.2.2:8001/`, which is the emulator's alias for
 the host machine — run the backend on the registered Timebox API port `8001` and it
 connects with no setup.
 
-For a physical device or another host, open **Settings → Server** in the app and set
+For a physical device or another host, open **Settings → Advanced** in the app and set
 the address (for example `http://192.168.1.20:8001`). The value is stored in
 DataStore per device.
 
@@ -141,20 +199,9 @@ Cleartext HTTP is permitted only for `localhost`, `127.0.0.1`, `10.0.2.2` and
 `192.168.*` — see `res/xml/network_security_config.xml`. Anything else must be
 HTTPS.
 
-## API key
-
-The backend leaves the API open unless `API_KEY` is set. When you do set it, every
-application request—including days, settings, task types, projects, tasks, reminders,
-and recurring templates—must carry a matching `X-API-Key` header; `/health` stays open.
-
-```bash
-API_KEY=some-long-random-string
-```
-
-Put the same value in **Settings → Server → API key** in the app. Without a key the
-API returns 401; with a wrong key, 403. The web frontend does not send the header,
-so setting `API_KEY` will lock it out — leave it unset while you are relying on the
-browser UI.
+Only for an older single-user server that expects `X-API-Key`, use **Settings →
+Advanced → API key**. This cannot sign in to a protected account deployment.
+Account builds ignore and remove saved legacy connection settings.
 
 ## Backend endpoints this client adds
 

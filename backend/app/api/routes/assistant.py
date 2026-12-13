@@ -30,6 +30,8 @@ from app.services import (
     quick_tracking_failures,
     voice_transcription,
 )
+from app.services.account_context import current_owner
+from app.services.accounts import AccessDenied
 from app.services.assistant_agent import MODEL, agent_events, task_read_context
 from app.services.assistant_domain_reads import DeviceSettings
 from app.services.assistant_limits import (
@@ -531,10 +533,13 @@ async def send(conversation_id: str, body: MessageRequest):
                             if not output:
                                 span.set_attribute("assistant.first_text_ms", (time.monotonic() - started) * 1000)
                             output += data["text"]
-                        if not (kind == "text_delta" and proposal and review_later):
+                        visible = not (kind == "text_delta" and proposal and review_later)
+                        if visible and current_owner.get() is None:
                             queue.put_nowait((kind, data))
                         if kind in ("plan_card", "task_card", "text_delta"):
                             await write(assistant_storage.capture, run_id, output, reads, cards, proposal=proposal)
+                        if visible and current_owner.get() is not None:
+                            queue.put_nowait((kind, data))
                     if not navigation and not output.strip() and not cards and proposal is None and task_proposal is None and not planning_proposal and domain_proposal is None:
                         raise RuntimeError("Empty response")
                     if modern and review_later and proposal and (
@@ -555,10 +560,14 @@ async def send(conversation_id: str, body: MessageRequest):
                     outcome = "completed"
                     span.set_status(trace.Status(trace.StatusCode.OK))
                     queue.put_nowait(("completed", completion))
+            except AccessDenied:
+                queue.put_nowait(("failed", {"message": "Access denied"}))
             except (asyncio.CancelledError, assistant_storage.OwnershipLost):
                 outcome = "stopped"
                 try:
                     await write(assistant_storage.capture, run_id, output, reads, cards, "stopped", proposal=proposal, terminal=True)
+                except AccessDenied:
+                    pass
                 except assistant_storage.CaptureError as error:
                     queue.put_nowait(("failed", {"message": str(error)}))
                 queue.put_nowait(("stopped", {}))
@@ -566,6 +575,8 @@ async def send(conversation_id: str, body: MessageRequest):
                 message = public_error(error)
                 try:
                     await write(assistant_storage.capture, run_id, output, reads, cards, "interrupted", message, proposal=proposal, terminal=True)
+                except AccessDenied:
+                    message = "Access denied"
                 except assistant_storage.CaptureError as save_error:
                     message = str(save_error)
                 span.set_status(trace.Status(trace.StatusCode.ERROR, message))

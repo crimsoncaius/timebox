@@ -7,8 +7,10 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.db.session import get_engine
 from app.services import assistant_domain_proposals as proposals
 from app.services import assistant_task_operations
+from app.services.assistant_db import assistant_session
 
 router = APIRouter(prefix="/assistant/domain-proposals", tags=["assistant"])
 
@@ -32,10 +34,7 @@ def review(proposal_id: UUID):
 def confirm(proposal_id: UUID, request: Request):
     def gated():
         # Activity cutover recovery pauses writes for these exactly as for Task proposals.
-        from sqlalchemy.orm import Session
-
-        from app.db.session import get_engine
-        with Session(get_engine()) as db:
+        with assistant_session(get_engine()) as db:
             assistant_task_operations.gate(db, request.headers.get("X-Timebox-Protocol"), write=True)
         return proposals.confirm(str(proposal_id))
     return call(gated)

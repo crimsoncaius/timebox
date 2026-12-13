@@ -1,7 +1,9 @@
 import base64
+import datetime as dt
 import json
 import re
 import time
+from dataclasses import replace
 from uuid import UUID
 
 import httpx
@@ -10,7 +12,7 @@ from app.services.accounts import AccessDenied, GoogleIdentity
 
 
 def authenticate_google(token: str, *, url: str, publishable_key: str) -> GoogleIdentity:
-    """Use local claims only to reject; GoTrue verifies the exact token and loads its session."""
+    """Trust the session's OAuth AMR only after GoTrue verifies this exact token."""
     if (
         not isinstance(url, str)
         or not re.fullmatch(r"https://[a-z0-9]{20}\.supabase\.co/?", url)
@@ -58,4 +60,15 @@ def authenticate_google(token: str, *, url: str, publishable_key: str) -> Google
 
     if not isinstance(user, dict) or user.get("is_anonymous") is not False:
         raise AccessDenied
-    return GoogleIdentity.from_authenticated_user(user, subject)
+    identity = GoogleIdentity.from_authenticated_user(user, subject)
+    methods = claims.get("amr", [])
+    if not isinstance(methods, list):
+        raise AccessDenied
+    oauth = [
+        entry.get("timestamp")
+        for entry in methods
+        if isinstance(entry, dict) and entry.get("method") == "oauth"
+    ]
+    if len(oauth) != 1 or type(oauth[0]) is not int or not 0 < oauth[0] <= time.time():
+        raise AccessDenied
+    return replace(identity, authenticated_at=dt.datetime.fromtimestamp(oauth[0], dt.UTC))

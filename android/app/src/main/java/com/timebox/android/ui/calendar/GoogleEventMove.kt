@@ -41,6 +41,7 @@ internal fun GoogleEventMove(
     if (block.googleCalendar?.move != "ready") return
     val original = block.planStartAt ?: return
     val app = LocalContext.current.applicationContext as? TimeboxApplication ?: return
+    val repository = com.timebox.android.ui.LocalAccountPlanner.current?.repository ?: app.repository
     val scope = rememberCoroutineScope()
     var open by remember(block.id) { mutableStateOf(false) }
     var start by remember(block.id) { mutableStateOf(ActivityTimeValue.from(original, zone)) }
@@ -55,7 +56,7 @@ internal fun GoogleEventMove(
             busy = true
             error = null
             try {
-                val reply = app.repository.googleCalendarAction("move", buildJsonObject {
+                val reply = repository.googleCalendarAction("move", buildJsonObject {
                     put("block_id", block.id)
                     put("start_at", start.resolve(zone).toString())
                     confirmation?.s("preview")?.let { put("preview", it) }

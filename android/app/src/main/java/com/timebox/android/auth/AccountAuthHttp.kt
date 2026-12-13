@@ -9,6 +9,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
 import okhttp3.Call
+import okhttp3.ConnectionPool
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
@@ -27,6 +28,8 @@ internal class AccountGrant(val bearer: AccountBearer, val refreshToken: String)
 internal enum class AccountAuthFailure(val text: String, val discard: Boolean) {
     UNAVAILABLE(AccountProvider.unavailable, false),
     DENIED(AccountProvider.denied, true),
+    PENDING_DELETION("This account is scheduled for deletion. Recover it within 30 days of the deletion request to reopen your planner.", false),
+    RECENT_SIGN_IN("Sign in again to confirm this change.", true),
     INVALID_SESSION("Your session has expired. Sign in again.", true),
     ACCOUNT_CHANGED("Your Timebox account could not be confirmed. Sign in again.", true),
     SIGN_IN_FAILED("Google sign-in did not complete. Try again.", true),
@@ -81,7 +84,12 @@ internal class AccountAuthHttp(
             .post(buildJsonObject { put("timezone", timezone) }.toString().toRequestBody(jsonMediaType))
             .build()
         return execute(calls, request) { response ->
-            if (response.code == 403) throw AccountAuthException(AccountAuthFailure.DENIED)
+            if (response.code == 403) {
+                if (response.json()?.string("detail") == "Account pending deletion") {
+                    throw AccountAuthException(AccountAuthFailure.PENDING_DELETION)
+                }
+                throw AccountAuthException(AccountAuthFailure.DENIED)
+            }
             if (!response.isSuccessful) throw AccountAuthException(AccountAuthFailure.UNAVAILABLE)
             val id = response.json()?.string("account_id")
             val account = id?.let { runCatching { UUID.fromString(it) }.getOrNull() }
@@ -89,6 +97,19 @@ internal class AccountAuthHttp(
                 throw AccountAuthException(AccountAuthFailure.ACCOUNT_CHANGED)
             }
             account
+        }
+    }
+
+    fun recover(calls: AccountAuthCalls, grant: AccountGrant) {
+        val request = Request.Builder().url(planner.newBuilder().addPathSegments("account/recover").build())
+            .header("Authorization", "Bearer ${grant.bearer.token}")
+            .post("".toRequestBody()).build()
+        execute(calls, request) { response ->
+            when (response.code) {
+                401, 428 -> throw AccountAuthException(AccountAuthFailure.RECENT_SIGN_IN)
+                403 -> throw AccountAuthException(AccountAuthFailure.DENIED)
+                !in 200..299 -> throw AccountAuthException(AccountAuthFailure.UNAVAILABLE)
+            }
         }
     }
 
@@ -176,6 +197,7 @@ internal class AccountAuthCalls {
 internal fun accountAuthClient(): Call.Factory = accountHttpClient().callTimeout(20, TimeUnit.SECONDS).build()
 
 internal fun accountHttpClient(): OkHttpClient.Builder = OkHttpClient.Builder()
+    .connectionPool(ConnectionPool(5, 3, TimeUnit.SECONDS))
     .followRedirects(false)
     .followSslRedirects(false)
     .retryOnConnectionFailure(false)

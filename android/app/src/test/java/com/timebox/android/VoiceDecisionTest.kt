@@ -1,16 +1,24 @@
 package com.timebox.android
 
+import com.timebox.android.auth.AccountBearer
+import com.timebox.android.auth.AccountLease
 import com.timebox.android.data.AppSettings
 import com.timebox.android.ui.assistant.HttpAssistantTransport
 import java.io.IOException
 import java.net.InetAddress
 import java.net.ServerSocket
+import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -114,22 +122,60 @@ class VoiceDecisionTest {
         assertEquals(960000, maxFrames * frameBytes)
     }
 
+    private fun voiceSettings(url: String) = if (BuildConfig.MULTI_USER) AppSettings(url, "", null, "alice")
+        else AppSettings(url, "fixture-key", null)
+
+    private fun voiceLease(settings: AppSettings) = if (BuildConfig.MULTI_USER) AccountLease(
+        UUID.randomUUID(), settings.baseUrl.toHttpUrl(), AccountBearer("fixture-session", Long.MAX_VALUE),
+        { 0L }, { error("Unexpected refresh") }, { error("Unexpected denial") },
+    ) else null
+
     @Test fun uploadRequiresExplicitConsentAndAuthenticatedSecureConnection() = runBlocking {
-        val settings = AppSettings("https://example.org/", "fixture-key", null)
+        val settings = voiceSettings("https://example.org/")
         assertTrue(settings.canUploadVoice())
+        assertEquals(BuildConfig.DEBUG, voiceSettings("http://127.0.0.1/").canUploadVoice())
         assertFalse(settings.cloudTranscription)
         assertFalse(settings.personalSpeechHints)
-        assertFalse(settings.copy(apiKey = " ").canUploadVoice())
+        assertFalse(settings.copy(apiKey = " ", accountPartition = null).canUploadVoice())
+        assertFalse(settings.copy(apiKey = "fixture-key", accountPartition = "alice").canUploadVoice())
+        assertEquals(!BuildConfig.MULTI_USER, settings.copy(apiKey = "fixture-key", accountPartition = null).canUploadVoice())
         for (url in listOf("", "example.org", "http://example.org/", "https://key@example.org", "https://example.org/?key")) {
             assertFalse(settings.copy(baseUrl = url).canUploadVoice())
         }
         try {
-            HttpAssistantTransport(settings).transcribe(byteArrayOf(1, 2), emptyList())
+            HttpAssistantTransport(settings, accountClient = voiceLease(settings)?.client).transcribe(byteArrayOf(1, 2), emptyList())
             fail("Consent required")
         } catch (_: IllegalStateException) {}
     }
 
     @Test fun sendsOnlyAudioAndHintsToTimeboxAndReadsFinalText() = runBlocking {
+        if (BuildConfig.MULTI_USER) {
+            val settings = voiceSettings("https://voice.example.org/").copy(cloudTranscription = true)
+            val lease = checkNotNull(voiceLease(settings))
+            val requests = java.util.concurrent.ConcurrentLinkedQueue<okhttp3.Request>()
+            val client = lease.client.newBuilder().addInterceptor { chain ->
+                val request = chain.request()
+                requests.add(request)
+                Response.Builder().request(request).code(200).protocol(Protocol.HTTP_1_1)
+                    .message("fixture").body("""{"text":" Reading. "}""".toResponseBody()).build()
+            }.build()
+            val transport = HttpAssistantTransport(settings, accountClient = client)
+            assertEquals("Reading.", transport.transcribe(byteArrayOf(1, 2, 3, 4), listOf("Timebox")))
+            val request = requests.single()
+            assertEquals("https://voice.example.org/assistant/transcribe", request.url.toString())
+            assertEquals("POST", request.method)
+            assertEquals("Bearer fixture-session", request.header("Authorization"))
+            assertNull(request.header("X-API-Key"))
+            val body = Buffer().also { request.body!!.writeTo(it) }.readUtf8()
+            assertEquals("""{"pcm":"AQIDBA==","hints":["Timebox"]}""", body)
+            lease.close()
+            try {
+                transport.transcribe(byteArrayOf(1, 2), emptyList())
+                fail("Signed-out session uploaded a recording")
+            } catch (_: IOException) {}
+            assertEquals(1, requests.size)
+            return@runBlocking
+        }
         ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
             server.soTimeout = 5000
             val request = async(Dispatchers.IO) {
@@ -143,8 +189,9 @@ class VoiceDecisionTest {
                     headers to body
                 }
             }
-            val settings = AppSettings("http://127.0.0.1:${server.localPort}/", "fixture-key", null, cloudTranscription = true)
-            assertEquals("Reading.", HttpAssistantTransport(settings).transcribe(byteArrayOf(1, 2, 3, 4), listOf("Timebox")))
+            val settings = voiceSettings("http://127.0.0.1:${server.localPort}/").copy(cloudTranscription = true)
+            val transport = HttpAssistantTransport(settings)
+            assertEquals("Reading.", transport.transcribe(byteArrayOf(1, 2, 3, 4), listOf("Timebox")))
             val (headers, body) = request.await()
             assertEquals("POST /assistant/transcribe HTTP/1.1", headers.first())
             assertTrue(headers.contains("X-API-Key: fixture-key"))

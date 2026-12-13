@@ -2,9 +2,9 @@
 
 Connect a Timebox backend to Codex, Claude Code, ChatGPT, or Claude. The server calls the same HTTP API as the Timebox clients. It needs a running Timebox backend and uv. It can run on a separate machine from the backend.
 
-Version 0.3 includes 52 tools. Use the matching Timebox backend for task lookup by ID. Hosted connections with the existing `timebox` OAuth scope receive the updated catalog on upgrade. MCP clients discover required parameters, optional fields, formats, and write annotations through `tools/list`.
+Version 0.4 uses account OAuth by default. Each connection starts read-only (`timebox`). A client can also request `timebox.write`, but the owner must separately check **Also allow changes to my planner**. The tool catalog and annotations describe capabilities, not permissions. Neither scope allows account administration, security settings, export, or linking a calendar.
 
-The connector sends `X-Timebox-Source: mcp` so Change History labels saved changes **External agent** and puts them in **Needs review**. The header describes the source. It does not authenticate an agent or grant access. Older connectors that omit the header can appear as **Manual**.
+Change History labels MCP changes **External agent** and puts them in **Needs review**. The account backend checks the grant on every planner call. `X-Timebox-Source: mcp` alone never grants access. In Timebox Settings, check the client, date and permissions and revoke individual connections. Signing out leaves grants intact. Suspension or a deletion request invalidates them permanently, including unfinished approvals bound to that account.
 
 | Area | Read tools | Write tools |
 | --- | --- | --- |
@@ -31,14 +31,19 @@ The connector sends `X-Timebox-Source: mcp` so Change History labels saved chang
 
 ## Local plugins
 
+**Upgrading an installed plugin:** update or reinstall it from the updated marketplace checkout, remove `TIMEBOX_API_KEY` and old introspection settings from your environment and `~/.config/timebox/mcp.env`, then restart the client. Old keys and single-owner tokens do not work against the account backend. Reconnect each installation; no grants are migrated. Set `TIMEBOX_MCP_MODE=legacy` only for a separate, pre-account, single-user backend. There is no automatic fallback.
+
 Save the following settings in `~/.config/timebox/mcp.env`, readable only by your user. This gives desktop-launched clients the same configuration as shell clients. Environment variables passed to the process take precedence.
 
 ```dotenv
-TIMEBOX_API_URL=http://127.0.0.1:8000
-TIMEBOX_API_KEY=your-timebox-backend-key
+TIMEBOX_API_URL=https://api.example.com
+TIMEBOX_MCP_PUBLIC_URL=https://timebox-mcp.example.com/mcp
+TIMEBOX_MCP_CLIENT_NAME=Timebox on my laptop
 ```
 
-The URL defaults to the address above. Omit the key for a local backend with no `API_KEY`. Install [uv](https://docs.astral.sh/uv/getting-started/installation/) on the client's PATH. The plugin uses its packaged lockfile to start the MCP server over stdio.
+Use the account API origin and exact MCP resource configured by the operator. Defaults for local development are `http://127.0.0.1:8000` and `http://127.0.0.1:8765/mcp`. Install [uv](https://docs.astral.sh/uv/getting-started/installation/) on the client's PATH. The plugin starts over stdio; no HTTP MCP listener is needed.
+
+On the first tool call, the plugin opens the system browser. Sign in to Timebox, check the account, client name and temporary loopback return address, then approve or deny. Only approve a request you started. The plugin checks the callback state and uses PKCE. It keeps credentials in memory and refreshes them while running. Each new process requires approval again. To request write access, set `TIMEBOX_MCP_REQUEST_WRITE=1`, restart, and opt in on the approval page. The environment setting alone cannot enable writes.
 
 From the **repository root**, choose your client.
 
@@ -75,58 +80,51 @@ Register `uv` as the command, with the following arguments. Substitute the absol
 }
 ```
 
-## Hosted connectors for ChatGPT and Claude
+## Hosting account OAuth
 
-Use a public HTTPS address for the MCP server and keep the Timebox backend private. The hosted transport uses Streamable HTTP and OAuth protected-resource discovery. It authorizes one Timebox owner. The backend API key and the connector's OAuth access token are separate credentials.
-
-1. Choose an OAuth provider with authorization-server or OpenID discovery, authorization code flow with PKCE S256, and RFC 7662 token introspection with HTTP Basic client authentication. Register ChatGPT and Claude as OAuth clients using the callback URLs displayed during their connection setup, or enable compatible dynamic client registration.
-2. Configure a resource audience equal to the exact public URL, such as `https://timebox-mcp.example.com/mcp`, and a scope named `timebox`. Grant the owner access. Configure introspection to return `active`, `token_type` (`Bearer` for access tokens), `sub`, `aud`, `scope`, and `client_id`. The server also checks `iss` and `exp` when supplied.
-3. On the MCP host, set the backend settings above and the following values in its environment or its user's private MCP configuration file. The client ID and secret here belong to the resource server for introspection. The owner subject is the provider's stable identifier for your user.
+The account API is the authorization server. Apply migration `051_mcp_grants` and the account cutover permissions before starting the API. Set these variables on the **account backend** (omit the callback list for loopback clients only):
 
 ```dotenv
+TIMEBOX_OAUTH_ISSUER=https://api.example.com
 TIMEBOX_MCP_PUBLIC_URL=https://timebox-mcp.example.com/mcp
-TIMEBOX_OAUTH_ISSUER=https://identity.example.com/realms/timebox
-TIMEBOX_OAUTH_INTROSPECTION_URL=https://identity.example.com/realms/timebox/protocol/openid-connect/token/introspect
-TIMEBOX_OAUTH_CLIENT_ID=timebox-resource-server
-TIMEBOX_OAUTH_CLIENT_SECRET=your-resource-server-secret
-TIMEBOX_OAUTH_OWNER_SUB=your-owner-subject
+TIMEBOX_MCP_CONSENT_URL=https://app.example.com/
+TIMEBOX_MCP_REDIRECT_URIS=https://client.example.com/oauth/callback
 ```
 
-4. Start the service from the repository root. Route the public hostname through a TLS reverse proxy to `127.0.0.1:8765`, preserving the public Host header, the Authorization header, `/mcp`, and `/.well-known/oauth-protected-resource/mcp`. Use `--port` to change the listener.
+The issuer is an origin without a path. The consent URL is the Timebox web root. Use only exact, trusted HTTPS callback URLs, comma separated without spaces, query strings or fragments. HTTP callbacks are limited to loopback with a port. Never configure a wildcard or an open redirect. If both issuer and consent URL are omitted, OAuth issuance and planner access via MCP are disabled; owners can still revoke grants.
+
+For **one combined host**, include both `backend/` and `plugins/timebox/` in the deployment context, not just the legacy `backend/` root. Keep the [account API settings and restricted database role](../../docs/account-rollout.md), set `TIMEBOX_MCP_MODE=accounts`, and set `TIMEBOX_MCP_PUBLIC_URL` to the exact issuer origin plus `/mcp`. Build and start from the repository root:
+
+```sh
+cd backend
+uv sync --locked --extra hosted
+PYTHONPATH=../plugins/timebox .venv/bin/uvicorn scripts.host_accounts:create_host \
+  --factory --host 0.0.0.0 --port "$PORT" --no-access-log
+```
+
+Route the API and both discovery paths to this one port behind HTTPS. Requests to the planner and token exchange stay in process and still pass through the account API's authorization checks. Confirm `/ready`, both discovery documents and 401 on an unauthenticated POST to `/mcp`. Keep proxy rate limits and log redaction in place; disabling Uvicorn access logs and suppressing informational HTTP client logs does not change upstream logging.
+
+For a **separate MCP host**, set `TIMEBOX_API_URL` to the API origin and use the same `TIMEBOX_MCP_PUBLIC_URL` and `TIMEBOX_OAUTH_ISSUER` as the account backend. Start from the repository root:
 
 ```sh
 uv run --isolated --frozen --directory plugins/timebox server.py --transport hosted-http
 ```
 
-5. In **ChatGPT**, open **Plugins → Add custom MCP server**, enter the HTTPS URL, choose OAuth, and create the plugin. In **Claude**, open **Settings → Connectors → Add custom connector**, enter the same URL, and connect. Enter the corresponding OAuth client ID and secret if using pre-registered clients. Sign in as the configured owner, then ask for today's plan. Workspace settings control which accounts can add custom connectors. [OpenAI Docs](https://developers.openai.com/apps-sdk/deploy/connect-chatgpt) · [Claude connector setup](https://support.claude.com/en/articles/11175166-getting-started-with-custom-connectors-using-remote-mcp)
+Proxy the public MCP hostname over TLS to `127.0.0.1:8765`, preserving Host, Authorization, `/mcp` and `/.well-known/oauth-protected-resource/mcp`. Keep the API issuer's `/.well-known/oauth-authorization-server` and `/oauth/` routes reachable. Rate-limit public registration and authorization requests and exclude authorization headers, callback queries and token request/response bodies from logs.
 
-### API clients
+Connect an OAuth-capable client to the exact MCP URL. Use public dynamic registration (`token_endpoint_auth_method=none`), authorization code + S256 PKCE, and that URL as `resource` at authorization, token exchange and refresh. Request `timebox` alone for reads, or `timebox timebox.write` to offer the owner a choice. A client that only requests the default scope remains read-only. Inspect the returned scope. Use the MCP access token only at the MCP resource; never supply an interactive session, backend key or planner credential. The connector exchanges it for a separate, route-limited planner credential. Access lasts up to an hour; rotate the refresh token after each use. A grant ends after 30 days or immediately on revocation.
 
-For the **OpenAI Responses API**, include this entry in `tools`. Supply a current owner access token in `authorization`. [OpenAI Docs](https://developers.openai.com/api/docs/guides/tools-connectors-mcp)
+For **local HTTP**, configure the backend with a loopback issuer, web root and `TIMEBOX_MCP_PUBLIC_URL=http://127.0.0.1:8765/mcp`. Start the command above with `--transport local-http` and use that URL in the client. The port must match `--port` (default 8765). Local HTTP still requires OAuth. A deployment accepts one resource URL; use stdio with the configured resource to connect locally to a hosted deployment.
 
-```json
-{"type":"mcp","server_label":"timebox","server_url":"https://timebox-mcp.example.com/mcp","authorization":"<access-token>","require_approval":"always"}
-```
-
-For the **Claude Messages API**, include these fields alongside the model and messages. Use the MCP connector beta header for your API version (currently `anthropic-beta: mcp-client-2025-11-20`). Applications enabling write tools should confirm the intended change and reflect any destructive effects in their approval UI. [Claude MCP connector reference](https://platform.claude.com/docs/en/agents-and-tools/mcp-connector)
-
-```json
-{
-  "mcp_servers": [{"type":"url","name":"timebox","url":"https://timebox-mcp.example.com/mcp","authorization_token":"<access-token>"}],
-  "tools": [{"type":"mcp_toolset","mcp_server_name":"timebox"}]
-}
-```
+`TIMEBOX_MCP_MODE=benchmark` is reserved for the synthetic loopback test harness. It requires local HTTP, a loopback API and the harness's ephemeral `TIMEBOX_MCP_BENCHMARK_TOKEN`. Never use it to serve accounts.
 
 ## Local verification
 
-For a local HTTP client such as MCP Inspector, start a loopback listener and connect to `http://127.0.0.1:8765/mcp`. This mode trusts local processes. Use `hosted-http` for a reverse proxy or tunnel.
-
-```sh
-uv run --isolated --frozen --directory plugins/timebox server.py --transport local-http
-```
-
-From the repository root, run the hosted connector tests with the locked dependencies.
+From the repository root with locked dependencies and Docker available:
 
 ```sh
 uv run --isolated --frozen --project plugins/timebox python -m unittest discover -s tests/mcp
+(cd backend && DATABASE_URL=sqlite:///:memory: TIMEBOX_MCP_POSTGRES=1 uv run --locked --extra dev --extra hosted python -m pytest -q tests/test_mcp_auth.py)
 ```
+
+Redacted integration checks (2026-12-12): a synthetic read grant listed projects (200) but could not create one (403); a separately approved writer created one (201). A retired key and an MCP access token sent directly to the planner both failed (401). A revoked planner credential failed on its next call (401), while the other grant survived interactive sign-out. Disposable PostgreSQL isolated two planners and prevented reactivation from restoring grants, pending approvals or unredeemed codes. Connector checks use simulated upstream responses and a real loopback callback, not production identities or live third-party clients.

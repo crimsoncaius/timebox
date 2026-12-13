@@ -1,28 +1,43 @@
 import asyncio
 import datetime as dt
 import hashlib
+import logging
 import secrets
 from typing import Literal
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import HTMLResponse
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.activity_gate import guard_legacy_actual_writes
 from app.api.deps import require_api_key
+from app.api.routes.change_history import track_writes
 from app.core.config import Settings, get_settings
 from app.core.time import utc_now
 from app.db.activity_admission import admission
 from app.db.session import get_db, get_engine
+from app.models.account import Account
+from app.models.activity import ActivityState
 from app.models.google_calendar import GoogleCalendarConnection
 from app.models.time_block import TimeBlock
 from app.services import google_calendar as calendar
 from app.services import google_calendar_move as move_service
 from app.services import google_calendar_source as source
+from app.services.accounts import AccessDenied, planner_session
 
-router = APIRouter(prefix="/google-calendar", tags=["google-calendar"])
-protected = [Depends(require_api_key), Depends(guard_legacy_actual_writes)]
+router = APIRouter()
+protected = APIRouter(prefix="/google-calendar", tags=["google-calendar"],
+                      dependencies=[Depends(guard_legacy_actual_writes)])
+logger = logging.getLogger(__name__)
+
+
+def configured(db, settings):
+    if db.info.get("calendar_owner") is not None:
+        return source.oauth_configured(settings)
+    return source.configured(settings)
 
 
 class Edit(BaseModel):
@@ -57,11 +72,14 @@ class Move(BaseModel):
     preview: str | None = Field(None, max_length=4096)
 
 
-def sync(db, settings, now, additional=()):
-    from app.models.activity import ActivityState
+def check_updates(db):
     activity = db.get(ActivityState, 1)
     if activity and activity.cutover and activity.cutover.get("paused"):
         raise HTTPException(503, "Calendar updates are paused while activity recovery is in progress.")
+
+
+def sync(db, settings, now, additional=()):
+    check_updates(db)
     try:
         calendar.synchronize(db, settings, now, additional=additional)
         db.commit()
@@ -73,12 +91,12 @@ def sync(db, settings, now, additional=()):
         raise HTTPException(503, str(exc)) from exc
 
 
-@router.get("", dependencies=protected)
+@protected.get("")
 def status(date: dt.date | None = None, db: Session = Depends(get_db), settings: Settings = Depends(get_settings)):
     now = utc_now()
     conn = calendar.connection(db)
     last = conn.data.get("last_success")
-    if conn.credentials and source.configured(settings) and (not last or now - dt.datetime.fromisoformat(last) >= dt.timedelta(minutes=5)):
+    if conn.credentials and configured(db, settings) and (not last or now - dt.datetime.fromisoformat(last) >= dt.timedelta(minutes=5)):
         try:
             sync(db, settings, now)
         except HTTPException:
@@ -90,50 +108,50 @@ def status(date: dt.date | None = None, db: Session = Depends(get_db), settings:
             row.data = {**row.data, "status": "expired"}
             calendar.log(row, "Conflict expired", now)
     result = calendar.snapshot(db, now, date)
-    result["configured"] = source.configured(settings)
+    result["configured"] = configured(db, settings)
     db.commit()
     return result
 
 
-@router.get("/status", dependencies=protected)
+@protected.get("/status")
 def connection_status(db: Session = Depends(get_db), settings: Settings = Depends(get_settings)):
     """Connection state without syncing or writing, for read-only clients such as the MCP."""
     conn = db.get(GoogleCalendarConnection, 1)
     data = conn.data if conn else {}
     return {
-        "configured": source.configured(settings),
+        "configured": configured(db, settings),
         "connected": bool(conn and conn.credentials),
         "last_success": data.get("last_success"),
         "error": data.get("error"),
     }
 
 
-@router.post("/refresh", dependencies=protected)
+@protected.post("/refresh")
 def refresh(db: Session = Depends(get_db), settings: Settings = Depends(get_settings)):
     sync(db, settings, utc_now())
     return calendar.snapshot(db, utc_now())
 
 
-@router.post("/connect", dependencies=protected)
+@protected.post("/connect")
 def connect(moves: bool | None = None, db: Session = Depends(get_db), settings: Settings = Depends(get_settings)):
-    if not source.configured(settings):
+    if not configured(db, settings):
         raise HTTPException(503, "Configure authenticated Timebox access and Google OAuth on the backend first.")
     conn = calendar.connection(db)
     moves = bool(conn.data.get("moves_enabled")) if moves is None else moves
     if moves and not conn.credentials:
         raise HTTPException(409, "Connect Google Calendar before enabling event moves.")
-    url, oauth = source.authorize(settings, utc_now(), moves=moves)
+    url, oauth = source.authorize(settings, utc_now(), moves=moves, owner=db.info.get("calendar_owner"))
     conn.data = {**conn.data, "oauth": source.seal(settings, oauth)}
     db.commit()
     return {"url": url}
 
 
-@router.get("/callback", response_class=HTMLResponse)
+@router.get("/google-calendar/callback", response_class=HTMLResponse, tags=["google-calendar"])
 def callback(state: str, code: str | None = None, error: str | None = None,
              db: Session = Depends(get_db), settings: Settings = Depends(get_settings)):
-    conn = calendar.connection(db)
-    encrypted = conn.data.get("oauth")
-    if not encrypted or not source.configured(settings):
+    conn = db.get(GoogleCalendarConnection, 1, with_for_update=True)
+    encrypted = conn and conn.data.get("oauth")
+    if not encrypted or not configured(db, settings):
         raise HTTPException(400, "Connection request expired. Start again in Timebox Settings.")
     oauth = source.unseal(settings, encrypted)
     if not secrets.compare_digest(oauth["nonce"], hashlib.sha256(state.encode()).hexdigest()) or dt.datetime.fromisoformat(oauth["expires"]) <= utc_now():
@@ -142,6 +160,13 @@ def callback(state: str, code: str | None = None, error: str | None = None,
     db.commit()  # Consume once, including failed/declined callbacks.
     if error or not code:
         return "<h1>Google connection cancelled</h1><p>Return to Timebox Settings to try again.</p>"
+    try:
+        return complete_connection(db, settings, conn, oauth, code)
+    except source.GoogleUnavailable as exc:
+        raise HTTPException(503, str(exc)) from exc
+
+
+def complete_connection(db, settings, conn, oauth, code):
     credentials = source.token(settings, grant_type="authorization_code", code=code,
                                redirect_uri=settings.google_redirect_uri, code_verifier=oauth["verifier"])
     scopes = credentials.get("scope", "").split()
@@ -169,9 +194,9 @@ def callback(state: str, code: str | None = None, error: str | None = None,
     return "<h1>Google Calendar connected</h1><p>Return to Timebox Settings to select calendars.</p>"
 
 
-@router.post("/move", dependencies=protected)
+@protected.post("/move")
 def move(body: Move, db: Session = Depends(get_db), settings: Settings = Depends(get_settings)):
-    if not source.configured(settings):
+    if not configured(db, settings):
         raise HTTPException(503, "Google Calendar is unavailable.")
     start = calendar.plans.utc(body.start_at)
     if body.preview:
@@ -179,7 +204,8 @@ def move(body: Move, db: Session = Depends(get_db), settings: Settings = Depends
             preview = source.unseal(settings, body.preview)
             guard = preview["move"]
             expires = dt.datetime.fromisoformat(preview["expires"])
-            if guard["block_id"] != body.block_id or guard["start"] != start.isoformat():
+            if (preview.get("owner") != db.info.get("calendar_owner")
+                    or guard["block_id"] != body.block_id or guard["start"] != start.isoformat()):
                 raise ValueError
         except (KeyError, TypeError, ValueError) as exc:
             raise HTTPException(409, move_service.STALE) from exc
@@ -197,11 +223,12 @@ def move(body: Move, db: Session = Depends(get_db), settings: Settings = Depends
         review = move_service.prepare(db, block, row, start, now)
     except (ValueError, OverflowError) as exc:
         raise HTTPException(409, str(exc)) from exc
-    preview = source.seal(settings, {"move": review.guard, "expires": (now + dt.timedelta(minutes=5)).isoformat()})
+    preview = source.seal(settings, {"move": review.guard, "owner": db.info.get("calendar_owner"),
+                                     "expires": (now + dt.timedelta(minutes=5)).isoformat()})
     return {"preview": preview, "details": review.details}
 
 
-@router.post("/action", dependencies=protected)
+@protected.post("/action")
 def action(body: Action, db: Session = Depends(get_db), settings: Settings = Depends(get_settings)):
     command = body.command.model_dump(mode="json")
     now = utc_now()
@@ -209,6 +236,8 @@ def action(body: Action, db: Session = Depends(get_db), settings: Settings = Dep
         sync(db, settings, now, command.get("selected", []))
         now = utc_now()
     mark = calendar.fingerprint(db, command)
+    if owner := db.info.get("calendar_owner"):
+        mark = calendar.digest([owner, mark])
     if body.fingerprint and not secrets.compare_digest(body.fingerprint, mark):
         raise HTTPException(409, "The calendar or plan changed. Review a new preview before confirming.")
     before = calendar.activity_selection.plans(db, calendar.plans.zone_name(db))
@@ -227,6 +256,32 @@ def action(body: Action, db: Session = Depends(get_db), settings: Settings = Dep
         raise HTTPException(409, str(exc)) from exc
 
 
+router.include_router(protected, dependencies=[Depends(require_api_key)])
+
+
+def include_account_calendar(app, owner_dependency):
+    def bind_owner(owner: UUID = Depends(owner_dependency), db: Session = Depends(get_db)):
+        db.info["calendar_owner"] = str(owner)
+
+    app.include_router(protected, dependencies=[Depends(bind_owner), Depends(track_writes)])
+
+    @app.get("/google-calendar/callback", response_class=HTMLResponse, tags=["google-calendar"])
+    def account_callback(state: str, code: str | None = None, error: str | None = None,
+                         settings: Settings = Depends(get_settings)):
+        if not source.oauth_configured(settings) or len(state) > 1024:
+            raise HTTPException(400, "Invalid or expired connection request.")
+        try:
+            owner = UUID(source.unseal(settings, state)["calendar_owner"])
+        except (KeyError, TypeError, AttributeError, ValueError) as exc:
+            raise HTTPException(400, "Invalid or expired connection request.") from exc
+        try:
+            with admission(get_engine(), exclusive=True) as connection, planner_session(connection, owner) as db:
+                db.info["calendar_owner"] = str(owner)
+                return callback(state, code, error, db, settings)
+        except (AccessDenied, source.GoogleUnavailable) as exc:
+            raise HTTPException(400, "Invalid or expired connection request.") from exc
+
+
 def background_refresh():
     settings = get_settings()
     if not source.configured(settings):
@@ -240,12 +295,64 @@ def background_refresh():
             pass
 
 
-async def poll():
+def refresh_account(engine, owner, settings):
+    with admission(engine) as connection, planner_session(connection, owner) as db:
+        check_updates(db)
+        previous = db.get(GoogleCalendarConnection, 1)
+        if not previous or not previous.credentials:
+            return
+        zone = calendar.plans.zone_name(db)
+        calendar.freeze(db, utc_now())
+        existing = calendar.occurrences(db)
+
+    try:
+        result = calendar.fetch_events(settings, previous, existing, zone, utc_now())
+        error = None
+    except source.GoogleUnavailable as exc:
+        error = str(exc)
+
+    with admission(engine, exclusive=True) as connection, planner_session(connection, owner) as db:
+        check_updates(db)
+        current = db.get(GoogleCalendarConnection, 1)
+        if (not current or current.credentials != previous.credentials or current.data != previous.data
+                or calendar.plans.zone_name(db) != zone):
+            return
+        now = utc_now()
+        calendar.freeze(db, now)
+        if [(row.id, row.data) for row in existing] != [(row.id, row.data) for row in calendar.occurrences(db)]:
+            return
+        if error is not None:
+            current.data = {**current.data, "error": error}
+        else:
+            calendar.apply_events(db, current, now, *result)
+        db.commit()
+
+
+def background_refresh_accounts():
+    settings = get_settings()
+    if not source.oauth_configured(settings):
+        return
+    engine = get_engine()
+    with engine.connect() as connection:
+        owners = connection.scalars(select(Account.id).where(Account.status == "active").order_by(Account.id)).all()
+    for owner in owners:
+        try:
+            refresh_account(engine, owner, settings)
+        except (AccessDenied, HTTPException):
+            continue
+        except Exception:
+            logger.warning("Account calendar refresh unavailable; will retry")
+
+
+async def poll_accounts():
+    await poll(background_refresh_accounts)
+
+
+async def poll(refresh_calendars=background_refresh):
     while True:
         try:
-            await asyncio.to_thread(background_refresh)
+            await asyncio.to_thread(refresh_calendars)
         except Exception:
             # A database outage must not kill subsequent polls or leak credentials.
-            import logging
-            logging.getLogger(__name__).warning("Google calendar refresh unavailable; will retry")
+            logger.warning("Google calendar refresh unavailable; will retry")
         await asyncio.sleep(300)

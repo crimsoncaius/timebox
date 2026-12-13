@@ -65,7 +65,6 @@ import kotlinx.coroutines.flow.first
 import androidx.compose.runtime.produceState
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
-import com.timebox.android.BuildConfig
 import com.timebox.android.TimeboxApplication
 import com.timebox.android.data.TimeboxRepository
 import com.timebox.android.data.assistantIdentity
@@ -156,12 +155,13 @@ fun TimeboxApp(
         timeboxViewModelFactory(repository, taskCompletion, readinessCoordinator, activityRepository, undoLifecycle, accountPlanner?.storage)
     }
     val navController = rememberNavController()
-    val reviewRequested = accountPlanner == null && application.reviewRequested.collectAsState().value
+    val reviewRequests = accountPlanner?.reviewRequested ?: application.reviewRequested
+    val reviewRequested by reviewRequests.collectAsState()
     LaunchedEffect(reviewRequested) {
         if (reviewRequested) {
             navController.navigate(AppRoutes.Review) { launchSingleTop = true }
             navController.currentBackStackEntry?.savedStateHandle?.set(AppRoutes.OpenReviewQueue, true)
-            application.reviewRequested.value = false
+            reviewRequests.value = false
         }
     }
 
@@ -228,11 +228,12 @@ fun TimeboxApp(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
-    val voiceRequest = if (accountPlanner == null) application.assistantVoiceRequests.collectAsState().value.firstOrNull() else null
-    val assistant = if (accountPlanner == null) application.assistant else null
-    val assistantState = assistant?.state?.collectAsState()?.value
-    val ambient = if (accountPlanner == null) application.ambientAssistant else null
-    val ambientState = ambient?.state?.collectAsState()?.value
+    val voiceRequests = accountPlanner?.assistantVoiceRequests ?: application.assistantVoiceRequests
+    val voiceRequest = voiceRequests.collectAsState().value.firstOrNull()
+    val assistant = accountPlanner?.assistant ?: application.assistant
+    val assistantState by assistant.state.collectAsState()
+    val ambient = accountPlanner?.ambientAssistant ?: application.ambientAssistant
+    val ambientState by ambient.state.collectAsState()
     val routeDateArgument = backStackEntry?.arguments?.getString(AppRoutes.DateArg)
     val routeDate = routeDateArgument?.let {
         runCatching { LocalDate.parse(it) }.getOrNull()
@@ -269,7 +270,7 @@ fun TimeboxApp(
         if (date != null) navController.currentBackStackEntry?.savedStateHandle?.set(AmbientBackDate, date.toString())
     }
     LaunchedEffect(assistant, appResumed, backStackEntry != null) {
-        if (assistant == null || !appResumed || backStackEntry == null) return@LaunchedEffect
+        if (!appResumed || backStackEntry == null) return@LaunchedEffect
         assistant.navigation.collect { destination ->
             if (focusController.state.value.active) focusController.exit()
             openAssistantPage(if (destination.page == AssistantPage.day && destination.date == null)
@@ -559,7 +560,7 @@ fun TimeboxApp(
         )
     }
 
-    val speech = if (assistantState != null) rememberAssistantSpeech(assistantState.busy || ambientState?.busy == true) else null
+    val speech = rememberAssistantSpeech(assistantState.busy || ambientState.busy)
     val page = AssistantPage.entries.firstOrNull { it.route == route }
     val collapsedHabitGroups by rememberPlannerPreferences().collapsedHabitGroups.collectAsState(initial = emptySet())
     val habitWeek = habitsState.week
@@ -588,7 +589,7 @@ fun TimeboxApp(
             AssistantPage.settings, AssistantPage.change_history, AssistantPage.assistant, AssistantPage.quick -> AssistantScreenContext(page)
         }
     }
-    val latestAmbient = ambientState?.exchanges?.lastOrNull()
+    val latestAmbient = ambientState.exchanges?.lastOrNull()
     var dismissedVoiceRun by rememberSaveable { mutableStateOf<String?>(null) }
     var ambientPanelOpen by rememberSaveable { mutableStateOf(false) }
     var appliedAmbientNavigation by rememberSaveable { mutableStateOf<String?>(null) }
@@ -622,20 +623,20 @@ fun TimeboxApp(
         else -> null
     }
     LaunchedEffect(ambientDate, selection, appResumed) { navigationVersion++ }
-    fun origin(date: String? = ambientDate, server: String = application.voiceSettings.assistantIdentity()) =
+    fun origin(date: String? = ambientDate, server: String = (accountPlanner?.voiceSettings ?: application.voiceSettings).assistantIdentity()) =
         AmbientOrigin(navigationVersion, date, server)
     fun sendAmbient(text: String, screen: AssistantScreenContext, voice: Boolean, origin: AmbientOrigin,
                     quick: AssistantQuickHandoff? = null): String? {
-        val settings = application.voiceSettings
-        val run = ambient?.send(text.take(4000), reviewLater = settings.allowAmbientTracking,
+        val settings = (accountPlanner?.voiceSettings ?: application.voiceSettings)
+        val run = ambient.send(text.take(4000), reviewLater = settings.allowAmbientTracking,
             expectedServer = origin.server, screen = screen, voice = voice, quick = quick) ?: return null
         ambientOrigin = origin
         ambientOriginRun = run
         dismissedVoiceRun = null
         return run
     }
-    LaunchedEffect(voiceRequest, appResumed, ambientState?.canSendMessage, backStackEntry?.id) {
-        if (voiceRequest == null || !appResumed || ambientState?.canSendMessage != true || backStackEntry == null ||
+    LaunchedEffect(voiceRequest, appResumed, ambientState.canSendMessage, backStackEntry?.id) {
+        if (voiceRequest == null || !appResumed || !ambientState.canSendMessage || backStackEntry == null ||
             context.getSystemService(KeyguardManager::class.java).isDeviceLocked) return@LaunchedEffect
         if (focused && voiceRequest.directInternal) focusController.exit()
         val timezone = ZoneId.of(currentActivity.snapshot?.reportingTimezone ?: "UTC")
@@ -643,7 +644,7 @@ fun TimeboxApp(
         sendAmbient(voiceRequest.text, AssistantScreenContext(AssistantPage.quick, date.toString()), true,
             origin(server = voiceRequest.endpoint),
             AssistantQuickHandoff(voiceRequest.handoffRunId, voiceRequest.directInternal, voiceRequest.quickRequestId))
-        application.assistantVoiceRequests.update { if (it.firstOrNull() == voiceRequest) it.drop(1) else it }
+        voiceRequests.update { if (it.firstOrNull() == voiceRequest) it.drop(1) else it }
     }
     val trackingResult = latestAmbient?.trackingResult
     val trackingStatus = trackingResult?.get("status")?.jsonPrimitive?.contentOrNull
@@ -667,7 +668,7 @@ fun TimeboxApp(
         if (notice >= 0) offeredAmbientUndo = exchange.runId
     }
     LaunchedEffect(ambient, assistant) {
-        for (controller in listOfNotNull(ambient, assistant)) {
+        for (controller in listOf(ambient, assistant)) {
             launch {
                 var previous = controller.domainProposals.states.value
                 controller.domainProposals.states.collect { states ->
@@ -730,14 +731,14 @@ fun TimeboxApp(
             ambientOrigin?.let { it == origin() } == true
         val latestMayAutoNavigate by rememberUpdatedState(mayAutoNavigate)
         fun openAmbientDestination(exchange: AssistantExchange, destination: AssistantNavigation) {
-            if (exchange.expectedServer != application.voiceSettings.assistantIdentity()) return
+            if (exchange.expectedServer != (accountPlanner?.voiceSettings ?: application.voiceSettings).assistantIdentity()) return
             ambientPanelOpen = false
             openAssistantPage(destination)
             appliedAmbientNavigation = exchange.runId
         }
         fun openInternalHandoff(exchange: AssistantExchange, automatic: Boolean) {
             val id = exchange.internalConversationId ?: return
-            if (assistant == null || exchange.expectedServer != application.voiceSettings.assistantIdentity()) return
+            if (exchange.expectedServer != (accountPlanner?.voiceSettings ?: application.voiceSettings).assistantIdentity()) return
             val startingEntry = navController.currentBackStackEntry?.id
             fun showInternal() {
                 if (navController.currentBackStackEntry?.id != startingEntry || (automatic && !latestMayAutoNavigate)) return
@@ -763,10 +764,10 @@ fun TimeboxApp(
                 openAmbientDestination(exchange, destination)
         }
         LaunchedEffect(latestAmbient?.internalConversationId, latestAmbient?.status, appResumed, route,
-            assistantState?.busy, assistantState?.historyLoading) {
+            assistantState.busy, assistantState.historyLoading) {
             val exchange = latestAmbient ?: return@LaunchedEffect
             val destination = exchange.internalConversationId ?: return@LaunchedEffect
-            if (exchange.status == "Complete" && mayAutoNavigate && route != AppRoutes.Assistant && assistantState?.busy == false &&
+            if (exchange.status == "Complete" && mayAutoNavigate && route != AppRoutes.Assistant && !assistantState.busy &&
                 !assistantState.historyLoading && destination != failedAmbientHandoff && destination != restoredAmbientHandoff) {
                 openInternalHandoff(exchange, automatic = true)
             }
@@ -776,7 +777,7 @@ fun TimeboxApp(
         val showPlanningAssistant = route == AppRoutes.DayPattern && dayState.isPlanningMode &&
             dayState.planningDrafts.isEmpty() && !dayState.sheetOpen && !focused && !shortcutEditorOpen &&
             navigationBlockers.value == 0 && !isImeVisible
-        val voiceAction: (@Composable () -> Unit)? = if (ambientState != null && speech != null && page?.supportsAmbient == true) {
+        val voiceAction: (@Composable () -> Unit)? = if (page?.supportsAmbient == true) {
             {
                 key(route) {
                     var capturedOrigin by remember { mutableStateOf<AmbientOrigin?>(null) }
@@ -799,8 +800,8 @@ fun TimeboxApp(
         val dockAvailable = showNavigation && (dockShortcuts.isNotEmpty() || voiceAction != null)
         val showDock = dockAvailable && !shelfOpen
         val canCapture = (showNavigation || showPlanningAssistant) && voiceAction != null && !shortcutEditorOpen
-        LaunchedEffect(canCapture) { if (!canCapture) speech?.cancel() }
-        val capture = speech?.status?.takeIf { canCapture }?.let { status ->
+        LaunchedEffect(canCapture) { if (!canCapture) speech.cancel() }
+        val capture = speech.status?.takeIf { canCapture }?.let { status ->
             val active = speech.listening || speech.finishing
             DockCaption(speech.partialTranscript, status, capturing = active, error = !active)
         }
@@ -871,14 +872,14 @@ fun TimeboxApp(
                         }
                     }
                 }, onDismiss = {
-                    if (capture != null) speech?.cancel() else dismissedVoiceRun = exchange?.runId
-                }, onStop = if (exchange != null && exchange.status.isEmpty() && ambientState?.busy == true)
-                    ambient?.let { it::stop } else null)
+                    if (capture != null) speech.cancel() else dismissedVoiceRun = exchange?.runId
+                }, onStop = if (exchange != null && exchange.status.isEmpty() && ambientState.busy)
+                    ambient::stop else null)
                 if (showDock) NavigationDock(dockShortcuts, route, { selectDestination(it, fromShortcut = true) },
                     resetScroll = shortcutEditorOpen, trailingAction = voiceAction)
             }
         }
-        if (ambientPanelOpen && ambient != null) AmbientConversation(
+        if (ambientPanelOpen) AmbientConversation(
             ambient, onDismiss = { ambientPanelOpen = false },
             onSend = if (page?.supportsAmbient == true) { text ->
                 val screen = captureScreen(page)
@@ -978,7 +979,7 @@ internal fun routeKicker(route: String): String = when (route) {
     AppRoutes.Recurring, AppRoutes.RecurringNew,
     AppRoutes.RecurringDetailPattern, AppRoutes.RecurringEditPattern -> "Routines and goals"
     AppRoutes.Assistant -> "Assistant"
-    AppRoutes.Review -> if (BuildConfig.MULTI_USER) "Organization" else "Assistant"
+    AppRoutes.Review -> "Assistant"
     AppRoutes.TaskChangeHistoryPattern -> "Battle Plan"
     AppRoutes.Settings, AppRoutes.ThemePreview -> "Settings"
     else -> "Timebox"

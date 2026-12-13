@@ -41,7 +41,7 @@ class AndroidTaskJournalStorage(context: Context) : TaskJournalStorage {
 }
 
 fun AppSettings.assistantIdentity(): String {
-    // The API is single-account; a key change is an account boundary. No credential is stored.
+    accountPartition?.let { return it }
     val bytes = (ApiFactory.normalizeBaseUrl(baseUrl) + "\n" + apiKey).toByteArray(Charsets.UTF_8)
     return MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 }

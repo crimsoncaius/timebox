@@ -8,11 +8,12 @@ from contextlib import AsyncExitStack, aclosing
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_openrouter import ChatOpenRouter
 from sqlalchemy import select
-from sqlalchemy.orm import Session, load_only
+from sqlalchemy.orm import load_only
 
 from app.core.config import get_settings
 from app.db.session import get_engine
 from app.models.assistant import AssistantAttempt, AssistantConversation
+from app.services.assistant_db import assistant_session
 from app.services.assistant_limits import MAX_CONTEXT_EXCHANGES
 from app.services.assistant_storage import answer_without_schedule, displayed_cards, write_session
 
@@ -71,7 +72,7 @@ async def summarize(previous, exchanges):
 
 
 def read_batch(key):
-    with Session(get_engine()) as db:
+    with assistant_session(get_engine()) as db:
         row = db.get(AssistantConversation, key)
         cursor = row.summarized_through
         return row.context_summary, cursor, overflow(db, key, cursor)

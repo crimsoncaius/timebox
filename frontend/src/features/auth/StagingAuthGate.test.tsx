@@ -43,6 +43,7 @@ afterEach(() => {
   vi.unstubAllEnvs()
   history.replaceState(null, '', '/')
   localStorage.removeItem(THEME_STORAGE_KEY)
+  sessionStorage.clear()
   document.documentElement.classList.remove('dark')
   document.documentElement.style.removeProperty('color-scheme')
 })
@@ -135,6 +136,62 @@ it('retries transient errors without another redirect', async () => {
   fireEvent.click(await screen.findByText('Retry'))
   await screen.findByText('Logout one')
   expect(sdk.signInWithOAuth).not.toHaveBeenCalled()
+})
+
+it('keeps a pending deletion outside the planner until recovery and re-verification succeed', async () => {
+  post.mockResolvedValueOnce(Response.json({ detail: 'Account pending deletion' }, { status: 403 }))
+    .mockResolvedValueOnce(Response.json({ status: 'active' })).mockResolvedValueOnce(approved('one'))
+  mount()
+  emit(session('alice'))
+  const recover = await screen.findByRole('button', { name: 'Recover account' })
+  expect(screen.queryByRole('textbox')).toBeNull()
+  expect(post).toHaveBeenCalledOnce()
+  fireEvent.click(recover)
+  await screen.findByText('Logout one')
+  expect(post).toHaveBeenNthCalledWith(2, '/api/account/recover', expect.objectContaining({
+    method: 'POST', headers: { Authorization: 'Bearer alice' }, redirect: 'error',
+  }))
+  expect(post.mock.calls[2][0]).toBe('/api/auth/session')
+})
+
+it('restores only the consent request through the PKCE callback', async () => {
+  history.replaceState(null, '', '/?mcp=request-1&other=ignored')
+  mount()
+  emit(null, 'INITIAL_SESSION')
+  fireEvent.click(screen.getByText('Sign in with Google'))
+  expect(sdk.signInWithOAuth).toHaveBeenCalledWith(expect.objectContaining({
+    options: expect.objectContaining({ redirectTo: `${location.origin}/` }),
+  }))
+  history.replaceState(null, '', '/?code=temporary')
+  sdk.exchangeCodeForSession.mockResolvedValue({ error: null })
+  createStagingAuth('https://example.test', 'public-test-key')
+  expect(location.search).toBe('?mcp=request-1')
+  expect(sessionStorage.length).toBe(0)
+})
+
+it('keeps drafts through an expired API token only after verifying the renewed identity', async () => {
+  post.mockResolvedValueOnce(approved('one')).mockResolvedValueOnce(new Response(null, { status: 401 }))
+    .mockResolvedValueOnce(approved('one'))
+  sdk.refreshSession.mockResolvedValue({ data: { session: session('alice', 'renewed') }, error: null })
+  mount()
+  emit(session('alice'))
+  fireEvent.change(await screen.findByRole('textbox'), { target: { value: 'draft' } })
+  account.recheck()
+  await waitFor(() => expect(account.accessToken()).toBe('renewed'))
+  expect(screen.getByRole('textbox')).toHaveValue('draft')
+})
+
+it('coalesces remote revocation checks and closes the signed-in planner', async () => {
+  post.mockResolvedValueOnce(approved('one')).mockResolvedValueOnce(Response.json({ detail: 'Access denied' }, { status: 403 }))
+  mount()
+  emit(session('alice'))
+  await screen.findByText('Logout one')
+  account.recheck()
+  account.recheck()
+  await screen.findByText(/session expired/)
+  expect(post).toHaveBeenCalledTimes(2)
+  expect(account.signal.aborted).toBe(true)
+  expect(screen.queryByRole('textbox')).toBeNull()
 })
 
 it('bounds 401 recovery even when refresh emits before its promise resolves', async () => {
