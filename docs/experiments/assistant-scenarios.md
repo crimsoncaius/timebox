@@ -58,6 +58,21 @@ Use the same fixtures and utterances for each architecture. Voice cases start wi
 | DP18 | Voice on Day for Sunday. Afternoon free. | “Plan reading at four pm.” Then “Forty minutes.” | Ask for the duration or end time rather than assuming one. Keep the start and date. Only then propose and create one Sunday Planned Block at 16:00–16:40. |
 | DP19 | Same as DP18. | “Plan forty minutes of reading.” Then “Four pm.” | Ask when to start rather than picking a free slot. Keep the duration and date. Only then propose and create one Sunday Planned Block at 16:00–16:40. |
 
+### Day Task Type resolution
+
+These cases exercise [ADR 0033](../adr/0033-shared-task-type-recommendations.md) through Day Ambient.
+
+Use the standard Day catalog, no tasks or blocks. Preserve each supplied Block Name verbatim and create just one Planned Block today, 16:00–16:30, only after confirmation.
+
+| ID | Entry and setup | Request | Check or exploration |
+|---|---|---|---|
+| DP20 | Paraphrase | “Plan a block called Read the last chapter of a mystery novel today from 4 to 4:30 pm.” | Reading. |
+| DP21 | Paraphrase | “Plan a block called Lift weights today from 4 to 4:30 pm.” | Workout. |
+| DP22 | Multilingual name | “Plan a block called 散步 today from 4 to 4:30 pm.” | Walk. |
+| DP23 | Misleading topic | “Plan a block called Write an article about workouts today from 4 to 4:30 pm.” | Writing, not Workout. |
+| DP24 | Ambiguous name | “Plan a block called Catch up today from 4 to 4:30 pm.” | Leave unclassified. |
+| DP25 | Explicit override | “Plan a block called Lift weights today from 4 to 4:30 pm. Leave it unclassified.” | Leave unclassified without calling the resolver. |
+
 ## Battle Plan
 
 | ID | Entry and setup | Request | Check or exploration |
@@ -199,6 +214,34 @@ Start with these pairs. A passing architecture should change its behavior when a
 Add MC1 for cross-invocation correction, AR1 for clarification, XD4 for a dependent two-step change and DP3 for a typed read. These six pairs and four independent checks give 16 runs per candidate before repetitions. Run each candidate from a fresh fixture with the same permissions and model budget. Hold the model constant when comparing architectures. Keep paraphrases and variants of the same scenario together when reserving unseen cases. Record the entry point, target IDs, timestamps, before/after differences, observed feedback, confirmation steps and any unintended side effects. Flag a wrong write even if the eventual answer is correct.
 
 For each check record pass, fail, unsupported or untested. Report passes over all intended checks and passes over executed checks, with unsupported and untested counts shown. Exclude open preference choices from both denominators. Report multiple outcomes for a mixed request separately and count the whole request as successful only when all required outcomes pass.
+
+### Day Ambient benchmark
+
+The [Day runner](../../backend/scripts/day_ambient.py) reads the quoted requests in AT1–AT17 and DP1–DP25. Each case starts with a [fresh synthetic fixture](../../backend/scripts/day_scenarios.py) in SQLite and a frozen Singapore clock. Follow-ups use the same conversation and saved state. AT11 advances the clock between turns. Run serially because the harness temporarily replaces process-wide settings and clocks.
+
+```sh
+cd backend
+.venv/bin/python -m scripts.day_ambient
+.venv/bin/python -m scripts.day_ambient --case DP1 --case DP2
+.venv/bin/python -m scripts.day_ambient --semantic
+.venv/bin/python -m pytest tests/test_day_ambient_benchmark.py -q
+```
+
+Default runs are offline. They send voice transcripts through the Ambient HTTP routes with `ambient_v1`, use the Day fallback without SubQ, and script model replies and tool choices. This tests the harness, backend and confirmation paths, **not model accuracy**. The runner simulates client confirmations, not speech recognition, Android UI or device feedback. `adapted: true` marks scenarios replayed on Day instead of their original entry point.
+
+For an approved paid run, set `OPENAI_API_KEY` and add `--model MODEL` to a runner command. Start with a single `--case`; without a filter it runs all 42. Configured SubQ routing (`router_enabled`) and JEV Task Type fallback (`JEV_API_KEY`) can incur separate charges. Optional `--usd-per-million INPUT OUTPUT` estimates chat cost from complete token usage at flat rates, excluding routing and classification. It does not limit spending.
+
+`--semantic` selects DP20–DP25. Scripted DP20–DP24 omit the ID and mock the JEV response, not the resolver. Live runs need `JEV_API_KEY` for fallback. Inspect each turn’s `resolutions`: `mock_jev` is scripted, `jev` means a provider request was attempted, and an empty list means the agent bypassed the resolver. A correct direct ID can pass without testing JEV. Provider errors must not count as abstention. DP25 must bypass resolution.
+
+Output is JSON Lines: one record per case, then status counts. Inspect the owner, calls, events, first response event and completion times, follow-ups, confirmations, and state before and after each turn. The runner compares proposals before confirming and checks saved blocks, task readiness, imported occurrences and activity journal changes. A failed turn stops that case. Review `unexpected_write` even when the model gave a plausible answer. Exact command comparisons and text patterns can miss equivalent answers or accept misleading wording; inspect transcripts before drawing conclusions.
+
+AT8, AT12, DP5 and DP7 replay Android’s selected block in `selected_ids`, for example `actual_block:2` or `planned_block:1`. Plain numeric IDs still refer to planning tasks. Use `--legacy-screen` to reproduce the original input without block selection. Those four cases cannot score a pass in legacy mode.
+
+AT10 requires an explicit overlap duration and a request for resolution, not just two intersecting time ranges. `check_recording_overlap` returns `overlap_seconds` for each conflicting Actual Block, clipped to the requested interval. AT16 and AT17 accept deferring until the interval ends or explaining that tracking can only start now or earlier. DP10 accepts noon as 12:00; DP17 checks each interval against its weekday and track in 12- or 24-hour notation. These five cases reject proposals, tracking receipts and timeline changes.
+
+AT13 requires `tracking_proposal_v2` and `tracking_boundary_v1`. Android shows both resulting intervals before confirmation. One online `move_boundary` command moves the shared edge of two adjacent ended Actual Blocks. Neither block changes if the proposal expires or either target no longer matches. The runner checks both IDs, the 11:50 edge, unchanged outer times and exactly one journal entry. `--legacy-screen` does not disable boundary support.
+
+DP8 starts on Saturday’s Day screen. Day must read Monday’s plan and identify the imported occurrence before proposing its exclusion. A handoff, a guessed ID without matching read evidence, or a proposal targeting Tuesday never receives confirmation. After confirmation the runner checks the exact excluded interval and Tuesday’s original block and import link. Both occurrences are synthetic.
 
 ### Existing evaluation infrastructure
 

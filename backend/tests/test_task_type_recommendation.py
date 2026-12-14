@@ -22,7 +22,7 @@ def provider(monkeypatch, answer, status=200):
 
 
 @pytest.mark.parametrize("confidence,choice,reason,id", [
-    (0.8, "type_7", "recommended", 7), (0.799, "type_7", "low_confidence", None),
+    (0.83, "type_7", "recommended", 7), (0.829, "type_7", "low_confidence", None),
     (0.99, "none", "no_match", None), (0.99, "type_999", "invalid_response", None),
     (True, "type_7", "invalid_response", None), (1.1, "type_7", "invalid_response", None),
 ])
@@ -77,9 +77,22 @@ def test_endpoint_reads_catalog_and_never_assigns(client, monkeypatch):
     assert client.get("/task-types").json() == before
 
 
+@pytest.mark.parametrize("text", [" Learning / READING ", "readng"])
+def test_clear_match_skips_provider(monkeypatch, text):
+    requests = provider(monkeypatch, {})
+    result = service.recommend(text, [(7, "learning/reading"), (8, "writing")], Settings(jev_api_key="test"))
+    assert result.task_type_id == 7 and not requests
+
+
+@pytest.mark.parametrize("text", ["reading", "other/reading", "unspecified"])
+def test_no_guess_without_provider(text):
+    candidates = [(7, "learning/reading"), (8, "work/reading"), (1, "unspecified")]
+    assert service.recommend(text, candidates, Settings(jev_api_key=None)).task_type_id is None
+
+
 def test_combined_context_is_one_request(monkeypatch):
     requests = provider(monkeypatch, {"type": "choice", "choice": "type_7", "confidence": .93})
-    result = service.recommend("Scales", [(7, "learning/music")], Settings(jev_api_key="test"),
+    result = service.recommend("Scales", [(7, "learning/music"), (8, "scales")], Settings(jev_api_key="test"),
                                picker_query="learning", linked_task_name="Practice piano")
     assert result.task_type_id == 7
     assert len(requests) == 1

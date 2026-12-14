@@ -11,6 +11,7 @@ import kotlinx.serialization.Serializable
     @SerialName("stop") Stop,
     @SerialName("add") Add,
     @SerialName("edit") Edit,
+    @SerialName("move_boundary") MoveBoundary,
     @SerialName("delete") Delete,
 }
 @Serializable enum class ActivityOutcome {

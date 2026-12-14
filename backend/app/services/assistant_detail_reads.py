@@ -162,6 +162,8 @@ def _recording_overlap(db, args, settings, now, *, sent_at, sent_zone):
             "conflicts": [{"id": block.id, "name": block.name, "task_type": block.task_type.name,
                            "task": {"id": block.task.id, "title": block.task.title} if block.task else None,
                            "start_at": _local_stamp(block.start_at, zone), "end_at": _local_stamp(block.end_at, zone),
+                           "overlap_seconds": (min(end, as_utc(block.end_at) if block.end_at else end)
+                                               - max(start, as_utc(block.start_at))).total_seconds(),
                            "running": block.end_at is None} for block in conflicts[:BLOCK_PAGE_SIZE]]}
 
 

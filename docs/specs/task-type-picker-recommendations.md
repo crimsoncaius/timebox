@@ -2,14 +2,17 @@
 
 Extends issue #168 on web and Android. The selected presentation is prototype A: a separate Suggested Task Type panel with Use and Dismiss, inside the picker above ordinary path results. The primary-source prototype and design discussion are preserved on `codex/prototype-jev-picker` in `docs/design/jev-picker-prototype.md`.
 
+The picker and Day Ambient share the [read-only recommendation policy in ADR 0033](../adr/0033-shared-task-type-recommendations.md).
+
 ## Behavior
 
-- One JEV request combines separately labelled current item name, user-entered picker text, and linked task name where present. No fixed input-priority rule. Omit blank fields.
+- Omit blank fields. With one input, first accept a unique normalized full path or a leaf spelling match (similarity ≥0.83, lead ≥0.10 over the next candidate). Never match an unknown full path by its leaf alone. Otherwise make at most one JEV request combining separately labelled current item name, user-entered picker text, and linked task name. No fixed input-priority rule.
 - Task, occurrence and session editors supply their Task name; recurring editors supply the series name. Planned and independently editable Actual Blocks supply their Block Name and linked Task name. Starting/switching Activity Tracking supplies the new activity name, never the outgoing activity. Focus shares those controls.
 - Opening predicts from available names before typing, including on classified work. A stored selected path is not user-entered query context. No names and no query means no request.
 - Context changes invalidate displayed results immediately and debounce the next request for 500 ms. Late results cannot apply to another context or a closed picker.
 - Dismissal lasts until an input changes or the picker closes and reopens. Acceptance closes the picker and uses its existing assignment/save flow. Hide a recommendation equal to the selected type.
-- Preserve the 0.8 provider-confidence threshold, existing-type-only candidates, maximum 254 eligible candidates, no-match option, quiet failure behavior and backend-only credentials. Ordinary path ranking and manual creation remain independent.
+- Require JEV confidence ≥0.83. Preserve existing-type-only candidates, maximum 254 eligible candidates, no-match option, quiet failure behavior and backend-only credentials. Ordinary path ranking and manual creation remain independent.
+- Day Ambient uses the same resolver for new named Planned Blocks without a linked task or supplied type. Explicit IDs and explicit null are preserved. No match leaves the block unclassified. The proposal includes the resolved choice; confirmation does not classify again.
 - Descriptions, Supporting Notes, Projects and history are excluded. Actual Blocks linked to a Planned Block cannot independently accept recommendations. Existing classification propagation and Block independence remain unchanged.
 
 This supersedes the name-change-only triggers and outside-picker placement in the original issue-168 spec. It does not change ADR-0005, ADR-0006 or ADR-0008.

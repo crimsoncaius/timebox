@@ -52,7 +52,7 @@ class ActivityCommand(BaseModel):
     clear_fields: list[Literal["name", "note"]] = []
     target_source: str | None = None
     target_start_at: AwareDatetime | None = None
-    kind: Literal["start", "switch", "stop", "add", "edit", "delete", "check_in", "undo_switch"]
+    kind: Literal["start", "switch", "stop", "add", "edit", "delete", "check_in", "undo_switch", "move_boundary"]
     undo_operation_id: UUID | None = None
     quick_tracking_id: UUID | None = None
     assistant_proposal_id: str | None = Field(default=None, min_length=1, max_length=100)

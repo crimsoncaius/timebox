@@ -38,7 +38,7 @@ class TrackingChangeTest {
         types.forEach { t -> addJsonObject { put("id", t.id); put("path", t.name) } }
     }
 
-    private fun JsonObjectBuilder.target(block: ActualBlockDto) = putJsonObject("target") {
+    private fun JsonObjectBuilder.target(block: ActualBlockDto, key: String = "target") = putJsonObject(key) {
         put("id", block.id); put("start_at", block.startAt); put("end_at", block.endAt); put("name", block.name)
         putJsonObject("task_type") { put("id", block.taskTypeId); put("path", block.taskType.name) }; put("task", JsonNull)
     }
@@ -137,6 +137,44 @@ class TrackingChangeTest {
         val rename = TrackingProposal.parse(wire("edit") { target(running); put("block_name", "Novel") })
         val step = changeSteps(rename, ProposalState(), snapshot(running), now, zone).single()
         assertEquals(CorrectionStep(ActivityKind.Edit, 12, "2026-09-25T15:00:00Z", null, name = "Novel", runningOnly = true), step)
+    }
+
+    @Test fun boundaryRequiresBothUnchangedRecordsAndOneOnlineCommand() = runTest {
+        val first = morning.copy(endAt = lunch.startAt)
+        val at = "2026-09-25T11:50:00Z"
+        fun proposal(second: ActualBlockDto) = TrackingProposal.parse(wire("move_boundary") {
+            target(first); target(second, "next_target"); put("at", at)
+        })
+        val change = proposal(lunch)
+        val initial = snapshot(first, lunch).copy(offlineReady = true)
+        val state = ProposalState()
+        assertEquals(listOf("Deep work · Work 09:00–11:50", "Reading 11:50–12:30"),
+            deriveChange(change, state, initial, now, zone).impact)
+        assertEquals(CorrectionStep(ActivityKind.MoveBoundary, first.id, at), changeSteps(change, state, initial, now, zone).single())
+        assertTrue(runCatching { proposal(lunch.copy(endAt = null)) }.isFailure)
+        assertTrue(runCatching { proposal(lunch.copy(startAt = at)) }.isFailure)
+        assertNotNull(deriveChange(change, state, snapshot(first, lunch.copy(name = "Changed")), now, zone).invalid)
+        assertNotNull(deriveChange(change, state, initial, change.expiresAt, zone).invalid)
+        val sent = mutableListOf<ActivityCommandDto>()
+        val transport = object : ActivityTransport {
+            override suspend fun read() = initial
+            override suspend fun execute(command: ActivityCommandDto): ActivitySnapshotDto {
+                sent += command
+                throw java.io.IOException("Offline")
+            }
+        }
+        var durable: String? = null
+        val repository = ActivityRepository(transport, object : ActivityStorage {
+            override fun load() = durable
+            override fun save(value: String) { durable = value }
+        })
+        repository.refresh()
+        assertFalse(repository.moveBoundaryOnline(first.id, at, change.id, initial.cursor))
+        assertEquals(change.id, sent.single().assistantProposalId)
+        assertEquals(ActivityEffectiveDto("instant", at), sent.single().effective)
+        assertEquals(ActivityKind.MoveBoundary, sent.single().kind)
+        assertFalse(repository.state.value.pending)
+        assertEquals(initial.records, repository.state.value.snapshot!!.records)
     }
 
     @Test fun splitShortensFirstThenAddsTheSecondPart() {

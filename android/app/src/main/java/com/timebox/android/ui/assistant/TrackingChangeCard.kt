@@ -34,6 +34,14 @@ internal fun changeAppliedLine(p: TrackingProposal, state: ProposalState, snapsh
     val record = snapshot?.let { state.record?.find(it) } ?: return "Applied · since changed" to null
     val start = parseActivityInstant(record.startAt)
     val end = record.endAt?.let(::parseActivityInstant) ?: now
+    if (p.kind == ProposalKind.MoveBoundary) {
+        val next = p.nextTarget!!
+        val following = snapshot.records.find { it.id == next.id && parseActivityInstant(it.startAt) == p.at &&
+            it.endAt?.let(::parseActivityInstant) == next.endAt }
+        if (following == null || record.id != p.target!!.id || start != p.target.startAt || end != p.at)
+            return "Applied · since changed" to null
+        return "Saved · ${rangeLabel(start, end, now, zone)} / ${rangeLabel(end, next.endAt!!, now, zone)}" to record
+    }
     return "Saved · ${rangeLabel(start, end, now, zone)} · ${spanLabel(Duration.between(start, end))}" to record
 }
 
@@ -70,7 +78,8 @@ fun TrackingChangeCard(
                 val left = Duration.between(now, p.expiresAt)
                 if (live && state.applying == null && left <= Duration.ofMinutes(5)) Text("Expires in ${left.toMinutes() + 1} min", style = type.bodySmall, color = colors.onVariant)
             }
-            Text(view?.title ?: p.target?.let { it.name ?: it.taskType.path } ?: p.taskTypes.singleOrNull()?.path ?: "Choose an activity",
+            Text(if (p.nextTarget != null) "${p.target!!.name ?: p.target.taskType.path} / ${p.nextTarget.name ?: p.nextTarget.taskType.path}"
+                else view?.title ?: p.target?.let { it.name ?: it.taskType.path } ?: p.taskTypes.singleOrNull()?.path ?: "Choose an activity",
                 style = type.sectionTitle, color = if (pending) colors.on else colors.onVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
             when {
                 pending && state.applying != null -> Text(state.applying.action.progress,

@@ -1,6 +1,9 @@
 package com.timebox.android.ui.assistant
 
 import com.timebox.android.data.ArchivedDay
+import com.timebox.android.data.Day
+import com.timebox.android.data.Lane
+import com.timebox.android.data.TimeBlock
 import com.timebox.android.data.GoalPeriod
 import com.timebox.android.data.RecurrenceFrequency
 import com.timebox.android.data.RecurrenceMode
@@ -26,6 +29,9 @@ import com.timebox.android.ui.chronicle.ChronicleView
 import com.timebox.android.ui.chronicle.ChronicleViewModel
 import com.timebox.android.ui.chronicle.TimeGoalsUiState
 import com.timebox.android.ui.chronicle.trendSelection
+import com.timebox.android.ui.day.DayPageState
+import com.timebox.android.ui.day.DayUiState
+import com.timebox.android.ui.planning.PlanningSessionState
 import com.timebox.android.ui.planningAppliedSince
 import com.timebox.android.ui.types.TypeGroup
 import com.timebox.android.ui.types.TypesUiState
@@ -46,6 +52,22 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AmbientPageTest {
+    @Test fun daySelectionUsesSavedLaneIdentityWithoutSendingDraftsOrStaleIds() {
+        val date = LocalDate.of(2026, 12, 12)
+        val plan = TimeBlock(7, Lane.Planned, 2, "Reading", null, null, null, null,
+            startMinute = 780, endMinute = 810)
+        val actual = plan.copy(id = -3, lane = Lane.Actual, actualBlockId = 7)
+        val day = Day(date, listOf(plan, actual, plan.copy(id = -4)), timezone = "Asia/Singapore",
+            today = date, serverNowMinute = 900, elapsedRealtime = { 0L })
+        val state = DayUiState(date = date, pages = mapOf(date to DayPageState(day)),
+            planning = PlanningSessionState(selectedTaskId = 7))
+        fun selected(id: Int) = state.copy(selectedBlockId = id).assistantContext().selected_ids
+        assertEquals(listOf("7", "planned_block:7"), selected(7))
+        assertEquals(listOf("7", "actual_block:7"), selected(-3))
+        assertEquals(listOf("7"), selected(-4))
+        assertEquals(listOf("7"), selected(99))
+    }
+
     private val monday = LocalDate.parse("2026-09-21")
     private val report = TrendsDto("2026-09-21", "2026-09-27", "2026-10-02", "UTC", "2026-10-02T12:00:00Z",
         60.0, listOf(TrendNodeDto("work", "Work", 60.0, 60.0, emptyMap(), emptyMap())))

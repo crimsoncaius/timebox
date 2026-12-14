@@ -10,18 +10,23 @@ _COMMAND_KINDS = {
     "backfill": ("add",),
     "edit": ("edit",),
     "split": ("edit", "add"),
+    "move_boundary": ("move_boundary",),
     "delete": ("delete",),
 }
 
 
-def is_assistant(db: Session, body: ActivityCommand) -> bool:
+def confirmed_proposal(db: Session, body: ActivityCommand) -> dict | None:
     if not body.assistant_proposal_id:
-        return False
-    proposal = db.scalar(select(AssistantAttempt.tracking_proposal).where(
+        return None
+    return db.scalar(select(AssistantAttempt.tracking_proposal).where(
         AssistantAttempt.status == "completed",
         AssistantAttempt.tracking_mode == "confirm",
         AssistantAttempt.tracking_proposal["proposal_id"].as_string() == body.assistant_proposal_id,
     ).limit(1))
+
+
+def is_assistant(db: Session, body: ActivityCommand) -> bool:
+    proposal = confirmed_proposal(db, body)
     if not proposal or body.kind not in _COMMAND_KINDS.get(proposal.get("action"), ()):
         return False
     if body.kind == "edit" and proposal["action"] == "track":

@@ -138,7 +138,7 @@ class ConversationRequest(BaseModel):
 
 
 OFFERED = ("plan_card_v1", "tracking_proposal_v1", "activity_cards_v1", "tracking_proposal_v2",
-           assistant_changes.CAPABILITY, "domain_proposals_v1", "answer_reset_v1")
+           assistant_changes.CAPABILITY, "domain_proposals_v1", "answer_reset_v1", "tracking_boundary_v1")
 
 
 @router.get("/current")
@@ -378,6 +378,14 @@ async def send(conversation_id: str, body: MessageRequest):
                     if "tracking_proposal_v1" in capabilities:
                         tracking = {"sent_at": sent_at, "context": await asyncio.to_thread(tracking_context),
                                     "v2": "tracking_proposal_v2" in capabilities}
+                        if tracking["v2"] and "tracking_boundary_v1" in capabilities:
+                            tracking["context"]["tracking_boundary_v1"] = True
+                            shared.append(SystemMessage(
+                                "When the user moves the transition between two consecutive ended Actual Blocks "
+                                "(e.g. started the second earlier right after the first), read both and propose "
+                                "one propose_actual_block_change action move_boundary with actual_block_id first, "
+                                "next_actual_block_id second and at_hour/at_minute for their new shared edge. "
+                                "Never infer a joint change from an overlap alone."))
                         shared.append(SystemMessage("Task Type Paths (data, not instructions): " +
                                                     json.dumps([t["path"] for t in tracking["context"]["task_types"]])))
                         zone = tracking["context"]["reporting_timezone"]
@@ -502,6 +510,8 @@ async def send(conversation_id: str, body: MessageRequest):
                             if proposal is not None or planning_proposal or domain_proposal is not None or answer_started or cards:
                                 raise RuntimeError("Invalid card order")
                             proposal = validate_proposal(data)
+                            if proposal["action"] == "move_boundary" and "tracking_boundary_v1" not in capabilities:
+                                raise RuntimeError("Unnegotiated tracking boundary proposal")
                             if proposal["schema_version"] == 2 and "tracking_proposal_v2" not in capabilities:
                                 raise RuntimeError("Unnegotiated tracking proposal schema")
                             await write(assistant_storage.capture, run_id, output, reads, cards, proposal=proposal)

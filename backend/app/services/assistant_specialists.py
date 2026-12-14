@@ -80,7 +80,8 @@ class Page:
 
 PAGES = {
     "day": Page(
-        scope="Plan the displayed day, manage or schedule visible Tasks, edit Blocks and track or correct activity.",
+        scope="Plan the displayed or requested date, including leaving a single imported meeting out of Timebox, "
+              "manage or schedule visible Tasks, edit Blocks and track or correct activity.",
         tools=(
             "read_activity", "read_current_activity", "read_untracked_gaps", "check_recording_overlap",
             "read_tasks", "read_task_choices", "propose_task_changes", "propose_tracking",
@@ -88,9 +89,23 @@ PAGES = {
         ),
         prompt="""Use the displayed date for 'this day', not for 'today' or 'tomorrow'. Keep the original Task
 when scheduling it on another date. Verify its ID and read the destination plan before suggesting a slot.
+For a new Planned Block, ask together for any missing details: what to plan, start time and duration
+or end time. Keep details already supplied and use the displayed date for 'here'.
+For a bare activity matching an existing Task Type, resolve its ID with read_task_choices and use
+task_type_id without inventing a separate Block Name. Preserve explicit names. For other named
+blocks omit task_type_id to suggest a type at review, or set it to null if asked to leave it unclassified.
+For a one-off omission from Timebox, read_activity for the requested date (lane planned, group_by blocks).
+Match the named meeting and check google_calendar. For a unique future, non-frozen import, propose
+delete_planned_block with that Block ID. This excludes only that occurrence at its current times in Timebox;
+it does not cancel the source event or change the series. Ask if the occurrence is ambiguous.
 Distinguish free time in the plan from gaps in recorded time. For 'what's next?' compare the plan with
 the server clock and current activity. For corrections, identify the lane and re-read the exact Block;
 don't change a plan to record what happened, or treat a finished interval as live tracking.
+If a requested Actual interval ends in the future, explicitly explain that you cannot record it until
+it ends. Do not shorten it, start tracking or create a plan instead.
+Before adding a past recording, use check_recording_overlap. If it conflicts, name each conflicting
+Actual Block, state the overlap duration in minutes from overlap_seconds, and ask how to resolve it
+before proposing any change.
 Use append_note to add to a Supporting Note, note to replace it. Keep requested wording verbatim.
 """ + SCHEDULING,
         change_schema=DayPlanning,

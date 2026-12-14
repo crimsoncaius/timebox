@@ -81,7 +81,9 @@ class ProposalTracking internal constructor(
                 var saved = 0
                 for (step in steps) {
                     val ok = withContext(Dispatchers.IO) {
-                        repository.correct(step.kind, step.targetId, step.startAt, step.endAt, step.taskTypeId, step.name, step.note,
+                        if (step.kind == ActivityKind.MoveBoundary) {
+                            repository.moveBoundaryOnline(step.targetId!!, step.startAt!!, p.id, snapshot.cursor)
+                        } else repository.correct(step.kind, step.targetId, step.startAt, step.endAt, step.taskTypeId, step.name, step.note,
                             step.taskId, step.clearName, step.clearNote, step.runningOnly, plannedBlockId = step.plannedBlockId,
                             assistantProposalId = p.id)
                     }

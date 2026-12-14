@@ -103,6 +103,13 @@ def execute(db: Session, body: ActivityCommand, timezone: str, *, commit: bool =
             db.flush()
         return result
     quick_attempt = None
+    if body.kind == "move_boundary" and (
+        body.effective.mode != "instant" or body.clear_fields or body.selection_snapshot or
+        any(value is not None for value in (body.quick_tracking_id, body.predecessor_id, body.target_source,
+            body.target_start_at, body.undo_operation_id, body.check_in, body.task_type_id, body.name,
+            body.note, body.task_id, body.planned_block_id))
+    ):
+        raise ValueError("A boundary correction requires only a confirmed Assistant instant and target")
     if body.quick_tracking_id:
         from app.services import quick_tracking
         quick_attempt = quick_tracking.validate(db, body, timezone)
@@ -115,7 +122,7 @@ def execute(db: Session, body: ActivityCommand, timezone: str, *, commit: bool =
         if not history.label:
             history.label = {"start": "Started tracking", "switch": "Switched activity",
                              "stop": "Stopped tracking", "undo_switch": "Undid a tracking change",
-                             "edit": "Edited activity", "delete": "Removed activity",
+                             "edit": "Edited activity", "delete": "Removed activity", "move_boundary": "Moved activity boundary",
                              "add": "Recorded activity"}[body.kind]
     if body.kind == "check_in":
         activity_check_in.synchronize(state, actuals.get_active_actual_block(db))
@@ -143,6 +150,8 @@ def execute(db: Session, body: ActivityCommand, timezone: str, *, commit: bool =
         db.add(operation)
         operations.append(operation)
         reconciliation.materialize(db, state, operations)
+        if body.kind == "move_boundary" and operation.outcome != "applied":
+            raise ValueError("Activity changed. Refresh before moving the boundary.")
         db.flush()
         result = _snapshot(db, state, timezone, ActivityAcknowledgement(
             operation_id=operation.operation_id, outcome=operation.outcome, effective_at=effective_at))

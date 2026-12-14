@@ -38,7 +38,7 @@ CAPABILITY = "tracking_proposal_v2"
 NOTE_LIMIT = 4000
 MAX_SPAN = dt.timedelta(hours=24)
 INF = dt.datetime.max.replace(tzinfo=dt.UTC)
-ACTIONS = ("track", "stop", "backfill", "edit", "split", "delete")
+ACTIONS = ("track", "stop", "backfill", "edit", "split", "delete", "move_boundary")
 
 Meridiem = Literal["am", "pm"]
 
@@ -233,7 +233,7 @@ class TrackingProposalV2(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     schema_version: Literal[2] = 2
     proposal_id: str
-    action: Literal["track", "stop", "backfill", "edit", "split", "delete"]
+    action: Literal["track", "stop", "backfill", "edit", "split", "delete", "move_boundary"]
     task_types: list[ProposalTaskType] = Field(max_length=4)
     block_name: str | None = None
     task: ProposalTask | None = None
@@ -245,6 +245,7 @@ class TrackingProposalV2(BaseModel):
     note_mode: Literal["replace", "append"] | None = None
     clear: list[Literal["block_name", "note"]] = Field(default_factory=list)
     target: ProposalTarget | None = None
+    next_target: ProposalTarget | None = None
     proposed_at: str
     expires_at: str
     reporting_timezone: str
@@ -261,6 +262,19 @@ class TrackingProposalV2(BaseModel):
         a = self.action
         live, ranged, change = a in ("track", "stop"), a == "backfill", a in ("edit", "split", "delete")
         types = len(self.task_types)
+        if a == "move_boundary":
+            left, right = self.target, self.next_target
+            if (not left or not right or left.id == right.id or not left.end_at or not right.end_at or not self.at
+                    or types or self.block_name is not None or self.task or self.planned_block or self.start or self.end
+                    or self.note is not None or self.note_mode or self.clear):
+                raise ValueError("A boundary move needs only two ended targets and an instant")
+            start, edge, following, end, at = [dt.datetime.fromisoformat(value) for value in
+                                               (left.start_at, left.end_at, right.start_at, right.end_at, self.at)]
+            if not (start < edge == following < end and start < at < end and edge != at):
+                raise ValueError("Move the shared edge inside two adjacent blocks")
+            return self
+        if self.next_target is not None:
+            raise ValueError("Only a boundary move takes two targets")
         if a in ("track", "backfill") and not 1 <= types <= 4:
             raise ValueError("track and backfill need one to four Task Types")
         if a in ("stop", "delete") and types:
@@ -353,14 +367,21 @@ class ProposeActualBlockChangeArgs(BaseModel):
     clear_note: bool = False
 
 
+class BoundaryChangeArgs(ProposeActualBlockChangeArgs):
+    action: Literal["edit", "split", "delete", "move_boundary"]
+    next_actual_block_id: int | None = Field(default=None, description="Move boundary only: second Actual Block ID.")
+    at_hour: int | None = Field(default=None, ge=0, le=23, description="Split or move_boundary: new dividing time.")
+
+
 def arguments_schemas(context: dict) -> tuple[type[ProposeTrackingV2Args], type[ProposeActualBlockChangeArgs]]:
     """Offer existing Task Type Paths as the only allowed values, so the model cannot invent one."""
     paths = tuple(t["path"] for t in context["task_types"])
+    change = BoundaryChangeArgs if context.get("tracking_boundary_v1") else ProposeActualBlockChangeArgs
     if not paths:
-        return ProposeTrackingV2Args, ProposeActualBlockChangeArgs
+        return ProposeTrackingV2Args, change
     return (create_model("ProposeTrackingV2Args", __base__=ProposeTrackingV2Args,
                          task_type_paths=(list[Literal[paths]], Field(default_factory=list, max_length=4))),
-            create_model("ProposeActualBlockChangeArgs", __base__=ProposeActualBlockChangeArgs,
+            create_model("ProposeActualBlockChangeArgs", __base__=change,
                          task_type_path=(Literal[paths] | None, None)))
 
 
@@ -594,6 +615,23 @@ def _change(args: ProposeActualBlockChangeArgs, sent_at: dt.datetime, context: d
             raise ProposalError(f"No existing Task Type matches {args.task_type_path}; you cannot create Task Types.")
     fields_given = (chosen or args.block_name or args.clear_block_name or args.task_id is not None
                     or args.note is not None or args.clear_note)
+    if args.action == "move_boundary":
+        if (not context.get("tracking_boundary_v1") or not args.next_actual_block_id or args.at_hour is None
+                or fields_given or args.date or args.start_hour is not None or args.end_hour is not None):
+            raise ProposalError("Give both consecutive Actual Block IDs and only their new shared time.")
+        following, next_target = _target(db, args.next_actual_block_id)
+        if running or not following.end_at or end != as_utc(following.start_at) or following.id == row.id:
+            raise ProposalError("Choose two adjacent ended Actual Blocks in chronological order.")
+        finish = as_utc(following.end_at)
+        at = first_after(args.at_hour, args.at_minute, args.at_meridiem, start, zone)
+        if at == end or not start < at < finish <= sent_at or finish - at > MAX_SPAN:
+            raise ProposalError("Move the shared edge inside the recorded pair, keeping both durations positive.")
+        _overlaps(db, start, finish, zone, exclude={row.id, following.id})
+        for record, observed in ((row, target), (following, next_target)):
+            observed.update(start_at=as_utc(record.start_at).isoformat(), end_at=as_utc(record.end_at).isoformat())
+        return {"proposal": _envelope("move_boundary", sent_at, zone, target=target, next_target=next_target, at=stamp(at))}
+    if getattr(args, "next_actual_block_id", None) is not None:
+        raise ProposalError("Only move_boundary takes a second Actual Block ID.")
     if args.action == "delete":
         if running:
             raise ProposalError("The running Actual Block cannot be deleted here. Propose stop, then delete it.")
@@ -683,10 +721,11 @@ def model_result(result: dict) -> dict:
         shown["at"] = local_time(p["at"], zone) if p.get("at") else "the moment of confirmation"
     elif p.get("at"):
         shown["at"] = local_time(p["at"], zone)
-    if p.get("target"):
-        t = p["target"]
-        shown["target"] = {"id": t["id"], "name": t["name"] or t["task_type"]["path"],
-                           "start": local_time(t["start_at"], zone), "end": local_time(t["end_at"], zone) if t["end_at"] else "running"}
+    for key in ("target", "next_target"):
+        if target := p.get(key):
+            shown[key] = {"id": target["id"], "name": target["name"] or target["task_type"]["path"],
+                          "start": local_time(target["start_at"], zone),
+                          "end": local_time(target["end_at"], zone) if target["end_at"] else "running"}
     if p.get("note") is not None:
         shown["note"] = f"{p['note_mode']} Supporting Note ({len(p['note'])} characters)"
     if p.get("clear"):
@@ -703,9 +742,11 @@ def replay_proposal(proposal: dict, call_id: str) -> tuple[AIMessage, ToolMessag
     """A displayed schema 2 proposal in later model context, as the tool call that made it."""
     zone = proposal["reporting_timezone"]
     action = proposal["action"]
-    if action in ("edit", "split", "delete"):
+    if action in ("edit", "split", "delete", "move_boundary"):
         name = "propose_actual_block_change"
         args = {"action": action, "actual_block_id": proposal["target"]["id"]}
+        if action == "move_boundary":
+            args["next_actual_block_id"] = proposal["next_target"]["id"]
         if proposal.get("start"):
             args["date"], args["start_hour"], args["start_minute"] = _clock(proposal["start"], zone)
         if proposal.get("end"):
@@ -779,7 +820,7 @@ def tools(sent_at: dt.datetime, context: dict) -> list:
     async def propose_actual_block_change(**arguments) -> tuple[str, dict]:
         """Propose editing, splitting or deleting one recorded Actual Block, including its Supporting Note.
         The user must confirm it."""
-        result = await asyncio.to_thread(propose_change, ProposeActualBlockChangeArgs.model_validate(arguments), sent_at, context)
+        result = await asyncio.to_thread(propose_change, change_schema.model_validate(arguments), sent_at, context)
         return json.dumps(model_result(result)), result
 
     for item in (propose_tracking, propose_actual_block_change):

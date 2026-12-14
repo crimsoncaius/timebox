@@ -36,6 +36,7 @@ internal fun parseV2(data: JsonObject): TrackingProposal {
     val kind = when (data.wireText("action")) {
         "track" -> ProposalKind.Track; "stop" -> ProposalKind.Stop; "backfill" -> ProposalKind.Backfill
         "edit" -> ProposalKind.Edit; "split" -> ProposalKind.Split; "delete" -> ProposalKind.Delete
+        "move_boundary" -> ProposalKind.MoveBoundary
         else -> error("Unknown tracking action")
     }
     val types = data.getValue("task_types").jsonArray.map { it.jsonObject.wireTaskType() }
@@ -43,23 +44,32 @@ internal fun parseV2(data: JsonObject): TrackingProposal {
         ProposalPlan(it.wireNumber("id"), Instant.parse(it.wireText("start_at")), Instant.parse(it.wireText("end_at")), it.wireOptional("name"),
             it.getValue("task_type").jsonObject.wireTaskType(), it.wireChild("task")?.wireTask())
     }
-    val target = data.wireChild("target")?.let {
+    fun readTarget(key: String) = data.wireChild(key)?.let {
         ProposalTarget(it.wireNumber("id"), Instant.parse(it.wireText("start_at")), it.wireInstant("end_at"), it.wireOptional("name"),
             it.getValue("task_type").jsonObject.wireTaskType(), it.wireChild("task")?.wireTask())
     }
+    val target = readTarget("target")
+    val next = readTarget("next_target")
     val noteMode = data.wireOptional("note_mode")
     val note = data.wireOptional("note")
     val clear = data["clear"]?.jsonArray?.map { it.jsonPrimitive.content }?.toSet().orEmpty()
     val p = TrackingProposal(data.wireText("proposal_id").also { check(it.isNotBlank()) }, kind == ProposalKind.Stop, types,
         data.wireOptional("block_name"), data.wireInstant("at"), Instant.parse(data.wireText("proposed_at")), Instant.parse(data.wireText("expires_at")),
-        kind, data.wireChild("task")?.wireTask(), plan, data.wireInstant("start"), data.wireInstant("end"), note, noteMode == "append", clear, target)
+        kind, data.wireChild("task")?.wireTask(), plan, data.wireInstant("start"), data.wireInstant("end"), note, noteMode == "append", clear, target, next)
     // Mirror the server's shape rules so a malformed event cannot become a confirmable card.
     check(when (kind) {
         ProposalKind.Track, ProposalKind.Backfill -> types.size in 1..4
-        ProposalKind.Stop, ProposalKind.Delete -> types.isEmpty()
+        ProposalKind.Stop, ProposalKind.Delete, ProposalKind.MoveBoundary -> types.isEmpty()
         ProposalKind.Edit, ProposalKind.Split -> types.size <= 1
     })
-    check((target != null) == (kind in setOf(ProposalKind.Edit, ProposalKind.Split, ProposalKind.Delete)))
+    check((target != null) == (kind in setOf(ProposalKind.Edit, ProposalKind.Split, ProposalKind.Delete, ProposalKind.MoveBoundary)))
+    check((next != null) == (kind == ProposalKind.MoveBoundary))
+    if (next != null) {
+        check(target != null && target.id > 0 && next.id > 0 && target.id != next.id)
+        check(target.endAt == next.startAt && target.startAt < next.startAt && next.endAt != null && next.startAt < next.endAt)
+        check(p.at != null && target.startAt < p.at && p.at < next.endAt && p.at != next.startAt)
+        check(p.task == null && p.blockName == null && p.start == null && p.end == null && note == null)
+    }
     check(plan == null || (kind in setOf(ProposalKind.Track, ProposalKind.Backfill) && types.singleOrNull()?.id == plan.taskType.id))
     check(kind != ProposalKind.Backfill || (p.start != null && p.end != null && p.start < p.end))
     check(kind != ProposalKind.Split || p.at != null)
@@ -134,6 +144,18 @@ fun deriveChange(p: TrackingProposal, state: ProposalState, snapshot: ActivitySn
     val title = record.identityText()
     val start = record.start(); val end = record.end()
     return when (p.kind) {
+        ProposalKind.MoveBoundary -> {
+            val next = p.nextTarget!!
+            val at = p.at!!
+            fun matches(block: ActualBlockDto, target: ProposalTarget) = block.id == target.id &&
+                block.start() == target.startAt && block.end() == target.endAt && block.name == target.name &&
+                block.taskTypeId == target.taskType.id && block.taskId == target.task?.id
+            val following = snapshot.records.find { matches(it, next) }
+            if (!matches(record, t) || following == null || next.endAt!! > now || now >= p.expiresAt)
+                return ProposalView(action, title, "These activities changed or the proposal expired. Ask again.", emptyList(), false)
+            ProposalView(action, "$title / ${following.identityText()}", null,
+                listOf("$title ${rangeLabel(start, at, now, zone)}", "${following.identityText()} ${rangeLabel(at, next.endAt, now, zone)}"), false)
+        }
         ProposalKind.Delete -> ProposalView(action, title, null,
             listOf("Deletes ${rangeLabel(start, end!!, now, zone)} · ${spanLabel(Duration.between(start, end))}"), false)
         ProposalKind.Split -> {
@@ -184,6 +206,7 @@ fun changeSteps(p: TrackingProposal, state: ProposalState, snapshot: ActivitySna
     }
     val record = checkNotNull(localTarget(p, snapshot))
     return when (p.kind) {
+        ProposalKind.MoveBoundary -> listOf(CorrectionStep(ActivityKind.MoveBoundary, record.id, p.at.toString()))
         ProposalKind.Delete -> listOf(CorrectionStep(ActivityKind.Delete, record.id))
         ProposalKind.Split -> listOf(
             CorrectionStep(ActivityKind.Edit, record.id, record.startAt, p.at.toString()),
@@ -206,7 +229,7 @@ fun changedRecord(p: TrackingProposal, snapshot: ActivitySnapshotDto): ActualBlo
     val (start, end) = when (p.kind) {
         ProposalKind.Backfill -> p.start to p.end
         ProposalKind.Edit -> (p.start ?: p.target!!.startAt) to (p.end ?: p.target!!.endAt)
-        ProposalKind.Split -> p.target!!.startAt to p.at
+        ProposalKind.Split, ProposalKind.MoveBoundary -> p.target!!.startAt to p.at
         else -> return null
     }
     return snapshot.records.find { it.start() == start && it.end() == end }

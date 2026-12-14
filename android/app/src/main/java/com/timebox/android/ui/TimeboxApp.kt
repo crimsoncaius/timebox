@@ -578,10 +578,7 @@ fun TimeboxApp(
     val habitDate = habitWeek?.let { (it.today.takeIf { today -> today >= it.weekStart && today < it.weekStart.plusDays(7) } ?: it.weekStart).toString() }
     fun captureScreen(page: AssistantPage): AssistantScreenContext {
         return when (page) {
-            AssistantPage.day -> AssistantScreenContext(page, dayState.date.toString(),
-                tasks = dayState.readyTasks.filterNot { it.id in dayState.planningDrafts }
-                    .map { AssistantScreenContext.Row(it.id, it.title) },
-                selected_ids = listOfNotNull(dayState.accessibilityPlanningTaskId?.toString())).bounded()
+            AssistantPage.day -> dayState.assistantContext()
             AssistantPage.habits -> AssistantScreenContext(page, habitDate,
                 habits = habitWeek?.habits.orEmpty().flatMap { habit ->
                     buildList {

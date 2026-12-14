@@ -211,6 +211,30 @@ def test_live_track_links_a_task_or_adopts_todays_planned_block(world):
 # ------------------------------------------------------------------------------------------------ edits of past blocks
 
 
+def test_boundary_requires_negotiation_and_two_consecutive_ended_blocks(world):
+    ids, context = world
+    fields = dict(action="move_boundary", actual_block_id=ids["morning"], next_actual_block_id=ids["lunch"],
+                  at_hour=11, at_minute=50)
+    with pytest.raises(ValidationError):
+        v2.arguments_schemas(context)[1](**fields)
+    context["tracking_boundary_v1"] = True
+    schema = v2.arguments_schemas(context)[1]
+    with Session(get_engine()) as db:
+        def propose_pair(**updates):
+            return propose_change(schema(**(fields | updates)), sgt(25, 16), context, db)
+
+        assert "error" in propose_pair()
+        db.get(TimeBlock, ids["morning"]).end_at = sgt(25, 12)
+        db.flush()
+        assert "proposal" in propose_pair()
+        assert "error" in propose_pair(at_hour=12, at_minute=0)
+        assert "error" in propose_pair(at_hour=12, at_minute=30)
+        assert "error" in propose_pair(note="unrelated")
+        db.get(TimeBlock, ids["lunch"]).end_at = None
+        db.flush()
+        assert "error" in propose_pair()
+
+
 def change(context, sent=None, **arguments):
     return propose_change(ProposeActualBlockChangeArgs(**arguments), sent or sgt(25, 16), context)
 

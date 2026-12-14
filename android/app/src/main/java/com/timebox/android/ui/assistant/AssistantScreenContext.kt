@@ -1,11 +1,13 @@
 package com.timebox.android.ui.assistant
 
+import com.timebox.android.data.Lane
 import com.timebox.android.ui.AppRoutes
 import com.timebox.android.ui.assistant.AssistantScreenContext.Row
 import com.timebox.android.ui.battleplan.BattlePlanUiState
 import com.timebox.android.ui.battleplan.RecurringUiState
 import com.timebox.android.ui.chronicle.ChronicleUiState
 import com.timebox.android.ui.chronicle.TimeGoalsUiState
+import com.timebox.android.ui.day.DayUiState
 import com.timebox.android.ui.types.TypesUiState
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
@@ -50,6 +52,15 @@ data class AssistantScreenContext(
         row.copy(label = row.label.take(end))
     }
 }
+
+internal fun DayUiState.assistantContext() = AssistantScreenContext(
+    AssistantPage.day, date.toString(),
+    tasks = readyTasks.filterNot { it.id in planningDrafts }.map { Row(it.id, it.title) },
+    selected_ids = listOfNotNull(accessibilityPlanningTaskId?.toString(), selectedBlock?.let { block ->
+        val id = if (block.lane == Lane.Actual) block.actualBlockId ?: block.id else block.id
+        if (id > 0) "${block.lane.wire}_block:$id" else null
+    }),
+).bounded()
 
 internal fun BattlePlanUiState.assistantContext() = AssistantScreenContext(
     AssistantPage.battle_plan,

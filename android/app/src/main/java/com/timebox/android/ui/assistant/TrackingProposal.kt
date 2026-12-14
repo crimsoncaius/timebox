@@ -15,7 +15,7 @@ import java.time.format.DateTimeFormatter
 data class ProposalTaskType(val id: Int, val path: String)
 
 /** What a Tracking Proposal changes. Schema 1 carries only [Track] and [Stop]. */
-enum class ProposalKind { Track, Stop, Backfill, Edit, Split, Delete }
+enum class ProposalKind { Track, Stop, Backfill, Edit, Split, Delete, MoveBoundary }
 
 /** An Assistant-suggested tracking change. It takes effect only when the user confirms it (ADR 0014). */
 data class TrackingProposal(
@@ -30,8 +30,9 @@ data class TrackingProposal(
     val note: String? = null, val appendNote: Boolean = false, val clear: Set<String> = emptySet(),
     /** Schema 2: the recorded Actual Block an edit, split or delete applies to, as observed. */
     val target: ProposalTarget? = null,
+    val nextTarget: ProposalTarget? = null,
 ) {
-    val changesRecordedTime: Boolean get() = kind in setOf(ProposalKind.Backfill, ProposalKind.Edit, ProposalKind.Split, ProposalKind.Delete)
+    val changesRecordedTime: Boolean get() = kind !in setOf(ProposalKind.Track, ProposalKind.Stop)
 
     companion object {
         fun parse(data: JsonObject): TrackingProposal {

@@ -107,6 +107,7 @@ class HttpAssistantTransport(
 
     private val capabilities = buildJsonArray {
         add("activity_cards_v1"); add("tracking_proposal_v1"); add("tracking_proposal_v2")
+        add("tracking_boundary_v1")
         add("planning_proposal_v1"); add("domain_proposals_v1")
     }
 

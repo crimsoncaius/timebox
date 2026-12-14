@@ -160,6 +160,9 @@ def test_recording_overlap_uses_half_open_intervals_and_assistant_time_resolutio
         overlap = invoke(check, start={**local, "utc_offset": "-05:00"}, end="2025-11-02T06:30:00Z")
         assert overlap["has_overlap"] and overlap["start_at"] == "2025-11-02T01:00:00-05:00"
         block, = overlap["conflicts"]
+        assert block["overlap_seconds"] == 1800
+        partial = invoke(check, start="2025-11-02T06:15:00Z", end="2025-11-02T06:45:00Z")
+        assert partial["conflicts"][0]["overlap_seconds"] == 900
         assert block["id"] == second and block["task"] == {"id": task_id, "title": "Study notes"}
         assert "Private" not in str(overlap)
         clear = invoke(check, start="2025-11-02T05:30:00Z", end="2025-11-02T06:00:00Z")
@@ -168,6 +171,7 @@ def test_recording_overlap_uses_half_open_intervals_and_assistant_time_resolutio
         relative = invoke(check, start=start, end=end)
         assert relative["end_at"] == "2025-11-02T02:30:00-05:00"
         assert [(block["id"], block["running"]) for block in relative["conflicts"]] == [(running, True)]
+        assert relative["conflicts"][0]["overlap_seconds"] == 1800
         assert "Private" not in str(relative)
         assert "future" in invoke(check, start=start, end={**end, "minutes": 1})["error"]
         assert "before" in invoke(check, start=end, end=end)["error"]

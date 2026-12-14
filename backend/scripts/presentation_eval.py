@@ -169,7 +169,8 @@ def isolated_client(clock):
         engine = get_engine()
         try:
             Base.metadata.create_all(engine)
-            stack.enter_context(frozen_clock(clock))
+            if clock is not None:
+                stack.enter_context(frozen_clock(clock))
             # Avoid lifespan maintenance jobs; the schema and account are explicitly initialized.
             client = TestClient(app)
             stack.callback(client.close)

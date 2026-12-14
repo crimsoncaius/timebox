@@ -111,6 +111,38 @@ def initialize(db, state):
     state.reconciliation = {"baseline": baseline, "cursor": state.cursor, "tombstones": [], "provenance": {}}
 
 
+def boundary_intent(db, state, body, operations, known, at, timezone):
+    from app.services.history_tracking import confirmed_proposal
+
+    proposal = confirmed_proposal(db, body)
+    if (not proposal or proposal["action"] != "move_boundary" or instant(proposal["at"]) != at
+            or proposal["target"]["id"] != body.target_id or body.effective.end is not None
+            or proposal["reporting_timezone"] != timezone or instant(proposal["expires_at"]) <= dt.datetime.now(dt.UTC)
+            or body.base_cursor != state.cursor
+            or any(op.envelope.get("assistant_proposal_id") == body.assistant_proposal_id for op in operations)):
+        raise ValueError("Boundary proposal is missing, stale, already used or does not match")
+    records = {identity(part): part for part in known if part["data"]}
+    pair = []
+    for target in (proposal["target"], proposal["next_target"]):
+        part = records.get(target["id"])
+        if (not part or not part["end"] or instant(part["start"]) != instant(target["start_at"])
+                or instant(part["end"]) != instant(target["end_at"]) or part["data"].get("name") != target["name"]
+                or part["data"]["task_type_id"] != target["task_type"]["id"]
+                or part["data"].get("task_id") != (target["task"] or {}).get("id")):
+            raise ValueError("An activity changed since the proposal. Refresh and try again.")
+        pair.append(part)
+    left, right = pair
+    start, end = left["start"], right["end"]
+    if (left["end"] != right["start"] or not instant(start) < at < instant(end) <= dt.datetime.now(dt.UTC)
+            or at == instant(right["start"])):
+        raise ValueError("The boundary must move inside two consecutive ended activities")
+    ranges = []
+    for part, begin, finish in ((left, start, stamp(at)), (right, stamp(at), end)):
+        data = dict(part["data"], id=identity(part), origin_start=begin, updated_at=stamp(body.action_at))
+        ranges.append(dict(start=begin, end=finish, data=data))
+    return {"ranges": ranges, "undo_guard": dict(start=start, end=end, digest=scope_digest(known, start, end))}
+
+
 def prepare(db, state, body, operations, timezone="UTC"):
     if body.base_cursor > state.cursor:
         raise ValueError("Observed revision is ahead of the server")
@@ -136,6 +168,8 @@ def prepare(db, state, body, operations, timezone="UTC"):
     if start > dt.datetime.now(dt.UTC) + dt.timedelta(seconds=5):
         raise ValueError("Activity instant is in the future; check the device clock")
     known = replay(state.reconciliation["baseline"], [op for op in operations if op.cursor <= body.base_cursor or (op.device_id == body.device_id and op.sequence < body.sequence)])
+    if body.kind == "move_boundary":
+        return boundary_intent(db, state, body, operations, known, start, timezone), start
     if body.kind == "undo_switch":
         if body.effective.mode != "instant" or body.effective.end is not None or start > body.action_at:
             raise ValueError("Undo requires an explicit action instant")

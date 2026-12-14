@@ -24,7 +24,7 @@ Do not add per-page classifiers or rebuild domain logic in prompts.
 
 | Entry point | Default work |
 | --- | --- |
-| Day | Plan the displayed day, edit Blocks, work with visible Tasks and Activity Tracking |
+| Day | Plan the displayed or requested date, edit Blocks (including leaving out one imported meeting in Timebox), work with visible Tasks and Activity Tracking |
 | Battle Plan | Manage Projects, Battle Plan Tasks, Subtasks, Ready to Plan and scheduling a selected Task |
 | Habits | Inspect Habit days, tick and untick Habit outcomes |
 | Trends | Compare periods, Task Types and time spent |
