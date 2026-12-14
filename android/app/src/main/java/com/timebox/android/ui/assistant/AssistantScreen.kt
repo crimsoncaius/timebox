@@ -29,6 +29,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
@@ -39,6 +40,7 @@ import com.timebox.android.ui.plannerActivityRepository
 import com.timebox.android.ui.theme.TimeboxTheme
 import java.time.LocalDate
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonPrimitive
@@ -199,6 +201,7 @@ internal fun AmbientConversation(
     onOpenTask: (Int) -> Unit,
     onOpenDay: (LocalDate) -> Unit,
     onOpenTrends: (LocalDate, LocalDate) -> Unit,
+    focusComposer: Boolean = false,
 ) {
     val state by controller.state.collectAsState()
     val recoveryState = controller.taskRecovery?.state?.collectAsState()?.value ?: TaskRecoveryState()
@@ -217,7 +220,15 @@ internal fun AmbientConversation(
     LaunchedEffect(latest?.runId, latest?.hasProposal, latest?.status) {
         if (latest != null && follow) list.requestScrollToItem(state.exchanges.lastIndex)
     }
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet) {
+        val composerFocus = remember { FocusRequester() }
+        val keyboard = LocalSoftwareKeyboardController.current
+        if (focusComposer && onSend != null) LaunchedEffect(sheet) {
+            snapshotFlow { sheet.currentValue }.first { it == SheetValue.Expanded }
+            composerFocus.requestFocus()
+            keyboard?.show()
+        }
         Column(Modifier.fillMaxWidth().fillMaxHeight(0.85f).imePadding().padding(horizontal = 20.dp)) {
             Text("Ambient Assistant", style = TimeboxTheme.type.screenTitle)
             LazyColumn(
@@ -253,7 +264,7 @@ internal fun AmbientConversation(
             Row(Modifier.fillMaxWidth().padding(bottom = 12.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (onSend != null) OutlinedTextField(draft, { if (it.length <= 4000) draft = it },
-                    Modifier.weight(1f), label = { Text("Ask Timebox") }, maxLines = 4)
+                    Modifier.weight(1f).focusRequester(composerFocus), label = { Text("Ask Timebox") }, maxLines = 4)
                 if (state.busy && state.exchanges.lastOrNull()?.status.isNullOrEmpty()) TextButton(onClick = controller::stop) { Text("Stop") }
                 else if (onSend != null) Button(enabled = state.canSendMessage && draft.isNotBlank(), onClick = {
                     focus.clearFocus()
@@ -340,7 +351,7 @@ private fun AssistantComposer(draft: String, onDraft: (String) -> Unit, onDictat
                     decorationBox = { field -> Box { if (draft.isEmpty()) Text(placeholder, style = TimeboxTheme.type.body, color = colors.onVariant, maxLines = 1); field() } })
                 if (draft.length >= 3600) Text("${draft.length}/4000", Modifier.padding(bottom = 6.dp), style = TimeboxTheme.type.bodySmall, color = colors.onVariant)
             }
-            AssistantMic(speech, enabled = !busy) { text, _ -> onDictation(text) }
+            AssistantMic(speech, enabled = !busy, onDictation = onDictation)
             FilledIconButton(onClick = if (busy) onStop else ({ speech.cancel(); onSend() }), enabled = busy || draft.isNotBlank(),
                 modifier = Modifier.padding(bottom = 6.dp).size(36.dp), shape = CircleShape,
                 colors = IconButtonDefaults.filledIconButtonColors(containerColor = colors.on, contentColor = colors.bg, disabledContainerColor = colors.disabledContainer, disabledContentColor = colors.disabledContent)) {

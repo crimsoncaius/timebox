@@ -13,7 +13,6 @@ import com.timebox.android.ui.components.navigationDestinations
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -25,10 +24,6 @@ import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -72,9 +67,9 @@ import com.timebox.android.TimeboxApplication
 import com.timebox.android.data.TimeboxRepository
 import com.timebox.android.data.assistantIdentity
 import com.timebox.android.quicktracking.QuickTrackingActivity
+import com.timebox.android.ui.assistant.AmbientAssistantControl
 import com.timebox.android.ui.assistant.AmbientConversation
 import com.timebox.android.ui.assistant.AssistantExchange
-import com.timebox.android.ui.assistant.AssistantMic
 import com.timebox.android.ui.assistant.AssistantNavigation
 import com.timebox.android.ui.assistant.AssistantPage
 import com.timebox.android.ui.assistant.AssistantQuickHandoff
@@ -576,7 +571,9 @@ fun TimeboxApp(
 
     val speech = rememberAssistantSpeech(assistantState.busy || ambientState.busy)
     val page = AssistantPage.entries.firstOrNull { it.route == route }
-    val collapsedHabitGroups by rememberPlannerPreferences().collapsedHabitGroups.collectAsState(initial = emptySet())
+    val preferences = rememberPlannerPreferences()
+    val textMode by key(preferences) { preferences.ambientTextMode.collectAsState(initial = null) }
+    val collapsedHabitGroups by preferences.collapsedHabitGroups.collectAsState(initial = emptySet())
     val habitWeek = habitsState.week
     val habitDate = habitWeek?.let { (it.today.takeIf { today -> today >= it.weekStart && today < it.weekStart.plusDays(7) } ?: it.weekStart).toString() }
     fun captureScreen(page: AssistantPage): AssistantScreenContext {
@@ -606,6 +603,7 @@ fun TimeboxApp(
     val latestAmbient = ambientState.exchanges?.lastOrNull()
     var dismissedVoiceRun by rememberSaveable { mutableStateOf<String?>(null) }
     var ambientPanelOpen by rememberSaveable { mutableStateOf(false) }
+    var focusAmbientComposer by rememberSaveable { mutableStateOf(false) }
     var appliedAmbientNavigation by rememberSaveable { mutableStateOf<String?>(null) }
     var restoredAmbientHandoff by rememberSaveable { mutableStateOf<String?>(null) }
     var failedAmbientHandoff by rememberSaveable { mutableStateOf<String?>(null) }
@@ -791,37 +789,41 @@ fun TimeboxApp(
         val showPlanningAssistant = route == AppRoutes.DayPattern && dayState.isPlanningMode &&
             dayState.planningDrafts.isEmpty() && !dayState.sheetOpen && !focused && !shortcutEditorOpen &&
             navigationBlockers.value == 0 && !isImeVisible
-        val voiceAction: (@Composable () -> Unit)? = if (page?.supportsAmbient == true) {
+        val useText = textMode
+        val assistantAction: (@Composable () -> Unit)? = if (page?.supportsAmbient == true && useText != null) {
             {
-                key(route) {
-                    var capturedOrigin by remember { mutableStateOf<AmbientOrigin?>(null) }
-                    Row {
-                        IconButton(onClick = { ambientPanelOpen = true }) {
-                            Icon(Icons.Outlined.AutoAwesome, "Open Ambient Assistant")
-                        }
-                        AssistantMic(speech, enabled = ambientState.canSendMessage,
-                            command = true, onCapture = {
-                                dismissedVoiceRun = latestAmbient?.runId
-                                captureScreen(page).also { capturedOrigin = origin(it.date) }
-                            }) { text, screen ->
-                            if (screen != null) capturedOrigin?.let { sendAmbient(text, screen, true, it) }
-                        }
-                    }
+                key(backStackEntry?.id, ambientDate) {
+                    AmbientAssistantControl(speech, useText, inHeader = showPlanningAssistant,
+                        canRecord = ambientState.canSendMessage && !ambientPanelOpen && !shortcutEditorOpen,
+                        onRecord = {
+                            dismissedVoiceRun = latestAmbient?.runId
+                            val screen = captureScreen(page)
+                            val capturedOrigin = origin(screen.date)
+                            speech.listen(screen) { sendAmbient(it, screen, true, capturedOrigin) }
+                        },
+                        onOpen = {
+                            dismissedVoiceRun = latestAmbient?.runId
+                            focusAmbientComposer = true
+                            ambientPanelOpen = true
+                        },
+                        onModeChange = { enabled -> trackingScope.launch { preferences.setAmbientTextMode(enabled) } },
+                    )
                 }
             }
         } else null
         val dockShortcuts = if (route == AppRoutes.Settings) emptyList() else shortcuts.orEmpty()
-        val dockAvailable = showNavigation && (dockShortcuts.isNotEmpty() || voiceAction != null)
+        val dockAvailable = showNavigation && (dockShortcuts.isNotEmpty() || assistantAction != null)
         val showDock = dockAvailable && !shelfOpen
-        val canCapture = (showNavigation || showPlanningAssistant) && voiceAction != null && !shortcutEditorOpen
+        val canCapture = (showDock || showPlanningAssistant) && assistantAction != null && !shortcutEditorOpen && !ambientPanelOpen
         LaunchedEffect(canCapture) { if (!canCapture) speech.cancel() }
         val capture = speech.status?.takeIf { canCapture }?.let { status ->
-            val active = speech.listening || speech.finishing
-            DockCaption(speech.partialTranscript, status, capturing = active, error = !active)
+            val active = speech.command != null
+            if (active && speech.transcript.isEmpty()) null
+            else DockCaption(speech.transcript, status, capturing = active, error = !active)
         }
         val exchange = latestAmbient?.takeIf {
             it.runId == ambientOriginRun && (canLeavePage || showPlanningAssistant) && !shelfOpen && !shortcutEditorOpen &&
-                capture == null && !ambientPanelOpen && it.runId != dismissedVoiceRun &&
+                speech.status == null && !ambientPanelOpen && it.runId != dismissedVoiceRun &&
                 !(it.runId == appliedAmbientNavigation && it.answer.isBlank() && !it.hasProposal &&
                     it.cards.isEmpty() && it.taskCards.isEmpty() && it.trackingResult == null &&
                     it.status == "Complete")
@@ -857,7 +859,7 @@ fun TimeboxApp(
             ) {
                 Box(Modifier.fillMaxSize().imePadding().then(behindEditor)) {
                     CompositionLocalProvider(
-                        LocalDayPlanningAssistant provides voiceAction.takeIf { showPlanningAssistant },
+                        LocalDayPlanningAssistant provides assistantAction.takeIf { showPlanningAssistant },
                         LocalOpenNavigationShelf provides if (showNavigation) ({ shelfOpen = true }) else null,
                         com.timebox.android.ui.components.LocalScreenBack provides if ((showNavigation || route == AppRoutes.TaskChangeHistoryPattern) && navController.previousBackStackEntry != null) ({
                             navController.popBackStack()
@@ -882,7 +884,10 @@ fun TimeboxApp(
                             val destination = exchange.navigation
                             if (canLeavePage && destination != null && exchange.runId != appliedAmbientNavigation)
                                 openAmbientDestination(exchange, destination)
-                            else ambientPanelOpen = true
+                            else {
+                                focusAmbientComposer = false
+                                ambientPanelOpen = true
+                            }
                         }
                     }
                 }, onDismiss = {
@@ -890,11 +895,12 @@ fun TimeboxApp(
                 }, onStop = if (exchange != null && exchange.status.isEmpty() && ambientState.busy)
                     ambient::stop else null)
                 if (showDock) NavigationDock(dockShortcuts, route, { selectDestination(it, fromShortcut = true) },
-                    resetScroll = shortcutEditorOpen, trailingAction = voiceAction)
+                    minShortcutWidth = if (assistantAction != null) 76.dp else 0.dp,
+                    resetScroll = shortcutEditorOpen, trailingAction = assistantAction)
             }
         }
         if (ambientPanelOpen) AmbientConversation(
-            ambient, onDismiss = { ambientPanelOpen = false },
+            ambient, onDismiss = { ambientPanelOpen = false }, focusComposer = focusAmbientComposer,
             onSend = if (page?.supportsAmbient == true) { text ->
                 val screen = captureScreen(page)
                 sendAmbient(text, screen, false, origin(screen.date))

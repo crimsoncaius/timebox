@@ -1,5 +1,6 @@
 package com.timebox.android.ui.assistant
 
+import com.timebox.android.VoiceResult
 import com.timebox.android.data.*
 import com.timebox.android.data.remote.*
 import com.timebox.android.quicktracking.explicitAssistantRequest
@@ -238,6 +239,33 @@ class AssistantControllerTest {
         assertEquals(1, api.streams)
         controller.send("Next command"); runCurrent()
         assertFalse(api.reviewLater)
+    }
+
+    @Test fun `confirmed voice and typed follow-up share one ambient conversation`() = runTest {
+        val api = Fake()
+        val controller = AssistantController(backgroundScope, ambient = true) { api }
+        val screen = AssistantScreenContext(AssistantPage.day, "2026-12-12")
+        val recording = AmbientVoiceCommand { controller.send(it, screen = screen, voice = true) }
+        recording.complete(VoiceResult("What's next?"))
+        runCurrent()
+        assertEquals(0, api.streams)
+        assertTrue(controller.state.value.exchanges.isEmpty())
+
+        recording.confirm()
+        runCurrent()
+        api.emit("started")
+        api.emit("text_delta", "Write report")
+        api.emit("completed")
+        api.emit("eof")
+        runCurrent()
+        controller.send("When is it due?", screen = screen)
+        runCurrent()
+
+        assertEquals(1, api.ambientCreates)
+        assertEquals(0, api.creates)
+        assertEquals(2, api.streams)
+        assertEquals(listOf("What's next?" to true, "When is it due?" to false),
+            controller.state.value.exchanges.map { it.question to it.voice })
     }
 
     @Test fun `ambient navigation is visible before a silent response completes`() = runTest {

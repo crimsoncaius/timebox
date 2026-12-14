@@ -18,6 +18,7 @@ import androidx.annotation.RequiresApi
 import com.timebox.android.data.AppSettings
 import com.timebox.android.ui.assistant.AssistantScreenContext
 import com.timebox.android.ui.assistant.HttpAssistantTransport
+import kotlin.math.sqrt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -49,7 +50,7 @@ private const val sampleRate = 16_000
 internal const val frameBytes = sampleRate * 2 / 50
 internal const val maxFrames = 30 * 50
 
-internal class SpeechWindow {
+internal class SpeechWindow(private val onLevel: ((Float) -> Unit)? = null) {
     private var voiced = 0
     private var quiet = 0
     private var frames = 0
@@ -63,6 +64,9 @@ internal class SpeechWindow {
             energy += sample * sample
         }
         frames++
+        if (frames % 3 == 0) {
+            onLevel?.invoke((sqrt(energy.toFloat() / (frameBytes / 2)) / 4_000f).coerceAtMost(1f))
+        }
         if (energy >= 200L * 200 * (frameBytes / 2)) {
             voiced++
             quiet = 0
@@ -80,7 +84,7 @@ internal class VoiceInput(context: Context, private val planner: AccountPlanner?
         private set
 
     fun startCloud(screen: AssistantScreenContext?, onFinishing: () -> Unit, onPartial: (String) -> Unit,
-                   onResult: (VoiceResult) -> Unit): Boolean {
+                   onResult: (VoiceResult) -> Unit, onLevel: ((Float) -> Unit)? = null): Boolean {
         val settings = if (BuildConfig.MULTI_USER) {
             check(planner != null && planner === app.accountPlanner.value && planner.lease.active)
             planner.voiceSettings
@@ -92,7 +96,7 @@ internal class VoiceInput(context: Context, private val planner: AccountPlanner?
         if (retry || offline || Build.VERSION.SDK_INT < 33 || !settings.cloudTranscription || !settings.canUploadVoice()) return false
         val capture = CloudVoiceCapture(app, settings, hints, planner)
         cloud = capture
-        capture.start(onFinishing, onPartial) { result ->
+        capture.start(onFinishing, onPartial, onLevel) { result ->
             nativeRetry = result.retryWithAndroid
             onResult(result)
         }
@@ -131,13 +135,13 @@ private class CloudVoiceCapture(private val app: TimeboxApplication, private val
     }
 
     @RequiresApi(33)
-    fun start(onFinishing: () -> Unit, onPartial: (String) -> Unit, onResult: (VoiceResult) -> Unit) {
+    fun start(onFinishing: () -> Unit, onPartial: (String) -> Unit, onLevel: ((Float) -> Unit)?, onResult: (VoiceResult) -> Unit) {
         job = CoroutineScope(Dispatchers.Main).launch {
             val result = try {
                 val backup = LocalBackup(app, hints) { if (job?.isActive == true) onPartial(it) }
                 try {
                     backup.start()
-                    val window = SpeechWindow()
+                    val window = if (onLevel == null) SpeechWindow() else SpeechWindow { level -> launch { onLevel(level) } }
                     val pcm = withContext(Dispatchers.IO) { record(window, backup) }
                     backup.finish()
                     onFinishing()

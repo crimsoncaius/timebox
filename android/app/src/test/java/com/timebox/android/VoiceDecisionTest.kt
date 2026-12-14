@@ -100,6 +100,17 @@ class VoiceDecisionTest {
         } catch (_: CancellationException) {}
     }
 
+    @Test fun microphoneLevelsFollowPcmEnergyAndStayBounded() {
+        val levels = mutableListOf<Float>()
+        val window = SpeechWindow { levels += it }
+        for (sample in listOf(0, 4, 127)) {
+            repeat(3) { window.accept(ByteArray(frameBytes) { sample.toByte() }, 0) }
+        }
+        assertEquals(0f, levels.first(), 0f)
+        assertTrue(levels[1] > 0f && levels[1] < 1f)
+        assertEquals(1f, levels.last(), 0f)
+    }
+
     @Test fun silenceAndLongRecordingsAreBounded() {
         val silence = ByteArray(frameBytes)
         val speech = ByteArray(frameBytes) { 20 }

@@ -41,7 +41,7 @@ message. A lost acknowledgement can be repeated without regenerating an answer.
 
 Apply migration `052_ambient_turns` before updating Android. Downgrade is blocked
 while Ambient conversations exist so they cannot appear in Internal history.
-The side AI button and dock microphone share one **Ambient Agent** conversation
+The Android assistant button opens one **Ambient Agent** conversation for voice and text
 across Day, Battle Plan, Habits, Calendar (Chronicle), Trends, Time Goals,
 Recurring, Task Types, Settings and Change History. Each starts a full model
 with its own instructions and allowed tools. Calendar, Trends and Change History
@@ -93,11 +93,19 @@ including optional cloud transcription and personal vocabulary. If the readings
 disagree about a time, negation or start/stop action, the dock asks you to repeat
 instead of sending. Dictation inside the conversation stays an editable draft.
 
-Tap the microphone beside the Android shortcuts to start the Ambient Assistant.
-Dock captions show interim words when the speech service provides them. Tap Stop
-to finish or × to cancel before sending. Only the final transcript is sent with
-`input_mode=voice` and `screen`. The page, displayed dates and available ordered rows
-come from when listening started, even if you switch planner tabs while speaking.
+Tap the microphone beside the Android shortcuts or in the Day planning header
+to record. Captions show interim words when available. Tap **✓** to finish and
+send the final transcript to Ambient, or **×** or **Back** to discard it. If
+recognition ends first, the transcript waits for **✓**. Silence and errors never
+send a command. If enabled, cloud transcription can process audio before you
+confirm. Voice messages include `input_mode=voice` and `screen` with the page,
+displayed dates and available ordered rows from when listening started.
+
+To type instead, hold the idle microphone, drag up to **Text** (down from the
+planning header) and release. The conversation opens with the keyboard ready.
+Timebox remembers this choice for this planner on this device. Repeat the gesture
+on the keyboard button and release over **Voice** to restore the idle microphone
+without starting a recording. Releasing elsewhere leaves the mode unchanged.
 
 The reply appears beneath the transcript as it arrives. **Open** shows the full
 conversation. **Review** opens proposed changes for confirmation without applying

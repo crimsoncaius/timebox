@@ -32,6 +32,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
@@ -54,6 +55,7 @@ internal fun NavigationDock(
     shortcuts: List<String>, currentRoute: String, onSelect: (String) -> Unit,
     modifier: Modifier = Modifier,
     resetScroll: Boolean = false,
+    minShortcutWidth: Dp = 0.dp,
     trailingAction: (@Composable () -> Unit)? = null,
 ) {
     if (shortcuts.isEmpty() && trailingAction == null) return
@@ -64,7 +66,7 @@ internal fun NavigationDock(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (shortcuts.isNotEmpty()) {
-            ShortcutDockItems(shortcuts, currentRoute, onSelect, resetScroll, Modifier.weight(1f, fill = false))
+            ShortcutDockItems(shortcuts, currentRoute, onSelect, resetScroll, minShortcutWidth, Modifier.weight(1f, fill = false))
         }
         trailingAction?.invoke()
     }
@@ -73,7 +75,7 @@ internal fun NavigationDock(
 @Composable
 private fun ShortcutDockItems(
     shortcuts: List<String>, currentRoute: String, onSelect: (String) -> Unit, resetScroll: Boolean,
-    modifier: Modifier,
+    minShortcutWidth: Dp, modifier: Modifier,
 ) {
     val colors = TimeboxTheme.colors
     val entries = navigationShortcutRoutes(shortcuts).map { route -> navigationDestinations.first { it.route == route } }
@@ -84,7 +86,7 @@ private fun ShortcutDockItems(
         val availableWidth = (maxWidth - 12.dp).coerceAtLeast(1.dp)
         // Four destinations fit before the strip scrolls; small selections stay compact.
         val visibleItems = 4
-        val itemWidthDp = 88.dp.coerceAtMost(availableWidth / visibleItems)
+        val itemWidthDp = (availableWidth / visibleItems).coerceIn(minShortcutWidth, 88.dp)
         val itemWidth = with(density) { itemWidthDp.toPx() }
         val snapLayout = remember(scroll, itemWidth) {
             object : SnapLayoutInfoProvider {

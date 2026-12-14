@@ -74,6 +74,15 @@ enum class DayViewSection { Calendar, Tracking }
 class AppPreferences(context: Context, private val store: DataStore<Preferences> = context.dataStore,
                      internal val accountPartition: String? = null) {
     private val deviceStore = context.dataStore
+    private val ambientTextKey = booleanPreferencesKey("ambient_text_mode_${accountPartition ?: "local"}")
+    val ambientTextMode = deviceStore.data.map { it[ambientTextKey] ?: false }
+
+    suspend fun setAmbientTextMode(enabled: Boolean) {
+        deviceStore.edit { prefs ->
+            if (enabled) prefs[ambientTextKey] = true else prefs.remove(ambientTextKey)
+        }
+    }
+
     private fun dayVisibilityKey(section: DayViewSection) = booleanPreferencesKey("day_show_${section.name.lowercase()}")
 
     val dayViewPreferences: Flow<DayViewPreferences> = deviceStore.data.map { prefs ->

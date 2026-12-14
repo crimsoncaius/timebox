@@ -68,7 +68,8 @@ resets personal hints so you can opt in again for the new recipient.
 For Android's up to five alternatives, the first transcript wins unless a close-scoring alternative joins
 two words into a known name (such as “time box” → “Timebox”). Personal names
 require an explicit cue like “task” or “called”. Missing scores keep the first
-result. Before auto-send, Timebox checks the cloud and on-device readings for
+result. Quick Tracking sends automatically, but [Ambient voice commands](assistant.md#voice-commands)
+require a tap on **✓**. Before sending, Timebox checks the cloud and on-device readings for
 conflicting start/stop verbs, negation and times (for example, 15 vs 50 minutes).
 With Android alone it checks plausible alternatives and suspicious stop commands.
 A conflict prompts you to repeat or type instead of changing your day. This is a

@@ -10,7 +10,7 @@ If no single page can do it, open a new Internal Agent conversation.
 
 ## Entry points and ownership
 
-The **Ambient Agent** is the page-side AI button and Quick Assistant. It uses
+The **Ambient Agent** serves the page's voice/text button and Quick Assistant. It uses
 one continuous conversation across specialists. The **Internal Agent** is the
 generalist in Assistant, with separate, resumable conversations. Dictating in
 the Assistant composer stays in that conversation; the microphone alone does

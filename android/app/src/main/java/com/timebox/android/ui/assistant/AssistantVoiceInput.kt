@@ -23,7 +23,6 @@ import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -43,39 +42,96 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.timebox.android.ui.theme.TimeboxTheme
 
-internal class AssistantSpeech(private val context: Context, planner: AccountPlanner?) {
+internal class AmbientVoiceCommand(onSend: (String) -> Unit) {
+    private var send: ((String) -> Unit)? = onSend
+    var confirmed by mutableStateOf(false)
+        private set
+    var transcript by mutableStateOf<String?>(null)
+        private set
+
+    fun confirm() {
+        if (send == null) return
+        confirmed = true
+        sendIfReady()
+    }
+
+    fun complete(result: VoiceResult): String? {
+        if (send == null || transcript != null) return null
+        val error = result.prompt(command = true) ?: "No speech heard. Try again.".takeIf { result.text.isBlank() }
+        if (error != null) {
+            cancel()
+            return error
+        }
+        transcript = result.text
+        sendIfReady()
+        return null
+    }
+
+    private fun sendIfReady() {
+        val text = transcript ?: return
+        val submit = send ?: return
+        if (!confirmed) return
+        cancel()
+        submit(text)
+    }
+
+    fun cancel() {
+        send = null
+        transcript = null
+    }
+}
+
+internal class AssistantSpeech(context: Context, planner: AccountPlanner?) {
     var listening by mutableStateOf(false)
         private set
     var finishing by mutableStateOf(false)
         private set
     var status by mutableStateOf<String?>(null)
         private set
-    var partialTranscript by mutableStateOf("")
+    var command by mutableStateOf<AmbientVoiceCommand?>(null)
         private set
+    var level by mutableStateOf(0f)
+        private set
+    private var partialTranscript by mutableStateOf("")
+    val transcript get() = command?.transcript ?: partialTranscript
 
     private var recognizer: SpeechRecognizer? = null
     private val input = VoiceInput(context, planner)
     private val handler = Handler(Looper.getMainLooper())
     private val timeout = Runnable { fail("Voice input did not finish. Try again.") }
 
-    fun listen(screen: AssistantScreenContext?, command: Boolean, onText: (String) -> Unit) {
-        if (listening || finishing) return
-        fun complete(result: VoiceResult) {
-            val message = result.prompt(command)
+    fun listen(screen: AssistantScreenContext?, onText: (String) -> Unit) {
+        if (listening || finishing || command != null) return
+        val pending = if (screen == null) null else AmbientVoiceCommand { text ->
             cancel()
-            if (message != null) status = message else onText(result.text)
+            onText(text)
+        }
+        command = pending
+        fun complete(result: VoiceResult) {
+            if (pending == null) {
+                cancel()
+                val message = result.prompt(command = false)
+                if (message != null) status = message else onText(result.text)
+            } else if (command === pending) {
+                releaseInput()
+                status = "Ready to send"
+                pending.complete(result)?.let(::fail)
+            }
         }
         try {
             listening = true
             status = "Listening…"
-            if (input.startCloud(screen, ::awaitResult, { if (command) partialTranscript = it }, ::complete)) return
+            if (input.startCloud(screen, ::awaitResult, { if (pending != null) partialTranscript = it }, ::complete,
+                    onLevel = if (pending == null) null else { value -> if (listening && command === pending) level = value })) return
             val active = input.nativeRecognizer() ?: return fail("Voice input is unavailable.")
             recognizer = active
             val hints = input.hints
             active.setRecognitionListener(object : RecognitionListener {
                 override fun onReadyForSpeech(params: Bundle?) {}
                 override fun onBeginningOfSpeech() {}
-                override fun onRmsChanged(rmsdB: Float) {}
+                override fun onRmsChanged(rmsdB: Float) {
+                    if (recognizer === active && listening && pending != null) level = (rmsdB / 10f).coerceIn(0f, 1f)
+                }
                 override fun onBufferReceived(buffer: ByteArray?) {}
                 override fun onPartialResults(partialResults: Bundle?) {
                     if (recognizer !== active || screen == null) return
@@ -104,6 +160,12 @@ internal class AssistantSpeech(private val context: Context, planner: AccountPla
         }
     }
 
+    fun confirm() {
+        val pending = command ?: return
+        pending.confirm()
+        if (listening) stop()
+    }
+
     fun stop() {
         if (!listening) return
         awaitResult()
@@ -119,11 +181,12 @@ internal class AssistantSpeech(private val context: Context, planner: AccountPla
         if (finishing) return
         listening = false
         finishing = true
+        level = 0f
         status = "Finishing transcription…"
         handler.postDelayed(timeout, 15_000)
     }
 
-    fun cancel() {
+    private fun releaseInput() {
         val active = recognizer
         recognizer = null
         input.cancel()
@@ -131,8 +194,15 @@ internal class AssistantSpeech(private val context: Context, planner: AccountPla
         active?.destroy()
         listening = false
         finishing = false
+        level = 0f
         status = null
         partialTranscript = ""
+    }
+
+    fun cancel() {
+        command?.cancel()
+        command = null
+        releaseInput()
     }
 
     fun fail(message: String) {
@@ -160,50 +230,36 @@ internal fun rememberAssistantSpeech(busy: Boolean): AssistantSpeech {
 }
 
 @Composable
-internal fun AssistantMic(speech: AssistantSpeech, enabled: Boolean, command: Boolean = false,
-                          onCapture: () -> AssistantScreenContext? = { null },
-                          onText: (String, AssistantScreenContext?) -> Unit) {
+internal fun rememberVoiceStart(speech: AssistantSpeech, enabled: Boolean, onStart: () -> Unit): () -> Unit {
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
-    val currentEnabled by rememberUpdatedState(enabled)
-    val currentOnText by rememberUpdatedState(onText)
-    val capture by rememberUpdatedState(onCapture)
-    fun start() {
-        val screen = capture()
-        val submit = currentOnText
-        speech.listen(screen, command) { if (command) submit(it, screen) else currentOnText(it, screen) }
-    }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (currentEnabled && owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
-            if (granted) start()
+        if (enabled && owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+            if (granted) onStart()
             else speech.fail("Allow microphone access to use voice input.")
         }
     }
-    val onClick = {
-        if (speech.listening) speech.stop()
-        else {
-            if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
-                start()
-            else permission.launch(Manifest.permission.RECORD_AUDIO)
-        }
+    return {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
+            onStart()
+        else permission.launch(Manifest.permission.RECORD_AUDIO)
     }
-    val active = enabled && !speech.finishing
-    val icon: @Composable () -> Unit = {
-        Icon(if (speech.listening) Icons.Outlined.Stop else Icons.Outlined.Mic,
-            contentDescription = when {
-                speech.listening -> "Finish voice input"
-                command -> "Start voice assistant"
-                else -> "Dictate message"
-            },
-            modifier = Modifier.size(20.dp))
+}
+
+@Composable
+internal fun AssistantMic(speech: AssistantSpeech, enabled: Boolean, onDictation: (String) -> Unit) {
+    val currentOnDictation by rememberUpdatedState(onDictation)
+    val start = rememberVoiceStart(speech, enabled) {
+        speech.listen(null) { currentOnDictation(it) }
     }
     val colors = TimeboxTheme.colors
-    if (command) FilledIconButton(onClick, Modifier.size(48.dp), enabled = active,
-        colors = IconButtonDefaults.filledIconButtonColors(containerColor = colors.accent, contentColor = colors.onAccent),
-        content = icon)
-    else IconButton(onClick, Modifier.size(48.dp), enabled = active,
-        colors = IconButtonDefaults.iconButtonColors(contentColor = colors.onVariant, disabledContentColor = colors.disabledContent),
-        content = icon)
+    IconButton(onClick = if (speech.listening) speech::stop else start, Modifier.size(48.dp),
+        enabled = enabled && !speech.finishing,
+        colors = IconButtonDefaults.iconButtonColors(contentColor = colors.onVariant, disabledContentColor = colors.disabledContent)) {
+        Icon(if (speech.listening) Icons.Outlined.Stop else Icons.Outlined.Mic,
+            contentDescription = if (speech.listening) "Finish voice input" else "Dictate message",
+            modifier = Modifier.size(20.dp))
+    }
 }
 
 internal fun appendAssistantDictation(draft: String, transcript: String): String =
