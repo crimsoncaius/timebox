@@ -79,6 +79,7 @@ class TimeboxApplication : Application() {
         )
     private suspend fun assistantTransport() =
         com.timebox.android.ui.assistant.HttpAssistantTransport(repository.settings.first(),
+            routerDirectory = noBackupFilesDir,
             deviceSettings = { com.timebox.android.ui.assistant.AndroidDeviceSettings(this).snapshot() })
 
     val assistant by lazy {

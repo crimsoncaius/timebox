@@ -5,6 +5,7 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
 }
 
+val localRouter = providers.gradleProperty("ambientLocalRouter").orNull == "true"
 val accountApi = providers.gradleProperty("accountApiBaseUrl").orNull
 val accountProject = providers.gradleProperty("accountSupabaseProject").orNull
 val accountKey = providers.gradleProperty("accountSupabasePublishableKey").orNull
@@ -121,6 +122,13 @@ android {
         testBuildType = "dev"
         sourceSets.getByName("androidTest").java.setSrcDirs(listOf("src/battlePlanBenchmark/java"))
     }
+    for (variant in listOf("debug", "release", "dev")) {
+        val enabled = variant == "debug" && localRouter && !accounts
+        sourceSets.getByName(variant).java.srcDir(if (enabled) "src/localRouter/java" else "src/noRouter/java")
+    }
+    if (localRouter && !accounts) {
+        sourceSets.getByName("androidTest").java.srcDir("src/localRouterTest/java")
+    }
     sourceSets.getByName("androidTest").assets.srcDir("src/test/resources")
     sourceSets.getByName("debug").assets.srcDir("src/test/resources")
     sourceSets.getByName("dev").java.srcDir("src/release/java")
@@ -174,6 +182,7 @@ dependencies {
     implementation("org.commonmark:commonmark:0.30.0")
     implementation("org.commonmark:commonmark-ext-gfm-tables:0.30.0")
 
+    if (localRouter && !accounts) debugImplementation("com.microsoft.onnxruntime:onnxruntime-android:1.23.2")
     debugImplementation(libs.androidx.ui.tooling)
 
     testImplementation(libs.junit)

@@ -107,7 +107,7 @@ def test_battle_plan_draft_survives_navigation_and_an_unrelated_question(client,
                            capabilities=[*CAPABILITIES, "answer_reset_v1"]))
     proposal, = [data for kind, data in events if kind == "task_proposal"]
     assert events[-1][0] == "completed" and not any(kind == "handoff" for kind, data in events)
-    async def decide(message, screen, references):
+    async def decide(message, screen, references, local_logit=None):
         return assistant_ambient.Route("settings", message == "Open Settings")
 
     monkeypatch.setattr(assistant_ambient, "decide", decide)

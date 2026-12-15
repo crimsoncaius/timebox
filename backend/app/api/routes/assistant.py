@@ -112,6 +112,7 @@ class Screen(BaseModel):
 
 
 class MessageRequest(BaseModel):
+    ts150_dense_v1: float | None = Field(default=None, strict=True, allow_inf_nan=False)
     direct_internal: bool = False
     quick_request_id: UUID | None = None
     input_mode: Literal["voice", "text"] = "text"
@@ -224,6 +225,7 @@ async def response_events(body, conversation_id, context, conversation, tracking
         async for kind, data in assistant_ambient.events(
             message=body.message, screen=ambient_screen, context=context, snapshots=snapshots, tracking=tracking,
             live="answer_reset_v1" in capabilities, run_id=str(body.run_id), references=references, destination=destination,
+            local_logit=body.ts150_dense_v1,
         ):
             yield kind, data
             if kind == "owner" and data["page"] == "internal":

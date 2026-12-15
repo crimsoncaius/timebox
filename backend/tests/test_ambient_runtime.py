@@ -247,3 +247,41 @@ def test_uncertain_decisions_keep_work_and_never_select_origin_as_destination(mo
     result = asyncio.run(assistant_ambient.decide("Tick Reading", DAY, {}))
     assert result == assistant_ambient.Route("day" if failed_stage == "destination" else "habits")
     assert stages[-1] == failed_stage
+
+
+@pytest.mark.parametrize("enabled, logit, expected", [
+    (True, 4.0, ["destination", "action"]),
+    (True, 3.3, ["stay", "destination", "action"]),
+    (False, 4.0, ["stay", "destination", "action"]),
+    (True, None, ["stay", "destination", "action"]),
+])
+def test_device_score_only_skips_first_ambient_decision(client, monkeypatch, enabled, logit, expected):
+    calls = []
+
+    async def decide(stage, state, instructions, choices):
+        calls.append(stage)
+        return {"stay": "route", "destination": "goals", "action": "navigate"}[stage]
+
+    monkeypatch.setattr(get_settings(), "subq_api_key", "fake")
+    monkeypatch.setattr(get_settings(), "ambient_local_router", enabled)
+    monkeypatch.setattr(assistant_ambient, "decision", decide)
+    events = decode(submit(client, ambient(client), "Show me Time Goals",
+                           screen={"page": "day"}, ts150_dense_v1=logit))
+    assert events[1][0] == "navigation" and events[1][1]["page"] == "goals"
+    assert calls == expected
+
+
+def test_device_stay_and_abstention(monkeypatch):
+    monkeypatch.setattr(get_settings(), "ambient_local_router", True)
+    monkeypatch.setattr(get_settings(), "subq_api_key", "fake")
+    screen = {"page": "habits"}
+    decide = assistant_ambient.local_decision
+    assert decide(-3.4, screen, {}) == "stay"
+    assert decide(-3.3, screen, {}) is None
+    assert decide(-10, {"page": "day"}, {}) is None
+    assert decide(10, screen, DAY) is None
+    assert decide(10, dict(screen, selected_ids=["1"]), {}) is None
+    assert decide(10, dict(screen, end_date="2026-12-15"), {}) is None
+    assert decide(10, {"page": "quick"}, {}) is None
+    assert decide(float("nan"), screen, {}) is None
+    assert asyncio.run(assistant_ambient.decide("Tick Reading", screen, {}, -6)) == assistant_ambient.Route("habits")

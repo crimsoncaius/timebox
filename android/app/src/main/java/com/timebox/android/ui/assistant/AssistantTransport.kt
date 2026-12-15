@@ -70,6 +70,7 @@ class HttpAssistantTransport(
     /** Device-local settings reported with each message for read_settings (ADR 0028). */
     private val deviceSettings: (suspend () -> JsonObject?)? = null,
     accountClient: OkHttpClient? = null,
+    private val routerDirectory: java.io.File? = null,
 ) : AssistantTransport {
     init {
         require((settings.accountPartition != null) == (accountClient != null))
@@ -307,9 +308,12 @@ class HttpAssistantTransport(
         readCapabilities(capabilities.map { it.jsonPrimitive.content })
         // A missing report only makes device settings unknown to the Assistant.
         val reported = runCatching { deviceSettings?.invoke() }.getOrNull()
+        val logit = if (capability == "ambient_v1" && screen != null && quick == null && routerDirectory != null)
+            localRouteLogit(routerDirectory, screen, message) else null
         val call = client.newCall(request("conversations/$conversation/messages", body = buildJsonObject {
             put("run_id", run); put("message", message); put("tracking_mode", if (reviewLater) "review_later" else "confirm")
             put("capabilities", if (capability == null) capabilities else JsonArray(capabilities + JsonPrimitive(capability)))
+            logit?.let { put("ts150_dense_v1", it) }
             reported?.let { put("device_settings", it) }
             screen?.let { put("screen", Json.encodeToJsonElement(AssistantScreenContext.serializer(), it.bounded())) }
             if (voice) put("input_mode", "voice")

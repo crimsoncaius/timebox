@@ -2,6 +2,8 @@
 
 [All benchmarks](../README.md) · [Cases](cases.json) · [Runner](../../backend/scripts/routing_benchmark.py) · [Regression tests](../../backend/tests/test_routing_benchmark.py)
 
+[Provider latency comparison, local fine-tuning and Android experiment](../../docs/experiments/ambient-routing.md)
+
 This suite calls the [production routing functions](../../backend/app/services/assistant_ambient.py) directly. It measures routing on synthetic requests without reading a planner, starting a chat agent, executing tools or launching Android.
 
 From `backend/`, use the scripted check to validate decision order, allowed choices and grading. It supplies the expected answers, so its score says nothing about model accuracy.

@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import math
 import re
 from dataclasses import dataclass
 from datetime import timedelta
@@ -98,7 +99,23 @@ async def decide_quick(message):
     return await decision("owner", state, QUICK_ROUTING, choices) or "continue"
 
 
-async def decide(message, screen, references):
+def local_decision(logit, screen, references):
+    # A client score can only skip the first routing call. It never selects
+    # a tool, grants permission, or supplies a destination or an action.
+    if (logit is None or not math.isfinite(logit) or not get_settings().ambient_local_router
+            or references or screen.get("selected_ids") or screen.get("end_date")
+            or screen["page"] not in SPECIALISTS):
+        return None
+    confidence = 1 / (1 + math.exp(-abs(logit) / 1.1050137103527577))
+    if confidence < 0.953414046019884:
+        return None
+    if logit > 0:
+        return "route"
+    # Day also has three relative date choices that a binary head cannot express.
+    return None if screen["page"] == "day" else "stay"
+
+
+async def decide(message, screen, references, local_logit=None):
     origin = screen["page"]
     if not get_settings().subq_api_key:
         return Route(origin)
@@ -112,7 +129,9 @@ async def decide(message, screen, references):
     if origin == "day":
         for day in ("yesterday", "today", "tomorrow"):
             options[day] = f"Only display the Day page for {day}. No task, question or change."
-    stay = await decision("stay", state,
+    stay = local_decision(local_logit, screen, references)
+    trace.get_current_span().set_attribute("assistant.local_decision_used", stay is not None)
+    stay = stay or await decision("stay", state,
         f"The current page is {origin}. First check for a request to open another page. Always route "
         "such requests, even if the pages have related capabilities. For other requests, stay only if "
         "the entire request is in scope. A single task is distinct from a recurring series or task type. "
@@ -214,7 +233,7 @@ def _observe(task):
         task.exception()
 
 
-async def events(*, message, screen, context, snapshots, tracking, live, run_id, references, destination=None):
+async def events(*, message, screen, context, snapshots, tracking, live, run_id, references, destination=None, local_logit=None):
     origin = screen["page"]
     request = assistant_agent.task_read_context.get()
     pending = None
@@ -241,7 +260,7 @@ async def events(*, message, screen, context, snapshots, tracking, live, run_id,
                 if re.fullmatch(r"(?:actually|oops|no)[, ]+\s*(?:today|yesterday)[.!?]?", message.strip(), re.I):
                     destination = "habits"
     if destination is None:
-        route = await decide(message, screen, references)
+        route = await decide(message, screen, references, None if pending else local_logit)
         if route.navigation_only:
             yield "navigation", target_for(route, request["sent_at"], request["zone"])
             return
