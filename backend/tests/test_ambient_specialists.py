@@ -9,7 +9,7 @@ from app.core.config import get_settings
 from app.db.session import get_engine
 from app.models.assistant import AssistantAmbientTurn
 from app.models.battle_plan import Task
-from app.services import assistant_agent, assistant_commands, assistant_storage
+from app.services import assistant_agent, assistant_ambient, assistant_commands, assistant_storage
 from app.services.assistant_specialists import PAGES, SPECIALISTS
 from tests.test_ambient_conversations import ambient, submit
 from tests.test_ambient_runtime import reply
@@ -107,6 +107,10 @@ def test_battle_plan_draft_survives_navigation_and_an_unrelated_question(client,
                            capabilities=[*CAPABILITIES, "answer_reset_v1"]))
     proposal, = [data for kind, data in events if kind == "task_proposal"]
     assert events[-1][0] == "completed" and not any(kind == "handoff" for kind, data in events)
+    async def decide(message, screen, references):
+        return assistant_ambient.Route("settings", message == "Open Settings")
+
+    monkeypatch.setattr(assistant_ambient, "decide", decide)
     for page, question in [("battle_plan", "Open Settings"), ("settings", "What are my preferences?")]:
         events = decode(submit(client, key, question, screen={"page": page}, capabilities=CAPABILITIES))
         assert events[-1][0] == "completed" and events[-1][1]["preserve_task_drafts"]
@@ -155,8 +159,13 @@ def test_router_gets_bounded_prior_rows_not_current_screen_contents(client, monk
     async def route(url, key, payload, timeout):
         state = payload["state"]
         assert state["origin"] == {"page": "trends", "date": "2026-10-01", "end_date": "2026-10-31"}
-        assert len(state["references"]["rows"]) == 20 and len(state["references"]["rows"][0]["label"]) == 100
-        return {"answers": {"owner": {"type": "choice", "confidence": 1, "choice": "battle_plan"}}}
+        stage, = payload["questions"]
+        if stage == "stay":
+            assert "references" not in state
+        else:
+            assert len(state["references"]["rows"]) == 20 and len(state["references"]["rows"][0]["label"]) == 100
+        choice = {"stay": "route", "destination": "battle_plan", "action": "act"}[stage]
+        return {"answers": {stage: {"type": "choice", "confidence": 1, "choice": choice}}}
 
     monkeypatch.setattr(get_settings(), "subq_api_key", "test")
     monkeypatch.setattr(assistant_commands, "_request", route)

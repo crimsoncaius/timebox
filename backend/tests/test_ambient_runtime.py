@@ -81,41 +81,40 @@ def test_tracking_authority_and_retryable_undo(client, monkeypatch, task_type_id
         assert snapshot().current is None
 
 
-def test_day_to_habits_discards_speculative_tool_and_only_reviews_once(client, monkeypatch):
+def test_day_to_habits_routes_before_starting_one_specialist(client, monkeypatch):
     habit = create(client, title="Reading", mode="quota", weekdays=[], quota_count=2)
-    started = asyncio.Event()
-    dispatched = []
-    models = iter([
-        scripted(tool_call("read_tasks", {"mode": "search", "planning_date": DAY["date"]}), reply("Losing text")),
-        scripted(tool_call("read_habits", {}), tool_call("propose_habit_ticks", {"changes": [
+    calls = []
+
+    async def route(url, key, payload, timeout):
+        stage, = payload["questions"]
+        calls.append(stage)
+        if stage == "destination":
+            assert "day" not in payload["questions"][stage]["criteria"]
+        if stage == "action":
+            assert payload["state"]["destination"] == "habits"
+        choice = {"stay": "route", "destination": "habits", "action": "act"}[stage]
+        return {"answers": {stage: {"type": "choice", "confidence": 1, "choice": choice}}}
+
+    def models():
+        calls.append("model")
+        return [scripted(tool_call("read_habits", {}), tool_call("propose_habit_ticks", {"changes": [
             {"template_id": habit, "date": {"kind": "day_offset", "days": -1}, "action": "tick"}
-        ]}), reply("Confirm below.")),
-    ])
-    original = assistant_agent.call_model
+        ]}), reply("Confirm below."))]
 
-    async def model(*args):
-        result = await original(*args)
-        started.set()
-        return result
-
-    async def route(*args):
-        await asyncio.wait_for(started.wait(), 3)
-        return "habits"
-
-    monkeypatch.setattr(assistant_ambient, "decide", route)
-    monkeypatch.setattr(assistant_agent, "call_model", model)
-    monkeypatch.setattr(assistant_agent, "create_models", lambda: [next(models)])
-    monkeypatch.setattr(assistant_agent, "read_tasks", lambda *args, **kwargs: dispatched.append(args))
+    monkeypatch.setattr(get_settings(), "subq_api_key", "fake")
+    monkeypatch.setattr(assistant_commands, "_request", route)
+    monkeypatch.setattr(assistant_agent, "create_models", models)
     events = decode(submit(client, ambient(client), "Tick Reading yesterday",
                            capabilities=["ambient_v1", "answer_reset_v1", "domain_proposals_v1"]))
     assert events[1][0] == "navigation" and events[1][1]["page"] == "habits", events
-    assert events[-1][0] == "completed" and "Losing text" not in str(events)
+    assert events[-1][0] == "completed"
     proposal, = [data for kind, data in events if kind == "domain_proposal"]
     assert proposal["changes"][0]["template_id"] == habit
-    assert not dispatched and completions() == 0
+    assert calls == ["stay", "destination", "action", "model"]
+    assert completions() == 0
 
 
-@pytest.mark.parametrize("choice,confidence", [("internal", 0.79), ("bogus", 1), ("internal", True), ("timeout", 1)])
+@pytest.mark.parametrize("choice,confidence", [("route", 0.79), ("bogus", 1), ("route", True), ("timeout", 1)])
 def test_invalid_route_falls_back_to_full_specialist_with_original_order(client, monkeypatch, choice, confidence):
     with Session(get_engine()) as db:
         first = Task(title="A", ready_to_plan=True)
@@ -126,13 +125,10 @@ def test_invalid_route_falls_back_to_full_specialist_with_original_order(client,
 
     async def route(url, key, payload, timeout):
         assert payload["state"]["origin"] == {"page": "day", "date": DAY["date"]}
-        assert set(payload["questions"]["owner"]["criteria"]) == {
-            "continue", "habits", "internal", "clarify", "battle_plan", "chronicle", "trends", "recurring",
-            "goals", "settings", "task_types", "change_history",
-        }
+        assert set(payload["questions"]["stay"]["criteria"]) == {"stay", "route", "today", "yesterday", "tomorrow"}
         if choice == "timeout":
             raise TimeoutError
-        return {"answers": {"owner": {"type": "choice", "confidence": confidence, "choice": choice}}}
+        return {"answers": {"stay": {"type": "choice", "confidence": confidence, "choice": choice}}}
 
     original = assistant_agent.call_model
 
@@ -173,11 +169,11 @@ def test_escalation_without_router_never_publishes_the_page_answer(client, monke
 def test_quick_redirect_is_verified_consumed_once_and_not_routed_twice(client, monkeypatch, destination):
     requests = []
 
-    async def route(message, screen, references):
-        requests.append(screen)
+    async def route(message):
+        requests.append(message)
         return destination
 
-    monkeypatch.setattr(assistant_ambient, "decide", route)
+    monkeypatch.setattr(assistant_ambient, "decide_quick", route)
     monkeypatch.setattr(assistant_agent, "create_models", lambda: [scripted(reply("Combined result"))])
     key = ambient(client)
     message = "Compare everything"
@@ -195,19 +191,19 @@ def test_quick_redirect_is_verified_consumed_once_and_not_routed_twice(client, m
     else:
         assert events[1][0] == "navigation" and events[1][1]["page"] == destination
     assert submit(client, key, message, **fields).status_code == 409
-    assert requests == [{"page": "quick"}]
+    assert requests == [message]
     assert len(client.get(PATH).json()["items"]) == int(destination == "internal")
 
 
 @pytest.mark.parametrize("after_selection", [False, True])
-def test_stop_while_routing_or_after_selection_revokes_speculation(monkeypatch, after_selection):
+def test_stop_while_routing_or_after_selection(monkeypatch, after_selection):
     key = assistant.assistant_storage.ensure_current([], surface="ambient")
     run = str(uuid4())
     started = asyncio.Event()
 
     async def route(*args):
         if after_selection:
-            return "continue"
+            return assistant_ambient.Route("day")
         started.set()
         await asyncio.Future()
 
@@ -231,3 +227,23 @@ def test_stop_while_routing_or_after_selection_revokes_speculation(monkeypatch, 
     with Session(get_engine()) as db:
         attempt = db.scalars(select(AssistantAttempt)).one()
         assert attempt.status == "stopped" and not attempt.answer and not attempt.tracking_result
+
+
+@pytest.mark.parametrize("failed_stage", ["destination", "action"])
+def test_uncertain_decisions_keep_work_and_never_select_origin_as_destination(monkeypatch, failed_stage):
+    stages = []
+
+    async def request(url, key, payload, timeout):
+        stage, = payload["questions"]
+        stages.append(stage)
+        choices = {"stay": "route", "destination": "habits", "action": "navigate"}
+        if stage == failed_stage == "destination":
+            choices[stage] = "day"
+        confidence = 0.4 if stage == failed_stage == "action" else 1
+        return {"answers": {stage: {"type": "choice", "choice": choices[stage], "confidence": confidence}}}
+
+    monkeypatch.setattr(get_settings(), "subq_api_key", "fake")
+    monkeypatch.setattr(assistant_commands, "_request", request)
+    result = asyncio.run(assistant_ambient.decide("Tick Reading", DAY, {}))
+    assert result == assistant_ambient.Route("day" if failed_stage == "destination" else "habits")
+    assert stages[-1] == failed_stage

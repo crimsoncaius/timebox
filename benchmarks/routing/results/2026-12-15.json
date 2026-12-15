@@ -1,0 +1,96 @@
+{
+  "date": "2026-12-15",
+  "model": "subq-snap-1.3",
+  "trials": 1,
+  "confidence_threshold": 0.8,
+  "timeout_seconds": 3,
+  "command": "python -m scripts.routing_benchmark --live",
+  "note": "Development cases used to refine prompts. No held-out accuracy estimate.",
+  "mode": "live",
+  "dataset_sha256": "c9c5e45f0d47f9e1f3718be89e7eed690494f9dbd26517bdec64a18324cc9d53",
+  "router_sha256": "b0317c4d2a49cb97c1e396f82d745fa04cf9c23112c540e11e2dc4b9de408589",
+  "scopes_sha256": "628005af9c2cc5556598fc58dc1b51f8f56e9b29a552ac9207843142e4e09278",
+  "count": 49,
+  "p50_ms": 1162.79,
+  "p95_ms": 1638.72,
+  "correct": 49,
+  "exact_paths": 49,
+  "calls": 106,
+  "stages": {
+    "stay": {
+      "count": 45,
+      "p50_ms": 403.08,
+      "p95_ms": 699.56,
+      "correct": 45,
+      "rejected": 0
+    },
+    "destination": {
+      "count": 29,
+      "p50_ms": 421.71,
+      "p95_ms": 590.09,
+      "correct": 29,
+      "rejected": 0
+    },
+    "action": {
+      "count": 29,
+      "p50_ms": 416.48,
+      "p95_ms": 710.13,
+      "correct": 29,
+      "rejected": 0
+    },
+    "owner": {
+      "count": 3,
+      "p50_ms": 457.55,
+      "p95_ms": 459.78,
+      "correct": 3,
+      "rejected": 0
+    }
+  },
+  "by_origin": {
+    "battle_plan": {
+      "count": 1,
+      "correct": 1
+    },
+    "change_history": {
+      "count": 1,
+      "correct": 1
+    },
+    "chronicle": {
+      "count": 1,
+      "correct": 1
+    },
+    "day": {
+      "count": 29,
+      "correct": 29
+    },
+    "goals": {
+      "count": 1,
+      "correct": 1
+    },
+    "habits": {
+      "count": 5,
+      "correct": 5
+    },
+    "quick": {
+      "count": 4,
+      "correct": 4
+    },
+    "recurring": {
+      "count": 1,
+      "correct": 1
+    },
+    "settings": {
+      "count": 4,
+      "correct": 4
+    },
+    "task_types": {
+      "count": 1,
+      "correct": 1
+    },
+    "trends": {
+      "count": 1,
+      "correct": 1
+    }
+  },
+  "failures": []
+}

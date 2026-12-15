@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Agent playground · Timebox</title>
+    <link rel="stylesheet" href="/style.css" />
+    <script type="module" src="/play.js"></script>
+  </head>
+  <body>
+    <header>
+      <strong>Timebox</strong><span>/</span> Agent playground
+      <small id="connection"></small>
+    </header>
+    <main>
+      <form id="setup">
+        <h2>New experiment</h2>
+        <label
+          >Command<textarea id="message" rows="3" required maxlength="4000">
+Take me to the Habits page</textarea
+          >
+        </label>
+        <div class="pair">
+          <label>Origin<select id="page"></select></label
+          ><label
+            >Displayed date<input
+              type="date"
+              id="date"
+              required
+              value="2026-10-08"
+          /></label>
+        </div>
+        <label
+          >Planner data<select id="source">
+            <option value="sample">Sample · October 2026</option>
+            <option value="planner">My planner · read-only copy</option>
+          </select></label
+        >
+        <details>
+          <summary>Starting context</summary>
+          <label
+            >Selected IDs, comma separated<input
+              id="ids"
+              placeholder="planned_block:12, 42"
+          /></label>
+          <label
+            >Screen fields · JSON<textarea
+              id="fields"
+              rows="3"
+              spellcheck="false"
+            >
+{}</textarea
+            >
+          </label>
+          <small
+            >Override tasks, rows, habits or end_date. Day loads ready tasks by
+            default.</small
+          >
+          <label
+            >History · JSON<textarea id="history" rows="3" spellcheck="false">
+[]</textarea
+            >
+          </label>
+          <small
+            >Use objects like {"role":"user","content":"What’s next?"} or role
+            "assistant".</small
+          >
+          <label
+            >Input mode<select id="mode">
+              <option>text</option>
+              <option>voice</option>
+            </select></label
+          >
+        </details>
+        <details>
+          <summary>Model &amp; routing</summary>
+          <label>Model override<input id="model" /></label>
+          <label>Route<select id="routing"></select></label>
+          <label
+            >Extra system instructions<textarea
+              id="instructions"
+              rows="4"
+            ></textarea>
+          </label>
+        </details>
+        <details>
+          <summary>Cost estimates</summary>
+          <small
+            >USD per million tokens for the chosen model. Leave unknown rates
+            blank.</small
+          >
+          <div class="pair">
+            <label
+              >Input<input id="input" type="number" min="0" step="any" /></label
+            ><label
+              >Cached input<input id="cached" type="number" min="0" step="any"
+            /></label>
+            <label
+              >Output<input
+                id="output"
+                type="number"
+                min="0"
+                step="any" /></label
+            ><label
+              >USD / router call<input
+                id="router"
+                type="number"
+                min="0"
+                step="any"
+            /></label>
+          </div>
+        </details>
+        <p id="note"></p>
+        <button class="primary" id="submit">Run experiment</button>
+        <button type="button" id="navigation-demo">
+          Scripted · Open Habits
+        </button>
+        <button type="button" id="demo">Scripted · Read Day</button>
+        <p id="error" role="alert"></p>
+      </form>
+      <section>
+        <nav>
+          <label>Inspect<select id="inspect" disabled></select></label
+          ><label
+            >Compare with<select id="compare" disabled>
+              <option value="">None</option>
+            </select></label
+          ><button id="clear">Clear runs</button>
+        </nav>
+        <p id="busy" role="status"></p>
+        <div id="traces"></div>
+      </section>
+    </main>
+  </body>
+</html>

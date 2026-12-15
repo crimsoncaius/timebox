@@ -59,7 +59,7 @@ async def _interpret_ambient(state, message, reference):
 
     specialist = asyncio.create_task(language.interpret_specialist(state, message, reference))
     try:
-        destination = await assistant_ambient.decide(message, {"page": "quick"}, {})
+        destination = await assistant_ambient.decide_quick(message)
         if destination not in HANDOFF_DESTINATIONS and destination != "clarify":
             return await specialist
         return language.Decision(action=None), {}, {"choice": destination}

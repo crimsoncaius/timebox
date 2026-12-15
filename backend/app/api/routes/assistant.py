@@ -295,11 +295,13 @@ async def send(conversation_id: str, body: MessageRequest):
         except asyncio.CancelledError:
             await write(assistant_storage.capture, run_id, "", {}, None, "stopped", terminal=True)
             raise
-        navigation_only = ambient and not body.direct_internal and assistant_ambient.navigation(body.message)
+        settings = get_settings()
+        navigation_only = quick and not body.direct_internal and assistant_ambient.quick_navigation(body.message)
         if navigation_only:
             destination = None
-        if not (navigation_only or get_settings().openai_api_key or get_settings().openrouter_api_key):
-            message = "Set OPENAI_API_KEY or OPENROUTER_API_KEY on the backend to use Assistant."
+        can_route = ambient and not quick and settings.subq_api_key
+        if not (navigation_only or can_route or settings.openai_api_key or settings.openrouter_api_key):
+            message = assistant_ambient.MissingChatProvider.public_message
             await write(assistant_storage.capture, run_id, "", {}, None, "interrupted", message)
             raise HTTPException(503, message)
     except assistant_storage.CaptureError as error:

@@ -101,12 +101,22 @@ def test_explicit_quick_navigation_consumes_one_verified_redirect_without_a_mode
 
 
 @pytest.mark.parametrize('message,page', [('Open Habits', 'habits'), ('Open Settings', 'settings'),
+    ('take me to habits page', 'habits'), ('bring to habits page', 'habits'),
+    ('Bring me to the Habits page.', 'habits'),
     ('Open Battle Plan', 'battle_plan'), ('Show me Time Goals', 'goals'), ('Show me tomorrow', 'day'),
     ('Open Trends', 'trends'), ('Open Calendar', 'chronicle'), ('Show me Task Types', 'task_types'),
     ('Go to Change History', 'change_history'), ('Open Recurring Tasks', 'recurring'), ('Open Conversation', 'assistant')])
 def test_explicit_navigation_has_no_second_answer(client, monkeypatch, message, page):
     monkeypatch.setattr(assistant.get_settings(), 'openai_api_key', None)
     monkeypatch.setattr(assistant.get_settings(), 'openrouter_api_key', None)
+    async def decision(stage, state, instructions, choices):
+        value = {"stay": "tomorrow" if page == "day" else "route",
+                 "destination": "internal" if page == "assistant" else page, "action": "navigate"}[stage]
+        assert value in choices
+        return value
+
+    monkeypatch.setattr(assistant.get_settings(), "subq_api_key", "fake")
+    monkeypatch.setattr(assistant_ambient, "decision", decision)
     events = decode(submit(client, ambient(client), message))
     assert [kind for kind, data in events] == ['started', 'navigation', 'completed']
     assert events[1][1]['page'] == page
@@ -114,8 +124,7 @@ def test_explicit_navigation_has_no_second_answer(client, monkeypatch, message, 
 
 
 def test_relative_navigation_uses_the_reporting_day_not_utc():
-    match = assistant_ambient.navigation('Show me tomorrow')
-    assert assistant_ambient.navigation_target(match, datetime(2026, 12, 12, 17, tzinfo=UTC), 'Asia/Singapore') == {
+    route = assistant_ambient.Route("day", True, "tomorrow")
+    assert assistant_ambient.target_for(route, datetime(2026, 12, 12, 17, tzinfo=UTC), 'Asia/Singapore') == {
         'page': 'day', 'date': '2026-12-14',
     }
-    assert not assistant_ambient.navigation('Open Settings and change my reminders')

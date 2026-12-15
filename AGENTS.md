@@ -1,5 +1,11 @@
 ## Agent skills
 
+### Benchmarks
+
+Start with [the benchmark catalog](benchmarks/README.md). Register new suites there and update their entries when commands, datasets or reports move. Check whether a run uses paid providers before launching it.
+
+To inspect agent traces, run `uv run --locked python -m scripts.playground` from `backend/` and open http://127.0.0.1:8765.
+
 ### Issue tracker
 
 Issues and specs are tracked in GitHub Issues using the `gh` CLI. See `docs/agents/issue-tracker.md`.

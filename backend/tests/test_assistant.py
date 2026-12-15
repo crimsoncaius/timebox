@@ -25,6 +25,7 @@ from app.services.assistant_sessions import Conversations, conversations
 def isolated_assistant(monkeypatch):
     conversations.items.clear()
     monkeypatch.setattr(get_settings(), "openrouter_api_key", "test-key-not-real")
+    monkeypatch.setattr(get_settings(), "subq_api_key", None)
     monkeypatch.setattr(get_settings(), "assistant_trace_endpoint", None)
     yield
     conversations.items.clear()

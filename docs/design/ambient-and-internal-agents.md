@@ -1,6 +1,6 @@
 # Ambient Agent and Internal Agent
 
-Android architecture · 2026-12-13.
+Android architecture · 2026-12-15.
 See [Assistant](../assistant.md#ambient-and-internal-agents) and
 [Quick Tracking](../quick-tracking.md#android-capture) for current behavior.
 
@@ -50,45 +50,37 @@ An explicit “Ask Timebox” from Quick Assistant goes straight to the Internal
    accepted final transcript or submitted text, never partial speech. Anchor
    relative times at submission in the Reporting Time Zone. Keep existing voice
    privacy settings and transcript review checks upstream of agent execution.
-2. Start the default specialist and one routing decision concurrently. Give the
-   router the request, origin, supported destinations and their capabilities,
-   plus only the references needed to interpret a follow-up. No raw audio,
-   Supporting Notes, Task Descriptions or full conversation dump.
-3. While waiting, allow private reasoning and genuinely side-effect-free reads.
-   A read that synchronizes recurring occurrences must wait. Buffer output;
-   do not publish text, create proposals, navigate, write memory or mutate data.
-4. Pick one owner. On redirect, revoke the first attempt's authority before
-   cancelling its stream. Start the destination agent and navigation together.
-   Keep the original request ID and context; give the new attempt a distinct ID.
-   Reject late events and tool calls from losing attempts even if cancellation fails.
-5. Only the winning attempt may publish or submit an operation. Recheck ownership,
-   account, client capabilities, target revision and execution policy at the write
-   boundary. Use existing operation identities and receipts, not a fresh attempt
-   ID, to recover from lost replies. Persist one user turn, not both attempts.
+2. Finish routing before starting any full model. Submit one question at a time
+   to SubQ Snap. Each stage waits for the preceding answer.
+3. Give only the selected agent access to its scoped tools. A specialist may
+   hand off the whole request to Internal on its first model call, before it
+   publishes an answer or runs a tool. Preserve the original run and screen.
+4. Check ownership, account, capabilities, revision and permissions before
+   applying changes. Routing never authorizes a write.
 
 ### Router contract
 
-Use one constrained choice, initially SubQ Snap when configured. Offer `continue`,
-each other available specialist, `internal`, and `clarify`. The router selects
-an owner, not tool arguments, confirmation policy or a second navigation flag.
+1. **Stay or route?** Supply the message, origin page and dates, and current
+   scope. Stay when the page can handle the whole request, including any
+   necessary clarification. This ends routing. On Day, the same model call can select
+   yesterday, today or tomorrow for date-only navigation.
+2. **Which destination?** Offer every other page and Internal. Exclude the
+   originating page and Quick Tracking. Include bounded previous screen
+   references for follow-ups. Internal handles cross-domain or unclear work.
+3. **Does opening the destination suffice?** Supply the chosen destination
+   and its scope. Navigation alone produces one navigation event and ends
+   the turn. Day, Habits and Time Goals can also open yesterday, today or
+   tomorrow relative to the Reporting Time Zone. Questions and changes go
+   to the selected agent. “Tick the second one” still refers to the original
+   screen order. Recheck identity before proposing any change.
 
-> Prefer the current specialist if it can handle the entire request. Otherwise
-> choose one specialist that can. Use internal when the request requires more
-> than one specialist or general reasoning. Choose clarify when the intended
-> operation or destination is unclear. Never select just one part of a request.
-
-Explicit navigation overrides page preference. “Open Habits” only navigates;
-it does not require a second agent response. “Tick the second one” uses the
-original ordered IDs, never a destination page's second row. If the target is
-missing, stale or ambiguous, ask one focused question before acting.
-
-Use a single specialist redirect at most. A specialist that cannot handle the
-whole request may escalate to Internal before publishing or acting, never pass
-work to another specialist. Internal uses tools directly. If the router is
-unconfigured, unavailable, invalid or below the initial 0.8 confidence threshold,
-let the current full agent assess scope under its existing tool restrictions.
-It can answer, request clarification or hand off to Internal. Do not add a
-second serial routing model. Routing confidence never authorizes a mutation.
+Each decision has a three-second timeout and a 0.8 confidence threshold.
+On a missing key, unavailable service or invalid decision at step 1 or 2,
+defer to the original specialist. No page navigation parser overrides a
+decision or supplies a fallback. On an uncertain step 3, keep the chosen agent so a request for
+work cannot silently become navigation. Quick Tracking retains its separate
+explicit navigation shortcut, interpreter and verified redirects. Pending review commands retain their
+existing lifecycle handling.
 
 ## Conversation and navigation
 
@@ -151,7 +143,7 @@ and reject out-of-scope operations even when a shared tool supports them elsewhe
   retains the original Task even if the list reorders.
 - From Battle Plan, “Add a task to book a hotel” offers a Task review. It
   does not create a Task until confirmed or open an Internal conversation.
-- “Open Trends” navigates without running a model. A follow-up about the
+- “Open Trends” navigates without running a chat model. A follow-up about the
   displayed range uses Trends, not Calendar.
 - From Day, “Tick Reading yesterday” navigates to Habits and presents one
   review. A late Day answer or proposal never appears. Back restores Day.

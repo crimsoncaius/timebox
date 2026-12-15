@@ -31,14 +31,12 @@ def test_redirect_replays_one_result_even_when_the_tracking_attempt_finishes_aft
             cancelled.set()
             return quick.language.Decision(action="stop"), {}, {"effective_at": now.isoformat()}
 
-    async def route(message, screen, references):
-        assert screen == {"page": "quick"}
-        assert references == {}
+    async def route(message):
         await asyncio.wait_for(started.wait(), timeout=1)
         return destination
 
     monkeypatch.setattr(quick.language, "interpret_specialist", specialist)
-    monkeypatch.setattr(services, "assistant_ambient", SimpleNamespace(decide=route), raising=False)
+    monkeypatch.setattr(services, "assistant_ambient", SimpleNamespace(decide_quick=route), raising=False)
     body = {"request_id": str(uuid4()), "message": "Stop tracking and tick Reading", "source": "tile", "ambient_v1": True}
     response = client.post("/assistant/quick-tracking", json=body)
     assert response.status_code == 200, response.text
@@ -80,7 +78,7 @@ def test_full_tracking_agent_uses_the_existing_journal_and_receipt(client, monke
     async def route(*args):
         return "continue"
 
-    monkeypatch.setattr(services, "assistant_ambient", SimpleNamespace(decide=route), raising=False)
+    monkeypatch.setattr(services, "assistant_ambient", SimpleNamespace(decide_quick=route), raising=False)
     monkeypatch.setattr(assistant_agent, "create_models", lambda: [Model()])
     monkeypatch.setattr(assistant_agent, "call_model", model)
     with Session(get_engine()) as db:
@@ -127,7 +125,7 @@ def test_stop_during_routing_leaves_no_interpretation_or_operation(monkeypatch):
         async def route(*args):
             await asyncio.Future()
 
-        monkeypatch.setattr(services, "assistant_ambient", SimpleNamespace(decide=route), raising=False)
+        monkeypatch.setattr(services, "assistant_ambient", SimpleNamespace(decide_quick=route), raising=False)
         monkeypatch.setattr(quick.language, "interpret_specialist", specialist)
         body = quick.QuickRequest(request_id=uuid4(), message="Stop tracking", source="tile", ambient_v1=True)
         request = asyncio.create_task(quick.interpret(body))
@@ -150,7 +148,7 @@ def test_missing_explicit_task_link_requires_clarification(client, monkeypatch):
     async def specialist(state, message, now):
         return quick.language.Decision(action="track", task_type="Reading"), {}, {"effective_at": now.isoformat()}
 
-    monkeypatch.setattr(services, "assistant_ambient", SimpleNamespace(decide=route), raising=False)
+    monkeypatch.setattr(services, "assistant_ambient", SimpleNamespace(decide_quick=route), raising=False)
     monkeypatch.setattr(quick.language, "interpret_specialist", specialist)
     with Session(get_engine()) as db:
         db.add(TaskType(name="Reading"))

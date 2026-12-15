@@ -6,6 +6,10 @@ Plan and track **planned** vs **actual** time blocks on a 30-minute grid, pull R
 
 There is also a native **Kotlin + Compose** Android client in [android/](android/README.md), talking to the same API.
 
+## Benchmarks
+
+The [benchmark catalog](benchmarks/README.md) lists the routing, Assistant, voice, MCP and Android suites, with their datasets, commands, costs and reports.
+
 ## MCP plugins and connectors
 
 Manage tasks, plans, recorded activity, Habits, recurring routines, Time Goals, and the shared Reporting Time Zone from ChatGPT, Codex, or Claude. Read Chronicle and Trends for progress reports. [Install the Timebox MCP plugin or connect a hosted server](plugins/timebox/README.md).

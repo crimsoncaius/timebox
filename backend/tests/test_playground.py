@@ -1,0 +1,151 @@
+import json
+from unittest.mock import patch
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, text
+
+from scripts.playground.__main__ import app
+from scripts.playground.runtime import Base, Experiment, copy_planner, get_settings, price, run, seed
+
+DAY = dict(page="day", date="2026-10-08", selected_ids=["planned_block:1"])
+
+
+def test_scripted_trace():
+    trace = run(Experiment(message="Read my day", screen=DAY, demo=True))
+    assert trace["status"] == "completed"
+    assert [r["name"] for r in trace["rows"] if r["kind"] == "tool"] == ["read_activity"]
+    models = [r for r in trace["rows"] if r["kind"] == "model"]
+    assert len(models) == 2
+    assert all(0 <= m["ttft"] <= m["end"] - m["start"] + 0.001 for m in models)
+    assert trace["screen"]["tasks"]
+    assert "planned_block:1" in json.dumps(models[0])
+    assert not models[0]["usage"]
+    assert [r["details"]["accepted"] for r in trace["rows"] if r["kind"] == "router"] == ["stay"]
+
+
+@pytest.mark.parametrize("destination", ["day", "habits", "internal"])
+def test_provider_usage_and_routing(monkeypatch, destination):
+    async def fake(request):
+        body = json.loads(request.content)
+        if request.url.host == "api.subq.ai":
+            (stage,) = body["questions"]
+            value = {
+                "stay": "stay" if destination == "day" else "route",
+                "destination": destination,
+                "action": "act",
+            }[stage]
+            return httpx.Response(
+                200, json={"answers": {stage: {"choice": value, "confidence": 0.93, "type": "choice"}}}
+            )
+        assert body["model"] == "candidate"
+        events = [
+            dict(choices=[dict(delta={"content": '{"presentation":"none"}\nDone'}, finish_reason="stop")]),
+            dict(
+                choices=[],
+                usage=dict(
+                    prompt_tokens=100, prompt_tokens_details=dict(cached_tokens=40), completion_tokens=10
+                ),
+            ),
+        ]
+        return httpx.Response(
+            200, text="".join("data: " + json.dumps(e) + "\n" for e in events) + "data: [DONE]\n"
+        )
+
+    original = httpx.AsyncClient
+    monkeypatch.setattr(
+        httpx, "AsyncClient", lambda **kw: original(transport=httpx.MockTransport(fake), **kw)
+    )
+    with (
+        patch.object(get_settings(), "openai_api_key", "fake-secret"),
+        patch.object(get_settings(), "subq_api_key", "fake-secret"),
+    ):
+        trace = run(
+            Experiment(
+                message="What is next?",
+                screen=DAY,
+                model="candidate",
+                rates=(2, 1, 5),
+                history=[dict(role="user", content="prior request")],
+                instructions="Answer briefly",
+            )
+        )
+    assert trace["status"] == "completed"
+    model = next(r for r in trace["rows"] if r["kind"] == "model")
+    assert model["usage"] == dict(input=100, cached=40, output=10, usd=0.00021)
+    decisions = [r for r in trace["rows"] if r["kind"] == "router"]
+    assert [r["details"]["stage"] for r in decisions] == (
+        ["stay"] if destination == "day" else ["stay", "destination", "action"]
+    )
+    assert all(a["end"] <= b["start"] for a, b in zip(decisions, [*decisions[1:], model], strict=True))
+    assert model["details"]["page"] == destination
+    assert len([r for r in trace["rows"] if r["kind"] == "model"]) == 1
+    assert "fake-secret" not in json.dumps(trace)
+    assert "prior request" in json.dumps(model)
+    assert "Answer briefly" in json.dumps(model)
+    assert price(dict(input_tokens=2, output_tokens=3), (None, None, None))["usd"] is None
+
+
+def test_isolation(tmp_path):
+    url = "sqlite:///" + str(tmp_path / "source.sqlite")
+    source = create_engine(url)
+    target = create_engine("sqlite://")
+    for engine in (source, target):
+        Base.metadata.create_all(engine)
+    seed(source)
+    copy_planner(url, target)
+    with target.begin() as db:
+        assert db.scalar(text("select count(*) from tasks")) > 0
+        db.execute(text("delete from tasks"))
+    with source.connect() as db:
+        assert db.scalar(text("select count(*) from tasks")) > 0
+    from app.services import assistant_ambient
+
+    with (
+        patch.object(assistant_ambient, "decide", return_value=assistant_ambient.Route("habits", True)),
+        patch.object(get_settings(), "database_url", url),
+        patch.object(get_settings(), "subq_api_key", "scripted"),
+    ):
+        result = run(Experiment(message="Open Habits", source="planner", screen=DAY))
+        assert result["status"] == "completed"
+        assert any(r["name"] == "navigation habits" for r in result["rows"])
+    with source.connect() as db:
+        assert db.scalar(text("select count(*) from assistant_attempts")) == 0
+    source.dispose()
+    target.dispose()
+
+
+def test_local_only():
+    client = TestClient(app, base_url="http://localhost")
+    assert client.post("/run", json={}).status_code == 403
+    assert client.get("/", headers={"host": "elsewhere.example"}).status_code == 400
+    with pytest.raises(ValueError, match="scripted"):
+        run(Experiment(message="test", demo=True, source="planner", screen=DAY))
+
+
+@pytest.mark.parametrize(
+    "message,action", [("Take me to habits page", "navigate"), ("Show me yesterday's habits", "yesterday")]
+)
+def test_navigation_uses_all_decisions_without_a_chat_call(monkeypatch, message, action):
+    async def request(url, key, payload, timeout):
+        (stage,) = payload["questions"]
+        if stage == "destination":
+            assert "day" not in payload["questions"][stage]["criteria"]
+        if stage == "action":
+            assert payload["state"]["destination"] == "habits"
+        choice = {"stay": "route", "destination": "habits", "action": action}[stage]
+        return {"answers": {stage: {"type": "choice", "choice": choice, "confidence": 0.97}}}
+
+    monkeypatch.setattr(get_settings(), "subq_api_key", "fake")
+    monkeypatch.setattr(get_settings(), "openai_api_key", None)
+    monkeypatch.setattr(get_settings(), "openrouter_api_key", None)
+    monkeypatch.setattr("app.services.assistant_commands._request", request)
+    trace = run(Experiment(message=message, screen=DAY, router_usd=0.001))
+    rows = trace["rows"]
+    assert [r["kind"] for r in rows] == ["setup", "router", "router", "router", "event"]
+    assert [r["details"]["accepted"] for r in rows[1:4]] == ["route", "habits", action]
+    assert sum(r.get("usd", 0) for r in rows) == 0.003
+    assert [kind for kind, _ in trace["events"]] == ["started", "navigation", "completed"]
+    assert trace["events"][1][1]["page"] == "habits"
+    assert ("date" in trace["events"][1][1]) == (action == "yesterday")

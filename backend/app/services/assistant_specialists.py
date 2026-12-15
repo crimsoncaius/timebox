@@ -81,7 +81,8 @@ class Page:
 PAGES = {
     "day": Page(
         scope="Plan the displayed or requested date, including leaving a single imported meeting out of Timebox, "
-              "manage or schedule visible Tasks, edit Blocks and track or correct activity.",
+              "manage or schedule visible Tasks, edit Blocks and track or correct activity. "
+              "Tracking means recording time. Habit ticks, check-ins and quotas are outside Day.",
         tools=(
             "read_activity", "read_current_activity", "read_untracked_gaps", "check_recording_overlap",
             "read_tasks", "read_task_choices", "propose_task_changes", "propose_tracking",

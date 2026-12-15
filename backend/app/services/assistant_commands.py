@@ -37,7 +37,7 @@ PAGES = {
     "recurring": "Recurring",
 }
 DATED_PAGES = {"day", "habits", "goals", "chronicle"}
-NAVIGATE = re.compile(r"\b(open|show|navigate|go|switch|take me|one more)\b", re.I)
+NAVIGATE = re.compile(r"\b(open|show|navigate|go|switch|take me|bring(?: me)? to|one more)\b", re.I)
 HABIT = re.compile(r"\b(tick|untick|check|uncheck|mark|did|done|count|log|record|finished|completed)\b", re.I)
 COMPOUND = re.compile(r"\b(and|then|also)\b|[,;]", re.I)
 
@@ -45,7 +45,7 @@ COMPOUND = re.compile(r"\b(and|then|also)\b|[,;]", re.I)
 def navigation_pattern(names):
     alternatives = "|".join(map(re.escape, names))
     return re.compile(
-        r"(?:please )?(?:open|show(?: me)?|go to|switch to|take me to|navigate to) "
+        r"(?:please )?(?:open|show(?: me)?|go to|switch to|take me to|bring(?: me)? to|navigate to) "
         rf"(?:the )?(?:(?P<page>{alternatives})(?: page)?"
         r"|(?:day for )?(?P<relative>yesterday|today|tomorrow)(?:['’]s day)?)",
         re.I,
