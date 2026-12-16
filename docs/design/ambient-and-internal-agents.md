@@ -1,6 +1,6 @@
 # Ambient Agent and Internal Agent
 
-Android architecture · 2026-12-15.
+Android architecture · 2026-12-16.
 See [Assistant](../assistant.md#ambient-and-internal-agents) and
 [Quick Tracking](../quick-tracking.md#android-capture) for current behavior.
 
@@ -50,8 +50,9 @@ An explicit “Ask Timebox” from Quick Assistant goes straight to the Internal
    accepted final transcript or submitted text, never partial speech. Anchor
    relative times at submission in the Reporting Time Zone. Keep existing voice
    privacy settings and transcript review checks upstream of agent execution.
-2. Finish routing before starting any full model. Submit one question at a time
-   to SubQ Snap. Each stage waits for the preceding answer.
+2. Finish routing before starting a chat model. The backend can accept an
+   optional Android score for the first decision. It asks SubQ Snap one
+   question at a time for the remaining decisions.
 3. Give only the selected agent access to its scoped tools. A specialist may
    hand off the whole request to Internal on its first model call, before it
    publishes an answer or runs a tool. Preserve the original run and screen.
@@ -59,6 +60,52 @@ An explicit “Ask Timebox” from Quick Assistant goes straight to the Internal
    applying changes. Routing never authorizes a write.
 
 ### Router contract
+
+For ordinary Ambient page requests, the backend uses SubQ Snap 1.3 by default.
+Without `SUBQ_API_KEY`, it selects the originating specialist even if Android
+sent a score. Quick Tracking and pending review commands have separate handling.
+
+```mermaid
+flowchart TD
+    A[Android sends message, screen and optional score] --> B{SubQ configured?}
+    B -->|No| O[Origin specialist]
+    B -->|Yes| G{Backend accepts local decision?}
+    G -->|No| S{Snap 1. Stay or route?}
+    G -->|Stay outside Day| O
+    G -->|Route| D{Snap 2. Which destination?}
+    S -->|Stay or uncertain| O
+    S -->|Day date only| N[Navigate and finish]
+    S -->|Route| D
+    D -->|Uncertain| O
+    D -->|Destination selected| T{Snap 3. Is navigation enough?}
+    T -->|Yes| N
+    T -->|No or uncertain| W[Selected specialist or Internal Agent]
+```
+
+#### Optional Android first decision
+
+The experiment is off by default. A single-user debug build with
+`-PambientLocalRouter=true` and separately installed model and tokenizer files
+can run TS-Ettin 150M on device. Android scores nonblank messages of up to
+256 printable ASCII characters on supported pages with no selection or date
+range. It sends the raw score as `ts150_dense_v1` alongside the original
+request. Missing files or inference errors leave the score out.
+
+With `AMBIENT_LOCAL_ROUTER=true`, the backend checks for a finite score,
+a supported specialist, no prior references, no selected IDs and no end date.
+It requires calibrated confidence of at least about 95.34%. A rejected or
+missing score falls through to Snap decision 1.
+
+- **Route** skips to decision 2. Only Snap chooses the destination and action.
+- **Stay** selects the origin on other pages. On **Day**, even a confident
+  stay goes to decision 1 so “show me tomorrow” can navigate without starting
+  a chat model. The binary classifier cannot select a date.
+
+See the [backend gate](../../backend/app/services/assistant_ambient.py)
+for the exact threshold and the [routing experiments](../experiments/ambient-routing.md#android-opt-in)
+for setup and evaluation.
+
+#### Sequential Snap decisions
 
 1. **Stay or route?** Supply the message, origin page and dates, and current
    scope. Stay when the page can handle the whole request, including any
@@ -74,8 +121,8 @@ An explicit “Ask Timebox” from Quick Assistant goes straight to the Internal
    to the selected agent. “Tick the second one” still refers to the original
    screen order. Recheck identity before proposing any change.
 
-Each decision has a three-second timeout and a 0.8 confidence threshold.
-On a missing key, unavailable service or invalid decision at step 1 or 2,
+Each Snap decision has a three-second timeout and a 0.8 confidence threshold.
+On an unavailable service or invalid or uncertain decision at step 1 or 2,
 defer to the original specialist. No page navigation parser overrides a
 decision or supplies a fallback. On an uncertain step 3, keep the chosen agent so a request for
 work cannot silently become navigation. Quick Tracking retains its separate

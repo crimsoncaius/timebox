@@ -53,22 +53,32 @@ and `ambient_v1` in `capabilities`. It is separate from Assistant history and
 the selected **Internal Agent** chat. The Assistant composer sends `internal_v1`
 for both submitted text and dictation. Internal uses the full tool set directly.
 
-With `SUBQ_API_KEY`, Ambient page requests use sequential SubQ Snap decisions
-before starting a chat model. First, check whether the current page can resolve
+With `SUBQ_API_KEY`, Ambient page requests use up to three sequential SubQ Snap
+1.3 decisions by default. First, check whether the current page can resolve
 the whole request. A stay ends routing. Otherwise select a destination from
 the other pages and Internal, then check whether displaying that destination
 alone satisfies the request. “Open Habits” from Day ends with navigation.
 “Tick Reading yesterday” goes to Habits for a reviewable proposal. Only the
 selected specialist starts. It may still escalate on its first call.
 
-Each decision must meet 0.8 confidence within three seconds. Without a router
-or on an uncertain first or second decision, the origin agent handles the
+Each Snap decision must meet 0.8 confidence within three seconds. Without
+`SUBQ_API_KEY` or on an uncertain first or second decision, the origin agent handles the
 request. An uncertain third decision keeps the selected agent. Ambient page
 routing never infers navigation from a phrase match. On Day, the first
 decision can also select yesterday, today or tomorrow for in-place navigation.
 Dates use the Reporting Time Zone at submission. The router cannot grant writes.
-See the [routing benchmark](../benchmarks/routing/README.md) for the case set
-and live measurement commands.
+
+**Optional hybrid routing** is off by default. A single-user Android debug
+build with `-PambientLocalRouter=true` and local TS-Ettin 150M model files can
+send a score with the request. With both `AMBIENT_LOCAL_ROUTER=true` and
+`SUBQ_API_KEY`, the backend can use a confident, eligible score to skip the
+first Snap call. A route goes straight to destination selection. A stay starts
+the current specialist except on Day, where Snap still checks for date-only
+navigation. Missing or rejected scores use the default path.
+
+See the [routing diagram and eligibility rules](design/ambient-and-internal-agents.md#router-contract),
+[Android setup](experiments/ambient-routing.md#android-opt-in) and
+[routing benchmark](../benchmarks/routing/README.md).
 
 An Internal handoff moves the same run to a new conversation, leaves a link in
 Ambient and preserves the prior chat. If you moved or are editing, use **Open**
