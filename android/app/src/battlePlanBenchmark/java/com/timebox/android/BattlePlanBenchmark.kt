@@ -46,7 +46,10 @@ abstract class BattlePlanHarness {
         it.matches(label) && SemanticsActions.OnClick in it.config && SemanticsProperties.Disabled !in it.config
     }
 
-    protected fun await(condition: List<SemanticsNode>.() -> Boolean): Long {
+    protected fun await(condition: List<SemanticsNode>.() -> Boolean): Long =
+        observeFrames(condition).get(20, TimeUnit.SECONDS)
+
+    protected fun observeFrames(condition: List<SemanticsNode>.() -> Boolean): CompletableFuture<Long> {
         val result = CompletableFuture<Long>()
         runner.runOnMainSync {
             val clock = Choreographer.getInstance()
@@ -66,7 +69,7 @@ abstract class BattlePlanHarness {
                 }
             })
         }
-        return result.get(20, TimeUnit.SECONDS)
+        return result
     }
 
     protected fun action(label: String, text: String? = null): Long {
@@ -244,14 +247,16 @@ class BattlePlanBenchmark : BattlePlanHarness() {
     @Test
     fun coldDay() {
         val intent = Intent(runner.targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        // startActivitySync can return after the session check has already finished.
+        var sawSignIn = false
+        val firstUsableDay = observeFrames {
+            if (any { it.matches("Open your day") }) sawSignIn = true
+            button("Plan") != null
+        }
         val start = SystemClock.elapsedRealtimeNanos()
         val activity = runner.startActivitySync(intent)
         try {
-            var sawSignIn = false
-            val ready = await {
-                if (any { it.matches("Open your day") }) sawSignIn = true
-                button("Plan") != null
-            }
+            val ready = firstUsableDay.get(20, TimeUnit.SECONDS)
             runner.sendStatus(0, Bundle().apply {
                 putString("stream", "day us=${(ready - start) / 1_000} signIn=$sawSignIn\n")
             })
