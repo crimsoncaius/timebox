@@ -24,6 +24,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.async
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
@@ -66,6 +68,7 @@ private data class BattlePlanDiskState(
     val nextLocalId: Int = -1,
     val acceptedCreate: BattlePlanCreateAcceptance? = null,
     val acceptedRename: String? = null,
+    val admissions: Boolean = false,
 ) {
     fun serverId(localId: Int): Int? = if (localId > 0) localId else localIds[localId]
 
@@ -265,7 +268,24 @@ internal class BattlePlanSync(
             _health.update { it.copy(readError = result.isFailure) }
             forceFull = forceFull && result.isFailure
             failures = if (result.isSuccess) 0 else failures + 1
-            withTimeoutOrNull(if (failures == 0) pollMillis else backoff(failures)) { refresh.receive() }
+            if (failures == 0) {
+                val waiting = attempt { awaitChanges() }
+                if (waiting.isFailure) failures++
+            }
+            if (failures > 0) withTimeoutOrNull(backoff(failures)) { refresh.receive() }
+        }
+    }
+
+    private suspend fun awaitChanges() = coroutineScope {
+        val revision = checkNotNull(disk?.revision)
+        val wake = async { api.battlePlanChanges(revision) }
+        try {
+            select<Unit> {
+                refresh.onReceive { }
+                wake.onAwait { }
+            }
+        } finally {
+            wake.cancel()
         }
     }
 
@@ -299,7 +319,7 @@ internal class BattlePlanSync(
         val checkpoint = current.revision.takeUnless {
             forceFull || crossedDate || age == null || age.isNegative || age.seconds >= 60
         }
-        val ids = current.operations.filter(BattlePlanRecord::pending).map(BattlePlanRecord::operationId)
+        val ids = current.operations.filter { it.pending && it.receipt == null }.map(BattlePlanRecord::operationId)
         val reply = try {
             api.battlePlanSnapshot(battlePlanSnapshotRequest(checkpoint, ids))
         } catch (error: HttpException) {
@@ -326,6 +346,7 @@ internal class BattlePlanSync(
         check(reply.receipts.all { it.revision <= reply.revision })
         val next = before.copy(
             revision = reply.revision,
+            admissions = reply.writesEnabled,
             tasks = reply.tasks ?: before.tasks,
             projects = reply.projects,
             taskTypes = reply.taskTypes,
@@ -355,7 +376,8 @@ internal class BattlePlanSync(
             val command = result.getOrNull()
             if (command == null) {
                 _health.update { it.copy(sendError = failures.isNotEmpty()) }
-                withTimeoutOrNull(pollMillis) { deliver.receive() }
+                if (failures.isEmpty() && result.isSuccess) deliver.receive()
+                else withTimeoutOrNull(pollMillis) { deliver.receive() }
                 val live = disk?.operations.orEmpty().filter { it.pending && it.receipt == null }
                 failures.keys.retainAll(live.mapTo(hashSetOf(), BattlePlanRecord::operationId))
                 continue
@@ -388,7 +410,8 @@ internal class BattlePlanSync(
     }
 
     private fun checkWritable(current: BattlePlanDiskState) {
-        check(writesEnabled) { "Local Battle Plan edits are paused while saved changes sync." }
+        check(writesEnabled && current.admissions) { "Local Battle Plan edits are paused while saved changes sync." }
+        check(current.operations.size < 4096) { "Sync or review saved changes before adding more." }
         check(current.tasks != null) { "Sync Battle Plan before editing." }
     }
 
@@ -403,7 +426,16 @@ internal class BattlePlanSync(
     private fun commit(next: BattlePlanDiskState) {
         if (next == disk) return
         val projection = next.project(now())
-        accessStorage { storage.save(Json.encodeToString(next)) }
+        accessStorage {
+            if (storage is BattlePlanDatabase) {
+                val confirmed = if (disk?.tasks !== next.tasks || disk?.projects != next.projects ||
+                    disk?.taskTypes != next.taskTypes || disk?.capturedAt != next.capturedAt) {
+                    Json.encodeToString(BattlePlanDiskState(next.revision, next.tasks, next.projects, next.taskTypes, next.capturedAt))
+                } else null
+                storage.commit(confirmed, Json.encodeToString(next.copy(
+                    tasks = null, projects = emptyList(), taskTypes = emptyList(), capturedAt = null)))
+            } else storage.save(Json.encodeToString(next))
+        }
         disk = next
         _view.value = projection
     }

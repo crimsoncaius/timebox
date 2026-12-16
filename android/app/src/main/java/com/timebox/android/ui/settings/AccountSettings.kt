@@ -121,6 +121,10 @@ internal fun AccountSettings(onSignOut: () -> Unit) {
         if (identity != null) {
             SettingRow("All phones and browsers", "Connected assistants keep their access.") {
                 TextButton(enabled = !busy, onClick = {
+                    if (planner.battlePlanSync?.view?.value?.hasUnresolvedWork == true) {
+                        message = "Sync or review your Battle Plan changes before signing out everywhere."
+                        return@TextButton
+                    }
                     confirmation = Confirmation("Sign out everywhere?", "This ends all Timebox app and browser sessions for ${identity.email}. It does not revoke assistant access.") {
                         api.signOutAll()
                         if (planner.lease.active) onSignOut()
@@ -140,6 +144,10 @@ internal fun AccountSettings(onSignOut: () -> Unit) {
             }
             SettingRow("Delete account", "Recoverable for 30 days.") {
                 TextButton(enabled = !busy, onClick = {
+                    if (planner.battlePlanSync?.view?.value?.hasUnresolvedWork == true) {
+                        message = "Sync or review your Battle Plan changes before deleting your account."
+                        return@TextButton
+                    }
                     confirmation = Confirmation("Delete account?", "${identity.email} will lose access to Timebox. Sign in again within 30 days to recover this planner. After that, deletion is permanent.") {
                         api.deleteAccount()
                         if (planner.lease.active) onSignOut()

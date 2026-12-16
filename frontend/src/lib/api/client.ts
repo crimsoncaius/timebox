@@ -92,12 +92,17 @@ export async function apiResponse(path: string, init?: RequestInit, timeoutMs = 
   const session = plannerSession()
   const timeout = mergeSignals(session?.signal, timeoutSignal(timeoutMs))
   const headers = protocolHeaders()
-  const response = await fetch(`${apiPrefix()}${path}`, {
+  const send = () => fetch(`${apiPrefix()}${path}`, {
     ...init,
     ...(session && { redirect: 'error', cache: 'no-store' }),
     signal: mergeSignals(init?.signal, timeout),
     headers: { 'Content-Type': 'application/json', ...init?.headers, ...headers },
   })
+  const guarded = session && import.meta.env.VITE_BATTLE_PLAN_SYNC === '1' && init?.method &&
+    init.method !== 'GET' && /^\/(tasks|projects|subtasks)(\/|$)/.test(path)
+  const sync = guarded ? (await import('../../features/battle-plan/plannerSync')).plannerSync : undefined
+  if (sync && (/^\/tasks\/-/.test(path) || (typeof init?.body === 'string' && /"(task_id|parent_id)"\s*:\s*-/.test(init.body)))) throw Error('Wait for this Task to sync.')
+  const response = sync ? await sync.withDrainedQueue(send) : await send()
   session?.signal.throwIfAborted()
   if (session && (response.status === 401 || response.status === 403) && headers.Authorization === `Bearer ${session.accessToken()}`) {
     session.recheck()

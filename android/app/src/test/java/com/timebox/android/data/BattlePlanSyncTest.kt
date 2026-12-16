@@ -52,6 +52,24 @@ class BattlePlanSyncTest {
     private var failWrite = false
     private var failWriteFor: String? = null
 
+    @Test fun `unchanged snapshot can pause new writes and resume without dropping the queue`() = runTest {
+        val server = Server()
+        val sync = sync(server)
+        backgroundScope.launch { sync.foreground() }
+        runCurrent()
+        server.admissions = false
+        sync.requestSnapshot()
+        runCurrent()
+        assertTrue(sync.enqueueCreate("Paused").isFailure)
+        assertTrue(server.commands.isEmpty())
+        server.admissions = true
+        sync.requestSnapshot()
+        runCurrent()
+        sync.enqueueCreate("Resumed").getOrThrow()
+        runCurrent()
+        assertEquals("Resumed", server.tasks.values.single().title)
+    }
+
     @Test fun `echo before reply preserves one row and serializes consecutive names`() = runTest {
         val server = Server()
         val sync = sync(server)
@@ -522,6 +540,7 @@ class BattlePlanSyncTest {
     }
 
     private inner class Server : TimeboxApi by unusedApi() {
+        var admissions = true
         val tasks = linkedMapOf<Int, BattleTaskDto>()
         val commands = mutableListOf<JsonObject>()
         val receipts = linkedMapOf<String, BattlePlanReceiptDto>()
@@ -531,6 +550,11 @@ class BattlePlanSyncTest {
         var expiredCheckpoint = false
         var beforeSnapshot: suspend () -> Unit = {}
         var afterCommit: suspend (JsonObject) -> Unit = {}
+
+        override suspend fun battlePlanChanges(revision: Long): Boolean {
+            kotlinx.coroutines.delay(1000)
+            return true
+        }
 
         override suspend fun battlePlanSnapshot(body: JsonObject): BattlePlanSnapshotDto {
             beforeSnapshot()
@@ -543,7 +567,7 @@ class BattlePlanSyncTest {
             }
             val list = BattleTaskListDto(tasks.values.toList(), "UTC", serverNow.toString())
             val covered = body.getValue("operations").jsonArray.mapNotNull { receipts[it.jsonPrimitive.content] }
-            return BattlePlanSnapshotDto(revision, list.takeIf { previous != revision }, emptyList(), emptyList(), covered)
+            return BattlePlanSnapshotDto(revision, list.takeIf { previous != revision }, emptyList(), emptyList(), covered, writesEnabled = admissions)
         }
 
         override suspend fun patchBattleTask(taskId: Int, body: JsonObject): BattleTaskDto {

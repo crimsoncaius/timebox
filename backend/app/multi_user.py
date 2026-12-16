@@ -38,7 +38,7 @@ from app.api.routes.signup_hook import include_signup_hook
 from app.core.config import get_settings
 from app.core.cors import cors_middleware_options
 from app.core.time import get_zone, today_in_tz
-from app.db.ownership import PLANNER_ISOLATED
+from app.db.ownership import PLANNER_ISOLATED, sync_installed
 from app.db.session import get_db, get_engine, request_admission
 from app.models.account import Account
 from app.readiness import expected_alembic_head
@@ -277,6 +277,14 @@ def create_app(*, review: bool = False) -> FastAPI:
         app.include_router(
             router, dependencies=[Depends(guard_legacy_actual_writes), Depends(change_history.track_writes)]
         )
+    if not review and os.getenv("TIMEBOX_BATTLE_PLAN_SYNC") == "1":
+        from app.api.routes.battle_plan_sync import router as sync_router
+
+        with get_engine().connect() as connection:
+            if not sync_installed(connection):
+                raise RuntimeError("Install account-isolated Battle Plan sync before enabling it")
+        app.state.battle_plan_writes = os.getenv("TIMEBOX_BATTLE_PLAN_WRITES") == "1"
+        app.include_router(sync_router, prefix="/sync")
     include_account_controls(app, interactive_owner, interactive_identity)
     include_mcp_auth(app, interactive_owner, recent_owner, interactive_identity)
     google_calendar.include_account_calendar(app, planner_owner)

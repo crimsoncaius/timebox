@@ -1,5 +1,6 @@
 import datetime as dt
 import os
+import time
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 from uuid import UUID, uuid4
@@ -9,10 +10,12 @@ import sqlalchemy as sa
 from fastapi.testclient import TestClient
 
 from app import multi_user
+from app.api.routes import battle_plan_sync as dev_battle_plan_sync
 from app.core.config import get_settings
 from app.core.time import today_in_tz
+from app.db.ownership import sync_installed
 from app.services.accounts import planner_session
-from scripts import dev_accounts, dev_battle_plan_sync
+from scripts import dev_accounts
 from tests.test_dev_accounts import bearer, issue
 
 pytestmark = pytest.mark.skipif(
@@ -31,6 +34,7 @@ def sync_app(monkeypatch):
         runtime = sa.create_engine(seed_runtime.url)
         try:
             monkeypatch.setattr(multi_user, "get_engine", lambda: runtime)
+            monkeypatch.setattr(dev_battle_plan_sync, "get_engine", lambda: runtime)
             monkeypatch.setattr(get_settings(), "supabase_url", "https://example.invalid")
             monkeypatch.setattr(get_settings(), "supabase_publishable_key", "test")
             monkeypatch.setenv("TIMEBOX_BATTLE_PLAN_SYNC", "1")
@@ -369,3 +373,42 @@ def test_snapshot_projection_and_query_cost(api, sync_app):
     assert ungrouped["revision"] == retyped["revision"] + 1
     assert ungrouped["projects"] == []
     assert task_id not in {task["id"] for task in ungrouped["tasks"]["items"]}
+
+
+def test_foreground_wakeup_and_missed_notification(api):
+    alice, _ = account(api, "alice")
+    before = snapshot(api, alice).json()
+    path = f"/sync/battle-plan/changes?revision={before['revision']}"
+    assert api.get(path).status_code == 401
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        response = pool.submit(api.get, path, headers=alice)
+        time.sleep(0.3)
+        task = before["tasks"]["items"][0]
+        api.patch(f"/tasks/{task['id']}", headers=alice, json={"title": "Legacy edit"}).raise_for_status()
+        assert response.result(timeout=3).json() is True
+    assert api.get(path, headers=alice).json() is True
+
+def test_drain_does_not_strand_accepted_work_and_revocation_blocks_sync(api, sync_app):
+    app, admin, runtime = sync_app
+    with runtime.connect() as connection:
+        assert sync_installed(connection)
+    headers, owner = account(api, "alice")
+    first = snapshot(api, headers).json()
+    assert first["writes_enabled"]
+    app.state.battle_plan_writes = False
+    assert snapshot(api, headers, first["revision"]).json()["writes_enabled"] is False
+    command = intent("Accepted before drain")
+    path = "/sync/battle-plan"
+    receipt = api.post(path + "/commands", headers=headers, json=command).raise_for_status().json()
+    assert api.post(path + "/commands", headers=headers, json=command).json() == receipt
+    with planner_session(runtime, owner) as db:
+        assert "Accepted before drain" not in str(db.scalar(sa.text("SELECT intent FROM battle_plan_sync_receipts")))
+    with admin.begin() as connection:
+        connection.execute(sa.text("UPDATE accounts SET interactive_revoked_at = now() WHERE id=:id"), {"id": owner})
+    assert api.get(path + "/changes?revision=0", headers=headers).status_code == 403
+    assert api.post(path + "/snapshot", headers=headers, json={"revision": None, "operations": []}).status_code == 403
+    assert api.post(path + "/commands", headers=headers, json=command).status_code == 403
+    with admin.begin() as connection:
+        connection.exec_driver_sql("ALTER TABLE tasks DISABLE TRIGGER battle_plan_sync_projection")
+    with runtime.connect() as connection:
+        assert not sync_installed(connection)

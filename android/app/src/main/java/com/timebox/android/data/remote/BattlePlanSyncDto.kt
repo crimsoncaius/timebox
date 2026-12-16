@@ -35,6 +35,7 @@ data class BattlePlanSnapshotDto(
     val projects: List<ProjectDto>,
     @SerialName("task_types") val taskTypes: List<TaskTypeDto>,
     val receipts: List<BattlePlanReceiptDto>,
+    @SerialName("writes_enabled") val writesEnabled: Boolean = false,
 )
 
 @Serializable

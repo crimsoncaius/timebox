@@ -33,8 +33,11 @@ internal class AccountStorage(
         accountId,
         { path -> AndroidAccountFile(AtomicFile(File(context.noBackupFilesDir, path))) },
         ::accountStorageKey,
-    )
+    ) {
+        directory = context.noBackupFilesDir
+    }
 
+    private var directory: File? = null
     val partition = MessageDigest.getInstance("SHA-256")
         .digest("$deployment\n$accountId".toByteArray())
         .joinToString("") { "%02x".format(it) }
@@ -47,9 +50,21 @@ internal class AccountStorage(
     val taskDetailDraft: DraftStorage = encryptedFile("task-detail")
     val quickFailures: ActivityStorage = encryptedFile("quick-failures")
     val assistantTasks: TaskJournalStorage = encryptedFile("assistant-tasks")
-    val battlePlan: DraftStorage = encryptedFile("battle-plan-sync-v1")
+    internal val legacyBattlePlan: DraftStorage = encryptedFile("battle-plan-sync-v1")
+    private val database = lazy {
+        directory?.let { root ->
+            BattlePlanDatabase(File(root, "timebox-accounts-v1/$partition/battle.db"),
+                legacyBattlePlan) { file, name ->
+                EncryptedAccountFile(file, "$partition/battle-v2/$name".toByteArray())
+            }
+        }
+    }
+    val battlePlan: DraftStorage get() = database.value ?: legacyBattlePlan
 
-    override fun close() = synchronized(lock) { closed = true }
+    override fun close() {
+        synchronized(lock) { closed = true }
+        if (database.isInitialized()) database.value?.close()
+    }
 
     private fun encryptedFile(name: String): EncryptedAccountFile {
         val path = "timebox-accounts-v1/$partition/$name"

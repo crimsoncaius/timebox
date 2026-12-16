@@ -1,0 +1,22 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Timebox Dev • Battle Plan</title>
+<h1>Timebox Dev</h1>
+<p>Open a synthetic planner in this browser. Use a separate browser profile for each account.</p>
+<button>Alice</button> <button>Bob</button>
+<script type="module">
+if (!import.meta.env.DEV || location.hostname !== '127.0.0.1' ||
+    import.meta.env.VITE_SUPABASE_URL !== location.origin + '/api') throw Error('Local Dev only')
+for (const button of document.querySelectorAll('button')) button.onclick = async () => {
+  const profile = button.textContent.toLowerCase()
+  const response = await fetch('/api/auth/v1/token?grant_type=dev', {
+    method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({profile})
+  })
+  if (!response.ok) throw Error('Start scripts.dev_accounts first')
+  const token = await response.json()
+  localStorage.setItem('timebox-staging:' + location.origin + '/api', JSON.stringify({
+    ...token, expires_at: Math.floor(Date.now()/1000) + token.expires_in, user: {id: profile},
+  }))
+  location.replace('/battle-plan')
+}
+</script>

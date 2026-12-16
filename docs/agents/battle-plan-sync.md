@@ -1,4 +1,49 @@
-# Review Battle Plan sync in Timebox Dev (#369)
+# Battle Plan sync review and rollout
+
+## Account build candidate, December 16, 2026
+
+**Synthetic review only.** The first shared slice of [#368](https://github.com/crimsoncaius/timebox/issues/368) covers active Battle Plan, local Task Detail, title-only creation of ordinary Tasks and title-only renames. A verified account and a first snapshot are required. All other operations keep their existing online paths. Local stores are [encrypted SQLite on Android](../../android/app/src/main/java/com/timebox/android/data/BattlePlanDatabase.kt) and [IndexedDB on web](../../frontend/src/features/battle-plan/plannerSync.ts). The browser requires secure context APIs, IndexedDB, Web Locks and BroadcastChannel. An origin's scripts can read its IndexedDB data. Browser storage erasure or eviction is outside the durability guarantee.
+
+### Protocol and writers
+
+- [Account routes](../../backend/app/api/routes/battle_plan_sync.py) require an interactive account. The legacy single-user host has no sync routes. Dev retains the original snapshot and command aliases. Each accepted operation commits the domain mutation, history, receipt and owner revision together. The receipt stores an intent digest and the ID mapping for the lifetime of the account. Account purge cascades to these tables. Never prune receipts while a client could replay them.
+- [Postgres triggers](../../backend/scripts/install_battle_plan_sync.py) cover web, Android, Assistant, MCP, imports, jobs, bulk SQL and cascades through Tasks (including Subtasks), Projects, Task Types, recurrence definitions and realizations, reporting zone, Days and Planned Blocks. Activity-only clock changes do not invalidate the list. A repeatable-read snapshot also runs recurrence, Trash and reporting clock maintenance. Updates to the same account revision serialize at commit.
+- Each API worker uses one dedicated PostgreSQL LISTEN connection. Use a session-capable connection, not transaction pooling. Foreground clients wait up to 12 seconds on GET /sync/battle-plan/changes. A hint, timeout or resume prompts checkpoint repair. Registering a waiter before checking the current revision closes the subscription race. The wait holds no planner transaction. Notifications contain only an account ID and never authorize reads. Mutation acknowledgements never advance the snapshot checkpoint.
+- Clients persist before publishing, overlay pending edits and retain rejected text for review. Both cap new admissions at 4,096 outstanding records. Android migrates the Keystore-encrypted v1 file in a transaction and removes the file after commit. The SQLite snapshot and queue have separate authenticated ciphertext. IndexedDB v2 separates the snapshot and queue in one transaction. Browser tabs share a per-account upload lock and re-read committed state on broadcast.
+- Activity Tracking keeps its own journal. The Ready to Plan coordinator stays in place. Android keeps the Assistant journal barrier. Web conservatively requires a drained queue before legacy Task, Subtask or Project writes and Assistant Task confirmation or Undo. Pending Assistant Task pointers block local admission. This can block unrelated online edits. Other local title chains can drain past a rejected Task.
+- Voluntary sign-out offers a choice to stay for sync or discard. Forced revocation erases local planner state on detection. Disconnected devices cannot observe revocation until they reconnect. This candidate offers no recovery after mandatory erasure. Review the policy with [#352](https://github.com/crimsoncaius/timebox/issues/352) and [#353](https://github.com/crimsoncaius/timebox/issues/353) before any real account writes.
+
+### Reproduce the shared review
+
+Use the disposable Postgres server on 18055 in [Run the proof](#run-the-proof). To avoid another review on 18054, start the proxy with `TIMEBOX_PROXY_PORT=18154` and pass `-PdevApiPort=18154` to every Dev Gradle invocation. Use the same proxy on web. From the repository root run the following in a separate terminal.
+
+```sh
+cd frontend
+VITE_API_PROXY_TARGET=http://127.0.0.1:18154 VITE_BATTLE_PLAN_SYNC=1 VITE_BATTLE_PLAN_WRITES=1 \
+  VITE_SUPABASE_URL=http://127.0.0.1:15179/api VITE_SUPABASE_PUBLISHABLE_KEY=sb_publishable_dev_accounts \
+  npm run dev -- --host 127.0.0.1 --port 15179 --mode multi-user
+```
+
+Open http://127.0.0.1:15179/dev-sync.html and choose Alice. Use a separate browser profile for Bob. The helper only runs on the loopback Vite dev server. Run `node scripts/verify-planner-sync.mjs` from the repository root with the proxy healthy. The test uses fresh Chromium contexts, intentionally revokes synthetic Bob's sessions, and writes screenshots, accessibility output and API evidence under `artifacts/sync369/web`. Use `bench migrateEncryptedQueue` with the Android harness below. To test both directions, rename the same ordinary Task on web, observe it on Android, rename it there and check the web row and `client list`.
+
+### Evidence and release gates
+
+- Passed on disposable Postgres and Pixel 9 API 37. A create and two renames survived restart before send and after a lost create reply. The delayed chain reconciled once. With three-second replies the two rename saves took 88.6 and 68.1 ms and creation took 176.5 ms. A queued chain drained under an APK with admissions disabled and a new edit was refused. The migration check recovered a queued record with 2.5 MB of snapshot data, updated the queue, reopened and erased it. Alice → Bob → Alice stayed isolated.
+- Fifty ordinary API edits to an open Android client measured 83.7 ms median and 99.7 ms p95 from before PATCH to a usable title. This is a loopback propagation measurement. The small delayed sample is not a percentile series. Historical interaction figures below describe earlier builds.
+- Chromium passed two-tab create and rename, reload with three queued edits through a v1-to-v2 upgrade, failed local storage with draft retained, lost reply, independent API edit, stale rename with explicit discard, isolation and forced revocation. An Android-created Task was renamed on web and then Android, with the other foreground client updating both times. No production or real identity data was used.
+
+### Rollout order and rollback
+
+1. **Hold production.** [Account initiative #343](https://github.com/crimsoncaius/timebox/issues/343) still has open migration, independent security, two real staging accounts, cutover and owner-trial gates (#363–367). Coordinate with the account integration branch. Require explicit master merge and separate release authorization. No invitations or production migration during this review.
+2. On a backed-up, converted staging copy only, use the migration role with `TIMEBOX_SYNC_MIGRATION_URL` and run `python -m scripts.install_battle_plan_sync` once from backend. This is an additive account-only migration after ownership conversion. A second installation fails without replacing receipts. Verify forced RLS, triggers and account purge. Rehearse restore with queues quarantined. A database restore that loses receipts must block replay until affected devices are reconciled.
+3. Enable `TIMEBOX_BATTLE_PLAN_SYNC=1` on the account API first. Keep `TIMEBOX_BATTLE_PLAN_WRITES=0`. Hosted startup validates policies and triggers. Enable `VITE_BATTLE_PLAN_SYNC=1` on a multi-user web build or `-PaccountBattlePlanSync=true` on a configured account APK. Exercise reads and existing clients with synthetic data before admitting writes. Drain mode refuses new covered edits. It is unsuitable for a general release.
+4. After approval, qualify one client at a time in an owner-only deployment. Local writes require the server setting `TIMEBOX_BATTLE_PLAN_WRITES=1` plus `VITE_BATTLE_PLAN_WRITES=1` or `-PbattlePlanWrites=true`. Monitor latency, receipt growth, queue age, conflicts, retry rates, database load, background activity and battery without logging planner content. Stop admissions on isolation, duplicate effects, data loss or latency regressions.
+5. **Rollback rehearsal.** Turn off server write admissions first and deploy drain-only clients. An offline client learns the switch on its next snapshot. Keep sync routes, migration, triggers, mappings and receipts intact. Check every participating device for pending and rejected changes. Resolve uncertainty by receipt or identical replay. Never downgrade a queued client to a file-only or online-only build. Return to legacy clients only after all participating stores drain and server state is verified.
+6. **Still open.** Agree erasure and recovery policy, test real OAuth, cross-worker failover, backup restore, long-offline clients, large accounts, mapping retention, storage exhaustion and physical-device budgets. Qualify all Assistant, MCP and tracking overlaps. Complete Project assignment, Subtasks, description, ordering, completion and Undo before claiming Battle Plan parity. Day and the other #368 surfaces remain online. Rerun the full performance matrix and release tests before widening scope.
+
+---
+
+## Historical Dev proof (#369)
 
 Can someone create a Task, rename it twice and keep editing it without waiting for a server reply? This proof covers active Battle Plan and Task Detail, title-only creation of ordinary Tasks and title-only renames. Other changes use their existing online routes. See [ADR 0032](../adr/0032-local-first-planner-sync.md) and [the budgets in #368](https://github.com/crimsoncaius/timebox/issues/368).
 

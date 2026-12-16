@@ -120,7 +120,7 @@ abstract class BattlePlanHarness {
                 runner.sendStatus(0, Bundle().apply { putString("stream", "$name us=${values.joinToString(",")}\n") })
             }
             val bytes = runner.targetContext.noBackupFilesDir.walkTopDown()
-                .filter { it.isFile && it.name.contains("battle-plan-sync-v1") }.sumOf { it.length() }
+                .filter { it.isFile && (it.name.contains("battle-plan-sync-v1") || it.name.startsWith("battle.db")) }.sumOf { it.length() }
             runner.sendStatus(0, Bundle().apply { putString("stream", "sync bytes=$bytes\n") })
             runner.runOnMainSync { activity.finish() }
         }
@@ -129,6 +129,29 @@ abstract class BattlePlanHarness {
 }
 
 class BattlePlanRecovery : BattlePlanHarness() {
+    @Test
+    fun migrateEncryptedQueue() {
+        val id = java.util.UUID.randomUUID()
+        val root = runner.targetContext
+        val legacy = """{"revision":7,"operations":[{"title":"offline","localId":-1}],"tasks":{"large":"${"x".repeat(2500000)}"}}"""
+        fun account() = com.timebox.android.data.AccountStorage(root, "migration-test", id)
+        account().use { it.legacyBattlePlan.save(legacy) }
+        account().use {
+            val restored = JSONObject(checkNotNull(it.battlePlan.load()))
+            check(restored.getJSONArray("operations").getJSONObject(0).getString("title") == "offline")
+            check(restored.getJSONObject("tasks").getString("large").length == 2500000)
+            check(it.legacyBattlePlan.load() == null)
+            (it.battlePlan as com.timebox.android.data.BattlePlanDatabase).commit(null, """{"revision":7,"operations":[]}""")
+        }
+        account().use {
+            val restored = JSONObject(checkNotNull(it.battlePlan.load()))
+            check(restored.getJSONArray("operations").length() == 0)
+            check(restored.getJSONObject("tasks").getString("large").length == 2500000)
+            it.battlePlan.clear()
+        }
+        account().use { check(it.battlePlan.load() == null); it.battlePlan.clear() }
+    }
+
     @Test
     fun rejectedRename() = planner { activity, _ ->
         val sync = checkNotNull((activity.application as TimeboxApplication).accountPlanner.value?.battlePlanSync)

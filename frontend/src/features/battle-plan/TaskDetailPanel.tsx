@@ -67,6 +67,7 @@ export function TaskDetailPanel({
   serverNowIso,
   onClose,
   onPatch,
+  onRename,
   onSetCompletion,
   onSetSubtaskChecked,
   onAddSubtask,
@@ -81,6 +82,7 @@ export function TaskDetailPanel({
   timezone: string
   serverNowIso: string
   onClose: () => void
+  onRename?: (title: string, expected: string) => Promise<void>
   onPatch: (id: number, patch: Partial<BattleTaskWrite>) => Promise<void>
   onSetCompletion: (id: number, completed: boolean) => Promise<void>
   onSetSubtaskChecked: (id: number, checked: boolean) => Promise<void>
@@ -181,6 +183,13 @@ export function TaskDetailPanel({
     setIsSaving(true)
     setSaveError(null)
     try {
+      if (onRename && draft.title !== initialDraft.title &&
+          JSON.stringify({ ...draft, title: initialDraft.title }) === JSON.stringify(initialDraft)) {
+        await onRename(draft.title.trim(), initialDraft.title)
+        onClose()
+        return
+      }
+      if (onRename && task.title !== initialDraft.title) throw Error('The title changed. Reopen this Task before saving.')
       if (task.status === 'completed' && draft.status !== 'completed') {
         await onSetCompletion(task.id, false)
       }
@@ -367,14 +376,14 @@ export function TaskDetailPanel({
 
             <details className="border-t border-[var(--task-detail-divider)]" onToggle={event => setShowHistory(event.currentTarget.open)}>
               <summary className="min-h-11 cursor-pointer content-center text-sm font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent">Change History</summary>
-              {showHistory && <ChangeHistory scope="task" taskId={task.id} timezone={timezone} refreshKey={task.updated_at} />}
+              {showHistory && task.id > 0 && <ChangeHistory scope="task" taskId={task.id} timezone={timezone} refreshKey={task.updated_at} />}
             </details>
           </div>
 
           <aside aria-label="Task properties" className="min-w-0 border-t border-[var(--task-detail-divider)] bg-[var(--task-detail-rail)] min-[720px]:border-t-0 min-[720px]:border-l">
             <div className="flex flex-col px-4 py-3 sm:px-5">
               {task.recurrence_kind !== 'quota_parent' ? (
-                <button type="button" disabled={isDirty || isSaving} className="mb-2 inline-flex min-h-10 items-center justify-center gap-1.5 rounded-lg bg-done px-3 text-sm font-medium text-on-done hover:bg-done/90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:opacity-50 dark:bg-done-dark dark:text-on-done-dark" onClick={async () => {
+                <button type="button" disabled={task.id < 0 || isDirty || isSaving} className="mb-2 inline-flex min-h-10 items-center justify-center gap-1.5 rounded-lg bg-done px-3 text-sm font-medium text-on-done hover:bg-done/90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:opacity-50 dark:bg-done-dark dark:text-on-done-dark" onClick={async () => {
                   if (await getActivityRepository().trackTask(task)) requestClose()
                   else setTrackingError(getActivityRepository().state.error ?? 'Could not start tracking')
                 }}>

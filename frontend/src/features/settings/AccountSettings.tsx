@@ -1,3 +1,4 @@
+import { plannerSync } from '../battle-plan/plannerSync'
 import { useState } from 'react'
 import { SettingsRow, SettingsSection, settingsButtonClassName as button, settingsInputClassName } from '../../components/SettingsControls'
 import { fetchExport, fetchVoid } from '../../lib/api/client'
@@ -34,7 +35,9 @@ export function AccountSettings() {
       ? `Delete ${data?.email} and disconnect its integrations? You can sign in to recover your planner for 30 days. After that it will be permanently deleted.`
       : 'Sign out of Timebox on all devices? Connected assistants will keep their access.'
     if (window.confirm(message)) void run(async () => {
-      await fetchVoid(`/account/${action}`, { method: 'POST' })
+      const revoke = () => fetchVoid(`/account/${action}`, { method: 'POST' })
+      if (plannerSync) await plannerSync.withDrainedQueue(revoke)
+      else await revoke()
       await session.signOut()
     }, false)
   }

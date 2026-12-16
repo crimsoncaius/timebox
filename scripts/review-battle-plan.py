@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import json
 import math
+import os
 import re
 import time
 from collections import defaultdict
@@ -15,8 +16,8 @@ from uuid import uuid4
 import httpx
 
 ORIGIN = "http://127.0.0.1:18055"
-SNAPSHOT = "/dev/battle-plan/snapshot"
-COMMANDS = "/dev/battle-plan/commands"
+SNAPSHOT = "/sync/battle-plan/snapshot"
+COMMANDS = "/sync/battle-plan/commands"
 ACTIVE = "/tasks?state=active"
 MODES = ("healthy", "paused", "hold", "delay", "ack", "echo", "drop")
 
@@ -230,7 +231,7 @@ def proxy(control):
             media_type=result.headers.get("content-type"),
         )
 
-    uvicorn.run(app, host="127.0.0.1", port=18054, access_log=False)
+    uvicorn.run(app, host="127.0.0.1", port=int(os.getenv("TIMEBOX_PROXY_PORT", "18054")), access_log=False)
 
 
 def main():

@@ -1,3 +1,4 @@
+import { rememberPlanner, forgetPlanner } from './plannerPartition'
 import { createClient, type Session } from '@supabase/supabase-js'
 
 export type AccountSession = {
@@ -56,7 +57,11 @@ export function createStagingAuth(supabaseUrl: string, publishableKey: string) {
 
   function reset(next: State) {
     request?.abort()
-    lifetime?.abort()
+    const admitted = Boolean(lifetime)
+    lifetime?.abort(next)
+    if (!admitted && (next === 'invalid' || next === 'refused' || next === 'recoverable' || next === 'signed-out')) {
+      forgetPlanner()
+    }
     lifetime = undefined
     verifiedToken = ''
     refreshing = false
@@ -64,6 +69,14 @@ export function createStagingAuth(supabaseUrl: string, publishableKey: string) {
   }
 
   async function signOut() {
+    if (typeof state === 'object' && import.meta.env.VITE_BATTLE_PLAN_SYNC === '1') {
+      const { plannerSync } = await import('../battle-plan/plannerSync')
+      if (plannerSync) return plannerSync.leave(finishSignOut)
+    }
+    return finishSignOut()
+  }
+
+  async function finishSignOut() {
     leaving = true
     callbackFailed = false
     session = null
@@ -148,6 +161,7 @@ export function createStagingAuth(supabaseUrl: string, publishableKey: string) {
       refreshing = false
       if (typeof state === 'object' && state.accountId !== accountId) reset('checking')
       if (!lifetime) {
+        rememberPlanner(accountId)
         lifetime = new AbortController()
         generation++
       }
