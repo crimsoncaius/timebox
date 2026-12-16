@@ -104,6 +104,12 @@ The following traces pair device checks with proxy events and independent server
 
 Android unit suites passed (578 Dev, 577 Debug), including 11 sync cases. These cover failed storage before dispatch and after commit, interrupted reconciliation, expired checkpoints, reporting midnight, retired accounts and overlapping writes. Seven disposable PostgreSQL tests and 136 focused backend regression tests passed. The full backend suite stalled and was stopped. It is not counted as passing.
 
+## Measure Day startup without sync
+
+Use the [ordinary Dev server](../../android/README.md#local-accounts-without-google-353) and build with `./gradlew -PbattlePlanBenchmark=true testDevUnitTest assembleDev assembleDevAndroidTest` from `android/`. Skip the proxy and second client. Follow the APK installation and `bench` function below, then run `bench coldDay` with Alice signed in.
+
+Each run starts a fresh instrumented process. The timer starts just before launching MainActivity and stops on the first observed frame with an enabled Plan button, which requires a loaded Day. It excludes process initialization. `signIn=true` means the observer saw the full sign-in heading before Day was ready. Check for `OK (1 test)` on every run.
+
 ## Run the proof
 
 Use the [Dev prerequisites](../../android/README.md#local-accounts-without-google-353) and the [assigned T3 device](t3-devices.md). Use synthetic accounts only. Check that both loopback ports are free. Never stop another review's server. Start these processes in separate terminals from the repository root. Leave both running across restarts. Stopping the first destroys its PostgreSQL database and sessions.
