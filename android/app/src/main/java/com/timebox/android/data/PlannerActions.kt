@@ -132,6 +132,11 @@ internal class PlannerProjection(state: BattlePlanDiskState) {
         days[date] = day.copy(timeBlocks=blocks.sortedBy { it.startMinute },
             plannedMinutes=blocks.filter { it.lane == "planned" }.sumOf { it.endMinute-it.startMinute })
     }
-    fun task(row: BattleTaskDto) = row.copy(project=projects.find { it.id == row.projectId },
-        taskType=types.find { it.id == row.taskTypeId }).toModel().copy(localId=aliases[row.id])
+    fun task(row: BattleTaskDto, original: BattleTask?): BattleTask {
+        val project = row.projectId?.let { id -> projects.find { it.id == id } }
+        val type = row.taskTypeId?.let { id -> types.find { it.id == id } }
+        val model = if (original != null && row.project == project && row.taskType == type) original
+            else row.copy(project = project, taskType = type).toModel()
+        return aliases[row.id]?.let { model.copy(localId = it) } ?: model
+    }
 }

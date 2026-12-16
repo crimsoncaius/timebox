@@ -166,16 +166,17 @@ data class BattlePlanUiState(
     val scopes: List<BattlePlanScope>
         get() = listOf(BattlePlanScope.All, BattlePlanScope.Admin) + projects.map(BattlePlanScope::project)
 
-    val filteredTasks: List<BattleTask>
-        get() {
-            val taskTypeCoverage = taskTypeFilterCoverage(taskTypeFilter, taskTypes)
-            return tasks.inScope(selectedScope).filter { task ->
-                (!hideCompleted || task.status != TaskStatus.Completed) &&
-                    urgencyFilter.matches(task.urgency?.wire) &&
-                    importanceFilter.matches(task.importance?.wire) &&
-                    taskTypeCoverage.matches(task.taskTypeId?.toString())
-            }.sortedBy { it.position }
-        }
+    // Each immutable state serves lane headers, cards, drag targets and filters.
+    // A state copy gets its own result when any input changes.
+    val filteredTasks: List<BattleTask> by lazy {
+        val taskTypeCoverage = taskTypeFilterCoverage(taskTypeFilter, taskTypes)
+        tasks.inScope(selectedScope).filter { task ->
+            (!hideCompleted || task.status != TaskStatus.Completed) &&
+                urgencyFilter.matches(task.urgency?.wire) &&
+                importanceFilter.matches(task.importance?.wire) &&
+                taskTypeCoverage.matches(task.taskTypeId?.toString())
+        }.sortedBy { it.position }
+    }
 
     val visibleTasks: List<BattleTask>
         get() = if (collection == TaskCollection.Active) filteredTasks.filter { it.status == selectedStatus }
@@ -380,7 +381,8 @@ class BattlePlanViewModel internal constructor(
         val displayed = tasks.associateBy { it.id }
         return projected.map { task ->
             val row = displayed.getValue(task.id)
-            task.copy(title = row.title, localId = row.localId)
+            if (task.title == row.title && task.localId == row.localId) task
+            else task.copy(title = row.title, localId = row.localId)
         }
     }
 

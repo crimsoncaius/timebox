@@ -18,7 +18,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.Icons
@@ -31,6 +32,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
@@ -46,10 +48,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
-import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
@@ -122,8 +122,7 @@ internal fun TaskFieldsSheet(
     val colors = TimeboxTheme.colors
     val focus = LocalFocusManager.current
     var field by rememberSaveable { mutableStateOf<TaskSheetField?>(null) }
-    val editState = rememberSaveable { mutableStateOf(draft) }
-    var edited by editState
+    var edited by rememberSaveable { mutableStateOf(draft) }
     var fieldBaseline by rememberSaveable { mutableStateOf(draft) }
     var confirmFieldDiscard by rememberSaveable { mutableStateOf(false) }
     var confirmDiscard by rememberSaveable { mutableStateOf(false) }
@@ -155,10 +154,18 @@ internal fun TaskFieldsSheet(
         focus.clearFocus()
         if (sheetDirty) confirmDiscard = true else onDismiss()
     }
+    // The IME owns selection and composition. Read both fields synchronously
+    // on Save or Back, including a keystroke delivered in the same frame.
+    val textOpen = field == TaskSheetField.Title || field == TaskSheetField.Description
+    val titleInput = if (textOpen) rememberTextFieldState(edited.title) else null
+    val descriptionInput = if (textOpen) rememberTextFieldState(edited.description) else null
+    fun currentEdit() = if (titleInput != null && descriptionInput != null)
+        edited.copy(title = titleInput.text.toString(), description = descriptionInput.text.toString())
+    else edited
     fun dismissField() {
         if (saving) return
         val active = field ?: return
-        if (mergeTaskField(active, fieldBaseline, edited).normalized() != fieldBaseline.normalized() || (!creating && dirty)) confirmFieldDiscard = true
+        if (mergeTaskField(active, fieldBaseline, currentEdit()).normalized() != fieldBaseline.normalized() || (!creating && dirty)) confirmFieldDiscard = true
         else { field = null; focus.clearFocus() }
     }
     val inRouteDialog = BuildConfig.BATTLE_PLAN_SYNC && !creating
@@ -173,7 +180,7 @@ internal fun TaskFieldsSheet(
     val editingText = activeField == TaskSheetField.Title || activeField == TaskSheetField.Description
     TaskSheetHost(inRouteDialog, editingText, confirmSheetHide, ::dismiss) {
         if (!inRouteDialog || !editingText) TaskSheetBackHandler(saving, ::dismiss)
-        Column(Modifier.fillMaxWidth().imePadding().fillMaxHeight(taskSheetHeightFraction(false))) {
+        Column(Modifier.fillMaxWidth().then(if (inRouteDialog && editingText) Modifier else Modifier.imePadding()).fillMaxHeight(taskSheetHeightFraction(false))) {
             Row(Modifier.fillMaxWidth().padding(start = 22.dp, end = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(if (contextLabel == null) Icons.Outlined.Folder else Icons.Outlined.Repeat, null, Modifier.size(20.dp), tint = colors.onVariant)
                 TextButton(onClick = { open(TaskSheetField.Project) }, enabled = editable && !projectLocked, modifier = Modifier.weight(1f)) {
@@ -242,9 +249,9 @@ internal fun TaskFieldsSheet(
         var search by rememberSaveable(active) { mutableStateOf("") }
         // Keep normal keystrokes scoped to the text card. The surrounding
         // editor only needs to redraw if the validation message changes.
-        val validationMessage by remember(active, draft, timezone, savedReminder) {
+        val validationMessage by remember(active, draft, timezone, savedReminder, titleInput, descriptionInput) {
             derivedStateOf {
-                val merged = mergeTaskField(active, draft, edited)
+                val merged = mergeTaskField(active, draft, currentEdit())
                 val validation = validateTaskDraft(
                     TaskDetailUiState(timezone = timezone).withDraft(merged.copy(title = merged.title.ifBlank { "New task" })),
                     savedReminder = savedReminder,
@@ -271,10 +278,10 @@ internal fun TaskFieldsSheet(
         }
         if (active == TaskSheetField.Title || active == TaskSheetField.Description) TaskTextPanel(
             inRouteDialog = inRouteDialog,
-            edit = editState, focusDescription = active == TaskSheetField.Description,
-            saving = saving, error = validationMessage ?: error, onTitleChange = { edited = edited.copy(title = it) },
-            onDescriptionChange = { edited = edited.copy(description = it) },
-            onSave = { commit(edited) }, onBack = ::dismissField,
+            title = checkNotNull(titleInput), description = checkNotNull(descriptionInput),
+            focusDescription = active == TaskSheetField.Description,
+            saving = saving, error = validationMessage ?: error,
+            onSave = { commit(currentEdit()) }, onBack = ::dismissField,
         ) else ModalBottomSheet(onDismissRequest = ::dismissField,
             properties = ModalBottomSheetProperties(shouldDismissOnBackPress = false),
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true, confirmValueChange = {
@@ -410,7 +417,9 @@ private fun TaskSheetHost(
     }
     LaunchedEffect(sheet.currentValue) { if (sheet.currentValue == SheetValue.Hidden) dismiss() }
     BottomSheetScaffold(
-        modifier = if (editingText) Modifier.clearAndSetSemantics { } else Modifier,
+        // Keep the sheet state while the opaque editor covers it. Avoid
+        // drawing the covered list during keyboard and cursor updates.
+        modifier = if (editingText) Modifier.clearAndSetSemantics { }.drawWithContent { } else Modifier,
         scaffoldState = rememberBottomSheetScaffoldState(bottomSheetState = sheet),
         sheetPeekHeight = 0.dp, sheetSwipeEnabled = !editingText,
         containerColor = Color.Transparent, sheetContainerColor = colors.sheet.copy(alpha = 1f),
@@ -434,10 +443,10 @@ private fun TaskTextHost(inRouteDialog: Boolean, saving: Boolean, onBack: () -> 
 
 /** Full-screen editor for the title and description, opened from either one on the task sheet. */
 @Composable
-private fun TaskTextPanel(inRouteDialog: Boolean, edit: State<TaskDetailDraft>, focusDescription: Boolean, saving: Boolean, error: String?,
-    onTitleChange: (String) -> Unit, onDescriptionChange: (String) -> Unit, onSave: () -> Unit, onBack: () -> Unit) {
+private fun TaskTextPanel(inRouteDialog: Boolean, title: TextFieldState, description: TextFieldState, focusDescription: Boolean, saving: Boolean, error: String?,
+    onSave: () -> Unit, onBack: () -> Unit) {
     val colors = TimeboxTheme.colors
-    val hasTitle by remember(edit) { derivedStateOf { edit.value.title.isNotBlank() } }
+    val hasTitle by remember(title) { derivedStateOf { title.text.isNotBlank() } }
     TaskTextHost(inRouteDialog, saving, onBack) {
         val panelColor = colors.low.copy(alpha = 1f)
         Surface(Modifier.fillMaxSize(), color = panelColor, contentColor = colors.on) {
@@ -456,7 +465,7 @@ private fun TaskTextPanel(inRouteDialog: Boolean, edit: State<TaskDetailDraft>, 
                     TaskTextCard(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 4.dp, bottomEnd = 4.dp), {
                         Icon(Icons.Outlined.RadioButtonUnchecked, null, Modifier.size(28.dp), tint = colors.onVariant)
                     }) {
-                        TaskTextField(edit.value.title, onTitleChange, "Task name", "Task title", !saving,
+                        TaskTextField(title, "Task name", "Task title", !saving,
                             TextStyle(color = colors.on, fontSize = 22.sp, lineHeight = 28.sp, fontWeight = FontWeight.Medium),
                             Modifier.focusRequester(titleFocus), ImeAction.Next) { descriptionFocus.requestFocus() }
                     }
@@ -464,7 +473,7 @@ private fun TaskTextPanel(inRouteDialog: Boolean, edit: State<TaskDetailDraft>, 
                     TaskTextCard(RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp, bottomStart = 20.dp, bottomEnd = 20.dp), {
                         Icon(Icons.AutoMirrored.Outlined.Notes, null, Modifier.size(24.dp), tint = colors.onVariant)
                     }) {
-                        TaskTextField(edit.value.description, onDescriptionChange, "Description", "Task description", !saving,
+                        TaskTextField(description, "Description", "Task description", !saving,
                             TextStyle(color = colors.on, fontSize = 16.sp, lineHeight = 24.sp), Modifier.focusRequester(descriptionFocus))
                     }
                     if (error != null) Text(error, color = colors.error, modifier = Modifier.padding(12.dp))
@@ -494,16 +503,15 @@ private fun TaskTextCard(shape: androidx.compose.ui.graphics.Shape, leading: @Co
 
 /** Opens with the cursor after the existing text, ready to continue typing. */
 @Composable
-private fun TaskTextField(value: String, onValueChange: (String) -> Unit, placeholder: String, description: String, enabled: Boolean, style: TextStyle,
+private fun TaskTextField(field: TextFieldState, placeholder: String, description: String, enabled: Boolean, style: TextStyle,
     modifier: Modifier = Modifier, imeAction: ImeAction = ImeAction.Default, onNext: () -> Unit = {}) {
-    var field by remember { mutableStateOf(TextFieldValue(value, TextRange(value.length))) }
-    if (field.text != value) field = field.copy(text = value)
-    BasicTextField(field, { field = it; if (it.text != value) onValueChange(it.text) }, enabled = enabled, textStyle = style,
+    val empty by remember(field) { derivedStateOf { field.text.isEmpty() } }
+    BasicTextField(state = field, enabled = enabled, textStyle = style,
         cursorBrush = SolidColor(TimeboxTheme.colors.on),
         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = imeAction),
-        keyboardActions = KeyboardActions(onNext = { onNext() }),
+        onKeyboardAction = if (imeAction == ImeAction.Next) { _ -> onNext() } else null,
         modifier = modifier.fillMaxWidth().semantics { contentDescription = description },
-        decorationBox = { inner -> if (value.isEmpty()) Text(placeholder, style = style.copy(color = TimeboxTheme.colors.onVariant, fontWeight = FontWeight.Normal)); inner() })
+        decorator = { inner -> if (empty) Text(placeholder, style = style.copy(color = TimeboxTheme.colors.onVariant, fontWeight = FontWeight.Normal)); inner() })
 }
 
 /** Use the sheet window's normal Back dispatcher; Material's overlay callback hides it before draft confirmation. */

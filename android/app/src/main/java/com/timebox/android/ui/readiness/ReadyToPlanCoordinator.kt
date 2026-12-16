@@ -45,11 +45,12 @@ private data class ReadinessEntry(
     val removed: Boolean = false,
     val intentVersion: Long = 0,
 ) {
-    fun projection(): BattleTask = task.copy(
-        readyToPlan = desired,
-        readinessPending = writing || desired != confirmed,
-        readinessFailureMessage = failure?.message,
-    )
+    fun projection(): BattleTask {
+        val pending = writing || desired != confirmed
+        if (task.readyToPlan == desired && task.readinessPending == pending &&
+            task.readinessFailureMessage == failure?.message) return task
+        return task.copy(readyToPlan = desired, readinessPending = pending, readinessFailureMessage = failure?.message)
+    }
 }
 
 private fun readinessEntry(task: BattleTask, intentVersion: Long = 0): ReadinessEntry =
@@ -355,8 +356,10 @@ class ReadyToPlanCoordinator internal constructor(
         val entry = entries[task.id]
         val source = if (entry != null && entry.task.version > task.version) entry.task else task
         val readiness = entry?.let(::projectEntry)
-        val projection = if (readiness == null) {
-            task
+        val projection = if (readiness == null || (source.readyToPlan == readiness.readyToPlan &&
+            source.readinessPending == readiness.readinessPending &&
+            source.readinessFailureMessage == readiness.readinessFailureMessage)) {
+            source
         } else {
             source.copy(
                 readyToPlan = readiness.readyToPlan,
@@ -364,6 +367,7 @@ class ReadyToPlanCoordinator internal constructor(
                 readinessFailureMessage = readiness.readinessFailureMessage,
             )
         }
+        if (source.sessionTasks.isEmpty()) return projection
         return projection.copy(
             sessionTasks = source.sessionTasks
                 .filterNot { entries[it.id]?.removed == true }

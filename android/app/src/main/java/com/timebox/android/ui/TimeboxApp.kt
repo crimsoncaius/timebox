@@ -856,7 +856,10 @@ fun TimeboxApp(
                 onEditShortcuts = { shelfOpen = false; shortcutEditorOpen = true },
                 reducedMotion = reducedMotion,
             ) {
-                Box(Modifier.fillMaxSize().imePadding().then(behindEditor)) {
+                // Task Detail owns a separate dialog window and applies its own
+                // IME insets. Keep the covered planner at its original height.
+                val pageInsets = if (route == AppRoutes.TaskDetailPattern) Modifier else Modifier.imePadding()
+                Box(Modifier.fillMaxSize().then(pageInsets).then(behindEditor)) {
                     CompositionLocalProvider(
                         LocalDayPlanningAssistant provides assistantAction.takeIf { showPlanningAssistant },
                         LocalOpenNavigationShelf provides if (showNavigation) ({ shelfOpen = true }) else null,

@@ -142,18 +142,31 @@ internal data class BattlePlanDiskState(
         })
     }
 
-    fun project(now: Instant): BattlePlanSyncView {
-        val confirmed = tasks?.toModel()
+    fun project(now: Instant, previous: BattlePlanDiskState? = null, view: BattlePlanSyncView? = null): BattlePlanSyncView {
+        // Confirmed rows are immutable. Reuse only an equal server row, never
+        // a pending overlay. Insertion or reorder simply misses the index.
+        val source = tasks?.items.orEmpty()
+        val confirmed = if (view != null && tasks === previous?.tasks) view.confirmed else
+            source.mapIndexed { index, row ->
+                if (view != null && previous?.tasks?.items?.getOrNull(index) == row) view.confirmed[index]
+                else row.toModel()
+            }
         val pending = operations.filter(BattlePlanRecord::pending)
         val projection = PlannerProjection(this)
-        val projected = confirmed?.copy(items=projection.rows.values.map(projection::task),serverNow=serverNow(now))
+        val projected = tasks?.let { list ->
+            val items = projection.rows.values.mapIndexed { index, row ->
+                val original = confirmed.getOrNull(index)?.takeIf { source[index] === row }
+                projection.task(row, original)
+            }
+            BattleTaskList(items, list.timezone, serverNow(now))
+        }
         val conflicts = operations.filter(BattlePlanRecord::rejected).groupBy { it.localId }.values.map { records ->
             val latest = records.last()
             BattlePlanConflict(latest.operationId, records.joinToString("\n") {
                 if (it.action == null) it.title else "${it.title} — ${it.action.text("kind")} ${it.action["values"]}"
             })
         }
-        return BattlePlanSyncView(confirmed?.items.orEmpty(), projected, projection.projects.map { it.toModel() },
+        return BattlePlanSyncView(confirmed, projected, projection.projects.map { it.toModel() },
             taskTypes.map { it.toModel() }, pending.size, conflicts, acceptedCreate, acceptedRename,
             pending.mapNotNullTo(mutableSetOf()) { serverId(it.localId) },
             projection.days, projection.recurring, onlineBlocks, localIds)
@@ -584,7 +597,7 @@ internal class BattlePlanSync(
 
     private fun commit(next: BattlePlanDiskState, reproject: Boolean = true) {
         if (next == disk) return
-        val projection = if (reproject) next.project(now()) else _view.value
+        val projection = if (reproject) next.project(now(), disk, _view.value) else _view.value
         accessStorage {
             if (storage is BattlePlanDatabase) {
                 val confirmed = if (disk?.tasks !== next.tasks || disk?.projects != next.projects ||

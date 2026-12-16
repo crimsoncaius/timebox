@@ -4,7 +4,6 @@ import android.database.sqlite.SQLiteDatabase
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.decodeFromJsonElement
 import java.io.ByteArrayOutputStream
 import java.io.File
 
@@ -69,21 +68,29 @@ internal class BattlePlanDatabase(
         override fun clear() { db.delete("records", "name=?", arrayOf(name)) }
     }, name)
 
-    override fun load(): String? = readRecords()?.toString()
+    override fun load(): String? = readRecords()?.let { (snapshot, queue) ->
+        val base = Json.parseToJsonElement(snapshot).jsonObject.filterKeys { it in snapshotFields }
+        JsonObject(base + Json.parseToJsonElement(queue).jsonObject).toString()
+    }
 
-    fun loadState(): BattlePlanDiskState? =
-        readRecords()?.let { Json.decodeFromJsonElement<BattlePlanDiskState>(it) }
+    // Decode directly from each encrypted record without materializing the
+    // entire Task graph as an intermediate JSON tree.
+    fun loadState(): BattlePlanDiskState? = readRecords()?.let { (snapshot, queue) ->
+        val base = Json.decodeFromString<BattlePlanDiskState>(snapshot)
+        Json.decodeFromString<BattlePlanDiskState>(queue).copy(
+            tasks = base.tasks, projects = base.projects, taskTypes = base.taskTypes,
+            capturedAt = base.capturedAt, days = base.days, recurring = base.recurring,
+            onlineBlocks = base.onlineBlocks,
+        )
+    }
 
-    @Synchronized private fun readRecords(): JsonObject? {
+    @Synchronized private fun readRecords(): Pair<String, String>? {
         val db = open()
         val snapshot = record(db, "snapshot").load()
         val queue = record(db, "queue").load()
         if (snapshot == null && queue == null) return null
         check(snapshot != null && queue != null) { "Incomplete Battle Plan storage." }
-        val base = Json.parseToJsonElement(snapshot).jsonObject.filterKeys {
-            it in snapshotFields
-        }
-        return JsonObject(base + Json.parseToJsonElement(queue).jsonObject)
+        return snapshot to queue
     }
 
     @Synchronized fun commit(snapshot: String?, queue: String) {

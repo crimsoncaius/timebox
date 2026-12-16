@@ -7,6 +7,8 @@ import com.timebox.android.data.remote.BattleTaskDto
 import com.timebox.android.data.remote.BattleTaskListDto
 import com.timebox.android.data.remote.DayDto
 import com.timebox.android.data.remote.DayMetaDto
+import com.timebox.android.data.remote.ProjectDto
+import com.timebox.android.data.remote.SubtaskDto
 import com.timebox.android.data.remote.TimeboxApi
 import com.timebox.android.ui.battleplan.TaskDetailViewModel
 import com.timebox.android.ui.taskcompletion.RepositoryTaskCompletionTransport
@@ -53,6 +55,44 @@ class BattlePlanSyncTest {
     private val fileAccesses = mutableListOf<String>()
     private var failWrite = false
     private var failWriteFor: String? = null
+
+    @Test fun `reuse only unchanged confirmed rows and reapply aliases and project changes`() {
+        val time = at.toString()
+        val project = ProjectDto(7, "First", time, time)
+        val server = Server()
+        server.remoteTask(1, "One")
+        server.remoteTask(2, "Two")
+        val one = server.tasks.getValue(1).copy(projectId = 7, project = project)
+        val two = server.tasks.getValue(2)
+        val list = BattleTaskListDto(listOf(one, two), "UTC", time)
+        val initial = BattlePlanDiskState(tasks = list, projects = listOf(project), capturedAt = time)
+        val first = initial.project(at)
+        val pending = initial.copy(
+            localIds = mapOf(-1 to 1),
+            operations = listOf(BattlePlanRecord("rename", -1, "Draft", "One", time)),
+        )
+        val overlay = pending.project(at, initial, first)
+        assertTrue(first.confirmed === overlay.confirmed)
+        assertTrue(overlay.tasks!!.items.last() === first.confirmed.last())
+        assertEquals("Draft", overlay.tasks.items.first().title)
+        assertEquals("One", overlay.confirmed.first().title)
+        val child = SubtaskDto(3, 2, "Child", false, false, 0, time, time)
+        val next = pending.copy(
+            tasks = list.copy(items = listOf(one.copy(), two.copy(subtasks = listOf(child)))),
+            projects = listOf(project.copy(name = "Second")),
+            operations = emptyList(),
+        )
+        val updated = next.project(at, pending, overlay)
+        assertTrue(first.confirmed.first() === updated.confirmed.first())
+        assertEquals("Child", updated.confirmed.last().subtasks.single().title)
+        val visible = updated.tasks!!.items.first()
+        assertEquals("One", visible.title)
+        assertEquals("Second", visible.project?.name)
+        assertEquals(-1, visible.navigationId)
+        assertEquals(next.project(at), updated)
+        val reordered = next.copy(tasks = list.copy(items = listOf(two, one)))
+        assertEquals(reordered.project(at), reordered.project(at, next, updated))
+    }
 
     @Test fun `resume and restart probe a recent window and reconcile a burst of titles once`() = runTest {
         val server = Server()

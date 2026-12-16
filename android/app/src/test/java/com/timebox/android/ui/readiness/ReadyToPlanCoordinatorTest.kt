@@ -16,6 +16,21 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ReadyToPlanCoordinatorTest {
+    @Test fun `reuse unchanged rows while still applying recovery blocks to nested sessions`() = runTest {
+        val coordinator = ReadyToPlanCoordinator(DeferredReadyToPlanTransport(), this)
+        val row = task(1)
+        val session = task(3)
+        val tasks = listOf(row, task(2, sessionTasks = listOf(session)))
+        coordinator.mergeServerTasks(tasks)
+        coordinator.taskRecoveryBlocked = { it == 3 }
+        val result = coordinator.projectTasks(tasks)
+        assertTrue(result.first() === row)
+        assertTrue(result.last().sessionTasks.single().readinessPending)
+        assertFalse(session.readinessPending)
+        coordinator.taskRecoveryBlocked = { false }
+        assertEquals(tasks, coordinator.projectTasks(tasks))
+    }
+
     @Test fun `reservation drains deferred readiness and rejects a new intent during drain`() = runTest {
         val transport = DeferredReadyToPlanTransport()
         val coordinator = ReadyToPlanCoordinator(transport, this)

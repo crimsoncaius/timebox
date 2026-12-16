@@ -345,9 +345,15 @@ class TimeboxRepository private constructor(
         planningDate: LocalDate? = null,
     ): Result<BattleTaskList> =
         call {
-            val view = battlePlanSync?.view?.value
+            val sync = battlePlanSync
+            // A large encrypted window can still be loading when Day opens.
+            // Join that local read before requesting the whole dated Task list.
+            if (planningDate != null && collection == TaskCollection.Active && sync != null && sync.view.value.tasks == null) {
+                sync.restore()
+            }
+            val view = sync?.view?.value
             val list = view?.tasks
-            if (collection.wire == "active" && list != null) {
+            if (collection == TaskCollection.Active && list != null) {
                 view.recurring[planningDate.toString()]?.let { recurring ->
                     return@call list.copy(items=(list.items.filter { it.recurringTemplateId == null } + recurring.map { it.toModel() }).sortedBy { it.position })
                 }

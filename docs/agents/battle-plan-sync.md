@@ -37,6 +37,65 @@ Run `node scripts/verify-planner-window.mjs` with a healthy proxy. It creates a 
 
 For Android, use the harness below on Alice with a fresh fixture and unique titles. Run `client paused`, then `bench planning -e title Summit`. Restore `client healthy` and run `bench planning -e title Summit -e verify true -e settle true` in a new process. Repeat with `bench multiDay -e title Alpine` and its verification invocation. Use `-e minute 885` on both invocations to choose a different empty slot. Always restore the proxy to healthy. The harness exercises repository and store methods on the device. Check the rendered Day and Task Detail separately.
 
+### Android input and large accounts
+
+December 16, 2026. Matched Dev builds on the Pixel 9 API 37 emulator, both with account sync enabled. The baseline is `75f9db84`. The disposable Postgres account held 500 active Tasks and 1,000 Subtasks, with two Planned Blocks in the eight-day window. Android checked both Task counts against its confirmed snapshot. Each newly seeded top-level Task had a 280-character description. Data stayed in the same account and SQLite database across installs.
+
+**What changed.** The title and description editor uses Compose text field state. Save and Back read the current fields directly. The covered sheet skips drawing during editing. The underlying planner keeps its height while the dialog handles keyboard insets. Android decodes the SQLite snapshot and queue directly, reuses unchanged confirmed rows, then applies local edits and resolves current Project and Task Type references. Each Battle Plan screen state computes its filtered list once. Ready to Plan avoids copying unchanged rows and waits for an in-progress local restore before falling back to the dated Task API.
+
+**Timing.** Nearest-rank p50 / p95 in milliseconds. Each build ran 50 interaction loops with two title inputs and saves per loop. Sustained input alternated adding and removing a character 100 times in an open editor. Both input tests use the Compose SetText action and check editable text on a frame callback. They exclude physical keyboard and touchscreen latency. Cold runs used 50 fresh processes per build with a populated cache. Day gestures, local resize publication and foreground propagation each have 50 samples. Faults apply only to planner requests. A dash means unmeasured.
+
+| Interaction | Previous healthy | Updated healthy | Updated 3 s delay | Updated 503 |
+| --- | ---: | ---: | ---: | ---: |
+| First input after opening | 35.5 / 54.4 | 33.1 / 55.1 | 36.1 / 55.1 | 35.6 / 52.3 |
+| Sustained input | 16.2 / 35.4 | 16.2 / 33.2 | 17.0 / 32.1 | 16.7 / 34.1 |
+| Save to editable title | 90.1 / 136.1 | 56.0 / 116.3 | 49.7 / 97.8 | 57.8 / 108.6 |
+| Task Detail | 67.4 / 92.7 | 64.4 / 85.8 | 62.4 / 94.5 | 66.4 / 88.6 |
+| Return to Battle Plan | 75.0 / 108.6 | 71.1 / 118.1 | 69.6 / 102.1 | 62.7 / 114.8 |
+| Filter | 44.0 / 59.2 | 45.9 / 63.9 | 45.2 / 69.6 | 44.8 / 69.5 |
+| Resume | 39.2 / 62.8 | 36.8 / 53.1 | 39.4 / 54.7 | 37.4 / 56.1 |
+| Change date | 29.7 / 41.8 | 30.8 / 49.0 | — | — |
+| Swipe to settled Day | 81.9 / 95.2 | 82.5 / 98.3 | — | — |
+| Resize to local projection | 62.9 / 78.9 | 39.2 / 56.7 | 33.3 / 46.8 | 33.0 / 38.2 |
+| Foreground propagation | 229.8 / 299.9 | 216.7 / 289.3 | — | — |
+| Cold including auth | 1780.0 / 1914.7 | 1723.2 / 1795.8 | — | — |
+| After admission | 467.3 / 584.9 | 254.3 / 501.4 | — | — |
+
+**Traffic.** The healthy title loops include the initial read and 50 resumes. The proxy counts uncompressed response bodies across all routes. The separate drain is outside the loop. Cold figures span the 50 fresh processes, including auth.
+
+| Measurement | Previous | Updated |
+| --- | ---: | ---: |
+| Title commands | 100 | 100 |
+| Title loop snapshots | 58 | 53 |
+| Title loop response bytes | 48,951,480 | 43,160,448 |
+| Cold response bytes | 72,729,950 | 1,785,162 |
+
+**What to take from the results.** Across 50 cold starts the previous build requested 85 full legacy Task lists while SQLite was loading. The updated build requested none. Both made 50 snapshot probes, including three full windows before and two after. The median time from admission to a usable planner fell from 467.3 to 254.3 ms. The updated p95 still missed 500 ms by 1.4 ms. Authentication remained online throughout.
+
+Sustained input met 50 ms. The first edit still exceeded it and showed no repeatable improvement at scale. Before adjusting the covered page's keyboard insets, a separate updated run measured first input at 37.2 / 56.2 ms and save at 52.8 / 99.1 ms. Save and return navigation still need work to reliably meet 100 ms. The healthy title loop still transfers many full windows of about 828 KB each. Test incremental transfer and release builds on physical devices before rollout.
+
+**Recovery and validation.** Both fault profiles drained after process restart. Each produced 100 distinct title revisions and 52 distinct Day revisions including creation and cleanup. Delayed service produced one extra successful response per loop from retries. With a deliberately dropped rename reply, the retry returned the same operation and revision. The API confirmed the saved title and its restoration. The encrypted migration and draft validation, Keep editing, discard and reopen checks passed. During a separate 15-second idle window the proxy logged three requests and 402 response bytes.
+
+**Small fixture diagnostic.** On the 20-Task account the previous build and an intermediate editor build measured first-input p95 of 68.9 and 55.3 ms, and sustained input p95 of 31.8 and 32.2 ms. Frame logging was on during the interaction loops. A Gradle build overlapped part of the baseline. The large comparison ran with frame logging off and no concurrent builds. The updated Day and propagation samples preceded the last adjustment to keyboard insets behind Task Detail. The updated title, cold and fault loops include that adjustment.
+
+**Reproduction.** Use the [shared review ports](#reproduce-the-shared-review) and [device helper functions](#run-the-proof). Keep the fixture disposable. With Alice signed in, run `client healthy`, `bench drain`, then `client seed-large` once. This adds rows to the current Dev account without clearing it. Use the same benchmark APK on both builds. Check every instrumentation result for `OK (1 test)`.
+
+```sh
+bench drain -e large true
+bench typing -e samples 100
+bench admittedPlanner -e samples 50
+client healthy
+bench drain -e large true
+bench dayResize -e samples 50
+bench drain -e large true
+bench propagation -e samples 50
+bench swipe -e samples 50
+bench daySwitch -e samples 50
+for i in {1..50}; do bench cold; done
+```
+
+Keep separate logs and use `client summarize` on the results. For delayed and paused runs, set `client delay` or `client paused` before typing and again before resizing. Restore healthy service and drain between loops and before changing builds. Use `bench editDraft` to check overlength validation, Keep editing, discard and reopening.
+
 ### Android performance and sync traffic
 
 December 16, 2026. The Pixel 9 API 37 emulator ran sync-enabled Dev builds against synthetic Alice with 16 active Tasks, one Project and two Planned Blocks. The comparison build was `ee69042c`. The same instrumentation checked for usable controls on frame callbacks. Numbers are nearest-rank p50 / p95 in milliseconds. Each column has 50 samples per interaction and 100 each for title input and save. Cold runs used 50 separate processes per profile. These are debug timings on a shared host.
@@ -86,7 +145,7 @@ Input missed 50 ms at p95 throughout. Healthy swipe narrowly missed 100 ms. Save
 
 ### Expanded planner measurements
 
-December 16, 2026, synthetic accounts only. **Keep the rollout on hold.** Chromium met the local targets in these runs. These measurements predate the Android optimizations. See [Android performance and sync traffic](#android-performance-and-sync-traffic) for the repeat with the same interaction checks.
+December 16, 2026, synthetic accounts only. **Keep the rollout on hold.** Chromium met the local targets in these runs. These measurements predate the Android optimizations. See [Android input and large accounts](#android-input-and-large-accounts) and the [earlier traffic comparison](#android-performance-and-sync-traffic).
 
 Each cell shows nearest-rank p50 / p95 in milliseconds. A dash means unmeasured. Each measured cell has 50 samples except Android input and save and Chromium filtering, detail, input, save and date changes, which have 100. Each device used the same account across its builds. These are individual local runs with concurrent development workloads on the host. Timing differences between profiles are descriptive. Client timings used the expanded planner server before the Day lock changes were reloaded. The race tests used the updated server code. The final review reran the three browser journeys against the relaunched API and confirmed the two concurrent Tasks on Android. Use release builds on physical devices before treating these as production estimates.
 
@@ -309,7 +368,7 @@ client() { backend/.venv/bin/python scripts/review-battle-plan.py "$@"; }
 bench() {
   local spec=$1
   local suite=BattlePlanRecovery
-  case "$spec" in cold|propagation|admittedPlanner|daySwitch|dayResize|idle|swipe) suite=BattlePlanBenchmark ;; esac
+  case "$spec" in cold|propagation|admittedPlanner|daySwitch|dayResize|idle|swipe|typing|editDraft) suite=BattlePlanBenchmark ;; esac
   shift
   adb -s "$SERIAL" shell am instrument -w -e class "com.timebox.android.$suite#$spec" "$@" \
     com.timebox.android.issue353.dev.test/androidx.test.runner.AndroidJUnitRunner

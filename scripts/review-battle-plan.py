@@ -154,6 +154,36 @@ def replay(client):
     print("Verified one Task:", previous)
 
 
+def seed_large(client):
+    """Top up a disposable Dev planner. Existing sample rows stay at the front."""
+    def rows():
+        return client.get(ACTIVE).raise_for_status().json()["items"]
+
+    tasks = rows()
+    prefix = "Planner scale "
+    if len(tasks) > 500 or sum(len(row["subtasks"]) for row in tasks) > 1000:
+        raise ValueError("Use a smaller Dev fixture. This command only adds rows.")
+    for index in range(len(tasks), 500):
+        client.post("/tasks", json={
+            "title": f"{prefix}{index}", "description": "Detail " * 40,
+        }).raise_for_status()
+    tasks = rows()
+    parents = [row for row in tasks if row["title"].startswith(prefix)]
+    remaining = 1000 - sum(len(row["subtasks"]) for row in tasks)
+    if remaining and not parents:
+        raise ValueError("No synthetic parent rows available. Start with fewer than 500 Tasks.")
+    for index in range(remaining):
+        parent = parents[index % len(parents)]
+        client.post("/tasks", json={
+            "title": f"Step {1001 - remaining + index}", "parent_id": parent["id"],
+        }).raise_for_status()
+    tasks = rows()
+    counts = len(tasks), sum(len(row["subtasks"]) for row in tasks)
+    if counts != (500, 1000):
+        raise RuntimeError(f"Unexpected fixture counts {counts}")
+    print("Verified 500 Tasks and 1,000 Subtasks")
+
+
 def proxy(control):
     import uvicorn
     from fastapi import FastAPI, Request, Response
@@ -247,6 +277,7 @@ def main():
             "baseline",
             "candidate",
             "window",
+            "seed-large",
             "replay",
             "list",
             "rename",
@@ -285,6 +316,8 @@ def main():
     ) as client:
         if args.action in ("baseline", "candidate", "window"):
             benchmark(client, args.action != "baseline", window=args.action == "window")
+        elif args.action == "seed-large":
+            seed_large(client)
         elif args.action == "replay":
             replay(client)
         elif args.action == "list":

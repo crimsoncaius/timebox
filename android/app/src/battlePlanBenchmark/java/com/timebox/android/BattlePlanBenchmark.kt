@@ -183,6 +183,12 @@ class BattlePlanRecovery : BattlePlanHarness() {
         val sync = checkNotNull((activity.application as TimeboxApplication).accountPlanner.value?.battlePlanSync)
         val title = args.getString("title")
         await { sync.view.value.tasks != null && sync.view.value.pending == 0 && (title == null || button(title) != null) }
+        if (args.getString("large") == "true") {
+            await {
+                val rows = sync.view.value.confirmed
+                rows.size == 500 && rows.sumOf { it.subtasks.size } == 1_000
+            }
+        }
         if (args.getString("conflict") == "true") {
             action("Review")
             await { any { it.matches("Attempted rename") } }
@@ -460,6 +466,47 @@ class BattlePlanBenchmark : BattlePlanHarness() {
             if (background) runner.targetContext.startActivity(intent)
             measure("propagation", start) { button(title) != null }
         }
+    }
+
+    @Test
+    fun editDraft() = planner { _, _ ->
+        val original = "Draft weekly plan"
+        action(original)
+        await { button("Close task") != null && count { it.matches(original) } >= 2 }
+        action(original)
+        action("Task title", "x".repeat(501))
+        await { any { it.matches("Task title must be 500 characters or fewer.") } && button("Save") == null }
+        action("Task title", "Temporary title")
+        action("Task description", "Temporary description")
+        action("Back to task")
+        action("Keep editing")
+        await {
+            val texts = mapNotNull { it.config.getOrNull(SemanticsProperties.EditableText)?.text }
+            "Temporary title" in texts && "Temporary description" in texts && button("Save") != null
+        }
+        action("Back to task")
+        action("Discard field edit")
+        await { button(original) != null && none { it.matches("Edit task") } }
+        action(original)
+        await { any { it.config.getOrNull(SemanticsProperties.EditableText)?.text == original } }
+    }
+
+    @Test
+    fun typing() = planner { _, _ ->
+        val original = "Draft weekly plan"
+        action(original)
+        await { button("Close task") != null && count { it.matches(original) } >= 2 }
+        action(original)
+        // Separate sustained editing from the first input during IME startup.
+        repeat(samples) { index ->
+            val text = if (index % 2 == 0) "$original!" else original
+            measure("typing", action("Task title", text)) {
+                any { it.config.getOrNull(SemanticsProperties.EditableText)?.text == text }
+            }
+        }
+        if (samples % 2 != 0) action("Task title", original)
+        action("Back to task")
+        await { button("Close task") != null && none { it.matches("Edit task") } }
     }
 
     @Test
