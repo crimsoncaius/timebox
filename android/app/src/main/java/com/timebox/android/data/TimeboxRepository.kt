@@ -73,8 +73,7 @@ sealed interface ServerErrorDetail {
 data class ValidationIssue(val location: List<String>, val message: String, val type: String?)
 
 /**
- * Talks to the Timebox API. Online-only: nothing is cached, every read hits the
- * network and every failure surfaces as an [ApiError] the screen can render.
+ * Account builds can project planner edits locally. Other calls retain the online API contract.
  */
 class TimeboxRepository private constructor(
     private val preferences: AppPreferences?,
@@ -88,6 +87,7 @@ class TimeboxRepository private constructor(
     /** Refresh device reminders after a mutation without reloading the visible task. */
     var onTaskChanged: () -> Unit = {}
     var assistantTaskJournal: AssistantTaskJournal? = null
+    internal var trackingState: () -> ActivityUiState = { ActivityUiState() }
     internal var battlePlanSync: BattlePlanSync? = null
     private val taskParents = java.util.concurrent.ConcurrentHashMap<Int, Int>()
     val assistantTasksChanged = kotlinx.coroutines.flow.MutableSharedFlow<List<Int>>(extraBufferCapacity = 1)
@@ -176,7 +176,11 @@ class TimeboxRepository private constructor(
         return created
     }
 
-    suspend fun getDay(date: LocalDate): Result<Day> = call { api().getDay(date.toString()).toModel(dayElapsedRealtime) }
+    internal fun cachedDay(date: LocalDate): Day? = battlePlanSync?.view?.value?.days?.get(date.toString())?.toModel(dayElapsedRealtime)
+    private fun planner(date: LocalDate, id: Int? = null) = battlePlanSync?.takeIf {
+        date.toString() in it.view.value.days && id !in it.view.value.onlineBlocks
+    }
+    suspend fun getDay(date: LocalDate): Result<Day> = call { cachedDay(date) ?: api().getDay(date.toString()).toModel(dayElapsedRealtime) }
 
     suspend fun changeHistory(
         before: Long? = null, taskId: Int? = null, needsReview: Boolean = false,
@@ -195,13 +199,13 @@ class TimeboxRepository private constructor(
     ) = api().googleCalendarAction(action, body, moves)
 
     suspend fun getDayPreview(date: LocalDate): Result<Day> =
-        call { api().getDayPreview(date.toString()).toModel(dayElapsedRealtime) }
+        call { cachedDay(date) ?: api().getDayPreview(date.toString()).toModel(dayElapsedRealtime) }
 
     suspend fun getDaySummary(date: LocalDate): Result<DaySummary> =
         call { api().getDaySummary(date.toString()).toModel() }
 
     suspend fun reportingToday(date: LocalDate): Result<LocalDate> = if (accountConnection) {
-        call { LocalDate.parse(accountApi.plannerHealth().today) }
+        call { cachedDay(date)?.today ?: LocalDate.parse(accountApi.plannerHealth().today) }
     } else getDaySummary(date).map { it.today }
 
     suspend fun chronicleMonth(month: String? = null): Result<ChronicleMonth> =
@@ -249,17 +253,22 @@ class TimeboxRepository private constructor(
         taskId: Int? = null,
         name: String? = null,
     ): Result<Day> = call {
+        val body = TimeBlockCreateDto(
+            lane = lane.wire,
+            taskTypeId = taskTypeId,
+            taskId = taskId,
+            name = name,
+            note = note,
+            startMinute = startMinute,
+            endMinute = endMinute,
+        )
+        planner(date)?.takeIf { lane == Lane.Planned }?.let {
+            it.action("block_create",body.fields(),date=date.toString()).getOrThrow()
+            return@call checkNotNull(cachedDay(date))
+        }
         api().createBlock(
             date.toString(),
-            TimeBlockCreateDto(
-                lane = lane.wire,
-                taskTypeId = taskTypeId,
-                taskId = taskId,
-                name = name,
-                note = note,
-                startMinute = startMinute,
-                endMinute = endMinute,
-            ),
+            body,
         ).toModel(dayElapsedRealtime)
     }
 
@@ -273,46 +282,60 @@ class TimeboxRepository private constructor(
         endMinute: Int? = null,
         taskId: PatchField<Int> = PatchField.Absent,
     ): Result<Day> = call {
-        api().patchBlock(
-            date.toString(),
-            blockId,
-            timeBlockPatchBody(taskTypeId, taskId, name, note, startMinute, endMinute),
-        ).toModel(dayElapsedRealtime)
+        val patch = timeBlockPatchBody(taskTypeId, taskId, name, note, startMinute, endMinute)
+        planner(date, blockId)?.let {
+            it.action("block_edit", patch, blockId, date.toString()).getOrThrow()
+            return@call checkNotNull(cachedDay(date))
+        }
+        api().patchBlock(date.toString(), blockId, patch).toModel(dayElapsedRealtime)
     }
 
     suspend fun commitPlan(placements: List<PlanningCommitPlacement>): Result<List<Day>> = call {
-        api().commitPlan(
-            PlanningCommitDto(
-                placements.map {
-                    PlanningPlacementDto(
-                        date = it.date.toString(),
-                        taskId = it.taskId,
-                        startMinute = it.startMinute,
-                        endMinute = it.endMinute,
-                    )
-                }
-            )
-        ).days.map { it.toModel(dayElapsedRealtime) }
+        val body = PlanningCommitDto(
+            placements.map {
+                PlanningPlacementDto(
+                    date = it.date.toString(),
+                    taskId = it.taskId,
+                    startMinute = it.startMinute,
+                    endMinute = it.endMinute,
+                )
+            }
+        )
+        val dates = placements.map { it.date }.distinct()
+        battlePlanSync?.takeIf { dates.all { d -> planner(d) != null } }?.let {
+            it.action("plan",body.fields()).getOrThrow()
+            return@call dates.map { d -> checkNotNull(cachedDay(d)) }
+        }
+        api().commitPlan(body).days.map { it.toModel(dayElapsedRealtime) }
     }
 
     suspend fun listProjects(): Result<List<Project>> =
-        call { api().listProjects().map { it.toModel() } }
+        call { battlePlanSync?.view?.value?.takeIf { it.tasks != null }?.projects ?: api().listProjects().map { it.toModel() } }
 
     suspend fun reorderProjects(ids: List<Int>): Result<List<Project>> = call {
+        battlePlanSync?.let {
+            it.action("project_order", JsonObject(mapOf("ids" to JsonArray(ids.map(::JsonPrimitive))))).getOrThrow()
+            return@call it.view.value.projects
+        }
         api().reorderProjects(JsonObject(mapOf("project_ids" to JsonArray(ids.map { JsonPrimitive(it) })))).map { it.toModel() }
     }
 
     suspend fun createProject(request: ProjectCreate): Result<Project> = call {
-        api().createProject(
-            ProjectCreateDto(
-                name = request.name,
-
-            )
-        ).toModel()
+        battlePlanSync?.let {
+            val id = it.action("project_create",ProjectCreateDto(request.name).fields()).getOrThrow()
+            return@call it.view.value.projects.first { p -> p.id == (it.view.value.ids[id] ?: id) }
+        }
+        api().createProject(ProjectCreateDto(request.name)).toModel()
     }
 
     suspend fun patchProject(projectId: Int, patch: ProjectPatch): Result<Project> =
-        call { api().patchProject(projectId, patch.toJson()).toModel() }
+        call {
+            battlePlanSync?.let {
+                it.action("project_edit",patch.toJson(),projectId).getOrThrow()
+                return@call it.view.value.projects.first { p -> p.id == (it.view.value.ids[projectId] ?: projectId) }
+            }
+            api().patchProject(projectId, patch.toJson()).toModel()
+        }
 
     suspend fun deleteProject(projectId: Int): Result<Unit> =
         call { api().deleteProject(projectId) }
@@ -321,7 +344,16 @@ class TimeboxRepository private constructor(
         collection: TaskCollection = TaskCollection.Active,
         planningDate: LocalDate? = null,
     ): Result<BattleTaskList> =
-        call { api().listBattleTasks(collection.wire, planningDate?.toString()).toModel() }.also { result ->
+        call {
+            val view = battlePlanSync?.view?.value
+            val list = view?.tasks
+            if (collection.wire == "active" && list != null) {
+                view.recurring[planningDate.toString()]?.let { recurring ->
+                    return@call list.copy(items=(list.items.filter { it.recurringTemplateId == null } + recurring.map { it.toModel() }).sortedBy { it.position })
+                }
+            }
+            api().listBattleTasks(collection.wire, planningDate?.toString()).toModel()
+        }.also { result ->
             result.onSuccess { rememberBattleTaskParents(it.items) }
             if (collection == TaskCollection.Active) result.onSuccess(onActiveTasksLoaded)
         }
@@ -335,30 +367,34 @@ class TimeboxRepository private constructor(
 
     suspend fun createBattleTask(request: BattleTaskCreate): Result<BattleTask> = taskCall(listOfNotNull(request.parentId)) {
         api().createBattleTask(
-            BattleTaskCreateDto(
-                title = request.title,
-                description = request.description,
-                readyToPlan = request.readyToPlan,
-                status = request.status.wire,
-                projectId = request.projectId,
-                parentId = request.parentId,
-                taskTypeId = request.taskTypeId,
-                urgency = request.urgency?.wire,
-                importance = request.importance?.wire,
-                deadlineDate = request.deadlineDate?.toString(),
-                deadlineAt = request.deadlineAt?.toString(),
-                reminderAt = request.reminderAt?.toString(),
-                isBlocked = request.isBlocked,
-                blockingReason = request.blockingReason,
-            )
+            request.toDto()
         ).toModel().also { task -> task.parentId?.let { taskParents[task.id] = it } }
     }
 
+    internal fun syncedTask(id: Int): BattleTask? {
+        val view = battlePlanSync?.view?.value?.takeIf { it.days.isNotEmpty() } ?: return null
+        return view.tasks?.items?.find { it.id == (view.ids[id] ?: id) && it.recurringTemplateId == null && it.recurrenceKind == null }
+    }
+
+    private suspend fun localTransition(id: Int, kind: String, data: JsonObject, operation: String = java.util.UUID.randomUUID().toString()) = call {
+        checkNotNull(battlePlanSync).action(kind,data,id,operation=operation).getOrThrow()
+        checkNotNull(syncedTask(id))
+    }
+
     suspend fun patchBattleTask(taskId: Int, patch: BattleTaskPatch): Result<BattleTask> =
-        taskCall(listOf(taskId)) { api().patchBattleTask(taskId, patch.toJson()).toModel() }.onSuccess { onTaskChanged() }
+        if (syncedTask(taskId) != null) localTransition(taskId,"edit",patch.toJson())
+        else taskCall(listOf(taskId)) { api().patchBattleTask(taskId, patch.toJson()).toModel() }.onSuccess { onTaskChanged() }
 
     suspend fun completeBattleTask(taskId: Int): Result<TaskCompletionResult> =
-        taskCall(listOf(taskId, 0)) {
+        syncedTask(taskId)?.let { task ->
+            val activity = trackingState()
+            if (activity.pending || activity.busy) return Result.failure(IllegalStateException("Finish syncing Activity Tracking before changing completion."))
+            val running = activity.snapshot?.current?.takeIf { it.taskId == taskId }
+            val operation = java.util.UUID.randomUUID().toString()
+            val data = JsonObject(mapOf("captured_at" to JsonPrimitive(java.time.Instant.now().toString()),
+                "running_id" to JsonPrimitive(running?.id), "keep_id" to JsonPrimitive(running?.plannedBlockId)))
+            localTransition(taskId,"complete",data,operation).map { TaskCompletionResult(it,"local:$operation:${task.status.wire}",emptyList()) }
+        } ?: taskCall(listOf(taskId, 0)) {
             api().completeBattleTask(taskId).let { response ->
                 TaskCompletionResult(
                     response.task.toModel(),
@@ -375,12 +411,17 @@ class TimeboxRepository private constructor(
         taskCall(listOf(subtaskId)) { api().uncheckSubtask(subtaskId).toModel() }
 
     suspend fun reopenBattleTask(taskId: Int): Result<BattleTask> =
-        taskCall(listOf(taskId)) { api().reopenBattleTask(taskId).toModel() }.onSuccess { onTaskChanged() }
+        if (syncedTask(taskId) != null) localTransition(taskId,"reopen",JsonObject(emptyMap()))
+        else taskCall(listOf(taskId)) { api().reopenBattleTask(taskId).toModel() }.onSuccess { onTaskChanged() }
 
     suspend fun undoBattleTaskCompletion(taskId: Int, undoToken: String): Result<BattleTask> =
-        taskCall(listOf(taskId, 0)) { api().undoBattleTaskCompletion(taskId, TaskCompletionUndoDto(undoToken)).toModel() }.onSuccess { onTaskChanged() }
+        if (undoToken.startsWith("local:")) localTransition(taskId,"undo",JsonObject(mapOf(
+            "operation" to JsonPrimitive(undoToken.split(":")[1]), "previous" to JsonPrimitive(undoToken.substringAfterLast(":")))))
+        else taskCall(listOf(taskId, 0)) { api().undoBattleTaskCompletion(taskId, TaskCompletionUndoDto(undoToken)).toModel() }.onSuccess { onTaskChanged() }
 
-    suspend fun reorderBattleTasks(placements: List<TaskPlacement>): Result<Unit> = taskCall(placements.map { it.taskId }) {
+    suspend fun reorderBattleTasks(placements: List<TaskPlacement>): Result<Unit> =
+        battlePlanSync?.action("order",TaskReorderDto(placements.map { TaskPlacementDto(it.taskId,it.status.wire,it.position) }).fields())?.map { Unit }
+        ?: taskCall(placements.map { it.taskId }) {
         api().reorderBattleTasks(
             TaskReorderDto(placements.map { TaskPlacementDto(it.taskId, it.status.wire, it.position) })
         )
@@ -504,7 +545,13 @@ class TimeboxRepository private constructor(
         call { api().deleteRecurringTemplate(templateId) }
 
     suspend fun deleteBlock(date: LocalDate, blockId: Int): Result<Day> =
-        call { api().deleteBlock(date.toString(), blockId).toModel(dayElapsedRealtime) }
+        call {
+            planner(date,blockId)?.let {
+                it.action("block_delete",JsonObject(emptyMap()),blockId,date.toString()).getOrThrow()
+                return@call checkNotNull(cachedDay(date))
+            }
+            api().deleteBlock(date.toString(), blockId).toModel(dayElapsedRealtime)
+        }
 
     suspend fun startActualBlock(
         taskTypeId: Int? = null,
@@ -736,4 +783,21 @@ private fun RecurrenceRule.toDto() = RecurrenceRuleDto(
     startDate = startDate.toString(),
     endDate = endDate?.toString(),
     cycleLimit = cycleLimit,
+)
+
+internal fun BattleTaskCreate.toDto() = BattleTaskCreateDto(
+    title = title,
+    description = description,
+    readyToPlan = readyToPlan,
+    status = status.wire,
+    projectId = projectId,
+    parentId = parentId,
+    taskTypeId = taskTypeId,
+    urgency = urgency?.wire,
+    importance = importance?.wire,
+    deadlineDate = deadlineDate?.toString(),
+    deadlineAt = deadlineAt?.toString(),
+    reminderAt = reminderAt?.toString(),
+    isBlocked = isBlocked,
+    blockingReason = blockingReason,
 )

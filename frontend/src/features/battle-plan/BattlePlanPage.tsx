@@ -1,3 +1,5 @@
+import { getActivityRepository } from '../activity/activityRepository'
+import { expectedFields } from './plannerActions'
 import { plannerSync } from './plannerSync'
 import { DragDropProvider, useDroppable, type DragEndEvent } from '@dnd-kit/react'
 import { isSortable } from '@dnd-kit/react/sortable'
@@ -303,6 +305,7 @@ export function BattlePlanPage() {
           !body.project_id && !body.task_type_id && !body.urgency && !body.importance &&
           !body.deadline_at && !body.deadline_date && !body.reminder_at && !body.ready_to_plan && !body.parent_id)
         return await plannerSync.enqueue(body.title)
+      if (plannerSync) { await plannerSync.action({kind:'create',values:body},body.title); return }
       await api.createBattleTask(body)
       await loadActive()
     } catch (cause) {
@@ -314,6 +317,7 @@ export function BattlePlanPage() {
   const addSubtask = async (parentId: number, title: string) => {
     setError(null)
     try {
+      if (plannerSync) { await plannerSync.action({kind:'create', values:{parent_id:parentId,title}},title); return }
       const created = await api.createBattleTask({ parent_id: parentId, title })
       setTasks((current) => withCreatedSubtask(current, parentId, created))
     } catch (cause) {
@@ -326,6 +330,13 @@ export function BattlePlanPage() {
     setError(null)
     try {
       const current = tasks.find((task) => task.id === id)
+      const row = current ?? tasks.flatMap(t => t.subtasks).find(s => s.id === id)
+      if (plannerSync && row && !current?.recurrence_kind) {
+        const values = Object.fromEntries(Object.entries(patch).filter(([k,v]) => v !== (row as unknown as Record<string,unknown>)[k]))
+        if (Object.keys(values).length) await plannerSync.action({kind:'edit',target:id,values,
+          expected:expectedFields(row,Object.keys(values))},patch.title ?? row.title)
+        return
+      }
       if (patch.ready_to_plan !== undefined && current) {
         await setReadyToPlan(id, patch.ready_to_plan)
       }
@@ -345,6 +356,7 @@ export function BattlePlanPage() {
     const current = tasks.find((task) => task.id === id)
     if (!current) return
     setError(null)
+    if (plannerSync && !current.recurrence_kind) return patchTask(id, {ready_to_plan:ready})
     if (id < 0 || synced?.edits.some(edit => (synced.ids[edit.local] ?? edit.local) === id)) {
       setError('Wait for this Task to sync before changing readiness.')
       return
@@ -397,6 +409,15 @@ export function BattlePlanPage() {
     const next = TASK_STATUSES.flatMap((status) => groups[status].map((task, position) => ({ ...task, position })))
     setTasks(next)
     try {
+      if (plannerSync) {
+        const rows = next.filter(t => t.status !== 'completed')
+        await plannerSync.action({kind:'order',target:moving.id, values:{change,placements:rows.map(t =>
+          ({task_id:t.id,status:t.status,position:t.position}))}, expected:{placements:rows.map(t => {
+          const old = previous.find(p => p.id === t.id)!
+          return {task_id:t.id,status:old.status,position:old.position,is_blocked:!!old.is_blocked}
+        })}},moving.title)
+        return
+      }
       if (targetStatus !== taskColumn(moving)) await api.patchBattleTask(moving.id, change)
       await api.reorderBattleTasks(next.filter((task) => task.status !== 'completed')
         .map((task) => ({ task_id: task.id, status: task.status, position: task.position })))
@@ -416,6 +437,11 @@ export function BattlePlanPage() {
   const setSubtaskChecked = async (id: number, checked: boolean) => {
     setError(null)
     try {
+      const row = tasks.flatMap(t => t.subtasks).find(s => s.id === id)
+      if (plannerSync && row) {
+        await plannerSync.action({kind:'check',target:id,values:{checked},expected:{checked:row.checked}},row.title)
+        return
+      }
       const saved = checked ? await api.checkSubtask(id) : await api.uncheckSubtask(id)
       setTasks((current) => withSubtask(current, saved))
     } catch (cause) {
@@ -426,6 +452,18 @@ export function BattlePlanPage() {
   const setTaskCompletion = async (id: number, completed: boolean) => {
     setError(null)
     try {
+      const task = tasks.find(t => t.id === id)
+      if (plannerSync && task && !task.recurring_template_id && !task.recurrence_kind) {
+        const activity = getActivityRepository().state
+        if (activity.pending || activity.busy) throw Error('Finish syncing Activity Tracking before changing completion.')
+        const running = activity.snapshot?.current
+        const operation = await plannerSync.action({kind:completed ? 'complete' : 'reopen',target:id,
+          values:completed ? {captured_at:new Date().toISOString(),running_id:running?.task_id === id ? running.id : null, keep_id: running?.task_id === id ? running.planned_block_id : null} : {}, expected:expectedFields(task,['status','completed_at'])},task.title)
+        if (completed) offer({title:task.title,label:task.title+' completed',ariaLabel:'Task completion undo',kind:'completion',targetId:id,
+          undo:async () => { await plannerSync!.action({kind:'undo',target:id,values:{operation,previous:task.status}},task.title) }})
+        else if (notice?.kind === 'completion' && notice.targetId === id) dismiss(notice.id)
+        return
+      }
       if (!completed) {
         await api.reopenBattleTask(id)
         if (notice?.kind === 'completion' && notice.targetId === id) dismiss(notice.id)
@@ -477,7 +515,8 @@ export function BattlePlanPage() {
           collection={collection}
           scope={preferences.scope}
           projects={projects}
-          onReorderProjects={async (ids) => { setProjects(await api.reorderProjects(ids)) }}
+          onReorderProjects={async (ids) => { if (plannerSync) await plannerSync.action({kind:'project_order',values:{ids},expected:{ids:projects.map(p=>p.id)}},'Project order')
+            else setProjects(await api.reorderProjects(ids)) }}
           onClose={() => setMobileSidebar(false)}
           onScope={(scope) => { setPrefs({ scope }); void switchCollection('active'); setMobileSidebar(false) }}
           onCollection={(state) => { void switchCollection(state); setMobileSidebar(false) }}
@@ -499,9 +538,11 @@ export function BattlePlanPage() {
 
           {synced?.issue && <p role="status">{synced.issue} <button className="underline" onClick={plannerSync?.retry}>Retry</button></p>}
           {synced?.conflicts.map(edit => <div role="alert" key={edit.operation_id}>
-            Could not save “{edit.title}”. Review the current Task before editing again.{' '}
+            Could not save “{edit.title}”. Review the current item before editing again.
+            {edit.action && <details><summary>Attempted change</summary>
+              <pre className="whitespace-pre-wrap">{JSON.stringify(edit.action.values,null,2)}</pre></details>}{' '}
             <button className="underline" onClick={() => {
-              if (confirm('Discard all rejected changes for this Task?')) void plannerSync?.discard(edit.local)
+              if (confirm('Discard rejected changes for this item?')) void plannerSync?.discard(edit.local)
             }}>Discard changes</button>
           </div>)}
           {error && loadedCollection === collection ? <div role="alert" className="mb-5 rounded-xl bg-error-container/20 px-4 py-3 text-sm text-on-error-container">{error}</div> : null}
@@ -662,6 +703,7 @@ export function BattlePlanPage() {
       ) : null}
 
       {movingTask && <MoveProjectDialog task={movingTask} projects={projects} onClose={() => setMovingTask(null)} onMove={async (projectId) => {
+        if (plannerSync) return patchTask(movingTask.id,{project_id:projectId})
         const saved = await api.patchBattleTask(movingTask.id, { project_id: projectId })
         setTasks((current) => current.map((task) => task.id === saved.id ? saved : task))
       }} />}
@@ -671,6 +713,12 @@ export function BattlePlanPage() {
           taskCount={projectEditorCount}
           onClose={() => setProjectEditor(undefined)}
           onSave={async (body: ProjectWrite) => {
+            if (plannerSync) {
+              await plannerSync.action({kind:projectEditor?'project_edit':'project_create',target:projectEditor?.id,
+                values:body,expected:projectEditor?{name:projectEditor.name}:{}},body.name)
+              setProjectEditor(undefined)
+              return
+            }
             if (projectEditor) await api.patchProject(projectEditor.id, body)
             else await api.createProject(body)
             setProjects(await api.listProjects())

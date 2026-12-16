@@ -15,6 +15,9 @@ import androidx.core.view.allViews
 import androidx.lifecycle.Lifecycle
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.*
+import com.timebox.android.data.*
+import com.timebox.android.data.remote.PatchField
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -204,6 +207,62 @@ class BattlePlanRecovery : BattlePlanHarness() {
         action("Task title", "Attempted rename")
         action("Save")
         await { button("Attempted rename") != null && none { it.matches("Edit task") } }
+    }
+
+    @Test
+    fun multiDay() = planner { activity, _ ->
+        val account = checkNotNull((activity.application as TimeboxApplication).accountPlanner.value)
+        val sync = checkNotNull(account.battlePlanSync)
+        val repository = account.repository
+        val title = checkNotNull(args.getString("title"))
+        await { sync.view.value.days.isNotEmpty() }
+        val dates = sync.view.value.days.keys.sorted().takeLast(2).map(java.time.LocalDate::parse)
+        val start = args.getString("minute","765").toInt()
+        if (args.getString("verify") != "true") runBlocking {
+            val placements = dates.mapIndexed { index,date ->
+                val id = sync.action("create",buildJsonObject { put("title","$title $index"); put("ready_to_plan",true) }).getOrThrow()
+                PlanningCommitPlacement(date,id,start,start+30)
+            }
+            val days = repository.commitPlan(placements).getOrThrow()
+            check(days.size == 2)
+            val id = placements.first().taskId
+            val completion = repository.completeBattleTask(id).getOrThrow()
+            check(completion.task.status == TaskStatus.Completed)
+            repository.undoBattleTaskCompletion(id,completion.undoToken).getOrThrow()
+        }
+        if (args.getString("settle") == "true") await { !sync.view.value.hasUnresolvedWork }
+        dates.forEachIndexed { i,date ->
+            val row = sync.view.value.tasks!!.items.single { it.title == "$title $i" }
+            check(!row.readyToPlan && row.status == TaskStatus.Open)
+            check(sync.view.value.days.getValue(date.toString()).timeBlocks.any { it.taskId == row.id && it.startMinute == start })
+        }
+    }
+
+    @Test
+    fun planning() = planner { activity, _ ->
+        val account = checkNotNull((activity.application as TimeboxApplication).accountPlanner.value)
+        val sync = checkNotNull(account.battlePlanSync)
+        val repository = account.repository
+        val title = checkNotNull(args.getString("title"))
+        await { sync.view.value.days.isNotEmpty() }
+        val date = java.time.LocalDate.parse(sync.view.value.days.keys.sorted()[5])
+        if (args.getString("verify") != "true") runBlocking {
+            val id = sync.enqueueCreate(title).getOrThrow()
+            val task = sync.view.value.tasks!!.items.single { it.title == title }
+            sync.enqueueRename(task,title,"$title final").getOrThrow()
+            val project = repository.createProject(ProjectCreate(title)).getOrThrow()
+            val child = sync.action("create",buildJsonObject { put("parent_id",id); put("title","Passport") }).getOrThrow()
+            sync.action("check",buildJsonObject { put("checked",true) },child).getOrThrow()
+            repository.patchBattleTask(id,BattleTaskPatch(description=PatchField.of("Trip"),projectId=PatchField.of(project.id),
+                readyToPlan=PatchField.of(true))).getOrThrow()
+            val day = repository.createBlock(date,Lane.Planned,null,555,585,null,id).getOrThrow()
+            val block = day.blocks.single { it.startMinute == 555 }
+            repository.patchBlock(date,block.id,endMinute=590).getOrThrow()
+        }
+        if (args.getString("settle") == "true") await { !sync.view.value.hasUnresolvedWork }
+        val task = sync.view.value.tasks!!.items.single { it.title == "$title final" }
+        check(task.description == "Trip" && task.project?.name == title && task.subtasks.single().checked && !task.readyToPlan)
+        check(sync.view.value.days.getValue(date.toString()).timeBlocks.single { it.taskId == task.id }.endMinute == 590)
     }
 
     @Test

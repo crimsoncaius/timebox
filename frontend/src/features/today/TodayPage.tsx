@@ -41,6 +41,8 @@ import { useInspectorDismiss } from './useInspectorDismiss'
 import { GoogleCalendar } from '../calendar/GoogleCalendar'
 import { PlanningDraftEditor, PlanningDraftList, PlanningTimeEntry } from './PlanningDrafts'
 import { ReadyToPlanDrawer } from './ReadyToPlanDrawer'
+import { plannerSync } from '../battle-plan/plannerSync'
+import { planningTasks } from '../battle-plan/plannerActions'
 import { commitPlanningSession, plannedOccupancy, type PlanningPlacement, type PlanningSession } from './planningSession'
 
 const toolbarButton = 'inline-flex min-h-8 items-center justify-center gap-1 rounded-md px-2 text-sm whitespace-nowrap hover:bg-surface-container-low focus-visible:outline-2 focus-visible:outline-planned disabled:opacity-50 dark:hover:bg-dark-surface-container pointer-coarse:min-h-10 pointer-coarse:min-w-10'
@@ -81,15 +83,21 @@ export function TodayPage() {
   const { date } = useParams<{ date: string }>()
   const navigate = useNavigate()
   const [searchParams] = useSearchParams()
-  const [storedDay, storeDay] = useState<DayRead | null>(null)
+  const sync = useSyncExternalStore(plannerSync?.subscribe ?? (() => () => {}), plannerSync?.current ?? (() => undefined))
+  const cache = sync?.data?.days?.find(d => d.date === date)
+  const [remoteDay, storeDay] = useState<DayRead | null>(null)
+  const storedDay = cache ?? remoteDay
   const activityRepository = useMemo(() => getActivityRepository(), [])
   const activityState = useSyncExternalStore(activityRepository.subscribe, activityRepository.getSnapshot)
   const day = useMemo(() => date && activityState.snapshot
     ? activityDay(date, activityState.snapshot, storedDay, activityRepository.now())
     : storedDay?.date === date ? storedDay : null, [date, activityState.snapshot, storedDay, activityRepository])
-  const [taskTypes, setTaskTypes] = useState<TaskType[]>([])
+  const [remoteTypes, setTaskTypes] = useState<TaskType[]>([])
   const [storedBattleTasks, setBattleTasks] = useState<BattleTask[]>([])
-  const battleTasks = readiness.projectTasks(storedBattleTasks)
+  const taskTypes = cache && sync?.data ? sync.data.task_types : remoteTypes
+  const cachedTasks = useMemo(() => cache && sync?.data ? planningTasks(sync.data,cache.date) : null,[cache,sync?.data])
+  useLayoutEffect(() => { if (cachedTasks) readiness.observeTasks(cachedTasks) },[readiness,cachedTasks])
+  const battleTasks = readiness.projectTasks(cachedTasks ?? storedBattleTasks)
   const ingestBattleTasks = useCallback((items: BattleTask[]) => {
     readiness.observeTasks(items)
     setBattleTasks(items)
@@ -122,7 +130,9 @@ export function TodayPage() {
     () => battleTasks.flatMap((task) => [task, ...(task.session_tasks ?? [])]),
     [battleTasks],
   )
-  const [selectedBlockRef, setSelectedBlockRef] = useState<{ id: number; lane: BlockLane } | null>(null)
+  const [selection, setSelectedBlockRef] = useState<{ id: number; lane: BlockLane } | null>(null)
+  const selectedBlockRef = useMemo(() => selection && selection.lane === 'planned' && sync?.ids[selection.id]
+    ? {...selection,id:sync.ids[selection.id]} : selection,[selection,sync?.ids])
   const selectedBlockId = selectedBlockRef?.id ?? null
   const [draft, setDraft] = useState<(BlockDraftPlacement & Partial<Pick<UntrackedGap, 'start_at' | 'end_at'>>) | null>(null)
   const [inspectorDirty, setInspectorDirty] = useState(false)
@@ -197,6 +207,7 @@ export function TodayPage() {
 
   const load = useCallback(async () => {
     if (!date) return
+    if (plannerSync?.day(date)) { setLoading(false); setReadyTasksError(null); return }
     const request = ++latestLoad.current
     setLoading(true)
     setError(null)
@@ -335,7 +346,7 @@ export function TodayPage() {
       setPlanningTaskBusyId(task.id)
       setError(null)
       try {
-        const next = await api.createBlock(date, {
+        const next = await createPlanned(date, {
           lane: 'planned',
           task_id: task.id,
           start_minute: start,
@@ -362,7 +373,7 @@ export function TodayPage() {
             })),
           })),
         )
-        const refreshed = await api.listBattleTasks('active', date).catch(() => null)
+        const refreshed = plannerSync?.day(date) ? null : await api.listBattleTasks('active', date).catch(() => null)
         if (refreshed && date === currentDate.current) {
           ingestBattleTasks(refreshed.items)
         }
@@ -488,7 +499,7 @@ export function TodayPage() {
           if (!await repo.correct('add', null, { ...payload, task_id: draft.task_id ?? null, start_at: payload.start_at ?? draft.start_at ?? zonedLocalDateTimeToIso(localDateTimeAtMinute(date, draft.start_minute), day.meta.timezone), end_at: payload.end_at ?? draft.end_at ?? zonedLocalDateTimeToIso(localDateTimeAtMinute(date, draft.end_minute), day.meta.timezone) })) throw new Error(repo.state.error ?? 'Could not save correction')
           setDraft(null); setInspectorDirty(false); return
         }
-        const next = await api.createBlock(date, {
+        const next = await createPlanned(date, {
           lane: 'planned', task_type_id: payload.task_type_id, task_id: draft.task_id ?? null,
           name: payload.name, note: payload.note ?? undefined, start_minute: draft.start_minute, end_minute: draft.end_minute,
         })
@@ -501,8 +512,7 @@ export function TodayPage() {
             (payload.task_type_id == null || b.task_type_id === payload.task_type_id),
         )
         if (draft.task_id) {
-          const refreshed = await api.listBattleTasks('active', date)
-          ingestBattleTasks(refreshed.items)
+          if (!plannerSync?.day(date)) ingestBattleTasks((await api.listBattleTasks('active',date)).items)
           setPlanningTaskId(null)
         }
         setDraft(null)
@@ -569,7 +579,8 @@ export function TodayPage() {
           if (!await repo.correct('edit', blockId, actualPatch)) throw new Error(repo.state.error ?? 'Could not save correction')
           return
         }
-        const next = await api.patchBlock(date, blockId, patch)
+        const send = () => api.patchBlock(date, blockId, patch)
+        const next = await (plannerSync?.block(date,blockId,patch,send) ?? send())
         setDay(next)
       } catch (e) {
         const msg = errorMessage(e, 'Failed to update block')
@@ -588,7 +599,8 @@ export function TodayPage() {
       if (!date) return
       setError(null)
       try {
-        const next = await api.deleteBlock(date, blockId)
+        const send = () => api.deleteBlock(date,blockId)
+        const next = await (plannerSync?.block(date,blockId,null,send) ?? send())
         setDay(next)
       } catch (e) {
         const msg = errorMessage(e, 'Failed to delete block')
@@ -714,7 +726,7 @@ export function TodayPage() {
     )
   }
 
-  if (loading) {
+  if (loading && !cache) {
     return (
       <Layout>
         <p className="text-on-surface-variant">Loading…</p>
@@ -783,7 +795,7 @@ export function TodayPage() {
       setDayNotice(`${count} ${count === 1 ? 'plan' : 'plans'} saved`)
       const shownDate = currentDate.current
       const queueLoad = latestLoad.current
-      if (shownDate) {
+      if (shownDate && !plannerSync?.day(shownDate)) {
         void api.listBattleTasks('active', shownDate).then(reply => {
           if (currentDate.current !== shownDate || latestLoad.current !== queueLoad) return
           ingestBattleTasks(reply.items)
@@ -980,6 +992,8 @@ export function TodayPage() {
               </div>
             )}
 
+            {sync?.issue && <p role="status">{sync.issue} <button onClick={plannerSync?.retry}>Retry</button></p>}
+            {sync?.conflicts.length ? <a href="/battle-plan">Review saved changes in Battle Plan</a> : null}
             {error && (
               <div role="alert" className="mb-6 rounded-xl border border-error-container bg-error-container/20 px-4 py-3 text-sm text-on-error-container">
                 {error}
@@ -1085,4 +1099,9 @@ export function TodayPage() {
       </DragDropProvider>
     </Layout>
   )
+}
+
+function createPlanned(date: string, body: Parameters<typeof api.createBlock>[1]) {
+  const send = () => api.createBlock(date,body)
+  return plannerSync?.block(date,undefined,body,send) ?? send()
 }

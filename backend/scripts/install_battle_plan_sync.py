@@ -1,10 +1,11 @@
 """Install once on a converted account database, under the migration role."""
 
+import argparse
 import os
 
 import sqlalchemy as sa
 
-from app.db.ownership import PLANNER_TABLES, SYNC_SOURCES
+from app.db.ownership import PLANNER_TABLES, SYNC_SOURCES, sync_installed
 
 
 def install_schema(admin: sa.Engine) -> None:
@@ -38,7 +39,25 @@ def install_schema(admin: sa.Engine) -> None:
             );
             INSERT INTO public.battle_plan_sync_revisions (account_id) SELECT id FROM public.accounts;
 
-            CREATE FUNCTION public.advance_battle_plan_revision() RETURNS trigger
+        """)
+        install_projection(connection)
+        for table in ("battle_plan_sync_revisions", "battle_plan_sync_receipts"):
+            connection.exec_driver_sql(f"""
+                ALTER TABLE public.{table} ENABLE ROW LEVEL SECURITY;
+                ALTER TABLE public.{table} FORCE ROW LEVEL SECURITY;
+                CREATE POLICY planner_owner ON public.{table}
+                USING (account_id = nullif(current_setting('timebox.account_id', true), '')::uuid)
+                WITH CHECK (account_id = nullif(current_setting('timebox.account_id', true), '')::uuid);
+                GRANT SELECT, INSERT ON public.{table} TO planner;
+            """)
+        connection.exec_driver_sql("GRANT UPDATE ON public.battle_plan_sync_revisions TO planner")
+        for table in SYNC_SOURCES:
+            add_trigger(connection, table)
+
+
+def install_projection(connection):
+    connection.exec_driver_sql("""
+            CREATE OR REPLACE FUNCTION public.advance_battle_plan_revision() RETURNS trigger
             LANGUAGE plpgsql SET search_path TO pg_catalog, public AS $$
             DECLARE
                 old_owner uuid := CASE WHEN TG_OP <> 'INSERT' THEN OLD.account_id END;
@@ -54,7 +73,6 @@ def install_schema(admin: sa.Engine) -> None:
                     fields := CASE TG_TABLE_NAME
                         WHEN 'activity_state' THEN ARRAY['reporting_timezone']
                         WHEN 'days' THEN ARRAY['id', 'date']
-                        WHEN 'time_blocks' THEN ARRAY['day_id', 'task_id', 'lane', 'start_minute', 'end_minute']
                         ELSE NULL
                     END;
                     IF fields IS NULL AND to_jsonb(OLD) = to_jsonb(NEW) THEN RETURN NULL; END IF;
@@ -78,25 +96,43 @@ def install_schema(admin: sa.Engine) -> None:
                 RETURN NULL;
             END;
             $$;
-        """)
-        for table in ("battle_plan_sync_revisions", "battle_plan_sync_receipts"):
-            connection.exec_driver_sql(f"""
-                ALTER TABLE public.{table} ENABLE ROW LEVEL SECURITY;
-                ALTER TABLE public.{table} FORCE ROW LEVEL SECURITY;
-                CREATE POLICY planner_owner ON public.{table}
-                USING (account_id = nullif(current_setting('timebox.account_id', true), '')::uuid)
-                WITH CHECK (account_id = nullif(current_setting('timebox.account_id', true), '')::uuid);
-                GRANT SELECT, INSERT ON public.{table} TO planner;
-            """)
-        connection.exec_driver_sql("GRANT UPDATE ON public.battle_plan_sync_revisions TO planner")
-        for table in SYNC_SOURCES:
-            connection.exec_driver_sql(f"""
-                CREATE CONSTRAINT TRIGGER battle_plan_sync_projection
-                AFTER INSERT OR UPDATE OR DELETE ON public.{table}
-                DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
-                EXECUTE FUNCTION public.advance_battle_plan_revision()
-            """)
+    """)
+
+
+def add_trigger(connection, table):
+    connection.exec_driver_sql(f"""
+        CREATE CONSTRAINT TRIGGER battle_plan_sync_projection
+        AFTER INSERT OR UPDATE OR DELETE ON public.{table}
+        DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+        EXECUTE FUNCTION public.advance_battle_plan_revision()
+    """)
+
+
+def installed_for_runtime(connection) -> bool:
+    # The migration role bypasses RLS. Verify visibility using the actual application role.
+    connection.exec_driver_sql("SET LOCAL ROLE planner")
+    installed = sync_installed(connection)
+    connection.exec_driver_sql("RESET ROLE")
+    return installed
+
+
+def upgrade_title_sync(admin: sa.Engine) -> None:
+    """Upgrade a title-only pilot in place. Never replace the operation ledger."""
+    with admin.begin() as connection:
+        connection.exec_driver_sql("SET LOCAL lock_timeout = '5s'")
+        if installed_for_runtime(connection):
+            return
+        if not connection.scalar(sa.text("SELECT to_regprocedure('public.advance_battle_plan_revision()')")):
+            raise ValueError("Install the account sync schema first")
+        install_projection(connection)
+        add_trigger(connection, "google_calendar_occurrences")
+        if not installed_for_runtime(connection):
+            raise ValueError("Incomplete planner sync schema or isolation policies")
+        connection.exec_driver_sql("UPDATE public.battle_plan_sync_revisions SET revision = revision + 1")
 
 
 if __name__ == "__main__":
-    install_schema(sa.create_engine(os.environ["TIMEBOX_SYNC_MIGRATION_URL"]))
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--upgrade-title-sync", action="store_true")
+    run = upgrade_title_sync if parser.parse_args().upgrade_title_sync else install_schema
+    run(sa.create_engine(os.environ["TIMEBOX_SYNC_MIGRATION_URL"]))

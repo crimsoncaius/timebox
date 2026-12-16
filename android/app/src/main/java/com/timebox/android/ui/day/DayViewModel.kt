@@ -159,6 +159,19 @@ class DayViewModel(
     private val pendingActualMoves = mutableMapOf<Pair<LocalDate, Int>, Pair<Int, Int>>()
 
     init {
+        repository.battlePlanSync?.let { sync ->
+            bridgeScope.launch {
+                sync.view.collect { snapshot ->
+                    if (_state.value.date.toString() in snapshot.days) refreshReadyToPlan()
+                    _state.update { ui ->
+                        ui.copy(taskTypes = snapshot.taskTypes, pages = ui.pages.mapValues { (date,page) ->
+                            if (page.day == null || date.toString() !in snapshot.days) page
+                            else page.copy(day=repository.cachedDay(date))
+                        })
+                    }
+                }
+            }
+        }
         if (activityRepository != null) bridgeScope.launch {
             val activityClock = MutableStateFlow(activityRepository.now())
             launch { while (true) { kotlinx.coroutines.delay(60_000); activityClock.value = activityRepository.now() } }
@@ -228,7 +241,7 @@ class DayViewModel(
             return
         }
         launchScope.launch {
-            runCatching { repository.getActivity() }
+            if (repository.cachedDay(_state.value.date) == null) runCatching { repository.getActivity() }
             val today = repository.reportingToday(_state.value.date).getOrNull()
             todayResolved = today != null
             if (today != null) _state.update { it.copy(today = today) }

@@ -90,6 +90,7 @@ export function TaskDetailPanel({
   onTrash: (id: number) => Promise<void>
   onCreateTaskTypePath: (path: string) => Promise<TaskType>
 }) {
+  const original = useRef(task).current
   const initialDraftRef = useRef<TaskDraft>(draftFromTask(task, timezone))
   const initialDraft = initialDraftRef.current
   const [draft, setDraft] = useState<TaskDraft>(initialDraft)
@@ -189,11 +190,17 @@ export function TaskDetailPanel({
         onClose()
         return
       }
-      if (onRename && task.title !== initialDraft.title) throw Error('The title changed. Reopen this Task before saving.')
+      if (onRename) {
+        const latest = draftFromTask(task, timezone)
+        for (const key of Object.keys(initialDraft) as (keyof TaskDraft)[]) {
+          if (draft[key] !== initialDraft[key] && latest[key] !== initialDraft[key])
+            throw Error('This field changed. Reopen this Task before saving.')
+        }
+      }
       if (task.status === 'completed' && draft.status !== 'completed') {
         await onSetCompletion(task.id, false)
       }
-      await onPatch(task.id, {
+      const changes: Partial<BattleTaskWrite> = {
         title: draft.title.trim(),
         description: draft.description,
         ...(draft.status !== taskColumn(task) && draft.status !== 'completed' ? taskColumnChange(draft.status) : {}),
@@ -205,7 +212,13 @@ export function TaskDetailPanel({
           : draft.deadline.includes('T') ? { deadline_date: null, deadline_at: zonedLocalToIso(draft.deadline, timezone) }
           : { deadline_date: draft.deadline || null, deadline_at: null }),
         reminder_at: reminderChanged ? reminderInstant || null : task.reminder_at,
-      })
+      }
+      if (onRename) {
+        for (const key of Object.keys(changes) as (keyof BattleTaskWrite)[])
+          if (changes[key] === original[key]) delete changes[key]
+        if (draft.status === initialDraft.status) { delete changes.status; delete changes.is_blocked }
+      }
+      await onPatch(task.id,changes)
       if (task.status !== 'completed' && draft.status === 'completed') {
         await onSetCompletion(task.id, true)
       }

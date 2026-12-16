@@ -13,7 +13,7 @@ internal class BattlePlanDatabase(
     private val legacy: DraftStorage,
     private val encrypted: (AccountFile, String) -> DraftStorage,
 ) : DraftStorage, AutoCloseable {
-    private val snapshotFields = setOf("tasks", "projects", "taskTypes", "capturedAt")
+    private val snapshotFields = setOf("tasks", "projects", "taskTypes", "capturedAt", "days", "recurring", "onlineBlocks")
     private var connection: SQLiteDatabase? = null
     private fun open(): SQLiteDatabase {
         connection?.let { return it }

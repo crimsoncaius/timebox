@@ -1,5 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import { api, type ActualBlock, type BattleTask } from '../../lib/api'
+import { plannerSync } from '../battle-plan/plannerSync'
 import { fetchJson } from '../../lib/api/client'
 import { blockIdentityText } from '../../lib/blockIdentity'
 import { formatBlockDuration, formatRunningTime } from '../../lib/duration'
@@ -109,7 +110,9 @@ function CurrentActivityNotes({ actual, repository, onClose, onBusyChange }: {
   useEffect(() => {
     if (taskId == null) return
     const controller = new AbortController()
-    void fetchJson<BattleTask>(`/tasks/${taskId}`, { signal: controller.signal }).then(result => {
+    const cached = plannerSync?.current().data?.tasks.items.find(row => row.id === taskId)
+    const read = cached ? Promise.resolve(cached) : fetchJson<BattleTask>(`/tasks/${taskId}`, { signal: controller.signal })
+    void read.then(result => {
       if (controller.signal.aborted) return
       setTask(result)
       setDraft(result.description ?? '')
@@ -137,7 +140,11 @@ function CurrentActivityNotes({ actual, repository, onClose, onBusyChange }: {
       if (taskId == null) await saveRunningActual(repository, actual, { note: draft.trim() ? draft : null })
       else {
         if (!isSameRunningActual(repository.getSnapshot().snapshot?.current, actual)) throw new Error('The Current Activity changed. Reopen its notes to edit.')
-        await api.patchBattleTask(taskId, { description: draft })
+        if (plannerSync && task && !task.recurrence_kind) {
+          await plannerSync.action({
+            kind: 'edit', target: taskId, values: { description: draft }, expected: { description: baseline },
+          }, task.title)
+        } else await api.patchBattleTask(taskId, { description: draft })
       }
       onClose()
     } catch (cause) {

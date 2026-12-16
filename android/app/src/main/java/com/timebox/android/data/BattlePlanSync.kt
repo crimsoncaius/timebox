@@ -30,7 +30,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.*
+import com.timebox.android.data.remote.DayDto
 import retrofit2.HttpException
 import java.time.Duration
 import java.time.Instant
@@ -40,7 +41,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.random.Random
 
 @Serializable
-private data class BattlePlanRecord(
+internal data class BattlePlanRecord(
     val operationId: String,
     val localId: Int,
     val title: String,
@@ -49,6 +50,8 @@ private data class BattlePlanRecord(
     val command: BattlePlanCommand? = null,
     val receipt: BattlePlanReceiptDto? = null,
     val rejected: Boolean = false,
+    val action: JsonObject? = null,
+    val createdIds: List<Int> = emptyList(),
 ) {
     val pending get() = !rejected
 }
@@ -57,7 +60,7 @@ private data class BattlePlanRecord(
 internal data class BattlePlanCreateAcceptance(val operationId: String, val localId: Int)
 
 @Serializable
-private data class BattlePlanDiskState(
+internal data class BattlePlanDiskState(
     val revision: Long? = null,
     val tasks: BattleTaskListDto? = null,
     val projects: List<ProjectDto> = emptyList(),
@@ -69,6 +72,10 @@ private data class BattlePlanDiskState(
     val acceptedCreate: BattlePlanCreateAcceptance? = null,
     val acceptedRename: String? = null,
     val admissions: Boolean = false,
+    val days: List<DayDto> = emptyList(),
+    val recurring: Map<String,List<BattleTaskDto>> = emptyMap(),
+    val onlineBlocks: List<Int> = emptyList(),
+    val otherIds: Set<Int> = emptySet(),
 ) {
     fun serverId(localId: Int): Int? = if (localId > 0) localId else localIds[localId]
 
@@ -80,8 +87,14 @@ private data class BattlePlanDiskState(
                 ?: return@mapNotNull operation
             check(operation.pending && receipt.taskId > 0 && receipt.revision >= 0)
             check(operation.receipt == null || operation.receipt == receipt)
-            if (operation.expectedTitle == null) {
-                check(mappings[operation.localId]?.let { it == receipt.taskId } ?: (receipt.taskId !in mappings.values))
+            if (operation.action != null) {
+                val ids = receipt.result?.get("ids")?.jsonArray?.map { it.jsonPrimitive.int } ?: listOf(receipt.taskId)
+                if (operation.createdIds.isNotEmpty()) {
+                    check(ids.size == operation.createdIds.size && ids.all { it > 0 })
+                    mappings = mappings + operation.createdIds.zip(ids)
+                }
+            } else if (operation.expectedTitle == null) {
+                check(mappings[operation.localId]?.let { it == receipt.taskId } ?: (receipt.taskId !in mappings.filterKeys { it !in otherIds }.values))
                 mappings = mappings + (operation.localId to receipt.taskId)
             } else {
                 check(serverId(operation.localId) == receipt.taskId)
@@ -91,51 +104,58 @@ private data class BattlePlanDiskState(
         return copy(localIds = mappings, operations = remaining)
     }
 
+    fun resources(record: BattlePlanRecord): Set<String> = buildSet {
+        val action = record.action?.resolveIds(localIds)
+        val kind = action?.text("kind").orEmpty()
+        val type = when {
+            kind.startsWith("project_") -> "project"
+            kind.startsWith("block_") || kind == "plan" -> "block"
+            else -> "task"
+        }
+        fun ref(scope: String, id: Int?) { if (id != null) add("$scope:${serverId(id) ?: id}") }
+        ref(type,record.localId)
+        record.createdIds.forEach { ref(type,it) }
+        action?.text("date")?.let { add("day:$it") }
+        for (key in listOf("values","expected")) {
+            val data = action?.get(key)?.jsonObject ?: continue
+            ref("task",data.number("parent_id"))
+            ref("task",data.number("task_id"))
+            ref("project",data.number("project_id"))
+            data["ids"]?.jsonArray?.forEach { ref("project",it.jsonPrimitive.int) }
+            data["placements"]?.jsonArray?.forEach {
+                ref("task",it.jsonObject.number("task_id"))
+                it.jsonObject.text("date")?.let { date -> add("day:$date") }
+            }
+        }
+    }
+
     fun reject(operationId: String): BattlePlanDiskState {
-        val blocked = operations.firstOrNull { it.operationId == operationId && it.receipt == null && it.pending }
-            ?: return this
-        return copy(operations = operations.map {
-            if (it.localId == blocked.localId && it.receipt == null && it.pending) it.copy(rejected = true) else it
+        val index = operations.indexOfFirst { it.operationId == operationId && it.receipt == null && it.pending }
+        if (index < 0) return this
+        val failed = resources(operations[index]).filterNot { it.startsWith("day:") }.toMutableSet()
+        return copy(operations = operations.mapIndexed { i, op ->
+            if (i >= index && op.pending && op.receipt == null && resources(op).any { it in failed }) {
+                failed += resources(op).filter { it.substringAfter(':').startsWith("-") }
+                op.copy(rejected = true)
+            } else op
         })
     }
 
     fun project(now: Instant): BattlePlanSyncView {
         val confirmed = tasks?.toModel()
         val pending = operations.filter(BattlePlanRecord::pending)
-        val projected = confirmed?.let { list ->
-            val localByServer = localIds.entries.associate { (local, server) -> server to local }
-            val latest = pending.associateBy { it.localId }
-            fun overlay(task: BattleTask): BattleTask {
-                val local = localByServer[task.id]
-                return task.copy(
-                    title = (latest[local] ?: latest[task.id])?.title ?: task.title,
-                    localId = local,
-                    sessionTasks = task.sessionTasks.map(::overlay),
-                )
-            }
-            val canonicalIds = list.items.flattenBattleTasks().mapTo(hashSetOf()) { it.id }
-            val drafts = pending.filter { it.expectedTitle == null && serverId(it.localId) !in canonicalIds }
-                .map { create ->
-                    BattleTaskDto(
-                        id = create.localId,
-                        title = latest.getValue(create.localId).title,
-                        description = "",
-                        readyToPlan = false,
-                        status = TaskStatus.Open.wire,
-                        position = 0,
-                        createdAt = create.acceptedAt,
-                        updatedAt = create.acceptedAt,
-                    ).toModel()
-                }
-            list.copy(items = list.items.map(::overlay) + drafts, serverNow = serverNow(now))
-        }
+        val projection = PlannerProjection(this)
+        val projected = confirmed?.copy(items=projection.rows.values.map(projection::task),serverNow=serverNow(now))
         val conflicts = operations.filter(BattlePlanRecord::rejected).groupBy { it.localId }.values.map { records ->
             val latest = records.last()
-            BattlePlanConflict(latest.operationId, latest.title)
+            BattlePlanConflict(latest.operationId, records.joinToString("\n") {
+                if (it.action == null) it.title else "${it.title} — ${it.action.text("kind")} ${it.action["values"]}"
+            })
         }
-        return BattlePlanSyncView(confirmed?.items.orEmpty(), projected, projects.map { it.toModel() },
+        return BattlePlanSyncView(confirmed?.items.orEmpty(), projected, projection.projects.map { it.toModel() },
             taskTypes.map { it.toModel() }, pending.size, conflicts, acceptedCreate, acceptedRename,
-            pending.mapNotNullTo(mutableSetOf()) { serverId(it.localId) })
+            pending.mapNotNullTo(mutableSetOf()) { serverId(it.localId) },
+            projection.days, projection.recurring, onlineBlocks, localIds)
     }
 
     fun serverNow(now: Instant): Instant {
@@ -156,6 +176,10 @@ internal data class BattlePlanSyncView(
     val acceptedCreate: BattlePlanCreateAcceptance? = null,
     val acceptedRename: String? = null,
     val pendingTaskIds: Set<Int> = emptySet(),
+    val days: Map<String,DayDto> = emptyMap(),
+    val recurring: Map<String,List<BattleTaskDto>> = emptyMap(),
+    val onlineBlocks: List<Int> = emptyList(),
+    val ids: Map<Int,Int> = emptyMap(),
 ) {
     val hasUnresolvedWork get() = pending > 0 || conflicts.isNotEmpty()
 }
@@ -200,7 +224,14 @@ internal class BattlePlanSync(
     fun blocksLegacy(ids: Collection<Int>): Boolean {
         if (ids.any { it < 0 }) return true
         val current = disk ?: return ids.isNotEmpty()
-        return current.operations.any { it.pending && current.serverId(it.localId) in ids }
+        return current.operations.any { op ->
+            op.pending && (current.serverId(op.localId) in ids || op.action?.resolveIds(current.localIds)?.let { action ->
+                val data = action.getValue("values").jsonObject
+                (0 in ids && action.text("kind") in setOf("complete","undo")) ||
+                    data.number("parent_id") in ids || data.number("task_id") in ids ||
+                    data["placements"]?.jsonArray?.any { it.jsonObject.number("task_id") in ids } == true
+            } == true)
+        }
     }
 
     fun requestSnapshot() { refresh.trySend(Unit) }
@@ -222,6 +253,100 @@ internal class BattlePlanSync(
                 commit(current.copy(nextLocalId = id - 1, operations = current.operations + operation,
                     acceptedCreate = BattlePlanCreateAcceptance(operationId, id)))
                 id
+            }
+        }.also { deliver.trySend(Unit) }
+    }
+
+    suspend fun action(kind: String, values: JsonObject, target: Int? = null, date: String? = null,
+                       operation: String = newOperationId(), composer: List<String>? = null): Result<Int> = attempt {
+        val taskIds = listOfNotNull(target, values.number("task_id"), values.number("parent_id")) +
+            values["placements"]?.jsonArray.orEmpty().mapNotNull { it.jsonObject.number("task_id") }
+        journal.admitLocal(identity, if (kind in setOf("complete","undo")) taskIds + 0 else taskIds) {
+            transaction {
+                val state = load()
+                state.acceptedCreate?.takeIf { it.operationId == operation }?.let { return@transaction it.localId }
+                checkWritable(state)
+                check(state.days.isNotEmpty()) { "Connect to update the planner before editing." }
+                val projection = PlannerProjection(state)
+                val resolved = values.resolveIds(state.localIds)
+                val id = target?.let { state.serverId(it) ?: it }
+                val row = projection.rows[id]
+                val child = projection.rows.values.flatMap { it.subtasks }.find { it.id == id }
+                val project = projection.projects.find { it.id == id }
+                val linked = resolved.number("task_id")?.let { task ->
+                    projection.rows[task] ?: projection.recurring[date]?.find { it.id == task }
+                }
+                val expected = when (kind) {
+                    "edit" -> {
+                        val keys = values.keys.toMutableSet()
+                        for (group in listOf(setOf("deadline_at","deadline_date"),setOf("is_blocked","blocking_reason")))
+                            if (keys.any { it in group }) keys += group
+                        (row?.fields() ?: checkNotNull(child).fields()).previous(keys)
+                    }
+                    "check" -> checkNotNull(child).fields().previous(setOf("checked"))
+                    "project_edit" -> checkNotNull(project).fields().previous(setOf("name"))
+                    "project_order" -> buildJsonObject { put("ids", JsonArray(projection.projects.map { JsonPrimitive(it.id) })) }
+                    "complete","reopen" -> checkNotNull(row).fields().previous(setOf("status","completed_at"))
+                    "order" -> buildJsonObject {
+                        put("placements",JsonArray(resolved.getValue("placements").jsonArray.map { p ->
+                            val old = checkNotNull(projection.rows[p.jsonObject.number("task_id")])
+                            buildJsonObject {
+                                put("task_id",old.id); put("position",old.position)
+                                put("status",old.status); put("is_blocked",old.isBlocked)
+                            }
+                        }))
+                    }
+                    "block_edit","block_delete" -> checkNotNull(projection.days[date]?.timeBlocks?.find { it.id == id })
+                        .fields().previous(setOf("start_minute","end_minute","task_type_id","task_id","name","note"))
+                    "block_create" -> linked?.fields()?.previous(setOf("ready_to_plan"))
+                    else -> null
+                }
+                val action = buildJsonObject {
+                    put("kind",kind); put("target",target); put("date",date); put("values",values)
+                    put("timezone",state.tasks?.timezone)
+                    if (expected != null) put("expected",expected)
+                }
+                var next = state.nextLocalId
+                val count = when(kind) {
+                    "plan" -> values.getValue("placements").jsonArray.size
+                    "create","block_create","project_create" -> 1
+                    else -> 0
+                }
+                val created = List(count) { next-- }
+                val local = created.firstOrNull() ?: target ?: next--
+                val at = now().toString()
+                val title = values.text("title") ?: values.text("name") ?: row?.title ?: child?.title ?: date ?: kind
+                val records = mutableListOf(BattlePlanRecord(operation,local,title,null,at,action=action,createdIds=created))
+                for (name in composer.orEmpty()) {
+                    val childId = next--
+                    records.add(BattlePlanRecord(newOperationId(),childId,name,null,at,createdIds=listOf(childId),
+                        action=buildJsonObject {
+                            put("kind","create")
+                            putJsonObject("values") { put("parent_id",local); put("title",name) }
+                        }))
+                }
+                check(records.size + state.operations.size <= 4096)
+                val updated = state.copy(nextLocalId=next,operations=state.operations+records,
+                    otherIds=if (kind == "create") state.otherIds else state.otherIds + created,
+                    acceptedCreate=if (composer != null) BattlePlanCreateAcceptance(operation,local) else state.acceptedCreate)
+                if (kind == "plan" || kind == "block_create" || kind == "block_edit") {
+                    val result = PlannerProjection(updated)
+                    val placements = resolved["placements"]?.jsonArray ?: listOf(resolved)
+                    placements.forEachIndexed { i, p ->
+                        val key = date ?: p.jsonObject.text("date")
+                        val day = checkNotNull(result.days[key])
+                        val block = day.timeBlocks.single { it.id == (id ?: created[i]) }
+                        check(block.startMinute >= 0 && block.endMinute <= 1440 && block.startMinute < block.endMinute &&
+                            day.timeBlocks.none { it.id != block.id && it.lane == "planned" &&
+                                it.startMinute < block.endMinute && block.startMinute < it.endMinute }) { "Choose an available time." }
+                        if (kind == "plan") {
+                            val task = projection.recurring[key]?.find { it.id == block.taskId } ?: projection.rows[block.taskId]
+                            check(task?.readyToPlan == true) { "Task is no longer ready to plan." }
+                        }
+                    }
+                }
+                commit(updated)
+                local
             }
         }.also { deliver.trySend(Unit) }
     }
@@ -348,6 +473,9 @@ internal class BattlePlanSync(
             revision = reply.revision,
             admissions = reply.writesEnabled,
             tasks = reply.tasks ?: before.tasks,
+            days = if (reply.tasks != null) reply.days else before.days,
+            recurring = if (reply.tasks != null) reply.recurring else before.recurring,
+            onlineBlocks = if (reply.tasks != null) reply.onlineBlocks else before.onlineBlocks,
             projects = reply.projects,
             taskTypes = reply.taskTypes,
             capturedAt = if (reply.tasks != null) now().toString() else before.capturedAt,
@@ -363,14 +491,16 @@ internal class BattlePlanSync(
             val result = attempt {
                 transaction {
                     val current = load()
-                    val next = current.operations.filter { it.pending && it.receipt == null }
-                        .distinctBy { it.localId }
-                        .firstOrNull {
-                            (it.expectedTitle == null || current.serverId(it.localId) != null) &&
-                                failures[it.operationId]?.second?.isAfter(now()) != true
-                        } ?: return@transaction null
+                    val seen = mutableSetOf<String>()
+                    val next = current.operations.firstOrNull { record ->
+                        if (!record.pending || record.receipt != null) return@firstOrNull false
+                        val keys = current.resources(record)
+                        val blocked = keys.any { it in seen }
+                        seen += keys
+                        !blocked && failures[record.operationId]?.second?.isAfter(now()) != true
+                    } ?: return@transaction null
                     next.command ?: BattlePlanCommand(next.operationId, next.title,
-                        next.expectedTitle?.let { checkNotNull(current.serverId(next.localId)) }, next.expectedTitle)
+                        next.expectedTitle?.let { checkNotNull(current.serverId(next.localId)) }, next.expectedTitle, next.action?.resolveIds(current.localIds))
                 }
             }
             val command = result.getOrNull()
@@ -430,10 +560,10 @@ internal class BattlePlanSync(
             if (storage is BattlePlanDatabase) {
                 val confirmed = if (disk?.tasks !== next.tasks || disk?.projects != next.projects ||
                     disk?.taskTypes != next.taskTypes || disk?.capturedAt != next.capturedAt) {
-                    Json.encodeToString(BattlePlanDiskState(next.revision, next.tasks, next.projects, next.taskTypes, next.capturedAt))
+                    Json.encodeToString(BattlePlanDiskState(next.revision, next.tasks, next.projects, next.taskTypes, next.capturedAt, days=next.days, recurring=next.recurring, onlineBlocks=next.onlineBlocks))
                 } else null
                 storage.commit(confirmed, Json.encodeToString(next.copy(
-                    tasks = null, projects = emptyList(), taskTypes = emptyList(), capturedAt = null)))
+                    tasks = null, projects = emptyList(), taskTypes = emptyList(), capturedAt = null, days=emptyList(), recurring=emptyMap(), onlineBlocks=emptyList())))
             } else storage.save(Json.encodeToString(next))
         }
         disk = next

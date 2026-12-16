@@ -726,7 +726,7 @@ class ActivityRepository(private val transport: ActivityTransport, private val s
     }
     fun currentPlan(): ActivityPlanDto? = state.value.snapshot?.plans?.find { parseActivityInstant(it.startAt) <= now() && now() < parseActivityInstant(it.endAt) }
     suspend fun trackTask(task: BattleTask): Boolean {
-        if (task.recurrenceKind == "quota_parent" || task.status == TaskStatus.Completed) return false
+        if (task.id < 0 || task.recurrenceKind == "quota_parent" || task.status == TaskStatus.Completed) return false
         if (state.value.snapshot == null) refresh()
         val type = task.taskTypeId ?: state.value.snapshot?.taskTypes?.find { it.name == "unspecified" }?.id
         val saved = command(if (state.value.snapshot?.current == null) ActivityKind.Start else ActivityKind.Switch, type, task.title, taskId = task.id)

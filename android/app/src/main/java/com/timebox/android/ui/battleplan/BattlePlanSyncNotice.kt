@@ -30,7 +30,7 @@ internal fun BattlePlanSyncNotice() {
     val scope = rememberCoroutineScope()
     var reviewing by remember { mutableStateOf(false) }
     val conflict = view.conflicts.firstOrNull()
-    val message = if (conflict != null) "A Task change could not be applied." else health.message ?: return
+    val message = if (conflict != null) "A planner change could not be applied." else health.message ?: return
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 16.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -43,14 +43,14 @@ internal fun BattlePlanSyncNotice() {
     if (reviewing && conflict != null) {
         AlertDialog(
             onDismissRequest = { reviewing = false },
-            title = { Text("Task change could not be applied") },
+            title = { Text("Planner change could not be applied") },
             text = { SelectionContainer { Text(conflict.title) } },
             confirmButton = {
                 TextButton(onClick = {
                     scope.launch {
                         if (sync.discardConflict(conflict.operationId).isSuccess) reviewing = false
                     }
-                }) { Text("Discard attempted title") }
+                }) { Text("Discard changes") }
             },
             dismissButton = { TextButton(onClick = { reviewing = false }) { Text("Close") } },
         )

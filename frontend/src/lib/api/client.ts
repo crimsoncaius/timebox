@@ -99,7 +99,7 @@ export async function apiResponse(path: string, init?: RequestInit, timeoutMs = 
     headers: { 'Content-Type': 'application/json', ...init?.headers, ...headers },
   })
   const guarded = session && import.meta.env.VITE_BATTLE_PLAN_SYNC === '1' && init?.method &&
-    init.method !== 'GET' && /^\/(tasks|projects|subtasks)(\/|$)/.test(path)
+    init.method !== 'GET' && /^\/(tasks|projects|subtasks|days)(\/|$)/.test(path)
   const sync = guarded ? (await import('../../features/battle-plan/plannerSync')).plannerSync : undefined
   if (sync && (/^\/tasks\/-/.test(path) || (typeof init?.body === 'string' && /"(task_id|parent_id)"\s*:\s*-/.test(init.body)))) throw Error('Wait for this Task to sync.')
   const response = sync ? await sync.withDrainedQueue(send) : await send()

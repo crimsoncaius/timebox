@@ -291,6 +291,7 @@ def read_task_list(
     now: dt.datetime,
     *,
     planning_date: dt.date | None = None,
+    planning_window: dict[str, list[TaskRead]] | None = None,
 ) -> list[TaskRead]:
     options = (
         selectinload(Task.project),
@@ -325,6 +326,13 @@ def read_task_list(
     else:
         raise ValueError("state must be active, archived, or trash")
     rows = list(db.execute(stmt.order_by(Task.position, Task.id)).scalars().unique())
+    if planning_window is not None:
+        recurring = [row for row in rows if row.recurring_template_id is not None]
+        for key in planning_window:
+            planning_window[key] = [
+                _to_read(row, settings, now, outstanding_occurrence_count=count)
+                for row, count in _visible_active_rows(recurring, now.date(), dt.date.fromisoformat(key))
+            ]
     visible_rows = (
         _visible_active_rows(rows, now.date(), planning_date)
         if state == "active"

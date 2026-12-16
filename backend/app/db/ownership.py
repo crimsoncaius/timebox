@@ -55,6 +55,7 @@ PLANNER_ISOLATED = text("""
 
 
 SYNC_SOURCES = (
+    "google_calendar_occurrences",
     "tasks",
     "projects",
     "task_types",

@@ -1,15 +1,22 @@
 import { expect, it } from 'vitest'
-import { project, reconcile } from './plannerSync'
+import { applyAction, resolve } from './plannerActions'
+import { project, reconcile, rejectChain } from './plannerSync'
 
 function queued(): Parameters<typeof reconcile>[0] {
   return {
     snapshot: {
-      revision: 5, projects: [], task_types: [],
+      revision: 5,
+      projects: [],
+      task_types: [],
       tasks: { items: [], timezone: 'UTC', server_now_iso: '2026-12-16T00:00:00Z' },
     },
-    ids: {}, next: -2,
+    ids: {},
+    next: -2,
     edits: ['Original', 'Second', 'Final'].map((title, index, titles) => ({
-      operation_id: String(index), local: -1, title, expected_title: titles[index - 1] ?? null,
+      operation_id: String(index),
+      local: -1,
+      title,
+      expected_title: titles[index - 1] ?? null,
       created: '2026-12-16T00:00:00Z',
     })),
   }
@@ -29,7 +36,9 @@ it('keeps the last rename visible across replies and echoes without advancing th
   expect(state.edits).toHaveLength(2)
   expect(project(state)?.tasks.items).toMatchObject([{ id: 12, title: 'Final' }])
   expect(state.snapshot!.tasks.items[0].title).toBe('Original')
-  state.edits.forEach(e => { e.rejected = true })
+  state.edits.forEach((e) => {
+    e.rejected = true
+  })
   expect(project(state)?.tasks.items).toMatchObject([{ id: 12, title: 'Original' }])
   expect(state.edits.at(-1)?.title).toBe('Final')
 })
@@ -41,4 +50,62 @@ it('rejects inconsistent receipt mappings and revisions', () => {
   expect(() => reconcile(state, [{ ...receipt, task_id: 13 }])).toThrow()
   expect(() => reconcile(state, [{ ...receipt, revision: 7 }])).toThrow()
   expect(() => reconcile(state, [{ ...receipt, operation_id: '1', task_id: 13 }])).toThrow()
+})
+
+it('resolves negative references throughout a multi-day receipt without touching other values', () => {
+  const state = queued()
+  state.edits = [{ ...state.edits[0], createdIds: [-1, -2], action: { kind: 'plan', values: { placements: [] } } }]
+  reconcile(state, [{ operation_id: '0', task_id: 21, revision: 6, result: { ids: [21, 22] } }])
+  expect(state.ids).toEqual({ '-1': 21, '-2': 22 })
+  expect(
+    resolve({ kind: 'block_edit', target: -2, values: { task_id: -1, start_minute: -1, note: '-2' } }, state.ids),
+  ).toEqual({ kind: 'block_edit', target: 22, values: { task_id: 21, start_minute: -1, note: '-2' } })
+})
+
+it('rejects dependent local references and keeps independent changes usable', () => {
+  const state = queued()
+  const create = state.edits[0]
+  state.edits.push(
+    {
+      ...create,
+      operation_id: 'child',
+      local: -2,
+      createdIds: [-2],
+      action: { kind: 'create', values: { parent_id: -1, title: 'Child' } },
+    },
+    {
+      ...create,
+      operation_id: 'check',
+      local: -2,
+      createdIds: [],
+      action: { kind: 'check', target: -2, values: { checked: true } },
+    },
+    { ...create, operation_id: 'other', local: -3, title: 'Other' },
+  )
+  rejectChain(state, '0')
+  expect(state.edits.map((edit) => !!edit.rejected)).toEqual([true, true, true, true, true, false])
+  expect(project(state)?.tasks.items.map((t) => t.title)).toEqual(['Other'])
+})
+
+it('checks changed fields against the observed values and leaves confirmed rows intact', () => {
+  const state = queued()
+  const snapshot = project(state)!
+  expect(() =>
+    applyAction(
+      snapshot,
+      { kind: 'edit', target: -1, values: { description: 'new' }, expected: { description: 'old' } },
+      [],
+      '',
+      true,
+    ),
+  ).toThrow()
+  applyAction(
+    snapshot,
+    { kind: 'edit', target: -1, values: { description: 'new' }, expected: { description: '' } },
+    [],
+    '',
+    true,
+  )
+  expect(snapshot.tasks.items[0]).toMatchObject({ title: 'Final', description: 'new' })
+  expect(state.snapshot!.tasks.items).toEqual([])
 })

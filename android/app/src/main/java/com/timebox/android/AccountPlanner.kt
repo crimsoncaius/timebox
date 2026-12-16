@@ -87,6 +87,7 @@ internal class AccountPlanner(context: TimeboxApplication, val lease: AccountLea
     init {
         repository.assistantTaskJournal = taskJournal
         repository.battlePlanSync = battlePlanSync
+        repository.trackingState = { activityRepository.state.value }
         battlePlanSync?.let { taskJournal.localBattlePlanBlocked = it::blocksLegacy }
         activityRepository.taskRecoveryBlocked = { taskJournal.trackingBlocked(storage.partition) }
         readinessCoordinator.taskRecoveryBlocked = { taskJournal.blocked(storage.partition, listOf(it)) }

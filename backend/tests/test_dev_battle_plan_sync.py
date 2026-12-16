@@ -334,6 +334,11 @@ def test_snapshot_projection_and_query_cost(api, sync_app):
         saved_revision = full.json()["revision"]
         unchanged = snapshot(api, alice, saved_revision, operations=[uuid4()])
         unchanged_queries = len(counts)
+        counts.clear()
+        window = api.post(SNAPSHOT, headers=alice, json={"revision":None, "operations":[], "window":True}).raise_for_status()
+        print(f"Window {len(counts)} SQL statements, {len(window.content)} bytes")
+        assert len(counts) < 80
+        assert len(window.json()["days"]) == 8
     finally:
         sa.event.remove(runtime, "before_cursor_execute", count_sql)
     print(f"43 active tasks, 40 Subtasks. Full {full_queries} SQL statements and {len(full.content)} bytes. "
@@ -412,3 +417,101 @@ def test_drain_does_not_strand_accepted_work_and_revocation_blocks_sync(api, syn
         connection.exec_driver_sql("ALTER TABLE tasks DISABLE TRIGGER battle_plan_sync_projection")
     with runtime.connect() as connection:
         assert not sync_installed(connection)
+
+
+def test_planner_window_dependencies_conflict_and_undo(api):
+    headers, _ = account(api, "alice")
+
+    def view():
+        return api.post(SNAPSHOT, headers=headers, json=dict(revision=None, operations=[], window=True)).raise_for_status().json()
+
+    initial = view()
+    assert len(initial["days"]) == 8
+    date = initial["days"][3]["date"]
+    zone = initial["tasks"]["timezone"]
+
+    def send(kind, target=None, values=None, expected=None, status=200, **extra):
+        body = dict(operation_id=str(uuid4()), kind=kind, target=target, values=values or {},
+                    expected=expected or {}, timezone=zone, **extra)
+        response = api.post(COMMANDS, headers=headers, json=body)
+        assert response.status_code == status, response.text
+        if status == 200:
+            assert api.post(COMMANDS, headers=headers, json=body).json() == response.json()
+            return response.json()
+
+    project = send("project_create", values={"name":"Travel"})["task_id"]
+    task = send("create", values={"title":"Pack", "ready_to_plan":True})["task_id"]
+    child = send("create", values={"title":"Passport", "parent_id":task})["task_id"]
+    send("check", child, {"checked":True}, {"checked":False})
+    send("edit", child, {"title":"ID"}, {"title":"Passport"})
+    send("edit", task, {"project_id":project, "description":"Trip"}, {"project_id":None,"description":""})
+    send("edit", task, {"description":"stale"}, {"description":""}, 409)
+    saved = read_task(view(), task)
+    assert saved["project"]["name"] == "Travel" and saved["subtasks"][0]["checked"]
+    assert saved["subtasks"][0]["title"] == "ID" and saved["description"] == "Trip"
+    block = send("block_create", values=dict(task_id=task, start_minute=390, end_minute=420),
+                 expected={"ready_to_plan":True}, date=date)["task_id"]
+    def read_block():
+        return next(b for b in view()["days"][3]["time_blocks"] if b["id"] == block)
+    fields = ("start_minute","end_minute","name","note","task_type_id","task_id")
+    old = read_block()
+    base = {k:old[k] for k in fields}
+    send("block_edit", block, {"end_minute":445}, base, date=date)
+    send("block_delete", block, {}, base, 409, date=date)
+    assert read_block()["end_minute"] == 445
+    receipt = send("complete", task, {"captured_at":dt.datetime.now(dt.UTC).isoformat()},
+                   {"status":"open","completed_at":None})
+    assert receipt["result"]["removed"] == [block]
+    send("undo", task, {"operation":receipt["operation_id"]})
+    assert read_block()["end_minute"] == 445
+    send("block_delete", block, {}, base | {"end_minute":445}, date=date)
+    send("edit", task, {"ready_to_plan":True}, {"ready_to_plan":False})
+    other = send("create", values={"title":"Ride", "ready_to_plan":True})["task_id"]
+    a = dict(task_id=task, date=date, start_minute=390, end_minute=420)
+    b = a | dict(task_id=other)
+    send("plan", values={"placements":[a,b]}, status=422)
+    assert read_task(view(), task)["ready_to_plan"]
+    result = send("plan", values={"placements":[a,b | {"date":initial["days"][4]["date"]}]})
+    assert len(result["result"]["ids"]) == 2
+    assert not read_task(view(), task)["ready_to_plan"]
+    before = view()
+    first = read_task(before,task)
+    position = first["position"]
+    prior = dict(task_id=task,status=first["status"],position=position,is_blocked=False)
+    move = {"placements":[dict(task_id=task,status="in_progress",position=position+1)]}
+    send("order",values=move,expected={"placements":[prior]})
+    send("order",values=move,expected={"placements":[prior]},status=409)
+    assert read_task(view(),task)["status"] == "in_progress"
+    send("block_edit",result["result"]["ids"][0],{"name":"Trip"},base | {"end_minute":445},status=409,date=date)
+    send("edit",task,{"description":"New text"},{"description":"Trip"})
+    send("edit",task,{"title":"Backpack"},{"title":"Pack"})
+    assert read_task(view(),task)["description"] == "New text"
+    wrong_zone = dict(operation_id=str(uuid4()),kind="block_create",date=date,timezone="UTC",
+                      values={"start_minute":310,"end_minute":340})
+    assert api.post(COMMANDS,headers=headers,json=wrong_zone).status_code == 409
+    other_headers, _ = account(api,"bob")
+    attempt = dict(operation_id=str(uuid4()),kind="edit",target=task,
+                   values={"description":"foreign"},expected={"description":"New text"})
+    assert api.post(COMMANDS,headers=other_headers,json=attempt).status_code == 409
+
+
+def test_window_upgrade_keeps_prior_receipts_and_invalidates_checkpoints(api, sync_app):
+    from scripts.install_battle_plan_sync import upgrade_title_sync
+
+    _, admin, runtime = sync_app
+    headers, _ = account(api, "alice")
+    command = intent("Before upgrade")
+    receipt = api.post(COMMANDS, headers=headers, json=command).raise_for_status().json()
+    previous = snapshot(api, headers).json()
+    with admin.begin() as connection:
+        connection.exec_driver_sql("DROP TRIGGER battle_plan_sync_projection ON google_calendar_occurrences")
+    with runtime.connect() as connection:
+        assert not sync_installed(connection)
+    upgrade_title_sync(admin)
+    upgrade_title_sync(admin)
+    with runtime.connect() as connection:
+        assert sync_installed(connection)
+    assert api.post(COMMANDS, headers=headers, json=command).json() == receipt
+    after = snapshot(api, headers, previous["revision"]).json()
+    assert after["revision"] == previous["revision"] + 1
+    assert [t["id"] for t in after["tasks"]["items"] if t["title"] == command["title"]] == [receipt["task_id"]]

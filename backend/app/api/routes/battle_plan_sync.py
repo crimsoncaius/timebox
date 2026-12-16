@@ -1,6 +1,7 @@
 import asyncio
 import datetime as dt
 import hashlib
+import json
 from contextlib import asynccontextmanager, suppress
 from uuid import UUID
 
@@ -20,8 +21,10 @@ from app.db.scoped_admission import scope_key
 from app.db.session import get_db, get_engine
 from app.models.battle_plan import TaskStatus
 from app.multi_user import interactive_identity, interactive_owner
-from app.schemas.battle_plan import ProjectRead, TaskCreate, TaskListRead, TaskPatch
+from app.schemas.battle_plan import ProjectRead, TaskCreate, TaskListRead, TaskPatch, TaskRead
+from app.schemas.day import DayRead
 from app.schemas.task_type import TaskTypeRead
+from app.services import day_service, planner_sync
 from app.services.accounts import AccessDenied, GoogleIdentity, active_owner, planner_session
 from app.services.battle_plan._shared import _clean_title
 from app.services.battle_plan.projects import list_projects
@@ -113,6 +116,7 @@ class SnapshotRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     revision: int | None = Field(strict=True, ge=0, le=2**63 - 1)
+    window: bool = False
     operations: list[UUID] = Field(max_length=4096)
 
 
@@ -139,12 +143,16 @@ class CommandRequest(BaseModel):
 
 
 class Receipt(BaseModel):
+    result: dict | None = None
     operation_id: UUID
     task_id: int
     revision: int
 
 
 class Snapshot(BaseModel):
+    days: list[DayRead] = []
+    recurring: dict[str, list[TaskRead]] = {}
+    online_blocks: list[int] = []
     revision: int
     writes_enabled: bool
     tasks: TaskListRead | None
@@ -208,9 +216,12 @@ def snapshot(
                 db.execute(flush_revision)
                 revision = advance_clock(db, owner, now)
                 tasks = None
+                recurring = {}
                 if body.revision != revision:
+                    if body.window:
+                        recurring = {str(now.date() + dt.timedelta(days=i)): [] for i in range(-1, 7)}
                     tasks = TaskListRead(
-                        items=read_task_list(db, "active", settings, now),
+                        items=read_task_list(db, "active", settings, now, planning_window=recurring),
                         timezone=settings.app_timezone,
                         server_now_iso=now.isoformat(),
                     )
@@ -220,7 +231,7 @@ def snapshot(
                 if body.operations:
                     rows = db.execute(
                         sa.text("""
-                        SELECT operation_id, task_id, revision
+                        SELECT operation_id, task_id, revision, intent->'result' AS result
                         FROM battle_plan_sync_receipts
                         WHERE account_id = :owner AND operation_id = ANY(CAST(:operations AS uuid[]))
                         ORDER BY revision, operation_id
@@ -228,7 +239,13 @@ def snapshot(
                         {"owner": owner, "operations": [str(operation) for operation in body.operations]},
                     )
                     receipts = [Receipt.model_validate(row._mapping) for row in rows]
+                days, online = day_service.planner_window(
+                    db, [dt.date.fromisoformat(key) for key in recurring], settings
+                )
                 return Snapshot(
+                    days=days,
+                    recurring=recurring,
+                    online_blocks=online,
                     revision=revision,
                     tasks=tasks,
                     projects=projects,
@@ -245,7 +262,7 @@ def snapshot(
 
 @router.post("/commands")
 def command(
-    body: CommandRequest,
+    body: CommandRequest | planner_sync.Action,
     identity: GoogleIdentity = Depends(interactive_identity),
     owner: UUID = Depends(interactive_owner),
     db: Session = Depends(get_db),
@@ -253,6 +270,10 @@ def command(
 ) -> Receipt:
     # Keep replay protection for the account lifetime without retaining old titles.
     payload = body.model_dump_json(exclude={"operation_id"})
+    if isinstance(body, planner_sync.Action):
+        payload = json.dumps(json.loads(payload), sort_keys=True)
+        if "\\u0000" in payload:
+            raise HTTPException(422, "Invalid planner text")
     intent = {"sha256": hashlib.sha256(payload.encode()).hexdigest()}
     params = {"owner": owner, "operation": body.operation_id}
     with db.begin():
@@ -273,31 +294,36 @@ def command(
             params,
         ).one_or_none()
         if saved is not None:
-            if saved.intent != intent:
+            if saved.intent.get("sha256") != intent["sha256"]:
                 raise HTTPException(409, "Operation ID has a different intent")
-            return Receipt.model_validate(saved._mapping)
+            return Receipt.model_validate(dict(saved._mapping, result=saved.intent.get("result")))
 
         settings = reporting_settings(db, defaults)
         capture(db, "manual")
         try:
-            title = _clean_title(body.title)
-            if body.task_id is None:
-                task = create_task(db, TaskCreate(title=body.title), settings, commit=False)
+            if isinstance(body, planner_sync.Action):
+                entity_id, result = planner_sync.apply(db, body, settings, capture_utc_now(), owner)
+                intent["result"] = result
             else:
-                task = db.scalar(task_select(body.task_id, for_update=True))
-                if (
-                    task is None
-                    or task.deleted_at is not None
-                    or task.archived_at is not None
-                    or task.parent_id is not None
-                    or task.recurring_template_id is not None
-                    or task.recurrence_kind is not None
-                    or task.status == TaskStatus.completed
-                    or task.title != body.expected_title
-                ):
-                    raise HTTPException(409, "Task is unavailable or its title changed")
-                if title != task.title:
-                    task = patch_task(db, task.id, TaskPatch(title=body.title), settings, commit=False)
+                title = _clean_title(body.title)
+                if body.task_id is None:
+                    task = create_task(db, TaskCreate(title=body.title), settings, commit=False)
+                else:
+                    task = db.scalar(task_select(body.task_id, for_update=True))
+                    if (
+                        task is None
+                        or task.deleted_at is not None
+                        or task.archived_at is not None
+                        or task.parent_id is not None
+                        or task.recurring_template_id is not None
+                        or task.recurrence_kind is not None
+                        or task.status == TaskStatus.completed
+                        or task.title != body.expected_title
+                    ):
+                        raise HTTPException(409, "Task is unavailable or its title changed")
+                    if title != task.title:
+                        task = patch_task(db, task.id, TaskPatch(title=body.title), settings, commit=False)
+                entity_id = task.id
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
 
@@ -315,9 +341,11 @@ def command(
         """).bindparams(sa.bindparam("intent", type_=JSONB)),
             {
                 **params,
-                "task": task.id,
+                "task": entity_id,
                 "revision": revision,
                 "intent": intent,
             },
         )
-        return Receipt(operation_id=body.operation_id, task_id=task.id, revision=revision)
+        return Receipt(
+            operation_id=body.operation_id, task_id=entity_id, revision=revision, result=intent.get("result")
+        )

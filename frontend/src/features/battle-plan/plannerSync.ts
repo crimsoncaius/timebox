@@ -1,11 +1,15 @@
 import { partitionName } from '../auth/plannerPartition'
-import type { BattleTask, BattleTaskList, Project, TaskType } from '../../lib/api/types'
+import type { BattleTask, DayRead } from '../../lib/api/types'
 import { apiResponse } from '../../lib/api/client'
 import { plannerKey, plannerSession } from '../../lib/plannerSession'
 import type { AccountSession } from '../auth/stagingAuth'
 
-type Receipt = { operation_id: string; revision: number; task_id: number }
+import { applyAction, expectedFields, planningTasks, resolve, type Action, type Snapshot, type Fields } from './plannerActions'
+
+type Receipt = { result?: {ids?: number[]}; operation_id: string; revision: number; task_id: number }
 type Edit = {
+  action?: Action
+  createdIds?: number[]
   operation_id: string
   local: number
   title: string
@@ -14,7 +18,7 @@ type Edit = {
   rejected?: boolean
   receipt?: Receipt
 }
-type Snapshot = { revision: number; tasks: BattleTaskList; projects: Project[]; task_types: TaskType[] }
+
 type State = {
   admissions?: boolean
   snapshot?: Snapshot
@@ -28,25 +32,70 @@ const base = '/sync/battle-plan'
 const paused = 'Local edits are paused. Saved changes will keep syncing.'
 const pending = 'Wait for Battle Plan changes to sync or review them first.'
 
+// Entity IDs overlap across tables. Only order writes which touch the same resource.
+function resources(state: State, edit: Edit) {
+  const action = edit.action && resolve(edit.action,state.ids)
+  const kind = action?.kind ?? 'edit'
+  const keys = new Set<string>()
+  const add = (type: string,id: unknown) => {
+    if (typeof id === 'number') keys.add(type + ':' + (serverId(state,id) ?? id))
+  }
+  const type = kind.startsWith('project_') ? 'project' : kind.startsWith('block_') || kind === 'plan' ? 'block' : 'task'
+  for (const id of edit.createdIds ?? []) add(type,id)
+  add(type,action?.target ?? edit.local)
+  for (const fields of [action?.values,action?.expected]) {
+    if (!fields) continue
+    add('task',fields.parent_id)
+    add('task',fields.task_id)
+    add('project',fields.project_id)
+    for (const id of (fields.ids as number[] ?? [])) add('project',id)
+    for (const p of (fields.placements as Fields[] ?? [])) {
+      add('task',p.task_id)
+      if (p.date) keys.add('day:' + p.date)
+    }
+    if (fields.date) keys.add('day:' + fields.date)
+  }
+  if (action?.date) keys.add('day:' + action.date)
+  return keys
+}
+
+export function rejectChain(state: State, operation: string) {
+  const failed = new Set<number>()
+  const root = state.edits.find(e => e.operation_id === operation && !e.receipt)
+  if (!root) return
+  const touched = resources(state,root)
+  for (const edit of state.edits.slice(state.edits.indexOf(root))) {
+    if (edit.receipt) continue
+    const missing = new Set<number>()
+    if (edit.action) resolve(edit.action,state.ids,missing)
+    if ([...resources(state,edit)].some(k => touched.has(k) && !k.startsWith('day:')) ||
+        [...missing].some(id => failed.has(id))) {
+      edit.rejected = true
+      for (const id of edit.createdIds ?? [edit.local]) if (id < 0) failed.add(id)
+    }
+  }
+}
+
 export function project(state: State) {
   if (!state.snapshot) return
-  const { tasks } = state.snapshot
-  const rows = new Map(tasks.items.map(task => [task.id, task]))
+  if (!state.edits.length) return state.snapshot
+  const view = structuredClone(state.snapshot)
+  const undone = new Set(state.edits.filter(e => !e.rejected && e.action?.kind === 'undo').map(e => e.action!.values.operation))
   for (const edit of state.edits) {
-    if (edit.rejected) continue
+    if (edit.rejected || undone.has(edit.operation_id)) continue
+    if (edit.action?.kind === 'undo' && state.edits.some(e => e.operation_id === edit.action!.values.operation)) continue
     const id = serverId(state, edit.local) ?? edit.local
-    const task = rows.get(id)
-    if (task) rows.set(id, { ...task, title: edit.title })
-    else if (edit.expected_title === null) rows.set(id, {
-      id, title: edit.title, status: 'open', description: '', position: rows.size,
-      ready_to_plan: false, is_blocked: false, parent_id: null, project_id: null,
-      project: null, task_type: null, task_type_id: null, urgency: null, importance: null,
-      deadline_at: null, deadline_date: null, reminder_at: null, reminder_delivered_at: null,
-      reminder_skipped_at: null, archived_at: null, deleted_at: null, overdue: false,
-      created_at: edit.created, updated_at: edit.created, subtasks: [], planned_dates: [],
-    })
+    const action: Action = edit.action ? resolve(edit.action, state.ids) : edit.expected_title === null
+      ? {kind:'create',values:{title:edit.title}} : {kind:'edit',target:id,values:{title:edit.title}}
+    applyAction(view, action, edit.createdIds?.map(n => serverId(state,n) ?? n) ?? [id], edit.created)
   }
-  return { ...state.snapshot, tasks: { ...tasks, items: [...rows.values()] } }
+  for (const task of view.tasks.items) {
+    task.project = view.projects.find(p => p.id === task.project_id) ?? null
+    task.task_type = view.task_types.find(t => t.id === task.task_type_id) ?? null
+  }
+  for (const day of view.days ?? []) for (const block of day.time_blocks)
+    if (block.task_id) block.task = view.tasks.items.find(t => t.id === block.task_id) ?? block.task
+  return view
 }
 
 export function reconcile(state: State, receipts: Receipt[]) {
@@ -55,11 +104,17 @@ export function reconcile(state: State, receipts: Receipt[]) {
     const receipt = byId.get(edit.operation_id) ?? edit.receipt
     if (!receipt) return true
     if (edit.receipt && edit.receipt.revision !== receipt.revision) throw Error('Conflicting sync receipts')
-    const known = serverId(state, edit.local)
+    const known = edit.action ? undefined : serverId(state, edit.local)
     if (!Number.isSafeInteger(receipt.task_id) || !Number.isSafeInteger(receipt.revision) ||
         receipt.revision < 0 || receipt.task_id <= 0 || (known != null && known !== receipt.task_id) ||
-        (known == null && edit.expected_title !== null) || edit.rejected) throw Error('Unexpected sync receipt')
-    if (edit.local < 0) state.ids[edit.local] = receipt.task_id
+        (!edit.action && known == null && edit.expected_title !== null) || edit.rejected) throw Error('Unexpected sync receipt')
+    const ids = receipt.result?.ids ?? [receipt.task_id]
+    const created = edit.createdIds ?? (edit.local < 0 ? [edit.local] : [])
+    if (created.length && created.length !== ids.length) throw Error('Missing planner identities')
+    created.forEach((local,i) => {
+      if (!(ids[i] > 0) || (state.ids[local] && state.ids[local] !== ids[i])) throw Error('Unexpected planner identity')
+      state.ids[local] = ids[i]
+    })
     edit.receipt = receipt
     return receipt.revision > (state.snapshot?.revision ?? -1)
   })
@@ -198,9 +253,60 @@ class PlannerSync {
       await action()
     })
   }
+  async action(action: Action, title: string) {
+    const operation_id = crypto.randomUUID()
+    await this.admit(state => {
+      const view = project(state)!
+      if (action.kind === 'create' || action.kind === 'edit') {
+        const title = action.values.title
+        if (typeof title === 'string' && (!title.trim() || [...title].length > 500 || title.includes('\0')))
+          throw Error('Enter a title of 1 to 500 characters.')
+      }
+      if (!view.days?.length) throw Error('Connect to update the planner before editing.')
+      const count = action.kind === 'plan' ? (action.values.placements as Fields[]).length :
+        ['create','block_create','project_create'].includes(action.kind) ? 1 : 0
+      const createdIds = Array.from({length:count}, () => state.next--)
+      const local = createdIds[0] ?? action.target ?? state.next--
+      const created = new Date().toISOString()
+      const missing = new Set<number>()
+      const resolved = resolve(action, state.ids, missing)
+      for (const n of missing) if (!state.edits.some(e => !e.rejected && (e.createdIds?.includes(n) || e.local === n)))
+        throw Error(pending)
+      applyAction(structuredClone(view), resolved, createdIds, created, true)
+      state.edits.push({local, operation_id, title, created, createdIds, action, expected_title:null})
+    })
+    return operation_id
+  }
+  day(date: string) { return this.view.data?.days?.find(d => d.date === date) }
+  async block(date: string, target: number | undefined, values: Fields | null, fallback: () => Promise<DayRead>) {
+    const data = this.view.data
+    const day = this.day(date)
+    if (!data || !day || (target && data.online_blocks?.includes(target)) ||
+        (values?.date && !this.day(String(values.date))) || values?.start_at || values?.end_at) return fallback()
+    const old = day.time_blocks.find(b => b.id === target)
+    if (target && !old) throw Error('This Planned Block changed. Reopen the Day to review it.')
+    const linked = planningTasks(data,date).flatMap(t=>[t,...(t.session_tasks ?? [])]).find(t => t.id === values?.task_id)
+    if (values?.task_id && !linked && !target) return fallback()
+    const expected = old ? expectedFields(old,['start_minute','end_minute','name','note','task_id','task_type_id']) :
+      linked ? {ready_to_plan:linked.ready_to_plan} : {}
+    await this.action({kind:!target ? 'block_create' : values ? 'block_edit' : 'block_delete',
+      date, target, timezone:day.meta.timezone, expected, values:values ?? {}}, 'Planned Block on ' + date)
+    return this.day(date)!
+  }
   async enqueue(title: string, task?: BattleTask, expected = task?.title) {
     if (import.meta.env.VITE_BATTLE_PLAN_WRITES !== '1') throw Error(paused)
     if (!title.trim() || [...title].length > 500 || title.includes('\0')) throw Error('Enter a title of 1 to 500 characters.')
+    await this.admit(state => {
+        const local = task ? task.id : state.next--
+        if (task && (state.edits.some(e => e.local === local && e.rejected) ||
+            project(state)?.tasks.items.find(row => row.id === (serverId(state, local) ?? local))?.title !== expected))
+          throw Error('The title changed. Reopen the Task to review it.')
+        state.edits.push({ local, operation_id: crypto.randomUUID(), title: title.trim(),
+          expected_title: expected ?? null, created: new Date().toISOString() })
+    })
+  }
+  private async admit(change: (state: State) => void) {
+    if (import.meta.env.VITE_BATTLE_PLAN_WRITES !== '1') throw Error(paused)
     await navigator.locks.request(this.name, async () => {
       const key = plannerKey('timebox.assistant.task-submissions.v1:' + (import.meta.env.VITE_API_BASE_URL ?? '/api'))
       if (JSON.parse(localStorage.getItem(key) ?? '[]').some((r: {resolved: boolean}) => !r.resolved))
@@ -208,12 +314,7 @@ class PlannerSync {
       await this.transaction(state => {
         if (!state.admissions) throw Error(paused)
         if (!state.snapshot || state.edits.length >= 4096) throw Error(pending)
-        const local = task ? Number(Object.keys(state.ids).find(k => state.ids[+k] === task.id) ?? task.id) : state.next--
-        if (task && (state.edits.some(e => e.local === local && e.rejected) ||
-            project(state)?.tasks.items.find(row => row.id === (serverId(state, local) ?? local))?.title !== expected))
-          throw Error('The title changed. Reopen the Task to review it.')
-        state.edits.push({ local, operation_id: crypto.randomUUID(), title: title.trim(),
-          expected_title: expected ?? null, created: new Date().toISOString() })
+        change(state)
       })
     })
     void this.deliver()
@@ -240,7 +341,7 @@ class PlannerSync {
       const revision = force ? null : this.state.snapshot?.revision ?? null
       const operations = this.state.edits.filter(e => !e.receipt && !e.rejected).map(e => e.operation_id)
       const response = await apiResponse(base + '/snapshot', {
-        method: 'POST', body: JSON.stringify({ revision, operations }), signal,
+        method: 'POST', body: JSON.stringify({ revision, operations, window: true }), signal,
       })
       if (response.status === 410 || response.status === 409) {
         if (revision !== null) return void this.refresh(true)
@@ -257,7 +358,7 @@ class PlannerSync {
           throw Error('Refresh requires the new create identity')
         state.admissions = reply.writes_enabled === true
         if (reply.tasks) state.snapshot = { revision: reply.revision, tasks: reply.tasks,
-          projects: reply.projects, task_types: reply.task_types }
+          days: reply.days, recurring: reply.recurring, online_blocks:reply.online_blocks, projects: reply.projects, task_types: reply.task_types }
         if (state.snapshot?.revision !== reply.revision) throw Error()
         reconcile(state, reply.receipts)
       })
@@ -303,11 +404,13 @@ class PlannerSync {
   private async sendQueue() {
     while (!document.hidden && !this.session.signal.aborted) {
       const state = this.state
-      const seen = new Set<number>()
+      const seen = new Set<string>()
       const edit = state.edits.find(e => {
-        if (e.receipt || seen.has(e.local)) return false
-        seen.add(e.local)
-        return !e.rejected && (this.retryAt.get(e.operation_id)?.at ?? 0) <= Date.now()
+        if (e.receipt || e.rejected) return false
+        const keys = resources(state,e)
+        const blocked = [...keys].some(k => seen.has(k))
+        keys.forEach(k => seen.add(k))
+        return !blocked && (this.retryAt.get(e.operation_id)?.at ?? 0) <= Date.now()
       })
       if (!edit) break
       const { operation_id, title, expected_title, local } = edit
@@ -315,13 +418,10 @@ class PlannerSync {
       if (task_id === undefined) throw Error()
       try {
         const response = await apiResponse(base + '/commands', {
-          method: 'POST', body: JSON.stringify({ operation_id, title, expected_title, task_id }),
+          method: 'POST', body: JSON.stringify(edit.action ? {operation_id, ...resolve(edit.action,state.ids)} : { operation_id, title, expected_title, task_id }),
         })
         if (response.status === 409 || response.status === 422) {
-          await this.transaction(s => {
-            if (s.edits.some(e => e.operation_id === operation_id && !e.receipt))
-              for (const e of s.edits) if (e.local === local && !e.receipt) e.rejected = true
-          })
+          await this.transaction(s => rejectChain(s, operation_id))
         } else {
           if (!response.ok) throw Error()
           const receipt: Receipt = await response.json()
