@@ -1,0 +1,51 @@
+# Timebox feature map
+
+Find a user action below, then follow the client and server links to its implementation.
+The last column gives a focused check. The five linked web recipes include setup and saved-state checks.
+For terminology see [CONTEXT.md](CONTEXT.md), for decisions see [ADRs](docs/adr/), and for test environments see [AGENTS.md](AGENTS.md#verification).
+
+Start with [web routes and global controls](frontend/src/App.tsx) or [Android navigation](android/app/src/main/java/com/timebox/android/ui/TimeboxNavHost.kt).
+Web paths are browser routes. Android links point to native screens or services.
+A feature on both platforms can have different controls, permissions and save behavior.
+For external clients, the [MCP tool catalog](plugins/timebox/README.md) lists read and write support separately.
+
+## Tasks and planning
+
+| Feature and actions | Web | Android | Server | What to verify |
+| --- | --- | --- | --- | --- |
+| Battle Plan · organize Projects, Tasks and Subtasks, order, filter, archive, trash and restore | [/battle-plan](frontend/src/features/battle-plan/BattlePlanPage.tsx) | [Battle Plan](android/app/src/main/java/com/timebox/android/ui/battleplan/BattlePlanScreen.kt) | [Tasks and Projects](backend/app/api/routes/battle_plan.py) | [Create a Task in a Project](.agents/skills/verify-timebox/features/battle-plan.md), reopen it and check its status and placement. |
+| Day · navigate dates, schedule Ready to Plan Tasks, move and resize Planned Blocks, edit notes | [/day/:date](frontend/src/features/today/TodayPage.tsx) | [Day](android/app/src/main/java/com/timebox/android/ui/day/DayScreen.kt) | [Days](backend/app/api/routes/days.py) | [Schedule a Task](.agents/skills/verify-timebox/features/day-planning.md) and reload to check its link and interval. |
+| Task Completion · complete linked work and undo the completion | [Task detail](frontend/src/features/battle-plan/TaskDetailPanel.tsx) | [Completion](android/app/src/main/java/com/timebox/android/ui/taskcompletion/) | [Completion rules](backend/app/services/task_completion_service.py) | Check the Task, running activity and future plans before completion and after undo. |
+| Recurring · preview schedules and quotas, choose where occurrences appear, pause, resume or end a series | [/battle-plan?view=recurring](frontend/src/features/battle-plan/RecurringPage.tsx) | [Recurring](android/app/src/main/java/com/timebox/android/ui/battleplan/RecurringScreen.kt) | [Series](backend/app/api/routes/recurring.py) | [Pause and resume a series](.agents/skills/verify-timebox/features/recurring.md) and compare upcoming dates. |
+| Task Types · create hierarchical paths, rename, merge and get recommendations | [/task-types](frontend/src/features/task-types/TaskTypesPage.tsx) | [Types](android/app/src/main/java/com/timebox/android/ui/types/TypesScreen.kt) | [Types](backend/app/api/routes/task_types.py), [recommendations](backend/app/api/routes/task_type_recommendations.py) | [Create a nested path](.agents/skills/verify-timebox/features/task-types.md). For merges, compare the preview with affected records. |
+| Google Calendar · connect, select calendars, import events and move eligible linked events | [Day and Settings](frontend/src/features/calendar/) | [Calendar](android/app/src/main/java/com/timebox/android/ui/calendar/) | [Calendar](backend/app/api/routes/google_calendar.py) | Use [mocked integration tests](backend/tests/test_google_calendar_move.py) to check ownership and failed moves. |
+
+## Recorded time and progress
+
+| Feature and actions | Web | Android | Server | What to verify |
+| --- | --- | --- | --- | --- |
+| Activity Tracking · start, switch, undo, stop and correct Actual Blocks | [Tracking](frontend/src/features/activity/ActivityTracking.tsx) | [Tracking](android/app/src/main/java/com/timebox/android/ui/day/ActivityTracking.kt) | [Activity](backend/app/api/routes/activity.py), [Actual Blocks](backend/app/api/routes/actual_blocks.py) | Switch and undo, then reload Day. Check for gaps, overlaps and duplicate records. |
+| Quick Tracking · interpret a short entry, save it and recover failed submissions | [Command bar](frontend/src/features/activity/CommandBar.tsx) | [Voice and text capture](android/app/src/main/java/com/timebox/android/quicktracking/) | [Quick Tracking](backend/app/services/quick_tracking.py) | Follow [capture and recovery](docs/quick-tracking.md). Retry a failed entry and check it saves once. |
+| Focus and check-ins · focus on current work and respond to inactivity prompts | [Focus](frontend/src/features/activity/FocusMode.tsx), [check-ins](frontend/src/features/activity/BrowserCheckInHost.tsx) | [Focus](android/app/src/main/java/com/timebox/android/ui/focus/), [check-ins](android/app/src/main/java/com/timebox/android/checkin/) | [Check-in rules](backend/app/services/activity_check_in.py) | Check device permissions, dismissal and whether the running activity continues. |
+| Chronicle · browse dates with plans, recorded time or completions and reopen Day | [/history](frontend/src/features/history/HistoryPage.tsx) | [Chronicle](android/app/src/main/java/com/timebox/android/ui/chronicle/ChronicleScreen.kt) | [Chronicle](backend/app/services/chronicle_service.py) | [Open a populated date](.agents/skills/verify-timebox/features/chronicle.md) and match its plan. |
+| Trends · compare recorded time by Task Type and date range | [Chronicle panel](frontend/src/features/history/TrendsPanel.tsx) | [Trends](android/app/src/main/java/com/timebox/android/ui/chronicle/TrendsScreen.kt) | [Trends](backend/app/api/routes/trends.py) | Compare totals with Actual Blocks across a reporting-day boundary. |
+| Habits · track a recurring series or individual Checklist Items and record quota sessions | [/habits](frontend/src/features/habits/HabitsPage.tsx) | [Habits](android/app/src/main/java/com/timebox/android/ui/chronicle/HabitsScreen.kt) | [Habits](backend/app/api/routes/habits.py) | Tick and untick an eligible date, then reload the week and check the count. |
+| Time Goals · set targets, review progress and change future targets | [/time-goals](frontend/src/features/time-goals/TimeGoalsPage.tsx) | [Time Goals](android/app/src/main/java/com/timebox/android/ui/chronicle/TimeGoalsScreen.kt) | [Goals](backend/app/api/routes/time_goals.py) | Edit recorded time and check progress. Confirm the next target starts in the intended period. |
+
+## Assistant and external clients
+
+| Feature and actions | Web | Android | Server | What to verify |
+| --- | --- | --- | --- | --- |
+| Assistant · ask questions, resume conversations and review proposed changes | [/assistant](frontend/src/features/assistant/AssistantHost.tsx) | [Assistant](android/app/src/main/java/com/timebox/android/ui/assistant/AssistantScreen.kt) | [Conversations](backend/app/api/routes/assistant.py), [agent](backend/app/services/assistant_agent.py) | Reopen a [conversation](docs/assistant.md), cancel a proposal and check that nothing changed. Confirm another once and read it back. |
+| Ambient Assistant · enter voice or text from the Android dock and route requests | No native dock | [Ambient control](android/app/src/main/java/com/timebox/android/ui/assistant/AmbientAssistantControl.kt), [voice](android/app/src/main/java/com/timebox/android/CloudVoiceCapture.kt) | [Routing](backend/app/services/assistant_ambient.py), [transcription](backend/app/services/voice_transcription.py) | Check microphone denial and text fallback on device. Test [routing and confirmation](backend/tests/test_quick_tracking_ambient.py) separately. |
+| Change History · inspect changes, review external writes and undo supported actions | [/change-history](frontend/src/features/assistant/ChangeHistory.tsx) | [History](android/app/src/main/java/com/timebox/android/ui/assistant/ChangeHistory.kt) | [Changes](backend/app/api/routes/change_history.py) | Verify actor, affected record and review state after a write and reload. |
+| MCP · connect an external client, authorize planner access and revoke a grant | [Account settings](frontend/src/features/settings/AccountSettings.tsx) | [Settings](android/app/src/main/java/com/timebox/android/ui/settings/) | [OAuth](backend/app/api/routes/mcp_auth.py), [connector](plugins/timebox/server.py) | Run [connector checks](plugins/timebox/README.md#local-verification). Check read-only access, explicit write consent and revocation. |
+
+## Accounts, preferences and sync
+
+| Feature and actions | Web | Android | Server | What to verify |
+| --- | --- | --- | --- | --- |
+| Accounts · sign in, isolate planner data, manage consent and account controls | [Authentication](frontend/src/features/auth/) | [Authentication](android/app/src/main/java/com/timebox/android/auth/) | [Account controls](backend/app/api/routes/account_controls.py), [isolation](backend/app/multi_user.py) | Switch synthetic accounts and check cached data and [privacy controls](docs/account-privacy.md). |
+| Settings · change the shared Reporting Time Zone, appearance and device reminders | [/settings](frontend/src/features/settings/SettingsPage.tsx), [reminders](frontend/src/components/ReminderWatcher.tsx) | [Settings](android/app/src/main/java/com/timebox/android/ui/settings/SettingsScreen.kt), [reminders](android/app/src/main/java/com/timebox/android/reminders/) | [Reporting](backend/app/services/reporting.py) | Check the date on both clients after a zone change. Device reminder choices should stay local. |
+| Activity journal · keep pending tracking edits through interruptions and reconcile on reconnect | [Repository](frontend/src/features/activity/activityRepository.ts) | [Repository](android/app/src/main/java/com/timebox/android/data/ActivityRepository.kt) | [Reconciliation](backend/app/services/activity_reconciliation.py) | Interrupt a save, reconnect and compare the journal with server records. |
+| Local Battle Plan sync · create and rename ordinary Tasks by title after bootstrap | Outside this proof | [Timebox Dev only](android/app/src/main/java/com/timebox/android/data/BattlePlanSync.kt) | [Opt-in Dev sync](backend/scripts/dev_battle_plan_sync.py) | Follow the [restart and lost-reply checks](docs/agents/battle-plan-sync.md). [ADR 0032](docs/adr/0032-local-first-planner-sync.md) describes the broader plan. |

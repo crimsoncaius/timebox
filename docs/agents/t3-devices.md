@@ -3,8 +3,8 @@
 This is the default way to open, install on, launch, and review an Android
 emulator. The app appears in the chat's Device panel. Use
 `scripts/android-emulator.py` (`docs/agents/android-emulators.md`) only for
-instrumentation tests, which need ADB, and as the fallback when the T3 device
-tools fail (see [Device tool errors](#device-tool-errors)).
+instrumentation tests and recovery or release of its own reservations unless
+the user explicitly requests another route. See [Device tool errors](#device-tool-errors).
 
 ## Emulators
 
@@ -97,18 +97,15 @@ leaving the chat does not, and neither does removing its worktree or calling
 
 ## Device tool errors
 
-A device call can fail with a device-hub error or
-`Agent tools did not start within 30000 ms` while T3's device agent restarts;
-`device_list` then shows the agent's `runningVersion: null`. Retry the call once.
-If it fails again, tell the user the T3 error and switch to
-`docs/agents/android-emulators.md` for the rest of the task. Release that
-helper's emulator under its own rules.
+If a device tool or its bound command fails, quote the error and follow its
+advice once. For example, retry once if the device agent is restarting and
+reports `Agent tools did not start within 30000 ms`. If it fails again, report
+the error and stop device work unless the user explicitly requests another
+route. Leave other sessions and their devices alone.
 
-When the failure persists, `~/.t3/userdata/device/agent-device/daemon.log` shows
-`Daemon registration busy`: an older agent-device daemon still holds
-`daemon.lock` (its PID is in `daemon.lock/owner.json`) after losing its
-`daemon.json`, and restarting T3 Code does not stop it. Include this in the
-report; stopping that PID lets T3 start a fresh daemon.
+If `~/.t3/userdata/device/agent-device/daemon.log` shows
+`Daemon registration busy`, include that detail in the report. An older daemon
+may still hold `daemon.lock` after losing `daemon.json`.
 
 ## Launcher filter
 

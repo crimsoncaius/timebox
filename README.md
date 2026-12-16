@@ -130,6 +130,8 @@ The visual source of truth is [DESIGN.md](DESIGN.md). Native Android setup and b
 
 ## Product surfaces
 
+See the [feature map](FEATURES.md) for platform availability, implementation links and verification steps across the product.
+
 - **Day:** Planned and actual lanes, Ready to Plan scheduling, linked completions, notes, and overlap validation.
 - **Chronicle:** Browse dates through Today with plans, recorded activity, or Task Completion.
 - **Battle Plan:** Projects and admin tasks, subtasks, status and priority metadata, deadlines, reminders, manual ordering, archive, and trash.

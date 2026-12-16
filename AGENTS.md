@@ -1,59 +1,42 @@
-## Agent skills
+# Working on Timebox
 
-### Benchmarks
+Timebox has a React web app, a native Kotlin/Compose Android app and an MCP connector. They share a FastAPI backend and Postgres.
 
-Start with [the benchmark catalog](benchmarks/README.md). Register new suites there and update their entries when commands, datasets or reports move. Check whether a run uses paid providers before launching it.
+## Before changing behavior
 
-To inspect agent traces, run `uv run --locked python -m scripts.playground` from `backend/` and open http://127.0.0.1:8765.
+- Find the user action in the [feature map](FEATURES.md). For shared behavior, check which web, Android, Assistant and MCP callers depend on the same API, persisted data or side effects.
+- Use [CONTEXT.md](CONTEXT.md) for domain terms and read the relevant [architecture decisions](docs/adr/). See [domain conventions](docs/agents/domain.md) and follow [DESIGN.md](DESIGN.md) for UI changes.
+- Track issues and specs in GitHub Issues using `gh`. See [issue workflow](docs/agents/issue-tracker.md) and [triage labels](docs/agents/triage-labels.md).
+- Never use email or calendar tools. Never delete or share Google Drive files.
 
-### Issue tracker
+## Verification
 
-Issues and specs are tracked in GitHub Issues using the `gh` CLI. See `docs/agents/issue-tracker.md`.
+Choose checks for the changed behavior and affected clients. Run commands from the named directory. See [test setup](README.md#tests) for prerequisites.
 
-### Triage labels
+| Area | Where to start |
+| --- | --- |
+| Web | In `frontend/`, run `npm test`, `npm run lint` and `npm run build`. Use `npm run e2e` for browser journeys with SQLite. For isolated Postgres checks, follow [Verify Timebox](.agents/skills/verify-timebox/SKILL.md) and check the saved result through the API. |
+| Backend | In `backend/`, run `uv run --extra dev --extra eval python -m pytest`. Append a test path for a focused run. Check affected clients when a contract changes. |
+| Android | In `android/`, run `./gradlew testDevUnitTest assembleDev` for Dev or `./gradlew testDebugUnitTest assembleDebug` for the ordinary app. Verify the affected flow on the assigned device. |
+| MCP | Follow [connector and authorization tests](plugins/timebox/README.md#local-verification). Check both read-only and write access when permissions change. |
+| Assistant | Start with relevant [backend tests](backend/tests/) and client tests. To inspect traces, run `uv run --locked python -m scripts.playground` from `backend/` and open http://127.0.0.1:8765. |
 
-State, type, and scope labels are defined in `docs/agents/triage-labels.md`.
+Before running a benchmark, check the [catalog](benchmarks/README.md) for paid providers. Register new suites there and update entries when commands, datasets or reports move.
 
-### Autonomous mode
+## Android devices and builds
 
-The runner starts each autonomous agent as a T3 Code thread. When `TIMEBOX_AGENT_MODE=autonomous` is set or the runner's prompt says you are in autonomous mode, follow `docs/agents/autonomous.md`, even if the environment variable is unset; it replaces the review and merge sections below. The Grok bots' side of the pipeline is `docs/agents/grokbot-intake.md` and `docs/agents/grokbot-review.md`.
+- Follow the [T3 device workflow](docs/agents/t3-devices.md). Default to the Pixel 9 emulator with the highest installed Android API level. Other emulators and physical devices require explicit user assignment.
+- If a device tool or its command fails, quote the error and follow its advice once. If it fails again, report it and stop device work unless the user explicitly requests another route. Use the [ADB helper](docs/agents/android-emulators.md) for instrumentation tests and recovery or release of devices it reserved.
+- Default to [Timebox Dev](android/README.md#local-accounts-without-google-353) with synthetic data. Use Alice for routine checks, Bob for account isolation and New User for an empty planner. Check who owns a running Dev server before restarting it. Restarting discards its database and sessions.
+- Use Timebox Review for Google OAuth and callbacks, and the ordinary app for single-user behavior or features unavailable in Dev. Follow [APK distribution](docs/agents/apk-distribution.md) when building or uploading an APK. Never distribute Dev.
+- The [instrumentation baseline](docs/agents/android-instrumentation-baseline.md) records past failures and flakes. Check its revision and follow-ups. Reproduce uncertain failures on the base revision before calling them pre-existing.
 
-### Tool restrictions
+## Review and merge
 
-Agents never use email or calendar tools, and never delete or share Google Drive files.
+1. After a fix, launch or relaunch each affected application from the updated working tree. Confirm the running instance reflects the change and leave it ready for review. Use [local launch instructions](README.md#run-locally) for web and API, and the T3 workflow for Android.
+2. Leave changes on their branch. Report the review URL or device serial, checks run and any gaps. Create a PR, including a draft, only on explicit request. Wait for explicit instructions to merge into `master`. An implementation or merge request alone never authorizes creating a PR.
+3. When the user finishes reviewing or the requested merge succeeds, [stop the review emulator and confirm shutdown](docs/agents/t3-devices.md#lifecycle) before removing the worktree. Only stop devices this chat opened. For a helper reservation, follow the helper's release instructions.
 
-### Domain docs
+## Keeping the map current
 
-This repo uses the single-context domain-doc layout. See `docs/agents/domain.md`.
-
-### Review launches
-
-After fixing an issue, launch or relaunch the affected application from the updated working tree and leave it running in a reviewable state. The fix is not complete until the launched instance reflects the change.
-
-### Review and merge workflow
-
-After implementation and validation, leave the changes on their branch with the application running for user review, then wait for the user's explicit instruction to merge into `master`. Create a pull request only when the user explicitly requests one, including draft pull requests. An instruction to implement or merge does not authorize creating a pull request.
-
-When the user finishes reviewing, or after their requested merge into `master` succeeds, stop the review's Android emulator and confirm it stopped, following the doc that opened it (below). Do this before the merged worktree is removed; nothing stops the emulator afterwards.
-
-### Android emulator ownership
-
-For Android testing and review in T3 Code, default to the Pixel 9 emulator with the highest installed Android API level. Follow `docs/agents/t3-devices.md` to select, open, install on, and launch it. Other emulators and physical devices require explicit user assignment.
-
-Use the ADB helper in `docs/agents/android-emulators.md` only for instrumentation tests, when the T3 device tools fail, and to recover or release a device the helper reserved.
-
-### Local Android planner development
-
-Default to [Timebox Dev](android/README.md#local-accounts-without-google-353) on the assigned emulator. Use Alice for routine planner checks, Bob to check account isolation, and New User for an empty planner on first sign-in. Use synthetic data only. Check who owns a running Dev server before restarting it: a restart discards the database and sessions.
-
-Use Timebox Review for Google OAuth and callback checks, and the ordinary app for single-user behavior or features unavailable in Dev. Never distribute the Dev APK.
-
-### Android instrumentation baseline
-
-The instrumentation suite does not pass. `docs/agents/android-instrumentation-baseline.md`
-records which cases already fail on `master` and which are flaky, so a run can be read
-against a known baseline rather than treated as a regression.
-
-### APK distribution
-
-When building or uploading an APK, for daily use or for testing, follow `docs/agents/apk-distribution.md`.
+When adding, removing or materially changing a capability, update [FEATURES.md](FEATURES.md) in the same change. Keep platform limits, implementation links and verification steps accurate. Update linked recipes when a workflow changes.
