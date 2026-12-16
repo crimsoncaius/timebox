@@ -242,6 +242,25 @@ class BattlePlanRecovery : BattlePlanHarness() {
 
 class BattlePlanBenchmark : BattlePlanHarness() {
     @Test
+    fun coldDay() {
+        val intent = Intent(runner.targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val start = SystemClock.elapsedRealtimeNanos()
+        val activity = runner.startActivitySync(intent)
+        try {
+            var sawSignIn = false
+            val ready = await {
+                if (any { it.matches("Open your day") }) sawSignIn = true
+                button("Plan") != null
+            }
+            runner.sendStatus(0, Bundle().apply {
+                putString("stream", "day us=${(ready - start) / 1_000} signIn=$sawSignIn\n")
+            })
+        } finally {
+            runner.runOnMainSync { activity.finish() }
+        }
+    }
+
+    @Test
     fun cold() = planner { _, _ -> }
 
     @Test

@@ -133,7 +133,7 @@ client() { backend/.venv/bin/python scripts/review-battle-plan.py "$@"; }
 bench() {
   local spec=$1
   local suite=BattlePlanRecovery
-  case "$spec" in cold|propagation|admittedPlanner) suite=BattlePlanBenchmark ;; esac
+  case "$spec" in cold|coldDay|propagation|admittedPlanner) suite=BattlePlanBenchmark ;; esac
   shift
   adb -s "$SERIAL" shell am instrument -w -e class "com.timebox.android.$suite#$spec" "$@" \
     com.timebox.android.issue353.dev.test/androidx.test.runner.AndroidJUnitRunner
