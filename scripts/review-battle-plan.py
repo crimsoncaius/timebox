@@ -79,7 +79,7 @@ def measure(name, request, count=50):
     )
 
 
-def benchmark(client, candidate):
+def benchmark(client, candidate, *, window=False):
     tasks = client.get(ACTIVE).raise_for_status().json()["items"]
     print(
         json.dumps(
@@ -92,16 +92,19 @@ def benchmark(client, candidate):
     )
     if candidate:
         snapshot = (
-            client.post(SNAPSHOT, json={"revision": None, "operations": []})
+            client.post(SNAPSHOT, json={"revision": None, "operations": [], "window": window})
             .raise_for_status()
             .json()
         )
         assert snapshot["tasks"]["items"] == tasks
+        if window:
+            assert len(snapshot["days"]) == 8
+            print(json.dumps({"days": len(snapshot["days"]), "blocks": sum(len(day["time_blocks"]) for day in snapshot["days"])}))
         for revision in (None, snapshot["revision"]):
 
             def pull(checkpoint=revision):
                 response = client.post(
-                    SNAPSHOT, json={"revision": checkpoint, "operations": []}
+                    SNAPSHOT, json={"revision": checkpoint, "operations": [], "window": window}
                 )
                 assert (response.raise_for_status().json()["tasks"] is None) == (
                     checkpoint is not None
@@ -243,6 +246,7 @@ def main():
             "summarize",
             "baseline",
             "candidate",
+            "window",
             "replay",
             "list",
             "rename",
@@ -279,8 +283,8 @@ def main():
             args.profile,
         )
     ) as client:
-        if args.action in ("baseline", "candidate"):
-            benchmark(client, args.action == "candidate")
+        if args.action in ("baseline", "candidate", "window"):
+            benchmark(client, args.action != "baseline", window=args.action == "window")
         elif args.action == "replay":
             replay(client)
         elif args.action == "list":

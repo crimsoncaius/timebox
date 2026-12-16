@@ -461,7 +461,9 @@ private fun DayPage(
     androidx.compose.runtime.LaunchedEffect(placementFailure) {
         if (placementFailure != null) { delay(4_000); placementFailure = null }
     }
-    Column(Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxSize().then(
+        if (active && page.day != null) Modifier.testTag("loaded-day-$date") else Modifier
+    )) {
         val day = page.day
         // A Day that never loaded draws no lanes, so it cannot pass for an empty one.
         if (day != null) Row(

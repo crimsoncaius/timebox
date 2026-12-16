@@ -4,6 +4,7 @@ import android.content.Intent
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.Choreographer
+import android.view.MotionEvent
 import android.view.inspector.WindowInspector
 import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.SemanticsActions
@@ -325,6 +326,99 @@ class BattlePlanRecovery : BattlePlanHarness() {
 class BattlePlanBenchmark : BattlePlanHarness() {
     @Test
     fun cold() = planner { _, _ -> }
+
+    @Test
+    fun idle() = planner { _, _ ->
+        // Allow startup refreshes to settle, then bracket the proxy trace.
+        SystemClock.sleep(3_000)
+        val start = System.currentTimeMillis()
+        SystemClock.sleep(15_000)
+        val end = System.currentTimeMillis()
+        runner.sendStatus(0, Bundle().apply { putString("stream", "idleMs=$start,$end\n") })
+        await { button("Draft weekly plan") != null }
+    }
+
+    @Test
+    fun swipe() = planner { _, _ ->
+        action("Day")
+        val today = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Singapore"))
+        fun List<SemanticsNode>.loaded(date: java.time.LocalDate) =
+            any { it.config.getOrNull(SemanticsProperties.TestTag) == "loaded-day-$date" }
+        await { loaded(today) }
+        SystemClock.sleep(500)
+        lateinit var pager: androidx.compose.ui.geometry.Rect
+        runner.runOnMainSync {
+            pager = nodes().first { it.config.getOrNull(SemanticsProperties.TestTag) == "day-pager" }.boundsInWindow
+        }
+        repeat(samples) { index ->
+            val forward = index % 2 == 0
+            val target = if (forward) today.plusDays(1) else today
+            val down = SystemClock.uptimeMillis()
+            fun touch(action: Int, fraction: Float) {
+                val x = pager.left + pager.width * if (forward) 0.85f - fraction * 0.7f else 0.15f + fraction * 0.7f
+                val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x, pager.center.y, 0)
+                event.source = android.view.InputDevice.SOURCE_TOUCHSCREEN
+                try {
+                    runner.sendPointerSync(event)
+                } finally {
+                    event.recycle()
+                }
+            }
+            touch(MotionEvent.ACTION_DOWN, 0f)
+            for (step in 1..8) {
+                SystemClock.sleep(16)
+                touch(MotionEvent.ACTION_MOVE, step / 8f)
+            }
+            val released = SystemClock.elapsedRealtimeNanos()
+            touch(MotionEvent.ACTION_UP, 1f)
+            // The date heading changes on release before the spring settles.
+            measure("swipe", released) { loaded(target) && button("Day view options") != null }
+        }
+    }
+
+    @Test
+    fun daySwitch() = planner { _, _ ->
+        action("Day")
+        await { button("Day view options") != null }
+        val formatter = java.time.format.DateTimeFormatter.ofPattern("EEEE, MMMM d, uuuu", java.util.Locale.ENGLISH)
+        val today = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Singapore"))
+        val next = if (today.dayOfWeek == java.time.DayOfWeek.SUNDAY) today.minusDays(1) else today.plusDays(1)
+        repeat(samples) {
+            val label = (if (it % 2 == 0) next else today).format(formatter)
+            measure("daySwitch", action(label)) {
+                any { it.matches("Selected date, $label") } && button("Day view options") != null
+            }
+        }
+    }
+
+    @Test
+    fun dayResize() = planner { activity, _ ->
+        val account = checkNotNull((activity.application as TimeboxApplication).accountPlanner.value)
+        val sync = checkNotNull(account.battlePlanSync)
+        await { sync.view.value.days.isNotEmpty() }
+        val key = sync.view.value.days.keys.sorted()[4]
+        val date = java.time.LocalDate.parse(key)
+        val blocks = sync.view.value.days.getValue(key).timeBlocks
+        val start = (420..1320 step 60).first { minute ->
+            blocks.none { it.startMinute < minute + 40 && it.endMinute > minute }
+        }
+        runBlocking {
+            account.repository.createBlock(date, Lane.Planned, null, start, start + 30, null, null).getOrThrow()
+            fun currentId() = sync.view.value.days.getValue(key).timeBlocks.single { it.startMinute == start && it.lane == "planned" }.id
+            try {
+                repeat(samples) {
+                    val end = start + if (it % 2 == 0) 35 else 30
+                    val before = SystemClock.elapsedRealtimeNanos()
+                    account.repository.patchBlock(date, currentId(), endMinute = end).getOrThrow()
+                    measure("resizeProjection", before) {
+                        sync.view.value.days.getValue(key).timeBlocks.any { it.startMinute == start && it.endMinute == end }
+                    }
+                }
+            } finally {
+                account.repository.deleteBlock(date, currentId()).getOrThrow()
+            }
+        }
+    }
 
     @Test
     fun propagation() = planner { activity, intent ->

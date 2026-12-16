@@ -37,11 +37,81 @@ Run `node scripts/verify-planner-window.mjs` with a healthy proxy. It creates a 
 
 For Android, use the harness below on Alice with a fresh fixture and unique titles. Run `client paused`, then `bench planning -e title Summit`. Restore `client healthy` and run `bench planning -e title Summit -e verify true -e settle true` in a new process. Repeat with `bench multiDay -e title Alpine` and its verification invocation. Use `-e minute 885` on both invocations to choose a different empty slot. Always restore the proxy to healthy. The harness exercises repository and store methods on the device. Check the rendered Day and Task Detail separately.
 
+### Expanded planner measurements
+
+December 16, 2026, synthetic accounts only. **Keep the rollout on hold.** Chromium met the local targets in these runs. Android improved Task Detail and saves over the online client but missed several p95 targets and used more bytes during active editing. Investigate frame costs, full snapshots on resume, duplicate refreshes after writes and large projections before enabling real accounts.
+
+Each cell shows nearest-rank p50 / p95 in milliseconds. A dash means unmeasured. Each measured cell has 50 samples except Android input and save and Chromium filtering, detail, input, save and date changes, which have 100. Each device used the same account across its builds. These are individual local runs with concurrent development workloads on the host. Timing differences between profiles are descriptive. Client timings used the expanded planner server before the Day lock changes were reloaded. The race tests used the updated server code. The final review reran the three browser journeys against the relaunched API and confirmed the two concurrent Tasks on Android. Use release builds on physical devices before treating these as production estimates.
+
+**Chromium 147.0.7727.15**, headless at 1440 × 900, Vite multi-user builds, 18 active Tasks. The online build used both planner flags off. The candidate used both on. The Dev account signed in before fault injection. The test delays sync replies by three seconds or returns 503 for sync. Auth and other services stay available. A date counts only when the loaded planner date matches the route and the timeline is present. Frame checks follow dispatched DOM events, with a second animation frame for rendering. Resume measures CDP unfreeze to a retained heading. Reload uses a new document in the same browser, measured both from navigation and from the session response.
+
+| Interaction | Online healthy | Sync healthy | Sync delayed | Sync paused |
+| --- | ---: | ---: | ---: | ---: |
+| Input | 15.7 / 16.5 | 15.2 / 16.3 | 15.5 / 16.4 | 14.9 / 16.4 |
+| Task Detail | 16.3 / 35.0 | 15.9 / 36.1 | 15.6 / 31.7 | 15.7 / 35.4 |
+| Save to editable title | 108.3 / 165.3 | 24.0 / 66.4 | 23.9 / 65.1 | 24.3 / 76.5 |
+| Filter | 14.1 / 27.6 | 13.6 / 19.0 | 13.5 / 26.6 | 13.3 / 27.9 |
+| Open Day | 124.5 / 179.5 | 17.2 / 25.4 | 16.7 / 38.6 | 17.1 / 23.1 |
+| Change date | 198.1 / 286.6 | 14.3 / 21.9 | 14.7 / 27.3 | 14.1 / 18.1 |
+| Return to Battle Plan | 218.5 / 321.7 | 16.9 / 20.4 | 16.7 / 34.6 | 16.9 / 24.5 |
+| Resize to local projection | — | 6.2 / 7.3 | 6.0 / 19.7 | 11.7 / 13.3 |
+| Resume | 5.6 / 8.2 | 2.0 / 10.8 | 1.6 / 5.8 | 1.9 / 8.8 |
+| Reload including auth | 535.7 / 595.9 | 480.7 / 584.4 | 475.0 / 562.8 | 459.3 / 553.3 |
+| After admission | 463.8 / 536.9 | 378.1 / 384.3 | 376.8 / 381.2 | 373.8 / 378.8 |
+| Foreground propagation | — | 146.1 / 195.6 | — | — |
+
+Before the Day link fix, opening Day in the healthy candidate took 17.3 / 375.2 ms. A remounted navigation rail sometimes linked to the home redirect until health replied. The rail now reads the synchronized reporting zone immediately. In an exploratory online run, a remote title did not appear within 16 seconds. The online column omits propagation. Completed web runs had no script or page errors. The paused profile deliberately returned errors and the final API and queue checks passed.
+
+**Pixel 9 API 37 emulator**, Dev debug builds with the benchmark source set, 16 active Tasks on Alice for the interaction loops. The online build used `battlePlanSync=false`. The candidate used `battlePlanSync=true`. The proxy faults planner snapshots, commands, Tasks, Projects and Task Types. Backgrounding can cancel a delayed reply before it arrives. The harness checks Compose semantics on frame callbacks. Cold samples start fresh instrumentation processes, then open Battle Plan after account admission. Resume uses the existing task. Date selection measures a selected date and available Day controls. The separate Android swipe check sends a touchscreen drag through instrumentation. It measures release to the active loaded destination page, including the settling animation. The title alone can change before input is available. The first experimental gesture dispatch timed out without moving the page. The final harness used touchscreen events within the measured pager bounds. Resize measures publication from the repository or store, excluding drag gestures and painting. Propagation starts before an independent API PATCH and includes its round trip.
+
+| Interaction | Online healthy | Sync healthy | Sync delayed | Sync paused |
+| --- | ---: | ---: | ---: | ---: |
+| Input | 17.9 / 86.0 | 38.8 / 70.4 | 38.1 / 71.7 | 37.1 / 87.1 |
+| Task Detail | 505.2 / 693.6 | 72.0 / 110.4 | 70.8 / 99.8 | 87.0 / 118.0 |
+| Save to editable title | 323.0 / 647.4 | 61.1 / 113.0 | 66.5 / 125.3 | 75.3 / 167.1 |
+| Filter | 61.6 / 98.3 | 46.6 / 77.2 | 59.4 / 103.8 | 51.0 / 84.8 |
+| Return to Battle Plan | 112.5 / 162.9 | 66.1 / 114.0 | 68.5 / 100.3 | 96.6 / 139.8 |
+| Change date | 24.4 / 46.4 | 31.2 / 49.4 | 32.2 / 62.1 | 34.0 / 60.5 |
+| Swipe to settled Day | 627.3 / 659.9 | 631.2 / 652.8 | 632.2 / 651.2 | 631.9 / 660.4 |
+| Resize to local projection | — | 38.4 / 65.9 | 33.5 / 49.7 | 50.5 / 78.4 |
+| Resume | 56.7 / 86.9 | 43.4 / 68.1 | 37.2 / 67.8 | 52.1 / 102.9 |
+| Cold including auth | 1648.6 / 1928.5 | 2042.2 / 2514.4 | 1708.9 / 2062.6 | 1739.8 / 1952.0 |
+| After admission | 414.5 / 522.3 | 265.0 / 613.7 | 259.1 / 549.2 | 249.1 / 503.7 |
+| Foreground propagation | — | 127.6 / 165.3 | — | — |
+
+The 100 ms Day target is missed even with sync paused. The Android pager waits for a spring to finish before committing navigation. Profile this separately from data loading. No artificial reduction in animation time was used. The proposed input, save, return navigation and cold restore budgets also failed on Android in all three profiles. Task Detail missed in healthy and paused runs. Filter missed with delayed replies. Resume and healthy propagation met their targets.
+
+**Traffic.** Counts include other application API traffic. Browser figures count observed responses and readable response body bytes. Proxy figures count logged requests and response payload bytes, excluding headers and transport overhead. The active window covers the 50 interaction loops and excludes subsequent drain, separate resize and propagation runs. The candidate can defer work until after this window. Idle was 15 seconds. Long polls can straddle the measurement boundaries.
+
+| Client | Idle count / bytes | Active count / bytes |
+| --- | ---: | ---: |
+| Chromium online | 1 / 808 | 2,503 / 7,760,024 |
+| Chromium sync | 3 / 1,062 | 511 / 221,740 |
+| Android online | 0 / 0 | 748 / 2,345,150 |
+| Android sync | 3 / 1,215 | 670 / 5,251,406 |
+
+The Android healthy loop logged 251 snapshot responses for 100 saves plus 50 resumes. Only one snapshot appeared during idle. The delay trace had 144 responses held at least three seconds. The paused loop logged 225 blocked requests. The Android queue drained under healthy service after each fault. A separate API run on an 18-Task, 11-block fixture measured 114.2 / 202.3 ms for a 34,716-byte window and 32.9 / 98.7 ms for a 1,205-byte unchanged response. Both had 50 successful requests. With 500 Tasks and 1,000 Subtasks on disposable Postgres, 50 in-process API requests per case measured 122.8 / 216.1 ms for 825,134 bytes and 19.3 / 49.1 ms for 252 bytes unchanged. Larger accounts still need client rendering and storage tests.
+
+**Concurrency.** The new Postgres races reproduced a first-insert unique violation and simultaneous successful overlapping moves. Five full repetitions passed after fixing the lock order and refreshing loaded intervals. The suite checks a stale delete against resize, simultaneous ready-task placement, opposite-order sessions, legacy writes, duplicate receipts and field conflicts. In-flight revocation tests cover both sides of admission. Two independent ASGI lifespans verified receipt replay, interrupted LISTEN, missed revision repair and a new wake after reconnect. A command already admitted committed exactly once before revocation, while a command paused before admission left no effect or receipt. The worker test only exercises listener loss on one database. Database failover, restore and a real multi-host rollout remain open.
+
+**Reproduction.** Run `node scripts/verify-planner-concurrency.mjs` against the healthy review on 15179. It checks navigation with health unavailable, simultaneous tab writes, stale rejection and independent progress past a retried create. From backend use `TIMEBOX_PLANNER_PERF=1 TIMEBOX_BATTLE_PLAN_POSTGRES=1 uv run --extra dev --extra eval python -m pytest -q -s tests/test_dev_battle_plan_sync.py`. The listener test disconnects only its own disposable worker.
+
+For web, start two additional Vite instances as above pointing directly to the disposable API on 18055. Set the Vite and Supabase origin ports to 15180 with both flags zero and 15181 with both flags one. Use a fresh synthetic Bob account. From the root run these commands sequentially.
+
+```sh
+node scripts/benchmark-planner-sync.mjs baseline healthy
+node scripts/benchmark-planner-sync.mjs candidate healthy
+node scripts/benchmark-planner-sync.mjs candidate delay
+node scripts/benchmark-planner-sync.mjs candidate paused
+```
+
+The harness seeds Bob to 18 Tasks and saves raw samples under `artifacts/planner-perf/`. Use the device commands below for Android. Also run `client window`, `bench idle`, `bench daySwitch`, `bench swipe` and, on the candidate, `bench dayResize`. Use the idle timestamps against the proxy trace. Restore healthy and drain before switching builds. Retain only synthetic evidence.
+
 ### Evidence and release gates
 
 - The expanded Postgres suite checks duplicate delivery, stale edits and ordering, disjoint edits, wrong zone, isolation, invalid overlapping sessions, atomic two-day placement and completion Undo. On a synthetic account with 43 active Tasks and 40 Subtasks, the eight-day response was 64,328 bytes and 45 SQL statements. The earlier Task-only response was 59,999 bytes and 28 statements. An unchanged checkpoint returned 485 bytes and 18 statements. This is the initial window choice pending larger accounts and usage measurements.
 - Chromium verified offline Task details, checked Subtask, Project assignment, Ready to Plan placement, reload, dropped reply, completion and Undo. Pixel 9 API 37 verified a dependent chain with a resized block and a two-date session with completion and Undo through separate app processes. The web-created block appeared on the Android Day timeline. These checks use synthetic accounts.
-- The following latency figures are historical measurements on the title-only build. Remeasure after expanding the projection.
+- The following latency figures are historical measurements on the title-only build. See the expanded measurements above for the current candidate.
 - Passed on disposable Postgres and Pixel 9 API 37. A create and two renames survived restart before send and after a lost create reply. The delayed chain reconciled once. With three-second replies the two rename saves took 88.6 and 68.1 ms and creation took 176.5 ms. A queued chain drained under an APK with admissions disabled and a new edit was refused. The migration check recovered a queued record with 2.5 MB of snapshot data, updated the queue, reopened and erased it. Alice → Bob → Alice stayed isolated.
 - Fifty ordinary API edits to an open Android client measured 83.7 ms median and 99.7 ms p95 from before PATCH to a usable title. This is a loopback propagation measurement. The small delayed sample is not a percentile series. Historical interaction figures below describe earlier builds.
 - Chromium passed two-tab create and rename, reload with three queued edits through a v1-to-v2 upgrade, failed local storage with draft retained, lost reply, independent API edit, stale rename with explicit discard, isolation and forced revocation. An Android-created Task was renamed on web and then Android, with the other foreground client updating both times. No production or real identity data was used.
@@ -53,7 +123,7 @@ For Android, use the harness below on Alice with a fresh fixture and unique titl
 3. Enable `TIMEBOX_BATTLE_PLAN_SYNC=1` on the account API first. Keep `TIMEBOX_BATTLE_PLAN_WRITES=0`. Hosted startup validates policies and triggers. Enable `VITE_BATTLE_PLAN_SYNC=1` on a multi-user web build or `-PaccountBattlePlanSync=true` on a configured account APK. Exercise reads and existing clients with synthetic data before admitting writes. Drain mode refuses new covered edits. It is unsuitable for a general release.
 4. After approval, qualify one client at a time in an owner-only deployment. Local writes require the server setting `TIMEBOX_BATTLE_PLAN_WRITES=1` plus `VITE_BATTLE_PLAN_WRITES=1` or `-PbattlePlanWrites=true`. Monitor latency, receipt growth, queue age, conflicts, retry rates, database load, background activity and battery without logging planner content. Stop admissions on isolation, duplicate effects, data loss or latency regressions.
 5. **Rollback rehearsal.** Turn off server write admissions first and deploy drain-only clients. An offline client learns the switch on its next snapshot. Keep sync routes, migration, triggers, mappings and receipts intact. Check every participating device for pending and rejected changes. Resolve uncertainty by receipt or identical replay. Never downgrade a queued client to a file-only or online-only build. Return to legacy clients only after all participating stores drain and server state is verified.
-6. **Still open.** Agree erasure and recovery policy, test real OAuth, cross-worker failover, backup restore, long-offline clients, large accounts, mapping retention, storage exhaustion and physical-device budgets. Qualify all Assistant, MCP and tracking overlaps. Exercise both directions on long-lived clients, all readiness and completion race cases, daylight-saving transitions, midnight while offline, large overlapping plans and upgrade rollback with active queues. History and the other #368 surfaces remain outside the local working set. Rerun the full performance matrix and release tests before widening scope.
+6. **Still open.** Agree erasure and recovery policy, test real OAuth, multi-host failover, backup restore, long-offline clients, large accounts on both clients, mapping retention, storage exhaustion and physical-device budgets. Qualify all Assistant, MCP and tracking overlaps. Exercise both directions on long-lived clients, all readiness and completion race cases, daylight-saving transitions, midnight while offline, large overlapping plans and upgrade rollback with active queues. History and the other #368 surfaces remain outside the local working set. Rerun the full performance matrix and release tests before widening scope.
 
 ---
 
@@ -192,7 +262,7 @@ client() { backend/.venv/bin/python scripts/review-battle-plan.py "$@"; }
 bench() {
   local spec=$1
   local suite=BattlePlanRecovery
-  case "$spec" in cold|propagation|admittedPlanner) suite=BattlePlanBenchmark ;; esac
+  case "$spec" in cold|propagation|admittedPlanner|daySwitch|dayResize|idle|swipe) suite=BattlePlanBenchmark ;; esac
   shift
   adb -s "$SERIAL" shell am instrument -w -e class "com.timebox.android.$suite#$spec" "$@" \
     com.timebox.android.issue353.dev.test/androidx.test.runner.AndroidJUnitRunner

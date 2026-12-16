@@ -515,3 +515,356 @@ def test_window_upgrade_keeps_prior_receipts_and_invalidates_checkpoints(api, sy
     after = snapshot(api, headers, previous["revision"]).json()
     assert after["revision"] == previous["revision"] + 1
     assert [t["id"] for t in after["tasks"]["items"] if t["title"] == command["title"]] == [receipt["task_id"]]
+
+
+def test_concurrent_planner_writers(api):
+    """Race HTTP transactions through separate connections, including legacy writes."""
+    from functools import partial
+    from threading import Barrier
+
+    headers, _ = account(api, "alice")
+    first = snapshot(api, headers).json()
+    task = first["tasks"]["items"][0]
+    target = task["id"]
+
+    def action(kind, values, **kwargs):
+        return dict(operation_id=str(uuid4()), kind=kind, values=values, **kwargs)
+
+    def send(body):
+        return api.post(COMMANDS, headers=headers, json=body)
+
+    def race(*writers):
+        start = Barrier(len(writers))
+
+        def run(writer):
+            start.wait(timeout=5)
+            return writer()
+
+        with ThreadPoolExecutor(max_workers=len(writers)) as pool:
+            replies = [pool.submit(run, writer) for writer in writers]
+            return [f.result(timeout=15) for f in replies]
+
+    def edit(field, value):
+        return action("edit", {field: value}, expected={field: task[field]}, target=target)
+
+    replies = race(
+        lambda: send(edit("description", "parallel")),
+        lambda: send(edit("title", "A")),
+        lambda: send(edit("title", "B")),
+    )
+    assert replies[0].status_code == 200
+    assert sorted(r.status_code for r in replies[1:]) == [200, 409]
+    saved = read_task(snapshot(api, headers).json(), target)
+    assert saved["description"] == "parallel" and saved["title"] in {"A", "B"}
+
+    zone = first["tasks"]["timezone"]
+    day = today_in_tz(zone) + dt.timedelta(days=4)
+
+    def create(date, start):
+        return action(
+            "block_create", dict(start_minute=start, end_minute=start + 30), date=str(date), timezone=zone
+        )
+
+    same = create(day, 300)
+    duplicates = race(*[lambda: send(same) for _ in range(4)])
+    assert all(r.status_code == 200 and r.json() == duplicates[0].json() for r in duplicates)
+    block_id = duplicates[0].json()["task_id"]
+
+    def blocks(date):
+        return api.get(f"/days/{date}", headers=headers).raise_for_status().json()["time_blocks"]
+
+    assert [b["id"] for b in blocks(day)] == [block_id]
+    old = blocks(day)[0]
+    base = {k: old[k] for k in ("task_type_id", "task_id", "name", "note", "start_minute", "end_minute")}
+
+    def resize(end):
+        return send(
+            action(
+                "block_edit",
+                {"end_minute": end},
+                target=block_id,
+                date=str(day),
+                timezone=zone,
+                expected=base,
+            )
+        )
+
+    replies = race(lambda: resize(360), lambda: resize(370))
+    assert sorted(r.status_code for r in replies) == [200, 409]
+    assert blocks(day)[0]["end_minute"] in {360, 370}
+
+    for i in range(3):
+        fresh = day + dt.timedelta(days=i + 1)
+        replies = race(
+            partial(send, create(fresh, 300)),
+            partial(send, create(fresh, 310)),
+            partial(send, create(fresh, 480)),
+        )
+        assert sorted(r.status_code for r in replies) == [200, 200, 422]
+        assert [b["start_minute"] for b in blocks(fresh)] in ([300, 480], [310, 480])
+
+    ready = send(action("create", dict(title="Shared", ready_to_plan=True))).json()["task_id"]
+
+    def plan(minute):
+        return send(
+            action(
+                "plan",
+                dict(
+                    placements=[
+                        dict(date=str(day), task_id=ready, start_minute=minute, end_minute=minute + 20)
+                    ]
+                ),
+                timezone=zone,
+            )
+        )
+
+    replies = race(lambda: plan(540), lambda: plan(600))
+    assert sorted(r.status_code for r in replies) == [200, 422]
+    assert len([b for b in blocks(day) if b["task_id"] == ready]) == 1
+
+    # A legacy writer and a local client compete for the same interval.
+    replies = race(
+        lambda: send(create(day, 760)),
+        lambda: api.post(
+            f"/days/{day}/blocks", headers=headers, json={"start_minute": 750, "end_minute": 785}
+        ),
+    )
+    assert sorted(r.status_code for r in replies) == [200, 422]
+    assert len([b for b in blocks(day) if b["start_minute"] in (750, 760)]) == 1
+
+    # Different block ids must still serialize overlap checks on the Day.
+    for i in range(3):
+        date = day + dt.timedelta(days=i + 1)
+        left, right = blocks(date)
+
+        def move(date, block, start):
+            return api.patch(
+                f"/days/{date}/blocks/{block['id']}",
+                headers=headers,
+                json=dict(start_minute=start, end_minute=start + 30),
+            )
+
+        replies = race(partial(move, date, left, 600), partial(move, date, right, 605))
+        assert sorted(r.status_code for r in replies) == [200, 422]
+        one, two = blocks(date)
+        assert one["end_minute"] <= two["start_minute"]
+
+    # Sessions visiting the same two dates in opposite order must serialize.
+    # A retry of the winning session gets its original pair of block ids.
+    def session(dates):
+        placements = []
+        for date in dates:
+            task_id = (
+                send(action("create", dict(title="Session", ready_to_plan=True)))
+                .raise_for_status()
+                .json()["task_id"]
+            )
+            placements.append(dict(date=str(date), task_id=task_id, start_minute=900, end_minute=930))
+        return action("plan", dict(placements=placements), timezone=zone)
+
+    dates = [day, day + dt.timedelta(days=1)]
+    requests = [session(dates), session(reversed(dates))]
+    replies = race(lambda: send(requests[0]), lambda: send(requests[1]))
+    assert sorted(r.status_code for r in replies) == [200, 422]
+    winner = next(i for i, r in enumerate(replies) if r.status_code == 200)
+    assert send(requests[winner]).json() == replies[winner].json()
+    for placement in requests[winner]["values"]["placements"]:
+        assert [b["task_id"] for b in blocks(placement["date"]) if b["start_minute"] == 900] == [
+            placement["task_id"]
+        ]
+    state = snapshot(api, headers).json()
+    for placement in requests[1 - winner]["values"]["placements"]:
+        assert read_task(state, placement["task_id"])["ready_to_plan"]
+
+    # A stale delete must never erase a successful resize, even when the
+    # competing editor is an ordinary REST client.
+    for i in range(3):
+        created = send(create(day, 1000 + i * 60)).raise_for_status().json()["task_id"]
+        original = next(b for b in blocks(day) if b["id"] == created)
+        delete = action(
+            "block_delete",
+            {},
+            target=created,
+            date=str(day),
+            timezone=zone,
+            expected={field: original[field] for field in base},
+        )
+        end = original["end_minute"] + 5
+        removed, changed = race(
+            partial(send, delete),
+            partial(api.patch, f"/days/{day}/blocks/{created}", headers=headers, json={"end_minute": end}),
+        )
+        remaining = [b["end_minute"] for b in blocks(day) if b["id"] == created]
+        if changed.status_code == 200:
+            assert removed.status_code == 409 and remaining == [end]
+        else:
+            assert changed.status_code in (404, 422)
+            assert removed.status_code == 200 and not remaining
+
+
+def test_worker_listener_recovery_and_receipt_failover(api, sync_app):
+    """Two ASGI lifespans and separate LISTEN connections in disposable Postgres."""
+    app, admin, _ = sync_app
+    headers, owner = account(api, "alice")
+    peer = multi_user.create_app(review=True)
+    # Share only synthetic authentication, as both workers serve the same account.
+    peer.dependency_overrides.update(app.dependency_overrides)
+    peer.state.battle_plan_writes = True
+    peer.include_router(dev_battle_plan_sync.router, prefix="/sync")
+    base = "/sync/battle-plan"
+
+    def eventually(read):
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            value = read()
+            if value:
+                return value
+            time.sleep(0.03)
+        pytest.fail("Listener did not become ready")
+
+    def listeners():
+        with admin.connect() as db:
+            return set(
+                db.scalars(
+                    sa.text(
+                        "SELECT pid FROM pg_stat_activity WHERE datname=current_database() "
+                        "AND state='idle' AND query='LISTEN timebox_battle_plan'"
+                    )
+                )
+            )
+
+    before = eventually(listeners)
+    with TestClient(peer) as other, ThreadPoolExecutor(2) as pool:
+        (peer_pid,) = eventually(lambda: listeners() - before)
+        revision = snapshot(api, headers).json()["revision"]
+        url = f"{base}/changes?revision={revision}"
+        wait = pool.submit(other.get, url, headers=headers)
+        eventually(lambda: peer.state.battle_waiters.get(str(owner)))
+        command = intent("Two workers")
+        receipt = api.post(COMMANDS, headers=headers, json=command).raise_for_status().json()
+        assert wait.result(timeout=3).raise_for_status().json() is True
+        assert other.post(base + "/commands", headers=headers, json=command).json() == receipt
+
+        # Kill only this test's second listener, leaving the primary intact.
+        with admin.begin() as db:
+            assert db.scalar(sa.text("SELECT pg_terminate_backend(:pid)"), {"pid": peer_pid})
+        next_command = intent("Missed while reconnecting")
+        saved = api.post(COMMANDS, headers=headers, json=next_command).raise_for_status().json()
+        checkpoint = f"{base}/changes?revision={receipt['revision']}"
+        assert other.get(checkpoint, headers=headers).json() is True
+        eventually(lambda: listeners() - before - {peer_pid})
+        wait = pool.submit(other.get, f"{base}/changes?revision={saved['revision']}", headers=headers)
+        eventually(lambda: peer.state.battle_waiters.get(str(owner)))
+        api.patch(
+            f"/tasks/{saved['task_id']}", headers=headers, json={"title": "After reconnect"}
+        ).raise_for_status()
+        assert wait.result(timeout=3).raise_for_status().json() is True
+        assert not peer.state.battle_waiters
+        titles = [t["title"] for t in snapshot(api, headers).json()["tasks"]["items"]]
+        assert titles.count("Two workers") == titles.count("After reconnect") == 1
+
+
+@pytest.mark.skipif(os.getenv("TIMEBOX_PLANNER_PERF") != "1", reason="opt-in local performance run")
+def test_large_window_cost(api, sync_app):
+    """Warm and cold checkpoints for a larger synthetic account, without paid services."""
+    from app.models.battle_plan import Task
+
+    headers, owner = account(api, "new")
+    _, _, runtime = sync_app
+    with planner_session(runtime, owner) as db, db.begin():
+        parents = [Task(title=f"Plan {i}", position=i, description="Detail " * 40) for i in range(500)]
+        db.add_all(parents)
+        db.flush()
+        db.add_all(
+            Task(title=f"Step {i}", parent_id=task.id, position=i) for task in parents for i in range(2)
+        )
+
+    def read(revision):
+        return api.post(
+            SNAPSHOT,
+            headers=headers,
+            json={
+                "window": True,
+                "revision": revision,
+                "operations": [],
+            },
+        ).raise_for_status()
+
+    initial = read(None).json()
+    assert len(initial["tasks"]["items"]) == 500
+    assert len(initial["days"]) == 8
+    assert sum(len(t["subtasks"]) for t in initial["tasks"]["items"]) == 1000
+    for checkpoint in (None, initial["revision"]):
+        elapsed = []
+        for _ in range(50):
+            start = time.perf_counter()
+            response = read(checkpoint)
+            elapsed.append(1000 * (time.perf_counter() - start))
+            data = response.json()
+            assert data["revision"] == initial["revision"]
+            assert (data["tasks"] is None) == (checkpoint is not None)
+        elapsed.sort()
+        print(
+            f"window checkpoint={checkpoint} bytes={len(response.content)} n=50 p50={elapsed[24]:.1f} p95={elapsed[47]:.1f}"
+        )
+
+
+@pytest.mark.parametrize("already_admitted", [False, True])
+def test_revocation_during_command(api, sync_app, monkeypatch, already_admitted):
+    """Revocation and command acceptance have one ordering, including in-flight requests."""
+    _, admin, runtime = sync_app
+    headers, owner = account(api, "alice")
+    command = intent("In flight")
+    reached, release = Event(), Event()
+    original = dev_battle_plan_sync.active_owner
+
+    def pause(db, identity):
+        if already_admitted:
+            current = original(db, identity)
+        reached.set()
+        assert release.wait(8)
+        return current if already_admitted else original(db, identity)
+
+    def revoke():
+        with admin.begin() as db:
+            db.execute(
+                sa.text("UPDATE accounts SET interactive_revoked_at=now() WHERE id=:id"), {"id": owner}
+            )
+
+    monkeypatch.setattr(dev_battle_plan_sync, "active_owner", pause)
+    with ThreadPoolExecutor(2) as pool:
+        write = pool.submit(api.post, COMMANDS, headers=headers, json=command)
+        try:
+            assert reached.wait(5)
+            revoked = pool.submit(revoke)
+            if already_admitted:
+                # Verify a database lock wait, independent of thread scheduling.
+                deadline = time.monotonic() + 4
+                while time.monotonic() < deadline:
+                    with admin.connect() as db:
+                        if db.scalar(
+                            sa.text("""
+                            SELECT EXISTS(SELECT 1 FROM pg_stat_activity
+                            WHERE datname=current_database() AND wait_event_type='Lock'
+                            AND query LIKE 'UPDATE accounts SET interactive_revoked_at%')
+                        """)
+                        ):
+                            break
+                    time.sleep(0.02)
+                else:
+                    pytest.fail("Revocation did not wait for the admitted transaction")
+            else:
+                revoked.result(timeout=4)
+        finally:
+            release.set()
+        assert write.result(timeout=5).status_code == (200 if already_admitted else 403)
+        revoked.result(timeout=5)
+    assert api.post(COMMANDS, headers=headers, json=command).status_code == 403
+    with planner_session(runtime, owner) as db:
+        assert db.scalar(sa.text("SELECT count(*) FROM tasks WHERE title='In flight'")) == int(
+            already_admitted
+        )
+        assert db.scalar(
+            sa.text("SELECT count(*) FROM battle_plan_sync_receipts WHERE operation_id=:op"),
+            {"op": command["operation_id"]},
+        ) == int(already_admitted)

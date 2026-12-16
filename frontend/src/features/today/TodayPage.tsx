@@ -1040,6 +1040,7 @@ export function TodayPage() {
             <section
               className="pb-24"
               data-auto-scroll-to-now={String(!hasBlockLanding || scrollToNowRequest > 0)}
+              data-planner-date={storedDay?.date}
             >
               <DayTimeline
                 now={activityRepository.now}

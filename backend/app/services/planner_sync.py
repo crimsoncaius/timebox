@@ -137,15 +137,19 @@ def apply(db: Session, body: Action, settings: Settings, now: dt.datetime, owner
         activity_journal.lock(db)
         day = db.scalar(sa.select(Day).where(Day.date == body.date))
         require(day is not None and target)
-        block = days.get_block(db, day, target, for_update=True)
-        matches(block, expected, {"start_minute", "end_minute", "name", "note", "task_id", "task_type_id"})
-        require(block.lane == "planned" and block.start_at is None and not linked(db, target))
+
+        def check_block(block):
+            matches(block, expected, {"start_minute", "end_minute", "name", "note", "task_id", "task_type_id"})
+            require(block.lane == "planned" and block.start_at is None and not linked(db, target))
+
         if kind == "block_delete":
-            days.delete_time_block(db, day, target, commit=False)
+            days.delete_time_block(db, day, target, commit=False, check_locked=check_block)
         else:
             require(data.keys() <= TimeBlockPatch.model_fields.keys())
             require(all(data[k] is not None for k in {"start_minute", "end_minute"} & data.keys()))
-            days.patch_time_block(db, day, target, TimeBlockPatch(**data), commit=False)
+            days.patch_time_block(
+                db, day, target, TimeBlockPatch(**data), commit=False, check_locked=check_block
+            )
         return target, {}
     require(target)
     if kind in ("complete", "undo"):
