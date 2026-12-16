@@ -4,7 +4,8 @@ package com.timebox.android.ui.day
 import com.timebox.android.ui.components.LocalNavigationDockInset
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animate
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.scrollBy
@@ -351,10 +352,13 @@ private fun InteractiveDayPager(
             onDisplayedDateChange(targetDate)
             scope.launch {
                 val target = dayDelta?.let { -it * pageWidthPx } ?: 0f
+                // The finger already covered most of a long swipe. Only
+                // animate the remaining fraction of a page after release.
+                val remaining = kotlin.math.abs(target - dragOffsetPx) / pageWidthPx
                 animate(
                     initialValue = dragOffsetPx,
                     targetValue = target,
-                    animationSpec = spring(dampingRatio = 1f, stiffness = 520f),
+                    animationSpec = tween((65 * remaining).toInt().coerceIn(16, 65), easing = LinearOutSlowInEasing),
                 ) { value, _ ->
                     dragOffsetPx = value
                 }

@@ -37,9 +37,56 @@ Run `node scripts/verify-planner-window.mjs` with a healthy proxy. It creates a 
 
 For Android, use the harness below on Alice with a fresh fixture and unique titles. Run `client paused`, then `bench planning -e title Summit`. Restore `client healthy` and run `bench planning -e title Summit -e verify true -e settle true` in a new process. Repeat with `bench multiDay -e title Alpine` and its verification invocation. Use `-e minute 885` on both invocations to choose a different empty slot. Always restore the proxy to healthy. The harness exercises repository and store methods on the device. Check the rendered Day and Task Detail separately.
 
+### Android performance and sync traffic
+
+December 16, 2026. The Pixel 9 API 37 emulator ran sync-enabled Dev builds against synthetic Alice with 16 active Tasks, one Project and two Planned Blocks. The comparison build was `ee69042c`. The same instrumentation checked for usable controls on frame callbacks. Numbers are nearest-rank p50 / p95 in milliseconds. Each column has 50 samples per interaction and 100 each for title input and save. Cold runs used 50 separate processes per profile. These are debug timings on a shared host.
+
+On account admission Android starts reading the encrypted SQLite records while Compose initializes. A recent window can resume from its checkpoint. A missing window on startup, a clock reversal, a change of reporting date or an age of 60 seconds forces a full read. A burst of title edits can share a snapshot after a fixed 400 ms wait. Uploads still start immediately. The wait applies only when all pending edits are title changes. Day reuses the snapshot's Task Types and skips rebuilding unchanged pages.
+
+**Matched healthy repeat.** Install each build in turn without clearing Alice, drain, run `bench admittedPlanner -e samples 50`, restore healthy service and drain again. Each loop opens Battle Plan and Task Detail, changes the title twice and resumes the app. Filtering follows the 50 loops. Use the proxy's `at` timestamps between starting and finishing instrumentation, excluding the separate drains. Count all logged requests and sum uncompressed response sizes, excluding headers. Both runs delivered 100 distinct operation IDs with successful responses. Separate Task Type requests fell from 52 to zero.
+
+| Measurement | Previous | Updated |
+| --- | ---: | ---: |
+| Input | 38.9 / 64.5 | 36.6 / 64.0 |
+| Task Detail | 66.4 / 89.3 | 67.5 / 85.9 |
+| Save to editable title | 61.2 / 107.5 | 60.3 / 100.8 |
+| Return to Battle Plan | 63.9 / 104.5 | 61.8 / 98.7 |
+| Filter | 47.0 / 66.4 | 46.6 / 67.4 |
+| Resume | 37.0 / 54.3 | 42.4 / 59.0 |
+| Commands | 100 | 100 |
+| Snapshot responses | 250 | 54 |
+| All requests | 678 | 364 |
+| Response bytes | 3,360,828 | 1,197,993 |
+
+**Network profiles.** The healthy column below is a separate run of the updated build. Repeat with three-second replies and with the proxy returning 503 for planner requests. Account checks remain available. Restore healthy service and drain after both the title loop and the resize test in each profile. The [device commands](#run-the-proof) and [shared review ports](#reproduce-the-shared-review) apply. Use `client summarize` on the instrumentation logs.
+
+| Interaction | Healthy | Delayed | Paused |
+| --- | ---: | ---: | ---: |
+| Input | 36.4 / 72.4 | 35.3 / 64.8 | 31.5 / 65.3 |
+| Task Detail | 72.0 / 132.0 | 63.9 / 93.7 | 62.8 / 84.5 |
+| Save to editable title | 59.7 / 117.0 | 56.8 / 99.5 | 48.2 / 92.9 |
+| Return to Battle Plan | 67.5 / 116.7 | 67.5 / 131.4 | 64.8 / 111.3 |
+| Filter | 43.9 / 65.5 | 44.9 / 64.4 | 44.8 / 70.6 |
+| Resume | 40.1 / 61.0 | 43.1 / 59.2 | 39.5 / 56.1 |
+| Change date | 29.6 / 51.6 | 29.9 / 73.1 | 30.2 / 52.2 |
+| Swipe to settled Day | 82.5 / 103.2 | 82.3 / 95.6 | 81.3 / 97.3 |
+| Resize to local projection | 33.6 / 49.6 | 33.1 / 43.0 | 33.3 / 43.5 |
+| Cold including auth | 1660.7 / 1767.5 | 1671.6 / 1743.8 | 1639.9 / 1732.6 |
+| After admission | 246.5 / 482.8 | 247.9 / 495.0 | 242.1 / 482.3 |
+
+The previous swipe took 631.0 / 645.2 ms on this fixture. Both Android variants now settle over the remaining drag distance in 16–65 ms. The benchmark still waits for the loaded destination page. The gain comes largely from shortening the animation. Resize ends at repository publication and excludes dragging and painting.
+
+The separate healthy loop recorded 367 requests, 58 snapshots, 100 successful commands and 1,238,376 response bytes. During 15 seconds idle the proxy logged three requests, one snapshot and 401 response bytes. Fifty independent API edits reached the foreground app in 99.7 / 116.5 ms including the write round trip. All six title and resize queues drained after restoring healthy service.
+
+**Recovery repeat.** The encrypted migration test reopened a queued record with a 2.5 MB snapshot. Two initial recovery attempts timed out because the newly created Task was below the composed rows. Each create drained successfully. The recovery harness now scrolls the vertical Open lane for offscreen Tasks. With fresh titles, both the paused and dropped-reply cases preserved a create and two dependent renames across process restart. The independent API listed exactly one final Task per case and the queue drained. These checks ran after the timing series.
+
+**Remaining work.** Post-admission restore met the 500 ms target in all three profiles. Rapid restarts can still waste bandwidth when the cache is stale. The proxy fetched a full 21,113-byte window on all 50 delayed starts, compared with two healthy starts. A process can exit before receiving the delayed refresh. Keep the freshness guard for reporting dates and test this pattern on a physical device with larger accounts.
+
+Input missed 50 ms at p95 throughout. Healthy swipe narrowly missed 100 ms. Save, return navigation and Task Detail varied between healthy runs, and resume p95 rose 4.7 ms in the matched pair. Profile rendering on release builds before rollout. The traffic reduction was more consistent than the interaction timings.
+
 ### Expanded planner measurements
 
-December 16, 2026, synthetic accounts only. **Keep the rollout on hold.** Chromium met the local targets in these runs. Android improved Task Detail and saves over the online client but missed several p95 targets and used more bytes during active editing. Investigate frame costs, full snapshots on resume, duplicate refreshes after writes and large projections before enabling real accounts.
+December 16, 2026, synthetic accounts only. **Keep the rollout on hold.** Chromium met the local targets in these runs. These measurements predate the Android optimizations. See [Android performance and sync traffic](#android-performance-and-sync-traffic) for the repeat with the same interaction checks.
 
 Each cell shows nearest-rank p50 / p95 in milliseconds. A dash means unmeasured. Each measured cell has 50 samples except Android input and save and Chromium filtering, detail, input, save and date changes, which have 100. Each device used the same account across its builds. These are individual local runs with concurrent development workloads on the host. Timing differences between profiles are descriptive. Client timings used the expanded planner server before the Day lock changes were reloaded. The race tests used the updated server code. The final review reran the three browser journeys against the relaunched API and confirmed the two concurrent Tasks on Android. Use release builds on physical devices before treating these as production estimates.
 
@@ -79,7 +126,7 @@ Before the Day link fix, opening Day in the healthy candidate took 17.3 / 375.2 
 | After admission | 414.5 / 522.3 | 265.0 / 613.7 | 259.1 / 549.2 | 249.1 / 503.7 |
 | Foreground propagation | — | 127.6 / 165.3 | — | — |
 
-The 100 ms Day target is missed even with sync paused. The Android pager waits for a spring to finish before committing navigation. Profile this separately from data loading. No artificial reduction in animation time was used. The proposed input, save, return navigation and cold restore budgets also failed on Android in all three profiles. Task Detail missed in healthy and paused runs. Filter missed with delayed replies. Resume and healthy propagation met their targets.
+In this earlier build the pager waited for a spring to finish before committing navigation and missed the 100 ms Day target even with sync paused. The proposed input, save, return navigation and cold restore budgets also failed on Android in all three profiles. Task Detail missed in healthy and paused runs. Filter missed with delayed replies. Resume and healthy propagation met their targets.
 
 **Traffic.** Counts include other application API traffic. Browser figures count observed responses and readable response body bytes. Proxy figures count logged requests and response payload bytes, excluding headers and transport overhead. The active window covers the 50 interaction loops and excludes subsequent drain, separate resize and propagation runs. The candidate can defer work until after this window. Idle was 15 seconds. Long polls can straddle the measurement boundaries.
 
@@ -111,7 +158,7 @@ The harness seeds Bob to 18 Tasks and saves raw samples under `artifacts/planner
 
 - The expanded Postgres suite checks duplicate delivery, stale edits and ordering, disjoint edits, wrong zone, isolation, invalid overlapping sessions, atomic two-day placement and completion Undo. On a synthetic account with 43 active Tasks and 40 Subtasks, the eight-day response was 64,328 bytes and 45 SQL statements. The earlier Task-only response was 59,999 bytes and 28 statements. An unchanged checkpoint returned 485 bytes and 18 statements. This is the initial window choice pending larger accounts and usage measurements.
 - Chromium verified offline Task details, checked Subtask, Project assignment, Ready to Plan placement, reload, dropped reply, completion and Undo. Pixel 9 API 37 verified a dependent chain with a resized block and a two-date session with completion and Undo through separate app processes. The web-created block appeared on the Android Day timeline. These checks use synthetic accounts.
-- The following latency figures are historical measurements on the title-only build. See the expanded measurements above for the current candidate.
+- The following latency figures are historical measurements on the title-only build. See the Android repeat and expanded planner measurements above for account builds.
 - Passed on disposable Postgres and Pixel 9 API 37. A create and two renames survived restart before send and after a lost create reply. The delayed chain reconciled once. With three-second replies the two rename saves took 88.6 and 68.1 ms and creation took 176.5 ms. A queued chain drained under an APK with admissions disabled and a new edit was refused. The migration check recovered a queued record with 2.5 MB of snapshot data, updated the queue, reopened and erased it. Alice → Bob → Alice stayed isolated.
 - Fifty ordinary API edits to an open Android client measured 83.7 ms median and 99.7 ms p95 from before PATCH to a usable title. This is a loopback propagation measurement. The small delayed sample is not a percentile series. Historical interaction figures below describe earlier builds.
 - Chromium passed two-tab create and rename, reload with three queued edits through a v1-to-v2 upgrade, failed local storage with draft retained, lost reply, independent API edit, stale rename with explicit discard, isolation and forced revocation. An Android-created Task was renamed on web and then Android, with the other foreground client updating both times. No production or real identity data was used.

@@ -20,6 +20,7 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -64,11 +65,15 @@ class SubtaskMutationViewModelTest {
 
         details.toggleSubtask(details.state.value.subtasks.single())
         runCurrent()
-        withTimeout(1_000) { api.checkStarted.await() }
-        assertFalse(details.state.value.saving)
-        assertFalse(details.state.value.subtasks.single().checked)
-
-        gate.complete(api.checkedSubtask())
+        try {
+            // The fake transport blocks a real IO thread. A virtual timeout
+            // can expire before that thread starts and strand the gate.
+            withContext(Dispatchers.Default) { withTimeout(5_000) { api.checkStarted.await() } }
+            assertFalse(details.state.value.saving)
+            assertFalse(details.state.value.subtasks.single().checked)
+        } finally {
+            gate.complete(api.checkedSubtask())
+        }
         details.state.first { it.subtasks.single().checked }
         assertFalse(details.state.value.saving)
         details.viewModelScope.cancel()

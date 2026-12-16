@@ -16,6 +16,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -386,16 +387,27 @@ internal class BattlePlanSync(
     }
 
     private suspend fun pollSnapshots() {
-        var forceFull = true
+        var firstRead = true
         var failures = 0
         while (currentCoroutineContext().isActive) {
-            val result = attempt { syncSnapshot(forceFull) }
+            // A wake arriving during the previous read is covered by the next
+            // checkpoint probe. Keep wakes that arrive after the probe starts.
+            refresh.tryReceive()
+            val result = attempt { syncSnapshot(firstRead) }
             _health.update { it.copy(readError = result.isFailure) }
-            forceFull = forceFull && result.isFailure
+            firstRead = firstRead && result.isFailure
             failures = if (result.isSuccess) 0 else failures + 1
             if (failures == 0) {
                 val waiting = attempt { awaitChanges() }
                 if (waiting.isFailure) failures++
+                // Group title acknowledgements and their Postgres wakeups.
+                // Keep creates and structured commands immediate for dependent IDs.
+                // This window never extends when more edits arrive.
+                val outstanding = disk?.operations.orEmpty()
+                if (waiting.isSuccess && outstanding.any { it.pending } &&
+                    outstanding.none { it.pending && it.expectedTitle == null }) {
+                    delay(400)
+                }
             }
             if (failures > 0) withTimeoutOrNull(backoff(failures)) { refresh.receive() }
         }
@@ -433,7 +445,7 @@ internal class BattlePlanSync(
         _view.value = BattlePlanSyncView()
     }
 
-    private suspend fun syncSnapshot(forceFull: Boolean) {
+    private suspend fun syncSnapshot(firstRead: Boolean) {
         val current = transaction { load() }
         val clientNow = now()
         val age = current.capturedAt?.let { Duration.between(Instant.parse(it), clientNow) }
@@ -442,7 +454,7 @@ internal class BattlePlanSync(
             current.serverNow(clientNow).atZone(zone).toLocalDate() != current.serverNow(Instant.parse(current.capturedAt)).atZone(zone).toLocalDate()
         } ?: true
         val checkpoint = current.revision.takeUnless {
-            forceFull || crossedDate || age == null || age.isNegative || age.seconds >= 60
+            (firstRead && current.days.isEmpty()) || crossedDate || age == null || age.isNegative || age.seconds >= 60
         }
         val ids = current.operations.filter { it.pending && it.receipt == null }.map(BattlePlanRecord::operationId)
         val reply = try {
@@ -525,7 +537,14 @@ internal class BattlePlanSync(
                 if (receipt != null) {
                     check(receipt.operationId == command.operationId)
                     currentCoroutineContext().ensureActive()
-                    transaction { commit(checkNotNull(disk).mergeReceipts(listOf(receipt))) }
+                    transaction {
+                        val before = checkNotNull(disk)
+                        val next = before.mergeReceipts(listOf(receipt))
+                        // An acknowledgement alone leaves the overlay intact.
+                        // Remapped IDs and retired operations must be projected.
+                        commit(next, reproject = next.localIds != before.localIds ||
+                            next.operations.size != before.operations.size)
+                    }
                 }
             }
             if (sent.isFailure) {
@@ -535,7 +554,11 @@ internal class BattlePlanSync(
                 failures.remove(command.operationId)
             }
             _health.update { it.copy(sendError = failures.isNotEmpty()) }
-            requestSnapshot()
+            // A failed or lost reply still needs receipt recovery. A successful
+            // reply may already be incorporated by a concurrent snapshot.
+            if (sent.isFailure || disk?.operations?.any { it.operationId == command.operationId } == true) {
+                requestSnapshot()
+            }
         }
     }
 
@@ -545,17 +568,23 @@ internal class BattlePlanSync(
         check(current.tasks != null) { "Sync Battle Plan before editing." }
     }
 
+    // Begin the local read once the lease is admitted, in parallel with UI
+    // construction. Foreground sync retries any storage failure under the same lock.
+    suspend fun restore() = attempt { transaction { load(); Unit } }
+
     private fun load(): BattlePlanDiskState = disk ?: accessStorage {
-        val saved = storage.load()?.let { Json.decodeFromString<BattlePlanDiskState>(it) } ?: BattlePlanDiskState()
+        val persisted = if (storage is BattlePlanDatabase) storage.loadState()
+            else storage.load()?.let { Json.decodeFromString<BattlePlanDiskState>(it) }
+        val saved = persisted ?: BattlePlanDiskState()
         val projection = saved.project(now())
         disk = saved
         _view.value = projection
         saved
     }
 
-    private fun commit(next: BattlePlanDiskState) {
+    private fun commit(next: BattlePlanDiskState, reproject: Boolean = true) {
         if (next == disk) return
-        val projection = next.project(now())
+        val projection = if (reproject) next.project(now()) else _view.value
         accessStorage {
             if (storage is BattlePlanDatabase) {
                 val confirmed = if (disk?.tasks !== next.tasks || disk?.projects != next.projects ||

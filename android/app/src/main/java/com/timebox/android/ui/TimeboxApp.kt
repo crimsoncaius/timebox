@@ -305,7 +305,9 @@ fun TimeboxApp(
                     }
                     dayViewModel.start()
                 }
-                dayViewModel.refreshTaskTypes()
+                // Navigation can reuse the admitted snapshot. Explicit refreshes
+                // after a type mutation still read the complete hierarchy.
+                if (battlePlanSync?.view?.value?.tasks == null) dayViewModel.refreshTaskTypes()
                 dayViewModel.refreshReadyToPlan()
             }
             AppRoutes.Chronicle, AppRoutes.Trends, AppRoutes.Habits, AppRoutes.TimeGoals -> {

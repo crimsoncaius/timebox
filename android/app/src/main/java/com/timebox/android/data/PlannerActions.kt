@@ -37,8 +37,13 @@ internal class PlannerProjection(state: BattlePlanDiskState) {
             .map { it.action!!.getValue("values").jsonObject.text("operation") }.toSet()
         for (op in pending) {
             if (op.operationId in undone) continue
+            if (op.action == null && op.expectedTitle != null) {
+                val id = visibleIds[op.localId] ?: op.localId
+                rows[id]?.let { rows[id] = it.copy(title = op.title) }
+                continue
+            }
             val action = op.action?.resolveIds(visibleIds)
-            val kind = action?.text("kind") ?: if (op.expectedTitle == null) "create" else "edit"
+            val kind = action?.text("kind") ?: "create"
             val values = action?.get("values")?.jsonObject ?: buildJsonObject { put("title",op.title) }
             val id = action?.number("target") ?: visibleIds[op.localId] ?: op.localId
             val at = op.acceptedAt

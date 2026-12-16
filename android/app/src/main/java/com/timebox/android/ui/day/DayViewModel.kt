@@ -9,6 +9,7 @@ import com.timebox.android.data.projectDay
 import kotlinx.coroutines.flow.combine
 import com.timebox.android.data.ActualBlock
 import com.timebox.android.data.Day
+import com.timebox.android.data.remote.DayDto
 import com.timebox.android.data.BattleTask
 import com.timebox.android.data.Lane
 import com.timebox.android.data.SLOT_MINUTES
@@ -161,14 +162,19 @@ class DayViewModel(
     init {
         repository.battlePlanSync?.let { sync ->
             bridgeScope.launch {
+                var previousDays = emptyMap<String, DayDto>()
                 sync.view.collect { snapshot ->
+                    if (snapshot.tasks == null) return@collect
+                    typesLoaded = true
                     if (_state.value.date.toString() in snapshot.days) refreshReadyToPlan()
                     _state.update { ui ->
                         ui.copy(taskTypes = snapshot.taskTypes, pages = ui.pages.mapValues { (date,page) ->
-                            if (page.day == null || date.toString() !in snapshot.days) page
+                            val key = date.toString()
+                            if (page.day == null || key !in snapshot.days || snapshot.days[key] == previousDays[key]) page
                             else page.copy(day=repository.cachedDay(date))
                         })
                     }
+                    previousDays = snapshot.days
                 }
             }
         }

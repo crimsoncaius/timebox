@@ -5,6 +5,8 @@ import com.timebox.android.data.remote.BattlePlanReceiptDto
 import com.timebox.android.data.remote.BattlePlanSnapshotDto
 import com.timebox.android.data.remote.BattleTaskDto
 import com.timebox.android.data.remote.BattleTaskListDto
+import com.timebox.android.data.remote.DayDto
+import com.timebox.android.data.remote.DayMetaDto
 import com.timebox.android.data.remote.TimeboxApi
 import com.timebox.android.ui.battleplan.TaskDetailViewModel
 import com.timebox.android.ui.taskcompletion.RepositoryTaskCompletionTransport
@@ -52,6 +54,41 @@ class BattlePlanSyncTest {
     private var failWrite = false
     private var failWriteFor: String? = null
 
+    @Test fun `resume and restart probe a recent window and reconcile a burst of titles once`() = runTest {
+        val server = Server()
+        val meta = DayMetaDto("UTC", "2026-12-07", at.toString())
+        server.days = listOf(DayDto(date = meta.today, timeBlocks = emptyList(), meta = meta))
+        server.remoteTask(1, "Original")
+        val sync = sync(server)
+        val resumed = MutableStateFlow(true)
+        val running = backgroundScope.launch { sync.foreground(resumed) }
+        runCurrent()
+        resumed.value = false
+        runCurrent()
+        resumed.value = true
+        runCurrent()
+        assertEquals(listOf(null, 1L), server.checkpoints)
+        sync.renameOnlyRow("Second")
+        runCurrent()
+        sync.renameOnlyRow("Third")
+        runCurrent()
+        assertEquals("Third", server.tasks.getValue(1).title)
+        assertEquals(2, sync.view.value.pending)
+        advanceTimeBy(401)
+        assertEquals(0, sync.view.value.pending)
+        assertEquals(listOf(null, 1L, 1L), server.checkpoints)
+        running.cancel()
+        val restarted = sync(server)
+        restarted.restore().getOrThrow()
+        assertEquals("Third", restarted.row().title)
+        assertEquals(3, server.checkpoints.size)
+        backgroundScope.launch { restarted.foreground() }
+        runCurrent()
+        assertEquals(3L, server.checkpoints.last())
+        assertEquals("Third", restarted.row().title)
+        assertTrue(meta.today in restarted.view.value.days)
+    }
+
     @Test fun `unchanged snapshot can pause new writes and resume without dropping the queue`() = runTest {
         val server = Server()
         val sync = sync(server)
@@ -98,6 +135,7 @@ class BattlePlanSyncTest {
         assertEquals(listOf(null, 1, 1), server.commands.map { it.taskId() })
         assertEquals(listOf(null, "First", "Second"), server.commands.map { it.text("expected_title") })
         assertEquals("Third", server.tasks.values.single().title)
+        advanceTimeBy(401)
         assertEquals(id, sync.row().navigationId)
         assertFalse(sync.blocksLegacy(listOf(1)))
     }
@@ -540,6 +578,7 @@ class BattlePlanSyncTest {
     }
 
     private inner class Server : TimeboxApi by unusedApi() {
+        var days = emptyList<DayDto>()
         var admissions = true
         val tasks = linkedMapOf<Int, BattleTaskDto>()
         val commands = mutableListOf<JsonObject>()
@@ -567,7 +606,7 @@ class BattlePlanSyncTest {
             }
             val list = BattleTaskListDto(tasks.values.toList(), "UTC", serverNow.toString())
             val covered = body.getValue("operations").jsonArray.mapNotNull { receipts[it.jsonPrimitive.content] }
-            return BattlePlanSnapshotDto(revision, list.takeIf { previous != revision }, emptyList(), emptyList(), covered, writesEnabled = admissions)
+            return BattlePlanSnapshotDto(revision, list.takeIf { previous != revision }, emptyList(), emptyList(), covered, days = days, writesEnabled = admissions)
         }
 
         override suspend fun patchBattleTask(taskId: Int, body: JsonObject): BattleTaskDto {

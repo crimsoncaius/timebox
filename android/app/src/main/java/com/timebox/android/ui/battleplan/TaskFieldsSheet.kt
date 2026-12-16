@@ -122,7 +122,8 @@ internal fun TaskFieldsSheet(
     val colors = TimeboxTheme.colors
     val focus = LocalFocusManager.current
     var field by rememberSaveable { mutableStateOf<TaskSheetField?>(null) }
-    var edited by rememberSaveable { mutableStateOf(draft) }
+    val editState = rememberSaveable { mutableStateOf(draft) }
+    var edited by editState
     var fieldBaseline by rememberSaveable { mutableStateOf(draft) }
     var confirmFieldDiscard by rememberSaveable { mutableStateOf(false) }
     var confirmDiscard by rememberSaveable { mutableStateOf(false) }
@@ -239,9 +240,18 @@ internal fun TaskFieldsSheet(
     @Composable
     fun FieldEditor(active: TaskSheetField) {
         var search by rememberSaveable(active) { mutableStateOf("") }
-        val merged = mergeTaskField(active, draft, edited)
-        val validation = validateTaskDraft(TaskDetailUiState(timezone = timezone).withDraft(merged.copy(title = merged.title.ifBlank { "New task" })), savedReminder = savedReminder)
-        val validationMessage = (validation as? TaskDraftValidation.Invalid)?.message
+        // Keep normal keystrokes scoped to the text card. The surrounding
+        // editor only needs to redraw if the validation message changes.
+        val validationMessage by remember(active, draft, timezone, savedReminder) {
+            derivedStateOf {
+                val merged = mergeTaskField(active, draft, edited)
+                val validation = validateTaskDraft(
+                    TaskDetailUiState(timezone = timezone).withDraft(merged.copy(title = merged.title.ifBlank { "New task" })),
+                    savedReminder = savedReminder,
+                )
+                (validation as? TaskDraftValidation.Invalid)?.message
+            }
+        }
         fun commit(value: TaskDetailDraft, close: Boolean = true) {
             if (onRename != null && active in setOf(TaskSheetField.Title, TaskSheetField.Description) &&
                 value.description == fieldBaseline.description && value.title != fieldBaseline.title
@@ -261,7 +271,7 @@ internal fun TaskFieldsSheet(
         }
         if (active == TaskSheetField.Title || active == TaskSheetField.Description) TaskTextPanel(
             inRouteDialog = inRouteDialog,
-            title = edited.title, description = edited.description, focusDescription = active == TaskSheetField.Description,
+            edit = editState, focusDescription = active == TaskSheetField.Description,
             saving = saving, error = validationMessage ?: error, onTitleChange = { edited = edited.copy(title = it) },
             onDescriptionChange = { edited = edited.copy(description = it) },
             onSave = { commit(edited) }, onBack = ::dismissField,
@@ -330,7 +340,7 @@ internal fun TaskFieldsSheet(
                         notificationsAllowed, onRequestNotificationPermission, { edited = it })
                 }
                 if (active in listOf(TaskSheetField.Deadline, TaskSheetField.Reminder)) {
-                    if (validationMessage != null) Text(validationMessage, color = colors.error)
+                    validationMessage?.let { Text(it, color = colors.error) }
                     if (error != null) Text(error, color = colors.error)
                     Button(onClick = { commit(edited) }, enabled = !saving && validationMessage == null, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                         Text(if (saving) "Saving…" else if (creating) "Apply to draft" else "Save ${active.label.lowercase()}")
@@ -424,9 +434,10 @@ private fun TaskTextHost(inRouteDialog: Boolean, saving: Boolean, onBack: () -> 
 
 /** Full-screen editor for the title and description, opened from either one on the task sheet. */
 @Composable
-private fun TaskTextPanel(inRouteDialog: Boolean, title: String, description: String, focusDescription: Boolean, saving: Boolean, error: String?,
+private fun TaskTextPanel(inRouteDialog: Boolean, edit: State<TaskDetailDraft>, focusDescription: Boolean, saving: Boolean, error: String?,
     onTitleChange: (String) -> Unit, onDescriptionChange: (String) -> Unit, onSave: () -> Unit, onBack: () -> Unit) {
     val colors = TimeboxTheme.colors
+    val hasTitle by remember(edit) { derivedStateOf { edit.value.title.isNotBlank() } }
     TaskTextHost(inRouteDialog, saving, onBack) {
         val panelColor = colors.low.copy(alpha = 1f)
         Surface(Modifier.fillMaxSize(), color = panelColor, contentColor = colors.on) {
@@ -434,7 +445,7 @@ private fun TaskTextPanel(inRouteDialog: Boolean, title: String, description: St
                 Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 12.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = onBack, enabled = !saving) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back to task") }
                     Text("Edit task", Modifier.weight(1f).padding(start = 12.dp), fontSize = 20.sp, fontWeight = FontWeight.Medium)
-                    TextButton(onClick = onSave, enabled = !saving && error == null && title.isNotBlank()) {
+                    TextButton(onClick = onSave, enabled = !saving && error == null && hasTitle) {
                         Text(if (saving) "Saving…" else "Save", fontWeight = FontWeight.Medium)
                     }
                 }
@@ -445,7 +456,7 @@ private fun TaskTextPanel(inRouteDialog: Boolean, title: String, description: St
                     TaskTextCard(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 4.dp, bottomEnd = 4.dp), {
                         Icon(Icons.Outlined.RadioButtonUnchecked, null, Modifier.size(28.dp), tint = colors.onVariant)
                     }) {
-                        TaskTextField(title, onTitleChange, "Task name", "Task title", !saving,
+                        TaskTextField(edit.value.title, onTitleChange, "Task name", "Task title", !saving,
                             TextStyle(color = colors.on, fontSize = 22.sp, lineHeight = 28.sp, fontWeight = FontWeight.Medium),
                             Modifier.focusRequester(titleFocus), ImeAction.Next) { descriptionFocus.requestFocus() }
                     }
@@ -453,7 +464,7 @@ private fun TaskTextPanel(inRouteDialog: Boolean, title: String, description: St
                     TaskTextCard(RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp, bottomStart = 20.dp, bottomEnd = 20.dp), {
                         Icon(Icons.AutoMirrored.Outlined.Notes, null, Modifier.size(24.dp), tint = colors.onVariant)
                     }) {
-                        TaskTextField(description, onDescriptionChange, "Description", "Task description", !saving,
+                        TaskTextField(edit.value.description, onDescriptionChange, "Description", "Task description", !saving,
                             TextStyle(color = colors.on, fontSize = 16.sp, lineHeight = 24.sp), Modifier.focusRequester(descriptionFocus))
                     }
                     if (error != null) Text(error, color = colors.error, modifier = Modifier.padding(12.dp))

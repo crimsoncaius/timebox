@@ -4,6 +4,7 @@ import android.database.sqlite.SQLiteDatabase
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.decodeFromJsonElement
 import java.io.ByteArrayOutputStream
 import java.io.File
 
@@ -68,7 +69,12 @@ internal class BattlePlanDatabase(
         override fun clear() { db.delete("records", "name=?", arrayOf(name)) }
     }, name)
 
-    @Synchronized override fun load(): String? {
+    override fun load(): String? = readRecords()?.toString()
+
+    fun loadState(): BattlePlanDiskState? =
+        readRecords()?.let { Json.decodeFromJsonElement<BattlePlanDiskState>(it) }
+
+    @Synchronized private fun readRecords(): JsonObject? {
         val db = open()
         val snapshot = record(db, "snapshot").load()
         val queue = record(db, "queue").load()
@@ -77,7 +83,7 @@ internal class BattlePlanDatabase(
         val base = Json.parseToJsonElement(snapshot).jsonObject.filterKeys {
             it in snapshotFields
         }
-        return JsonObject(base + Json.parseToJsonElement(queue).jsonObject).toString()
+        return JsonObject(base + Json.parseToJsonElement(queue).jsonObject)
     }
 
     @Synchronized fun commit(snapshot: String?, queue: String) {

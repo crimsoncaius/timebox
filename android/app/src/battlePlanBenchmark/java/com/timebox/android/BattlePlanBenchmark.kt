@@ -270,10 +270,23 @@ class BattlePlanRecovery : BattlePlanHarness() {
     fun chain() = planner { activity, _ ->
         val prefix = requireNotNull(args.getString("title"))
         val final = "$prefix final"
+        // Newly created Tasks are at the end of the Open lane. Larger
+        // fixtures may not compose that row until we scroll to it.
+        var lastScroll = 0L
+        fun List<SemanticsNode>.createdRow(title: String): Boolean {
+            if (button(title) != null) return true
+            val now = SystemClock.elapsedRealtime()
+            if (button("New task") != null && now - lastScroll >= 500) {
+                val lane = firstOrNull { SemanticsProperties.VerticalScrollAxisRange in it.config && SemanticsActions.ScrollBy in it.config }
+                lane?.config?.getOrNull(SemanticsActions.ScrollBy)?.action?.invoke(0f, 10_000f)
+                lastScroll = now
+            }
+            return false
+        }
         if (args.getString("verify") != "true") {
             action("New task")
             action("Task title", prefix)
-            measure("create", action("Add task")) { button(prefix) != null }
+            measure("create", action("Add task")) { createdRow(prefix) }
             action(prefix)
             await { button("Close task") != null && count { it.matches(prefix) } >= 2 }
             var previous = prefix
@@ -285,7 +298,7 @@ class BattlePlanRecovery : BattlePlanHarness() {
             }
             action("Close task")
         }
-        await { button("Close task") == null && button(final) != null }
+        await { button("Close task") == null && createdRow(final) }
         runner.runOnMainSync {
             check(nodes().count { it.matches(final) || it.matches(prefix) || it.matches("$prefix second") } == 1)
         }
