@@ -34,6 +34,9 @@ page.on('response', (r) => {
         const reply = JSON.parse(body)
         const kind = reply.delta ? 'delta' : reply.tasks ? 'fullWindow' : 'unchanged'
         stats[kind] = (stats[kind] ?? 0) + 1
+        if (kind === 'fullWindow' && new URL(r.request().url()).searchParams.has('base')) {
+          stats.fullWithBase = (stats.fullWithBase ?? 0) + 1
+        }
       }
     })
     .catch(() => {})

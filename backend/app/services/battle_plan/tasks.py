@@ -292,6 +292,7 @@ def read_task_list(
     *,
     planning_date: dt.date | None = None,
     planning_window: dict[str, list[TaskRead]] | None = None,
+    active_ids: list[int] | None = None,
 ) -> list[TaskRead]:
     options = (
         selectinload(Task.project),
@@ -315,6 +316,8 @@ def read_task_list(
             Task.archived_at.is_(None),
             Task.deleted_at.is_(None),
         )
+        if active_ids is not None:
+            stmt = stmt.where(Task.id.in_(active_ids))
     elif state == "archived":
         stmt = select(Task).options(*options).where(
             Task.parent_id.is_(None),

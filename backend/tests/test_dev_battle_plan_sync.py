@@ -294,9 +294,18 @@ def test_recurrence_rolls_forward_without_refresh_loop(api, monkeypatch):
     assert first_task["subtasks"][0]["title"] == "Review notes"
     assert first_task["planned_dates"] == [today.isoformat()]
     assert snapshot(api, alice, first["revision"]).json()["tasks"] is None
+    window = api.post(SNAPSHOT, headers=alice, params={"incremental": True}, json={
+        "revision": None, "window": True, "operations": [],
+    }).raise_for_status().json()
     now += dt.timedelta(days=1)
     second = snapshot(api, alice, first["revision"]).json()
+    delta = api.post(SNAPSHOT, headers=alice, params={"incremental": True, "base": window["token"]}, json={
+        "revision": window["revision"], "window": True, "operations": [],
+    }).raise_for_status().json()
+    assert delta["delta"]["task_ids"] == [row["id"] for row in second["tasks"]["items"]]
+    assert first_task["id"] not in delta["delta"]["task_ids"]
     second_task = next(item for item in second["tasks"]["items"] if item["title"] == "Daily review")
+    assert read_task(delta, second_task["id"]) == second_task
     assert second_task["id"] != first_task["id"]
     assert second_task["planned_dates"] == [(today + dt.timedelta(days=1)).isoformat()]
     assert snapshot(api, alice, second["revision"]).json()["tasks"] is None
@@ -795,23 +804,23 @@ def test_large_window_cost(api, sync_app):
     assert len(initial["tasks"]["items"]) == 500
     assert len(initial["days"]) == 8
     assert sum(len(t["subtasks"]) for t in initial["tasks"]["items"]) == 1000
-    for checkpoint in (None, initial["revision"]):
+    for checkpoint, incremental in [(None, False), (initial["revision"], True), (None, True)]:
         elapsed = []
         for _ in range(50):
             start = time.perf_counter()
-            response = read(checkpoint)
+            response = read(checkpoint, {"incremental": incremental})
             elapsed.append(1000 * (time.perf_counter() - start))
             data = response.json()
             assert data["revision"] == initial["revision"]
             assert (data["tasks"] is None) == (checkpoint is not None)
         elapsed.sort()
         print(
-            f"window checkpoint={checkpoint} bytes={len(response.content)} n=50 p50={elapsed[24]:.1f} p95={elapsed[47]:.1f}"
+            f"window checkpoint={checkpoint} incremental={incremental} bytes={len(response.content)} n=50 p50={elapsed[24]:.1f} p95={elapsed[47]:.1f}"
         )
 
 
     # Compare a missed change with the same single edit and the same base.
-    # Both paths still pay for the authoritative projection in Postgres.
+    # The incremental path must hydrate only the changed ordinary Task.
     previous = read(None, {"incremental": True}).json()
     task = previous["tasks"]["items"][0]
     api.patch(f"/tasks/{task['id']}", headers=headers, json={"title": "Updated"}).raise_for_status()
@@ -941,3 +950,59 @@ def test_incremental_window_membership_receipts_isolation_and_cache_loss(api):
     assert list(day["recurring"]) == [date]
     api.app.state.planner_bases = dev_battle_plan_sync.PlannerBases()
     assert pull(removed)["delta"] is None
+
+
+def test_incremental_related_inputs_and_bulk_writes(api, sync_app, monkeypatch):
+    from app.services.battle_plan import tasks
+
+    headers, owner = account(api, "alice")
+    _, _, runtime = sync_app
+    project = api.post("/projects", headers=headers, json={"name": "Launch"}).raise_for_status().json()
+    kind = api.post("/task-types", headers=headers, json={"name": "Work"}).raise_for_status().json()
+    task = api.post("/tasks", headers=headers, json={
+        "title": "Write", "project_id": project["id"], "task_type_id": kind["id"],
+    }).raise_for_status().json()
+    child = api.post("/tasks", headers=headers, json={
+        "title": "Draft", "parent_id": task["id"],
+    }).raise_for_status().json()
+    hydrated = []
+    original = tasks._to_read
+
+    def record(row, *args, **kwargs):
+        hydrated.append(row.id)
+        return original(row, *args, **kwargs)
+
+    monkeypatch.setattr(tasks, "_to_read", record)
+
+    def read(last=None):
+        params = {"incremental": True}
+        if last:
+            params["base"] = last["token"]
+        return api.post(SNAPSHOT, headers=headers, params=params, json={
+            "revision": last["revision"] if last else None, "operations": [], "window": True,
+        }).raise_for_status().json()
+
+    previous = read()
+    for statement, key in [
+        ("UPDATE projects SET name='Release' WHERE id=:id", project["id"]),
+        ("UPDATE task_types SET name='Writing' WHERE id=:id", kind["id"]),
+        ("UPDATE tasks SET title='Step' WHERE id=:id", child["id"]),
+        ("UPDATE tasks SET position=-1 WHERE id=:id", task["id"]),
+        ("DELETE FROM tasks WHERE id=:id", child["id"]),
+    ]:
+        with planner_session(runtime, owner) as db, db.begin():
+            db.execute(sa.text(statement), {"id": key})
+        hydrated.clear()
+        delta = read(previous)
+        assert hydrated == [task["id"]]
+        full = read()
+        assert delta["tasks"]["items"] == [read_task(full, task["id"])]
+        assert delta["delta"]["task_ids"] == [row["id"] for row in full["tasks"]["items"]]
+        previous = delta
+
+    day = previous["delta"]["day_clocks"]
+    date = sorted(day)[4]
+    api.post(f"/days/{date}/blocks", headers=headers, json={
+        "task_id": task["id"], "start_minute": 660, "end_minute": 720,
+    }).raise_for_status()
+    assert read(previous)["tasks"]["items"][0]["planned_dates"] == [date]

@@ -37,11 +37,55 @@ Run `node scripts/verify-planner-window.mjs` with a healthy proxy. It creates a 
 
 For Android, use the harness below on Alice with a fresh fixture and unique titles. Run `client paused`, then `bench planning -e title Summit`. Restore `client healthy` and run `bench planning -e title Summit -e verify true -e settle true` in a new process. Repeat with `bench multiDay -e title Alpine` and its verification invocation. Use `-e minute 885` on both invocations to choose a different empty slot. Always restore the proxy to healthy. The harness exercises repository and store methods on the device. Check the rendered Day and Task Detail separately.
 
+### Selective Task reads and large boards
+
+December 17, 2026. These measurements follow the incremental transfer comparison below. The reference is commit `5ce49a85`, with the incremental protocol enabled on both sides.
+
+**Server.** Within the existing account-scoped repeatable-read transaction, [the snapshot route](../../backend/app/api/routes/battle_plan_sync.py) asks Postgres for ordered IDs and SHA-256 fingerprints of ordinary active Tasks. The inputs include the parent row, visible Subtask rows, Project, Task Type and planned dates. Computing the child and date aggregates once avoids repeated aggregation for each parent. This works for direct SQL, legacy writers and command delivery without relying on timestamps or ORM version increments. Compare the inputs with the exact account, revision and token used for the request. Only hydrate changed ordinary Tasks and all deadline-sensitive or recurring groups. Re-evaluate their domain rules and the eight Days on every changed window. A cache miss loads the full graph. An unchanged checkpoint skips the manifest. The cache holds fingerprints and keys only. In-flight reads retain their comparison base across eviction.
+
+This still scans account data on a changed revision. The cost depends on account size and the fraction of deadline-sensitive and recurring Tasks. Bootstrap also pays for generating fingerprints. No schema, command, receipt, cursor or client store change is required. A worker rollback costs a full refresh, leaving queues intact.
+
+**Web.** [Battle Plan cards](../../frontend/src/features/battle-plan/BattlePlanCard.tsx) keep every title searchable and every article in keyboard order. The first 24 per group mount immediately. Others register drag handling and controls within 640 CSS pixels of the viewport or on focus. Cards that have mounted stay mounted so a draft survives scrolling. Without IntersectionObserver every card mounts immediately. Scrolling through all 500 eventually incurs the full cost. A tab receiving a delta after another read has advanced IndexedDB retries with the committed token. A broken patch against the original base still triggers full repair.
+
+**Postgres.** With 500 Tasks and 1,000 Subtasks, 50 reads per case produced the following p50 / p95 milliseconds. The previous single-title delta took 89.4 / 165.9 ms. The updated query hydrates one ordinary Task for that edit. Full initial reads remain expensive. SQL plans and concurrent machine load matter. One development run that overlapped other suites reached 151.8 ms p95 on the delta. The focused repeat was 44.9 ms and the final suite measured 48.6 ms.
+
+| Server read | Bytes | p50 / p95 ms |
+| --- | ---: | ---: |
+| Legacy full window | 825,134 | 94.2 / 199.1 |
+| Incremental bootstrap | 825,190 | 88.6 / 190.2 |
+| One title delta | 4,395 | 38.9 / 48.6 |
+| Unchanged probe | 252 | 15.5 / 20.1 |
+
+**Timings.** Nearest-rank p50 / p95 in milliseconds. Each Chromium run used 50 loops on 500 active Tasks and 1,000 Subtasks, including 100 saves and 100 filter changes. The prior web run was repeated on this machine before updating the Dev server. It overlapped focused backend checks. The Android comparison uses the earlier incremental run on the same Pixel 9 API 37 emulator and a new isolated run with the same APK. These measurements used local Dev builds.
+
+| Interaction | Prior incremental | Updated |
+| --- | ---: | ---: |
+| Chromium filter | 185.6 / 685.2 | 21.2 / 26.5 |
+| Chromium open Task Detail | 156.1 / 190.7 | 22.8 / 83.7 |
+| Chromium input | 13.7 / 84.3 | 15.0 / 29.9 |
+| Chromium save | 336.0 / 468.6 | 60.5 / 100.2 |
+| Chromium open Day | 112.1 / 261.3 | 23.4 / 85.4 |
+| Chromium change date | 16.0 / 87.8 | 14.9 / 26.6 |
+| Chromium return to Battle Plan | 492.1 / 657.4 | 28.1 / 34.4 |
+| Chromium resize | 162.7 / 278.7 | 41.5 / 79.6 |
+| Chromium remote edit | 191.7 / 334.8 | 82.8 / 119.8 |
+| Chromium reload | 1115.1 / 1820.8 | 551.4 / 651.5 |
+| Chromium after admission | 1005.4 / 1161.1 | 472.2 / 480.0 |
+| Android input | 34.6 / 51.9 | 35.5 / 61.3 |
+| Android save | 56.1 / 102.5 | 55.6 / 130.2 |
+| Android return to Battle Plan | 69.0 / 112.9 | 71.7 / 120.7 |
+| Android resize | 34.1 / 51.7 | 35.2 / 52.1 |
+| Android remote edit | 177.4 / 247.4 | 116.6 / 137.0 |
+
+**Traffic and limits.** Chromium recorded no page or API errors. During the final active loop it received 503,190 API bytes and 92 deltas across 100 saves, with zero full windows. All 50 reloads returned unchanged probes. The harness checked the final title and Day cleanup through the API. Android recorded 1,108,218 bytes during active editing with one full window and 49 deltas. Through the healthy drains the proxy counted 100 unique title operations and revisions, plus 52 unique Day operations and revisions including setup and cleanup. Android save, input and return p95 worsened in the isolated repeat. Web save also narrowly missed 100 ms. Retain the production hold. Physical devices, multi-worker load and larger recurring-heavy accounts remain unqualified.
+
+**Reproduction.** Use the same synthetic setup as [incremental planner sync](#incremental-planner-sync). Run the healthy candidate command on each revision with the incremental protocol enabled. On the updated build run `node scripts/verify-planner-large.mjs` against the seeded Bob account on 15181. This checks overlapping tab reads, the initial control count, List and Board, the last Task, an open Subtask draft, focus, keyboard drag cancellation and opening Task Detail. Run the Postgres command below for the 50-read series. With the same Dev APK and a seeded Alice account, run `runperf propagation -e samples 50`, `runperf dayResize -e samples 50`, `bench drain`, `runperf admittedPlanner -e samples 50` and `bench drain` sequentially. Confirm the final title and unique revisions. Local results are under `artifacts/projection/`.
+
 ### Incremental planner sync
 
 December 17, 2026. Opt-in web and Android account builds use the same authenticated snapshot endpoint. Clients add `incremental=true` to the query for the eight-day window. The server returns an opaque token with the full response. Subsequent requests send that token as `base` alongside the existing body checkpoint and outstanding operation IDs. Old servers ignore the query and old clients still receive complete windows on changes. No database migration or receipt format change is required for this transfer optimization.
 
-- The API builds the same repeatable-read projection under the interactive account as before. After releasing the connection, it hashes each top-level Task including nested data. It also hashes each Day with its recurring representatives, excluding the continuously advancing server clock. This includes changes made through legacy routes and time-based membership changes. The cost of reading and projecting the account remains.
+- In this earlier comparison the API builds the full repeatable-read projection under the interactive account. After releasing the connection, it hashes each top-level Task including nested data. It also hashes each Day with its recurring representatives, excluding the continuously advancing server clock. This includes changes made through legacy routes and time-based membership changes. The cost of reading and projecting the account remains.
 - Each worker retains only account IDs, revisions, tokens, row keys and SHA-256 fingerprints. A lock bounds the cache to 256 windows and 100,000 top-level Task fingerprints per worker. A window above 20,000 top-level Tasks bypasses comparison. Tokens are scoped to the exact account and revision and never authorize reads. A worker switch, eviction, restart or unknown token can cost one full transfer. There is no dependency on session affinity.
 - A delta includes changed Task rows, the complete ordered ID list, changed Days with their recurring rows and a clock for every current date. The ordered list and date keys remove rows that left the window. Smaller Project, Task Type and online-only block lists are replaced in full. The client validates the base, order and membership against confirmed data, then reconciles receipts and overlays outstanding edits. A mismatched base or missing row forces a full repair. Neither the receipt nor the token advances the checkpoint by itself.
 - IndexedDB stores the token with the confirmed window. Web can reuse a recent window after reload. Android keeps the token in the admitted sync instance, preserving the encrypted SQLite format. The first changed window after process restart can be full. A brief pause stops long polling but lets the in-flight snapshot finish. If a structured command arrived during a read, Android can reuse the returned data in memory for the next transfer. The UI and durable checkpoint wait for a probe covering the new operation IDs. Missing or stale windows retain the full repair path. For rollback, first serve the previous API or omit the incremental query. Leave stored queues and receipt tables intact. The separate [rollout gates](#rollout-order-and-rollback) still apply.

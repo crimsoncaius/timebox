@@ -382,7 +382,8 @@ class PlannerSync {
       const revision = force ? null : this.state.snapshot?.revision ?? null
       const operations = this.state.edits.filter(e => !e.receipt && !e.rejected).map(e => e.operation_id)
       const params = new URLSearchParams({ incremental: 'true' })
-      if (revision !== null && this.state.snapshot?.token) params.set('base', this.state.snapshot.token)
+      const requestedBase = revision === null ? undefined : this.state.snapshot?.token
+      if (requestedBase) params.set('base', requestedBase)
       const response = await apiResponse(base + '/snapshot?' + params, {
         method: 'POST', body: JSON.stringify({ revision, operations, window: true }), signal,
       })
@@ -413,7 +414,13 @@ class PlannerSync {
         reconcile(state, reply.receipts)
       })
       signal.throwIfAborted()
-      if (repair) return void this.refresh(true)
+      // Another tab or a superseded read can commit while this request is in
+      // flight. Retry from that confirmed window. Repair a bad patch against
+      // the original base with a full read, without applying its receipts.
+      if (repair) {
+        const currentBase = this.state.snapshot?.token
+        return void this.refresh(!currentBase || currentBase === requestedBase)
+      }
       if (!reply.tasks && !reply.receipts.length) this.publish()
       void this.deliver()
       const changed = await apiResponse(base + '/changes?revision=' + reply.revision, { signal }, 20_000)

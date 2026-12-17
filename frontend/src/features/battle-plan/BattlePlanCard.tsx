@@ -1,5 +1,5 @@
 import { SubtaskTitle } from './SubtaskTitle'
-import { useState } from 'react'
+import { useCallback, useRef, useState } from 'react'
 import { OptimisticSortingPlugin } from '@dnd-kit/dom/sortable'
 import { KeyboardSensor, PointerSensor } from '@dnd-kit/react'
 import { useSortable } from '@dnd-kit/react/sortable'
@@ -25,22 +25,7 @@ const cardSensors = [
 const priorityArrows: Record<PriorityLevel, string> = { high: '↑', medium: '–', low: '↓' }
 const iconAction = 'inline-grid size-7 shrink-0 place-items-center rounded-md text-on-surface-variant hover:bg-surface-container focus-visible:outline-2 focus-visible:outline-accent'
 
-export function BattlePlanCard({
-  task,
-  view,
-  readinessPending,
-  index,
-  column,
-  timezone,
-  serverNowIso,
-  onOpen,
-  onAddSubtask,
-  onRenameSubtask,
-  onSetSubtaskChecked,
-  onToggleReady,
-  onSetTaskCompletion,
-  onMoveProject,
-}: {
+type CardProps = {
   onMoveProject: (task: BattleTask) => void
   task: BattleTask
   view: 'board' | 'list'
@@ -55,7 +40,70 @@ export function BattlePlanCard({
   onSetSubtaskChecked: (id: number, checked: boolean) => Promise<void>
   onToggleReady: (id: number, ready: boolean) => Promise<void>
   onSetTaskCompletion: (id: number, completed: boolean) => Promise<void>
-}) {
+}
+
+// Keep searchable headings and keyboard targets in document order. Register
+// the full sortable card near the viewport, then retain its draft while scrolling.
+const pendingCards = new WeakMap<Element, () => void>()
+let cardObserver: IntersectionObserver | undefined
+
+export function BattlePlanCard(props: CardProps) {
+  const { task, index, readinessPending, view, onOpen } = props
+  const [loaded, setLoaded] = useState(() => index < 24 || typeof IntersectionObserver === 'undefined')
+  const transferFocus = useRef(false)
+  const observe = useCallback((node: HTMLElement | null) => {
+    if (!node) return
+    const observer = cardObserver ??= new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        if (entry.isIntersecting) pendingCards.get(entry.target)?.()
+      }
+    }, { rootMargin: '640px' })
+    pendingCards.set(node, () => setLoaded(true))
+    observer.observe(node)
+    return () => {
+      observer.unobserve(node)
+      pendingCards.delete(node)
+    }
+  }, [])
+  if (loaded || readinessPending) {
+    return <SortableCard {...props} transferFocus={transferFocus} />
+  }
+  return (
+    <article
+      ref={observe}
+      data-task-id={task.id}
+      tabIndex={0}
+      aria-label={cardLabel(task)}
+      onPointerDown={event => event.preventDefault()}
+      onFocus={() => {
+        transferFocus.current = true
+        setLoaded(true)
+      }}
+      onClick={() => onOpen()}
+      className={view === 'list' ? 'min-h-10 px-2' : 'min-h-[82px] px-2.5 pt-2'}
+    >
+      <h3 className="line-clamp-2 text-sm font-medium">{task.title}</h3>
+    </article>
+  )
+}
+
+function SortableCard({
+  transferFocus,
+  task,
+  view,
+  readinessPending,
+  index,
+  column,
+  timezone,
+  serverNowIso,
+  onOpen,
+  onAddSubtask,
+  onRenameSubtask,
+  onSetSubtaskChecked,
+  onToggleReady,
+  onSetTaskCompletion,
+  onMoveProject,
+}: CardProps & { transferFocus: React.RefObject<boolean> }) {
   const isCompleted = task.status === 'completed'
   const list = view === 'list'
   const { ref, isDragging } = useSortable({
@@ -70,6 +118,13 @@ export function BattlePlanCard({
     plugins: (defaults) => defaults.filter((plugin) => plugin !== OptimisticSortingPlugin),
     disabled: isCompleted,
   })
+  const attach = useCallback((node: HTMLElement | null) => {
+    ref(node)
+    if (node && transferFocus.current) {
+      transferFocus.current = false
+      node.focus({ preventScroll: true })
+    }
+  }, [ref, transferFocus])
   const [subtasksOpen, setSubtasksOpen] = useState(false)
   const [subtaskTitle, setSubtaskTitle] = useState('')
   const [addingSubtask, setAddingSubtask] = useState(false)
@@ -136,14 +191,11 @@ export function BattlePlanCard({
 
   return (
     <article
-      ref={ref}
+      ref={attach}
       data-task-id={task.id}
       data-dragging={isDragging ? 'true' : undefined}
       tabIndex={0}
-      aria-label={[
-        isCompleted ? task.title : `Move ${task.title}`,
-        recurrenceLabel,
-      ].filter(Boolean).join('. ')}
+      aria-label={cardLabel(task)}
       onClick={() => onOpen()}
       onKeyDown={(event) => {
         if (event.currentTarget !== event.target || event.key !== 'Enter') return
@@ -306,6 +358,11 @@ export function BattlePlanCard({
       ) : null}
     </article>
   )
+}
+
+function cardLabel(task: BattleTask) {
+  const title = task.status === 'completed' ? task.title : `Move ${task.title}`
+  return [title, recurrenceAccessibleName(task)].filter(Boolean).join('. ')
 }
 
 function recurrenceAccessibleName(task: BattleTask) {

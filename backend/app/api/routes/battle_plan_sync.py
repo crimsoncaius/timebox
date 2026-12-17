@@ -5,6 +5,7 @@ import json
 from collections import OrderedDict
 from contextlib import asynccontextmanager, suppress
 from threading import Lock
+from typing import NamedTuple
 from uuid import UUID, uuid4
 
 import psycopg2
@@ -176,6 +177,45 @@ class WindowSnapshot(Snapshot):
     delta: Delta | None = None
 
 
+def task_manifest(db: Session) -> dict[int, bytes | None] | None:
+    """Ordered inputs to _to_read for ordinary Tasks, within the snapshot's RLS scope.
+
+    Version and updated_at alone miss bulk SQL and related writes. Hash the stored
+    parent, its ordered children, Project, Task Type and planned dates. Always load
+    clock-sensitive and recurring groups together for the domain visibility rules.
+    """
+    statement = sa.text("""
+        WITH children AS MATERIALIZED (
+            SELECT parent_id, string_agg(sha256(record_send(c)), ''::bytea ORDER BY c.id) AS digest
+            FROM tasks c WHERE parent_id IS NOT NULL AND deleted_at IS NULL GROUP BY parent_id
+        ), planned AS MATERIALIZED (
+            SELECT b.task_id, array_agg(DISTINCT d.date ORDER BY d.date) AS dates
+            FROM time_blocks b JOIN days d ON d.id = b.day_id
+            WHERE b.lane = 'planned' AND b.task_id IS NOT NULL GROUP BY b.task_id
+        )
+        SELECT t.id, CASE WHEN t.recurring_template_id IS NULL AND t.recurrence_kind IS NULL
+            AND t.deadline_at IS NULL AND t.deadline_date IS NULL AND o.id IS NULL
+            THEN sha256(record_send(ROW(t, children.digest, p, ty, planned.dates))) END
+        FROM tasks t
+        LEFT JOIN children ON children.parent_id = t.id
+        LEFT JOIN planned ON planned.task_id = t.id
+        LEFT JOIN projects p ON p.id = t.project_id
+        LEFT JOIN task_types ty ON ty.id = t.task_type_id
+        LEFT JOIN recurrence_occurrences o ON o.task_id = t.id
+        WHERE t.parent_id IS NULL AND t.archived_at IS NULL AND t.deleted_at IS NULL
+        ORDER BY t.position, t.id LIMIT 20001
+    """)
+    rows = db.execute(statement).all()
+    if len(rows) > 20_000:
+        return None
+    return {key: bytes(digest) if digest is not None else None for key, digest in rows}
+
+
+class PlannerBase(NamedTuple):
+    tasks: dict[int, bytes]
+    days: dict[str, bytes]
+
+
 class PlannerBases:
     """Optional per-worker transfer optimization. Never cache planner content."""
 
@@ -184,13 +224,22 @@ class PlannerBases:
         self.bases = OrderedDict()
         self.rows = 0
 
-    def encode(self, owner: UUID, revision: int | None, base: str | None, view: Snapshot) -> Snapshot:
+    def lookup(self, owner: UUID, revision: int, base: str) -> PlannerBase | None:
+        with self.lock:
+            return self.bases.get((owner, revision, base))
+
+    def encode(
+        self, owner: UUID, revision: int | None, base: str | None, view: Snapshot,
+        manifest: dict[int, bytes | None] | None, prior: PlannerBase | None,
+    ) -> Snapshot:
         tasks = view.tasks
-        if tasks is None or len(tasks.items) > 20_000:
+        if tasks is None or manifest is None:
             return view
-        # Compare the final read models, including children, related names,
-        # recurrence and clock-driven transitions, regardless of the writer.
-        rows = {row.id: hashlib.sha256(row.model_dump_json().encode()).digest() for row in tasks.items}
+        # Recurring visibility can hide rows. Keep only visible representatives.
+        dynamic = {row.id: hashlib.sha256(row.model_dump_json().encode()).digest()
+                   for row in tasks.items if manifest[row.id] is None}
+        rows = {key: digest or dynamic[key] for key, digest in manifest.items()
+                if digest is not None or key in dynamic}
         dates = {}
         for day in view.days:
             key = str(day.date)
@@ -201,8 +250,7 @@ class PlannerBases:
 
         token = uuid4().hex
         with self.lock:
-            prior = self.bases.get((owner, revision, base))
-            self.bases[owner, view.revision, token] = rows, dates
+            self.bases[owner, view.revision, token] = PlannerBase(rows, dates)
             self.rows += len(rows)
             while self.rows > 100_000 or len(self.bases) > 256:
                 _, (evicted, _) = self.bases.popitem(last=False)
@@ -282,12 +330,22 @@ def snapshot(
                 db.execute(flush_revision)
                 revision = advance_clock(db, owner, now)
                 tasks = None
+                manifest = prior = active_ids = None
                 recurring = {}
                 if body.revision != revision:
                     if body.window:
                         recurring = {str(now.date() + dt.timedelta(days=i)): [] for i in range(-1, 7)}
+                    if incremental and body.window:
+                        manifest = task_manifest(db)
+                        if manifest is not None and base and body.revision is not None and body.revision < revision:
+                            prior = request.app.state.planner_bases.lookup(owner, body.revision, base)
+                            if prior is not None:
+                                active_ids = [key for key, digest in manifest.items()
+                                              if digest is None or digest != prior.tasks.get(key)]
                     tasks = TaskListRead(
-                        items=read_task_list(db, "active", settings, now, planning_window=recurring),
+                        items=read_task_list(
+                            db, "active", settings, now, planning_window=recurring, active_ids=active_ids,
+                        ),
                         timezone=settings.app_timezone,
                         server_now_iso=now.isoformat(),
                     )
@@ -319,9 +377,9 @@ def snapshot(
                     receipts=receipts,
                     writes_enabled=request.app.state.battle_plan_writes,
                 )
-            # Release the database connection before hashing the complete window.
+            # Keep the exact basis used to select rows even if the cache evicts it mid-read.
             if incremental and body.window:
-                return request.app.state.planner_bases.encode(owner, body.revision, base, view)
+                return request.app.state.planner_bases.encode(owner, body.revision, base, view, manifest, prior)
             return view
         except DBAPIError as exc:
             if getattr(exc.orig, "pgcode", None) not in {"40001", "40P01"}:
