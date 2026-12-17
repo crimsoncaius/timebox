@@ -108,6 +108,7 @@ internal data class BattlePlanDiskState(
         val action = record.action?.resolveIds(localIds)
         val kind = action?.text("kind").orEmpty()
         val type = when {
+            kind.startsWith("type_") -> "type"
             kind.startsWith("project_") -> "project"
             kind.startsWith("block_") || kind == "plan" -> "block"
             else -> "task"
@@ -121,9 +122,12 @@ internal data class BattlePlanDiskState(
             ref("task",data.number("parent_id"))
             ref("task",data.number("task_id"))
             ref("project",data.number("project_id"))
+            ref("type", data.number("task_type_id"))
+            data["children"]?.jsonArray?.forEach { ref("type", it.jsonObject.number("task_type_id")) }
             data["ids"]?.jsonArray?.forEach { ref("project",it.jsonPrimitive.int) }
             data["placements"]?.jsonArray?.forEach {
                 ref("task",it.jsonObject.number("task_id"))
+                ref("type", it.jsonObject.number("task_type_id"))
                 it.jsonObject.text("date")?.let { date -> add("day:$date") }
             }
         }
@@ -166,7 +170,7 @@ internal data class BattlePlanDiskState(
             })
         }
         return BattlePlanSyncView(confirmed, projected, projection.projects.map { it.toModel() },
-            taskTypes.map { it.toModel() }, pending.size, conflicts, acceptedCreate, acceptedRename,
+            projection.types.map { it.toModel() }, pending.size, conflicts, acceptedCreate, acceptedRename,
             pending.mapNotNullTo(mutableSetOf()) { serverId(it.localId) },
             projection.days, projection.recurring, onlineBlocks, localIds)
     }
@@ -330,6 +334,55 @@ internal class BattlePlanSync(
         }.also { deliver.trySend(Unit) }
     }
 
+    suspend fun changeType(input: String, target: Int? = null, observedName: String? = null): Result<TaskType> = attempt {
+        val name = requireNotNull(canonicalizeTaskTypePath(input)) { "Enter a Task Type path." }
+        require('\u0000' !in name)
+        journal.admitLocal(identity, emptyList()) {
+            transaction {
+                val state = load()
+                checkWritable(state)
+                val types = view.value.taskTypes
+                val root = target?.let { key ->
+                    checkNotNull(types.find { it.id == (state.serverId(key) ?: key) }) { "Reopen this Task Type." }
+                }
+                check(root == null || observedName == null || root.name == observedName) { "This Task Type changed." }
+                if (root?.name == name) return@transaction root
+                check(types.none { it.name == name }) { "A Task Type with this name already exists." }
+                val paths = taskTypePathPrefixes(name).filter { path ->
+                    (root == null || path != name) && types.none { it.name == path }
+                }
+                val action = buildJsonObject {
+                    put("kind", if (root == null) "type_create" else "type_edit")
+                    putJsonObject("values") {
+                        put("name", name)
+                        put("paths", JsonArray(paths.map(::JsonPrimitive)))
+                    }
+                    if (root != null) {
+                        require(root.name != "unspecified" && name != "unspecified" && !name.startsWith(root.name + "/"))
+                        val children = types.filter { it.name.startsWith(root.name + "/") }
+                        check(children.none { child -> types.any { it.name == name + child.name.removePrefix(root.name)
+                            && !it.name.startsWith(root.name + "/") } }) { "A Task Type with this path already exists." }
+                        put("target", root.id)
+                        putJsonObject("expected") {
+                            put("name", root.name)
+                            put("children", JsonArray(children.map { child -> buildJsonObject {
+                                put("name", child.name)
+                                put("task_type_id", child.id)
+                            } }))
+                        }
+                    }
+                }
+                var next = state.nextLocalId
+                val created = paths.map { next-- }
+                val id = root?.id ?: created.last()
+                val op = BattlePlanRecord(newOperationId(), id, name, null, now().toString(),
+                    action = action, createdIds = created)
+                commit(state.copy(nextLocalId = next, otherIds = state.otherIds + created, operations = state.operations + op))
+                view.value.taskTypes.first { it.id == id }
+            }
+        }.also { deliver.trySend(Unit) }
+    }
+
     suspend fun action(kind: String, values: JsonObject, target: Int? = null, date: String? = null,
                        operation: String = newOperationId(), composer: List<String>? = null): Result<Int> = attempt {
         val taskIds = listOfNotNull(target, values.number("task_id"), values.number("parent_id")) +
@@ -349,6 +402,14 @@ internal class BattlePlanSync(
                 val linked = resolved.number("task_id")?.let { task ->
                     projection.rows[task] ?: projection.recurring[date]?.find { it.id == task }
                 }
+                if (kind == "archive") {
+                    for (item in resolved.getValue("placements").jsonArray) {
+                        val task = projection.rows[item.jsonObject.number("task_id")]
+                        check(task?.status == "completed" && task.title == item.jsonObject.text("title")) {
+                            "The completed tasks changed. Review them before archiving."
+                        }
+                    }
+                }
                 val expected = when (kind) {
                     "edit" -> {
                         val keys = values.keys.toMutableSet()
@@ -356,6 +417,8 @@ internal class BattlePlanSync(
                             if (keys.any { it in group }) keys += group
                         (row?.fields() ?: checkNotNull(child).fields()).previous(keys)
                     }
+                    "trash" -> row?.fields()?.previous(setOf("title", "status"))
+                        ?: checkNotNull(child).fields().previous(setOf("title", "checked"))
                     "check" -> checkNotNull(child).fields().previous(setOf("checked"))
                     "project_edit" -> checkNotNull(project).fields().previous(setOf("name"))
                     "project_order" -> buildJsonObject { put("ids", JsonArray(projection.projects.map { JsonPrimitive(it.id) })) }
@@ -596,7 +659,8 @@ internal class BattlePlanSync(
                     val seen = mutableSetOf<String>()
                     val next = current.operations.firstOrNull { record ->
                         if (!record.pending || record.receipt != null) return@firstOrNull false
-                        val keys = current.resources(record)
+                        val keys = current.resources(record).toMutableSet()
+                        if (record.action?.text("kind")?.startsWith("type_") == true) keys.add("catalog:types")
                         val blocked = keys.any { it in seen }
                         seen += keys
                         !blocked && failures[record.operationId]?.second?.isAfter(now()) != true
@@ -652,7 +716,25 @@ internal class BattlePlanSync(
         }
     }
 
+    private var onlineWrites = 0
+
+    // Server-confirmed changes may cascade into multiple planner resources.
+    // Reserve admission under the same lock as enqueue, never across network I/O.
+    suspend fun <T> withDrainedQueue(block: suspend () -> T): T {
+        transaction {
+            check(load().operations.isEmpty()) { "Sync or review saved changes first." }
+            onlineWrites++
+        }
+        try {
+            return block()
+        } finally {
+            synchronized(lock) { onlineWrites-- }
+            requestSnapshot()
+        }
+    }
+
     private fun checkWritable(current: BattlePlanDiskState) {
+        check(onlineWrites == 0) { "Wait for the current planner change to finish." }
         check(writesEnabled && current.admissions) { "Local Battle Plan edits are paused while saved changes sync." }
         check(current.operations.size < 4096) { "Sync or review saved changes before adding more." }
         check(current.tasks != null) { "Sync Battle Plan before editing." }

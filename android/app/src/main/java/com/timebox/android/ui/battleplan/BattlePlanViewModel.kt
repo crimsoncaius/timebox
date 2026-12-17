@@ -606,9 +606,10 @@ class BattlePlanViewModel internal constructor(
         }
     }
 
-    fun offerUndo(taskId: Int, title: String) {
+    fun offerUndo(taskId: Int, title: String, operation: String? = null) {
         undoLifecycle.offer("battle-plan", title, "$title moved to Trash", targetId = taskId, undo = {
-            trashRestoreTransport.restore(taskId).onSuccess {
+            val result = if (operation == null) trashRestoreTransport.restore(taskId) else repository.undoTrash(taskId, operation)
+            result.onSuccess {
                 _state.update { state -> state.copy(restoredTrashTaskId = taskId) }
             }
         })
@@ -821,7 +822,7 @@ class BattlePlanViewModel internal constructor(
         viewModelScope.launch {
             repository.trashBattleTask(task.id).fold(
                 onSuccess = {
-                    offerUndo(task.id, task.title)
+                    offerUndo(task.id, task.title, it)
                     applyRemovedTask(task.id)
                 },
                 onFailure = { error -> _state.update { it.copy(message = error.apiError.message) } },

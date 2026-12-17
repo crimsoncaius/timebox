@@ -1,4 +1,4 @@
-import { getActivityRepository } from '../activity/activityRepository'
+import { localCompletion } from './localCompletion'
 import { expectedFields } from './plannerActions'
 import { plannerSync } from './plannerSync'
 import { DragDropProvider, useDroppable, type DragEndEvent } from '@dnd-kit/react'
@@ -454,13 +454,8 @@ export function BattlePlanPage() {
     try {
       const task = tasks.find(t => t.id === id)
       if (plannerSync && task && !task.recurring_template_id && !task.recurrence_kind) {
-        const activity = getActivityRepository().state
-        if (activity.pending || activity.busy) throw Error('Finish syncing Activity Tracking before changing completion.')
-        const running = activity.snapshot?.current
-        const operation = await plannerSync.action({kind:completed ? 'complete' : 'reopen',target:id,
-          values:completed ? {captured_at:new Date().toISOString(),running_id:running?.task_id === id ? running.id : null, keep_id: running?.task_id === id ? running.planned_block_id : null} : {}, expected:expectedFields(task,['status','completed_at'])},task.title)
-        if (completed) offer({title:task.title,label:task.title+' completed',ariaLabel:'Task completion undo',kind:'completion',targetId:id,
-          undo:async () => { await plannerSync!.action({kind:'undo',target:id,values:{operation,previous:task.status}},task.title) }})
+        const undo = await localCompletion(task, completed)
+        if (completed) offer({title:task.title,label:task.title+' completed',ariaLabel:'Task completion undo',kind:'completion',targetId:id,undo})
         else if (notice?.kind === 'completion' && notice.targetId === id) dismiss(notice.id)
         return
       }
@@ -603,7 +598,10 @@ export function BattlePlanPage() {
                     {columns.completed.length > 0 ? (
                       <button type="button" className={toolbarControl} onClick={async () => {
                         try {
-                          await api.archiveBattleTasks(columns.completed.map((task) => task.id))
+                          if (plannerSync) {
+                            const placements = columns.completed.map(({ id, title }) => ({ task_id: id, title }))
+                            await plannerSync.action({ kind: 'archive', values: { placements } }, 'Archive completed tasks')
+                          } else await api.archiveBattleTasks(columns.completed.map((task) => task.id))
                           await loadActive()
                         } catch (cause) {
                           setError(errorMessage(cause))
@@ -690,10 +688,20 @@ export function BattlePlanPage() {
           onAddSubtask={addSubtask}
           onTrash={async (id) => {
             const title = selectedTask.title
-            await api.trashBattleTask(id)
+            const row = id === selectedTask.id ? selectedTask : selectedTask.subtasks.find(s => s.id === id)
+            if (!row) throw Error('Review this task before moving it to Trash.')
+            const operation = plannerSync ? await plannerSync.action({
+              kind: 'trash', target: id, values: {},
+              expected: expectedFields(row, ['title', id === selectedTask.id ? 'status' : 'checked']),
+            }, row.title) : undefined
+            if (!operation) await api.trashBattleTask(id)
             offer({ title, label: `${title} moved to Trash`, ariaLabel: 'Trash undo', kind: 'trash', targetId: id,
               progressLabel: `Restoring ${title}`, failureLabel: `Could not restore ${title}`,
-              undo: async () => { await api.restoreBattleTask(id); await loadActive().catch(cause => setError(errorMessage(cause))) },
+              undo: async () => {
+                if (operation && plannerSync) await plannerSync.action({ kind: 'undo_trash', target: id, values: { operation } }, row.title)
+                else await api.restoreBattleTask(id)
+                await loadActive().catch(cause => setError(errorMessage(cause)))
+              },
             })
             if (id === selectedTask.id) closeTask()
             ingestTasks(withoutTask(storedTasks, id))

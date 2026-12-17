@@ -171,3 +171,32 @@ it('applies ordered deltas to the confirmed window, never the pending overlay', 
   expect(() => expandWindow(previous, { ...reply, delta: { ...delta, task_ids: [2, 2, 4] } })).toThrow()
   expect(() => expandWindow(previous, { ...reply, recurring: {} })).toThrow()
 })
+
+it('rejects a type creation and its dependent Task without touching unrelated work', () => {
+  const state = queued()
+  const base = state.edits[0]
+  state.edits = [
+    { ...base, operation_id: 'paths', createdIds: [-2, -1],
+      action: { kind: 'type_create', values: { name: 'work/docs', paths: ['work', 'work/docs'] } } },
+    { ...base, operation_id: 'linked', local: -3, createdIds: [-3],
+      action: { kind: 'create', values: { title: 'Linked', task_type_id: -1 } } },
+    { ...base, operation_id: 'other', local: -4, title: 'Other' },
+  ]
+  expect(project(state)?.tasks.items[0].task_type?.name).toBe('work/docs')
+  rejectChain(state, 'paths')
+  expect(state.edits.map(e => !!e.rejected)).toEqual([true, true, false])
+  expect(project(state)?.tasks.items.map(t => t.title)).toEqual(['Other'])
+})
+
+it('validates every archive selection before changing the projection', () => {
+  const view = project(queued())!
+  const row = view.tasks.items[0]
+  row.status = 'completed'
+  const placements = [{ task_id: row.id, title: row.title }, { task_id: 21, title: 'Other' }]
+  const archive = () => applyAction(view, { kind: 'archive', values: { placements } }, [], row.updated_at, true)
+  expect(archive).toThrow(/completed tasks changed/)
+  expect(view.tasks.items).toEqual([row])
+  view.tasks.items.push({ ...row, id: 21, title: 'Other' })
+  archive()
+  expect(view.tasks.items).toEqual([])
+})

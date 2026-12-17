@@ -12,15 +12,18 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings
 from app.models.battle_plan import Project, Task
 from app.models.day import Day
+from app.models.task_type import TaskType
 from app.models.time_block import TimeBlock
 from app.schemas.battle_plan import ProjectCreate, ProjectPatch, TaskCreate, TaskPatch, TaskReorder
 from app.schemas.day import PlanningCommitCreate
+from app.schemas.task_type import TaskTypeCreate, TaskTypePatch
 from app.schemas.time_block import PlannedBlockCreate, TimeBlockPatch
-from app.services import activity_journal
+from app.services import activity_journal, task_type_service
 from app.services import day_service as days
 from app.services import task_completion_service as completion
 from app.services.battle_plan import projects, tasks
 from app.services.google_calendar import linked
+from app.services.task_type_paths import canonicalize_task_type_path, path_prefixes
 
 
 class Action(BaseModel):
@@ -30,9 +33,14 @@ class Action(BaseModel):
         "create",
         "edit",
         "check",
+        "type_create",
+        "type_edit",
         "project_create",
         "project_edit",
         "project_order",
+        "trash",
+        "undo_trash",
+        "archive",
         "order",
         "complete",
         "reopen",
@@ -66,6 +74,43 @@ def matches(row, expected, fields):
         require(actual == value)
 
 
+def change_type(db: Session, body: Action):
+    # A path may create several ancestors. Bind each provisional ID to its
+    # named path, even if another device created an ancestor in the meantime.
+    data = body.values
+    require(data.keys() == {"name", "paths"} and isinstance(data["name"], str))
+    name = canonicalize_task_type_path(data["name"])
+    paths = data["paths"]
+    creating = body.kind == "type_create"
+    prefixes = path_prefixes(name)
+    require(isinstance(paths, list) and all(isinstance(path, str) for path in paths))
+    require(paths == [p for p in prefixes if p in paths])
+    require((name in paths) == creating)
+    rows = db.scalars(sa.select(TaskType).order_by(TaskType.id).with_for_update()).all()
+    existing = {row.name for row in rows if not row.is_merged}
+    require(all(p in existing or p in paths for p in prefixes[:-1]))
+    if creating:
+        require(not body.expected and body.target is None)
+        row = task_type_service.create_task_type(db, TaskTypeCreate(name=name), commit=False)
+    else:
+        root = next((r for r in rows if r.id == body.target and not r.is_merged), None)
+        require(root is not None and root.name == body.expected.get("name"))
+        branch = {r.name: r.id for r in rows if not r.is_merged and r.name.startswith(root.name + "/")}
+        children = body.expected.get("children")
+        require(isinstance(children, list) and len(children) == len(branch))
+        require(all(isinstance(child, dict) and isinstance(child.get("name"), str)
+                    and child.get("task_type_id") == branch.get(child["name"]) and child["name"] in branch
+                    for child in children))
+        require(len({child["name"] for child in children}) == len(branch))
+        require(not name.startswith(root.name + "/"))
+        row = task_type_service.patch_task_type(db, root.id, TaskTypePatch(name=name), commit=False)
+    resolved = dict(db.execute(sa.select(TaskType.name, TaskType.id).where(
+        TaskType.name.in_(paths), TaskType.is_merged.is_(False)
+    )).all())
+    require(len(resolved) == len(paths))
+    return row.id, {"ids": [resolved[p] for p in paths]}
+
+
 def apply(db: Session, body: Action, settings: Settings, now: dt.datetime, owner: UUID):
     kind, target, data, expected = body.kind, body.target, body.values, body.expected
     if kind in ("edit", "check", "project_edit", "complete", "reopen", "undo", "block_edit", "block_delete"):
@@ -73,6 +118,8 @@ def apply(db: Session, body: Action, settings: Settings, now: dt.datetime, owner
     if kind == "create":
         require(data.keys() <= TaskCreate.model_fields.keys())
         return tasks.create_task(db, TaskCreate(**data), settings, commit=False).id, {}
+    if kind in ("type_create", "type_edit"):
+        return change_type(db, body)
     if kind == "project_create":
         return projects.create_project(db, ProjectCreate(**data), commit=False).id, {}
     if kind == "project_edit":
@@ -84,6 +131,20 @@ def apply(db: Session, body: Action, settings: Settings, now: dt.datetime, owner
         require([p.id for p in rows] == expected.get("ids") and data.get("ids"))
         projects.reorder_projects(db, data["ids"], commit=False)
         return data["ids"][0], {}
+    if kind == "archive":
+        selected = data.get("placements")
+        require(isinstance(selected, list) and selected)
+        require(all(isinstance(p, dict) and type(p.get("task_id")) is int
+                    and 0 < p["task_id"] < 2**31 and isinstance(p.get("title"), str) for p in selected))
+        titles = {p["task_id"]: p["title"] for p in selected}
+        require(len(titles) == len(selected))
+        rows = db.scalars(sa.select(Task).where(Task.id.in_(titles)).order_by(Task.id).with_for_update()).all()
+        require(len(rows) == len(titles) and all(
+            not row.archived_at and not row.deleted_at and row.title == titles[row.id]
+            and row.status == "completed" and row.parent_id is None for row in rows
+        ))
+        tasks.archive_tasks(db, list(titles), commit=False, now=now)
+        return rows[0].id, {}
     if kind == "order":
         placements = TaskReorder(**data).placements
         require(
@@ -158,7 +219,21 @@ def apply(db: Session, body: Action, settings: Settings, now: dt.datetime, owner
     if parent:
         db.get(Task, parent, with_for_update=True)
     row = db.get(Task, target, with_for_update=True)
+    if kind == "undo_trash":
+        require(row and row.deleted_at and not row.archived_at)
+        deleted = db.scalar(
+            sa.text("""SELECT intent->'result'->>'trashed_at' FROM battle_plan_sync_receipts
+            WHERE account_id=:owner AND operation_id=:op AND task_id=:task"""),
+            {"owner": owner, "op": UUID(str(data.get("operation"))), "task": target},
+        )
+        require(deleted and row.deleted_at == dt.datetime.fromisoformat(deleted))
+        tasks.restore_task(db, target, commit=False)
+        return target, {}
     require(row and not row.deleted_at and not row.archived_at)
+    if kind == "trash":
+        matches(row, expected, {"title", "checked"} if parent else {"title", "status"})
+        tasks.trash_task(db, target, commit=False, now=now)
+        return target, {"trashed_at": now.isoformat()}
     if kind == "edit":
         fields = set(data)
         require(fields and fields <= TaskPatch.model_fields.keys())

@@ -126,6 +126,7 @@ data class TrashUndoTarget(
     val taskId: Int,
     val title: String,
     val leaveTaskDetail: Boolean,
+    val operation: String? = null,
 )
 
 class TaskDetailViewModel internal constructor(
@@ -553,11 +554,11 @@ class TaskDetailViewModel internal constructor(
         _state.update { it.copy(pendingSubtaskTrash = null, saveError = null) }
         viewModelScope.launch {
             repository.trashBattleTask(task.id).fold(
-                onSuccess = {
+                onSuccess = { operation ->
                     val current = _state.value.task?.takeIf { it.id == taskId } ?: return@fold
                     applySubtasks(current.copy(subtasks = current.subtasks.filterNot { it.id == task.id }))
                     _state.update {
-                        it.copy(trashUndoTarget = TrashUndoTarget(task.id, task.title, leaveTaskDetail = false))
+                        it.copy(trashUndoTarget = TrashUndoTarget(task.id, task.title, leaveTaskDetail = false, operation = operation))
                     }
                 },
                 onFailure = { error -> _state.update { it.copy(saveError = error.apiError.message) } },
@@ -571,11 +572,11 @@ class TaskDetailViewModel internal constructor(
         _state.update { it.copy(confirmTrash = false, saveError = null) }
         viewModelScope.launch {
             repository.trashBattleTask(task.id).fold(
-                onSuccess = {
+                onSuccess = { operation ->
                     _state.update {
                         it.copy(
                             trashed = true,
-                            trashUndoTarget = TrashUndoTarget(task.id, task.title, leaveTaskDetail = true),
+                            trashUndoTarget = TrashUndoTarget(task.id, task.title, leaveTaskDetail = true, operation = operation),
                         )
                     }
                 },

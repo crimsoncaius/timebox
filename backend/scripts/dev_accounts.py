@@ -153,7 +153,7 @@ def prepare_database(admin: sa.Engine, runtime: sa.Engine, profiles: dict[str, G
 
 
 def configure_battle_plan_sync(app: FastAPI, admin: sa.Engine) -> None:
-    if os.getenv("TIMEBOX_BATTLE_PLAN_SYNC") == "1":
+    if os.getenv("TIMEBOX_BATTLE_PLAN_SYNC", "1") == "1":
         from app.api.routes.battle_plan_sync import router
         from scripts.install_battle_plan_sync import install_schema
 

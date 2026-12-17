@@ -37,7 +37,8 @@ def sync_app(monkeypatch):
             monkeypatch.setattr(dev_battle_plan_sync, "get_engine", lambda: runtime)
             monkeypatch.setattr(get_settings(), "supabase_url", "https://example.invalid")
             monkeypatch.setattr(get_settings(), "supabase_publishable_key", "test")
-            monkeypatch.setenv("TIMEBOX_BATTLE_PLAN_SYNC", "1")
+            monkeypatch.delenv("TIMEBOX_BATTLE_PLAN_SYNC", raising=False)
+            monkeypatch.delenv("TIMEBOX_BATTLE_PLAN_WRITES", raising=False)
             app = multi_user.create_app(review=True)
             dev_accounts.install_dev_auth(app, profiles)
             yield app, admin, runtime
@@ -73,9 +74,10 @@ def read_task(result, task_id):
     return next(task for task in result["tasks"]["items"] if task["id"] == task_id)
 
 
-def test_dev_gate_installs_neither_routes_nor_schema_when_disabled(sync_app, monkeypatch):
+@pytest.mark.parametrize("flag", ["0", "true"])
+def test_dev_gate_installs_neither_routes_nor_schema_when_disabled(sync_app, monkeypatch, flag):
     app, admin, _ = sync_app
-    monkeypatch.setenv("TIMEBOX_BATTLE_PLAN_SYNC", "true")
+    monkeypatch.setenv("TIMEBOX_BATTLE_PLAN_SYNC", flag)
     dev_accounts.configure_battle_plan_sync(app, admin)
     with TestClient(app) as client:
         for path in (SNAPSHOT, COMMANDS):
@@ -1086,3 +1088,87 @@ def test_bounded_revision_hints_and_fallbacks(api, sync_app, monkeypatch):
     assert not resized["tasks"]["items"]
     assert [row["date"] for row in resized["days"]] == [date]
     assert any(row["id"] == block and row["end_minute"] == 645 for row in resized["days"][0]["time_blocks"])
+
+
+def test_default_type_paths_replay_dependencies_and_stale_branch(api):
+    headers, _ = account(api, "alice")
+    bob, _ = account(api, "bob")
+    route = "/sync/battle-plan/commands"
+
+    def send(body, status=200):
+        response = api.post(route, headers=headers, json=body)
+        assert response.status_code == status, response.text
+        return response.json()
+
+    def paths(auth):
+        return {item["name"]: item["id"] for item in snapshot(api, auth).json()["task_types"]}
+
+    assert snapshot(api, headers).json()["writes_enabled"]
+    create = dict(operation_id=str(uuid4()), kind="type_create",
+                  values={"name": "desk/write", "paths": ["desk", "desk/write"]})
+    receipt = send(create)
+    assert send(create) == receipt
+    root, leaf = receipt["result"]["ids"]
+    assert receipt["task_id"] == leaf
+    assert paths(headers)["desk"] == root and "desk" not in paths(bob)
+    task = send(dict(operation_id=str(uuid4()), kind="create", values={"title": "Draft", "task_type_id": leaf}))
+    change = dict(operation_id=str(uuid4()), kind="type_edit", target=root,
+                  expected={"name": "desk", "children": [{"name": "desk/write", "task_type_id": leaf}]},
+                  values={"name": "office/work", "paths": ["office"]})
+    send(change | {"expected": {"name": "desk", "children": []}}, 409)
+    updated = send(change)
+    assert send(change) == updated
+    assert paths(headers)["office"] == updated["result"]["ids"][0]
+    assert paths(headers)["office/work/write"] == leaf
+    assert read_task(snapshot(api, headers).json(), task["task_id"])["task_type"]["name"] == "office/work/write"
+    send(change | {"operation_id": str(uuid4())}, 409)
+    assert api.post(route, headers=bob, json=change).status_code == 409
+
+
+def test_archive_is_atomic_replayable_and_checks_selected_tasks(api):
+    headers, _ = account(api, "alice")
+
+    def send(kind, values, code=200, **options):
+        body = {"operation_id": str(uuid4()), "kind": kind, "values": values, **options}
+        response = api.post("/sync/battle-plan/commands", headers=headers, json=body)
+        assert response.status_code == code, response.text
+        return response.json()
+
+    selected = []
+    for title in ["One", "Two"]:
+        task_id = send("create", {"title": title})["task_id"]
+        selected.append({"title": title, "task_id": task_id})
+        send("complete", {"captured_at": dt.datetime.now(dt.UTC).isoformat()},
+             target=task_id, expected={"status": "open", "completed_at": None})
+    send("archive", {"placements": [selected[0], selected[1] | {"title": "Old"}]}, 409)
+    assert read_task(snapshot(api, headers).json(), selected[0]["task_id"])["title"] == "One"
+    operation = str(uuid4())
+    result = send("archive", {"placements": selected}, operation_id=operation)
+    assert send("archive", {"placements": selected}, operation_id=operation) == result
+    send("archive", {"placements": selected}, 409)
+    remaining = {t["id"] for t in snapshot(api, headers).json()["tasks"]["items"]}
+    assert remaining.isdisjoint(p["task_id"] for p in selected)
+
+
+def test_trash_undo_requires_the_same_deletion(api):
+    headers, _ = account(api, "alice")
+
+    def send(kind, target=None, values=None, expected=None, code=200, **options):
+        body = dict(operation_id=str(uuid4()), kind=kind, target=target, values=values or {}, expected=expected or {})
+        response = api.post("/sync/battle-plan/commands", headers=headers, json=body | options)
+        assert response.status_code == code, response.text
+        return response.json()
+
+    task = send("create", values={"title": "Parent"})["task_id"]
+    child = send("create", values={"title": "Child", "parent_id": task})["task_id"]
+    for target, observed in [(child, {"title": "Child", "checked": False}),
+                             (task, {"title": "Parent", "status": "open"})]:
+        send("trash", target, expected=observed | {"title": "Stale"}, code=409)
+        first = send("trash", target, expected=observed)
+        assert send("trash", target, expected=observed, operation_id=first["operation_id"]) == first
+        undo = {"operation": first["operation_id"]}
+        send("undo_trash", target, undo)
+        second = send("trash", target, expected=observed)
+        send("undo_trash", target, undo, code=409)
+        send("undo_trash", target, {"operation": second["operation_id"]})
+        assert read_task(snapshot(api, headers).json(), task)["subtasks"][0]["id"] == child

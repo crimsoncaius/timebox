@@ -394,7 +394,7 @@ fun TimeboxApp(
     LaunchedEffect(taskUndoTarget) {
         taskUndoTarget?.let { target ->
             taskDetailViewModel.consumeTrashUndoTarget()
-            battlePlanViewModel.offerUndo(target.taskId, target.title)
+            battlePlanViewModel.offerUndo(target.taskId, target.title, target.operation)
             battlePlanViewModel.applyRemovedTask(target.taskId)
             if (target.leaveTaskDetail && route == AppRoutes.TaskDetailPattern) navController.popBackStack()
         }

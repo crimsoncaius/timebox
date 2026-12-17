@@ -4,7 +4,7 @@ import { apiResponse } from '../../lib/api/client'
 import { plannerKey, plannerSession } from '../../lib/plannerSession'
 import type { AccountSession } from '../auth/stagingAuth'
 
-import { applyAction, expectedFields, planningTasks, resolve, type Action, type Snapshot, type Fields } from './plannerActions'
+import { applyAction, typeAction, expectedFields, planningTasks, resolve, type Action, type Snapshot, type Fields } from './plannerActions'
 
 type Receipt = { result?: {ids?: number[]}; operation_id: string; revision: number; task_id: number }
 type WindowReply = Snapshot & {
@@ -77,7 +77,7 @@ function resources(state: State, edit: Edit) {
   const add = (type: string,id: unknown) => {
     if (typeof id === 'number') keys.add(type + ':' + (serverId(state,id) ?? id))
   }
-  const type = kind.startsWith('project_') ? 'project' : kind.startsWith('block_') || kind === 'plan' ? 'block' : 'task'
+  const type = kind.startsWith('type_') ? 'type' : kind.startsWith('project_') ? 'project' : kind.startsWith('block_') || kind === 'plan' ? 'block' : 'task'
   for (const id of edit.createdIds ?? []) add(type,id)
   add(type,action?.target ?? edit.local)
   for (const fields of [action?.values,action?.expected]) {
@@ -85,9 +85,12 @@ function resources(state: State, edit: Edit) {
     add('task',fields.parent_id)
     add('task',fields.task_id)
     add('project',fields.project_id)
+    add('type',fields.task_type_id)
+    for (const child of (fields.children as Fields[] ?? [])) add('type',child.task_type_id)
     for (const id of (fields.ids as number[] ?? [])) add('project',id)
     for (const p of (fields.placements as Fields[] ?? [])) {
       add('task',p.task_id)
+      add('type',p.task_type_id)
       if (p.date) keys.add('day:' + p.date)
     }
     if (fields.date) keys.add('day:' + fields.date)
@@ -142,7 +145,7 @@ export function project(state: State) {
     return { ...snapshot, tasks: { ...snapshot.tasks, items }, days }
   }
   const view = structuredClone(state.snapshot)
-  const undone = new Set(state.edits.filter(e => !e.rejected && e.action?.kind === 'undo').map(e => e.action!.values.operation))
+  const undone = new Set(state.edits.filter(e => !e.rejected && (e.action?.kind === 'undo' || e.action?.kind === 'undo_trash')).map(e => e.action!.values.operation))
   for (const edit of state.edits) {
     if (edit.rejected || undone.has(edit.operation_id)) continue
     if (edit.action?.kind === 'undo' && state.edits.some(e => e.operation_id === edit.action!.values.operation)) continue
@@ -155,8 +158,10 @@ export function project(state: State) {
     task.project = view.projects.find(p => p.id === task.project_id) ?? null
     task.task_type = view.task_types.find(t => t.id === task.task_type_id) ?? null
   }
-  for (const day of view.days ?? []) for (const block of day.time_blocks)
+  for (const day of view.days ?? []) for (const block of day.time_blocks) {
     if (block.task_id) block.task = view.tasks.items.find(t => t.id === block.task_id) ?? block.task
+    block.task_type = view.task_types.find(t => t.id === block.task_type_id) ?? block.task_type
+  }
   return view
 }
 
@@ -328,6 +333,27 @@ class PlannerSync {
       await action()
     })
   }
+  async changeType(name: string, target?: number, observed?: string) {
+    const shown = this.view.data?.task_types ?? []
+    const requested = typeAction(shown, name, target == null ? undefined : this.view.ids[target] ?? target)
+    if (observed != null && requested.expected?.name !== observed) throw Error('This Task Type changed. Reopen it to review it.')
+    let saved: Snapshot['task_types'][number] | undefined
+    await this.admit(state => {
+      const view = project(state)!
+      const action = typeAction(view.task_types, name, target == null ? undefined : state.ids[target] ?? target)
+      if (JSON.stringify(action.expected) !== JSON.stringify(resolve(requested, state.ids).expected))
+        throw Error('This Task Type changed. Reopen it to review it.')
+      const createdIds = (action.values.paths as string[]).map(() => state.next--)
+      const local = action.target ?? createdIds[createdIds.length - 1]
+      const created = new Date().toISOString()
+      state.edits.push({ local, createdIds, action, created, operation_id: crypto.randomUUID(),
+        title: String(action.values.name), expected_title: null })
+      saved = project(state)!.task_types.find(t => t.id === local)
+      if (!saved) throw Error('Could not save Task Type.')
+    })
+    return saved!
+  }
+
   async action(action: Action, title: string) {
     const operation_id = crypto.randomUUID()
     await this.admit(state => {
@@ -369,7 +395,7 @@ class PlannerSync {
     return this.day(date)!
   }
   async enqueue(title: string, task?: BattleTask, expected = task?.title) {
-    if (import.meta.env.VITE_BATTLE_PLAN_WRITES !== '1') throw Error(paused)
+    if ((import.meta.env.VITE_BATTLE_PLAN_WRITES ?? '1') !== '1') throw Error(paused)
     if (!title.trim() || [...title].length > 500 || title.includes('\0')) throw Error('Enter a title of 1 to 500 characters.')
     await this.admit(state => {
         const local = task ? task.id : state.next--
@@ -381,7 +407,7 @@ class PlannerSync {
     })
   }
   private async admit(change: (state: State) => void) {
-    if (import.meta.env.VITE_BATTLE_PLAN_WRITES !== '1') throw Error(paused)
+    if ((import.meta.env.VITE_BATTLE_PLAN_WRITES ?? '1') !== '1') throw Error(paused)
     await navigator.locks.request(this.name, async () => {
       const key = plannerKey('timebox.assistant.task-submissions.v1:' + (import.meta.env.VITE_API_BASE_URL ?? '/api'))
       if (JSON.parse(localStorage.getItem(key) ?? '[]').some((r: {resolved: boolean}) => !r.resolved))
@@ -504,6 +530,7 @@ class PlannerSync {
       const edit = state.edits.find(e => {
         if (e.receipt || e.rejected) return false
         const keys = resources(state,e)
+        if (e.action?.kind.startsWith('type_')) keys.add('catalog:types')
         const blocked = [...keys].some(k => seen.has(k))
         keys.forEach(k => seen.add(k))
         return !blocked && (this.retryAt.get(e.operation_id)?.at ?? 0) <= Date.now()
@@ -536,5 +563,5 @@ class PlannerSync {
   }
 }
 
-export const plannerSync = import.meta.env.MODE === 'multi-user' && import.meta.env.VITE_BATTLE_PLAN_SYNC === '1'
+export const plannerSync = import.meta.env.MODE === 'multi-user' && (import.meta.env.VITE_BATTLE_PLAN_SYNC ?? '1') === '1'
   ? new PlannerSync(plannerSession()!) : undefined

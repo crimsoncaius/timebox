@@ -69,7 +69,7 @@ export function createStagingAuth(supabaseUrl: string, publishableKey: string) {
   }
 
   async function signOut() {
-    if (typeof state === 'object' && import.meta.env.VITE_BATTLE_PLAN_SYNC === '1') {
+    if (typeof state === 'object' && import.meta.env.MODE === 'multi-user' && (import.meta.env.VITE_BATTLE_PLAN_SYNC ?? '1') === '1') {
       const { plannerSync } = await import('../battle-plan/plannerSync')
       if (plannerSync) return plannerSync.leave(finishSignOut)
     }

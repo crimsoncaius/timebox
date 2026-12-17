@@ -5,14 +5,14 @@ const lastAccount = 'timebox:sync-account:' + deployment
 export const partitionName = (account: string) => 'planner:' + account + ':battle:' + deployment
 
 export function rememberPlanner(account: string) {
-  if (import.meta.env.VITE_BATTLE_PLAN_SYNC !== '1') return
+  if (import.meta.env.MODE !== 'multi-user') return
   const previous = localStorage.getItem(lastAccount)
   if (previous && previous !== account) forgetPlanner()
   localStorage.setItem(lastAccount, account)
 }
 
 export function forgetPlanner() {
-  if (import.meta.env.VITE_BATTLE_PLAN_SYNC !== '1') return
+  if (import.meta.env.MODE !== 'multi-user') return
   let previous: string | null
   try { previous = localStorage.getItem(lastAccount) } catch { return }
   if (!previous || !globalThis.indexedDB) return

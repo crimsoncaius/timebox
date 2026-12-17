@@ -46,10 +46,15 @@ def grant_runtime(connection: sa.Connection) -> None:
     )
 
 
-def snapshot(connection: sa.Connection, now: dt.datetime):
+def snapshot(connection: sa.Connection, now: dt.datetime, *, legacy_049: bool = False):
     inventory = {}
     for table in PLANNER_TABLES:
         digest = hashlib.sha256()
+        if legacy_049 and table == "assistant_ambient_turns":
+            # Added at 052. The upgraded clone must contain exactly zero Ambient rows.
+            assert not sa.inspect(connection).has_table(table)
+            inventory[table] = 0, digest.digest()
+            continue
         rows = connection.exec_driver_sql(
             f"SELECT sha256(convert_to((to_jsonb(record) - 'account_id')::text, 'UTF8')) "
             f"FROM {table} AS record ORDER BY 1"

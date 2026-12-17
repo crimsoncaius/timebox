@@ -132,7 +132,7 @@ class TimeboxRepository private constructor(
         return if (!accountConnection && response.reportingTimezoneInitialized == false) api().initializeReportingTimezone(
             com.timebox.android.data.remote.ReportingTimezoneDto(java.time.ZoneId.systemDefault().id)) else response
     }
-    suspend fun setReportingTimezone(zone: String) = api().setReportingTimezone(com.timebox.android.data.remote.ReportingTimezoneDto(zone))
+    suspend fun setReportingTimezone(zone: String) = confirmedChange { api().setReportingTimezone(com.timebox.android.data.remote.ReportingTimezoneDto(zone)) }
     suspend fun activityCommand(body: com.timebox.android.data.remote.ActivityCommandDto) = api().activityCommand(body)
     suspend fun planNow(body: com.timebox.android.data.remote.PlanNowRequestDto) = api().planNow(body)
     suspend fun undoPlanNow(id: String) = api().undoPlanNow(id)
@@ -196,7 +196,7 @@ class TimeboxRepository private constructor(
         action: String,
         body: kotlinx.serialization.json.JsonObject = kotlinx.serialization.json.JsonObject(emptyMap()),
         moves: Boolean? = null,
-    ) = api().googleCalendarAction(action, body, moves)
+    ) = confirmedChange { api().googleCalendarAction(action, body, moves) }
 
     suspend fun getDayPreview(date: LocalDate): Result<Day> =
         call { cachedDay(date) ?: api().getDayPreview(date.toString()).toModel(dayElapsedRealtime) }
@@ -215,22 +215,25 @@ class TimeboxRepository private constructor(
         call { api().trends(period, anchor?.toString(), start?.toString(), end?.toString()) }
 
     suspend fun listTaskTypes(): Result<List<TaskType>> =
-        call { api().listTaskTypes().map { it.toModel() } }
+        call { battlePlanSync?.view?.value?.takeIf { it.tasks != null }?.taskTypes
+            ?: api().listTaskTypes().map { it.toModel() } }
+
+    internal suspend fun taskTypeUsage(): Result<List<TaskType>> = call { api().listTaskTypes().map { it.toModel() } }
 
     suspend fun recommendTaskType(name: String, pickerQuery: String = "", linkedTaskName: String = ""): com.timebox.android.data.remote.TaskTypeRecommendationDto =
         withContext(ioDispatcher) { api().recommendTaskType(com.timebox.android.data.remote.TaskTypeRecommendationRequest(name, pickerQuery, linkedTaskName)) }
 
     suspend fun createTaskType(name: String): Result<TaskType> =
-        call { api().createTaskType(TaskTypeCreateDto(name)).toModel() }
+        battlePlanSync?.changeType(name) ?: call { api().createTaskType(TaskTypeCreateDto(name)).toModel() }
 
-    suspend fun renameTaskType(id: Int, name: String): Result<TaskType> =
-        call { api().renameTaskType(id, TaskTypeCreateDto(name)).toModel() }
+    suspend fun renameTaskType(id: Int, name: String, observedName: String? = null): Result<TaskType> =
+        battlePlanSync?.changeType(name, id, observedName) ?: call { api().renameTaskType(id, TaskTypeCreateDto(name)).toModel() }
 
     suspend fun previewTaskTypeMerge(id: Int, targetId: Int): Result<com.timebox.android.data.remote.TaskTypeMergePreview> =
         call { api().previewTaskTypeMerge(id, com.timebox.android.data.remote.TaskTypeMergeRequest(targetId)) }
 
     suspend fun mergeTaskType(preview: com.timebox.android.data.remote.TaskTypeMergePreview): Result<com.timebox.android.data.remote.TaskTypeMergePreview> =
-        call { api().mergeTaskType(preview.sourceId, com.timebox.android.data.remote.TaskTypeMergeRequest(preview.targetId, preview.previewToken)) }
+        onlineChange { api().mergeTaskType(preview.sourceId, com.timebox.android.data.remote.TaskTypeMergeRequest(preview.targetId, preview.previewToken)) }
 
     suspend fun deleteTaskType(
         id: Int,
@@ -239,7 +242,7 @@ class TimeboxRepository private constructor(
         clearTaskReferences: Boolean = false,
         migrateGoalsTo: Int? = null,
         deleteGoals: Boolean = false,
-    ): Result<Unit> = call {
+    ): Result<Unit> = onlineChange {
         api().deleteTaskType(id, cascadeBlocks.takeIf { it }, migrateBlocksTo, clearTaskReferences, migrateGoalsTo, deleteGoals)
     }
 
@@ -266,10 +269,9 @@ class TimeboxRepository private constructor(
             it.action("block_create",body.fields(),date=date.toString()).getOrThrow()
             return@call checkNotNull(cachedDay(date))
         }
-        api().createBlock(
-            date.toString(),
-            body,
-        ).toModel(dayElapsedRealtime)
+        val created = if (lane == Lane.Planned) confirmedChange { api().createBlock(date.toString(), body) }
+            else api().createBlock(date.toString(), body)
+        created.toModel(dayElapsedRealtime)
     }
 
     suspend fun patchBlock(
@@ -287,7 +289,7 @@ class TimeboxRepository private constructor(
             it.action("block_edit", patch, blockId, date.toString()).getOrThrow()
             return@call checkNotNull(cachedDay(date))
         }
-        api().patchBlock(date.toString(), blockId, patch).toModel(dayElapsedRealtime)
+        confirmedChange { api().patchBlock(date.toString(), blockId, patch) }.toModel(dayElapsedRealtime)
     }
 
     suspend fun commitPlan(placements: List<PlanningCommitPlacement>): Result<List<Day>> = call {
@@ -306,7 +308,7 @@ class TimeboxRepository private constructor(
             it.action("plan",body.fields()).getOrThrow()
             return@call dates.map { d -> checkNotNull(cachedDay(d)) }
         }
-        api().commitPlan(body).days.map { it.toModel(dayElapsedRealtime) }
+        confirmedChange { api().commitPlan(body) }.days.map { it.toModel(dayElapsedRealtime) }
     }
 
     suspend fun listProjects(): Result<List<Project>> =
@@ -338,7 +340,7 @@ class TimeboxRepository private constructor(
         }
 
     suspend fun deleteProject(projectId: Int): Result<Unit> =
-        call { api().deleteProject(projectId) }
+        onlineChange { api().deleteProject(projectId) }
 
     suspend fun listBattleTasks(
         collection: TaskCollection = TaskCollection.Active,
@@ -348,12 +350,13 @@ class TimeboxRepository private constructor(
             val sync = battlePlanSync
             // A large encrypted window can still be loading when Day opens.
             // Join that local read before requesting the whole dated Task list.
-            if (planningDate != null && collection == TaskCollection.Active && sync != null && sync.view.value.tasks == null) {
+            if (collection == TaskCollection.Active && sync != null && sync.view.value.tasks == null) {
                 sync.restore()
             }
             val view = sync?.view?.value
             val list = view?.tasks
             if (collection == TaskCollection.Active && list != null) {
+                if (planningDate == null) return@call list
                 view.recurring[planningDate.toString()]?.let { recurring ->
                     return@call list.copy(items=(list.items.filter { it.recurringTemplateId == null } + recurring.map { it.toModel() }).sortedBy { it.position })
                 }
@@ -410,11 +413,24 @@ class TimeboxRepository private constructor(
             }
         }.onSuccess { onTaskChanged() }
 
-    suspend fun checkSubtask(subtaskId: Int): Result<Subtask> =
-        taskCall(listOf(subtaskId)) { api().checkSubtask(subtaskId).toModel() }
+    suspend fun checkSubtask(subtaskId: Int) = setSubtaskChecked(subtaskId, true)
+    suspend fun uncheckSubtask(subtaskId: Int) = setSubtaskChecked(subtaskId, false)
 
-    suspend fun uncheckSubtask(subtaskId: Int): Result<Subtask> =
-        taskCall(listOf(subtaskId)) { api().uncheckSubtask(subtaskId).toModel() }
+    private suspend fun setSubtaskChecked(id: Int, checked: Boolean): Result<Subtask> {
+        val sync = battlePlanSync
+        fun projected(): Subtask? {
+            val view = sync?.view?.value ?: return null
+            val resolved = view.ids[id] ?: id
+            return view.tasks?.items?.asSequence()?.flatMap { it.subtasks }?.find { it.id == resolved }
+        }
+        if (sync != null && projected() != null) return call {
+            sync.action("check", JsonObject(mapOf("checked" to JsonPrimitive(checked))), id).getOrThrow()
+            checkNotNull(projected())
+        }
+        return taskCall(listOf(id)) {
+            (if (checked) api().checkSubtask(id) else api().uncheckSubtask(id)).toModel()
+        }
+    }
 
     suspend fun reopenBattleTask(taskId: Int): Result<BattleTask> =
         if (syncedTask(taskId) != null) localTransition(taskId,"reopen",JsonObject(emptyMap()))
@@ -433,14 +449,32 @@ class TimeboxRepository private constructor(
         )
     }
 
-    suspend fun archiveCompletedBattleTasks(taskIds: List<Int>): Result<Unit> =
-        taskCall(taskIds) { api().archiveCompletedBattleTasks(TaskIdsDto(taskIds)) }
+    suspend fun archiveCompletedBattleTasks(taskIds: List<Int>): Result<Unit> {
+        val sync = battlePlanSync ?: return taskCall(taskIds) { api().archiveCompletedBattleTasks(TaskIdsDto(taskIds)) }
+        val view = sync.view.value
+        val tasks = view.tasks?.items.orEmpty().associateBy { it.id }
+        val placements = taskIds.map { id ->
+            val task = tasks[view.ids[id] ?: id] ?: return Result.failure(IllegalStateException("Review completed tasks."))
+            JsonObject(mapOf("task_id" to JsonPrimitive(task.id), "title" to JsonPrimitive(task.title)))
+        }
+        return sync.action("archive", JsonObject(mapOf("placements" to JsonArray(placements)))).map { Unit }
+    }
 
     suspend fun unarchiveBattleTask(taskId: Int): Result<Unit> =
         taskCall(listOf(taskId)) { api().unarchiveBattleTask(taskId) }
 
-    suspend fun trashBattleTask(taskId: Int): Result<BattleTask> =
-        taskCall(listOf(taskId)) { api().trashBattleTask(taskId).toModel() }
+    suspend fun trashBattleTask(taskId: Int): Result<String?> {
+        val sync = battlePlanSync ?: return taskCall(listOf(taskId)) { api().trashBattleTask(taskId); null }
+        val operation = java.util.UUID.randomUUID().toString()
+        return sync.action("trash", JsonObject(emptyMap()), taskId, operation = operation).map { operation }
+    }
+
+    suspend fun undoTrash(taskId: Int, operation: String): Result<Unit> = call {
+        checkNotNull(battlePlanSync).action("undo_trash", JsonObject(mapOf(
+            "operation" to JsonPrimitive(operation)
+        )), taskId).getOrThrow()
+        Unit
+    }
 
     suspend fun restoreBattleTask(taskId: Int): Result<Unit> =
         taskCall(listOf(taskId)) { api().restoreBattleTask(taskId) }
@@ -466,7 +500,7 @@ class TimeboxRepository private constructor(
     suspend fun listRecurringTemplates(status: RecurrenceStatus): Result<List<RecurringTemplate>> =
         call { api().listRecurringTemplates(status.wire).map { it.toModel() } }
 
-    suspend fun createRecurringTemplate(request: RecurringTemplateCreate): Result<RecurringTemplate> = call {
+    suspend fun createRecurringTemplate(request: RecurringTemplateCreate): Result<RecurringTemplate> = onlineChange {
         val rule = request.rule
         api().createRecurringTemplate(
             RecurringTemplateCreateDto(
@@ -504,27 +538,27 @@ class TimeboxRepository private constructor(
         call { api().timeGoalPeriod(id, anchor.toString(), week.toString()).toModel() }
 
     suspend fun createTimeGoal(body: com.timebox.android.data.remote.TimeGoalWriteDto): Result<TimeGoal> =
-        call { api().createTimeGoal(body).toModel() }
+        onlineChange { api().createTimeGoal(body).toModel() }
 
     suspend fun replaceTimeGoal(id: Int, body: com.timebox.android.data.remote.TimeGoalWriteDto): Result<TimeGoal> =
-        call { api().replaceTimeGoal(id, body).toModel() }
+        onlineChange { api().replaceTimeGoal(id, body).toModel() }
 
     suspend fun changeTimeGoalTarget(id: Int, minutes: Int): Result<Unit> =
-        call { api().changeTimeGoalTarget(id, com.timebox.android.data.remote.TimeGoalTargetDto(minutes)) }
+        onlineChange { api().changeTimeGoalTarget(id, com.timebox.android.data.remote.TimeGoalTargetDto(minutes)) }
 
-    suspend fun deleteTimeGoal(id: Int): Result<Unit> = call { api().deleteTimeGoal(id) }
+    suspend fun deleteTimeGoal(id: Int): Result<Unit> = onlineChange { api().deleteTimeGoal(id) }
 
     suspend fun tickHabit(templateId: Int, day: LocalDate): Result<HabitsWeek> =
-        call { api().tickHabit(templateId, day.toString()).toModel() }
+        onlineChange { api().tickHabit(templateId, day.toString()).toModel() }
 
     suspend fun untickHabit(templateId: Int, day: LocalDate): Result<HabitsWeek> =
-        call { api().untickHabit(templateId, day.toString()).toModel() }
+        onlineChange { api().untickHabit(templateId, day.toString()).toModel() }
 
     suspend fun tickHabitItem(templateId: Int, itemId: Int, day: LocalDate): Result<HabitsWeek> =
-        call { api().tickHabitItem(templateId, itemId, day.toString()).toModel() }
+        onlineChange { api().tickHabitItem(templateId, itemId, day.toString()).toModel() }
 
     suspend fun untickHabitItem(templateId: Int, itemId: Int, day: LocalDate): Result<HabitsWeek> =
-        call { api().untickHabitItem(templateId, itemId, day.toString()).toModel() }
+        onlineChange { api().untickHabitItem(templateId, itemId, day.toString()).toModel() }
 
     suspend fun getRoutineCalendar(templateId: Int, month: java.time.YearMonth?): Result<RoutineCalendar> =
         call { api().getRoutineCalendar(templateId, month?.atDay(1)?.toString()).toModel() }
@@ -536,19 +570,19 @@ class TimeboxRepository private constructor(
         templateId: Int,
         patch: RecurringTemplatePatch,
     ): Result<RecurringTemplate> =
-        call { api().patchRecurringTemplate(templateId, patch.toJson()).toModel() }
+        onlineChange { api().patchRecurringTemplate(templateId, patch.toJson()).toModel() }
 
     suspend fun pauseRecurringTemplate(templateId: Int): Result<RecurringTemplate> =
-        call { api().pauseRecurringTemplate(templateId).toModel() }
+        onlineChange { api().pauseRecurringTemplate(templateId).toModel() }
 
     suspend fun resumeRecurringTemplate(templateId: Int): Result<RecurringTemplate> =
-        call { api().resumeRecurringTemplate(templateId).toModel() }
+        onlineChange { api().resumeRecurringTemplate(templateId).toModel() }
 
     suspend fun endRecurringTemplate(templateId: Int): Result<RecurringTemplate> =
-        call { api().endRecurringTemplate(templateId).toModel() }
+        onlineChange { api().endRecurringTemplate(templateId).toModel() }
 
     suspend fun deleteRecurringTemplate(templateId: Int): Result<Unit> =
-        call { api().deleteRecurringTemplate(templateId) }
+        onlineChange { api().deleteRecurringTemplate(templateId) }
 
     suspend fun deleteBlock(date: LocalDate, blockId: Int): Result<Day> =
         call {
@@ -556,7 +590,7 @@ class TimeboxRepository private constructor(
                 it.action("block_delete",JsonObject(emptyMap()),blockId,date.toString()).getOrThrow()
                 return@call checkNotNull(cachedDay(date))
             }
-            api().deleteBlock(date.toString(), blockId).toModel(dayElapsedRealtime)
+            confirmedChange { api().deleteBlock(date.toString(), blockId) }.toModel(dayElapsedRealtime)
         }
 
     suspend fun startActualBlock(
@@ -666,10 +700,17 @@ class TimeboxRepository private constructor(
     suspend fun setBattlePlanView(view: BattlePlanPreferences) =
         preferences?.setBattlePlanView(view) ?: Unit
 
-    private suspend fun <T> taskCall(ids: Collection<Int>, block: suspend () -> T): Result<T> = call {
+    private suspend fun <T> confirmedChange(block: suspend () -> T): T {
+        val sync = battlePlanSync ?: return block()
+        return sync.withDrainedQueue(block)
+    }
+
+    private suspend fun <T> onlineChange(block: suspend () -> T): Result<T> = call { confirmedChange(block) }
+
+    private suspend fun <T> taskCall(ids: Collection<Int>, block: suspend () -> T): Result<T> = onlineChange {
         val journal = assistantTaskJournal
         if (journal == null) block() else journal.write(settings.first().assistantIdentity(), ids + ids.mapNotNull(taskParents::get), block)
-    }.onSuccess { battlePlanSync?.requestSnapshot() }
+    }
 
     private suspend fun <T> call(block: suspend () -> T): Result<T> = withContext(ioDispatcher) {
         try {

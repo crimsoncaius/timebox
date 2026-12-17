@@ -277,13 +277,13 @@ def create_app(*, review: bool = False) -> FastAPI:
         app.include_router(
             router, dependencies=[Depends(guard_legacy_actual_writes), Depends(change_history.track_writes)]
         )
-    if not review and os.getenv("TIMEBOX_BATTLE_PLAN_SYNC") == "1":
+    if not review and os.getenv("TIMEBOX_BATTLE_PLAN_SYNC", "1") == "1":
         from app.api.routes.battle_plan_sync import router as sync_router
 
         with get_engine().connect() as connection:
             if not sync_installed(connection):
                 raise RuntimeError("Install account-isolated Battle Plan sync before enabling it")
-        app.state.battle_plan_writes = os.getenv("TIMEBOX_BATTLE_PLAN_WRITES") == "1"
+        app.state.battle_plan_writes = os.getenv("TIMEBOX_BATTLE_PLAN_WRITES", "1") == "1"
         app.include_router(sync_router, prefix="/sync")
     include_account_controls(app, interactive_owner, interactive_identity)
     include_mcp_auth(app, interactive_owner, recent_owner, interactive_identity)

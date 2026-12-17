@@ -2,7 +2,7 @@
 import { createRequire } from 'node:module'
 const { chromium, expect } = createRequire(new URL('../frontend/package.json', import.meta.url))('@playwright/test')
 const browser = await chromium.launch()
-const context = await browser.newContext({ baseURL: 'http://127.0.0.1:15179' })
+const context = await browser.newContext({ baseURL: 'http://127.0.0.1:' + (process.env.TIMEBOX_DEV_WEB_PORT ?? '15179') })
 const prefix = 'Concurrent ' + Date.now()
 const [first, second] = await Promise.all([context.newPage(), context.newPage()])
 const heading = (tab, title) => tab.getByRole('heading', { name: title, exact: true })

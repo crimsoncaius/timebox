@@ -108,6 +108,11 @@ def install_projection(connection):
                 FOR owner IN SELECT DISTINCT scope FROM unnest(ARRAY[old_owner, new_owner]) AS scope
                     WHERE scope IS NOT NULL ORDER BY scope
                 LOOP
+                    -- Deferred purge triggers run after the owner and its sync state
+                    -- are gone. Maintenance has no access to planner receipts or revisions.
+                    IF TG_OP = 'DELETE' AND NOT EXISTS (SELECT FROM public.accounts WHERE id = owner) THEN
+                        CONTINUE;
+                    END IF;
                     INSERT INTO public.battle_plan_sync_revisions AS revisions (account_id)
                     SELECT id FROM public.accounts WHERE id = owner
                     ON CONFLICT (account_id) DO UPDATE

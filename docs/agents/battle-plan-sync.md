@@ -1,14 +1,29 @@
 # Battle Plan sync review and rollout
 
-## Account build candidate, December 16, 2026
+## Account build candidate, December 18, 2026
 
-**Synthetic review only.** The opt-in account builds for [#368](https://github.com/crimsoncaius/timebox/issues/368) cover active Battle Plan and a rolling Day window. A verified account and a first snapshot are required. Local stores are [encrypted SQLite on Android](../../android/app/src/main/java/com/timebox/android/data/BattlePlanDatabase.kt) and [IndexedDB on web](../../frontend/src/features/battle-plan/plannerSync.ts). The browser requires secure context APIs, IndexedDB, Web Locks and BroadcastChannel. An origin's scripts can read its IndexedDB data. Browser storage erasure or eviction is outside the durability guarantee.
+**Account builds default to sync. Production cutover is pending.** The account builds for [#368](https://github.com/crimsoncaius/timebox/issues/368) cover active Battle Plan and a rolling Day window. A verified account and a first snapshot are required. Local stores are [encrypted SQLite on Android](../../android/app/src/main/java/com/timebox/android/data/BattlePlanDatabase.kt) and [IndexedDB on web](../../frontend/src/features/battle-plan/plannerSync.ts). The browser requires secure context APIs, IndexedDB, Web Locks and BroadcastChannel. An origin's scripts can read its IndexedDB data. Browser storage erasure or eviction is outside the durability guarantee.
+
+### Defaults and emergency controls
+
+Dev, Google Review and configured account builds on Android, multi-user web and the account API default to sync with local admissions enabled. Single-user clients and the legacy API stay on their existing contract. Account startup requires the converted database and [sync installation](#rollout-order-and-rollback). A missing schema blocks startup. Never deploy a new default-on client against an unprepared API.
+
+| Scope | Pause new local saves and keep delivering | Disable after all stores drain |
+| --- | --- | --- |
+| Account or Dev API | `TIMEBOX_BATTLE_PLAN_WRITES=0` | `TIMEBOX_BATTLE_PLAN_SYNC=0` |
+| Multi-user web build | `VITE_BATTLE_PLAN_WRITES=0` | `VITE_BATTLE_PLAN_SYNC=0` |
+| Android accounts and Review | `-PbattlePlanWrites=false` | `-PaccountBattlePlanSync=false` |
+| Android Dev | `-PbattlePlanWrites=false` | `-PbattlePlanSync=false` |
+
+Release operators must explicitly pause admissions for a read-only rehearsal. Build settings require a rebuild. An API pause reaches disconnected clients on their next successful snapshot. A pause preserves replay and does not revoke existing clients.
 
 ### Coverage and boundaries
 
 - Both clients queue ordinary Task creation and detail edits, Ready to Plan, Subtask creation, rename and checks, Project creation, rename, assignment and ordering, Task ordering, completion, reopen and Undo. The original create and rename format remains replayable. The [server dispatcher](../../backend/app/services/planner_sync.py) locks observed rows and compares the changed fields, including paired deadline and blocking fields. It invokes the same services used by online clients. Completion carries the captured instant and observed running Actual identity. Undo refers to the original operation and resolves its token under the same account.
 - The window spans yesterday, Today and six following dates in the Reporting Time Zone. The server loads one active Task graph, selects recurring representatives for each date and includes crossing exact intervals. An unchanged revision omits the window. The client projects ordinary Planned Block creation, movement, resize and deletion. A Plan session inside the window has one command, one transaction and one receipt containing every new Block ID. The server checks the zone, readiness, conflicts and overlap again before commit.
-- Uncached dates, Archive, Trash, destructive Project actions, recurrence administration, imports, exact interval editing and Task Type administration retain online paths. Keep Activity Tracking on its journal. A projected completion does not rewrite local Actual history. Server-confirmed effects appear on reconciliation. Offline access still depends on account admission. The web build does not cache the app shell for a cold offline launch.
+- Task Type path creation and branch rename use the same queue. Each new ancestor gets a provisional ID. Rename verifies the observed descendant set before applying the branch change. Usage counts, merge previews, merges and cascading deletes require the server.
+- Archive Completed checks the whole selection under lock. Moving active Tasks and Subtasks to Trash is replayable. Undo references the original deletion receipt and rejects a subsequent deletion. Pending pairs cancel in the local view. Once removal is confirmed, restoration waits for the refreshed row. Focus uses planner commands for ordinary Task completion and Subtask checks.
+- Browsing Archive or Trash, manual recovery from these collections, permanent deletion, destructive Project actions, recurrence administration, habits, goals, imports, uncached dates and exact interval editing retain online paths. Connected changes that can affect the planner wait for outstanding work to clear or ask the user to resolve it first. Keep Activity Tracking on its journal. A projected completion does not rewrite local Actual history. Server-confirmed effects appear on reconciliation. Offline access still depends on account admission. The web build does not cache the app shell for a cold offline launch.
 - Day edits share the same negative ID allocator and dependency ordering as Tasks. An upload awaiting retry blocks writes sharing its references or date. Unrelated work can continue. Review rejected edits in Battle Plan before discarding. Discarding does not undo any acknowledged server work.
 
 ### Protocol and writers
@@ -26,7 +41,7 @@ Use the disposable Postgres server on 18055 in [Run the proof](#run-the-proof). 
 
 ```sh
 cd frontend
-VITE_API_PROXY_TARGET=http://127.0.0.1:18154 VITE_BATTLE_PLAN_SYNC=1 VITE_BATTLE_PLAN_WRITES=1 \
+VITE_API_PROXY_TARGET=http://127.0.0.1:18154 \
   VITE_SUPABASE_URL=http://127.0.0.1:15179/api VITE_SUPABASE_PUBLISHABLE_KEY=sb_publishable_dev_accounts \
   npm run dev -- --host 127.0.0.1 --port 15179 --mode multi-user
 ```
@@ -34,6 +49,8 @@ VITE_API_PROXY_TARGET=http://127.0.0.1:18154 VITE_BATTLE_PLAN_SYNC=1 VITE_BATTLE
 Open http://127.0.0.1:15179/dev-sync.html and choose Alice. Use a separate browser profile for Bob. The helper only runs on the loopback Vite dev server. Run `node scripts/verify-planner-sync.mjs` from the repository root with the proxy healthy. The test uses fresh Chromium contexts, intentionally revokes synthetic Bob's sessions, and writes screenshots, accessibility output and API evidence under `artifacts/sync369/web`. Use `bench migrateEncryptedQueue` with the Android harness below. To test both directions, rename the same ordinary Task on web, observe it on Android, rename it there and check the web row and `client list`.
 
 Run `node scripts/verify-planner-window.mjs` with a healthy proxy. It creates a synthetic Project, pauses sync traffic in Chromium, edits a Task, places it from Ready to Plan, resizes through the store, reloads and drops the create reply. It verifies the final interval through the Day API, completes the Task in the UI and checks that Undo restores the block. It uses the Vite module URL and requires a Dev server.
+
+With a fresh disposable fixture, also run `node scripts/verify-planner-types.mjs` and `node scripts/verify-planner-lifecycle.mjs`. The second script uses Bob with an empty Completed column. It exercises Trash, Undo, completion, archive, reload, a lost reply and an API check. Set `TIMEBOX_DEV_WEB_PORT` to override 15179 for these and the window, concurrency and sync scripts. On Android run `bench typePaths -e title desk -e settle true`, repeat with `-e verify true` after process restart, then run `bench taskLifecycle -e title Filing`. Choose new names for each run.
 
 For Android, use the harness below on Alice with a fresh fixture and unique titles. Run `client paused`, then `bench planning -e title Summit`. Restore `client healthy` and run `bench planning -e title Summit -e verify true -e settle true` in a new process. Repeat with `bench multiDay -e title Alpine` and its verification invocation. Use `-e minute 885` on both invocations to choose a different empty slot. Always restore the proxy to healthy. The harness exercises repository and store methods on the device. Check the rendered Day and Task Detail separately.
 
@@ -404,11 +421,11 @@ The harness seeds Bob to 18 Tasks and saves raw samples under `artifacts/planner
 ### Rollout order and rollback
 
 1. **Hold production.** [Account initiative #343](https://github.com/crimsoncaius/timebox/issues/343) still has open migration, independent security, two real staging accounts, cutover and owner-trial gates (#363–367). Coordinate with the account integration branch. Require explicit master merge and separate release authorization. No invitations or production migration during this review.
-2. On a backed-up, converted staging copy only, use the migration role with `TIMEBOX_SYNC_MIGRATION_URL` and run `python -m scripts.install_battle_plan_sync` once from backend. This is an additive account-only migration after ownership conversion. For an existing title-only pilot use `python -m scripts.install_battle_plan_sync --upgrade-title-sync` instead, with a migration role able to assume the planner role. This adds the calendar trigger, updates invalidation and advances checkpoints without replacing receipts. Repeating the upgrade leaves an upgraded schema unchanged. For an existing window pilot, apply the [change history upgrade](#bounded-edit-history-and-android-saves) with `--upgrade-change-hints`. Verify forced RLS, triggers and account purge. Rehearse restore with queues quarantined. A database restore that loses receipts must block replay until affected devices are reconciled.
-3. Enable `TIMEBOX_BATTLE_PLAN_SYNC=1` on the account API first. Keep `TIMEBOX_BATTLE_PLAN_WRITES=0`. Hosted startup validates policies and triggers. Enable `VITE_BATTLE_PLAN_SYNC=1` on a multi-user web build or `-PaccountBattlePlanSync=true` on a configured account APK. Exercise reads and existing clients with synthetic data before admitting writes. Drain mode refuses new covered edits. It is unsuitable for a general release.
-4. After approval, qualify one client at a time in an owner-only deployment. Local writes require the server setting `TIMEBOX_BATTLE_PLAN_WRITES=1` plus `VITE_BATTLE_PLAN_WRITES=1` or `-PbattlePlanWrites=true`. Monitor latency, receipt growth, queue age, conflicts, retry rates, database load, background activity and battery without logging planner content. Stop admissions on isolation, duplicate effects, data loss or latency regressions.
+2. On a backed-up, converted staging copy only, use the migration role with `TIMEBOX_SYNC_MIGRATION_URL` and run `python -m scripts.install_battle_plan_sync` once from backend. This is an additive account-only migration after ownership conversion. For an existing title-only pilot use `python -m scripts.install_battle_plan_sync --upgrade-title-sync` instead, with a migration role able to assume the planner role. This adds the calendar trigger, updates invalidation and advances checkpoints without replacing receipts. Repeating the upgrade leaves an upgraded schema unchanged. For any existing window pilot, including one already using hints, reapply the [change history upgrade](#bounded-edit-history-and-android-saves) with `--upgrade-change-hints`. This also installs the deferred trigger fix for account purge. Verify forced RLS, triggers and account purge. Rehearse restore with queues quarantined. A database restore that loses receipts must block replay until affected devices are reconciled.
+3. Deploy the prepared account API first with `TIMEBOX_BATTLE_PLAN_WRITES=0`. Hosted startup validates policies and triggers. Use the drain settings above for both new clients. Exercise reads and existing clients with synthetic data before admitting writes. Drain mode refuses new covered edits. It is unsuitable for a general release.
+4. After approval, qualify one client at a time in an owner-only deployment. Remove the explicit pause on the API and on the qualified client only. Monitor latency, receipt growth, queue age, conflicts, retry rates, database load, background activity and battery without logging planner content. Stop admissions on isolation, duplicate effects, data loss or latency regressions.
 5. **Rollback rehearsal.** Turn off server write admissions first and deploy drain-only clients. An offline client learns the switch on its next snapshot. Keep sync routes, migration, triggers, mappings and receipts intact. Check every participating device for pending and rejected changes. Resolve uncertainty by receipt or identical replay. Never downgrade a queued client to a file-only or online-only build. Return to legacy clients only after all participating stores drain and server state is verified.
-6. **Still open.** Agree erasure and recovery policy, test real OAuth, multi-host failover, backup restore, long-offline clients, accounts larger than the synthetic 500-Task fixture on both clients, mapping retention, storage exhaustion and physical-device budgets. Qualify all Assistant, MCP and tracking overlaps. Exercise both directions on long-lived clients, all readiness and completion race cases, daylight-saving transitions, midnight while offline, large overlapping plans and upgrade rollback with active queues. History and the other #368 surfaces remain outside the local working set. Rerun the full performance matrix and release tests before widening scope.
+6. **Still open.** Agree erasure and recovery policy, test real OAuth, multi-host failover, reconciliation of offline device queues after backup restore, long-offline clients, accounts larger than the synthetic 500-Task fixture on both clients, mapping retention, storage exhaustion and physical-device budgets. Qualify all Assistant, MCP and tracking overlaps. Exercise both directions on long-lived clients, all readiness and completion race cases, daylight-saving transitions, midnight while offline, large overlapping plans and upgrade rollback with active queues. History and the other #368 surfaces remain outside the local working set. Rerun the full performance matrix and release tests before widening scope.
 
 ---
 
@@ -524,7 +541,7 @@ Use the [Dev prerequisites](../../android/README.md#local-accounts-without-googl
 
 ```sh
 cd backend
-TIMEBOX_BATTLE_PLAN_SYNC=1 .venv/bin/python -c 'from scripts import dev_accounts as dev; dev.API_PORT=18055; dev.main()'
+.venv/bin/python -c 'from scripts import dev_accounts as dev; dev.API_PORT=18055; dev.main()'
 ```
 
 ```sh

@@ -53,9 +53,9 @@ android {
         for (variant in listOf("debug", "release")) {
             buildTypes.getByName(variant) {
                 buildConfigField("boolean", "MULTI_USER", "true")
-                val sync = providers.gradleProperty("accountBattlePlanSync").orNull == "true"
+                val sync = providers.gradleProperty("accountBattlePlanSync").getOrElse("true") == "true"
                 buildConfigField("boolean", "BATTLE_PLAN_SYNC", sync.toString())
-                buildConfigField("boolean", "BATTLE_PLAN_WRITES", (sync && providers.gradleProperty("battlePlanWrites").orNull == "true").toString())
+                buildConfigField("boolean", "BATTLE_PLAN_WRITES", (sync && providers.gradleProperty("battlePlanWrites").getOrElse("true") == "true").toString())
                 buildConfigField("String", "DEFAULT_BASE_URL", "\"$accountApi\"")
                 buildConfigField("String", "SUPABASE_PROJECT", "\"$accountProject\"")
                 buildConfigField("String", "SUPABASE_PUBLISHABLE_KEY", "\"$accountKey\"")
@@ -76,8 +76,8 @@ android {
             matchingFallbacks += "debug"
             applicationIdSuffix = ".issue353.dev"
             buildConfigField("boolean", "MULTI_USER", "true")
-            val battlePlanSync = providers.gradleProperty("battlePlanSync").orNull == "true"
-            val battlePlanWrites = providers.gradleProperty("battlePlanWrites").orNull != "false"
+            val battlePlanSync = providers.gradleProperty("battlePlanSync").getOrElse("true") == "true"
+            val battlePlanWrites = providers.gradleProperty("battlePlanWrites").getOrElse("true") == "true"
             buildConfigField("boolean", "BATTLE_PLAN_SYNC", battlePlanSync.toString())
             buildConfigField("boolean", "BATTLE_PLAN_WRITES", (battlePlanSync && battlePlanWrites).toString())
             val devPort = providers.gradleProperty("devApiPort").getOrElse("18054").toInt()
@@ -107,6 +107,9 @@ android {
                     manifestPlaceholders["verifyCallback"] = "true"
                 }
                 buildConfigField("boolean", "MULTI_USER", "true")
+                val sync = providers.gradleProperty("accountBattlePlanSync").getOrElse("true") == "true"
+                buildConfigField("boolean", "BATTLE_PLAN_SYNC", sync.toString())
+                buildConfigField("boolean", "BATTLE_PLAN_WRITES", (sync && providers.gradleProperty("battlePlanWrites").getOrElse("true") == "true").toString())
                 buildConfigField("String", "SUPABASE_PROJECT", "\"$projectRef\"")
                 buildConfigField("String", "SUPABASE_PUBLISHABLE_KEY", "\"$publishableKey\"")
                 resValue("string", "review_app_name", "Timebox Review")

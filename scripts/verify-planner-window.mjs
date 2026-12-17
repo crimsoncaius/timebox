@@ -2,7 +2,7 @@ import { createRequire } from 'node:module'
 import { mkdir } from 'node:fs/promises'
 const { chromium, expect } = createRequire(new URL('../frontend/package.json', import.meta.url))('@playwright/test')
 const browser = await chromium.launch()
-const context = await browser.newContext({ baseURL: 'http://127.0.0.1:15179', viewport: { width: 1440, height: 900 } })
+const context = await browser.newContext({ baseURL: 'http://127.0.0.1:' + (process.env.TIMEBOX_DEV_WEB_PORT ?? '15179'), viewport: { width: 1440, height: 900 } })
 const page = await context.newPage()
 const name = 'Window ' + Date.now()
 const evidence = 'artifacts/sync369/web'

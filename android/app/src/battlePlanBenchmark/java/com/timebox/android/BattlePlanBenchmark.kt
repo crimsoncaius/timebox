@@ -217,6 +217,52 @@ class BattlePlanRecovery : BattlePlanHarness() {
     }
 
     @Test
+    fun taskLifecycle() = planner { activity, _ ->
+        val account = checkNotNull((activity.application as TimeboxApplication).accountPlanner.value)
+        val sync = checkNotNull(account.battlePlanSync)
+        val title = checkNotNull(args.getString("title"))
+        await { sync.view.value.days.isNotEmpty() }
+        val repository = account.repository
+        runBlocking {
+            val id = sync.action("create", buildJsonObject { put("title", title) }).getOrThrow()
+            val operation = checkNotNull(repository.trashBattleTask(id).getOrThrow())
+            check(repository.listBattleTasks().getOrThrow().items.none { it.title == title })
+            repository.undoTrash(id, operation).getOrThrow()
+        }
+        await { !sync.view.value.hasUnresolvedWork }
+        val restored = sync.view.value.tasks!!.items.single { it.title == title }
+        runBlocking {
+            repository.completeBattleTask(restored.id).getOrThrow()
+            repository.archiveCompletedBattleTasks(listOf(restored.id)).getOrThrow()
+        }
+        await { !sync.view.value.hasUnresolvedWork }
+        check(sync.view.value.tasks!!.items.none { it.title == title })
+    }
+
+    @Test
+    fun typePaths() = planner { activity, _ ->
+        val account = checkNotNull((activity.application as TimeboxApplication).accountPlanner.value)
+        val sync = checkNotNull(account.battlePlanSync)
+        val root = checkNotNull(args.getString("title"))
+        val renamed = root + "new"
+        await { sync.view.value.days.isNotEmpty() }
+        if (args.getString("verify") != "true") runBlocking {
+            val leaf = account.repository.createTaskType("$root/planning").getOrThrow()
+            val parent = account.repository.listTaskTypes().getOrThrow().single { it.name == root }
+            account.repository.renameTaskType(parent.id, renamed, root).getOrThrow()
+            sync.action("create", buildJsonObject {
+                put("title", renamed)
+                put("task_type_id", leaf.id)
+            }).getOrThrow()
+        }
+        if (args.getString("settle") == "true") await { !sync.view.value.hasUnresolvedWork }
+        val view = sync.view.value
+        val leaf = view.taskTypes.single { it.name == "$renamed/planning" }
+        check(view.taskTypes.any { it.name == renamed })
+        check(view.tasks!!.items.single { it.title == renamed }.taskTypeId == leaf.id)
+    }
+
+    @Test
     fun multiDay() = planner { activity, _ ->
         val account = checkNotNull((activity.application as TimeboxApplication).accountPlanner.value)
         val sync = checkNotNull(account.battlePlanSync)

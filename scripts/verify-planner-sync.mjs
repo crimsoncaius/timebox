@@ -1,7 +1,7 @@
 import { createRequire } from 'node:module'
 import { mkdir, writeFile } from 'node:fs/promises'
 const { chromium, expect } = createRequire(new URL('../frontend/package.json', import.meta.url))('@playwright/test')
-const baseURL = 'http://127.0.0.1:15179'
+const baseURL = 'http://127.0.0.1:' + (process.env.TIMEBOX_DEV_WEB_PORT ?? '15179')
 const evidence = 'artifacts/sync369/web'
 await mkdir(evidence, {recursive: true})
 const browser = await chromium.launch()

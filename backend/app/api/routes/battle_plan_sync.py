@@ -480,6 +480,10 @@ def command(
                     if title != task.title:
                         task = patch_task(db, task.id, TaskPatch(title=body.title), settings, commit=False)
                 entity_id = task.id
+        except sa.exc.IntegrityError as exc:
+            if (getattr(exc.orig, "sqlstate", None) or getattr(exc.orig, "pgcode", None)) == "23505":
+                raise HTTPException(409, "A conflicting record already exists.") from exc
+            raise
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
 

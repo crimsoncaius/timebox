@@ -1,3 +1,4 @@
+import { canonicalizeTaskTypePathInput, taskTypePathPrefixes } from '../../lib/taskTypePaths'
 import { zonedLocalToIso } from '../../lib/time'
 import type { BattleTask, BattleTaskList, DayRead, Project, TaskType, TimeBlock } from '../../lib/api/types'
 
@@ -17,8 +18,13 @@ export type Action = {
     | 'create'
     | 'edit'
     | 'check'
+    | 'trash'
+    | 'undo_trash'
+    | 'archive'
     | 'order'
     | 'project_order'
+    | 'type_create'
+    | 'type_edit'
     | 'project_create'
     | 'project_edit'
     | 'complete'
@@ -59,6 +65,24 @@ export function planningTasks(view: Snapshot, date: string) {
   return [...view.tasks.items.filter((t) => !t.recurring_template_id), ...(view.recurring?.[date] ?? [])].sort(
     (a, b) => a.position - b.position,
   )
+}
+
+export function typeAction(types: TaskType[], input: string, target?: number): Action {
+  const name = canonicalizeTaskTypePathInput(input)
+  if (!name || name.includes('\0')) throw Error('Enter a Task Type path.')
+  const root = types.find(t => t.id === target)
+  if (target != null && !root) throw Error('Reopen this Task Type to review it.')
+  if (types.some(t => t.name === name && t.id !== target)) throw Error('A Task Type with this name already exists.')
+  const paths = taskTypePathPrefixes(name).filter(path => !types.some(t => t.name === path))
+  if (!root) return { kind: 'type_create', values: { name, paths } }
+  if (name === 'unspecified' || root.name === 'unspecified' || name.startsWith(root.name + '/'))
+    throw Error('Choose another Task Type path.')
+  const children = types.filter(t => t.name.startsWith(root.name + '/'))
+    .map(t => ({ name: t.name, task_type_id: t.id }))
+  if (children.some(child => types.some(t => t.name === name + child.name.slice(root.name.length) &&
+      !t.name.startsWith(root.name + '/')))) throw Error('A Task Type with this path already exists.')
+  return { kind: 'type_edit', target, expected: { name: root.name, children },
+    values: { name, paths: paths.filter(path => path !== name) } }
 }
 
 export function applyAction(view: Snapshot, action: Action, ids: number[], at: string, validate = false) {
@@ -117,6 +141,19 @@ export function applyAction(view: Snapshot, action: Action, ids: number[], at: s
       planned_dates: [],
       ...values,
     })
+  } else if (kind === 'type_create' || kind === 'type_edit') {
+    const paths = values.paths as string[]
+    if (kind === 'type_edit') {
+      const old = String(action.expected?.name)
+      for (const type of view.task_types) {
+        if (type.id === target || type.name.startsWith(old + '/'))
+          type.name = String(values.name) + type.name.slice(old.length)
+      }
+    }
+    paths.forEach((name, index) => {
+      if (!view.task_types.some(t => t.id === ids[index])) view.task_types.push({ ...timestamps, id: ids[index], name })
+    })
+    view.task_types.sort((a, b) => a.name.localeCompare(b.name))
   } else if (kind === 'project_create') view.projects.push({ ...timestamps, id, name: String(values.name) })
   else if (kind === 'project_edit') {
     guard(project)
@@ -124,6 +161,22 @@ export function applyAction(view: Snapshot, action: Action, ids: number[], at: s
   } else if (kind === 'project_order') {
     const order = values.ids as number[]
     view.projects.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id))
+  } else if (kind === 'trash') {
+    guard(task ?? child)
+    if (task) view.tasks.items = tasks.filter(t => t !== task)
+    if (child) for (const t of tasks) t.subtasks = t.subtasks.filter(s => s !== child)
+  } else if (kind === 'undo_trash') {
+    // Pending pairs cancel in the projection. A confirmed removal needs a fresh server row.
+    return
+  } else if (kind === 'archive') {
+    const selected = values.placements as Fields[]
+    const byId = new Map(tasks.map(t => [t.id, t]))
+    if (validate && selected.some(p => {
+      const row = byId.get(Number(p.task_id))
+      return row?.status !== 'completed' || row.title !== p.title
+    })) throw Error('The completed tasks changed. Review them before archiving.')
+    const archived = new Set(selected.map(p => p.task_id))
+    view.tasks.items = tasks.filter(t => !archived.has(t.id))
   } else if (kind === 'order') {
     for (const p of values.placements as Fields[]) {
       const row = tasks.find((t) => t.id === p.task_id)

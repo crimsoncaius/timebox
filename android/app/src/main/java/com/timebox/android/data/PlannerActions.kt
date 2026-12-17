@@ -27,13 +27,13 @@ internal class PlannerProjection(state: BattlePlanDiskState) {
     val projects = state.projects.toMutableList()
     val days = state.days.associateByTo(linkedMapOf()) { it.date }
     val recurring = state.recurring.toMutableMap()
-    private val types = state.taskTypes
+    val types = state.taskTypes.toMutableList()
     private val aliases = state.localIds.filterKeys { it !in state.otherIds }.entries.associate { it.value to it.key }
     init {
         val drafts = state.operations.filter { it.pending && it.expectedTitle == null && it.action == null }.map { it.localId }
         val visibleIds = state.localIds - drafts.toSet()
         val pending = state.operations.filter { it.pending }
-        val undone = pending.filter { it.action?.text("kind") == "undo" }
+        val undone = pending.filter { it.action?.text("kind") in setOf("undo", "undo_trash") }
             .map { it.action!!.getValue("values").jsonObject.text("operation") }.toSet()
         for (op in pending) {
             if (op.operationId in undone) continue
@@ -66,11 +66,37 @@ internal class PlannerProjection(state: BattlePlanDiskState) {
                         })
                     }
                 }
+                "type_create", "type_edit" -> {
+                    if (kind == "type_edit") {
+                        val old = checkNotNull(action).getValue("expected").jsonObject.text("name")!!
+                        types.replaceAll { type ->
+                            if (type.id == id || type.name.startsWith("$old/"))
+                                type.copy(name = op.title + type.name.removePrefix(old)) else type
+                        }
+                    }
+                    values.getValue("paths").jsonArray.forEachIndexed { index, path ->
+                        val local = op.createdIds[index]
+                        val key = visibleIds[local] ?: local
+                        if (types.none { it.id == key }) types.add(TaskTypeDto(key, path.jsonPrimitive.content))
+                    }
+                    types.sortBy { it.name }
+                    days.replaceAll { _, day -> day.copy(timeBlocks = day.timeBlocks.map { block ->
+                        types.find { it.id == block.taskTypeId }?.let { block.copy(taskType = it) } ?: block
+                    }) }
+                }
                 "project_create" -> projects.add(ProjectDto(id,op.title,at,at))
                 "project_edit" -> projects.replaceAll { if (it.id == id) it.patch(values) else it }
                 "project_order" -> {
                     val order = values.getValue("ids").jsonArray.map { it.jsonPrimitive.int }
                     projects.sortBy { order.indexOf(it.id) }
+                }
+                "trash" -> if (rows.remove(id) == null) {
+                    rows.values.find { t -> t.subtasks.any { it.id == id } }?.let { parent ->
+                        rows[parent.id] = parent.copy(subtasks = parent.subtasks.filterNot { it.id == id })
+                    }
+                }
+                "archive" -> values.getValue("placements").jsonArray.forEach { item ->
+                    rows.remove(item.jsonObject.number("task_id"))
                 }
                 "order" -> values.getValue("placements").jsonArray.forEach { item ->
                     rows[item.jsonObject.number("task_id")]?.let { rows[it.id] = it.patch(item.jsonObject) }
