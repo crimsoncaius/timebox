@@ -20,7 +20,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
@@ -178,6 +177,46 @@ internal data class BattlePlanDiskState(
     }
 }
 
+private fun BattlePlanDiskState.withWindow(reply: BattlePlanSnapshotDto, captured: Instant): BattlePlanDiskState {
+    check(reply.revision >= 0 && (reply.tasks != null || reply.revision == revision))
+    check(reply.receipts.all { it.revision <= reply.revision })
+    if (reply.tasks == null) return this
+    return copy(revision = reply.revision, tasks = reply.tasks, days = reply.days,
+        recurring = reply.recurring, onlineBlocks = reply.onlineBlocks, capturedAt = captured.toString())
+}
+
+/** Only confirmed state can be a delta base. The server supplies complete
+ * membership and order, including rows that left the active window. */
+internal fun BattlePlanSnapshotDto.expand(
+    previous: BattlePlanDiskState, requestedBase: String?,
+): BattlePlanSnapshotDto {
+    val patch = delta ?: return this
+    require(patch.base == requestedBase && patch.revision == previous.revision && revision > patch.revision)
+    val list = requireNotNull(tasks)
+    val rows = requireNotNull(previous.tasks).items.associateByTo(mutableMapOf()) { it.id }
+    val ids = patch.taskIds.toSet()
+    require(ids.size == patch.taskIds.size && ids.all { it > 0 })
+    require(list.items.map { it.id }.toSet().size == list.items.size)
+    for (row in list.items) {
+        require(row.id in ids)
+        rows[row.id] = row
+    }
+    val dates = patch.dayClocks.keys
+    require(dates.size == 8 && days.size == recurring.size && days.map { it.date }.toSet() == recurring.keys)
+    require(dates.containsAll(recurring.keys))
+    val mergedDays = (previous.days + days).associateBy { it.date }
+    val occurrences = previous.recurring + recurring
+    return copy(
+        tasks = list.copy(items = patch.taskIds.map { requireNotNull(rows[it]) }),
+        days = patch.dayClocks.map { (date, clock) ->
+            val day = requireNotNull(mergedDays[date])
+            day.copy(meta = day.meta.copy(serverNowIso = clock))
+        },
+        recurring = dates.associateWith { requireNotNull(occurrences[it]) },
+        delta = null,
+    )
+}
+
 internal data class BattlePlanConflict(val operationId: String, val title: String)
 
 internal data class BattlePlanSyncView(
@@ -225,6 +264,8 @@ internal class BattlePlanSync(
     private val pollMillis: Long = 1_000,
 ) {
     private val lock = Any()
+    // Transient by design. A process restart can always use a full response.
+    private var snapshotToken: String? = null
     @Volatile private var disk: BattlePlanDiskState? = null
     private var closed = false
     private val _view = MutableStateFlow(BattlePlanSyncView())
@@ -395,21 +436,32 @@ internal class BattlePlanSync(
     }
 
     suspend fun foreground(resumed: StateFlow<Boolean> = MutableStateFlow(true)): Unit = coroutineScope {
-        launch(io) { resumed.collectLatest { if (it) pollSnapshots() } }
+        // Stop long polls on pause, but let an outstanding snapshot finish.
+        // Cancelling it on every brief pause can discard every new delta base.
+        launch(io) { resumed.collect { if (!it) requestSnapshot() } }
         launch(io) { deliverCommands(resumed) }
+        launch(io) { pollSnapshots(resumed) }
     }
 
-    private suspend fun pollSnapshots() {
+    private suspend fun pollSnapshots(resumed: StateFlow<Boolean>) {
+        var staged: TransferWindow? = null
         var firstRead = true
         var failures = 0
         while (currentCoroutineContext().isActive) {
+            if (!resumed.value) {
+                resumed.first { it }
+                firstRead = true
+                failures = 0
+            }
             // A wake arriving during the previous read is covered by the next
             // checkpoint probe. Keep wakes that arrive after the probe starts.
             refresh.tryReceive()
-            val result = attempt { syncSnapshot(firstRead) }
+            val result = attempt { staged = syncSnapshot(firstRead, staged) }
+            if (result.isFailure) staged = null
             _health.update { it.copy(readError = result.isFailure) }
             firstRead = firstRead && result.isFailure
             failures = if (result.isSuccess) 0 else failures + 1
+            if (staged != null || !resumed.value) continue
             if (failures == 0) {
                 val waiting = attempt { awaitChanges() }
                 if (waiting.isFailure) failures++
@@ -458,8 +510,13 @@ internal class BattlePlanSync(
         _view.value = BattlePlanSyncView()
     }
 
-    private suspend fun syncSnapshot(firstRead: Boolean) {
-        val current = transaction { load() }
+    // A racing admission needs another receipt probe. Keep its server window
+    // only for transport, never for display, queue retirement or persistence.
+    private data class TransferWindow(val state: BattlePlanDiskState, val token: String)
+
+    private suspend fun syncSnapshot(firstRead: Boolean, staged: TransferWindow?): TransferWindow? {
+        val (saved, token) = transaction { load() to snapshotToken }
+        val current = staged?.state ?: saved
         val clientNow = now()
         val age = current.capturedAt?.let { Duration.between(Instant.parse(it), clientNow) }
         val crossedDate = current.tasks?.let {
@@ -469,43 +526,44 @@ internal class BattlePlanSync(
         val checkpoint = current.revision.takeUnless {
             (firstRead && current.days.isEmpty()) || crossedDate || age == null || age.isNegative || age.seconds >= 60
         }
-        val ids = current.operations.filter { it.pending && it.receipt == null }.map(BattlePlanRecord::operationId)
+        val ids = saved.operations.filter { it.pending && it.receipt == null }.map(BattlePlanRecord::operationId)
+        val base = (staged?.token ?: token).takeIf { checkpoint != null }
         val reply = try {
-            api.battlePlanSnapshot(battlePlanSnapshotRequest(checkpoint, ids))
+            val response = api.battlePlanSnapshot(battlePlanSnapshotRequest(checkpoint, ids), base)
+            try {
+                response.expand(current, base)
+            } catch (_: IllegalArgumentException) {
+                // A mismatched or incomplete delta must never retire a queued edit.
+                api.battlePlanSnapshot(battlePlanSnapshotRequest(null, ids))
+            }
         } catch (error: HttpException) {
             if (checkpoint == null || error.code() !in setOf(409, 410)) throw error
             api.battlePlanSnapshot(battlePlanSnapshotRequest(null, ids))
         }
         currentCoroutineContext().ensureActive()
-        transaction {
+        val retry = transaction {
             val before = checkNotNull(disk)
-            if (before.revision != null && reply.revision < before.revision) return@transaction
-            if (reply.tasks != null && before.operations.any {
+            if (before.revision != null && reply.revision < before.revision) return@transaction null
+            check(reply.delta == null)
+            val window = current.withWindow(reply, now())
+            if ((reply.tasks != null || staged != null) && before.operations.any {
                     it.pending && it.expectedTitle == null && it.receipt == null && it.operationId !in ids
                 }) {
-                requestSnapshot()
-                return@transaction
+                val nextToken = if (reply.tasks != null) reply.token else staged?.token
+                if (nextToken == null) requestSnapshot()
+                return@transaction nextToken?.let { TransferWindow(window, it) }
             }
-            commitSnapshot(before, reply)
+            commit(before.copy(
+                revision = window.revision, tasks = window.tasks, days = window.days,
+                recurring = window.recurring, onlineBlocks = window.onlineBlocks, capturedAt = window.capturedAt,
+                admissions = reply.writesEnabled, projects = reply.projects, taskTypes = reply.taskTypes,
+            ).mergeReceipts(reply.receipts))
+            if (reply.tasks != null) snapshotToken = reply.token
+            else if (staged != null) snapshotToken = staged.token
+            null
         }
         deliver.trySend(Unit)
-    }
-
-    private fun commitSnapshot(before: BattlePlanDiskState, reply: BattlePlanSnapshotDto) {
-        check(reply.revision >= 0 && (reply.tasks != null || reply.revision == before.revision))
-        check(reply.receipts.all { it.revision <= reply.revision })
-        val next = before.copy(
-            revision = reply.revision,
-            admissions = reply.writesEnabled,
-            tasks = reply.tasks ?: before.tasks,
-            days = if (reply.tasks != null) reply.days else before.days,
-            recurring = if (reply.tasks != null) reply.recurring else before.recurring,
-            onlineBlocks = if (reply.tasks != null) reply.onlineBlocks else before.onlineBlocks,
-            projects = reply.projects,
-            taskTypes = reply.taskTypes,
-            capturedAt = if (reply.tasks != null) now().toString() else before.capturedAt,
-        ).mergeReceipts(reply.receipts)
-        commit(next)
+        return retry
     }
 
     private suspend fun deliverCommands(resumed: StateFlow<Boolean>) {

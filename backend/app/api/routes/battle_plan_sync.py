@@ -2,8 +2,10 @@ import asyncio
 import datetime as dt
 import hashlib
 import json
+from collections import OrderedDict
 from contextlib import asynccontextmanager, suppress
-from uuid import UUID
+from threading import Lock
+from uuid import UUID, uuid4
 
 import psycopg2
 import sqlalchemy as sa
@@ -69,6 +71,7 @@ async def listen(app: FastAPI):
 @asynccontextmanager
 async def notifications(app: FastAPI):
     app.state.battle_waiters = {}
+    app.state.planner_bases = PlannerBases()
     worker = asyncio.create_task(listen(app))
     try:
         yield
@@ -161,6 +164,67 @@ class Snapshot(BaseModel):
     receipts: list[Receipt]
 
 
+class Delta(BaseModel):
+    base: str
+    revision: int
+    task_ids: list[int]
+    day_clocks: dict[str, str]
+
+
+class WindowSnapshot(Snapshot):
+    token: str
+    delta: Delta | None = None
+
+
+class PlannerBases:
+    """Optional per-worker transfer optimization. Never cache planner content."""
+
+    def __init__(self):
+        self.lock = Lock()
+        self.bases = OrderedDict()
+        self.rows = 0
+
+    def encode(self, owner: UUID, revision: int | None, base: str | None, view: Snapshot) -> Snapshot:
+        tasks = view.tasks
+        if tasks is None or len(tasks.items) > 20_000:
+            return view
+        # Compare the final read models, including children, related names,
+        # recurrence and clock-driven transitions, regardless of the writer.
+        rows = {row.id: hashlib.sha256(row.model_dump_json().encode()).digest() for row in tasks.items}
+        dates = {}
+        for day in view.days:
+            key = str(day.date)
+            digest = hashlib.sha256(day.model_dump_json(exclude={"meta": {"server_now_iso"}}).encode())
+            for occurrence in view.recurring[key]:
+                digest.update(occurrence.model_dump_json().encode())
+            dates[key] = digest.digest()
+
+        token = uuid4().hex
+        with self.lock:
+            prior = self.bases.get((owner, revision, base))
+            self.bases[owner, view.revision, token] = rows, dates
+            self.rows += len(rows)
+            while self.rows > 100_000 or len(self.bases) > 256:
+                _, (evicted, _) = self.bases.popitem(last=False)
+                self.rows -= len(evicted)
+
+        result = WindowSnapshot(**vars(view), token=token)
+        if not prior or not base or revision is None or revision >= view.revision:
+            return result
+        old_rows, old_dates = prior
+        changed = [row for row in tasks.items if rows[row.id] != old_rows.get(row.id)]
+        if len(changed) == len(rows) and changed:
+            return result
+        result.delta = Delta(
+            base=base, revision=revision, task_ids=list(rows),
+            day_clocks={str(day.date): day.meta.server_now_iso for day in view.days},
+        )
+        result.tasks = tasks.model_copy(update={"items": changed})
+        result.days = [day for day in view.days if dates[str(day.date)] != old_dates.get(str(day.date))]
+        result.recurring = {str(day.date): view.recurring[str(day.date)] for day in result.days}
+        return result
+
+
 def advance_clock(db: Session, owner: UUID, now: dt.datetime) -> int:
     params = {"owner": owner, "now": now, "today": now.date()}
     current = db.execute(
@@ -199,11 +263,13 @@ def advance_clock(db: Session, owner: UUID, now: dt.datetime) -> int:
 def snapshot(
     body: SnapshotRequest,
     request: Request,
+    incremental: bool = False,
+    base: str | None = None,
     identity: GoogleIdentity = Depends(interactive_identity),
     owner: UUID = Depends(interactive_owner),
     db: Session = Depends(get_db),
     defaults: Settings = Depends(get_settings),
-) -> Snapshot:
+) -> WindowSnapshot | Snapshot:
     for attempt in range(3):
         try:
             with db.begin():
@@ -242,7 +308,7 @@ def snapshot(
                 days, online = day_service.planner_window(
                     db, [dt.date.fromisoformat(key) for key in recurring], settings
                 )
-                return Snapshot(
+                view = Snapshot(
                     days=days,
                     recurring=recurring,
                     online_blocks=online,
@@ -253,6 +319,10 @@ def snapshot(
                     receipts=receipts,
                     writes_enabled=request.app.state.battle_plan_writes,
                 )
+            # Release the database connection before hashing the complete window.
+            if incremental and body.window:
+                return request.app.state.planner_bases.encode(owner, body.revision, base, view)
+            return view
         except DBAPIError as exc:
             if getattr(exc.orig, "pgcode", None) not in {"40001", "40P01"}:
                 raise

@@ -7,6 +7,43 @@ import type { AccountSession } from '../auth/stagingAuth'
 import { applyAction, expectedFields, planningTasks, resolve, type Action, type Snapshot, type Fields } from './plannerActions'
 
 type Receipt = { result?: {ids?: number[]}; operation_id: string; revision: number; task_id: number }
+type WindowReply = Snapshot & {
+  delta?: { base: string; revision: number; task_ids: number[]; day_clocks: Record<string, string> } | null
+}
+
+// Merge only into the confirmed IndexedDB snapshot read by this transaction.
+// A different tab may have advanced the same account during the HTTP request.
+export function expandWindow(previous: Snapshot | undefined, reply: WindowReply): Snapshot {
+  const { delta, token, revision, tasks, days, recurring, online_blocks, projects, task_types } = reply
+  const next = { token, revision, tasks, days, recurring, online_blocks, projects, task_types }
+  if (!delta) return next
+  if (!previous || !delta.base || previous.token !== delta.base || previous.revision !== delta.revision ||
+      revision <= previous.revision) throw Error('Stale planner delta')
+  const ids = new Set(delta.task_ids)
+  const changed = new Map(tasks.items.map(row => [row.id, row]))
+  if (ids.size !== delta.task_ids.length || changed.size !== tasks.items.length ||
+      tasks.items.some(row => !ids.has(row.id))) throw Error('Invalid Task membership')
+  const prior = new Map(previous.tasks.items.map(row => [row.id, row]))
+  const items = delta.task_ids.map(id => {
+    const row = changed.get(id) ?? prior.get(id)
+    if (!row || !Number.isSafeInteger(id) || id <= 0) throw Error('Missing Task in planner delta')
+    return row
+  })
+  const dates = Object.keys(delta.day_clocks)
+  if (dates.length !== 8 || !days || !recurring || days.length !== Object.keys(recurring).length ||
+      new Set(days.map(day => day.date)).size !== days.length ||
+      days.some(day => !dates.includes(day.date) || !recurring[day.date])) throw Error('Invalid Day membership')
+  const occurrences: Record<string, BattleTask[]> = {}
+  const window = dates.map(date => {
+    const day = days.find(d => d.date === date) ?? previous.days?.find(d => d.date === date)
+    const rows = recurring[date] ?? previous.recurring?.[date]
+    if (!day || !rows) throw Error('Missing Day in planner delta')
+    occurrences[date] = rows
+    return { ...day, meta: { ...day.meta, server_now_iso: delta.day_clocks[date] } }
+  })
+  return { ...next, tasks: { ...tasks, items }, days: window, recurring: occurrences }
+}
+
 type Edit = {
   action?: Action
   createdIds?: number[]
@@ -328,7 +365,11 @@ class PlannerSync {
     clearTimeout(this.timer)
     if (document.hidden || this.session.signal.aborted) return
     void this.deliver()
-    void this.refresh(true)
+    // Reuse a recent committed window across reloads. Older stores have no
+    // token and require a full bootstrap, as do stale or skewed clocks.
+    const snapshot = this.state.snapshot
+    const age = Date.now() - Date.parse(snapshot?.tasks.server_now_iso ?? '')
+    void this.refresh(!(snapshot?.token && snapshot.days?.length === 8 && age >= 0 && age < 60_000))
   }
   private async refresh(force = false) {
     if (document.hidden || this.session.signal.aborted) return
@@ -340,29 +381,39 @@ class PlannerSync {
     try {
       const revision = force ? null : this.state.snapshot?.revision ?? null
       const operations = this.state.edits.filter(e => !e.receipt && !e.rejected).map(e => e.operation_id)
-      const response = await apiResponse(base + '/snapshot', {
+      const params = new URLSearchParams({ incremental: 'true' })
+      if (revision !== null && this.state.snapshot?.token) params.set('base', this.state.snapshot.token)
+      const response = await apiResponse(base + '/snapshot?' + params, {
         method: 'POST', body: JSON.stringify({ revision, operations, window: true }), signal,
       })
       if (response.status === 410 || response.status === 409) {
         if (revision !== null) return void this.refresh(true)
       }
       if (!response.ok) throw Error()
-      const reply: Snapshot & { receipts: Receipt[]; writes_enabled: boolean } = await response.json()
+      const reply: WindowReply & { receipts: Receipt[]; writes_enabled: boolean } = await response.json()
       signal.throwIfAborted()
       if (!Number.isSafeInteger(reply.revision) || reply.revision < 0 ||
           reply.receipts.some(receipt => receipt.revision > reply.revision)) throw Error('Invalid Battle Plan checkpoint')
       if (!this.retryAt.size) this.issue = ''
+      let repair = false
       if (reply.tasks || reply.receipts.length || this.state.admissions !== reply.writes_enabled) await this.transaction(state => {
         if (reply.revision < (state.snapshot?.revision ?? -1)) return
         if (reply.tasks && state.edits.some(e => e.expected_title === null && !e.receipt && !e.rejected && !operations.includes(e.operation_id)))
           throw Error('Refresh requires the new create identity')
+        if (reply.tasks) {
+          try { state.snapshot = expandWindow(state.snapshot, reply) }
+          catch (error) {
+            if (!reply.delta || force) throw error
+            repair = true
+            return
+          }
+        }
         state.admissions = reply.writes_enabled === true
-        if (reply.tasks) state.snapshot = { revision: reply.revision, tasks: reply.tasks,
-          days: reply.days, recurring: reply.recurring, online_blocks:reply.online_blocks, projects: reply.projects, task_types: reply.task_types }
         if (state.snapshot?.revision !== reply.revision) throw Error()
         reconcile(state, reply.receipts)
       })
       signal.throwIfAborted()
+      if (repair) return void this.refresh(true)
       if (!reply.tasks && !reply.receipts.length) this.publish()
       void this.deliver()
       const changed = await apiResponse(base + '/changes?revision=' + reply.revision, { signal }, 20_000)

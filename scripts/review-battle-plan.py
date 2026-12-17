@@ -245,6 +245,9 @@ def proxy(control):
                 event["operation"] = payload["operation_id"][:8]
             else:
                 event["receipts"] = len(payload["receipts"])
+                event["window"] = (
+                    "delta" if payload.get("delta") else "full" if payload["tasks"] else "unchanged"
+                )
         if covered and (
             mode == "delay"
             or mode == "echo"

@@ -42,6 +42,16 @@ data class BattlePlanSnapshotDto(
     val recurring: Map<String,List<BattleTaskDto>> = emptyMap(),
     @SerialName("online_blocks") val onlineBlocks: List<Int> = emptyList(),
     @SerialName("writes_enabled") val writesEnabled: Boolean = false,
+    val token: String? = null,
+    val delta: PlannerDeltaDto? = null,
+)
+
+@Serializable
+data class PlannerDeltaDto(
+    val base: String,
+    val revision: Long,
+    @SerialName("task_ids") val taskIds: List<Int>,
+    @SerialName("day_clocks") val dayClocks: Map<String, String>,
 )
 
 @Serializable

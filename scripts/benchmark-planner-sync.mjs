@@ -3,11 +3,12 @@ import { createRequire } from 'node:module'
 import { mkdir, writeFile } from 'node:fs/promises'
 const { chromium, expect } = createRequire(new URL('../frontend/package.json', import.meta.url))('@playwright/test')
 const [build = 'candidate', profile = 'healthy', count = '50'] = process.argv.slice(2)
+const full = process.env.TIMEBOX_FULL_SNAPSHOTS === '1'
 const baseURL = 'http://127.0.0.1:' + (build === 'baseline' ? 15180 : 15181)
 const browser = await chromium.launch()
 const context = await browser.newContext({ baseURL, viewport: { width: 1440, height: 900 } })
 const page = await context.newPage()
-const result = { build, profile, browser: browser.version(), samples: {}, requests: {}, errors: [] }
+const result = { build, profile, full, browser: browser.version(), samples: {}, requests: {}, errors: [] }
 const record = (key, ms) => (result.samples[key] ??= []).push(ms)
 const title = 'Update reading list'
 if (
@@ -22,14 +23,28 @@ let phase = 'setup',
 page.on('pageerror', (e) => result.errors.push(e.message))
 page.on('response', (r) => {
   if (!new URL(r.url()).pathname.startsWith('/api/')) return
+  const snapshot = new URL(r.url()).pathname.endsWith('/sync/battle-plan/snapshot')
   const stats = (result.requests[phase] ??= { responses: 0, bytes: 0, errors: 0 })
   stats.responses++
   if (!r.ok()) stats.errors++
   r.body()
-    .then((body) => (stats.bytes += body.length))
+    .then((body) => {
+      stats.bytes += body.length
+      if (snapshot && r.ok()) {
+        const reply = JSON.parse(body)
+        const kind = reply.delta ? 'delta' : reply.tasks ? 'fullWindow' : 'unchanged'
+        stats[kind] = (stats[kind] ?? 0) + 1
+      }
+    })
     .catch(() => {})
 })
 try {
+  // Exercise the same candidate with the previous full-window protocol.
+  if (full) await page.route('**/sync/battle-plan/snapshot*', route => {
+    const url = new URL(route.request().url())
+    url.search = ''
+    return route.continue({ url: url.href })
+  })
   await page.goto('/dev-sync.html')
   await page.getByText('Bob').click()
   await page.waitForFunction((t) => [...document.querySelectorAll('h3')].some((h) => h.textContent === t), title, {
@@ -57,7 +72,7 @@ try {
       await new Promise((r) => setTimeout(r, 3000))
       return route.fulfill({ response })
     }
-    return route.continue()
+    return route.fallback()
   })
   mode = profile
   phase = 'idle'
@@ -232,8 +247,9 @@ try {
   throw error
 } finally {
   await browser.close()
-  await mkdir('artifacts/planner-perf', { recursive: true })
-  await writeFile('artifacts/planner-perf/web-' + build + '-' + profile + '.json', JSON.stringify(result, null, 2))
+  const directory = process.env.TIMEBOX_DELTA_BENCH === '1' ? 'artifacts/android-delta' : 'artifacts/planner-perf'
+  await mkdir(directory, { recursive: true })
+  await writeFile(directory + '/web-' + (full ? 'full' : build) + '-' + profile + '.json', JSON.stringify(result, null, 2))
   for (const [key, list] of Object.entries(result.samples)) {
     list.sort((a, b) => a - b)
     console.log(key, list.length, ...[0.5, 0.95].map((p) => list[Math.ceil(p * list.length) - 1].toFixed(1)))

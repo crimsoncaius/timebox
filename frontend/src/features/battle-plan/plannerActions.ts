@@ -2,6 +2,7 @@ import { zonedLocalToIso } from '../../lib/time'
 import type { BattleTask, BattleTaskList, DayRead, Project, TaskType, TimeBlock } from '../../lib/api/types'
 
 export type Snapshot = {
+  token?: string
   revision: number
   tasks: BattleTaskList
   projects: Project[]

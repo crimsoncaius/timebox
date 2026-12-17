@@ -31,8 +31,8 @@ interface TimeboxApi {
     @GET("sync/battle-plan/changes")
     suspend fun battlePlanChanges(@Query("revision") revision: Long): Boolean
 
-    @POST("sync/battle-plan/snapshot")
-    suspend fun battlePlanSnapshot(@Body body: JsonObject): BattlePlanSnapshotDto
+    @POST("sync/battle-plan/snapshot?incremental=true")
+    suspend fun battlePlanSnapshot(@Body body: JsonObject, @Query("base") base: String? = null): BattlePlanSnapshotDto
 
     @POST("sync/battle-plan/commands")
     suspend fun battlePlanCommand(@Body body: JsonObject): BattlePlanReceiptDto

@@ -779,10 +779,11 @@ def test_large_window_cost(api, sync_app):
             Task(title=f"Step {i}", parent_id=task.id, position=i) for task in parents for i in range(2)
         )
 
-    def read(revision):
+    def read(revision, params=None):
         return api.post(
             SNAPSHOT,
             headers=headers,
+            params=params,
             json={
                 "window": True,
                 "revision": revision,
@@ -807,6 +808,24 @@ def test_large_window_cost(api, sync_app):
         print(
             f"window checkpoint={checkpoint} bytes={len(response.content)} n=50 p50={elapsed[24]:.1f} p95={elapsed[47]:.1f}"
         )
+
+
+    # Compare a missed change with the same single edit and the same base.
+    # Both paths still pay for the authoritative projection in Postgres.
+    previous = read(None, {"incremental": True}).json()
+    task = previous["tasks"]["items"][0]
+    api.patch(f"/tasks/{task['id']}", headers=headers, json={"title": "Updated"}).raise_for_status()
+    elapsed = []
+    for _ in range(50):
+        start = time.perf_counter()
+        response = read(previous["revision"], {"incremental": True, "base": previous["token"]})
+        elapsed.append(1000 * (time.perf_counter() - start))
+        delta = response.json()
+        assert delta["delta"]["task_ids"] == [row["id"] for row in previous["tasks"]["items"]]
+        assert [row["title"] for row in delta["tasks"]["items"]] == ["Updated"]
+        assert not delta["days"] and len(response.content) < 16_384
+    elapsed.sort()
+    print(f"window delta bytes={len(response.content)} n=50 p50={elapsed[24]:.1f} p95={elapsed[47]:.1f}")
 
 
 @pytest.mark.parametrize("already_admitted", [False, True])
@@ -868,3 +887,57 @@ def test_revocation_during_command(api, sync_app, monkeypatch, already_admitted)
             sa.text("SELECT count(*) FROM battle_plan_sync_receipts WHERE operation_id=:op"),
             {"op": command["operation_id"]},
         ) == int(already_admitted)
+
+
+def test_incremental_window_membership_receipts_isolation_and_cache_loss(api):
+    alice, _ = account(api, "alice")
+    bob, _ = account(api, "bob")
+
+    def pull(previous=None, headers=alice, operations=(), token=None):
+        params = {"incremental": True}
+        if previous:
+            params["base"] = token or previous["token"]
+        return api.post("/sync/battle-plan/snapshot", headers=headers, params=params, json={
+            "revision": previous["revision"] if previous else None, "window": True, "operations": operations,
+        }).raise_for_status().json()
+
+    first = pull()
+    assert first["delta"] is None and len(first["days"]) == 8
+    assert "token" not in snapshot(api, alice).json()
+    assert pull(first)["tasks"] is None
+    task = first["tasks"]["items"][0]
+    command = intent("Edited", task["id"], task["title"])
+    receipt = api.post(COMMANDS, json=command, headers=alice).raise_for_status().json()
+    changed = pull(first, operations=[command["operation_id"]])
+    assert changed["receipts"] == [receipt]
+    assert changed["delta"]["base"] == first["token"]
+    assert changed["delta"]["revision"] == first["revision"]
+    assert changed["delta"]["task_ids"] == [t["id"] for t in first["tasks"]["items"]]
+    assert [t["title"] for t in changed["tasks"]["items"]] == ["Edited"]
+    assert len(changed["delta"]["day_clocks"]) == 8
+    assert len(changed["days"]) < 8
+    # A token from another account or an evicted basis can never suppress rows.
+    for token in (pull(headers=bob)["token"], uuid4().hex):
+        full = pull(first, token=token)
+        assert full["delta"] is None and len(full["tasks"]["items"]) == 3
+    child = api.post("/tasks", headers=alice, json={"title": "Nested", "parent_id": task["id"]})
+    child.raise_for_status()
+    nested = pull(changed)
+    assert nested["tasks"]["items"][0]["subtasks"][0]["title"] == "Nested"
+    assert len(nested["tasks"]["items"]) == 1
+    api.delete(f"/tasks/{task['id']}", headers=alice).raise_for_status()
+    removed = pull(nested)
+    assert task["id"] not in removed["delta"]["task_ids"]
+    assert removed["delta"]["task_ids"] == [t["id"] for t in pull()["tasks"]["items"]]
+    date = first["days"][4]["date"]
+    api.post(COMMANDS, headers=alice, json={
+        "operation_id": str(uuid4()), "kind": "block_create", "date": date,
+        "timezone": first["tasks"]["timezone"], "expected": {},
+        "values": {"start_minute": 500, "end_minute": 530, "name": "Delta"},
+    }).raise_for_status()
+    day = pull(removed)
+    assert day["tasks"]["items"] == []
+    assert [row["date"] for row in day["days"]] == [date]
+    assert list(day["recurring"]) == [date]
+    api.app.state.planner_bases = dev_battle_plan_sync.PlannerBases()
+    assert pull(removed)["delta"] is None

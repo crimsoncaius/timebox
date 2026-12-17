@@ -37,6 +37,64 @@ Run `node scripts/verify-planner-window.mjs` with a healthy proxy. It creates a 
 
 For Android, use the harness below on Alice with a fresh fixture and unique titles. Run `client paused`, then `bench planning -e title Summit`. Restore `client healthy` and run `bench planning -e title Summit -e verify true -e settle true` in a new process. Repeat with `bench multiDay -e title Alpine` and its verification invocation. Use `-e minute 885` on both invocations to choose a different empty slot. Always restore the proxy to healthy. The harness exercises repository and store methods on the device. Check the rendered Day and Task Detail separately.
 
+### Incremental planner sync
+
+December 17, 2026. Opt-in web and Android account builds use the same authenticated snapshot endpoint. Clients add `incremental=true` to the query for the eight-day window. The server returns an opaque token with the full response. Subsequent requests send that token as `base` alongside the existing body checkpoint and outstanding operation IDs. Old servers ignore the query and old clients still receive complete windows on changes. No database migration or receipt format change is required for this transfer optimization.
+
+- The API builds the same repeatable-read projection under the interactive account as before. After releasing the connection, it hashes each top-level Task including nested data. It also hashes each Day with its recurring representatives, excluding the continuously advancing server clock. This includes changes made through legacy routes and time-based membership changes. The cost of reading and projecting the account remains.
+- Each worker retains only account IDs, revisions, tokens, row keys and SHA-256 fingerprints. A lock bounds the cache to 256 windows and 100,000 top-level Task fingerprints per worker. A window above 20,000 top-level Tasks bypasses comparison. Tokens are scoped to the exact account and revision and never authorize reads. A worker switch, eviction, restart or unknown token can cost one full transfer. There is no dependency on session affinity.
+- A delta includes changed Task rows, the complete ordered ID list, changed Days with their recurring rows and a clock for every current date. The ordered list and date keys remove rows that left the window. Smaller Project, Task Type and online-only block lists are replaced in full. The client validates the base, order and membership against confirmed data, then reconciles receipts and overlays outstanding edits. A mismatched base or missing row forces a full repair. Neither the receipt nor the token advances the checkpoint by itself.
+- IndexedDB stores the token with the confirmed window. Web can reuse a recent window after reload. Android keeps the token in the admitted sync instance, preserving the encrypted SQLite format. The first changed window after process restart can be full. A brief pause stops long polling but lets the in-flight snapshot finish. If a structured command arrived during a read, Android can reuse the returned data in memory for the next transfer. The UI and durable checkpoint wait for a probe covering the new operation IDs. Missing or stale windows retain the full repair path. For rollback, first serve the previous API or omit the incremental query. Leave stored queues and receipt tables intact. The separate [rollout gates](#rollout-order-and-rollback) still apply.
+
+**Postgres.** On 500 Tasks and 1,000 Subtasks, 50 reads per case produced 825,134 bytes for a full window, 4,395 bytes for one updated title and 252 bytes unchanged. Nearest-rank p50 / p95 in milliseconds were 100.4 / 172.3, 89.4 / 165.9 and 17.8 / 21.0 respectively. The changed-read series used the same previous revision for every request. It measures transfer and server response time, excluding client rendering. The [Postgres tests](../../backend/tests/test_dev_battle_plan_sync.py) cover cache loss, foreign tokens, nested edits, removal from scope, receipts and a Day-only change.
+
+**Client traffic.** Matched large accounts on local Postgres. Each cell shows uncompressed API response bytes and counts of full windows / deltas. Unchanged replies contribute bytes only. The active loops include navigation. Resize phases measure local projection and exclude the separate queue drain, so server acknowledgements can straddle phases.
+
+| Exercise | Full protocol | Incremental |
+| --- | ---: | ---: |
+| Chromium 100 saves | 82,809,074 (100 / 0) | 537,564 (0 / 100) |
+| Chromium 50 resizes | 10,760,928 (13 / 0) | 63,830 (0 / 15) |
+| Chromium 50 remote edits | 41,327,538 (50 / 0) | 189,388 (0 / 50) |
+| Chromium 50 reloads | 41,335,976 (50 / 0) | 20,756 (0 / 0) |
+| Android 100 saves | 45,966,362 (55 / 0) | 1,133,500 (1 / 49) |
+| Android 50 resizes | 8,357,763 (10 / 0) | 897,682 (1 / 12) |
+| Android 50 remote edits | 41,719,611 (50 / 0) | 1,120,823 (1 / 49) |
+
+**Latency.** Nearest-rank p50 / p95 in milliseconds on Chromium and the Pixel 9 API 37 emulator. The 50 interaction loops include 100 title saves. These are local Dev timings. The server still reads the full projection on changes and both clients still persist a complete confirmed window.
+
+| Interaction | Full protocol | Incremental |
+| --- | ---: | ---: |
+| Chromium input | 12.8 / 79.9 | 13.2 / 77.9 |
+| Chromium save | 325.2 / 547.3 | 273.4 / 385.6 |
+| Chromium resize | 160.0 / 263.1 | 153.8 / 236.1 |
+| Chromium remote edit | 253.0 / 476.3 | 219.1 / 317.5 |
+| Chromium reload | 1058.2 / 1303.6 | 1037.0 / 1092.7 |
+| Chromium filter | 202.8 / 707.6 | 176.9 / 645.1 |
+| Chromium return to Battle Plan | 539.3 / 741.7 | 462.8 / 627.3 |
+| Android first input | 34.8 / 53.8 | 34.6 / 51.9 |
+| Android save | 54.8 / 110.4 | 56.1 / 102.5 |
+| Android resize | 36.4 / 56.7 | 34.1 / 51.7 |
+| Android remote edit | 226.7 / 299.9 | 177.4 / 247.4 |
+| Android return to Battle Plan | 71.3 / 118.5 | 69.0 / 112.9 |
+
+**Recovery and resume.** With three seconds of injected delay, repeatedly pausing the first incremental APK cancelled snapshots and produced 50 full responses (41,809,060 bytes). Letting the outstanding snapshot finish reduced that to one full response and 27 deltas (1,055,321 bytes). First input was 39.0 / 62.0 ms and save was 52.9 / 114.2 ms. These bytes cover the interaction loop only. After the separate healthy drain, 101 successful command responses mapped to 100 unique operations and 100 revisions. Rapid healthy Day edits fell from ten full windows to one after retaining a temporary transfer base, with 52 distinct revisions including setup and cleanup. The prior incremental build also passed 503 recovery, draft restart, encrypted queue migration and a dropped reply followed by process restart. Two requests for that edit produced one revision. Unit tests exercise the final pause and admission race handling.
+
+**Cold starts.** Across 50 fresh Android processes, launch including auth was 1,722.2 / 1,782.9 ms and restore after admission was 249.0 / 502.4 ms, slightly over the 500 ms p95 target. The proxy recorded 48 unchanged checks and two full refreshes, totaling 1,802,576 bytes across all routes. Chromium returned 50 unchanged checks on 50 reloads.
+
+**Limits.** Filtering and returning to Battle Plan in Chromium still exceed 600 ms at p95. Android save and return still exceed 100 ms at p95. These benchmarks do not qualify production loads, physical devices or multi-worker cache hit rates. Keep production on hold.
+
+**Reproduction.** Run the [shared review](#reproduce-the-shared-review) and use the [device helpers](#run-the-proof). Complete the small-account browser checks before seeding. Run `client seed-large` for Alice. In a synthetic Bob account, run the Chromium harness once with a short sample count to populate Benchmark 17, then `client seed-large --profile bob`. Keep both accounts on the same service. The proxy records window kind, response bytes and receipt counts without logging titles or tokens.
+
+From the root, use the candidate Vite instance on 15181 pointing directly at 18055. Run the two Chromium variants sequentially. The control strips the incremental query. The API microbenchmark uses disposable Postgres.
+
+```sh
+TIMEBOX_DELTA_BENCH=1 TIMEBOX_FULL_SNAPSHOTS=1 node scripts/benchmark-planner-sync.mjs candidate healthy 50
+TIMEBOX_DELTA_BENCH=1 node scripts/benchmark-planner-sync.mjs candidate healthy 50
+(cd backend && TIMEBOX_BATTLE_PLAN_POSTGRES=1 TIMEBOX_PLANNER_PERF=1 uv run --extra dev --extra eval python -m pytest -q -s tests/test_dev_battle_plan_sync.py)
+```
+
+For Android install the previous Dev build at `0da10332` and then the updated Dev build with sync enabled, without clearing data. Use the same test APK and the [large-account steps](#android-input-and-large-accounts). Check each drain and final title through the API. Raw local evidence is under `artifacts/android-delta/` and `artifacts/sync369/network.jsonl`.
+
 ### Android input and large accounts
 
 December 16, 2026. Matched Dev builds on the Pixel 9 API 37 emulator, both with account sync enabled. The baseline is `75f9db84`. The disposable Postgres account held 500 active Tasks and 1,000 Subtasks, with two Planned Blocks in the eight-day window. Android checked both Task counts against its confirmed snapshot. Each newly seeded top-level Task had a 280-character description. Data stayed in the same account and SQLite database across installs.
@@ -229,7 +287,7 @@ The harness seeds Bob to 18 Tasks and saves raw samples under `artifacts/planner
 3. Enable `TIMEBOX_BATTLE_PLAN_SYNC=1` on the account API first. Keep `TIMEBOX_BATTLE_PLAN_WRITES=0`. Hosted startup validates policies and triggers. Enable `VITE_BATTLE_PLAN_SYNC=1` on a multi-user web build or `-PaccountBattlePlanSync=true` on a configured account APK. Exercise reads and existing clients with synthetic data before admitting writes. Drain mode refuses new covered edits. It is unsuitable for a general release.
 4. After approval, qualify one client at a time in an owner-only deployment. Local writes require the server setting `TIMEBOX_BATTLE_PLAN_WRITES=1` plus `VITE_BATTLE_PLAN_WRITES=1` or `-PbattlePlanWrites=true`. Monitor latency, receipt growth, queue age, conflicts, retry rates, database load, background activity and battery without logging planner content. Stop admissions on isolation, duplicate effects, data loss or latency regressions.
 5. **Rollback rehearsal.** Turn off server write admissions first and deploy drain-only clients. An offline client learns the switch on its next snapshot. Keep sync routes, migration, triggers, mappings and receipts intact. Check every participating device for pending and rejected changes. Resolve uncertainty by receipt or identical replay. Never downgrade a queued client to a file-only or online-only build. Return to legacy clients only after all participating stores drain and server state is verified.
-6. **Still open.** Agree erasure and recovery policy, test real OAuth, multi-host failover, backup restore, long-offline clients, large accounts on both clients, mapping retention, storage exhaustion and physical-device budgets. Qualify all Assistant, MCP and tracking overlaps. Exercise both directions on long-lived clients, all readiness and completion race cases, daylight-saving transitions, midnight while offline, large overlapping plans and upgrade rollback with active queues. History and the other #368 surfaces remain outside the local working set. Rerun the full performance matrix and release tests before widening scope.
+6. **Still open.** Agree erasure and recovery policy, test real OAuth, multi-host failover, backup restore, long-offline clients, accounts larger than the synthetic 500-Task fixture on both clients, mapping retention, storage exhaustion and physical-device budgets. Qualify all Assistant, MCP and tracking overlaps. Exercise both directions on long-lived clients, all readiness and completion race cases, daylight-saving transitions, midnight while offline, large overlapping plans and upgrade rollback with active queues. History and the other #368 surfaces remain outside the local working set. Rerun the full performance matrix and release tests before widening scope.
 
 ---
 

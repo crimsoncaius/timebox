@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import { applyAction, resolve } from './plannerActions'
-import { project, reconcile, rejectChain } from './plannerSync'
+import { expandWindow, project, reconcile, rejectChain } from './plannerSync'
 
 function queued(): Parameters<typeof reconcile>[0] {
   return {
@@ -108,4 +108,39 @@ it('checks changed fields against the observed values and leaves confirmed rows 
   )
   expect(snapshot.tasks.items[0]).toMatchObject({ title: 'Final', description: 'new' })
   expect(state.snapshot!.tasks.items).toEqual([])
+})
+
+it('applies ordered deltas to the confirmed window, never the pending overlay', () => {
+  const state = queued()
+  const row = project(state)!.tasks.items[0]
+  const previous = state.snapshot!
+  previous.token = 'base'
+  previous.tasks.items = [1, 2, 3].map(id => ({ ...row, id, title: 'Original' }))
+  previous.days = Array.from({ length: 8 }, (_, i) => ({
+    id: null, date: '2026-12-1' + i, created_at: null, updated_at: null,
+    time_blocks: [], actual_blocks: [], actual_minutes: 0,
+    meta: { timezone: 'UTC', today: '2026-12-11', server_now_iso: 'old' },
+  }))
+  previous.recurring = Object.fromEntries(previous.days.map(day => [day.date, [row]]))
+  const delta = {
+    revision: 5, base: 'base', task_ids: [3, 2, 4],
+    day_clocks: Object.fromEntries(previous.days.map(day => [day.date, 'new'])),
+  }
+  const reply = {
+    ...previous, revision: 7, delta, token: 'next',
+    tasks: { ...previous.tasks, items: [2, 4].map(id => ({ ...row, id, title: 'Edited' })) },
+    days: [{ ...previous.days[0], id: 10 }], recurring: { '2026-12-10': [] },
+  }
+  const merged = expandWindow(previous, reply)
+  expect(merged.tasks.items.map(t => [t.id, t.title])).toEqual([[3, 'Original'], [2, 'Edited'], [4, 'Edited']])
+  expect(merged.days?.[0].id).toBe(10)
+  expect(merged.days?.[1].meta.server_now_iso).toBe('new')
+  expect(merged.recurring?.['2026-12-10']).toEqual([])
+  expect(merged.recurring?.['2026-12-11']).toEqual([row])
+  expect(previous.days[1].meta.server_now_iso).toBe('old')
+  expect(previous.tasks.items[1].title).toBe('Original')
+  expect(() => expandWindow(merged, reply)).toThrow()
+  expect(() => expandWindow(previous, { ...reply, delta: { ...delta, task_ids: [9, 2, 4] } })).toThrow()
+  expect(() => expandWindow(previous, { ...reply, delta: { ...delta, task_ids: [2, 2, 4] } })).toThrow()
+  expect(() => expandWindow(previous, { ...reply, recurring: {} })).toThrow()
 })
