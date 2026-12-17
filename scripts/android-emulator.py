@@ -3,6 +3,7 @@ import argparse
 import contextlib
 import json
 import os
+import platform
 from pathlib import Path
 import re
 import shutil
@@ -96,7 +97,7 @@ def emulator_processes():
         for item in processes:
             item["started"] = str(int(item["started"]) // 10000)
         return processes
-    result = subprocess.run(["ps", "-axo", "pid=,ppid=,lstart=,args="],
+    result = subprocess.run(["ps", "-ww", "-axo", "pid=,ppid=,lstart=,args="],
                             check=True, capture_output=True, text=True, timeout=10)
     processes = []
     for line in result.stdout.splitlines():
@@ -158,6 +159,8 @@ class Pool:
     def __init__(self, home=None, readonly=False):
         self.home = Path(home) if home is not None else Path.home() / "TimeboxRuntime" / "emulators"
         self.config = json.loads((ROOT / "scripts/android-emulator.json").read_text())
+        if sys.platform == "darwin" and platform.machine() == "arm64":
+            self.config["image"] = self.config["apple_silicon_image"]
         self.db = None
         if readonly:
             database = self.home / "registry.sqlite"
@@ -293,6 +296,8 @@ class Pool:
             props = ROOT / "android/local.properties"
             if props.exists():
                 value = next((line.split("=", 1)[1] for line in props.read_text().splitlines() if line.startswith("sdk.dir=")), None)
+        if not value and sys.platform == "darwin":
+            return Path.home() / "Library/Android/sdk"
         if not value:
             raise RuntimeError("Set ANDROID_SDK_ROOT or android/local.properties sdk.dir.")
         return Path(value.replace("\\:", ":").replace("\\\\", "\\"))
@@ -361,12 +366,16 @@ class Pool:
                 with socket.socket() as sock:
                     if os.name == "nt":
                         sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+                    elif sys.platform == "darwin":
+                        # Closed console and ADB connections remain in TIME_WAIT after QEMU exits.
+                        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
                     sock.bind(("127.0.0.1", candidate))
+                    sock.listen()
             return True
         except OSError:
             return False
 
-    def boot(self, row):
+    def boot(self, row, headless=False):
         self.stop(row)
         port = int(self.serial(row).split("-")[1])
         if not self.ports_free(row):
@@ -381,24 +390,30 @@ class Pool:
             if path.exists():
                 raise RuntimeError(f"Unexpected device files in a free slot: {path}; inspect before reuse.")
         avd.mkdir(parents=True, exist_ok=True)
-        (avds / (self.name(row) + ".ini")).write_text(f"avd.ini.encoding=UTF-8\npath={avd}\ntarget=android-36\n")
+        (avds / (self.name(row) + ".ini")).write_text(f"avd.ini.encoding=UTF-8\npath={avd}\ntarget={image.parent.parent.name}\n")
         settings = {
             "AvdId": self.name(row), "avd.ini.displayname": self.name(row),
-            "image.sysdir.1": str(image) + os.sep, "abi.type": "x86_64", "hw.cpu.arch": "x86_64",
+            "image.sysdir.1": str(image) + os.sep, "abi.type": image.name,
+            "hw.cpu.arch": "arm64" if image.name == "arm64-v8a" else image.name,
             "hw.cpu.ncore": 2, "hw.ramSize": self.config["ram_mb"], "hw.gpu.enabled": "yes",
             "hw.gpu.mode": "auto", "hw.lcd.width": self.config["width"],
             "hw.lcd.height": self.config["height"], "hw.lcd.density": self.config["density"],
             "hw.keyboard": "yes", "hw.mainKeys": "no", "disk.dataPartition.size": "4G",
-            "showDeviceFrame": "no", "PlayStore.enabled": "true", "tag.id": "google_apis_playstore",
+            "showDeviceFrame": "no", "PlayStore.enabled": "true", "tag.id": image.parent.name,
         }
         (avd / "config.ini").write_text("".join(f"{key}={value}\n" for key, value in settings.items()))
         exe = self.sdk() / "emulator" / ("emulator.exe" if os.name == "nt" else "emulator")
         env = dict(os.environ, ANDROID_AVD_HOME=str(avds))
+        options = ["-no-window", "-no-audio"] if headless else []
+        if headless and sys.platform == "darwin":
+            # A stalled shared netsimd can hang the guest CPUs during a cold boot.
+            options.extend(["-feature", "-Uwb,-BluetoothEmulation,-WiFiPacketStream"])
         with (self.home / f"{self.name(row)}.log").open("w") as log:
             self.update(row["token"], launch=json.dumps({"phase": "starting", "processes": []}))
             try:
                 process = subprocess.Popen([str(exe), "-avd", self.name(row), "-port", str(port),
-                                            "-no-snapshot", "-wipe-data", "-no-boot-anim"],
+                                            "-no-snapshot", "-wipe-data", "-no-boot-anim", "-no-metrics",
+                                            *options],
                                            env=env, stdout=log, stderr=log,
                                            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
             except OSError:
@@ -414,15 +429,16 @@ class Pool:
                 self.touch(row["token"])
                 return
             if process.poll() is not None:
-                raise RuntimeError(f"Emulator exited; inspect {self.home / (self.name(row) + '.log')}")
+                tail = Path(log.name).read_text(errors="replace").splitlines()[-10:]
+                raise RuntimeError("Emulator exited:\n" + "\n".join(tail))
             time.sleep(2)
-        raise RuntimeError("Emulator boot timed out; reservation retained for recovery.")
+        raise RuntimeError("Emulator boot timed out.")
 
-    def acquire(self, owner, extra=False):
+    def acquire(self, owner, extra=False, headless=False):
         row = self.claim(owner, extra=extra)
         try:
             with self.lock(row):
-                self.boot(self.get(row["token"]))
+                self.boot(self.get(row["token"]), headless=headless)
         except BaseException as error:
             self.release_after_failure(row["token"], error)
             raise
@@ -497,8 +513,10 @@ class Pool:
                 if not args or args[0] not in {"shell", "install", "install-multiple", "uninstall", "push", "pull", "logcat", "exec-out", "get-state"}:
                     raise RuntimeError("Use a device-scoped adb operation; global server and emulator commands are excluded.")
                 command = [str(self.sdk() / "platform-tools" / ("adb.exe" if os.name == "nt" else "adb")), "-s", self.serial(row), *args]
-            else:
+            elif os.name == "nt":
                 command = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(ROOT / "scripts/android-gradle.ps1"), *args]
+            else:
+                command = [str(ROOT / "android/gradlew"), "-p", str(ROOT / "android"), *args]
             marker = self.home / f"operation-{row['id']}.json"
             if marker.exists():
                 raise RuntimeError("Previous command did not finish cleanly; recover this reservation before reuse.")
@@ -553,7 +571,7 @@ def main():
             row["expired"] = row["state"] == "active" and time.time() - row["touched"] >= pool.config["lease_seconds"]
         print(json.dumps(rows, indent=2))
     elif args.action in ("acquire", "test"):
-        row = pool.acquire(args.owner, extra=getattr(args, "extra", False))
+        row = pool.acquire(args.owner, extra=getattr(args, "extra", False), headless=args.action == "test")
         print(json.dumps(dict(row, serial=pool.serial(row))), flush=True)
         if args.action == "test":
             try:

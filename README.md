@@ -106,16 +106,17 @@ Invoke-Pester .\scripts\tests\Timebox.Launch.Tests.ps1
 
 **E2E note:** Playwright uses the dedicated ports declared in [frontend/playwright.config.ts](frontend/playwright.config.ts) and may reuse listeners already occupying those exact ports outside CI. If a stale E2E server or schema causes failures, stop that listener or delete `backend/e2e.sqlite` so Playwright can start a fresh API using `AUTO_CREATE_TABLES=1`.
 
-Android unit tests and builds are available after Android Studio has generated the Gradle wrapper. On Windows, use the repository launcher so Gradle automatically uses an installed JDK 17+ without changing the machine-wide Java configuration:
+Android unit tests and builds use the checked-in Gradle wrapper. On Windows, use the repository launcher so Gradle automatically uses an installed JDK 17+ without changing the machine-wide Java configuration:
 
 ```powershell
 .\scripts\android-gradle.ps1 testDebugUnitTest assembleDebug
 ```
 
-Android device tests use the shared emulator reservation helper:
+Android instrumentation tests use the [isolated emulator helper](docs/agents/android-emulators.md).
+Check its SDK image prerequisites first. From the repository root run
 
-```powershell
-python scripts/android-emulator.py test --owner "your-task-id"
+```sh
+python3 scripts/android-emulator.py test --owner "your-task-id"
 ```
 
 It selects an isolated emulator and releases it after testing. Interactive work

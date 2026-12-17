@@ -153,6 +153,27 @@ class PoolTests(unittest.TestCase):
         with patch.object(self.pool, "adb", return_value=module.subprocess.CompletedProcess([], 0, "")):
             self.assertFalse(self.pool.identity(row))
 
+    def test_apple_silicon_boot_uses_arm_image_and_headless_test_options(self):
+        with patch.object(module.sys, "platform", "darwin"), patch.object(module.platform, "machine", return_value="arm64"):
+            pool = module.Pool(self.pool.home / "mac")
+            self.addCleanup(pool.db.close)
+            image = pool.home / "system-images/android-36.1/google_apis_playstore/arm64-v8a"
+            image.mkdir(parents=True)
+            (image / "system.img").touch()
+            row = pool.claim("mac test")
+            with patch.object(pool, "sdk", return_value=pool.home), patch.object(pool, "stop"), \
+                 patch.object(pool, "ports_free", return_value=True), \
+                 patch.object(module.subprocess, "Popen", side_effect=OSError("mock launch")) as launch:
+                with self.assertRaisesRegex(OSError, "mock launch"):
+                    pool.boot(row, headless=True)
+            avd, ini, _ = pool.device_paths(row)
+            self.assertIn("target=android-36.1", ini.read_text())
+            config = (avd / "config.ini").read_text()
+            self.assertIn("abi.type=arm64-v8a", config)
+            self.assertIn("hw.cpu.arch=arm64", config)
+            self.assertIn("-no-window", launch.call_args.args[0])
+            self.assertIn("-Uwb,-BluetoothEmulation,-WiFiPacketStream", launch.call_args.args[0])
+
     def test_gradle_receives_only_reserved_serial_and_failure_is_returned(self):
         row = self.pool.claim("target")
         with patch.object(self.pool, "identity", return_value=True), \
@@ -162,6 +183,12 @@ class PoolTests(unittest.TestCase):
             launch.return_value.pid = 1234
             self.assertEqual(self.pool.operation(row["token"], "gradle", ["connectedDebugAndroidTest"]), 7)
             self.assertEqual(launch.call_args.kwargs["env"]["ANDROID_SERIAL"], self.pool.serial(row))
+            command = launch.call_args.args[0]
+            if os.name == "nt":
+                self.assertEqual("powershell.exe", command[0])
+            else:
+                android = module.ROOT / "android"
+                self.assertEqual([str(android / "gradlew"), "-p", str(android), "connectedDebugAndroidTest"], command)
         self.assertFalse((self.pool.home / "operation-1.json").exists())
 
     def test_review_device_rejects_operations(self):
@@ -278,7 +305,7 @@ class PoolTests(unittest.TestCase):
                 self.pool.touch(row["token"], state)
 
     def test_failed_startup_releases_device_files(self):
-        def fail(row):
+        def fail(row, headless):
             self.populate(row)
             raise RuntimeError("boot failed")
         with patch.object(self.pool, "boot", side_effect=fail):
@@ -362,6 +389,14 @@ class PoolTests(unittest.TestCase):
                     link.rmdir()
                 else:
                     link.unlink()
+
+    def test_live_listener_prevents_port_reuse(self):
+        with module.socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen()
+            port = listener.getsockname()[1]
+            with patch.object(self.pool, "serial", return_value=f"emulator-{port}"):
+                self.assertFalse(self.pool.ports_free({}))
 
     def test_offline_but_live_emulator_blocks_deletion(self):
         row = self.pool.claim("offline")

@@ -1,117 +1,67 @@
 # T3 Code device workflow
 
-This is the default way to open, install on, launch, and review an Android
-emulator. The app appears in the chat's Device panel. Use
-`scripts/android-emulator.py` (`docs/agents/android-emulators.md`) only for
-instrumentation tests and recovery or release of its own reservations unless
-the user explicitly requests another route. See [Device tool errors](#device-tool-errors).
+Use T3's Device panel for interactive Android work. For instrumentation tests,
+use the [isolated emulator helper](android-emulators.md). Its disposable devices
+are separate from the Pixel 9 emulators used for review.
 
 ## Emulators
 
-Unless the user names a device, use the **Pixel 9 emulator with the highest
-installed Android API level** for testing and review. Check `device_list` on
-the target host each time. For example, prefer `Pixel_9_API_37` over
-`Pixel_9_API_36` and `Pixel_9_API_35`. Compare API levels numerically using
-the device name, not its serial. Each chat uses one emulator at a time.
+Check `device_list` on the target host. Choose the Pixel 9 with the highest
+installed API level. Compare the number after `API_` in the name. For example,
+`Pixel_9_API_37_2` is a second API 37 device.
 
-- A booted emulator that is not under `open` in `device_list` belongs to another
-  chat. Leave it alone.
-- Reuse this chat's matching device under `open`, or choose an unbooted one
-  at the same API level. If the default is busy or missing, ask before using
-  an older image, another model, or a physical device.
-- These emulators keep app data between uses, so a reinstall keeps the previous
-  session's data. Say so when a review depends on a fresh state.
+- Reuse this chat's matching device under `open`, otherwise choose an unbooted
+  device at that API level. Use one interactive emulator per chat.
+- Leave booted devices outside this chat's `open` list alone. If all matching
+  devices are busy or missing, ask before using another API, model or physical device.
+- Reinstalling can preserve app data. Check the signed-in account before testing.
 
 ## Steps
 
-For local planner work, follow the [Timebox Dev instructions](../../android/README.md#local-accounts-without-google-353)
-for the server, build, package ID and launch command instead of the ordinary
-debug defaults in steps 2–3. Use the same T3 device and verification steps.
+1. Choose the [Android build](../../android/README.md#local-accounts-without-google-353).
+   Default to Timebox Dev with synthetic data. Check server ownership before a
+   restart, which discards all Dev sessions and data. Use Timebox Review for
+   OAuth and callbacks, or ordinary debug for single-user behavior.
+2. Build from `android/` with `./gradlew testDevUnitTest assembleDev` for Dev
+   or `./gradlew testDebugUnitTest assembleDebug` for ordinary debug. Follow
+   the Android README for Review flags and Windows commands.
+3. Call `device_open` with the selected host and device IDs. Use the returned
+   command in place of `<agent-device>` below. Use the returned host and device
+   IDs for later T3 calls. Record the booted serial for review.
+4. Install and launch the matching build. For Dev, from `android/` run
 
-1. **Open a device.** Call `device_list`, then `device_open` with the device's
-   `hostId` and `id`, following the [selection rules](#emulators) above.
-   Done when `device_open` returns an `agent-device` command. That
-   command is bound to one serial and one session. Once the device boots, T3
-   identifies it only by its serial: `device.id` in the `device_open` result,
-   such as `emulator-5556`. The name from `device_list` stops working. Use the
-   serial for every later `device_open`, `device_screenshot` and `device_close`.
-2. **Install.** Build the APK with `android/gradlew :app:assembleDebug`. It
-   finishes in seconds when nothing changed, so rebuild rather than reuse an APK
-   of unknown origin. Then run
-   `<agent-device> install com.timebox.android <path-to-apk>`.
-   Done when it prints `Installed: com.timebox.android`.
-3. **Launch.** Run `<agent-device> open com.timebox.android --relaunch`.
-4. **Verify.** Run `<agent-device> snapshot -i`. Done when the nodes come from
-   Timebox. Nodes from `com.google.android.apps.nexuslauncher` mean the launcher
-   is still in front and the launch failed. The `Opened:` line from step 3 is not
-   evidence: agent-device prints it even when Android rejected the launch.
-5. **Diagnose a failed launch.** Rerun step 3 with `--debug`. The `stdout` field
-   carries Android's `am start` result, such as
-   `Error: Activity class {...} does not exist`.
+   ```text
+   <agent-device> install com.timebox.android.issue353.dev app/build/outputs/apk/dev/app-dev.apk
+   <agent-device> open com.timebox.android.issue353.dev --relaunch
+   <agent-device> snapshot -i
+   ```
+
+   For Review use `com.timebox.android.issue353`, and for ordinary debug use
+   `com.timebox.android`. Both use `app/build/outputs/apk/debug/app-debug.apk`.
+5. Confirm the snapshot shows Timebox. An `Opened:` line can appear even when
+   Android rejects a launch. If the launcher remains visible, repeat the launch
+   with `--debug` to inspect Android's response. Exercise the affected flow and
+   use `device_screenshot` for visual checks.
+
+Follow T3's device error instructions. Quote the error, follow its advice once,
+then report a repeat failure and stop device work. Switch interactive routes
+only at the user's explicit request.
 
 ## Launching a specific screen
 
-Older docs give launches as `am start` commands through the helper. Translate
-them:
-
-| Helper `am start` | agent-device |
-|---|---|
-| `-a android.intent.action.VIEW -d '<url>'` | `open com.timebox.android '<url>'` |
-| `-n com.timebox.android/.ui.Foo` | `open com.timebox.android --activity .ui.Foo` |
-| `--ez name true`, `--es name value`, `-f 0x...` | one `--launch-args` per word: `--launch-args --ez --launch-args name --launch-args true` |
-
-For a build with a package suffix, replace `com.timebox.android` with the
-suffixed package, and pass the full class name to `--activity`.
-
-The `agent-device` command is a `.cmd` file, so `cmd.exe` reads `&` in its
-arguments as a command separator, even inside quotes. Write each `&` in a URL as
-`^^^&`, for example
-`'timebox://prototype/assistant-polish?layout=focused^^^&scenario=complete'`.
+Use the bound command's `help open` for supported launch options. For a deep
+link on macOS, quote the entire URL in the shell, including any literal `&`.
+For `--activity` with a suffixed package, use the fully qualified class name.
+Keep the `DEFAULT` category on the [launcher filter](../../android/app/src/main/AndroidManifest.xml)
+so agent-device can launch the app on API 33+.
 
 ## Lifecycle
 
-An emulator keeps running until something shuts it down. Settling, archiving or
-leaving the chat does not, and neither does removing its worktree or calling
-`device_close` without `shutdown: true`.
+Leave the updated app in front for review and report its serial. Keep any
+required backend available. Stop temporary devices when testing ends.
 
-- **Review:** after a fix, leave the device open with the fixed app in front, and
-  name its serial in the final response.
-- **Stop:** when the user finishes reviewing, or after their requested merge into
-  `master` succeeds, call `device_close` with the serial and `shutdown: true`.
-  Then call `device_list`: the device is listed by its name again, with
-  `booted: false`. If its serial is still booted, report that to the user. Stop
-  temporary devices that are not held for review when the task ends, after
-  success or failure. Stop only devices this chat opened.
-- **Order:** stop the emulator before the merged worktree is removed. A chat that
-  is archived or removed first leaves its emulator running.
-- **Device opened by another chat:** `device_list` shows only this chat's devices
-  under `open`. If the review's device is not there, name its serial to the user
-  and leave it running.
-- **Console windows:** each emulator shows two console windows on Windows, for
-  `emulator.exe` and `qemu-system-x86_64-headless.exe`. Closing either one kills
-  that emulator, so stop emulators with `device_close`. Tell the user the windows
-  can be minimized. A shutdown closes both windows, except when the emulator
-  started `netsimd.exe`, the network simulator all emulators share: netsimd keeps
-  that emulator's qemu window open and keeps running after the emulator stops.
-  Leave that window alone while any emulator runs.
-
-## Device tool errors
-
-If a device tool or its bound command fails, quote the error and follow its
-advice once. For example, retry once if the device agent is restarting and
-reports `Agent tools did not start within 30000 ms`. If it fails again, report
-the error and stop device work unless the user explicitly requests another
-route. Leave other sessions and their devices alone.
-
-If `~/.t3/userdata/device/agent-device/daemon.log` shows
-`Daemon registration busy`, include that detail in the report. An older daemon
-may still hold `daemon.lock` after losing `daemon.json`.
-
-## Launcher filter
-
-agent-device launches with `MAIN` plus the `DEFAULT` and `LAUNCHER` categories.
-On API 33+, Android rejects an explicit intent whose categories the target
-filter lacks, and reports the activity as missing. `MainActivity`'s launcher
-filter in `android/app/src/main/AndroidManifest.xml` therefore declares
-`DEFAULT`. Any other activity with intent filters that agent-device launches
-needs the same.
+When review finishes or the requested merge into `master` succeeds, stop the
+review emulator before removing its worktree. Only stop devices this chat opened.
+Check `open` first, call `device_close` with the host, booted device ID and
+`shutdown: true`, then confirm `booted: false` with `device_list`. Report any
+device still running. Closing the panel or archiving a chat can leave it running.
