@@ -25,8 +25,8 @@ Before running a benchmark, check the [catalog](benchmarks/README.md) for paid p
 
 ## Android devices and builds
 
-- Follow the [T3 device workflow](docs/agents/t3-devices.md). Default to the Pixel 9 emulator with the highest installed Android API level. Other emulators and physical devices require explicit user assignment.
-- If a device tool or its command fails, quote the error and follow its advice once. If it fails again, report it and stop device work unless the user explicitly requests another route. Use the [ADB helper](docs/agents/android-emulators.md) for instrumentation tests and recovery or release of devices it reserved.
+- Follow the [T3 device workflow](docs/agents/t3-devices.md). For interactive work, default to the Pixel 9 emulator with the highest installed Android API level. Other emulators and physical devices require explicit user assignment.
+- Follow [T3 device error handling](docs/agents/t3-devices.md#steps). Use the [isolated emulator helper](docs/agents/android-emulators.md) for instrumentation tests and for recovery or release of its own reservations.
 - Default to [Timebox Dev](android/README.md#local-accounts-without-google-353) with synthetic data. Use Alice for routine checks, Bob for account isolation and New User for an empty planner. Check who owns a running Dev server before restarting it. Restarting discards its database and sessions.
 - Use Timebox Review for Google OAuth and callbacks, and the ordinary app for single-user behavior or features unavailable in Dev. Follow [APK distribution](docs/agents/apk-distribution.md) when building or uploading an APK. Never distribute Dev.
 - The [instrumentation baseline](docs/agents/android-instrumentation-baseline.md) records past failures and flakes. Check its revision and follow-ups. Reproduce uncertain failures on the base revision before calling them pre-existing.

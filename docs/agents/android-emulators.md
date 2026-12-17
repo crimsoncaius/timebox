@@ -7,19 +7,32 @@ helper only when the user explicitly requests it.
 
 ## Acquire and use
 
-Run from the working tree being tested. Python 3 is required. Unit tests and APK
-builds need no device reservation. For instrumentation tests, use:
+Run from the repository root with Python 3.9+ and JDK 17+. On Windows use
+`python` in place of `python3`. Unit tests and APK builds need no reservation.
 
-```powershell
-python scripts/android-emulator.py test --owner "task-id: UI tests"
+Install Android SDK Platform-Tools, Emulator and the Google Play image specified
+in [the pool configuration](../../scripts/android-emulator.json). Native Apple
+Silicon Python uses `system-images;android-36.1;google_apis_playstore;arm64-v8a`.
+Intel Macs and Windows use `system-images;android-36;google_apis_playstore;x86_64`.
+Set `ANDROID_SDK_ROOT`, `ANDROID_HOME` or `sdk.dir` in `android/local.properties`.
+On macOS the helper also checks `~/Library/Android/sdk`. Set `JAVA_HOME` to
+the JDK on macOS. The helper runs the Android Gradle wrapper directly there.
+
+For a focused check, then the full suite, use
+
+```sh
+python3 scripts/android-emulator.py test --owner "task-id: smoke" connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.timebox.android.ActivityInstantPlatformTest
+python3 scripts/android-emulator.py test --owner "task-id: UI tests"
 ```
 
-This reserves a device, boots a clean instance, runs `connectedDebugAndroidTest`
-against its serial, and stops and deletes its device files after success or failure. Startup
-failures use the same cleanup path. Additional
-Gradle arguments can follow the owner. Acquire as many managed emulators as the
-work needs; the pool grows on demand. `status` still reports owners and pending
-reviews.
+`test` cold boots a disposable headless emulator, sets `ANDROID_SERIAL` for
+Gradle and releases the device after success or failure. Arguments after the
+owner replace the default `connectedDebugAndroidTest` command, so include the
+task when filtering. On macOS, headless runs disable UWB, Bluetooth and the
+Wi-Fi packet streamer to avoid startup hangs when the shared network simulator
+is unavailable. Use a separately assigned device for tests requiring those radios.
+
+## Explicitly requested interactive helper sessions
 
 `acquire --extra --owner "task-id: additional emulator"` reserves a separate
 managed slot beyond the configured baseline without changing shared
@@ -28,13 +41,13 @@ command, release, and review lifecycle.
 
 For interactive work, capture the token printed by `acquire`:
 
-```powershell
-python scripts/android-emulator.py acquire --owner "task-id: prototype"
-python scripts/android-emulator.py adb TOKEN install -r android/app/build/outputs/apk/debug/app-debug.apk
-python scripts/android-emulator.py adb TOKEN shell am start -n com.timebox.android/.MainActivity
-python scripts/android-emulator.py gradle TOKEN connectedDebugAndroidTest
-python scripts/android-emulator.py renew TOKEN
-python scripts/android-emulator.py release TOKEN
+```sh
+python3 scripts/android-emulator.py acquire --owner "task-id: prototype"
+python3 scripts/android-emulator.py adb TOKEN install -r android/app/build/outputs/apk/debug/app-debug.apk
+python3 scripts/android-emulator.py adb TOKEN shell am start -n com.timebox.android/.MainActivity
+python3 scripts/android-emulator.py gradle TOKEN connectedDebugAndroidTest
+python3 scripts/android-emulator.py renew TOKEN
+python3 scripts/android-emulator.py release TOKEN
 ```
 
 Use the exact returned token. The helper selects the serial for ADB and sets
@@ -42,7 +55,7 @@ Use the exact returned token. The helper selects the serial for ADB and sets
 ownership under a kernel lock. Global ADB commands, including server restarts,
 are excluded. Use separate worktrees for concurrent builds. Commands outside
 the helper remain a behavioral boundary: raw ADB, IDE test launches, and other
-device tools can bypass these safeguards, so agents must use the helper.
+device tools can bypass these safeguards, so use the helper for every operation on its reservations.
 
 Renew during gaps in interactive work before the configured lease expires.
 Active commands renew automatically. Expiration never reallocates a device by
@@ -54,8 +67,8 @@ capture any diagnostic evidence needed before releasing it. Shared SDK images re
 
 Install and launch the updated app, verify the intended screen, then run:
 
-```powershell
-python scripts/android-emulator.py review TOKEN
+```sh
+python3 scripts/android-emulator.py review TOKEN
 ```
 
 Name the device serial, token, storage root, and pending review in the final response.
@@ -70,10 +83,10 @@ A task merely finishing leaves its pending review available.
 
 ## Inspect and recover
 
-```powershell
-python scripts/android-emulator.py status
-python scripts/android-emulator.py status --summary
-python scripts/android-emulator.py recover TOKEN
+```sh
+python3 scripts/android-emulator.py status
+python3 scripts/android-emulator.py status --summary
+python3 scripts/android-emulator.py recover TOKEN
 ```
 
 Default status is the reservation JSON list. Summary reports the actual resolved
@@ -96,11 +109,11 @@ files to bypass ownership. Emulator launch identities include process creation
 times and observed descendants. A `starting` launch record means startup was
 interrupted before identity was confirmed: inspect the processes and descendants
 before repairing that record. A live emulator with offline ADB remains pending;
-close its matching window, verify exit, then retry cleanup. PID alone is insufficient.
+verify that the recorded process has exited before retrying cleanup. PID alone is insufficient.
 
 ## Pool and isolation
 
-The per-user pool is `~/TimeboxRuntime/emulators`, outside `AppData`. All participating
+The per-user pool is `~/TimeboxRuntime/emulators`. All participating
 worktrees and terminals must resolve this to the same physical directory and registry.
 SQLite transactions allocate atomically;
 per-device kernel locks prevent release while a command is running. Treat this
@@ -114,12 +127,8 @@ can use the same configuration.
 Allocation checks `min_free_space_gib` on the pool's drive inside the transaction.
 This is a minimum-free-space guard, not a reservation of future disk growth. On
 rejection, inspect status and release completed work; preserve pending reviews.
-The initial profile uses the installed Android 36 Google Play x86_64 image,
-1080×2424 display at density 420, 4 GB RAM, and font scale 1.0. The smaller
-2 GB profile caused startup ANRs under fresh Google Play setup load in local
-validation. It is a stock Android
-baseline, not a Samsung One UI emulator. Navigation uses that image's default.
-An exact S26 match requires confirming the physical phone's display and OS settings.
+Both profiles use stock Android with Google Play, a 1080×2424 display at
+density 420, 4 GB RAM and font scale 1.0.
 
 Managed AVDs have separate storage and names `timebox-agent-01`, etc. Each new
 reservation wipes only its managed AVD and cold boots it; release stops it and
@@ -132,25 +141,11 @@ before a flow that writes data, configure an isolated test backend/database or
 explicitly coordinate its data ownership. A retained review may also depend on
 keeping its backend and worktree available.
 
-## Updating older worktrees
-
-Switch helper versions while emulator work is idle. Before an older worktree next
-uses a device, incorporate the current helper, configuration, and these instructions.
-Older copies still using `AppData/Local/Timebox/emulators` do not follow the new root
-automatically. Windows packaged apps may redirect that legacy path into their
-`Packages/<app>/LocalCache/Local` tree. Inspect both physical locations for old
-reservations before a switch; resolve ownership before removing obsolete state.
-Preserve dirty worktree changes when bringing its helper up to date.
-
-The old managed review devices were retired and deleted on 2026-09-26. Historical
-device serials and tokens in design evidence are not current reservations. Acquire
-a fresh device to reproduce those reviews; preserve their screenshots and test history.
-
 ## Validate helper changes
 
-For changes to the reservation helper, run
-`python -m unittest discover -s scripts/tests -p 'test_android_emulator*.py'`.
-Then exercise acquire, install/launch, review/resume, and release. Verify process
-exit, disappearance of that device's files, and recovered disk space. Check the
-resolved pool and registry from Codex and an ordinary terminal. Leave one newly
-launched device for user review and release all temporary validation devices.
+Run `python3 -m unittest discover -s scripts/tests -p 'test_android_emulator*.py'`,
+then run the focused instrumentation check above. Compare `status --summary`
+before and after. Confirm the test emulator exited, its files were removed and
+unrelated reservations were preserved. If a release failed, inspect the recorded
+cleanup error before recovery. For changes to review holds, also test the
+review, resume and release transitions.
