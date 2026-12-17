@@ -19,6 +19,9 @@ data class AssistantExchange(val question: String, val answer: String = "", val 
                              val screen: AssistantScreenContext? = null, val voice: Boolean = false,
                              val expectedServer: String? = null, val navigation: AssistantNavigation? = null,
                              val internalConversationId: String? = null) {
+    internal val isDayChange: Boolean
+        get() = trackingResult?.get("action")?.jsonPrimitive?.content == "day"
+
     internal val hasProposal: Boolean
         get() = proposal != null || taskProposal != null || planningProposal != null || domainProposal != null
 
@@ -277,7 +280,7 @@ class AssistantController(
                 if (!completed) {
                     val last = state.value.exchanges.last()
                     val message = if (last.reviewLater && last.trackingResult == null)
-                        "Connection lost. Check whether the activity was saved before asking again."
+                        "Connection lost. Check whether the change was saved before asking again."
                     else if (ambient) "Connection lost. Refresh the previous response."
                     else "Connection lost before the response finished. Please retry."
                     throw java.io.IOException(message)

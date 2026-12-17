@@ -16,7 +16,7 @@ Habits. **Scripted · Read Day** simulates one stay decision followed by a
 scripted model using real Day tools. Both examples run offline. Their
 timings measure local execution. For live runs, set `OPENAI_API_KEY` or
 `OPENROUTER_API_KEY` in the environment or backend/.env and restart.
-OpenAI takes precedence. Set `SUBQ_API_KEY` to include automatic SubQ routing.
+OpenAI takes precedence. Set `SUBQ_API_KEY` to enable automatic routing and Task Type recommendations with SubQ Snap 1.3.
 Overrides use the active provider. With automatic routing, inspect each
 decision for the request, choices, raw answer, confidence and timing. A stay
 ends routing after one call. A redirect selects the destination before
@@ -28,7 +28,8 @@ own handling.
 For an account database also export `PLAYGROUND_ACCOUNT_ID` as a UUID in the
 shell before launch. Only selected planner tables are copied into temporary
 SQLite. No account credentials, Google connection or saved chats are copied.
-Runs use confirmation mode and never confirm proposals. Live calls can send
+Day can save eligible changes inside the temporary copy. Other pages use
+confirmation mode. The playground never confirms a review. Live calls can send
 planner context to configured providers and incur charges. Keep the tab private.
 Clear runs or close the tab to discard in-memory traces.
 

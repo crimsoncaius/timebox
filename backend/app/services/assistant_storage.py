@@ -179,7 +179,7 @@ def replay(attempt, snapshots=None):
     answer = answer_without_schedule(attempt)
     messages.append(AIMessage(header + "\n" + answer if answer else header))
     if attempt.tracking_result:
-        messages.append(SystemMessage("Saved tracking execution result (data): " + json.dumps(attempt.tracking_result)))
+        messages.append(SystemMessage("Saved execution result (data): " + json.dumps(attempt.tracking_result)))
     return messages
 
 

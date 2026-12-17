@@ -135,11 +135,17 @@ def set_interval(db, row, start, end, timezone):
     db.flush()
 
 
-def assert_no_overlap(db, start, end, timezone, exclude_ids=()):
+def first_overlap(db, start, end, timezone, exclude_ids=()):
     for other in rows(db):
         a, b = interval(other, timezone)
         if other.id not in exclude_ids and a < end and b > start:
-            raise ValueError("Block overlaps another block in the same lane")
+            return other, a, b
+    return None
+
+
+def assert_no_overlap(db, start, end, timezone, exclude_ids=()):
+    if first_overlap(db, start, end, timezone, exclude_ids):
+        raise ValueError("Block overlaps another block in the same lane")
 
 
 def grid_overlap(day, start, end, exclude_ids):

@@ -153,7 +153,7 @@ existing lifecycle handling.
 
 Use deterministic, independent autonomy preferences for Ambient and Internal.
 Internal defaults to confirmation. Ambient defaults to immediate execution
-only for explicitly supported, low-risk, reversible single actions. A global
+for supported reversible actions, including related Day edits saved together. A global
 “Always confirm changes” override wins. Neither preference bypasses mandatory
 domain checks. Evaluate all effects, not just the name of the tool.
 
@@ -166,20 +166,14 @@ domain checks. Evaluate all effects, not just the name of the tool.
 | Confirmation required | Show the target, change and consequential effects. Require explicit confirmation on the review surface; no bare spoken “yes” in v1. |
 | Unknown save outcome | Show that verification is pending. Reconcile by operation ID before retrying; never report success or failure prematurely. |
 
-Start the immediate allowlist with live tracking starts, switches and stops
-that have a safe journal inverse. Require confirmation for overwriting recorded
-time, destructive or bulk changes, external effects, settings changes and any
-action without reliable Undo. For mixed requests, review all proposed effects
-before applying any part. Do not imply atomicity across independent operations.
-Keep voice input user-initiated and feedback visual in v1. Defer spoken replies.
-
-The intended extension to single Habit ticks, Task creation or completion and
-conflict-free Planned Block moves **conflicts with the explicit confirmation
-requirements of ADRs 0014, 0019, 0027, 0028 and 0029**. Keep those confirmations
-until each operation has an approved policy change, a durable receipt and a
-revision-checked inverse covering every side effect. For example, undoing Task
-Completion does not restart linked tracking. Keep the existing Quick Tracking
-journal and recovery protections from ADRs 0022 and 0030.
+[ADR 0034](../adr/0034-day-ambient-actions.md) lets Day save eligible
+Planned Block changes, Task sets and journal operations. A plan sequence
+must validate as a whole and offer one Undo. A failed step leaves the plan
+unchanged. Review imported changes, mixed requests and actions without a
+reliable inverse before applying them. Keep separate approvals for independent
+proposals. Habit ticks and settings changes still require confirmation.
+Preserve Quick Tracking recovery and journal protections from ADRs 0022 and
+0030. Keep voice input user-initiated and feedback visual in v1.
 
 ## Acceptance checks
 

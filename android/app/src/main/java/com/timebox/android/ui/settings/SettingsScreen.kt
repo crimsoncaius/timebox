@@ -204,7 +204,7 @@ fun SettingsScreen(
             val preferences = rememberPlannerPreferences()
             val settings by preferences.settings.collectAsState(initial = AppSettings("", "", null))
             val scope = rememberCoroutineScope()
-            SettingRow(title = "Review Ambient changes later", description = "Let the page button and Quick Assistant start, switch or stop live tracking with Undo.") {
+            SettingRow(title = "Review Ambient changes later", description = "Let Day save reversible plan, task and activity changes with Undo. Quick Assistant can start, switch or stop tracking.") {
                 TimeboxSwitch(checked = settings.ambientReviewLater, label = "Review Ambient changes later",
                     onCheckedChange = { value -> scope.launch { preferences.setAmbientReviewLater(value) } })
             }

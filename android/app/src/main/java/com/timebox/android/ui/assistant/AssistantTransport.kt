@@ -312,7 +312,12 @@ class HttpAssistantTransport(
             localRouteLogit(routerDirectory, screen, message) else null
         val call = client.newCall(request("conversations/$conversation/messages", body = buildJsonObject {
             put("run_id", run); put("message", message); put("tracking_mode", if (reviewLater) "review_later" else "confirm")
-            put("capabilities", if (capability == null) capabilities else JsonArray(capabilities + JsonPrimitive(capability)))
+            val requested = capabilities.toMutableList()
+            capability?.let { requested.add(JsonPrimitive(it)) }
+            if (capability == "ambient_v1" && screen?.page == AssistantPage.day) {
+                requested.add(JsonPrimitive("day_actions_v1"))
+            }
+            put("capabilities", JsonArray(requested))
             logit?.let { put("ts150_dense_v1", it) }
             reported?.let { put("device_settings", it) }
             screen?.let { put("screen", Json.encodeToJsonElement(AssistantScreenContext.serializer(), it.bounded())) }

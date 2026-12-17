@@ -14,9 +14,10 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.tools import tool
 from opentelemetry import trace
 
-from app.core.config import get_settings
+from app.core.config import SUBQ_CHOICE_MODEL, SUBQ_CHOICE_URL, get_settings
 from app.services import assistant_agent, assistant_change_tools, assistant_changes, assistant_commands
-from app.services.assistant_specialists import PAGES, SPECIALISTS
+from app.services.assistant_proposal_policy import DAY_ACTIONS
+from app.services.assistant_specialists import PAGES, SPECIALISTS, DayActions
 
 PAGE_NAMES = {
     **{page.replace("_", " "): page for page in SPECIALISTS},
@@ -71,8 +72,8 @@ class Route:
 async def decision(stage, state, instructions, choices):
     """One bounded Snap call. An uncertain result cannot silently drop requested work."""
     try:
-        data = await assistant_commands._request("https://api.subq.ai/v1/systemone", get_settings().subq_api_key, {
-            "model": "subq-snap-1.3", "state": state,
+        data = await assistant_commands._request(SUBQ_CHOICE_URL, get_settings().subq_api_key, {
+            "model": SUBQ_CHOICE_MODEL, "state": state,
             "questions": {stage: {"type": "choice", "instructions": instructions, "criteria": choices}},
         }, 3)
         answer = data["answers"][stage]
@@ -183,18 +184,31 @@ class Attempt:
 
     def restrict(self, tools, context):
         spec = PAGES[self.page]
+        self.actions = self.page == "day" and bool(context and context.get("day_actions"))
         allowed = {name: tools[name] for name in spec.tools if name in tools}
         if spec.read_schema:
             allowed["read_tasks"] = allowed["read_tasks"].model_copy(update={
                 "args_schema": spec.read_schema, "description": "Read saved recurring series and upcoming projections.",
             })
         if assistant_changes.TOOL_NAME in allowed:
-            allowed[assistant_changes.TOOL_NAME] = assistant_change_tools.proposal_tool(context, spec.change_schema)
+            allowed[assistant_changes.TOOL_NAME] = assistant_change_tools.proposal_tool(context, DayActions if self.actions else spec.change_schema)
         if "propose_task_changes" in allowed:
             if not spec.task_schema:
                 raise ValueError("Task changes require a scoped schema")
             allowed["propose_task_changes"] = allowed["propose_task_changes"].model_copy(
                 update={"args_schema": spec.task_schema, "description": f"Prepare a {self.page} change for explicit review."})
+        if self.actions:
+            for name, old in DAY_ACTIONS.items():
+                if old in allowed:
+                    allowed[name] = allowed.pop(old).model_copy(update={
+                        "name": name,
+                        "description": {
+                            "change_plan": "Schedule Tasks or change Planned Blocks. Use plan_sequence for ordered edits.",
+                            "change_tasks": "Apply an ordered set of explicit Task and Subtask changes.",
+                            "record_activity": "Start, switch, stop or backfill activity.",
+                            "change_recording": "Correct saved Actual Blocks.",
+                        }[name],
+                    })
         allowed[handoff_to_internal.name] = handoff_to_internal
         return allowed
 

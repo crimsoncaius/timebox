@@ -249,9 +249,9 @@ class Recorder:
                 row["status"] = "fallback"
             return result
 
-        async def decide(message, screen, references):
+        async def decide(message, screen, references, local_logit=None):
             if spec.routing == "auto":
-                result = await route(message, screen, references)
+                result = await route(message, screen, references, local_logit)
                 if get_settings().subq_api_key:
                     return result
                 mode = "No SubQ key"
@@ -304,6 +304,7 @@ def run(spec):
         )
     url, key, zone = settings.database_url, settings.openrouter_api_key, settings.app_timezone
     with isolated_client(None) as (client, engine), ExitStack() as stack:
+        client.headers["X-Timebox-Protocol"] = "activity-online-v1"
         if spec.source == "planner":
             copy_planner(url, engine)
             stack.enter_context(patch.object(settings, "app_timezone", zone))
@@ -358,7 +359,8 @@ def run(spec):
             json=dict(
                 message=spec.message,
                 run_id=str(uuid4()),
-                capabilities=CAPS,
+                capabilities=[*CAPS, "day_actions_v1"] if screen["page"] == "day" else CAPS,
+                tracking_mode="review_later" if screen["page"] == "day" else "confirm",
                 screen=screen,
                 input_mode=spec.input_mode,
             ),
@@ -372,6 +374,8 @@ def run(spec):
                 answer = ""
             elif kind == "text_delta":
                 answer += data.get("text", "")
+            elif kind == "tracking_result":
+                answer = data.get("message") or data.get("name") or data["status"]
         for row in recorder.rows:
             if "end" not in row:
                 recorder.end(row, "interrupted")

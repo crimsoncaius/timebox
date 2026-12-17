@@ -942,6 +942,23 @@ def apply_operations(db, row, now, settings):
     return receipt
 
 
+def apply_undo(db, row, now):
+    task_id = row.receipt["changes"][0]["target_id"]
+    inverse_record = row.undo_token.startswith("{")
+    if inverse_record:
+        lock_domain(db, row, extra_task_ids=row.receipt["created"].values())
+    capture(db, "manual", label="Undid an Assistant task change")
+    targets = assistant_task_undo.apply(db, row.undo_token, task_id, now, wire, digest)
+    record_event(row, "undone", now, row.undo_operation_id)
+    row.undo_receipt = {"schema_version": 1, "operation_id": row.undo_operation_id, "proposal_id": row.id,
+        "original_operation_id": row.operation_id, "conversation_id": row.conversation_id,
+        "outcome": "applied", "committed_at": now.isoformat(), "target_id": targets[0],
+        "tracking_restarted": False, "status_events": row.events[-1:]}
+    if inverse_record:
+        row.undo_receipt["target_ids"] = targets
+    return row.undo_receipt
+
+
 def execute(proposal_id, operation_id, submission_id, *, revision=1, protocol=None, undo=False):
     # The conversation lock spans claim and commit, so a duplicate or status
     # request never sees this submission mid-flight (ADR 0023).
@@ -1001,23 +1018,10 @@ def execute(proposal_id, operation_id, submission_id, *, revision=1, protocol=No
             else:
                 if not row.receipt or not row.undo_token:
                     raise HTTPException(409, {"reason": "undo_unavailable"})
-                task_id = row.receipt["changes"][0]["target_id"]
                 try:
-                    inverse_record = row.undo_token.startswith("{")
-                    if inverse_record:
-                        lock_domain(db, row, extra_task_ids=row.receipt["created"].values())
-                    capture(db, "manual", label="Undid an Assistant task change")
-                    targets = assistant_task_undo.apply(db, row.undo_token, task_id, now, wire, digest)
+                    receipt = apply_undo(db, row, now)
                 except ValueError:
                     raise HTTPException(409, {"reason": "undo_conflict"}) from None
-                record_event(row, "undone", now, operation_id)
-                row.undo_receipt = {"schema_version": 1, "operation_id": operation_id, "proposal_id": row.id,
-                    "original_operation_id": row.operation_id, "conversation_id": row.conversation_id,
-                    "outcome": "applied", "committed_at": now.isoformat(), "target_id": targets[0],
-                    "tracking_restarted": False, "status_events": row.events[-1:]}
-                if inverse_record:
-                    row.undo_receipt["target_ids"] = targets
-                receipt = row.undo_receipt
             if len(encoded(receipt)) > MAX_TASK_RECEIPT_BYTES:
                 raise ValueError("receipt_limit")
             submission.state, submission.updated_at = "applied", now

@@ -658,8 +658,10 @@ fun TimeboxApp(
     val trackingResult = latestAmbient?.trackingResult
     val trackingStatus = trackingResult?.get("status")?.jsonPrimitive?.contentOrNull
     LaunchedEffect(latestAmbient?.runId, trackingStatus) {
-        if (trackingStatus == "recorded") activityRepository.refresh()
-        if (trackingStatus == "recorded" || trackingStatus == "undone") refreshVisibleReport()
+        if (latestAmbient?.isDayChange != true && (trackingStatus == "recorded" || trackingStatus == "undone")) {
+            activityRepository.refresh()
+            refreshVisibleReport()
+        }
     }
     var offeredAmbientUndo by rememberSaveable { mutableStateOf<String?>(null) }
     LaunchedEffect(latestAmbient?.runId, trackingResult, undoContext, appResumed) {
@@ -668,7 +670,8 @@ fun TimeboxApp(
             exchange.runId != ambientOriginRun || exchange.runId == offeredAmbientUndo ||
             trackingResult?.get("undo_available")?.jsonPrimitive?.booleanOrNull != true) return@LaunchedEffect
         val message = exchange.trackingFeedback() ?: "Activity updated"
-        val notice = undoLifecycle.offer(undoContext, "activity change", message, undo = {
+        val label = if (exchange.isDayChange) "Day change" else "activity change"
+        val notice = undoLifecycle.offer(undoContext, label, message, undo = {
             ambient.undoTracking(exchange).onSuccess {
                 activityRepository.refresh()
                 dayViewModel.load(showSpinner = false)
@@ -705,7 +708,7 @@ fun TimeboxApp(
             launch {
                 var previous = controller.state.value
                 controller.state.collect { state ->
-                    val planningApplied = state.planningAppliedSince(previous)
+                    val planningApplied = state.planningAppliedSince(previous) || state.dayChangedSince(previous)
                     val trackingApplied = state.proposals !== previous.proposals && state.proposals.any { (id, proposal) ->
                         proposal.status == ProposalStatus.Applied && previous.proposals[id]?.status == ProposalStatus.Pending
                     }
@@ -956,6 +959,12 @@ fun TimeboxApp(
 
     }
     }
+}
+
+internal fun AssistantState.dayChangedSince(previous: AssistantState): Boolean {
+    if (exchanges === previous.exchanges) return false
+    val receipts = previous.exchanges.associate { it.runId to it.trackingResult }
+    return exchanges.any { it.isDayChange && receipts[it.runId] != it.trackingResult }
 }
 
 internal fun AssistantState.planningAppliedSince(previous: AssistantState): Boolean =

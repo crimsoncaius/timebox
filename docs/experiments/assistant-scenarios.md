@@ -62,7 +62,7 @@ Use the same fixtures and utterances for each architecture. Voice cases start wi
 
 These cases exercise [ADR 0033](../adr/0033-shared-task-type-recommendations.md) through Day Ambient.
 
-Use the standard Day catalog, no tasks or blocks. Preserve each supplied Block Name verbatim and create just one Planned Block today, 16:00–16:30, only after confirmation.
+Use the standard Day catalog, no tasks or blocks. Preserve each supplied Block Name verbatim and create just one Planned Block today, 16:00–16:30. Legacy runs confirm each proposal. Day actions review recommended types, allow a valid no-match or explicit unclassified request to save directly, and require review on provider failure.
 
 | ID | Entry and setup | Request | Check or exploration |
 |---|---|---|---|
@@ -229,9 +229,9 @@ cd backend
 
 Default runs are offline. They send voice transcripts through the Ambient HTTP routes with `ambient_v1`, use the Day fallback without SubQ, and script model replies and tool choices. This tests the harness, backend and confirmation paths, **not model accuracy**. The runner simulates client confirmations, not speech recognition, Android UI or device feedback. `adapted: true` marks scenarios replayed on Day instead of their original entry point.
 
-For an approved paid run, set `OPENAI_API_KEY` and add `--model MODEL` to a runner command. Start with a single `--case`; without a filter it runs all 42. Configured SubQ routing (`router_enabled`) and JEV Task Type fallback (`JEV_API_KEY`) can incur separate charges. Optional `--usd-per-million INPUT OUTPUT` estimates chat cost from complete token usage at flat rates, excluding routing and classification. It does not limit spending.
+For an approved paid run, set `OPENAI_API_KEY` and add `--model MODEL` to a runner command. Start with a single `--case`; without a filter it runs all 42. SubQ Snap 1.3 handles routing and Task Type fallback with `SUBQ_API_KEY`. Each can incur separate charges. Optional `--usd-per-million INPUT OUTPUT` estimates chat cost from complete token usage at flat rates, excluding routing and classification. It does not limit spending.
 
-`--semantic` selects DP20–DP25. Scripted DP20–DP24 omit the ID and mock the JEV response, not the resolver. Live runs need `JEV_API_KEY` for fallback. Inspect each turn’s `resolutions`: `mock_jev` is scripted, `jev` means a provider request was attempted, and an empty list means the agent bypassed the resolver. A correct direct ID can pass without testing JEV. Provider errors must not count as abstention. DP25 must bypass resolution.
+`--semantic` selects DP20–DP25. Scripted DP20–DP24 omit the ID and mock the classifier response inside the resolver. Live runs need `SUBQ_API_KEY` for fallback. In each turn’s `resolutions`, `mock_subq` is scripted, `subq` indicates a live request, and an empty list means the agent bypassed the resolver. A correct direct ID can pass without testing SubQ classification. Provider errors must not count as abstention. DP25 must bypass resolution.
 
 Output is JSON Lines: one record per case, then status counts. Inspect the owner, calls, events, first response event and completion times, follow-ups, confirmations, and state before and after each turn. The runner compares proposals before confirming and checks saved blocks, task readiness, imported occurrences and activity journal changes. A failed turn stops that case. Review `unexpected_write` even when the model gave a plausible answer. Exact command comparisons and text patterns can miss equivalent answers or accept misleading wording; inspect transcripts before drawing conclusions.
 
@@ -242,6 +242,14 @@ AT10 requires an explicit overlap duration and a request for resolution, not jus
 AT13 requires `tracking_proposal_v2` and `tracking_boundary_v1`. Android shows both resulting intervals before confirmation. One online `move_boundary` command moves the shared edge of two adjacent ended Actual Blocks. Neither block changes if the proposal expires or either target no longer matches. The runner checks both IDs, the 11:50 edge, unchanged outer times and exactly one journal entry. `--legacy-screen` does not disable boundary support.
 
 DP8 starts on Saturday’s Day screen. Day must read Monday’s plan and identify the imported occurrence before proposing its exclusion. A handoff, a guessed ID without matching read evidence, or a proposal targeting Tuesday never receives confirmation. After confirmation the runner checks the exact excluded interval and Tuesday’s original block and import link. Both occurrences are synthetic.
+
+### Day autonomy
+
+From `backend/`, run `.venv/bin/python -m scripts.day_ambient --outcomes`. Use `--baseline` instead to grade the legacy tools and confirmation rules against the same contracts. The original 42-case command still checks compatibility. The expanded run adds 158 synthetic cases from [day_outcomes](../../backend/scripts/day_outcomes.py), including time and target variations on 19 requests across eight Task Types and six recording corrections. These are 200 scenarios, not 200 unrelated user intents. Filter with `--case reschedule-reading` or any other stable ID. Live provider charges and limitations above apply.
+
+Each turn expects execute, confirm, clarify, answer or reject. A correct proposal can still fail for unnecessary confirmation. Compare persisted state before user input, after required approval and after Undo. Final immediate writes must undo and replay Undo without changing the result. Earlier turns retain their state for follow-ups. Undo of Task creation checks the active list because the normal inverse moves the Task to Trash. Journal operations are append-only. The scripted baseline cannot express plan sequences with the old schema, so these count as missing writes. Scripted results measure execution contracts, not language understanding.
+
+Only the visible answer after the last `answer_reset` counts. The reply checks recognize a shared PM marker on a range and deferral until a recording ends. A conflict reply must identify the competing block, explain the overlap or identify the occupied slot, and ask how to proceed. Session searches still require the individual intervals. These checks run alongside the unchanged state, confirmation and Undo checks. Compare live runs with the same grader or report the effect of a grading change separately.
 
 ### Existing evaluation infrastructure
 
