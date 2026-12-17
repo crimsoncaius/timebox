@@ -116,6 +116,31 @@ export function rejectChain(state: State, operation: string) {
 export function project(state: State) {
   if (!state.snapshot) return
   if (!state.edits.length) return state.snapshot
+  // A title-only queue cannot change membership, placement or relationships.
+  // Share untouched rows and update the linked Day copies without mutating the base.
+  if (state.edits.every(edit => !edit.action && edit.expected_title !== null)) {
+    const titles = new Map<number, string>()
+    for (const edit of state.edits) {
+      if (!edit.rejected) titles.set(serverId(state, edit.local) ?? edit.local, edit.title)
+    }
+    const snapshot = state.snapshot
+    const renamed = new Map<number, BattleTask>()
+    const items = snapshot.tasks.items.map(task => {
+      const title = titles.get(task.id)
+      if (title === undefined) return task
+      const row = { ...task, title }
+      renamed.set(task.id, row)
+      return row
+    })
+    const days = snapshot.days?.map(day => ({
+      ...day,
+      time_blocks: day.time_blocks.map(block => {
+        const task = block.task_id && renamed.get(block.task_id)
+        return task ? { ...block, task } : block
+      }),
+    }))
+    return { ...snapshot, tasks: { ...snapshot.tasks, items }, days }
+  }
   const view = structuredClone(state.snapshot)
   const undone = new Set(state.edits.filter(e => !e.rejected && e.action?.kind === 'undo').map(e => e.action!.values.operation))
   for (const edit of state.edits) {
@@ -223,7 +248,8 @@ class PlannerSync {
 
   private render() {
     return { data: project(this.state), ids: this.state.ids, issue: this.issue,
-      conflicts: this.state.edits.filter(edit => edit.rejected), edits: this.state.edits }
+      conflicts: this.state.edits.filter(edit => edit.rejected),
+      edits: this.state.edits.map(({local, operation_id, rejected}) => ({local, operation_id, rejected})) }
   }
   private publish() {
     this.view = this.render()
@@ -250,11 +276,16 @@ class PlannerSync {
         try {
           signal.throwIfAborted()
           state = read.result ?? initial()
-          state.snapshot = snapshot.result
+          const stored: Snapshot | undefined = snapshot.result
+          const cached = this.state.snapshot
+          // Only an exact, account-local server token identifies the same immutable window.
+          state.snapshot = stored?.token && stored.token === cached?.token && stored.revision === cached.revision
+            ? cached : stored
+          const previous = state.snapshot
           if (change) {
             change(state)
             const { snapshot: confirmed, ...queue } = state
-            if (confirmed !== snapshot.result) store.put(confirmed, 'snapshot')
+            if (confirmed !== previous) store.put(confirmed, 'snapshot')
             store.put(queue, 'active')
           }
         } catch (error) { tx.abort(); reject(error) }
@@ -262,8 +293,15 @@ class PlannerSync {
       tx.onabort = () => reject(new Error('Could not save on this device. Keep your edit and retry.'))
       tx.oncomplete = () => {
         if (signal.aborted) return reject(signal.reason)
+        // Commands are immutable. Upload checks and receipt-only commits don't
+        // change the visible overlay unless an ID resolves or a command leaves it.
+        const previous = this.state
         this.state = state
-        this.publish()
+        if (previous.snapshot !== state.snapshot || this.view.issue !== this.issue ||
+            previous.edits.length !== state.edits.length ||
+            state.edits.some((edit, i) => edit.operation_id !== previous.edits[i].operation_id ||
+              edit.rejected !== previous.edits[i].rejected) ||
+            JSON.stringify(previous.ids) !== JSON.stringify(state.ids)) this.publish()
         if (change) this.channel.postMessage('changed')
         resolve(state)
       }

@@ -113,6 +113,8 @@ try {
   expect(dropped).toBe(true)
   await page.goto('/battle-plan')
   const card = page.locator(`article[data-task-id="${saved[0].id}"]`)
+  // Distant cards mount actions when scrolled into view.
+  await card.scrollIntoViewIfNeeded()
   await card.getByRole('button', { name: 'Complete Task' }).click()
   const notice = page.getByRole('status', { name: 'Task completion undo' })
   await expect(notice).toBeVisible()
@@ -127,6 +129,7 @@ try {
         .map((b) => [b.start_minute, b.end_minute]),
     )
     .toEqual([[start, start + 40]])
+  await card.scrollIntoViewIfNeeded()
   await expect(card.getByRole('button', { name: 'Complete Task' })).toBeVisible()
   console.log('PASS', name, date, start, saved[0].id)
 } catch (error) {

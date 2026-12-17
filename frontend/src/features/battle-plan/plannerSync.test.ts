@@ -43,6 +43,33 @@ it('keeps the last rename visible across replies and echoes without advancing th
   expect(state.edits.at(-1)?.title).toBe('Final')
 })
 
+it('shares unedited rows and projects only the latest accepted title into linked Days', () => {
+  const state = queued()
+  const original = { ...project(state)!.tasks.items[0], id: 12, title: 'Original' }
+  const other = { ...original, id: 13 }
+  const snapshot = state.snapshot!
+  snapshot.tasks.items = [original, other]
+  const timestamps = { created_at: original.created_at, updated_at: original.updated_at }
+  snapshot.days = [{
+    id: 1, date: '2026-12-16', ...timestamps, actual_blocks: [], actual_minutes: 0,
+    meta: { timezone: 'UTC', today: '2026-12-16', server_now_iso: snapshot.tasks.server_now_iso },
+    time_blocks: [{
+      id: 10, lane: 'planned', task_id: 12, task: original, task_type_id: 1,
+      task_type: { id: 1, name: 'Admin', ...timestamps }, start_minute: 480, end_minute: 500,
+      note: null, ...timestamps,
+    }],
+  }]
+  state.ids[-1] = 12
+  state.edits.shift()
+  state.edits[1].rejected = true
+  const view = project(state)!
+  expect(view.tasks.items[0].title).toBe('Second')
+  expect(view.tasks.items[1]).toBe(other)
+  expect(view.days![0].time_blocks[0].task).toBe(view.tasks.items[0])
+  expect(snapshot.days[0].time_blocks[0].task?.title).toBe('Original')
+  expect(original.title).toBe('Original')
+})
+
 it('rejects inconsistent receipt mappings and revisions', () => {
   const state = queued()
   const receipt = { operation_id: '0', task_id: 12, revision: 6 }

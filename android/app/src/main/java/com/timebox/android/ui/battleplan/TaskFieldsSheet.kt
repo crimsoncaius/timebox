@@ -247,17 +247,21 @@ internal fun TaskFieldsSheet(
     @Composable
     fun FieldEditor(active: TaskSheetField) {
         var search by rememberSaveable(active) { mutableStateOf("") }
-        // Keep normal keystrokes scoped to the text card. The surrounding
-        // editor only needs to redraw if the validation message changes.
-        val validationMessage by remember(active, draft, timezone, savedReminder, titleInput, descriptionInput) {
-            derivedStateOf {
-                val merged = mergeTaskField(active, draft, currentEdit())
-                val validation = validateTaskDraft(
-                    TaskDetailUiState(timezone = timezone).withDraft(merged.copy(title = merged.title.ifBlank { "New task" })),
-                    savedReminder = savedReminder,
-                )
-                (validation as? TaskDraftValidation.Invalid)?.message
-            }
+        // A text edit changes only the title length constraint. Avoid building
+        // a TaskDetailUiState and parsing dates on every keystroke. Save still
+        // validates the complete draft, including time-sensitive reminders.
+        val titleError by remember(titleInput) {
+            derivedStateOf { titleLengthError(titleInput?.text?.length ?: 0) }
+        }
+        val validationMessage = titleError ?: remember(active, draft, edited, timezone, savedReminder, titleInput) {
+            val merged = mergeTaskField(active, draft, edited)
+            val validation = validateTaskDraft(
+                TaskDetailUiState(timezone = timezone).withDraft(
+                    merged.copy(title = if (titleInput != null) "New task" else merged.title.ifBlank { "New task" }),
+                ),
+                savedReminder = savedReminder,
+            )
+            (validation as? TaskDraftValidation.Invalid)?.message
         }
         fun commit(value: TaskDetailDraft, close: Boolean = true) {
             if (onRename != null && active in setOf(TaskSheetField.Title, TaskSheetField.Description) &&
@@ -448,6 +452,13 @@ private fun TaskTextPanel(inRouteDialog: Boolean, title: TextFieldState, descrip
     val colors = TimeboxTheme.colors
     val hasTitle by remember(title) { derivedStateOf { title.text.isNotBlank() } }
     TaskTextHost(inRouteDialog, saving, onBack) {
+        // Don't relayout the toolbar for a short local transaction. Disable
+        // actions immediately and show the saving state if storage is slow.
+        var showProgress by remember(saving, inRouteDialog) { mutableStateOf(saving && !inRouteDialog) }
+        if (saving && inRouteDialog) LaunchedEffect(Unit) {
+            kotlinx.coroutines.delay(150)
+            showProgress = true
+        }
         val panelColor = colors.low.copy(alpha = 1f)
         Surface(Modifier.fillMaxSize(), color = panelColor, contentColor = colors.on) {
             Column(Modifier.fillMaxSize().systemBarsPadding().imePadding()) {
@@ -455,19 +466,10 @@ private fun TaskTextPanel(inRouteDialog: Boolean, title: TextFieldState, descrip
                     IconButton(onClick = onBack, enabled = !saving) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back to task") }
                     Text("Edit task", Modifier.weight(1f).padding(start = 12.dp), fontSize = 20.sp, fontWeight = FontWeight.Medium)
                     TextButton(onClick = onSave, enabled = !saving && error == null && hasTitle) {
-                        Text(if (saving) "Saving…" else "Save", fontWeight = FontWeight.Medium)
+                        Text(if (showProgress) "Saving…" else "Save", fontWeight = FontWeight.Medium)
                     }
                 }
-                // Keep the editor geometry stable during short local commits.
-                // The Save button locks immediately, including on slow storage.
-                if (saving) {
-                    var showProgress by remember { mutableStateOf(!inRouteDialog) }
-                    if (inRouteDialog) LaunchedEffect(Unit) {
-                        kotlinx.coroutines.delay(150)
-                        showProgress = true
-                    }
-                    if (showProgress) LinearProgressIndicator(Modifier.fillMaxWidth())
-                }
+                if (showProgress) LinearProgressIndicator(Modifier.fillMaxWidth())
                 Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 4.dp)) {
                     val titleFocus = remember { FocusRequester() }
                     val descriptionFocus = remember { FocusRequester() }

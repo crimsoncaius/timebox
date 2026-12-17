@@ -37,6 +37,41 @@ Run `node scripts/verify-planner-window.mjs` with a healthy proxy. It creates a 
 
 For Android, use the harness below on Alice with a fresh fixture and unique titles. Run `client paused`, then `bench planning -e title Summit`. Restore `client healthy` and run `bench planning -e title Summit -e verify true -e settle true` in a new process. Repeat with `bench multiDay -e title Alpine` and its verification invocation. Use `-e minute 885` on both invocations to choose a different empty slot. Always restore the proxy to healthy. The harness exercises repository and store methods on the device. Check the rendered Day and Task Detail separately.
 
+### Title save and first input
+
+December 17, 2026. On web, an all-rename queue now shares unchanged rows with the confirmed window and updates linked Day blocks. Any create or general action still uses full replay. Each IndexedDB transaction checks the account's stored window and queue. Only the same token and revision can reuse the existing immutable window. A read under the upload lock or a receipt that changes no visible operations, rejected flags, IDs, errors or confirmed data no longer redraws the board. Remapped IDs, remote updates and conflicts still publish. No database format or durability change is involved.
+
+**Method.** Use the [same synthetic setup and commands](#bounded-edit-history-and-android-saves) on commit `cb9ae409` and the updated clients against the same API. Use separate healthy runs with 500 Tasks and 1,000 Subtasks, 50 loops per client, two saves in each loop. Times below are nearest-rank p50 / p95 milliseconds. Android's first input measures a Compose text replacement immediately after opening the field. Its first save is the rename in each pair. The second save restores the original title. These tests exercise a Pixel 9 API 37 emulator and local Chromium. They do not measure physical keyboard touch latency or production networks.
+
+**Chromium.** Both updated runs completed without page or API errors. The control and repeats received 99, 104 and 96 active deltas and no full windows during the interaction loop. Each run verified the restored title and Day cleanup through the API. A separate 30-save diagnostic using a DOM observer measured a median of 18.7 ms to update the heading and 31.8 ms to remove the editor. These events precede the benchmark's frame check.
+
+| Chromium action | Control | Updated | Repeat |
+| --- | ---: | ---: | ---: |
+| Save | 63.0 / 137.9 | 42.4 / 87.2 | 42.1 / 89.2 |
+| Input | 16.0 / 30.4 | 13.5 / 24.9 | 12.9 / 21.4 |
+| Open Task Detail | 22.6 / 82.9 | 20.9 / 60.5 | 20.5 / 59.5 |
+| Filter | 21.8 / 50.0 | 21.3 / 26.3 | 19.8 / 26.4 |
+| Return to Battle Plan | 27.9 / 67.5 | 27.6 / 82.1 | 28.1 / 69.7 |
+| Remote edit | 75.0 / 118.6 | 69.1 / 104.3 | 73.5 / 116.5 |
+| Restore after admission | 472.2 / 476.4 | 473.1 / 480.8 | 473.4 / 480.4 |
+
+Run `node scripts/verify-planner-large.mjs` on seeded Bob to exercise two open editors on an existing Task. The first tab saves offline. The stale tab must retain its draft, and a reload must show the queued title while the API still returns the old one. Reconnecting must deliver it before the script restores the fixture. Keep the large-board keyboard and scroll checks in the same run.
+
+**Android.** Task Detail observes title length separately. Normal typing avoids reconstructing validation state and parsing dates. Save still validates the whole draft and immediately disables actions. The editor waits 150 ms before changing the button label and showing progress during a local commit. This keeps the toolbar stable on short saves. Two experiments with keyboard insets measured 120.4 and 135.6 ms p95 on the first save and were removed.
+
+| Android action | Control | Updated | Repeat |
+| --- | ---: | ---: | ---: |
+| Save, both edits | 42.7 / 114.5 | 42.4 / 101.2 | 41.4 / 101.6 |
+| First save | 76.4 / 117.6 | 71.5 / 103.7 | 84.9 / 109.7 |
+| Second save | 25.6 / 43.6 | 25.7 / 55.0 | 24.2 / 42.8 |
+| Input, both edits | 33.2 / 57.2 | 34.0 / 64.4 | 34.6 / 53.9 |
+| First input in pair | 42.1 / 62.8 | 38.4 / 70.6 | 36.4 / 56.8 |
+| Second input in pair | 27.4 / 48.8 | 30.6 / 48.1 | 34.4 / 53.9 |
+| Open Task Detail | 69.7 / 97.6 | 71.0 / 99.9 | 65.8 / 96.9 |
+| Return to Battle Plan | 68.6 / 124.1 | 70.8 / 116.0 | 68.7 / 97.5 |
+
+First-save p95 improved in both runs and remained above 100 ms. Median first input improved in both runs, but the tail moved in both directions and missed 50 ms. Sustained editing measured 16.2 / 31.6 ms for 100 changes in an open editor. The proxy counted 100 operations and 100 distinct revisions per healthy run through drain, plus ten offline saves delivered on reconnect. The editor test verified the 501-character error, correction, title and description retention, discard and reopen. Browser checks also covered concurrent independent writes, conflicts, account isolation, forced erasure and completion with Undo. The window test scrolls to the saved card before using deferred controls. The repeat used the same active counts after the browser checks' six added Tasks were moved to Trash.
+
 ### Bounded edit history and Android saves
 
 **Postgres.** The existing deferred revision trigger records up to 32 consecutive single-root changes in the account's revision row. The array contains the latest revision followed by one Task ID per revision, newest first. Zero denotes a change to an unlinked planned block. A stable Task or Subtask update names its root. A second different root in the same transaction, an order or membership change, a related object write or another unsupported source clears the chain. Multiple writes in the same transaction still advance the account revision once.

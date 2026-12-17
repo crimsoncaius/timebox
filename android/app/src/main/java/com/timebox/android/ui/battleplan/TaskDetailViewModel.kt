@@ -1004,9 +1004,12 @@ sealed interface TaskDraftValidation {
     data class Invalid(val field: TaskDraftField?, val message: String) : TaskDraftValidation
 }
 
+internal fun titleLengthError(length: Int): String? =
+    if (length > 500) "Task title must be 500 characters or fewer." else null
+
 internal fun validateTaskDraft(state: TaskDetailUiState, now: Instant = Instant.now(), savedReminder: Instant? = state.task?.reminderAt): TaskDraftValidation {
     if (state.title.isBlank()) return TaskDraftValidation.Invalid(TaskDraftField.Title, "Task title is required.")
-    if (state.title.length > 500) return TaskDraftValidation.Invalid(TaskDraftField.Title, "Task title must be 500 characters or fewer.")
+    titleLengthError(state.title.length)?.let { return TaskDraftValidation.Invalid(TaskDraftField.Title, it) }
     val zone = runCatching { ZoneId.of(state.timezone) }
         .getOrElse { return TaskDraftValidation.Invalid(null, "Unknown app timezone.") }
     val date = if (state.deadlineMode != TaskDeadlineMode.None) runCatching { LocalDate.parse(state.deadlineDate) }.getOrNull() else null
