@@ -37,13 +37,55 @@ Run `node scripts/verify-planner-window.mjs` with a healthy proxy. It creates a 
 
 For Android, use the harness below on Alice with a fresh fixture and unique titles. Run `client paused`, then `bench planning -e title Summit`. Restore `client healthy` and run `bench planning -e title Summit -e verify true -e settle true` in a new process. Repeat with `bench multiDay -e title Alpine` and its verification invocation. Use `-e minute 885` on both invocations to choose a different empty slot. Always restore the proxy to healthy. The harness exercises repository and store methods on the device. Check the rendered Day and Task Detail separately.
 
+### Bounded edit history and Android saves
+
+**Postgres.** The existing deferred revision trigger records up to 32 consecutive single-root changes in the account's revision row. The array contains the latest revision followed by one Task ID per revision, newest first. Zero denotes a change to an unlinked planned block. A stable Task or Subtask update names its root. A second different root in the same transaction, an order or membership change, a related object write or another unsupported source clears the chain. Multiple writes in the same transaction still advance the account revision once.
+
+A client must supply an exact worker-local base for the same account and revision. The server checks that the hints reach back to that base within the same repeatable-read transaction. It fingerprints just the affected root IDs and their children and planned dates, preserving order. An unlinked resize requires no Task fingerprints. Dynamic groups still run the recurrence and deadline rules. Missing history, an old schema, a clock-only revision, unknown IDs and expired bases fall back to the full comparison. The hints carry no titles, receipts or authority. Changed windows still build the eight Days and return complete ordered Task membership.
+
+**Upgrade and rollback.** Fresh sync installations and upgrades from the title-only pilot install the column and trigger together. For an existing window pilot use the migration role on a backed-up converted staging copy. From backend run `uv run python -m scripts.install_battle_plan_sync --upgrade-change-hints` with `TIMEBOX_SYNC_MIGRATION_URL` configured. Installation is transactional with a five-second lock timeout. It preserves the receipt ledger, client checkpoints and queued operations. Retry during a quieter period if the lock times out. Old servers ignore the additional column. Roll back the application first and leave the additive schema intact. The new API also runs without the column against the previous trigger. Never drop the column while the new trigger references it.
+
+**Android.** The title path updates the selected row over the current projection, keeping other pending edits in place. A missing target falls back to full replay. Publication still follows a durable encrypted SQLite transaction. Task Detail merges the selected tree. The navigation host suspends board rendering while the dialog covers it, while the ViewModel continues to consume sync. The host observes navigation and notice fields separately. The editor disables Save immediately and shows progress after 150 ms for a pending dialog save. A diagnostic sample of 24 title saves measured 9 ms median for local commit and about 52 ms median from commit to the measured UI frame.
+
+**Postgres measurements.** December 17, 2026. On a disposable account with 500 Tasks and 1,000 Subtasks, each case used 50 reads. The two one-title cases read the same edit from the same checkpoint with history enabled and then suppressed. The response size stayed constant. Times include the API request and response in the test harness.
+
+| Read | Bytes | p50 / p95 ms |
+| --- | ---: | ---: |
+| One title, full fingerprint scan | 4,395 | 38.4 / 42.9 |
+| One title, bounded fingerprint query | 4,395 | 28.8 / 33.0 |
+| Legacy full window | 825,134 | 91.4 / 191.3 |
+| Incremental bootstrap | 825,190 | 87.7 / 185.4 |
+| Unchanged probe | 252 | 15.1 / 17.4 |
+
+**Android measurements.** Pixel 9 API 37 emulator, healthy local proxy, 50 loops with 100 saves and first edits. The control used the previous APK and API earlier in the same session. The updated run includes both server and client changes. Day and propagation controls come from the previous [selective read run](#selective-task-reads-and-large-boards). Times are nearest-rank p50 / p95 milliseconds.
+
+| Action | Prior | Updated |
+| --- | ---: | ---: |
+| Save title | 53.4 / 109.7 | 48.8 / 97.0 |
+| First save in each pair | 83.7 / 121.6 | 77.5 / 104.3 |
+| Second save in each pair | 41.9 / 86.1 | 35.0 / 63.6 |
+| First input | 36.4 / 55.4 | 34.6 / 56.8 |
+| Open Task Detail | 68.9 / 100.7 | 69.3 / 87.2 |
+| Return to Battle Plan | 78.7 / 111.8 | 67.2 / 98.0 |
+| Filter | 45.7 / 72.5 | 46.6 / 83.2 |
+| Day resize | 35.2 / 52.1 | 34.4 / 51.5 |
+| Remote edit | 116.6 / 137.0 | 109.7 / 134.5 |
+
+Through drain, the proxy observed 100 title operations and 100 distinct committed revisions. The 50 resizes plus setup and removal produced 52 revisions. The aggregate Save p95 cleared 100 ms in this run. The first save in each pair still exceeded it, first input missed 50 ms and filter p95 increased. An intermediate APK on the prior server measured 47.4 / 101.6 ms for Save. Timing varies between runs. This exercise does not establish a physical device or release build budget.
+
+**Chromium.** Two healthy 50-loop repeats with unchanged frontend code measured Save at 60.3 / 149.6 and 61.4 / 140.9 ms, compared with 60.5 / 100.2 ms previously. The higher tail repeated. Its cause remains open. Remote edits measured 70.4 / 107.7 and 73.7 / 115.8 ms. Filter p95 varied from 27.0 to 69.2 ms. Both runs completed without browser or API errors, with 98 and 100 active deltas respectively.
+
+**Recovery.** The same emulator passed draft recovery, five paused loops with ten title saves, five paused resizes, queue drains and encrypted queue migration. After a committed rename lost its reply, restart sent the same operation again. Both successful requests had the same operation prefix and revision. The API confirmed the edited title and then the restored fixture. Browser checks covered two-tab conflicts and delivery, reload, account isolation, forced erasure and large-board keyboard and scroll behavior.
+
+**Reproduction.** Follow the [incremental setup](#incremental-planner-sync) for the two synthetic accounts. In backend run `TIMEBOX_BATTLE_PLAN_POSTGRES=1 TIMEBOX_PLANNER_PERF=1 uv run --extra dev --extra eval python -m pytest -q -s tests/test_dev_battle_plan_sync.py`. Run the healthy Chromium candidate at 50 loops with `TIMEBOX_DELTA_BENCH=1`. Run Android instrumentation methods `propagation`, `dayResize` and `admittedPlanner` separately with `-e samples 50`. Drain before comparing server state. Run one benchmark at a time.
+
 ### Selective Task reads and large boards
 
 December 17, 2026. These measurements follow the incremental transfer comparison below. The reference is commit `5ce49a85`, with the incremental protocol enabled on both sides.
 
 **Server.** Within the existing account-scoped repeatable-read transaction, [the snapshot route](../../backend/app/api/routes/battle_plan_sync.py) asks Postgres for ordered IDs and SHA-256 fingerprints of ordinary active Tasks. The inputs include the parent row, visible Subtask rows, Project, Task Type and planned dates. Computing the child and date aggregates once avoids repeated aggregation for each parent. This works for direct SQL, legacy writers and command delivery without relying on timestamps or ORM version increments. Compare the inputs with the exact account, revision and token used for the request. Only hydrate changed ordinary Tasks and all deadline-sensitive or recurring groups. Re-evaluate their domain rules and the eight Days on every changed window. A cache miss loads the full graph. An unchanged checkpoint skips the manifest. The cache holds fingerprints and keys only. In-flight reads retain their comparison base across eviction.
 
-This still scans account data on a changed revision. The cost depends on account size and the fraction of deadline-sensitive and recurring Tasks. Bootstrap also pays for generating fingerprints. No schema, command, receipt, cursor or client store change is required. A worker rollback costs a full refresh, leaving queues intact.
+This earlier version scanned account data on every changed revision. The [bounded history upgrade](#bounded-edit-history-and-android-saves) avoids that scan on eligible edits. The cost depends on account size and the fraction of deadline-sensitive and recurring Tasks. Bootstrap also pays for generating fingerprints. No schema, command, receipt, cursor or client store change is required. A worker rollback costs a full refresh, leaving queues intact.
 
 **Web.** [Battle Plan cards](../../frontend/src/features/battle-plan/BattlePlanCard.tsx) keep every title searchable and every article in keyboard order. The first 24 per group mount immediately. Others register drag handling and controls within 640 CSS pixels of the viewport or on focus. Cards that have mounted stay mounted so a draft survives scrolling. Without IntersectionObserver every card mounts immediately. Scrolling through all 500 eventually incurs the full cost. A tab receiving a delta after another read has advanced IndexedDB retries with the committed token. A broken patch against the original base still triggers full repair.
 
@@ -327,7 +369,7 @@ The harness seeds Bob to 18 Tasks and saves raw samples under `artifacts/planner
 ### Rollout order and rollback
 
 1. **Hold production.** [Account initiative #343](https://github.com/crimsoncaius/timebox/issues/343) still has open migration, independent security, two real staging accounts, cutover and owner-trial gates (#363–367). Coordinate with the account integration branch. Require explicit master merge and separate release authorization. No invitations or production migration during this review.
-2. On a backed-up, converted staging copy only, use the migration role with `TIMEBOX_SYNC_MIGRATION_URL` and run `python -m scripts.install_battle_plan_sync` once from backend. This is an additive account-only migration after ownership conversion. For an existing title-only pilot use `python -m scripts.install_battle_plan_sync --upgrade-title-sync` instead, with a migration role able to assume the planner role. This adds the calendar trigger, updates invalidation and advances checkpoints without replacing receipts. Repeating the upgrade leaves an upgraded schema unchanged. Verify forced RLS, triggers and account purge. Rehearse restore with queues quarantined. A database restore that loses receipts must block replay until affected devices are reconciled.
+2. On a backed-up, converted staging copy only, use the migration role with `TIMEBOX_SYNC_MIGRATION_URL` and run `python -m scripts.install_battle_plan_sync` once from backend. This is an additive account-only migration after ownership conversion. For an existing title-only pilot use `python -m scripts.install_battle_plan_sync --upgrade-title-sync` instead, with a migration role able to assume the planner role. This adds the calendar trigger, updates invalidation and advances checkpoints without replacing receipts. Repeating the upgrade leaves an upgraded schema unchanged. For an existing window pilot, apply the [change history upgrade](#bounded-edit-history-and-android-saves) with `--upgrade-change-hints`. Verify forced RLS, triggers and account purge. Rehearse restore with queues quarantined. A database restore that loses receipts must block replay until affected devices are reconciled.
 3. Enable `TIMEBOX_BATTLE_PLAN_SYNC=1` on the account API first. Keep `TIMEBOX_BATTLE_PLAN_WRITES=0`. Hosted startup validates policies and triggers. Enable `VITE_BATTLE_PLAN_SYNC=1` on a multi-user web build or `-PaccountBattlePlanSync=true` on a configured account APK. Exercise reads and existing clients with synthetic data before admitting writes. Drain mode refuses new covered edits. It is unsuitable for a general release.
 4. After approval, qualify one client at a time in an owner-only deployment. Local writes require the server setting `TIMEBOX_BATTLE_PLAN_WRITES=1` plus `VITE_BATTLE_PLAN_WRITES=1` or `-PbattlePlanWrites=true`. Monitor latency, receipt growth, queue age, conflicts, retry rates, database load, background activity and battery without logging planner content. Stop admissions on isolation, duplicate effects, data loss or latency regressions.
 5. **Rollback rehearsal.** Turn off server write admissions first and deploy drain-only clients. An offline client learns the switch on its next snapshot. Keep sync routes, migration, triggers, mappings and receipts intact. Check every participating device for pending and rejected changes. Resolve uncertainty by receipt or identical replay. Never downgrade a queued client to a file-only or online-only build. Return to legacy clients only after all participating stores drain and server state is verified.

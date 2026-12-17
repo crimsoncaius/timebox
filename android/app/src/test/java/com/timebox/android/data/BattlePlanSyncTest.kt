@@ -57,6 +57,26 @@ class BattlePlanSyncTest {
     private var failWrite = false
     private var failWriteFor: String? = null
 
+    @Test fun `appending a rename matches a complete replay for existing local and mapped rows`() {
+        val server = Server()
+        (1..3).forEach { server.remoteTask(it, "Task $it") }
+        val tasks = BattleTaskListDto(server.tasks.values.toList(), "UTC", at.toString())
+        val initial = BattlePlanDiskState(revision = 3, tasks = tasks, capturedAt = at.toString())
+        val create = BattlePlanRecord("create", -1, "Local", null, at.toString())
+        for ((before, id) in listOf(
+            initial to 1,
+            initial.copy(operations = listOf(create)) to -1,
+            initial.copy(localIds = mapOf(-1 to 1)) to -1,
+        )) {
+            val view = before.project(at)
+            val rename = BattlePlanRecord("rename", id, "Changed", "Observed", at.toString())
+            val next = before.copy(operations = before.operations + rename, acceptedRename = rename.operationId)
+            val actual = view.withRename(next, rename, at.plusSeconds(1))
+            assertEquals(next.project(at.plusSeconds(1)), actual)
+            assertTrue(view.tasks!!.items.last { it.id == 3 } === actual.tasks!!.items.last { it.id == 3 })
+        }
+    }
+
     @Test fun `delta replaces changed rows and uses authoritative membership before projecting queued work`() {
         val server = Server()
         (1..3).forEach { server.remoteTask(it, "Task $it") }

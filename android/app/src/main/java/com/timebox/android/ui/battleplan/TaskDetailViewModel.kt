@@ -261,8 +261,11 @@ class TaskDetailViewModel internal constructor(
             _state.value = current.copy(task = null, loading = false, saving = false, error = "Task is no longer in Battle Plan.")
             return
         }
-        repository.rememberBattleTaskParents(snapshot.confirmed)
-        readinessCoordinator?.mergeServerTasks(list.items)
+        // The board and Day reconcile their own lists. Detail needs only the
+        // selected Task tree, including its parent for a quota session.
+        val root = task.parentId?.let { list.items.findSnapshotTask(it) } ?: task
+        repository.rememberBattleTaskParents(listOf(root))
+        readinessCoordinator?.mergeServerTasks(listOf(root))
         val readiness = readinessCoordinator?.projectedTask(task.id)
         val projected = readiness?.let {
             task.copy(readyToPlan = it.readyToPlan, readinessPending = it.readinessPending,

@@ -56,6 +56,12 @@ def install_schema(admin: sa.Engine) -> None:
 
 
 def install_projection(connection):
+    # Optional optimization. Existing account databases can continue serving
+    # full manifests until the migration role installs the new trigger body.
+    connection.exec_driver_sql("""
+        ALTER TABLE public.battle_plan_sync_revisions
+        ADD COLUMN IF NOT EXISTS recent_tasks bigint[]
+    """)
     connection.exec_driver_sql("""
             CREATE OR REPLACE FUNCTION public.advance_battle_plan_revision() RETURNS trigger
             LANGUAGE plpgsql SET search_path TO pg_catalog, public AS $$
@@ -64,6 +70,7 @@ def install_projection(connection):
                 new_owner uuid := CASE WHEN TG_OP <> 'DELETE' THEN NEW.account_id END;
                 owner uuid;
                 fields text[];
+                touched bigint;
             BEGIN
                 IF TG_TABLE_NAME = 'time_blocks' THEN
                     IF TG_OP <> 'INSERT' AND OLD.lane <> 'planned' THEN old_owner := NULL; END IF;
@@ -81,14 +88,43 @@ def install_projection(connection):
                             IS DISTINCT FROM to_jsonb(NEW)->field
                     ) THEN RETURN NULL; END IF;
                 END IF;
+                -- Only describe writes that preserve root membership and order.
+                -- A null hint cuts the chain. Zero means no Task input changed.
+                IF TG_TABLE_NAME = 'tasks' THEN
+                    IF TG_OP = 'UPDATE' AND old_owner = new_owner AND OLD.id = NEW.id
+                        AND OLD.parent_id IS NOT DISTINCT FROM NEW.parent_id
+                        AND OLD.position = NEW.position
+                        AND OLD.deleted_at IS NOT DISTINCT FROM NEW.deleted_at
+                        AND OLD.archived_at IS NOT DISTINCT FROM NEW.archived_at
+                    THEN
+                        touched := NULLIF(COALESCE(NEW.parent_id, NEW.id), 0);
+                    END IF;
+                ELSIF TG_TABLE_NAME = 'time_blocks' THEN
+                    IF (TG_OP = 'INSERT' OR OLD.task_id IS NULL)
+                        AND (TG_OP = 'DELETE' OR NEW.task_id IS NULL)
+                    THEN touched := 0;
+                    END IF;
+                END IF;
                 FOR owner IN SELECT DISTINCT scope FROM unnest(ARRAY[old_owner, new_owner]) AS scope
                     WHERE scope IS NOT NULL ORDER BY scope
                 LOOP
                     INSERT INTO public.battle_plan_sync_revisions AS revisions (account_id)
                     SELECT id FROM public.accounts WHERE id = owner
                     ON CONFLICT (account_id) DO UPDATE
-                    SET revision = revisions.revision + 1, last_xid = pg_current_xact_id()
-                    WHERE revisions.last_xid <> pg_current_xact_id();
+                    SET revision = revisions.revision + (revisions.last_xid <> pg_current_xact_id())::int,
+                        last_xid = pg_current_xact_id(),
+                        -- [latest revision, newest root, ..., oldest root].
+                        -- Stop on a gap (including clock-only revisions) or
+                        -- conflicting hints from the same transaction.
+                        recent_tasks = CASE
+                            WHEN touched IS NULL OR revisions.last_xid = pg_current_xact_id() THEN NULL
+                            WHEN revisions.recent_tasks[1] = revisions.revision
+                                THEN ARRAY[revisions.revision + 1, touched] || revisions.recent_tasks[2:32]
+                            ELSE ARRAY[revisions.revision + 1, touched]
+                        END
+                    WHERE revisions.last_xid <> pg_current_xact_id()
+                        OR (revisions.recent_tasks IS NOT NULL
+                            AND revisions.recent_tasks[2] IS DISTINCT FROM touched);
                     IF FOUND THEN
                         PERFORM pg_notify('timebox_battle_plan', owner::text);
                     END IF;
@@ -131,8 +167,20 @@ def upgrade_title_sync(admin: sa.Engine) -> None:
         connection.exec_driver_sql("UPDATE public.battle_plan_sync_revisions SET revision = revision + 1")
 
 
+def upgrade_change_hints(admin: sa.Engine) -> None:
+    """Extend an existing window pilot without replacing receipts or checkpoints."""
+    with admin.begin() as connection:
+        connection.exec_driver_sql("SET LOCAL lock_timeout = '5s'")
+        if not installed_for_runtime(connection):
+            raise ValueError("Install or upgrade the window sync schema first")
+        install_projection(connection)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--upgrade-title-sync", action="store_true")
-    run = upgrade_title_sync if parser.parse_args().upgrade_title_sync else install_schema
+    upgrades = parser.add_mutually_exclusive_group()
+    upgrades.add_argument("--upgrade-title-sync", dest="run", action="store_const", const=upgrade_title_sync)
+    upgrades.add_argument("--upgrade-change-hints", dest="run", action="store_const", const=upgrade_change_hints)
+    parser.set_defaults(run=install_schema)
+    run = parser.parse_args().run
     run(sa.create_engine(os.environ["TIMEBOX_SYNC_MIGRATION_URL"]))

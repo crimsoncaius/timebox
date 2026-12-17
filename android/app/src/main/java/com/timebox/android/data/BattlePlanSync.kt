@@ -177,6 +177,24 @@ internal data class BattlePlanDiskState(
     }
 }
 
+// A rename is appended after all existing overlays. Keep their order, IDs,
+// Days and pending fields. Only the edited top-level row needs a new model.
+internal fun BattlePlanSyncView.withRename(
+    next: BattlePlanDiskState, rename: BattlePlanRecord, now: Instant,
+): BattlePlanSyncView {
+    val list = tasks ?: return next.project(now)
+    val serverId = next.serverId(rename.localId)
+    val index = list.items.indexOfFirst { it.id == (serverId ?: rename.localId) }
+    if (index < 0) return next.project(now)
+    val items = list.items.toMutableList()
+    items[index] = items[index].copy(title = rename.title)
+    return copy(
+        tasks = list.copy(items = items, serverNow = next.serverNow(now)),
+        acceptedRename = rename.operationId, pending = pending + 1,
+        pendingTaskIds = if (serverId == null) pendingTaskIds else pendingTaskIds + serverId,
+    )
+}
+
 private fun BattlePlanDiskState.withWindow(reply: BattlePlanSnapshotDto, captured: Instant): BattlePlanDiskState {
     check(reply.revision >= 0 && (reply.tasks != null || reply.revision == revision))
     check(reply.receipts.all { it.revision <= reply.revision })
@@ -421,7 +439,8 @@ internal class BattlePlanSync(
                 check(task.recurringTemplateId == null && task.parentId == null)
                 val id = task.navigationId
                 val operation = BattlePlanRecord(operationId, id, title, observedTitle, now().toString())
-                commit(current.copy(operations = current.operations + operation, acceptedRename = operationId))
+                val next = current.copy(operations = current.operations + operation, acceptedRename = operationId)
+                commit(next, rename = operation)
             }
         }.also { deliver.trySend(Unit) }
     }
@@ -653,9 +672,14 @@ internal class BattlePlanSync(
         saved
     }
 
-    private fun commit(next: BattlePlanDiskState, reproject: Boolean = true) {
+    private fun commit(next: BattlePlanDiskState, reproject: Boolean = true, rename: BattlePlanRecord? = null) {
         if (next == disk) return
-        val projection = if (reproject) next.project(now(), disk, _view.value) else _view.value
+        val previous = _view.value
+        val projection = when {
+            !reproject -> previous
+            rename != null -> previous.withRename(next, rename, now())
+            else -> next.project(now(), disk, previous)
+        }
         accessStorage {
             if (storage is BattlePlanDatabase) {
                 val confirmed = if (disk?.tasks !== next.tasks || disk?.projects != next.projects ||

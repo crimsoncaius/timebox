@@ -824,17 +824,22 @@ def test_large_window_cost(api, sync_app):
     previous = read(None, {"incremental": True}).json()
     task = previous["tasks"]["items"][0]
     api.patch(f"/tasks/{task['id']}", headers=headers, json={"title": "Updated"}).raise_for_status()
-    elapsed = []
-    for _ in range(50):
-        start = time.perf_counter()
-        response = read(previous["revision"], {"incremental": True, "base": previous["token"]})
-        elapsed.append(1000 * (time.perf_counter() - start))
-        delta = response.json()
-        assert delta["delta"]["task_ids"] == [row["id"] for row in previous["tasks"]["items"]]
-        assert [row["title"] for row in delta["tasks"]["items"]] == ["Updated"]
-        assert not delta["days"] and len(response.content) < 16_384
-    elapsed.sort()
-    print(f"window delta bytes={len(response.content)} n=50 p50={elapsed[24]:.1f} p95={elapsed[47]:.1f}")
+    for hints in (True, False):
+        if not hints:
+            # Same account, edit and checkpoint. Simulate a missing hint chain.
+            with planner_session(runtime, owner) as db, db.begin():
+                db.execute(sa.text("UPDATE battle_plan_sync_revisions SET recent_tasks=NULL"))
+        elapsed = []
+        for _ in range(50):
+            start = time.perf_counter()
+            response = read(previous["revision"], {"incremental": True, "base": previous["token"]})
+            elapsed.append(1000 * (time.perf_counter() - start))
+            delta = response.json()
+            assert delta["delta"]["task_ids"] == [row["id"] for row in previous["tasks"]["items"]]
+            assert [row["title"] for row in delta["tasks"]["items"]] == ["Updated"]
+            assert not delta["days"] and len(response.content) < 16_384
+        elapsed.sort()
+        print(f"window delta hints={hints} bytes={len(response.content)} n=50 p50={elapsed[24]:.1f} p95={elapsed[47]:.1f}")
 
 
 @pytest.mark.parametrize("already_admitted", [False, True])
@@ -1006,3 +1011,78 @@ def test_incremental_related_inputs_and_bulk_writes(api, sync_app, monkeypatch):
         "task_id": task["id"], "start_minute": 660, "end_minute": 720,
     }).raise_for_status()
     assert read(previous)["tasks"]["items"][0]["planned_dates"] == [date]
+
+
+def test_bounded_revision_hints_and_fallbacks(api, sync_app, monkeypatch):
+    from scripts.install_battle_plan_sync import upgrade_change_hints
+
+    _, admin, runtime = sync_app
+    headers, owner = account(api, "alice")
+    calls = []
+    original = dev_battle_plan_sync.task_manifest
+
+    def record(db, ids=None):
+        calls.append(ids)
+        return original(db, ids)
+
+    monkeypatch.setattr(dev_battle_plan_sync, "task_manifest", record)
+
+    def pull(previous=None):
+        calls.clear()
+        return api.post(SNAPSHOT, headers=headers, params={
+            "incremental": True, "base": previous["token"] if previous else "",
+        }, json={
+            "window": True, "operations": [], "revision": previous["revision"] if previous else None,
+        }).raise_for_status().json()
+
+    first = pull()
+    a, b = [row["id"] for row in first["tasks"]["items"][:2]]
+
+    def update(*targets):
+        with planner_session(runtime, owner) as db, db.begin():
+            for key in targets:
+                db.execute(sa.text("UPDATE tasks SET title=title || '!' WHERE id=:id"), {"id": key})
+
+    update(a)
+    update(b)
+    second = pull(first)
+    assert calls == [sorted([a, b])]
+    assert {row["id"] for row in second["tasks"]["items"]} == {a, b}
+    update(a, a)
+    third = pull(second)
+    assert calls == [[a]]
+    update(a, b)
+    fourth = pull(third)
+    assert calls == [None]
+    assert {row["id"] for row in fourth["tasks"]["items"]} == {a, b}
+    for _ in range(33):
+        update(a)
+    fifth = pull(fourth)
+    assert calls == [None]
+    with planner_session(runtime, owner) as db:
+        assert db.scalar(sa.text("SELECT cardinality(recent_tasks) FROM battle_plan_sync_revisions")) == 33
+    with admin.begin() as connection:
+        connection.exec_driver_sql("ALTER TABLE battle_plan_sync_revisions DROP COLUMN recent_tasks")
+    # A changed window against a pre-upgrade database uses the original manifest.
+    assert pull(fourth)["tasks"]["items"] == fifth["tasks"]["items"]
+    assert calls == [None]
+    upgrade_change_hints(admin)
+    upgrade_change_hints(admin)
+    update(b)
+    after = pull(fifth)
+    assert calls == [[b]]
+    assert read_task(after, b) == read_task(pull(), b)
+
+    date = sorted(after["delta"]["day_clocks"])[3]
+    block = api.post(COMMANDS, headers=headers, json={
+        "operation_id": str(uuid4()), "kind": "block_create", "date": date,
+        "timezone": after["tasks"]["timezone"], "expected": {},
+        "values": {"start_minute": 600, "end_minute": 630, "name": "Read"},
+    }).raise_for_status().json()["task_id"]
+    before_resize = pull()
+    api.patch(f"/days/{date}/blocks/{block}", headers=headers, json={"end_minute": 645}).raise_for_status()
+    resized = pull(before_resize)
+    assert calls == []
+    assert not resized["tasks"]["items"]
+    assert [row["date"] for row in resized["days"]] == [date]
+    assert any(row["id"] == block and row["end_minute"] == 645 for row in resized["days"][0]["time_blocks"])

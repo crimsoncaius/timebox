@@ -177,7 +177,7 @@ class WindowSnapshot(Snapshot):
     delta: Delta | None = None
 
 
-def task_manifest(db: Session) -> dict[int, bytes | None] | None:
+def task_manifest(db: Session, ids: list[int] | None = None) -> dict[int, bytes | None] | None:
     """Ordered inputs to _to_read for ordinary Tasks, within the snapshot's RLS scope.
 
     Version and updated_at alone miss bulk SQL and related writes. Hash the stored
@@ -187,11 +187,13 @@ def task_manifest(db: Session) -> dict[int, bytes | None] | None:
     statement = sa.text("""
         WITH children AS MATERIALIZED (
             SELECT parent_id, string_agg(sha256(record_send(c)), ''::bytea ORDER BY c.id) AS digest
-            FROM tasks c WHERE parent_id IS NOT NULL AND deleted_at IS NULL GROUP BY parent_id
+            FROM tasks c WHERE parent_id IS NOT NULL AND deleted_at IS NULL
+                AND (:all_rows OR parent_id = ANY(CAST(:ids AS int[]))) GROUP BY parent_id
         ), planned AS MATERIALIZED (
             SELECT b.task_id, array_agg(DISTINCT d.date ORDER BY d.date) AS dates
             FROM time_blocks b JOIN days d ON d.id = b.day_id
-            WHERE b.lane = 'planned' AND b.task_id IS NOT NULL GROUP BY b.task_id
+            WHERE b.lane = 'planned' AND b.task_id IS NOT NULL
+                AND (:all_rows OR b.task_id = ANY(CAST(:ids AS int[]))) GROUP BY b.task_id
         )
         SELECT t.id, CASE WHEN t.recurring_template_id IS NULL AND t.recurrence_kind IS NULL
             AND t.deadline_at IS NULL AND t.deadline_date IS NULL AND o.id IS NULL
@@ -203,9 +205,10 @@ def task_manifest(db: Session) -> dict[int, bytes | None] | None:
         LEFT JOIN task_types ty ON ty.id = t.task_type_id
         LEFT JOIN recurrence_occurrences o ON o.task_id = t.id
         WHERE t.parent_id IS NULL AND t.archived_at IS NULL AND t.deleted_at IS NULL
+        AND (:all_rows OR t.id = ANY(CAST(:ids AS int[])))
         ORDER BY t.position, t.id LIMIT 20001
     """)
-    rows = db.execute(statement).all()
+    rows = db.execute(statement, {"all_rows": ids is None, "ids": ids or []}).all()
     if len(rows) > 20_000:
         return None
     return {key: bytes(digest) if digest is not None else None for key, digest in rows}
@@ -214,6 +217,28 @@ def task_manifest(db: Session) -> dict[int, bytes | None] | None:
 class PlannerBase(NamedTuple):
     tasks: dict[int, bytes]
     days: dict[str, bytes]
+    manifest: dict[int, bytes | None]
+
+
+def changed_manifest(db: Session, owner: UUID, previous: PlannerBase, revision: int, gap: int):
+    # Reading the optional column through the row's JSON representation also
+    # works against a pre-upgrade schema. Gaps never imply unchanged data.
+    if gap <= 32:
+        hints = db.scalar(sa.text("""
+            SELECT to_jsonb(r)->'recent_tasks' FROM battle_plan_sync_revisions r
+            WHERE account_id = :owner
+        """), {"owner": owner})
+        if hints and hints[0] == revision and len(hints) > gap:
+            ids = set(hints[1:gap + 1]) - {0}
+            if not ids:
+                return previous.manifest
+            if ids <= previous.manifest.keys():
+                changed = task_manifest(db, sorted(ids))
+                if changed is not None and changed.keys() == ids:
+                    # Updates preserve ordinal position. Dynamic rows (None)
+                    # still use the normal recurrence and deadline projection.
+                    return previous.manifest | changed
+    return task_manifest(db)
 
 
 class PlannerBases:
@@ -250,16 +275,16 @@ class PlannerBases:
 
         token = uuid4().hex
         with self.lock:
-            self.bases[owner, view.revision, token] = PlannerBase(rows, dates)
-            self.rows += len(rows)
+            self.bases[owner, view.revision, token] = PlannerBase(rows, dates, manifest)
+            self.rows += len(manifest)
             while self.rows > 100_000 or len(self.bases) > 256:
-                _, (evicted, _) = self.bases.popitem(last=False)
-                self.rows -= len(evicted)
+                _, evicted = self.bases.popitem(last=False)
+                self.rows -= len(evicted.manifest)
 
         result = WindowSnapshot(**vars(view), token=token)
         if not prior or not base or revision is None or revision >= view.revision:
             return result
-        old_rows, old_dates = prior
+        old_rows, old_dates = prior.tasks, prior.days
         changed = [row for row in tasks.items if rows[row.id] != old_rows.get(row.id)]
         if len(changed) == len(rows) and changed:
             return result
@@ -336,10 +361,13 @@ def snapshot(
                     if body.window:
                         recurring = {str(now.date() + dt.timedelta(days=i)): [] for i in range(-1, 7)}
                     if incremental and body.window:
-                        manifest = task_manifest(db)
-                        if manifest is not None and base and body.revision is not None and body.revision < revision:
+                        if base and body.revision is not None and body.revision < revision:
                             prior = request.app.state.planner_bases.lookup(owner, body.revision, base)
-                            if prior is not None:
+                        if prior is None:
+                            manifest = task_manifest(db)
+                        else:
+                            manifest = changed_manifest(db, owner, prior, revision, revision - body.revision)
+                            if manifest is not None:
                                 active_ids = [key for key, digest in manifest.items()
                                               if digest is None or digest != prior.tasks.get(key)]
                     tasks = TaskListRead(

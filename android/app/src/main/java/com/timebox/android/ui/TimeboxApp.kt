@@ -201,7 +201,10 @@ fun TimeboxApp(
     val chronicleState by chronicleViewModel.state.collectAsState()
     val typesState by typesViewModel.state.collectAsState()
     val settingsState by settingsViewModel.state.collectAsState()
-    val battlePlanState by battlePlanViewModel.state.collectAsState()
+    val board = battlePlanViewModel.state.collectAsState()
+    val boardMessage by remember(board) { derivedStateOf { board.value.message } }
+    val createdNotice by remember(board) { derivedStateOf { board.value.createdTaskNotice } }
+    val restoredTaskId by remember(board) { derivedStateOf { board.value.restoredTrashTaskId } }
     val taskDetailState = taskDetailViewModel.state.collectAsState()
     val taskMessage by remember(taskDetailState) { derivedStateOf { taskDetailState.value.message } }
     val taskUndoTarget by remember(taskDetailState) { derivedStateOf { taskDetailState.value.trashUndoTarget } }
@@ -371,11 +374,11 @@ fun TimeboxApp(
     LaunchedEffect(settingsState.message) {
         settingsState.message?.let { snackbarHostState.showSnackbar(it); settingsViewModel.consumeMessage() }
     }
-    LaunchedEffect(battlePlanState.message) {
-        battlePlanState.message?.let { snackbarHostState.showSnackbar(it); battlePlanViewModel.consumeMessage() }
+    LaunchedEffect(boardMessage) {
+        boardMessage?.let { snackbarHostState.showSnackbar(it); battlePlanViewModel.consumeMessage() }
     }
-    LaunchedEffect(battlePlanState.createdTaskNotice?.taskId) {
-        battlePlanState.createdTaskNotice?.let { notice ->
+    LaunchedEffect(createdNotice?.taskId) {
+        createdNotice?.let { notice ->
             val result = snackbarHostState.showSnackbar(
                 message = notice.message,
                 actionLabel = "Open",
@@ -396,8 +399,8 @@ fun TimeboxApp(
             if (target.leaveTaskDetail && route == AppRoutes.TaskDetailPattern) navController.popBackStack()
         }
     }
-    LaunchedEffect(battlePlanState.restoredTrashTaskId) {
-        battlePlanState.restoredTrashTaskId?.let {
+    LaunchedEffect(restoredTaskId) {
+        restoredTaskId?.let {
             battlePlanViewModel.consumeRestoredTrashTask()
             battlePlanViewModel.load(showSpinner = false)
             if (route == AppRoutes.TaskDetailPattern) routeTaskId?.let(taskDetailViewModel::load)
@@ -590,7 +593,7 @@ fun TimeboxApp(
                         }
                     }
                 }).bounded()
-            AssistantPage.battle_plan -> battlePlanState.assistantContext()
+            AssistantPage.battle_plan -> board.value.assistantContext()
             AssistantPage.chronicle -> chronicleState.calendarContext()
             AssistantPage.trends -> chronicleState.trendsContext()
             AssistantPage.goals -> goalsState.assistantContext()
@@ -628,9 +631,14 @@ fun TimeboxApp(
         AssistantPage.day -> dayState.accessibilityPlanningTaskId
         AssistantPage.recurring -> recurringState.selectedStatus
         AssistantPage.task_types -> typesState.input
-        AssistantPage.battle_plan -> listOf(battlePlanState.collection, battlePlanState.selectedScope,
-            battlePlanState.selectedStatus, battlePlanState.sort, battlePlanState.urgencyFilter, battlePlanState.importanceFilter,
-            battlePlanState.taskTypeFilter, battlePlanState.hideCompleted)
+        AssistantPage.battle_plan -> remember(board) {
+            derivedStateOf {
+                with(board.value) {
+                    listOf(collection, selectedScope, selectedStatus, sort, urgencyFilter, importanceFilter,
+                        taskTypeFilter, hideCompleted)
+                }
+            }
+        }.value
         else -> null
     }
     LaunchedEffect(ambientDate, selection, appResumed) { navigationVersion++ }
@@ -731,7 +739,7 @@ fun TimeboxApp(
 
     CompositionLocalProvider(LocalReadyToPlanRetry provides readinessCoordinator::retry, LocalNavigationBlockers provides navigationBlockers) {
     Box(modifier = Modifier.fillMaxSize().background(colors.bg)) {
-        val editing = navigationBlockers.value > 0 || battlePlanEditing(route, battlePlanState) ||
+        val editing = navigationBlockers.value > 0 || remember(board, route) { derivedStateOf { battlePlanEditing(route, board.value) } }.value ||
             (route == AppRoutes.Types && (typesState.renaming != null || typesState.pendingCascade != null)) ||
             (route == AppRoutes.Recurring && recurringState.pendingDelete != null) ||
             (route == AppRoutes.DayPattern && (dayState.sheetOpen || dayState.isPlanningMode))

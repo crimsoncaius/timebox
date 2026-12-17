@@ -113,6 +113,9 @@ class ReadyToPlanCoordinator internal constructor(
             val current = entries[incoming.id]
             if (current == null) {
                 store(incoming.id, readinessEntry(incoming))
+            } else if (incoming === current.task && !current.removed && current.failure == null) {
+                // An immutable row already merged by another planner surface.
+                return@forEach
             } else if (incoming.version >= current.task.version) {
                 val merged = if (current.writing || current.desired != current.confirmed) {
                     current.copy(

@@ -189,7 +189,7 @@ internal fun TaskFieldsSheet(
                 }
                 IconButton(onClick = ::dismiss, enabled = !saving) { Icon(Icons.Outlined.Close, "Close task") }
             }
-            if (saving) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (saving && !(inRouteDialog && editingText)) LinearProgressIndicator(Modifier.fillMaxWidth())
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.Top) {
                     if (!creating && completable) IconButton(onClick = onComplete, enabled = !saving && !dirty) {
@@ -458,7 +458,16 @@ private fun TaskTextPanel(inRouteDialog: Boolean, title: TextFieldState, descrip
                         Text(if (saving) "Saving…" else "Save", fontWeight = FontWeight.Medium)
                     }
                 }
-                if (saving) LinearProgressIndicator(Modifier.fillMaxWidth())
+                // Keep the editor geometry stable during short local commits.
+                // The Save button locks immediately, including on slow storage.
+                if (saving) {
+                    var showProgress by remember { mutableStateOf(!inRouteDialog) }
+                    if (inRouteDialog) LaunchedEffect(Unit) {
+                        kotlinx.coroutines.delay(150)
+                        showProgress = true
+                    }
+                    if (showProgress) LinearProgressIndicator(Modifier.fillMaxWidth())
+                }
                 Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 4.dp)) {
                     val titleFocus = remember { FocusRequester() }
                     val descriptionFocus = remember { FocusRequester() }
