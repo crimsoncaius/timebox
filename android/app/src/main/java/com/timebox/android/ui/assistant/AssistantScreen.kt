@@ -286,7 +286,7 @@ internal fun AssistantExchangeContent(
         if (message != null) Text(message, style = TimeboxTheme.type.body)
         val pending = exchange.trackingResult?.get("status")?.jsonPrimitive?.content == "pending"
         if ((message == null || pending) && exchange.status in setOf("Complete", "Interrupted")) {
-            TextButton(onClick = { controller.checkTracking(exchange.runId) }) { Text("Check activity result") }
+            TextButton(onClick = { controller.checkTracking(exchange.runId) }) { Text("Check saved result") }
         }
         if (exchange.trackingResult?.get("undo_available")?.jsonPrimitive?.booleanOrNull == true) {
             val scope = rememberCoroutineScope()
@@ -297,10 +297,10 @@ internal fun AssistantExchangeContent(
                 busy = true
                 scope.launch {
                     controller.undoTracking(exchange).onSuccess { activity.refresh() }
-                        .onFailure { error = it.message ?: "Check activity before trying again." }
+                        .onFailure { error = it.message ?: "Check the saved change before trying again." }
                     busy = false
                 }
-            }) { Text("Undo tracking change") }
+            }) { Text(if (exchange.isDayChange) "Undo Day change" else "Undo tracking change") }
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         }
     } else exchange.proposal?.let { proposal ->
@@ -329,7 +329,7 @@ internal fun AssistantExchangeContent(
     }
     DomainProposalSlot(controller, exchange)
     AssistantReadCards(exchange, onOpenTask, onOpenDay, onOpenTrends)
-    if (exchange.answer.isNotEmpty()) SelectionContainer { AssistantMarkdown(exchange.answer) }
+    if (exchange.answer.isNotEmpty() && !exchange.isDayChange) SelectionContainer { AssistantMarkdown(exchange.answer) }
 }
 
 @Composable

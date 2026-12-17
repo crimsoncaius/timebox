@@ -290,7 +290,9 @@ def prepare(db, state, body, operations, timezone="UTC"):
     if body.quick_tracking_id and body.kind == "add":
         intent["quick_add_guard"] = {"start": stamp(start), "end": stamp(end)}
     if (body.kind in {"switch", "start"} or body.quick_tracking_id
-            or (body.kind == "stop" and body.device_id == ASSISTANT_ONLINE_DEVICE)):
+            or (body.kind in {"stop", "edit", "add"} and body.device_id == ASSISTANT_ONLINE_DEVICE)):
+        if historical:
+            end = max(instant(part["end"]) if part["end"] else INF for part in ranges)
         restore_start = min(instant(part["start"]) for part in ranges)
         if end == INF:
             # Preserve the full identity of an Actual Block split by a transition.

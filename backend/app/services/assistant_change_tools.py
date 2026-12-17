@@ -11,7 +11,7 @@ from app.services.assistant_db import assistant_session
 from app.services.assistant_limits import TASK_READ_TIMEOUT
 from app.services.assistant_plan_changes import CreatePlannedBlock
 from app.services.assistant_presentation import snapshot
-from app.services.assistant_specialists import DayPlanning
+from app.services.assistant_specialists import DayActions, DayPlanning, PlanSequence
 
 PROMPT = """
 Use read_google_calendar for current Google Calendar sync status, Calendar Import Conflicts and Excluded Calendar Occurrences.
@@ -61,15 +61,17 @@ def validation_message(error):
 read_google_calendar_tool.handle_validation_error = validation_message
 
 
-def resolve_block_type(change: CreatePlannedBlock):
+def resolve_block_type(change: CreatePlannedBlock) -> tuple[CreatePlannedBlock, bool]:
+    """Return the resolved block and whether the user must review the Task Type."""
     if not change.name or change.task_id is not None or "task_type_id" in change.model_fields_set:
-        return change
+        return change, False
     with assistant_session(get_engine()) as db:
         candidates = [(row.id, row.name) for row in task_type_service.list_task_types(db)]
     result = task_type_recommendation.recommend(change.name, candidates, get_settings())
     if result.task_type_id is None:
-        return change
-    return change.model_copy(update={"task_type_id": result.task_type_id})
+        # A failed lookup cannot establish that the name has no suitable match.
+        return change, result.reason in {"unavailable", "invalid_response"}
+    return change.model_copy(update={"task_type_id": result.task_type_id}), True
 
 
 def proposal_tool(context, schema=assistant_changes.ProposePlanningChangeArgs):
@@ -83,10 +85,20 @@ def proposal_tool(context, schema=assistant_changes.ProposePlanningChangeArgs):
             return json.dumps({"error": "Invalid planning change. Supply the required fields for one supported action."}), None
         try:
             change = args.change
-            if isinstance(args, DayPlanning) and isinstance(change, CreatePlannedBlock):
-                change = await asyncio.to_thread(resolve_block_type, change)
+            review_type = False
+            if isinstance(args, (DayPlanning, DayActions)):
+                changes = change.changes if isinstance(change, PlanSequence) else [change]
+                for i, item in enumerate(changes):
+                    if isinstance(item, CreatePlannedBlock):
+                        changes[i], needs_review = await asyncio.to_thread(resolve_block_type, item)
+                        review_type |= needs_review
+                if not isinstance(change, PlanSequence):
+                    change = changes[0]
             result = await asyncio.to_thread(assistant_changes.propose, change, context["conversation_id"],
-                                             context["run_id"], context["sent_at"], context["zone"])
+                                             context["run_id"], context["sent_at"], context["zone"],
+                                             review_type=review_type and isinstance(args, DayActions))
+            if isinstance(args, DayActions):
+                return json.dumps({"title": result["title"], "status": "awaiting_server_checks"}), result
             return json.dumps({"title": result["title"], "requires_confirmation": True}), result
         except (ValueError, OverflowError) as error:
             return json.dumps({"error": str(error)}), None

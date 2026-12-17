@@ -16,7 +16,7 @@ def provider(monkeypatch, answer, status=200):
     requests = []
     def handle(request):
         requests.append(request)
-        return httpx.Response(status, json={"answers": {"task_type": answer}, "model": "jev-1.13.0", "usage": {"input_tokens": 42}})
+        return httpx.Response(status, json={"answers": {"task_type": answer}, "model": "subq-snap-1.3", "usage": {"input_tokens": 42}})
     monkeypatch.setattr(service.httpx, "Client", lambda **kwargs: HTTP_CLIENT(transport=httpx.MockTransport(handle), **kwargs))
     return requests
 
@@ -29,9 +29,11 @@ def provider(monkeypatch, answer, status=200):
 def test_provider_boundary(monkeypatch, confidence, choice, reason, id):
     requests = provider(monkeypatch, {"type": "choice", "choice": choice, "confidence": confidence,
                                       "probabilities": {"type_7": 0.99, "none": 0.01}})
-    result = service.recommend("Practise piano", [(7, "learning/music"), (1, "unspecified")], Settings(jev_api_key="test-secret"))
+    result = service.recommend("Practise piano", [(7, "learning/music"), (1, "unspecified")], Settings(subq_api_key="test-secret"))
     assert (result.reason, result.task_type_id) == (reason, id)
     sent = json.loads(requests[0].content)
+    assert str(requests[0].url) == "https://api.subq.ai/v1/systemone"
+    assert sent["model"] == "subq-snap-1.3"
     assert sent["state"] == {"name": "Practise piano"}
     assert sent["questions"]["task_type"]["criteria"] == {"type_7": "learning/music", "none": "None of these Task Types suitably classifies the entered name."}
     assert requests[0].headers["Authorization"] == "Bearer test-secret"
@@ -40,7 +42,7 @@ def test_provider_boundary(monkeypatch, confidence, choice, reason, id):
 @pytest.mark.parametrize("name,count,key,reason", [("", 1, "key", "empty_name"), ("name", 0, "key", "no_categories"), ("name", 255, "key", "category_limit"), ("name", 1, None, "unavailable")])
 def test_suppression_makes_no_provider_request(monkeypatch, name, count, key, reason):
     monkeypatch.setattr(service.httpx, "Client", lambda **kwargs: pytest.fail("unexpected request"))
-    assert service.recommend(name, [(i, f"type{i}") for i in range(count)], Settings(jev_api_key=key)).reason == reason
+    assert service.recommend(name, [(i, f"type{i}") for i in range(count)], Settings(subq_api_key=key)).reason == reason
 
 
 def test_trace_contains_result_usage_and_failure_without_credentials(monkeypatch):
@@ -50,15 +52,17 @@ def test_trace_contains_result_usage_and_failure_without_credentials(monkeypatch
     tracer = tracing.get_tracer("test")
     monkeypatch.setattr(service.trace, "get_tracer", lambda name: tracer)
     provider(monkeypatch, {"type": "choice", "choice": "type_7", "confidence": .91})
-    service.recommend("Practise piano", [(7, "learning/music")], Settings(jev_api_key="test-secret"))
+    service.recommend("Practise piano", [(7, "learning/music")], Settings(subq_api_key="test-secret"))
     attributes = exporter.get_finished_spans()[0].attributes
     assert attributes["recommendation.reason"] == "recommended"
+    assert attributes["llm.provider"] == "subq"
+    assert attributes["llm.model_name"] == "subq-snap-1.3"
     assert attributes["llm.token_count.prompt"] == 42
     assert "llm.token_count.completion" not in attributes
     assert "test-secret" not in str(attributes)
     assert json.loads(attributes["input.value"]) == {"name": "Practise piano", "task_types": ["learning/music"]}
     provider(monkeypatch, {}, 503)
-    assert service.recommend("Name", [(7, "learning/music")], Settings(jev_api_key="test-secret")).reason == "unavailable"
+    assert service.recommend("Name", [(7, "learning/music")], Settings(subq_api_key="test-secret")).reason == "unavailable"
     tracing.shutdown()
 
 
@@ -80,19 +84,19 @@ def test_endpoint_reads_catalog_and_never_assigns(client, monkeypatch):
 @pytest.mark.parametrize("text", [" Learning / READING ", "readng"])
 def test_clear_match_skips_provider(monkeypatch, text):
     requests = provider(monkeypatch, {})
-    result = service.recommend(text, [(7, "learning/reading"), (8, "writing")], Settings(jev_api_key="test"))
+    result = service.recommend(text, [(7, "learning/reading"), (8, "writing")], Settings(subq_api_key="test"))
     assert result.task_type_id == 7 and not requests
 
 
 @pytest.mark.parametrize("text", ["reading", "other/reading", "unspecified"])
 def test_no_guess_without_provider(text):
     candidates = [(7, "learning/reading"), (8, "work/reading"), (1, "unspecified")]
-    assert service.recommend(text, candidates, Settings(jev_api_key=None)).task_type_id is None
+    assert service.recommend(text, candidates, Settings(subq_api_key=None)).task_type_id is None
 
 
 def test_combined_context_is_one_request(monkeypatch):
     requests = provider(monkeypatch, {"type": "choice", "choice": "type_7", "confidence": .93})
-    result = service.recommend("Scales", [(7, "learning/music"), (8, "scales")], Settings(jev_api_key="test"),
+    result = service.recommend("Scales", [(7, "learning/music"), (8, "scales")], Settings(subq_api_key="test"),
                                picker_query="learning", linked_task_name="Practice piano")
     assert result.task_type_id == 7
     assert len(requests) == 1
@@ -103,5 +107,5 @@ def test_combined_context_is_one_request(monkeypatch):
 def test_query_only_and_linked_name_only(monkeypatch):
     requests = provider(monkeypatch, {"type": "choice", "choice": "type_7", "confidence": .93})
     for context in ({"picker_query": "piano"}, {"linked_task_name": "Practice piano"}):
-        assert service.recommend("", [(7, "learning/music")], Settings(jev_api_key="test"), **context).task_type_id == 7
+        assert service.recommend("", [(7, "learning/music")], Settings(subq_api_key="test"), **context).task_type_id == 7
         assert json.loads(requests[-1].content)["state"] == context

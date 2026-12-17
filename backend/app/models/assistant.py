@@ -57,6 +57,7 @@ class AssistantAmbientTurn(Base):
     origin_id: Mapped[str] = mapped_column(ForeignKey("assistant_conversations.id"), index=True)
     quick_request_id: Mapped[str | None] = mapped_column(ForeignKey("assistant_attempts.run_id"), unique=True)
     screen: Mapped[dict] = mapped_column(JSON)
+    day_undo: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
     destination: Mapped[str | None] = mapped_column(String(16))
 
 

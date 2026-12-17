@@ -1,5 +1,6 @@
 package com.timebox.android.ui.assistant
 
+import com.timebox.android.ui.dayChangedSince
 import com.timebox.android.VoiceResult
 import com.timebox.android.data.*
 import com.timebox.android.data.remote.*
@@ -219,6 +220,38 @@ class AssistantControllerTest {
         val applied = controller.state.first { it.proposals["p1"]?.status == ProposalStatus.Applied }.proposals.getValue("p1")
         assertNull(applied.applying)
         assertNotNull(applied.record)
+    }
+
+    @Test fun `Day saves without a proposal and refreshes on receipt and Undo`() = runTest {
+        val api = Fake()
+        val controller = AssistantController(backgroundScope, ambient = true) { api }
+        controller.send("Plan lunch", reviewLater = true, screen = AssistantScreenContext(AssistantPage.day, "2026-12-12"))
+        runCurrent()
+        val before = controller.state.value
+        api.emit("started")
+        api.emitData("tracking_result") {
+            put("action", "day")
+            put("status", "recorded")
+            put("message", "Saved Lunch.")
+            put("undo_available", true)
+        }
+        api.emit("completed")
+        api.emit("eof")
+        runCurrent()
+        val saved = controller.state.value
+        val exchange = saved.exchanges.single()
+        assertEquals("Complete", exchange.status)
+        assertEquals("Saved Lunch.", exchange.trackingFeedback())
+        assertFalse(exchange.hasProposal)
+        assertTrue(saved.dayChangedSince(before))
+        assertFalse(saved.copy(busy = true).dayChangedSince(saved))
+        val undone = exchange.copy(trackingResult = buildJsonObject {
+            put("action", "day")
+            put("status", "undone")
+            put("message", "Day change undone.")
+        })
+        assertTrue(saved.copy(exchanges = listOf(undone)).dayChangedSince(saved))
+        assertEquals("Day change undone.", undone.trackingFeedback())
     }
 
     @Test fun `review later is per command and a lost completion preserves its saved receipt`() = runTest {

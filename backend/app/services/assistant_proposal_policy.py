@@ -18,6 +18,13 @@ PROPOSAL_KINDS = {
     "propose_time_goal": "domain",
     "propose_setting": "domain",
 }
+DAY_ACTIONS = {
+    "change_plan": "propose_planning_change",
+    "change_tasks": "propose_task_changes",
+    "record_activity": "propose_tracking",
+    "change_recording": "propose_actual_block_change",
+}
+PROPOSAL_KINDS.update({name: PROPOSAL_KINDS[original] for name, original in DAY_ACTIONS.items()})
 # Planning and Habit, Goal or Setting Proposals stand alone in their response; only a Tracking Proposal and a task
 # change proposal may share one.
 EXCLUSIVE_KINDS = {"planning", "domain"}

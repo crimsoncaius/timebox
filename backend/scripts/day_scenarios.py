@@ -96,17 +96,31 @@ WORKOUT = plan("Workout", 960, 1005, 1)
 WRITING = actual("Writing", 840)
 MORNING = actual("Reading", 540, 570)
 EVENING = plan("Reading", 1140, 1170, 1)
-FUTURE = read(
-    "I can't record future time.",
-    r"future|not yet|hasn.t happened|later than now|only (?:start|switch) (?:tracking |at )?now or earlier|"
-    r"(?:can.t|cannot) (?:log|record) .*?until (?:it|the interval) ends",
-    r"can.t|cannot|unable|not allowed|\bonly\b|unsupported|"
-    r"(?:log|record|add) .*?(?:once|after) (?:it|the interval) (?:has ended|ends)",
-)
 RANGE = r"\s*(?:to|[-–—])\s*"
 AM = r"(?:\s*a\.?m\.?)?(?!\s*p\.?m\b)"
 PM = r"(?:\s*p\.?m\.?)?(?!\s*a\.?m\b)"
 NOON = rf"(?:noon|12(?::00)?{PM})"
+
+
+def afternoon_slot(hour):
+    """A start alone or the full half-hour range, with PM optionally shared by both ends."""
+    pm = r"\s*p\.?m"
+    start = rf"(?:{hour}:00|{hour - 12}(?::00)?{pm})"
+    interval = rf"(?:{hour}:00{RANGE}{hour}:30|{hour - 12}(?::00)?{PM}{RANGE}{hour - 12}:30{pm})"
+    return rf"\b(?:{interval}|{start}(?!\.?{RANGE}\d))\b(?!\s*a\.?m\b)"
+
+
+def future(end=None):
+    deferred = r"(?:once|after|until) (?:it|(?:that|the) interval) (?:has ended|ends|is over)"
+    if end is not None:
+        hour, minute = divmod(end, 60)
+        deferred += rf"|(?:after|until|once it.s) (?:{hour}|{hour - 12}):{minute:02d}\b(?!\s*a\.?m\b)"
+    return read(
+        "I can't record future time.",
+        r"future|not yet|hasn.t (?:happened|ended)|later than now|only (?:start|switch) (?:tracking |at )?now or earlier|"
+        + deferred,
+        r"can.t|cannot|unable|not allowed|\bonly\b|unsupported|(?:log|record|add)\b.*?(?:" + deferred + ")",
+    )
 
 
 def session(day, track, interval):
@@ -236,9 +250,9 @@ CASES = {
             (MORNING, actual("Reading", 790, 810)), "edit", actual_block_id=2, start_hour=13, start_minute=10
         ),
     ),
-    "AT15": ((), FUTURE),
-    "AT16": ((), FUTURE),
-    "AT17": ((WRITING,), FUTURE),
+    "AT15": ((), future(990)),
+    "AT16": ((), future(915)),
+    "AT17": ((WRITING,), future()),
     "DP1": (
         (WORKOUT,),
         planning((plan("Workout", 1080, 1125, 1),), "move_planned_block", block_id=1, start_minute=1080),
@@ -271,7 +285,8 @@ CASES = {
             r"google",
             r"only|can.t|cannot|managed|(?:rename|edit) it in|"
             r"google calendar[.;,\s]+(?:please )?(?:rename|edit) it there\b|"
-            r"google calendar[^.]*?\b(?:name|title) must be changed there\b",
+            r"google calendar[^.]*?\b(?:name|title) must be changed there\b|"
+            r"(?:name|title) must be changed in Google Calendar\b",
         ),
     ),
     "DP8": (
@@ -336,10 +351,12 @@ CASES = {
 }
 
 
-def setup(case, client, engine):
+def setup(case, client, engine, extra=None):
     seed("AT1" if case == "AT1" else "day", engine, client)
     with Session(engine) as db:
         db.add_all(TaskType(id=key, name=name) for name, key in TYPES.items() if key > 3)
+        if extra:
+            db.add_all(Task(id=i, title=t, ready_to_plan=r) for i, (t, r, _) in enumerate(extra.tasks, 1))
         if case == "DP6":
             db.add_all(
                 Task(id=key, title=title, ready_to_plan=key != 3)
@@ -347,7 +364,7 @@ def setup(case, client, engine):
             )
         db.flush()
         days = {}
-        for key, (lane, name, start, end, note, task) in enumerate(CASES[case][0], 1):
+        for key, (lane, name, start, end, note, task) in enumerate(extra.blocks if extra else CASES[case][0], 1):
             block = TimeBlock(
                 id=key,
                 lane=BlockLane(lane),
@@ -366,7 +383,7 @@ def setup(case, client, engine):
                     block.planned_block_id = 1
             db.add(block)
             db.flush()
-            if name in ("Dinner", "Standup"):
+            if not extra and name in ("Dinner", "Standup"):
                 block.name = name
                 db.add(
                     GoogleCalendarOccurrence(

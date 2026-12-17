@@ -170,8 +170,8 @@ def transcript(db, row):
             "created_at": timestamp(attempt.created_at),
             "updated_at": timestamp(attempt.updated_at),
             "cards": [public_card(card) for card in assistant_storage.displayed_cards(attempt.displayed_plan)],
-            "task_proposals": by_run[attempt.run_id],
-            "planning_proposal": planning_by_run.get(attempt.run_id),
+            "task_proposals": [] if (attempt.tracking_result or {}).get("action") == "day" else by_run[attempt.run_id],
+            "planning_proposal": None if (attempt.tracking_result or {}).get("action") == "day" else planning_by_run.get(attempt.run_id),
             "domain_proposals": [domain_history(proposal, attempt.status, now)
                                  for proposal in domain_by_run[attempt.run_id]],
             "tracking_mode": attempt.tracking_mode,
