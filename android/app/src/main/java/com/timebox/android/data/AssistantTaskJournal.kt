@@ -67,7 +67,13 @@ class AssistantTaskJournal(private val storage: TaskJournalStorage) {
     private fun healthy() { check(loadError == null) { "Task recovery storage could not be read. Restore it before changing Tasks." } }
     private fun save(next: TaskJournalData) { healthy(); storage.write(json.encodeToString(next)); data = next }
     private fun held(identity: String) = (data.submissions.filter { !it.resolved } + reservations.values).filter { it.serverIdentity == identity }
-    @Synchronized fun blocked(identity: String, ids: Collection<Int>): Boolean { if (loadError != null) return true; return held(identity).any { item -> item.affectedTaskIds.any { it in ids } || (0 in ids && item.affectsTracking) } }
+    @Synchronized fun blocked(identity: String, ids: Collection<Int>): Boolean {
+        if (loadError != null) return true
+        if (data.submissions.isEmpty() && reservations.isEmpty()) return false
+        return held(identity).any { item ->
+            item.affectedTaskIds.any { it in ids } || (0 in ids && item.affectsTracking)
+        }
+    }
     @Synchronized fun trackingBlocked(identity: String): Boolean { if (loadError != null) return true; return held(identity).any { it.affectsTracking } }
     @Synchronized fun reserve(record: TaskSubmission) {
         healthy()

@@ -19,6 +19,18 @@ import java.util.Locale
 
 class BattlePlanUiLogicTest {
     @Test
+    fun laneFiltersAreSharedOnlyWithinTheSameState() {
+        val first = task(1, position = 1)
+        val completed = task(2, status = TaskStatus.Completed)
+        val state = BattlePlanUiState(tasks = listOf(first, completed))
+        assertEquals(listOf(completed, first), state.filteredTasks)
+        org.junit.Assert.assertSame(state.filteredTasks, state.filteredTasks)
+        assertEquals(listOf(first), state.copy(hideCompleted = true).filteredTasks)
+        assertEquals(emptyList<BattleTask>(), state.copy(tasks = emptyList()).filteredTasks)
+        assertEquals(1, state.count(TaskStatus.Completed))
+    }
+
+    @Test
     fun plannedDatesUseTodayThenNearestFutureThenNearestPast() {
         val dates = listOf("2026-08-19", "2026-08-24", "2026-08-21", "2026-08-23", "2026-08-22")
             .map(LocalDate::parse)

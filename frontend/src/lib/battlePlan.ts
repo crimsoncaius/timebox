@@ -73,6 +73,7 @@ export function plannedDateSummary(
   timeZone: string,
   locale?: string,
 ): PlannedDateSummary | null {
+  if (!values?.length) return null
   const today = calendarIsoDateInTimeZone(serverNowIso, timeZone)
   const dates = orderedPlannedDates(values, today)
   const primaryDate = dates[0]

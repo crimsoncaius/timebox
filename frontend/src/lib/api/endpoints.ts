@@ -29,6 +29,10 @@ import type {
   Subtask,
 } from './types'
 
+async function accountPlanner() {
+  return multiUser ? (await import('../../features/battle-plan/plannerSync')).plannerSync : undefined
+}
+
 export const api = {
   recommendTaskType: (context: { name?: string; picker_query?: string; linked_task_name?: string }, signal?: AbortSignal) => fetchJson<{ task_type_id: number | null; confidence: number | null; reason: string }>('/task-types/recommendation', { method: 'POST', body: JSON.stringify(context), signal }),
   trends: (query: URLSearchParams, signal?: AbortSignal) => fetchJson<import('./trends').TrendsReport>(`/trends?${query}`, { signal }),
@@ -51,15 +55,18 @@ export const api = {
 
   previewTaskTypeMerge: (id: number, targetId: number) => fetchJson<TaskTypeMergePreview>(`/task-types/${id}/merge-preview`, { method: 'POST', body: JSON.stringify({ target_id: targetId }) }),
   mergeTaskType: (preview: TaskTypeMergePreview) => fetchJson<TaskTypeMergePreview>(`/task-types/${preview.source_id}/merge`, { method: 'POST', body: JSON.stringify({ target_id: preview.target_id, preview_token: preview.preview_token }) }),
-  listTaskTypes: () => fetchJson<TaskType[]>('/task-types'),
+  listTaskTypes: async () => (await accountPlanner())?.current().data?.task_types ?? fetchJson<TaskType[]>('/task-types'),
+  taskTypeUsage: () => fetchJson<TaskType[]>('/task-types'),
 
-  createTaskType: (body: { name: string }) =>
+  createTaskType: async (body: { name: string }) =>
+    (await accountPlanner())?.changeType(body.name) ??
     fetchJson<TaskType>('/task-types', {
       method: 'POST',
       body: JSON.stringify(body),
     }),
 
-  patchTaskType: (id: number, body: Partial<{ name: string }>) =>
+  patchTaskType: async (id: number, body: Partial<{ name: string }>) =>
+    (body.name == null ? undefined : (await accountPlanner())?.changeType(body.name, id)) ??
     fetchJson<TaskType>(`/task-types/${id}`, {
       method: 'PATCH',
       body: JSON.stringify(body),

@@ -1,3 +1,4 @@
+import { plannerSync } from '../battle-plan/plannerSync'
 import { plannerKey, plannerSession } from '../../lib/plannerSession'
 import { getActivityRepository } from '../activity/activityRepository'
 import { affectsTracking, taskApi, TaskOutcomeUnknown, type TaskOperationResult, type TaskProposal } from './taskProposals'
@@ -112,7 +113,8 @@ export class TaskSubmissionStore {
   }
 
   private async submit(record: TaskSubmission, send: () => Promise<TaskOperationResult | null>) {
-    this.persist(record)
+    if (plannerSync) await plannerSync.withDrainedQueue(() => this.persist(record))
+    else this.persist(record)
     let result: TaskOperationResult | null = null
     try { result = await send() } catch (e) { if (!(e instanceof TaskOutcomeUnknown)) throw e }
     if (result) this.accept(record, result)

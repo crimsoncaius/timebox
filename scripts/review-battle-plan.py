@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import json
 import math
+import os
 import re
 import time
 from collections import defaultdict
@@ -15,8 +16,8 @@ from uuid import uuid4
 import httpx
 
 ORIGIN = "http://127.0.0.1:18055"
-SNAPSHOT = "/dev/battle-plan/snapshot"
-COMMANDS = "/dev/battle-plan/commands"
+SNAPSHOT = "/sync/battle-plan/snapshot"
+COMMANDS = "/sync/battle-plan/commands"
 ACTIVE = "/tasks?state=active"
 MODES = ("healthy", "paused", "hold", "delay", "ack", "echo", "drop")
 
@@ -78,7 +79,7 @@ def measure(name, request, count=50):
     )
 
 
-def benchmark(client, candidate):
+def benchmark(client, candidate, *, window=False):
     tasks = client.get(ACTIVE).raise_for_status().json()["items"]
     print(
         json.dumps(
@@ -91,16 +92,19 @@ def benchmark(client, candidate):
     )
     if candidate:
         snapshot = (
-            client.post(SNAPSHOT, json={"revision": None, "operations": []})
+            client.post(SNAPSHOT, json={"revision": None, "operations": [], "window": window})
             .raise_for_status()
             .json()
         )
         assert snapshot["tasks"]["items"] == tasks
+        if window:
+            assert len(snapshot["days"]) == 8
+            print(json.dumps({"days": len(snapshot["days"]), "blocks": sum(len(day["time_blocks"]) for day in snapshot["days"])}))
         for revision in (None, snapshot["revision"]):
 
             def pull(checkpoint=revision):
                 response = client.post(
-                    SNAPSHOT, json={"revision": checkpoint, "operations": []}
+                    SNAPSHOT, json={"revision": checkpoint, "operations": [], "window": window}
                 )
                 assert (response.raise_for_status().json()["tasks"] is None) == (
                     checkpoint is not None
@@ -148,6 +152,36 @@ def replay(client):
         (row["id"], row["title"]) for row in active if row["title"].startswith(title)
     ] == [(task_id, previous)]
     print("Verified one Task:", previous)
+
+
+def seed_large(client):
+    """Top up a disposable Dev planner. Existing sample rows stay at the front."""
+    def rows():
+        return client.get(ACTIVE).raise_for_status().json()["items"]
+
+    tasks = rows()
+    prefix = "Planner scale "
+    if len(tasks) > 500 or sum(len(row["subtasks"]) for row in tasks) > 1000:
+        raise ValueError("Use a smaller Dev fixture. This command only adds rows.")
+    for index in range(len(tasks), 500):
+        client.post("/tasks", json={
+            "title": f"{prefix}{index}", "description": "Detail " * 40,
+        }).raise_for_status()
+    tasks = rows()
+    parents = [row for row in tasks if row["title"].startswith(prefix)]
+    remaining = 1000 - sum(len(row["subtasks"]) for row in tasks)
+    if remaining and not parents:
+        raise ValueError("No synthetic parent rows available. Start with fewer than 500 Tasks.")
+    for index in range(remaining):
+        parent = parents[index % len(parents)]
+        client.post("/tasks", json={
+            "title": f"Step {1001 - remaining + index}", "parent_id": parent["id"],
+        }).raise_for_status()
+    tasks = rows()
+    counts = len(tasks), sum(len(row["subtasks"]) for row in tasks)
+    if counts != (500, 1000):
+        raise RuntimeError(f"Unexpected fixture counts {counts}")
+    print("Verified 500 Tasks and 1,000 Subtasks")
 
 
 def proxy(control):
@@ -211,6 +245,9 @@ def proxy(control):
                 event["operation"] = payload["operation_id"][:8]
             else:
                 event["receipts"] = len(payload["receipts"])
+                event["window"] = (
+                    "delta" if payload.get("delta") else "full" if payload["tasks"] else "unchanged"
+                )
         if covered and (
             mode == "delay"
             or mode == "echo"
@@ -230,7 +267,7 @@ def proxy(control):
             media_type=result.headers.get("content-type"),
         )
 
-    uvicorn.run(app, host="127.0.0.1", port=18054, access_log=False)
+    uvicorn.run(app, host="127.0.0.1", port=int(os.getenv("TIMEBOX_PROXY_PORT", "18054")), access_log=False)
 
 
 def main():
@@ -242,6 +279,8 @@ def main():
             "summarize",
             "baseline",
             "candidate",
+            "window",
+            "seed-large",
             "replay",
             "list",
             "rename",
@@ -278,8 +317,10 @@ def main():
             args.profile,
         )
     ) as client:
-        if args.action in ("baseline", "candidate"):
-            benchmark(client, args.action == "candidate")
+        if args.action in ("baseline", "candidate", "window"):
+            benchmark(client, args.action != "baseline", window=args.action == "window")
+        elif args.action == "seed-large":
+            seed_large(client)
         elif args.action == "replay":
             replay(client)
         elif args.action == "list":

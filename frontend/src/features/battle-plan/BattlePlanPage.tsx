@@ -1,3 +1,6 @@
+import { localCompletion } from './localCompletion'
+import { expectedFields } from './plannerActions'
+import { plannerSync } from './plannerSync'
 import { DragDropProvider, useDroppable, type DragEndEvent } from '@dnd-kit/react'
 import { isSortable } from '@dnd-kit/react/sortable'
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore, type ComponentProps } from 'react'
@@ -142,7 +145,11 @@ function withoutTask(tasks: BattleTask[], id: number): BattleTask[] {
   }))
 }
 
+const noSync = () => undefined
+const noSubscribe = () => () => {}
+
 export function BattlePlanPage() {
+  const synced = useSyncExternalStore(plannerSync?.subscribe ?? noSubscribe, plannerSync?.current ?? noSync)
   const readiness = useReadinessCoordinator()
   const [searchParams, setSearchParams] = useSearchParams()
   const requestedCollectionParam = searchParams.get('collection')
@@ -150,7 +157,7 @@ export function BattlePlanPage() {
     ? requestedCollectionParam
     : 'active'
   const requestedTaskIdValue = Number(searchParams.get('task'))
-  const requestedTaskId = Number.isFinite(requestedTaskIdValue) && requestedTaskIdValue > 0
+  const requestedTaskId = Number.isFinite(requestedTaskIdValue) && (requestedTaskIdValue > 0 || (synced && requestedTaskIdValue < 0))
     ? requestedTaskIdValue
     : null
   const [preferences, setPreferences] = useState<Preferences>(readPreferences)
@@ -158,19 +165,26 @@ export function BattlePlanPage() {
   const compact = useSyncExternalStore(subscribeToViewport, isCompactViewport)
   const view = preferences.view ?? (compact ? 'list' : 'board')
   const collection = requestedCollection
-  const [loadedCollection, setLoadedCollection] = useState<TaskCollection | null>(null)
-  const [storedTasks, setTasks] = useState<BattleTask[]>([])
+  const live = collection === 'active' ? synced?.data : undefined
+  const [cachedLoadedCollection, setLoadedCollection] = useState<TaskCollection | null>(null)
+  const loadedCollection = live ? 'active' : cachedLoadedCollection
+  const [cachedStoredTasks, setTasks] = useState<BattleTask[]>([])
+  const storedTasks = live?.tasks.items ?? cachedStoredTasks
   const tasks = readiness.projectTasks(storedTasks)
   const ingestTasks = useCallback((items: BattleTask[]) => {
     readiness.observeTasks(items)
     setTasks(items)
   }, [readiness])
-  const [projects, setProjects] = useState<Project[]>([])
-  const [taskTypes, setTaskTypes] = useState<TaskType[]>([])
-  const [timezone, setTimezone] = useState('UTC')
-  const [serverNowIso, setServerNowIso] = useState('1970-01-01T00:00:00Z')
+  const [cachedProjects, setProjects] = useState<Project[]>([])
+  const projects = live?.projects ?? cachedProjects
+  const [cachedTaskTypes, setTaskTypes] = useState<TaskType[]>([])
+  const taskTypes = live?.task_types ?? cachedTaskTypes
+  const [cachedTimezone, setTimezone] = useState('UTC')
+  const timezone = live?.tasks.timezone ?? cachedTimezone
+  const [cachedServerNowIso, setServerNowIso] = useState('1970-01-01T00:00:00Z')
+  const serverNowIso = live?.tasks.server_now_iso ?? cachedServerNowIso
   const [error, setError] = useState<string | null>(null)
-  const selectedTaskId = requestedTaskId
+  const selectedTaskId = requestedTaskId == null ? null : synced?.ids[requestedTaskId] ?? requestedTaskId
   const [movingTask, setMovingTask] = useState<BattleTask | null>(null)
   const [projectEditor, setProjectEditor] = useState<Project | null | undefined>(undefined)
   const [projectEditorCount, setProjectEditorCount] = useState(0)
@@ -192,6 +206,7 @@ export function BattlePlanPage() {
   }, [])
 
   const loadActive = useCallback(async () => {
+    if (plannerSync) return plannerSync.retry()
     const result = await api.listBattleTasks('active')
     ingestTasks(result.items)
     setTimezone(result.timezone)
@@ -199,6 +214,7 @@ export function BattlePlanPage() {
   }, [ingestTasks])
 
   const loadCollection = useCallback(async (state: TaskCollection) => {
+    if (plannerSync && state === 'active') return plannerSync.retry()
     const result = await api.listBattleTasks(state)
     ingestTasks(result.items)
     setTimezone(result.timezone)
@@ -206,6 +222,10 @@ export function BattlePlanPage() {
   }, [ingestTasks])
 
   useEffect(() => {
+    if (plannerSync && collection === 'active') {
+      if (live) readiness.observeTasks(live.tasks.items)
+      return
+    }
     let active = true
     Promise.all([api.listBattleTasks(collection), api.listProjects(), api.listTaskTypes()])
       .then(([taskResult, projectRows, typeRows]) => {
@@ -229,7 +249,7 @@ export function BattlePlanPage() {
         setLoadedCollection(collection)
       })
     return () => { active = false }
-  }, [collection, ingestTasks, preferences.scope, setPrefs])
+  }, [collection, ingestTasks, preferences.scope, setPrefs, live, readiness])
 
   const createTaskTypePath = useCallback(async (name: string) => {
     const created = await api.createTaskType({ name })
@@ -281,6 +301,11 @@ export function BattlePlanPage() {
   const createTask = async (body: BattleTaskWrite) => {
     setError(null)
     try {
+      if (plannerSync && body.status === 'open' && !body.is_blocked && !body.description &&
+          !body.project_id && !body.task_type_id && !body.urgency && !body.importance &&
+          !body.deadline_at && !body.deadline_date && !body.reminder_at && !body.ready_to_plan && !body.parent_id)
+        return await plannerSync.enqueue(body.title)
+      if (plannerSync) { await plannerSync.action({kind:'create',values:body},body.title); return }
       await api.createBattleTask(body)
       await loadActive()
     } catch (cause) {
@@ -292,6 +317,7 @@ export function BattlePlanPage() {
   const addSubtask = async (parentId: number, title: string) => {
     setError(null)
     try {
+      if (plannerSync) { await plannerSync.action({kind:'create', values:{parent_id:parentId,title}},title); return }
       const created = await api.createBattleTask({ parent_id: parentId, title })
       setTasks((current) => withCreatedSubtask(current, parentId, created))
     } catch (cause) {
@@ -304,6 +330,13 @@ export function BattlePlanPage() {
     setError(null)
     try {
       const current = tasks.find((task) => task.id === id)
+      const row = current ?? tasks.flatMap(t => t.subtasks).find(s => s.id === id)
+      if (plannerSync && row && !current?.recurrence_kind) {
+        const values = Object.fromEntries(Object.entries(patch).filter(([k,v]) => v !== (row as unknown as Record<string,unknown>)[k]))
+        if (Object.keys(values).length) await plannerSync.action({kind:'edit',target:id,values,
+          expected:expectedFields(row,Object.keys(values))},patch.title ?? row.title)
+        return
+      }
       if (patch.ready_to_plan !== undefined && current) {
         await setReadyToPlan(id, patch.ready_to_plan)
       }
@@ -323,6 +356,11 @@ export function BattlePlanPage() {
     const current = tasks.find((task) => task.id === id)
     if (!current) return
     setError(null)
+    if (plannerSync && !current.recurrence_kind) return patchTask(id, {ready_to_plan:ready})
+    if (id < 0 || synced?.edits.some(edit => (synced.ids[edit.local] ?? edit.local) === id)) {
+      setError('Wait for this Task to sync before changing readiness.')
+      return
+    }
     await readiness.setReadyToPlan(current, ready)
   }
 
@@ -371,6 +409,15 @@ export function BattlePlanPage() {
     const next = TASK_STATUSES.flatMap((status) => groups[status].map((task, position) => ({ ...task, position })))
     setTasks(next)
     try {
+      if (plannerSync) {
+        const rows = next.filter(t => t.status !== 'completed')
+        await plannerSync.action({kind:'order',target:moving.id, values:{change,placements:rows.map(t =>
+          ({task_id:t.id,status:t.status,position:t.position}))}, expected:{placements:rows.map(t => {
+          const old = previous.find(p => p.id === t.id)!
+          return {task_id:t.id,status:old.status,position:old.position,is_blocked:!!old.is_blocked}
+        })}},moving.title)
+        return
+      }
       if (targetStatus !== taskColumn(moving)) await api.patchBattleTask(moving.id, change)
       await api.reorderBattleTasks(next.filter((task) => task.status !== 'completed')
         .map((task) => ({ task_id: task.id, status: task.status, position: task.position })))
@@ -390,6 +437,11 @@ export function BattlePlanPage() {
   const setSubtaskChecked = async (id: number, checked: boolean) => {
     setError(null)
     try {
+      const row = tasks.flatMap(t => t.subtasks).find(s => s.id === id)
+      if (plannerSync && row) {
+        await plannerSync.action({kind:'check',target:id,values:{checked},expected:{checked:row.checked}},row.title)
+        return
+      }
       const saved = checked ? await api.checkSubtask(id) : await api.uncheckSubtask(id)
       setTasks((current) => withSubtask(current, saved))
     } catch (cause) {
@@ -400,6 +452,13 @@ export function BattlePlanPage() {
   const setTaskCompletion = async (id: number, completed: boolean) => {
     setError(null)
     try {
+      const task = tasks.find(t => t.id === id)
+      if (plannerSync && task && !task.recurring_template_id && !task.recurrence_kind) {
+        const undo = await localCompletion(task, completed)
+        if (completed) offer({title:task.title,label:task.title+' completed',ariaLabel:'Task completion undo',kind:'completion',targetId:id,undo})
+        else if (notice?.kind === 'completion' && notice.targetId === id) dismiss(notice.id)
+        return
+      }
       if (!completed) {
         await api.reopenBattleTask(id)
         if (notice?.kind === 'completion' && notice.targetId === id) dismiss(notice.id)
@@ -451,7 +510,8 @@ export function BattlePlanPage() {
           collection={collection}
           scope={preferences.scope}
           projects={projects}
-          onReorderProjects={async (ids) => { setProjects(await api.reorderProjects(ids)) }}
+          onReorderProjects={async (ids) => { if (plannerSync) await plannerSync.action({kind:'project_order',values:{ids},expected:{ids:projects.map(p=>p.id)}},'Project order')
+            else setProjects(await api.reorderProjects(ids)) }}
           onClose={() => setMobileSidebar(false)}
           onScope={(scope) => { setPrefs({ scope }); void switchCollection('active'); setMobileSidebar(false) }}
           onCollection={(state) => { void switchCollection(state); setMobileSidebar(false) }}
@@ -471,6 +531,15 @@ export function BattlePlanPage() {
             ) : null}
           </header>
 
+          {synced?.issue && <p role="status">{synced.issue} <button className="underline" onClick={plannerSync?.retry}>Retry</button></p>}
+          {synced?.conflicts.map(edit => <div role="alert" key={edit.operation_id}>
+            Could not save “{edit.title}”. Review the current item before editing again.
+            {edit.action && <details><summary>Attempted change</summary>
+              <pre className="whitespace-pre-wrap">{JSON.stringify(edit.action.values,null,2)}</pre></details>}{' '}
+            <button className="underline" onClick={() => {
+              if (confirm('Discard rejected changes for this item?')) void plannerSync?.discard(edit.local)
+            }}>Discard changes</button>
+          </div>)}
           {error && loadedCollection === collection ? <div role="alert" className="mb-5 rounded-xl bg-error-container/20 px-4 py-3 text-sm text-on-error-container">{error}</div> : null}
           {loadedCollection !== collection ? <p className="text-on-surface-variant">Loading Battle Plan…</p> : collection === 'active' ? (
             <>
@@ -529,7 +598,10 @@ export function BattlePlanPage() {
                     {columns.completed.length > 0 ? (
                       <button type="button" className={toolbarControl} onClick={async () => {
                         try {
-                          await api.archiveBattleTasks(columns.completed.map((task) => task.id))
+                          if (plannerSync) {
+                            const placements = columns.completed.map(({ id, title }) => ({ task_id: id, title }))
+                            await plannerSync.action({ kind: 'archive', values: { placements } }, 'Archive completed tasks')
+                          } else await api.archiveBattleTasks(columns.completed.map((task) => task.id))
                           await loadActive()
                         } catch (cause) {
                           setError(errorMessage(cause))
@@ -598,7 +670,7 @@ export function BattlePlanPage() {
 
       {selectedTask && collection === 'active' ? (
         <TaskDetailPanel
-          key={`${selectedTask.id}:${selectedTask.status === 'completed'}`}
+          key={`${requestedTaskId}:${selectedTask.status === 'completed'}`}
           task={selectedTask}
           readinessPending={readiness.stateFor(selectedTask.id).pending}
           error={error}
@@ -607,16 +679,29 @@ export function BattlePlanPage() {
           timezone={timezone}
           serverNowIso={screenNowIso}
           onClose={closeTask}
+          onRename={plannerSync && !selectedTask.parent_id && !selectedTask.recurring_template_id &&
+            !selectedTask.recurrence_kind && selectedTask.status !== 'completed'
+            ? (title, expected) => plannerSync!.enqueue(title, selectedTask, expected) : undefined}
           onPatch={patchTask}
           onSetCompletion={setTaskCompletion}
           onSetSubtaskChecked={setSubtaskChecked}
           onAddSubtask={addSubtask}
           onTrash={async (id) => {
             const title = selectedTask.title
-            await api.trashBattleTask(id)
+            const row = id === selectedTask.id ? selectedTask : selectedTask.subtasks.find(s => s.id === id)
+            if (!row) throw Error('Review this task before moving it to Trash.')
+            const operation = plannerSync ? await plannerSync.action({
+              kind: 'trash', target: id, values: {},
+              expected: expectedFields(row, ['title', id === selectedTask.id ? 'status' : 'checked']),
+            }, row.title) : undefined
+            if (!operation) await api.trashBattleTask(id)
             offer({ title, label: `${title} moved to Trash`, ariaLabel: 'Trash undo', kind: 'trash', targetId: id,
               progressLabel: `Restoring ${title}`, failureLabel: `Could not restore ${title}`,
-              undo: async () => { await api.restoreBattleTask(id); await loadActive().catch(cause => setError(errorMessage(cause))) },
+              undo: async () => {
+                if (operation && plannerSync) await plannerSync.action({ kind: 'undo_trash', target: id, values: { operation } }, row.title)
+                else await api.restoreBattleTask(id)
+                await loadActive().catch(cause => setError(errorMessage(cause)))
+              },
             })
             if (id === selectedTask.id) closeTask()
             ingestTasks(withoutTask(storedTasks, id))
@@ -626,6 +711,7 @@ export function BattlePlanPage() {
       ) : null}
 
       {movingTask && <MoveProjectDialog task={movingTask} projects={projects} onClose={() => setMovingTask(null)} onMove={async (projectId) => {
+        if (plannerSync) return patchTask(movingTask.id,{project_id:projectId})
         const saved = await api.patchBattleTask(movingTask.id, { project_id: projectId })
         setTasks((current) => current.map((task) => task.id === saved.id ? saved : task))
       }} />}
@@ -635,6 +721,12 @@ export function BattlePlanPage() {
           taskCount={projectEditorCount}
           onClose={() => setProjectEditor(undefined)}
           onSave={async (body: ProjectWrite) => {
+            if (plannerSync) {
+              await plannerSync.action({kind:projectEditor?'project_edit':'project_create',target:projectEditor?.id,
+                values:body,expected:projectEditor?{name:projectEditor.name}:{}},body.name)
+              setProjectEditor(undefined)
+              return
+            }
             if (projectEditor) await api.patchProject(projectEditor.id, body)
             else await api.createProject(body)
             setProjects(await api.listProjects())

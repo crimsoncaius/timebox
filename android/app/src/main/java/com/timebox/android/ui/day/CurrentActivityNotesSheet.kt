@@ -63,6 +63,14 @@ internal fun CurrentActivityNotesSheet(
             actual.task?.archivedAt != null -> TaskCollection.Archived
             else -> TaskCollection.Active
         }
+        val cached = actual.taskId?.let(repository::syncedTask)
+        if (cached != null) {
+            task = cached
+            draft = cached.description
+            baseline = draft
+            loading = false
+            return@LaunchedEffect
+        }
         repository.listBattleTasks(collection).fold(
             onSuccess = { result ->
                 task = result.items.flattenBattleTasks().find { it.id == actual.taskId }
@@ -84,6 +92,12 @@ internal fun CurrentActivityNotesSheet(
         error = null
         scope.launch {
             val result = if (linked) {
+                val current = actual.taskId?.let(repository::syncedTask)
+                if (current != null && current.description != baseline) {
+                    saving = false
+                    error = "Task Description changed. Reopen it to review the latest text."
+                    return@launch
+                }
                 repository.patchBattleTask(
                     actual.taskId!!,
                     BattleTaskPatch(description = PatchField.of(draft)),

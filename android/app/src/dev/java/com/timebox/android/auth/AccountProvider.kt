@@ -9,10 +9,10 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 internal object AccountProvider {
     const val unavailable = "Could not verify this account. Check that scripts.dev_accounts is running on the emulator host."
     const val denied = "This test account does not have access to the local planner."
-    private val origin = "http://10.0.2.2:18054/".toHttpUrl()
+    private val origin = BuildConfig.DEFAULT_BASE_URL.toHttpUrl()
 
     fun configuredHttp(client: Call.Factory = accountAuthClient()): AccountAuthHttp {
-        require(BuildConfig.DEBUG && BuildConfig.MULTI_USER && BuildConfig.DEFAULT_BASE_URL == origin.toString())
+        require(BuildConfig.DEBUG && BuildConfig.MULTI_USER && origin.host == "10.0.2.2" && origin.scheme == "http")
         require(BuildConfig.SUPABASE_PROJECT.isEmpty() && BuildConfig.SUPABASE_PUBLISHABLE_KEY.isEmpty())
         return AccountAuthHttp(origin, null, null, client)
     }

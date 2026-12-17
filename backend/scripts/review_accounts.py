@@ -75,6 +75,13 @@ def main():
         settings.database_url = runtime.url.render_as_string(hide_password=False)
         get_engine.cache_clear()
         app = create_app(review=True)
+        if os.getenv("TIMEBOX_BATTLE_PLAN_SYNC", "1") == "1":
+            from app.api.routes.battle_plan_sync import router
+            from scripts.install_battle_plan_sync import install_schema
+
+            install_schema(admin)
+            app.state.battle_plan_writes = os.getenv("TIMEBOX_BATTLE_PLAN_WRITES", "1") == "1"
+            app.include_router(router, prefix="/sync")
         web = subprocess.Popen(
             ["node_modules/.bin/vite", "--mode", "multi-user", "--host", "127.0.0.1", "--port", "4174"],
             cwd="../frontend",

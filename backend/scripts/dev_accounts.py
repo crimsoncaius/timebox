@@ -153,11 +153,17 @@ def prepare_database(admin: sa.Engine, runtime: sa.Engine, profiles: dict[str, G
 
 
 def configure_battle_plan_sync(app: FastAPI, admin: sa.Engine) -> None:
-    if os.getenv("TIMEBOX_BATTLE_PLAN_SYNC") == "1":
-        from scripts.dev_battle_plan_sync import install_schema, router
+    if os.getenv("TIMEBOX_BATTLE_PLAN_SYNC", "1") == "1":
+        from app.api.routes.battle_plan_sync import router
+        from scripts.install_battle_plan_sync import install_schema
 
         install_schema(admin)
-        app.include_router(router)
+        app.state.battle_plan_writes = os.getenv("TIMEBOX_BATTLE_PLAN_WRITES", "1") == "1"
+        app.include_router(router, prefix="/sync")
+        # Compatibility for the original Dev APK.
+        for route in router.routes:
+            if route.path.endswith(("/snapshot", "/commands")):
+                app.add_api_route("/dev" + route.path, route.endpoint, methods=["POST"])
 
 
 def main() -> None:

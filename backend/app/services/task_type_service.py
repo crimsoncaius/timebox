@@ -84,7 +84,7 @@ def resolve_task_type_id(db: Session, task_type_id: int | None) -> int | None:
     return row.id
 
 
-def create_task_type(db: Session, body: TaskTypeCreate) -> TaskType:
+def create_task_type(db: Session, body: TaskTypeCreate, *, commit: bool = True) -> TaskType:
     path = canonicalize_task_type_path(body.name)
     prefixes = path_prefixes(path)
     existing_rows = list(
@@ -100,13 +100,13 @@ def create_task_type(db: Session, body: TaskTypeCreate) -> TaskType:
         db.add(row)
         db.flush()
         existing_by_name[prefix] = row
-    db.commit()
+    db.commit() if commit else db.flush()
     leaf = existing_by_name[path]
     db.refresh(leaf)
     return leaf
 
 
-def patch_task_type(db: Session, task_type_id: int, body: TaskTypePatch) -> TaskType:
+def patch_task_type(db: Session, task_type_id: int, body: TaskTypePatch, *, commit: bool = True) -> TaskType:
     row = db.get(TaskType, task_type_id)
     if row is None or row.is_merged:
         raise ValueError("Task type not found")
@@ -157,7 +157,7 @@ def patch_task_type(db: Session, task_type_id: int, body: TaskTypePatch) -> Task
         exists = db.execute(select(TaskType.id).where(TaskType.name == prefix).limit(1)).scalar_one_or_none()
         if exists is None:
             db.add(TaskType(name=prefix))
-    db.commit()
+    db.commit() if commit else db.flush()
     db.refresh(row)
     return row
 

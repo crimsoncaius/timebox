@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { plannerSync } from '../battle-plan/plannerSync'
 import { ContextualHelp } from '../../components/ContextualHelp'
 import { Layout } from '../../components/Layout'
 import { BattlePlanSidebarFrame } from '../battle-plan/BattlePlanSidebarFrame'
@@ -117,14 +118,20 @@ function needsDeleteResolution(error: unknown) {
 }
 
 export function TaskTypesPage() {
-  const [types, setTypes] = useState<TaskType[]>([])
+  const [usage, setTypes] = useState<TaskType[]>([])
+  const synced = useSyncExternalStore(plannerSync?.subscribe ?? (() => () => {}), plannerSync?.current ?? (() => undefined))
+  const types = useMemo(() => {
+    if (!synced?.data) return usage
+    const byId = new Map(usage.map(t => [t.id, t]))
+    return synced.data.task_types.map(t => ({ ...byId.get(t.id), ...t }))
+  }, [usage, synced?.data])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle')
   const [query, setQuery] = useState('')
   const [draftName, setDraftName] = useState<string | null>(null)
   const [collapsed, setCollapsed] = useState(new Set<string>())
-  const [editing, setEditing] = useState<{ id: number; mode: 'rename' | 'merge' } | null>(null)
+  const [editing, setEditing] = useState<{ id: number; observed: string; mode: 'rename' | 'merge' } | null>(null)
   const [renameError, setRenameError] = useState<string | null>(null)
   const [resolveDelete, setResolveDelete] = useState<TaskType | null>(null)
   const [resolveBusy, setResolveBusy] = useState(false)
@@ -132,21 +139,21 @@ export function TaskTypesPage() {
   const tree = useMemo(() => taskTypeTree(types), [types])
   const visiblePaths = query.trim() ? new Set(filterTaskTypesByQuery(types, query).flatMap(type => taskTypePathPrefixes(type.name))) : null
   const rows = visibleRows(tree, visiblePaths, collapsed)
-  const editingType = types.find(type => type.id === editing?.id)
+  const editingType = types.find(type => type.id === (editing && (synced?.ids[editing.id] ?? editing.id)))
   const migrateTargets = useMemo(
     () => (resolveDelete ? types.filter((t) => t.id !== resolveDelete.id) : []),
     [types, resolveDelete],
   )
 
   const load = useCallback(async () => {
-    setLoading(true)
+    setLoading(!plannerSync?.current().data)
     setError(null)
     try {
-      const rows = await api.listTaskTypes()
+      const rows = await api.taskTypeUsage()
       setTypes(rows)
       return rows
     } catch (e) {
-      setError(apiErrorMessage(e, 'Failed to load task types'))
+      if (!plannerSync?.current().data) setError(apiErrorMessage(e, 'Failed to load task types'))
     } finally {
       setLoading(false)
     }
@@ -163,7 +170,7 @@ export function TaskTypesPage() {
     setError(null)
     try {
       await api.createTaskType({ name })
-      await load()
+      if (!plannerSync) await load()
       setDraftName(null)
       setQuery('')
       setCollapsed(previous => {
@@ -183,8 +190,11 @@ export function TaskTypesPage() {
     setSaveState('saving')
     setError(null)
     try {
-      await api.patchTaskType(id, { name })
-      await load()
+      if (plannerSync) await plannerSync.changeType(name, id, editing?.observed)
+      else {
+        await api.patchTaskType(id, { name })
+        await load()
+      }
       setEditing(null)
       setSaveState('saved')
     } catch (e) {
@@ -288,6 +298,7 @@ export function TaskTypesPage() {
             </form>
           )}
 
+          {synced?.conflicts.length ? <a href="/battle-plan">Review saved changes in Battle Plan</a> : null}
           {error && (
             <div role="alert" className="rounded-lg bg-error-container/20 px-3 py-2.5 text-sm text-error">
               {error}
@@ -349,7 +360,7 @@ export function TaskTypesPage() {
                         <td className="pr-0.5 text-right sm:pr-2">
                           {type && type.name !== 'unspecified' && (
                             <TaskTypeActions type={type} busy={loading || saveState === 'saving'}
-                              onEdit={mode => { setEditing({ id: type.id, mode }); setRenameError(null) }}
+                              onEdit={mode => { setEditing({ id: type.id, mode, observed: type.name }); setRenameError(null) }}
                               onDelete={() => void attemptRemove(type.id)} />
                           )}
                         </td>

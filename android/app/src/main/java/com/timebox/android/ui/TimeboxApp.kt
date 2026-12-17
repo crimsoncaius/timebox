@@ -201,7 +201,10 @@ fun TimeboxApp(
     val chronicleState by chronicleViewModel.state.collectAsState()
     val typesState by typesViewModel.state.collectAsState()
     val settingsState by settingsViewModel.state.collectAsState()
-    val battlePlanState by battlePlanViewModel.state.collectAsState()
+    val board = battlePlanViewModel.state.collectAsState()
+    val boardMessage by remember(board) { derivedStateOf { board.value.message } }
+    val createdNotice by remember(board) { derivedStateOf { board.value.createdTaskNotice } }
+    val restoredTaskId by remember(board) { derivedStateOf { board.value.restoredTrashTaskId } }
     val taskDetailState = taskDetailViewModel.state.collectAsState()
     val taskMessage by remember(taskDetailState) { derivedStateOf { taskDetailState.value.message } }
     val taskUndoTarget by remember(taskDetailState) { derivedStateOf { taskDetailState.value.trashUndoTarget } }
@@ -305,7 +308,9 @@ fun TimeboxApp(
                     }
                     dayViewModel.start()
                 }
-                dayViewModel.refreshTaskTypes()
+                // Navigation can reuse the admitted snapshot. Explicit refreshes
+                // after a type mutation still read the complete hierarchy.
+                if (battlePlanSync?.view?.value?.tasks == null) dayViewModel.refreshTaskTypes()
                 dayViewModel.refreshReadyToPlan()
             }
             AppRoutes.Chronicle, AppRoutes.Trends, AppRoutes.Habits, AppRoutes.TimeGoals -> {
@@ -369,11 +374,11 @@ fun TimeboxApp(
     LaunchedEffect(settingsState.message) {
         settingsState.message?.let { snackbarHostState.showSnackbar(it); settingsViewModel.consumeMessage() }
     }
-    LaunchedEffect(battlePlanState.message) {
-        battlePlanState.message?.let { snackbarHostState.showSnackbar(it); battlePlanViewModel.consumeMessage() }
+    LaunchedEffect(boardMessage) {
+        boardMessage?.let { snackbarHostState.showSnackbar(it); battlePlanViewModel.consumeMessage() }
     }
-    LaunchedEffect(battlePlanState.createdTaskNotice?.taskId) {
-        battlePlanState.createdTaskNotice?.let { notice ->
+    LaunchedEffect(createdNotice?.taskId) {
+        createdNotice?.let { notice ->
             val result = snackbarHostState.showSnackbar(
                 message = notice.message,
                 actionLabel = "Open",
@@ -389,13 +394,13 @@ fun TimeboxApp(
     LaunchedEffect(taskUndoTarget) {
         taskUndoTarget?.let { target ->
             taskDetailViewModel.consumeTrashUndoTarget()
-            battlePlanViewModel.offerUndo(target.taskId, target.title)
+            battlePlanViewModel.offerUndo(target.taskId, target.title, target.operation)
             battlePlanViewModel.applyRemovedTask(target.taskId)
             if (target.leaveTaskDetail && route == AppRoutes.TaskDetailPattern) navController.popBackStack()
         }
     }
-    LaunchedEffect(battlePlanState.restoredTrashTaskId) {
-        battlePlanState.restoredTrashTaskId?.let {
+    LaunchedEffect(restoredTaskId) {
+        restoredTaskId?.let {
             battlePlanViewModel.consumeRestoredTrashTask()
             battlePlanViewModel.load(showSpinner = false)
             if (route == AppRoutes.TaskDetailPattern) routeTaskId?.let(taskDetailViewModel::load)
@@ -588,7 +593,7 @@ fun TimeboxApp(
                         }
                     }
                 }).bounded()
-            AssistantPage.battle_plan -> battlePlanState.assistantContext()
+            AssistantPage.battle_plan -> board.value.assistantContext()
             AssistantPage.chronicle -> chronicleState.calendarContext()
             AssistantPage.trends -> chronicleState.trendsContext()
             AssistantPage.goals -> goalsState.assistantContext()
@@ -626,9 +631,14 @@ fun TimeboxApp(
         AssistantPage.day -> dayState.accessibilityPlanningTaskId
         AssistantPage.recurring -> recurringState.selectedStatus
         AssistantPage.task_types -> typesState.input
-        AssistantPage.battle_plan -> listOf(battlePlanState.collection, battlePlanState.selectedScope,
-            battlePlanState.selectedStatus, battlePlanState.sort, battlePlanState.urgencyFilter, battlePlanState.importanceFilter,
-            battlePlanState.taskTypeFilter, battlePlanState.hideCompleted)
+        AssistantPage.battle_plan -> remember(board) {
+            derivedStateOf {
+                with(board.value) {
+                    listOf(collection, selectedScope, selectedStatus, sort, urgencyFilter, importanceFilter,
+                        taskTypeFilter, hideCompleted)
+                }
+            }
+        }.value
         else -> null
     }
     LaunchedEffect(ambientDate, selection, appResumed) { navigationVersion++ }
@@ -729,7 +739,7 @@ fun TimeboxApp(
 
     CompositionLocalProvider(LocalReadyToPlanRetry provides readinessCoordinator::retry, LocalNavigationBlockers provides navigationBlockers) {
     Box(modifier = Modifier.fillMaxSize().background(colors.bg)) {
-        val editing = navigationBlockers.value > 0 || battlePlanEditing(route, battlePlanState) ||
+        val editing = navigationBlockers.value > 0 || remember(board, route) { derivedStateOf { battlePlanEditing(route, board.value) } }.value ||
             (route == AppRoutes.Types && (typesState.renaming != null || typesState.pendingCascade != null)) ||
             (route == AppRoutes.Recurring && recurringState.pendingDelete != null) ||
             (route == AppRoutes.DayPattern && (dayState.sheetOpen || dayState.isPlanningMode))
@@ -854,7 +864,10 @@ fun TimeboxApp(
                 onEditShortcuts = { shelfOpen = false; shortcutEditorOpen = true },
                 reducedMotion = reducedMotion,
             ) {
-                Box(Modifier.fillMaxSize().imePadding().then(behindEditor)) {
+                // Task Detail owns a separate dialog window and applies its own
+                // IME insets. Keep the covered planner at its original height.
+                val pageInsets = if (route == AppRoutes.TaskDetailPattern) Modifier else Modifier.imePadding()
+                Box(Modifier.fillMaxSize().then(pageInsets).then(behindEditor)) {
                     CompositionLocalProvider(
                         LocalDayPlanningAssistant provides assistantAction.takeIf { showPlanningAssistant },
                         LocalOpenNavigationShelf provides if (showNavigation) ({ shelfOpen = true }) else null,

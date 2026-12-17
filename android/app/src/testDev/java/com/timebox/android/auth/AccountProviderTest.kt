@@ -26,7 +26,7 @@ class AccountProviderTest {
         val server = accountHttpClient().addInterceptor { chain ->
             val request = chain.request()
             assertEquals("POST", request.method)
-            assertEquals("http://10.0.2.2:18054", request.url.toString().substringBefore("/auth/"))
+            assertEquals(BuildConfig.DEFAULT_BASE_URL.trimEnd('/'), request.url.toString().substringBefore("/auth/"))
             assertNull(request.header("apikey"))
             val route = request.url.toString().substringAfter("/auth/")
             requests.add(route)
