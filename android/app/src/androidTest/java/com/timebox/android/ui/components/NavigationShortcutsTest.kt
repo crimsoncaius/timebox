@@ -99,6 +99,21 @@ class NavigationShortcutsTest {
         }
     }
 
+    @Test fun editorPreviewSnapsBetweenTheEnds() {
+        compose.setContent { TimeboxTheme {
+            NavigationShortcutEditor(navigationDestinations.map { it.route }, {}, {})
+        } }
+        val strip = compose.onNodeWithTag("editable-shortcut-strip")
+        strip.performTouchInput {
+            swipe(Offset(width * .85f, centerY), Offset(width * .50f, centerY), 850L)
+        }
+        compose.waitForIdle()
+        val range = strip.fetchSemanticsNode().config[SemanticsProperties.HorizontalScrollAxisRange]
+        val itemWidth = strip.fetchSemanticsNode().boundsInRoot.width / 4
+        assertTrue("Expected an interior position", range.value() > 0 && range.value() < range.maxValue())
+        assertEquals(itemWidth, range.value(), 2f)
+    }
+
     @Test fun settingsPreserveOrderAndExplicitEmptySelection() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val preferences = AppPreferences(context)

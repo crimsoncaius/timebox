@@ -1,6 +1,15 @@
 package com.timebox.android.ui.components
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDp
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.updateTransition
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
@@ -72,6 +81,22 @@ internal fun NavigationDock(
     }
 }
 
+private fun ScrollState.shortcutTarget(itemWidth: Float): Int {
+    val boundary = ((value / itemWidth).roundToInt() * itemWidth).roundToInt().coerceIn(0, maxValue)
+    return if (maxValue - value < abs(boundary - value)) maxValue else boundary
+}
+
+@Composable
+private fun rememberShortcutFlingBehavior(scroll: ScrollState, itemWidth: Float) =
+    rememberSnapFlingBehavior(remember(scroll, itemWidth) {
+        object : SnapLayoutInfoProvider {
+            override fun calculateApproachOffset(velocity: Float, decayOffset: Float) = decayOffset
+
+            override fun calculateSnapOffset(velocity: Float) =
+                (scroll.shortcutTarget(itemWidth) - scroll.value).toFloat()
+        }
+    })
+
 @Composable
 private fun ShortcutDockItems(
     shortcuts: List<String>, currentRoute: String, onSelect: (String) -> Unit, resetScroll: Boolean,
@@ -88,20 +113,7 @@ private fun ShortcutDockItems(
         val visibleItems = 4
         val itemWidthDp = (availableWidth / visibleItems).coerceIn(minShortcutWidth, 88.dp)
         val itemWidth = with(density) { itemWidthDp.toPx() }
-        val snapLayout = remember(scroll, itemWidth) {
-            object : SnapLayoutInfoProvider {
-                override fun calculateApproachOffset(velocity: Float, decayOffset: Float) = decayOffset
-
-                override fun calculateSnapOffset(velocity: Float): Float {
-                    val boundary = ((scroll.value / itemWidth).roundToInt() * itemWidth)
-                        .coerceIn(0f, scroll.maxValue.toFloat())
-                    val end = scroll.maxValue.toFloat()
-                    val target = if (abs(end - scroll.value) < abs(boundary - scroll.value)) end else boundary
-                    return target - scroll.value
-                }
-            }
-        }
-        val flingBehavior = rememberSnapFlingBehavior(snapLayout)
+        val flingBehavior = rememberShortcutFlingBehavior(scroll, itemWidth)
         LaunchedEffect(currentRoute, resetScroll) { scroll.scrollTo(0) }
         Row(Modifier.width(itemWidthDp * minOf(entries.size, visibleItems) + 12.dp)
             .shadow(6.dp, RoundedCornerShape(20.dp)).clip(RoundedCornerShape(20.dp))
@@ -147,6 +159,13 @@ private fun EditableShortcutBar(shortcuts: List<String>, enabled: Boolean, onCha
         contentAlignment = Alignment.Center) {
         val itemWidthDp = 88.dp.coerceAtMost((maxWidth - 12.dp) / 4)
         val itemWidth = with(density) { itemWidthDp.toPx() }
+        val flingBehavior = rememberShortcutFlingBehavior(scroll, itemWidth)
+        val scope = rememberCoroutineScope()
+        fun finishDrag() {
+            dragged = null
+            // Edge scrolling during a reorder bypasses the normal fling.
+            scope.launch { scroll.animateScrollTo(scroll.shortcutTarget(itemWidth)) }
+        }
         val viewportWidth = itemWidth * minOf(shortcuts.size, 4)
         fun move(route: String, target: Int) {
             val items = latestShortcuts
@@ -183,14 +202,28 @@ private fun EditableShortcutBar(shortcuts: List<String>, enabled: Boolean, onCha
                 }
             }
         }
-        Box(Modifier.width(if (shortcuts.isEmpty()) itemWidthDp * 4 + 12.dp
-                else itemWidthDp * minOf(shortcuts.size, 4) + 12.dp)
+        val selection = updateTransition(shortcuts, label = "Edit shortcuts")
+        // Keep removed items in their old slots only until their exit finishes.
+        val routes = shortcuts.toMutableList()
+        selection.currentState.forEachIndexed { index, route ->
+            if (route !in shortcuts) routes.add(index.coerceAtMost(routes.size), route)
+        }
+        val barWidth by selection.animateDp(transitionSpec = { tween(180) }, label = "Bar width") {
+            itemWidthDp * (if (it.isEmpty()) 4 else minOf(it.size, 4)) + 12.dp
+        }
+        // Follow an appended shortcut as its slot opens beyond the visible four.
+        if (shortcuts.size > 4 && shortcuts.size > selection.currentState.size) {
+            LaunchedEffect(scroll.maxValue) { scroll.scrollTo(scroll.maxValue) }
+        }
+        Box(Modifier.width(barWidth)
             .clip(RoundedCornerShape(20.dp)).background(colors.low)
-            .border(1.dp, colors.hairline, RoundedCornerShape(20.dp)).padding(6.dp)) {
-            if (shortcuts.isEmpty()) {
-                Text("No shortcuts selected", Modifier.fillMaxWidth().padding(vertical = 28.dp),
+            .border(1.dp, colors.hairline, RoundedCornerShape(20.dp)).padding(6.dp),
+            contentAlignment = Alignment.Center) {
+            selection.AnimatedVisibility({ it.isEmpty() }, enter = fadeIn(tween(160)), exit = fadeOut(tween(100))) {
+                Text("No shortcuts selected", Modifier.requiredWidth(itemWidthDp * 4).padding(vertical = 28.dp),
                     textAlign = TextAlign.Center, style = TimeboxTheme.type.bodySmall, color = colors.onVariant)
-            } else {
+            }
+            if (routes.isNotEmpty()) {
                 Box(Modifier.pointerInput(enabled, itemWidth) {
                     if (enabled) detectDragGesturesAfterLongPress(
                         onDragStart = { position ->
@@ -201,8 +234,8 @@ private fun EditableShortcutBar(shortcuts: List<String>, enabled: Boolean, onCha
                                 dragged = it
                             }
                         },
-                        onDragEnd = { dragged = null },
-                        onDragCancel = { dragged = null },
+                        onDragEnd = ::finishDrag,
+                        onDragCancel = ::finishDrag,
                         onDrag = { event, amount ->
                             event.consume()
                             pointerX += amount.x
@@ -210,38 +243,46 @@ private fun EditableShortcutBar(shortcuts: List<String>, enabled: Boolean, onCha
                         },
                     )
                 }) {
-                    Row(Modifier.horizontalScroll(scroll, enabled = dragged == null)
+                    Row(Modifier.horizontalScroll(scroll, enabled = dragged == null, flingBehavior = flingBehavior)
                         .testTag("editable-shortcut-strip").semantics { isTraversalGroup = true }) {
-                        shortcuts.forEachIndexed { index, route ->
+                        routes.forEach { route ->
                             key(route) {
-                                val destination = navigationDestinations.first { it.route == route }
-                                val active = dragged == route
-                                Column(Modifier.width(itemWidthDp).zIndex(if (active) 1f else 0f)
-                                    .graphicsLayer {
-                                        translationX = if (active) pointerX + scroll.value - grabOffset - index * itemWidth else 0f
-                                        scaleX = if (active) 1.05f else 1f
-                                        scaleY = if (active) 1.05f else 1f
-                                    }
-                                    .clip(RoundedCornerShape(14.dp)).background(if (active) colors.high else Color.Transparent)
-                                    .testTag("edit-shortcut-$route")
-                                    .semantics(mergeDescendants = true) {
-                                        contentDescription = destination.label
-                                        stateDescription = "${index + 1} of ${shortcuts.size}"
-                                        customActions = if (!enabled) emptyList() else buildList {
-                                            if (index > 0) add(CustomAccessibilityAction("Move left") { move(route, index - 1); true })
-                                            if (index < shortcuts.lastIndex) add(CustomAccessibilityAction("Move right") { move(route, index + 1); true })
-                                            add(CustomAccessibilityAction("Remove") { change(latestShortcuts - route); true })
+                                selection.AnimatedVisibility(
+                                    visible = { route in it },
+                                    enter = fadeIn(tween(180)) + expandHorizontally(tween(180), Alignment.CenterHorizontally),
+                                    exit = fadeOut(tween(120)) + shrinkHorizontally(tween(160), Alignment.CenterHorizontally),
+                                    modifier = if (route in shortcuts) Modifier else Modifier.clearAndSetSemantics {},
+                                ) {
+                                    val index = shortcuts.indexOf(route)
+                                    val destination = navigationDestinations.first { it.route == route }
+                                    val active = dragged == route
+                                    Column(Modifier.width(itemWidthDp).zIndex(if (active) 1f else 0f)
+                                        .graphicsLayer {
+                                            translationX = if (active) pointerX + scroll.value - grabOffset - index * itemWidth else 0f
+                                            scaleX = if (active) 1.05f else 1f
+                                            scaleY = if (active) 1.05f else 1f
                                         }
-                                    }, horizontalAlignment = Alignment.CenterHorizontally) {
-                                    IconButton(enabled = enabled, onClick = { onChange(shortcuts - route) },
-                                        modifier = Modifier.size(48.dp)) {
-                                        Icon(Icons.Outlined.RemoveCircleOutline, "Remove ${destination.label}",
-                                            Modifier.size(20.dp), tint = colors.onVariant)
+                                        .clip(RoundedCornerShape(14.dp)).background(if (active) colors.high else Color.Transparent)
+                                        .testTag("edit-shortcut-$route")
+                                        .semantics(mergeDescendants = true) {
+                                            contentDescription = destination.label
+                                            stateDescription = "${index + 1} of ${shortcuts.size}"
+                                            customActions = if (!enabled) emptyList() else buildList {
+                                                if (index > 0) add(CustomAccessibilityAction("Move left") { move(route, index - 1); true })
+                                                if (index < shortcuts.lastIndex) add(CustomAccessibilityAction("Move right") { move(route, index + 1); true })
+                                                add(CustomAccessibilityAction("Remove") { change(latestShortcuts - route); true })
+                                            }
+                                        }, horizontalAlignment = Alignment.CenterHorizontally) {
+                                        IconButton(enabled = enabled && index >= 0, onClick = { change(latestShortcuts - route) },
+                                            modifier = Modifier.size(48.dp)) {
+                                            Icon(Icons.Outlined.RemoveCircleOutline, "Remove ${destination.label}",
+                                                Modifier.size(20.dp), tint = colors.onVariant)
+                                        }
+                                        Icon(destination.icon, null, Modifier.size(22.dp), tint = colors.onVariant)
+                                        Text(destination.label, Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
+                                            style = TimeboxTheme.type.bodySmall.copy(fontSize = 11.sp),
+                                            color = colors.onVariant, textAlign = TextAlign.Center)
                                     }
-                                    Icon(destination.icon, null, Modifier.size(22.dp), tint = colors.onVariant)
-                                    Text(destination.label, Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
-                                        style = TimeboxTheme.type.bodySmall.copy(fontSize = 11.sp),
-                                        color = colors.onVariant, textAlign = TextAlign.Center)
                                 }
                             }
                         }
