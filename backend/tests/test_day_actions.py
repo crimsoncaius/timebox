@@ -47,15 +47,16 @@ def day(monkeypatch):
         ]
         path = f"/assistant/conversations/{key}"
 
-        def send(*steps, review=False, run_id=None):
+        def send(*steps, review=False, run_id=None, reply_to=None, message="Update my day"):
             model = FixtureModel(steps=[*steps, {"answer": "Review the change if needed."}])
             monkeypatch.setattr(assistant_agent, "create_models", lambda: [model])
             result = client.post(
                 path + "/messages",
                 json=dict(
                     run_id=run_id or str(uuid4()),
-                    message="Update my day",
-                    capabilities=caps,
+                    message=message,
+                    reply_to=reply_to,
+                    capabilities=[*caps, "questions_v1"],
                     screen=dict(page="day", date=TODAY.isoformat()),
                     tracking_mode="confirm" if review else "review_later",
                 ),
@@ -67,6 +68,18 @@ def day(monkeypatch):
             return dict(events)
 
         yield client, engine, path, send
+
+
+def test_day_question_reply_requires_review_before_saving(day):
+    client, engine, path, send = day
+    run = str(uuid4())
+    question = dict(prompt="When should lunch start?", kind="single", options=["Noon", "1 pm"])
+    asked = send(dict(tool="ask_user", args=question), run_id=run, message="Schedule lunch today")
+    assert asked["text_delta"]["ask_user"]["prompt"] == question["prompt"]
+    client.post(f"{path}/runs/{run}/ack").raise_for_status()
+    reply = send(READ, plan(CREATE), review=True, reply_to=run, message="Noon")
+    assert "planning_proposal" in reply and "tracking_result" not in reply
+    assert not snapshot(engine)["blocks"]
 
 
 def test_later_failure_does_not_commit_first_plan_action(day):

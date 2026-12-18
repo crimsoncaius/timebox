@@ -61,7 +61,7 @@ beforeEach(() => {
 })
 
 it('negotiates version 2 tracking and renders a card-only Task answer', async () => {
-  const capabilities = ['tracking_proposal_v1', 'tracking_proposal_v2', 'activity_cards_v1', 'plan_card_v1', 'answer_reset_v1', 'planning_proposal_v1', 'domain_proposals_v1']
+  const capabilities = ['questions_v1', 'tracking_proposal_v1', 'tracking_proposal_v2', 'activity_cards_v1', 'plan_card_v1', 'answer_reset_v1', 'planning_proposal_v1', 'domain_proposals_v1']
   const request = vi.fn(reply(['started'], ['task_card', taskCard], ['future_event', { note: 'extra' }], ['completed']))
   vi.stubGlobal('fetch', request)
   await view().send('What tasks can I plan?')
@@ -232,4 +232,19 @@ it('acknowledges an unseen voice turn and retires its review on cancellation', a
   expect(fetchVoid).toHaveBeenCalledWith(`/assistant/conversations/${ids.conversation}/runs/voice/ack`, { method: 'POST', body: '{}' })
   expect(screen.getByText('Dismissed.')).toBeVisible()
   expect(screen.queryByRole('button', { name: 'Confirm' })).toBeNull()
+})
+
+it('answers a structured question once and includes its run in the follow-up', async () => {
+  const ask_user = { prompt: 'Which workout?', kind: 'single', options: ['Run', 'Gym'], recommended: 'Gym' }
+  const request = vi.fn(reply(['started'], ['text_delta', { text: 'Got it.' }], ['completed']))
+    .mockImplementationOnce(reply(['started'], ['text_delta', { text: ask_user.prompt, ask_user }], ['completed']))
+  vi.stubGlobal('fetch', request)
+  const { user, send } = view()
+  await send('Move my workout')
+  await user.click(await screen.findByRole('button', { name: 'Gym (recommended)' }))
+  expect(await screen.findByText('Got it.')).toBeVisible()
+  expect(JSON.parse(String(request.mock.calls[1][1].body))).toMatchObject({
+    message: 'Gym', reply_to: JSON.parse(String(request.mock.calls[0][1].body)).run_id,
+  })
+  expect(screen.queryByRole('button', { name: 'Run' })).toBeNull()
 })

@@ -109,13 +109,10 @@ def check_saved(case, turn, before, after):
     )
 
 
-def matches_proposal(engine, turn, proposal, now):
+def expected_proposal(engine, turn, now):
     if turn.tool == "propose_planning_change":
         intent = assistant_changes.ProposePlanningChangeArgs.model_validate(turn.args).change
-        expected = assistant_changes.canonical(intent, now, ZONE)
-        with Session(engine) as db:
-            command = db.get(AssistantChange, proposal["proposal_id"]).command
-        return command == expected
+        return assistant_changes.canonical(intent, now, ZONE)
     context = dict(
         reporting_timezone=ZONE,
         tracking_boundary_v1=True,
@@ -126,7 +123,14 @@ def matches_proposal(engine, turn, proposal, now):
             result = tracking.propose(tracking.ProposeTrackingV2Args(**turn.args), now, context, db)
         else:
             result = tracking.propose_change(tracking.BoundaryChangeArgs(**turn.args), now, context, db)
-    expected = result["proposal"]
+    return result["proposal"]
+
+
+def matches_proposal(engine, turn, proposal, now):
+    expected = expected_proposal(engine, turn, now)
+    if turn.tool == "propose_planning_change":
+        with Session(engine) as db:
+            return db.get(AssistantChange, proposal["proposal_id"]).command == expected
     return all(proposal.get(key) == value for key, value in expected.items() if key != "proposal_id")
 
 

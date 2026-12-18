@@ -25,6 +25,7 @@ type SavedTrackingProposal = {
 }
 
 export type SavedAttempt = {
+  ask_user?: import('./AssistantQuestion').Question
   run_id: string
   question: string
   answer: string

@@ -37,6 +37,30 @@ older acknowledged exchanges contribute a rolling summary (see Conversation hist
 Android acknowledges the previous completed response before sending the next
 message. A lost acknowledgement can be repeated without regenerating an answer.
 
+## Answering agent questions
+
+The web and Android Internal Agent and Android Ambient specialists can ask one
+question per turn. A question may offer a single choice, several choices, a
+ranking, date, time or duration. Type a custom answer in the composer or use
+Android voice input. Skip asks the agent to continue where safe. Cancel request
+ends the request without invoking the model. A question never authorizes a change.
+
+Clients advertise `questions_v1` on each message. The standalone `ask_user` tool
+ends the run with a `text_delta` containing the prompt and an `ask_user` object
+(kind, prompt, options and optional recommended label). The transcript returns
+the same object for completed questions. Show controls only on the latest
+completed turn in an open, idle conversation. Acknowledge that run, then send
+the answer as a new message with `reply_to` set to its run ID and tracking mode
+`confirm`. Stale answers return 409. Ambient replies resume the specialist with
+the original screen, even after navigation. Check the saved transcript after
+reloading, then verify that a second answer to the same question is rejected.
+
+Both Android agents use the same question controls. Tap a single answer to
+send it immediately. For multiple answers, select the rows and tap **Send
+selection**. For a ranking, tap every row in priority order, then tap **Send
+ranking**. Tapping a ranked row again removes it and renumbers the remaining
+choices. The composer stays available for a custom answer.
+
 ## Ambient and Internal Agents
 
 Apply migrations through `053_day_action_undo` before updating Android. Downgrade

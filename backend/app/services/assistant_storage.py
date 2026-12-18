@@ -192,7 +192,7 @@ def answer_without_schedule(attempt):
     return answer
 
 
-def begin(key, run_id, question, model, owner=None, capabilities=None, *, screen=None, quick_request_id=None):
+def begin(key, run_id, question, model, owner=None, capabilities=None, *, screen=None, quick_request_id=None, reply_to=None):
     """Save the question; with an ``owner`` the attempt is a leased run that
     excludes any other live run of the conversation on every worker."""
     try:
@@ -201,6 +201,17 @@ def begin(key, run_id, question, model, owner=None, capabilities=None, *, screen
             row = db.get(AssistantConversation, key, with_for_update=True)
             if owner and (row is None or row.closed_at is not None or (row.surface == "ambient") != (screen is not None)):
                 raise HTTPException(409, "The conversation does not match this entry point.")
+            reply = None
+            if reply_to:
+                previous = db.scalar(select(AssistantAttempt).where(
+                    AssistantAttempt.conversation_id == key, AssistantAttempt.status == "completed"
+                ).order_by(AssistantAttempt.id.desc()).limit(1))
+                if (not previous or previous.run_id != reply_to or not previous.acknowledged
+                        or not (previous.context_inputs or {}).get("ask_user")):
+                    raise HTTPException(409, "This question is no longer current. Refresh the conversation.")
+                inputs = previous.context_inputs
+                reply = {**inputs["question_origin"], "question": inputs["ask_user"],
+                         "page": inputs.get("routing", {}).get("page")}
             if capabilities:
                 row.capabilities = list(dict.fromkeys([*row.capabilities, *capabilities]))
             db.add(AssistantAttempt(conversation_id=key, run_id=run_id, question=question, model=model, **lease))
@@ -211,6 +222,7 @@ def begin(key, run_id, question, model, owner=None, capabilities=None, *, screen
                 from app.services.assistant_task_operations import suspend_creations
                 suspend_creations(db, key)
             db.commit()
+            return reply
     except IntegrityError:
         raise HTTPException(409, "This response attempt already exists. Please retry as a new attempt.") from None
     except SQLAlchemyError:
