@@ -97,11 +97,11 @@ class TimeboxAppReadyToPlanTest {
     }
 
     @Test
-    fun shelfShortcutEditorCancelReturnsToDay() {
+    fun shelfShortcutEditorBackReturnsToDay() {
         setAppContent(ControllableTimeboxApi())
         compose.onNodeWithContentDescription("Open navigation shelf").performClick()
         compose.onNodeWithText("Edit shortcuts").performScrollTo().performClick()
-        compose.onNodeWithText("Cancel").performClick()
+        compose.onNodeWithContentDescription("Back").performClick()
         compose.onNodeWithTag("day-pager").assertIsDisplayed()
         compose.onNodeWithTag("shortcut-strip").assertIsDisplayed()
     }
