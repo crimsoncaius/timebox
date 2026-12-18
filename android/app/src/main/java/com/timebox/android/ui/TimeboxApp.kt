@@ -8,6 +8,7 @@ import com.timebox.android.ui.components.LocalNavigationBlockers
 import com.timebox.android.ui.components.LocalNavigationDockInset
 import com.timebox.android.ui.components.NavigationDock
 import com.timebox.android.ui.components.NavigationShortcutEditor
+import com.timebox.android.ui.components.ShortcutChanges
 import com.timebox.android.ui.components.navigationShortcutRoutes
 import com.timebox.android.ui.components.navigationDestinations
 import androidx.compose.foundation.background
@@ -473,7 +474,14 @@ fun TimeboxApp(
     val navigationBlockers = remember { mutableStateOf(0) }
     var shelfOpen by remember { mutableStateOf(false) }
     var shortcutEditorOpen by rememberSaveable { mutableStateOf(false) }
-    val shortcuts by remember(repository) { repository.navigationShortcuts.map(::navigationShortcutRoutes) }.collectAsState(initial = null)
+    val shortcutScope = rememberCoroutineScope()
+    val shortcutChanges = remember(repository) {
+        ShortcutChanges(shortcutScope, repository::setNavigationShortcuts) {
+            android.widget.Toast.makeText(context, "Couldn't update shortcuts. Try again.", android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
+    val savedShortcuts by remember(repository) { repository.navigationShortcuts.map(::navigationShortcutRoutes) }.collectAsState(initial = null)
+    val shortcuts = shortcutChanges.pending ?: savedShortcuts
     var navigationHeight by remember { mutableStateOf(0.dp) }
     val density = LocalDensity.current
     var shortcutSlide by remember { mutableStateOf<ShortcutSlide?>(null) }
@@ -964,10 +972,8 @@ fun TimeboxApp(
 
         if (focused) FocusMode(onTaskChanged = { dayViewModel.refreshAfterTaskCompletion(); battlePlanViewModel.refreshAfterTaskCompletion() })
         if (shortcutEditorOpen && !focused) shortcuts?.let { pins ->
-            NavigationShortcutEditor(pins, onCancel = { shortcutEditorOpen = false }, onSave = { updated ->
-                repository.setNavigationShortcuts(updated)
-                shortcutEditorOpen = false
-            })
+            NavigationShortcutEditor(pins, onBack = { shortcutEditorOpen = false },
+                onChange = shortcutChanges::update, reducedMotion = reducedMotion)
         }
 
     }

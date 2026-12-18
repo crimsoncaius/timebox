@@ -1,7 +1,7 @@
 package com.timebox.android.ui.components
 
 import android.content.Context
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.*
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
 import androidx.compose.ui.Modifier
@@ -115,49 +115,64 @@ class NavigationShortcutsTest {
         } finally { preferences.setNavigationShortcuts(navigationShortcutRoutes(before)) }
     }
 
-    @Test fun editorAllowsMoreThanThreeRestoresDraftAndSavesOrder() {
-        var saved: List<String>? = null
+    @Composable
+    private fun TestEditor(
+        initial: List<String> = navigationShortcutRoutes(null),
+        onBack: () -> Unit = {},
+        onChange: (List<String>) -> Unit,
+    ) {
+        var shortcuts by remember { mutableStateOf(initial) }
+        NavigationShortcutEditor(shortcuts, onBack, { shortcuts = it; onChange(it) })
+    }
+
+    @Test fun editorAppliesMoreThanThreeAndRestoresOrder() {
+        var saved = navigationShortcutRoutes(null)
         val restoration = StateRestorationTester(compose)
         restoration.setContent { TimeboxTheme {
-            NavigationShortcutEditor(navigationShortcutRoutes(null), {}, { saved = it })
+            TestEditor(saved) { saved = it }
         } }
         compose.onNode(hasText("Habits") and isToggleable()).performScrollTo().performClick()
         compose.onNode(hasText("Trends") and isToggleable()).performScrollTo().performClick()
         compose.onNodeWithTag("edit-shortcut-${AppRoutes.Habits}").fetchSemanticsNode().config[SemanticsActions.CustomActions]
             .first { it.label == "Move left" }.let { action -> compose.runOnIdle { assertTrue(action.action()) } }
         restoration.emulateSavedInstanceStateRestore()
-        compose.onNodeWithText("Save").performClick()
+        compose.onNodeWithText("4 selected").assertIsDisplayed()
         compose.runOnIdle { assertEquals(listOf(AppRoutes.DayPattern, AppRoutes.Habits, AppRoutes.BattlePlan, AppRoutes.Trends), saved) }
     }
 
-    @Test fun cancelAndSystemBackNeverCommitEdits() {
-        var cancelled = 0
-        var saved = false
-        compose.setContent { TimeboxTheme {
-            NavigationShortcutEditor(navigationShortcutRoutes(null), { cancelled++ }, { saved = true })
-        } }
-        compose.onNodeWithContentDescription("Remove Day").performClick()
-        compose.onNodeWithText("Cancel").performClick()
-        androidx.test.espresso.Espresso.pressBack()
-        compose.runOnIdle { assertEquals(2, cancelled); assertFalse(saved) }
-    }
-
-    @Test fun saveFailureKeepsEmptyDraftAndAllowsRetry() {
-        var attempts = 0
+    @Test fun bothBackActionsKeepImmediateEdits() {
+        var exits = 0
         var saved: List<String>? = null
         compose.setContent { TimeboxTheme {
-            NavigationShortcutEditor(navigationShortcutRoutes(null), {}, {
-                if (++attempts == 1) throw IOException("disk unavailable")
-                saved = it
-            })
+            TestEditor(onBack = { exits++ }) { saved = it }
+        } }
+        compose.onNodeWithText("Cancel").assertDoesNotExist()
+        compose.onNodeWithText("Save").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Remove Day").performClick()
+        compose.runOnIdle { assertEquals(listOf(AppRoutes.BattlePlan), saved) }
+        compose.onNodeWithContentDescription("Back").performClick()
+        androidx.test.espresso.Espresso.pressBack()
+        compose.runOnIdle { assertEquals(2, exits); assertEquals(listOf(AppRoutes.BattlePlan), saved) }
+    }
+
+    @Test fun failedEditRestoresSavedOrderAndCanBeRetried() {
+        var failures = 0
+        compose.setContent { TimeboxTheme {
+            val scope = rememberCoroutineScope()
+            var saved by remember { mutableStateOf(navigationShortcutRoutes(null)) }
+            val changes = remember {
+                ShortcutChanges(scope, {
+                    if (failures == 0) throw IOException("disk unavailable")
+                    saved = it
+                }, { failures++ })
+            }
+            NavigationShortcutEditor(changes.pending ?: saved, {}, changes::update)
         } }
         compose.onNodeWithContentDescription("Remove Day").performClick()
-        compose.onNodeWithContentDescription("Remove Battle Plan").performClick()
-        compose.onNodeWithText("Save").performClick()
-        compose.onNodeWithText("Couldn't save shortcuts. Try again.").assertIsDisplayed()
-        compose.onNodeWithText("0 selected").assertIsDisplayed()
-        compose.onNodeWithText("Save").performClick()
-        compose.runOnIdle { assertEquals(emptyList<String>(), saved) }
+        compose.waitUntil { failures == 1 }
+        compose.onNodeWithText("2 selected").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Remove Day").performClick()
+        compose.onNodeWithText("1 selected").assertIsDisplayed()
     }
 
     @Test fun emptyDockIsHidden() {
@@ -172,20 +187,19 @@ class NavigationShortcutsTest {
     @Test fun editorMovesShortcutLaterAndSavesOrder() {
         var saved: List<String>? = null
         compose.setContent { TimeboxTheme {
-            NavigationShortcutEditor(navigationShortcutRoutes(null), {}, { saved = it })
+            TestEditor { saved = it }
         } }
         compose.onNodeWithTag("edit-shortcut-${AppRoutes.BattlePlan}").fetchSemanticsNode().config[SemanticsActions.CustomActions]
             .let { assertFalse(it.any { action -> action.label == "Move right" }) }
         compose.onNodeWithTag("edit-shortcut-${AppRoutes.DayPattern}").fetchSemanticsNode().config[SemanticsActions.CustomActions]
             .first { it.label == "Move right" }.let { action -> compose.runOnIdle { assertTrue(action.action()) } }
-        compose.onNodeWithText("Save").performClick()
         compose.runOnIdle { assertEquals(listOf(AppRoutes.BattlePlan, AppRoutes.DayPattern), saved) }
     }
 
-    @Test fun draggingReordersAndMinusRemovesWithoutSavingUntilSave() {
+    @Test fun draggingAndMinusApplyImmediately() {
         var saved: List<String>? = null
         compose.setContent { TimeboxTheme {
-            NavigationShortcutEditor(navigationShortcutRoutes(null), {}, { saved = it })
+            TestEditor { saved = it }
         } }
         compose.onNodeWithText("Your shortcuts").assertDoesNotExist()
         val day = compose.onNodeWithTag("edit-shortcut-${AppRoutes.DayPattern}")
@@ -198,12 +212,11 @@ class NavigationShortcutsTest {
         }
         compose.onNodeWithTag("edit-shortcut-${AppRoutes.DayPattern}")
             .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "2 of 2"))
-        compose.runOnIdle { assertNull(saved) }
+        compose.runOnIdle { assertEquals(listOf(AppRoutes.BattlePlan, AppRoutes.DayPattern), saved) }
         compose.onNodeWithContentDescription("Remove Battle Plan").performClick()
         compose.onNode(hasText("Battle Plan") and isToggleable()).assertIsOff()
         compose.onNodeWithContentDescription("Remove Day").performClick()
         compose.onNodeWithText("No shortcuts selected").assertIsDisplayed()
-        compose.onNodeWithText("Save").performClick()
         compose.runOnIdle { assertEquals(emptyList<String>(), saved) }
     }
 
@@ -211,7 +224,7 @@ class NavigationShortcutsTest {
         val routes = navigationDestinations.take(7).map { it.route }
         var saved: List<String>? = null
         compose.setContent { TimeboxTheme {
-            NavigationShortcutEditor(routes, {}, { saved = it })
+            TestEditor(routes) { saved = it }
         } }
         val strip = compose.onNodeWithTag("editable-shortcut-strip")
         val first = compose.onNodeWithTag("edit-shortcut-${routes.first()}")
@@ -237,7 +250,6 @@ class NavigationShortcutsTest {
         strip.performTouchInput { up() }
         compose.mainClock.autoAdvance = true
         first.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "1 of 7"))
-        compose.onNodeWithText("Save").performClick()
         compose.runOnIdle { assertEquals(routes, saved) }
     }
 

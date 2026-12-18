@@ -19,8 +19,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.listSaver
-import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
@@ -39,6 +38,7 @@ import androidx.compose.ui.zIndex
 import com.timebox.android.ui.AppRoutes
 import com.timebox.android.ui.theme.TimeboxTheme
 import java.io.IOException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 import kotlin.math.abs
@@ -134,7 +134,7 @@ private fun ShortcutDockItem(destination: NavigationDestination, current: Boolea
 }
 
 @Composable
-private fun EditableShortcutBar(shortcuts: List<String>, enabled: Boolean, onChange: (List<String>) -> Unit) {
+private fun EditableShortcutBar(shortcuts: List<String>, onChange: (List<String>) -> Unit) {
     val colors = TimeboxTheme.colors
     val scroll = rememberScrollState()
     val latestShortcuts by rememberUpdatedState(shortcuts)
@@ -164,8 +164,7 @@ private fun EditableShortcutBar(shortcuts: List<String>, enabled: Boolean, onCha
             }
         }
         // Keep scrolling even while the finger is held still at either edge.
-        LaunchedEffect(dragged, enabled) {
-            if (!enabled) dragged = null
+        LaunchedEffect(dragged) {
             if (dragged != null) {
                 var previousFrame = withFrameNanos { it }
                 while (dragged != null) {
@@ -191,8 +190,8 @@ private fun EditableShortcutBar(shortcuts: List<String>, enabled: Boolean, onCha
                 Text("No shortcuts selected", Modifier.fillMaxWidth().padding(vertical = 28.dp),
                     textAlign = TextAlign.Center, style = TimeboxTheme.type.bodySmall, color = colors.onVariant)
             } else {
-                Box(Modifier.pointerInput(enabled, itemWidth) {
-                    if (enabled) detectDragGesturesAfterLongPress(
+                Box(Modifier.pointerInput(itemWidth) {
+                    detectDragGesturesAfterLongPress(
                         onDragStart = { position ->
                             val index = ((position.x + scroll.value) / itemWidth).toInt()
                             latestShortcuts.getOrNull(index)?.let {
@@ -227,13 +226,13 @@ private fun EditableShortcutBar(shortcuts: List<String>, enabled: Boolean, onCha
                                     .semantics(mergeDescendants = true) {
                                         contentDescription = destination.label
                                         stateDescription = "${index + 1} of ${shortcuts.size}"
-                                        customActions = if (!enabled) emptyList() else buildList {
+                                        customActions = buildList {
                                             if (index > 0) add(CustomAccessibilityAction("Move left") { move(route, index - 1); true })
                                             if (index < shortcuts.lastIndex) add(CustomAccessibilityAction("Move right") { move(route, index + 1); true })
                                             add(CustomAccessibilityAction("Remove") { change(latestShortcuts - route); true })
                                         }
                                     }, horizontalAlignment = Alignment.CenterHorizontally) {
-                                    IconButton(enabled = enabled, onClick = { onChange(shortcuts - route) },
+                                    IconButton(onClick = { onChange(shortcuts - route) },
                                         modifier = Modifier.size(48.dp)) {
                                         Icon(Icons.Outlined.RemoveCircleOutline, "Remove ${destination.label}",
                                             Modifier.size(20.dp), tint = colors.onVariant)
@@ -252,38 +251,71 @@ private fun EditableShortcutBar(shortcuts: List<String>, enabled: Boolean, onCha
     }
 }
 
-@Composable
-internal fun NavigationShortcutEditor(initialShortcuts: List<String>, onCancel: () -> Unit, onSave: suspend (List<String>) -> Unit) {
-    val colors = TimeboxTheme.colors
-    var draft by rememberSaveable(stateSaver = listSaver<List<String>, String>(save = { it }, restore = { it })) {
-        mutableStateOf(navigationShortcutRoutes(initialShortcuts))
-    }
-    var saving by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-    val scope = rememberCoroutineScope()
-    BackHandler { if (!saving) onCancel() }
-    Column(Modifier.fillMaxSize().background(colors.bg).pointerInput(Unit) { detectTapGestures { } }.statusBarsPadding().navigationBarsPadding()
-        .semantics { paneTitle = "Edit shortcuts" }) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            TextButton(enabled = !saving, onClick = onCancel) { Text("Cancel") }
-            Spacer(Modifier.weight(1f))
-            TextButton(enabled = !saving, onClick = {
-                saving = true
-                error = null
-                scope.launch {
-                    try { onSave(draft) }
-                    catch (_: IOException) { error = "Couldn't save shortcuts. Try again." }
-                    finally { saving = false }
+// Keep writes alive across editor dismissal. Only the newest full order needs to follow an in-flight write.
+internal class ShortcutChanges(
+    private val scope: CoroutineScope,
+    private val persist: suspend (List<String>) -> Unit,
+    private val onFailure: () -> Unit,
+) {
+    var pending by mutableStateOf<List<String>?>(null)
+        private set
+
+    fun update(routes: List<String>) {
+        val writing = pending != null
+        pending = routes
+        if (writing) return
+        scope.launch {
+            while (true) {
+                val order = pending ?: break
+                try {
+                    persist(order)
+                } catch (_: IOException) {
+                    if (pending == order) onFailure()
                 }
-            }) { Text(if (saving) "Saving..." else "Save") }
+                if (pending == order) pending = null
+            }
         }
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
-            Text("Edit shortcuts", style = TimeboxTheme.type.display, color = colors.on,
-                modifier = Modifier.padding(top = 16.dp).semantics { heading() })
+    }
+}
+
+@Composable
+internal fun NavigationShortcutEditor(
+    shortcuts: List<String>,
+    onBack: () -> Unit,
+    onChange: (List<String>) -> Unit,
+    reducedMotion: Boolean = false,
+) {
+    val colors = TimeboxTheme.colors
+    val scroll = rememberScrollState()
+    val collapseDistance = with(LocalDensity.current) { 56.dp.toPx() }
+    val collapsed by remember(scroll, collapseDistance) {
+        derivedStateOf { scroll.value >= collapseDistance * .45f }
+    }
+    BackHandler(onBack = onBack)
+    Column(Modifier.fillMaxSize().background(colors.bg).pointerInput(Unit) { detectTapGestures { } }.statusBarsPadding().navigationBarsPadding()
+        .semantics { paneTitle = "Shortcuts" }) {
+        Box(Modifier.fillMaxWidth().padding(horizontal = 8.dp), contentAlignment = Alignment.CenterStart) {
+            IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back", tint = colors.on) }
+            if (collapsed) {
+                Text("Shortcuts", Modifier.align(Alignment.Center).graphicsLayer {
+                    if (!reducedMotion) {
+                        val progress = (scroll.value / collapseDistance).coerceAtMost(1f)
+                        alpha = (progress - .45f) / .55f
+                        translationY = (1f - progress) * 18.dp.toPx()
+                    }
+                }.semantics { heading() }, style = TimeboxTheme.type.sectionTitle, color = colors.on)
+            }
+        }
+        Column(Modifier.weight(1f).verticalScroll(scroll).padding(horizontal = 20.dp)) {
+            Text("Shortcuts", style = TimeboxTheme.type.display, color = colors.on,
+                modifier = Modifier.padding(top = 16.dp).graphicsLayer {
+                    val progress = (scroll.value / collapseDistance).coerceAtMost(.5f)
+                    alpha = if (reducedMotion) { if (collapsed) 0f else 1f } else 1f - progress * 2
+                    scaleX = if (reducedMotion) 1f else 1f - .4f * progress
+                    scaleY = scaleX
+                }.then(if (collapsed) Modifier.clearAndSetSemantics {} else Modifier.semantics { heading() }))
             Text("This device",
                 style = TimeboxTheme.type.body, color = colors.onVariant, modifier = Modifier.padding(top = 8.dp, bottom = 20.dp))
-            error?.let { Text(it, color = colors.error, style = TimeboxTheme.type.body,
-                modifier = Modifier.padding(bottom = 16.dp).semantics { liveRegion = LiveRegionMode.Polite }) }
             Text("Choose screens", style = TimeboxTheme.type.sectionTitle, color = colors.on,
                 modifier = Modifier.padding(bottom = 4.dp).semantics { heading() })
             navigationDestinations.groupBy { it.group }.forEach { (group, destinations) ->
@@ -292,17 +324,16 @@ internal fun NavigationShortcutEditor(initialShortcuts: List<String>, onCancel: 
                 Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(colors.low).padding(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     destinations.forEach { destination ->
-                        val chosen = destination.route in draft
-                        val enabled = !saving
+                        val chosen = destination.route in shortcuts
                         Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).clip(RoundedCornerShape(12.dp))
                             .background(if (chosen) colors.high else Color.Transparent)
-                            .toggleable(value = chosen, role = Role.Checkbox, enabled = enabled) {
-                                draft = if (chosen) draft - destination.route else draft + destination.route
+                            .toggleable(value = chosen, role = Role.Checkbox) {
+                                onChange(if (chosen) shortcuts - destination.route else shortcuts + destination.route)
                             }.padding(start = 12.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(destination.icon, null, Modifier.size(20.dp), tint = if (enabled) colors.onVariant else colors.disabledContent)
+                            Icon(destination.icon, null, Modifier.size(20.dp), tint = colors.onVariant)
                             Text(destination.label, Modifier.weight(1f).padding(start = 12.dp), style = TimeboxTheme.type.body,
-                                color = if (enabled) colors.on else colors.disabledContent)
-                            Checkbox(checked = chosen, enabled = enabled, onCheckedChange = null)
+                                color = colors.on)
+                            Checkbox(checked = chosen, onCheckedChange = null)
                         }
                     }
                 }
@@ -312,9 +343,9 @@ internal fun NavigationShortcutEditor(initialShortcuts: List<String>, onCancel: 
         Hairline()
         Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp)) {
             Text("Your shortcut bar", Modifier.weight(1f), style = TimeboxTheme.type.bodySmall, color = colors.onVariant)
-            Text("${draft.size} selected", style = TimeboxTheme.type.bodySmall, color = colors.onVariant,
+            Text("${shortcuts.size} selected", style = TimeboxTheme.type.bodySmall, color = colors.onVariant,
                 modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
         }
-        EditableShortcutBar(draft, enabled = !saving) { draft = it }
+        EditableShortcutBar(shortcuts, onChange)
     }
 }
