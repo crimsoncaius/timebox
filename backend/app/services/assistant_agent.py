@@ -21,6 +21,7 @@ from app.services import (
     assistant_detail_reads,
     assistant_domain_tools,
     assistant_proposal_policy,
+    assistant_questions,
     assistant_series_changes,
     assistant_task_operations,
     assistant_tracking_v2,
@@ -370,6 +371,11 @@ def build_agent(model=None, tracking=None, *, presentation_prompt=None, fallback
                "Only a Tracking Proposal and a task change proposal may share a response; any other proposal stands alone. "
                "Read failures do not invalidate other results. Retry only when useful and rounds remain; "
                "explain incomplete coverage and never invent missing evidence.")
+    if context and context.get("questions_v1"):
+        tools["ask_user"] = assistant_questions.ask_user
+        prompt += assistant_questions.PROMPT
+        prompt += ("Keep Ambient questions brief and specific to the current request." if specialist else
+                   " During requested planning or reviews, ask about priorities, constraints, goals or reflection when useful.")
     models = [model, *fallbacks]
 
     def bound(selected=None, **kwargs):
@@ -388,6 +394,7 @@ def build_agent(model=None, tracking=None, *, presentation_prompt=None, fallback
         # Issue #299: at most one corrective call after an unbacked proposal claim.
         corrections: int
         correction: dict | None
+        waiting: bool
 
     def available(state):
         allowed = assistant_proposal_policy.available(tools, state)
@@ -447,7 +454,15 @@ def build_agent(model=None, tracking=None, *, presentation_prompt=None, fallback
     async def use_tool(state):
         calls = state["messages"][-1].tool_calls
         allowed = available(state)
-        if assistant_proposal_policy.rejected(calls, allowed):
+        if len(calls) == 1 and calls[0]["name"] == "ask_user" and "ask_user" in allowed:
+            try:
+                question = assistant_questions.Question.model_validate(calls[0]["args"])
+            except ValueError:
+                results = [await read_error(calls[0], "Invalid question. Use distinct options and a valid recommendation.")]
+            else:
+                await adispatch_custom_event("ask_user", question.model_dump(mode="json"))
+                return {"waiting": True}
+        elif any(call["name"] == "ask_user" for call in calls) or assistant_proposal_policy.rejected(calls, allowed):
             results = [await read_error(call, "Batch not executed. Use only available read tools together, "
                 "or request proposals alone, at most one per kind. Respect the remaining read rounds.") for call in calls]
         elif assistant_proposal_policy.is_proposal(calls[0]["name"]):
@@ -477,7 +492,7 @@ def build_agent(model=None, tracking=None, *, presentation_prompt=None, fallback
     graph.add_edge(START, "respond")
     graph.add_conditional_edges("respond", lambda state: "use_tool" if getattr(state["messages"][-1], "tool_calls", None)
                                 else "respond" if state.get("correction") else END)
-    graph.add_conditional_edges("use_tool", lambda state: "respond" if available(state)
+    graph.add_conditional_edges("use_tool", lambda state: END if state.get("waiting") else "respond" if available(state)
                                and state.get("model_calls", 0) < MAX_MODEL_CALLS - 1 else "finish")
     graph.add_conditional_edges("finish", lambda state: "finish" if state.get("correction") else END)
     return graph.compile()
@@ -612,7 +627,10 @@ async def translate_events(events, snapshots=None, *, live=False, card_request=F
 
     async for event in events:
         kind = event["event"]
-        if kind == "on_custom_event" and event.get("name") == "read_error":
+        if kind == "on_custom_event" and event.get("name") == "ask_user":
+            question = event["data"]
+            held = [("text_delta", {"text": question["prompt"], "ask_user": question})]
+        elif kind == "on_custom_event" and event.get("name") == "read_error":
             for item in release(order.add(event["data"].get("tool_call_id"), [("read_error", event["data"])])):
                 yield item
         elif kind == "on_custom_event" and event.get("name") == "answer_rejected":

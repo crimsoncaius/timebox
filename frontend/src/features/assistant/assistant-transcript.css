@@ -404,3 +404,33 @@
 
 .assistant-answer pre { padding: 12px; }
 .assistant-answer :not(pre) > code { padding: 2px 4px; }
+
+.assistant-options,
+.assistant-options :is(form, label, div) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.assistant-options :is(div, span, form) { width: 100%; }
+
+.assistant-options :is(button, input) {
+  min-height: 40px;
+  padding: 6px 12px;
+  border: 1px solid var(--color-outline-variant);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  color: inherit;
+  font: inherit;
+  overflow-wrap: anywhere;
+}
+
+.assistant-options button[aria-pressed=true] {
+  background: var(--color-primary);
+  color: var(--color-on-primary);
+}
+
+.assistant-options div button { background: transparent; border-color: transparent; }
+.assistant-options button:disabled { opacity: .5; }
+.assistant-options button:enabled:hover { border-color: currentColor; }

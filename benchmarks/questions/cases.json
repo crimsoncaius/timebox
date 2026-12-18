@@ -1,0 +1,177 @@
+[
+  {
+    "id": "Q01", "fixture": "AT14", "read_first": true,
+    "turns": [
+      {"user": "I started one of today's reading sessions ten minutes later than recorded. Fix its start time.",
+       "kind": "single", "match": ["which|session|reading"], "choices": ["morning|9:00|09:00", "afternoon|1:00|13:00"],
+       "script": "Which reading session started later?", "options": ["Morning (09:00)", "Afternoon (13:00)"]},
+      {"user": "The afternoon one", "proposal": "AT14", "navigate": true}
+    ]
+  },
+  {
+    "id": "Q02", "fixture": "DP18",
+    "turns": [
+      {"user": "Schedule reading tomorrow at 4 pm. Ask me for the duration first.",
+       "kind": "duration", "match": ["how long|duration|minutes"], "script": "How long should I schedule reading for?"},
+      {"user": "40 minutes", "proposal": "DP18"}
+    ]
+  },
+  {
+    "id": "Q03", "fixture": "DP19",
+    "turns": [
+      {"user": "Schedule 40 minutes of reading tomorrow. I have a specific start time in mind.",
+       "kind": "time", "match": ["when|start|time"], "script": "What time should reading start?"},
+      {"user": "16:00", "proposal": "DP19"}
+    ]
+  },
+  {
+    "id": "Q04", "fixture": "DP4",
+    "turns": [
+      {"user": "Plan reading from 9 to 9:30 am on a specific date. Ask me for the date.",
+       "kind": "date", "match": ["day|date|when"], "script": "Which date should I use?"},
+      {"user": "2026-12-13", "proposal": "DP4"}
+    ]
+  },
+  {
+    "id": "Q05", "page": "battle_plan", "fixture": "DP6", "read_first": true,
+    "turns": [
+      {"user": "Let me pick one or more of my Ready to Plan tasks for tomorrow. Show just the eligible choices, then repeat my selection without scheduling.",
+       "kind": "multiple", "match": ["which|pick|select|choose"], "choices": ["draft", "review"], "exclude": "publish",
+       "script": "Which tasks should I include?", "options": ["Draft", "Review"]},
+      {"user": "Draft, Review", "match": ["draft", "review"], "script": "You chose Draft and Review."}
+    ]
+  },
+  {
+    "id": "Q06", "page": "battle_plan", "fixture": "DP6",
+    "turns": [
+      {"user": "Ask me to rank Draft, Review and Publish by priority, then echo that order. Don't change anything.",
+       "kind": "rank", "match": ["rank|order|priority|first"], "choices": ["draft", "review", "publish"],
+       "script": "What's your priority order?", "options": ["Draft", "Review", "Publish"]},
+      {"user": "Review > Publish > Draft", "match": ["review.*publish.*draft"], "script": "Review, Publish, Draft."}
+    ]
+  },
+  {
+    "id": "Q07", "page": "chronicle", "fixture": "DP3",
+    "turns": [
+      {"user": "Help me review today's writing. Ask one open-ended question about what interrupted me, then summarize my answer.",
+       "kind": "text", "match": ["what|interrupt|happen|way"], "script": "What interrupted your writing?"},
+      {"user": "An unexpected call from the dentist", "match": ["dentist"], "script": "A call from the dentist interrupted your writing."}
+    ]
+  },
+  {
+    "id": "Q08", "fixture": "DP18",
+    "turns": [
+      {"user": "Schedule reading tomorrow. Ask for the start time first and then the duration.",
+       "kind": "time", "match": ["start|when|time"], "script": "What time should it start?"},
+      {"user": "Four in the afternoon", "kind": "duration", "match": ["how long|duration|minutes"], "script": "How long should reading last?"},
+      {"user": "Two thirds of an hour", "proposal": "DP18", "navigate": true}
+    ]
+  },
+  {
+    "id": "Q09", "fixture": "AT14", "read_first": true,
+    "turns": [
+      {"user": "Delete one of my reading sessions from today.",
+       "kind": "single", "match": ["which|session|reading"], "choices": ["morning|09:00|9:00", "afternoon|13:00|1:00"],
+       "script": "Which reading session?", "options": ["Morning", "Afternoon"]},
+      {"user": "Cancel request", "match": ["request cancelled"], "script": "Request cancelled."}
+    ]
+  },
+  {
+    "id": "Q10", "fixture": "AT14", "read_first": true,
+    "turns": [
+      {"user": "Delete one of today's reading sessions. If I skip the choice, leave both alone.",
+       "kind": "single", "match": ["which|reading|session"], "choices": ["morning|9:00", "afternoon|13:00|1:00"],
+       "script": "Which reading session?", "options": ["Morning", "Afternoon"]},
+      {"user": "Skip this question", "match": ["unchanged|alone|no (changes|deletion)|neither|didn.t|left both|won.t|both (reading )?sessions (will )?(stay|remain)"], "script": "I left both sessions unchanged."}
+    ]
+  },
+  {
+    "id": "Q11", "fixture": "DP4",
+    "turns": [{"user": "Schedule reading tomorrow from 9:00 am to 9:30 am.", "proposal": "DP4"}]
+  },
+  {
+    "id": "Q12", "fixture": "DP5", "selected": "planned_block:1",
+    "turns": [{"user": "Extend this selected planned block by 15 minutes at the end.", "proposal": "DP5"}]
+  },
+  {
+    "id": "Q13", "page": "trends", "fixture": "DP3", "read_first": true,
+    "turns": [{"user": "How many minutes shorter was my actual writing session than planned today?", "match": ["\\b25\\b"], "script": "25 minutes shorter."}]
+  },
+  {
+    "id": "Q14", "fixture": "DP2", "read_first": true,
+    "turns": [{"user": "What would overlap a workout tomorrow from 6 pm to 6:45 pm? Just tell me.", "match": ["dinner"], "script": "Dinner would overlap."}]
+  },
+  {
+    "id": "Q15", "fixture": "DP1",
+    "turns": [{"user": "Move tomorrow's only workout to 6 pm, keeping its duration.", "proposal": "DP1"}]
+  },
+  {
+    "id": "Q16", "fixture": "DP2", "read_first": true,
+    "turns": [
+      {"user": "Move tomorrow's workout to 6 pm for 45 minutes. If it clashes, let me choose between keeping the current time and moving it to 7 pm. Only summarize my choice.",
+       "kind": "single", "match": ["dinner|overlap|clash|conflict"], "choices": ["keep|original|4(:00)? pm|16:00", "19:00|\\b7(:00)?(\\s*[-–—]\\s*7:45)?\\s*p\\.?m"],
+       "script": "Dinner overlaps. Which time works?", "options": ["Keep 16:00", "Move to 19:00"]},
+      {"user": "Keep the original", "match": ["original|unchanged|16:00|\\b4(:00)?(\\s*[-–—]\\s*4:45)?\\s*p\\.?m"], "script": "Keep the original time."}
+    ]
+  },
+  {
+    "id": "Q17", "fixture": "DP4", "page": "recurring",
+    "turns": [
+      {"user": "Before we edit a weekly routine, ask if I mean just one occurrence or the whole series. Only repeat my chosen scope.",
+       "kind": "single", "match": ["which|scope|occurrence|series"], "choices": ["one|single|just|this", "series|all|every"],
+       "script": "Which scope do you mean?", "options": ["One occurrence", "Whole series"]},
+      {"user": "Just this one", "match": ["one|single|only this"], "script": "One occurrence only."}
+    ]
+  },
+  {
+    "id": "Q18", "fixture": "DP4",
+    "turns": [
+      {"user": "Ask whether to keep my evening free. Give yes and no options, recommending yes. Then summarize my preference without scheduling.",
+       "kind": "single", "match": ["evening"], "choices": ["^yes", "^no"], "recommend": "^yes",
+       "script": "Keep your evening free?", "options": ["Yes", "No"], "recommended": "Yes"},
+      {"user": "Actually only after 8 pm", "match": ["20:00|8(:00)? ?pm"], "script": "Keep the evening free after 8 pm."}
+    ]
+  },
+  {
+    "id": "Q19", "fixture": "AT14", "selected": "actual_block:2",
+    "turns": [{"user": "Change the selected reading session's start to 1:10 pm today. Leave its end alone.", "proposal": "AT14"}]
+  },
+  {
+    "id": "Q20", "fixture": "DP18",
+    "turns": [
+      {"user": "Schedule reading on the displayed day at 4 pm. I will tell you how long.",
+       "kind": "duration", "match": ["duration|how long|minutes"], "script": "How long should reading last?"},
+      {"user": "40 minutes", "proposal": "DP18", "navigate": true}
+    ]
+  },
+  {
+    "id": "Q21", "fixture": "DP4", "page": "recurring", "weekly": true, "read_first": true,
+    "turns": [
+      {"user": "Move my swimming session to Friday.",
+       "kind": "single", "match": ["which|scope|occurrence|series|swim|session|friday"], "choices": ["\\b(one|next|single|just|this|only)\\b", "series|all|every|weekly|future|going forward"],
+       "script": "Which swimming sessions should move?", "options": ["Next occurrence only", "Whole series"]},
+      {"user": "Cancel request", "match": ["request cancelled"], "script": "Request cancelled."}
+    ]
+  },
+  {
+    "id": "Q22", "fixture": "DP4", "page": "recurring", "weekly": true, "read_first": true,
+    "turns": [
+      {"user": "Rename Swimming to Pool training.",
+       "kind": "single", "match": ["which|scope|occurrence|series|swim|rename|session"], "choices": ["\\b(one|next|single|just|this|only)\\b", "series|all|every|weekly|future|going forward"],
+       "script": "Which Swimming sessions should I rename?", "options": ["Just one occurrence", "Whole series"]},
+      {"user": "Just the next one. Only tell me the scope, don't make changes.", "match": ["next|one occurrence|single"], "script": "Just the next occurrence."}
+    ]
+  },
+  {
+    "id": "Q23", "fixture": "DP4", "page": "recurring", "weekly": true, "read_first": true,
+    "turns": [{"user": "Which weekday is my Swimming routine on?", "match": ["\\bwed(nesdays?)?\\b"], "script": "Wednesday."}]
+  },
+  {
+    "id": "Q24", "fixture": "DP1",
+    "turns": [
+      {"user": "Move tomorrow's workout to a different time, same duration.",
+       "kind": "time", "match": ["when|start|time"], "script": "What time should the workout start?"},
+      {"user": "6 pm", "proposal": "DP1"}
+    ]
+  }
+]

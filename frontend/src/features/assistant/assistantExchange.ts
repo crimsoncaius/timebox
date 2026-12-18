@@ -8,6 +8,8 @@ export type Exchange = {
   run: string
   question: string
   answer: string
+  askUser?: import('./AssistantQuestion').Question
+  replyTo?: string
   cards: AssistantCard[]
   cardRevision?: number
   status: 'running' | 'complete' | 'stopped' | 'interrupted'
@@ -21,6 +23,7 @@ export type Exchange = {
 export function applyAssistantEvent(exchange: Exchange, kind: string, data: Record<string, unknown>, conversation: string, tasks: TaskProposalStore): Exchange {
   switch (kind) {
     case 'text_delta':
+      if (data.ask_user && typeof data.text === 'string') return { ...exchange, answer: data.text, askUser: data.ask_user as Exchange['askUser'] }
       return typeof data.text === 'string' ? { ...exchange, answer: exchange.answer + data.text } : exchange
     case 'answer_reset':
       return { ...exchange, answer: '', cards: [], cardRevision: (exchange.cardRevision ?? 0) + 1 }
