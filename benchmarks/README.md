@@ -6,6 +6,7 @@ Start here to choose a suite. The runners stay beside their runtime dependencies
 
 | Question | Cases and instructions | Runner and costs |
 | --- | --- | --- |
+| When should Internal and Ambient ask, and do they use the reply correctly? | [Question guide](questions/README.md) · [24 synthetic cases](questions/cases.json) | [question_benchmark](../backend/scripts/question_benchmark.py) replays offline. Explicit `--model` calls paid OpenAI chat. Write reports to `artifacts/questions/`. |
 | Where does a request go? Does it need a chat model? | [Routing suite](routing/README.md) · [49 inputs](routing/cases.json) | [routing_benchmark](../backend/scripts/routing_benchmark.py) runs offline by default. `--live` calls SubQ. |
 | Can local models decide whether to stay or route? | [Fine-tuning guide and synthetic v1 and v2 cases](routing/finetune/README.md) | [Train](routing/finetune/train.py), [adapt with LoRA](routing/finetune/adapt.py) and [evaluate](routing/finetune/evaluate.py) offline with local weights and a loopback teacher. |
 | Does Day read the right data, propose the right change and save the right result? | [Day scenarios](../docs/experiments/assistant-scenarios.md#day-ambient-benchmark) · [fixtures](../backend/scripts/day_scenarios.py) | [day_ambient](../backend/scripts/day_ambient.py) supports scripted runs. Live runs can call chat, routing and task type providers. |
@@ -29,6 +30,7 @@ Start here to choose a suite. The runners stay beside their runtime dependencies
 ```sh
 cd backend
 .venv/bin/python -m scripts.routing_benchmark
+.venv/bin/python -m scripts.question_benchmark --case Q01
 .venv/bin/python -m scripts.day_ambient --case DP1
 .venv/bin/python -m pytest -q tests/test_routing_benchmark.py tests/test_voice_benchmark.py
 ```

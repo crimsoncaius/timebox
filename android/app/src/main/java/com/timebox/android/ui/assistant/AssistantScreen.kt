@@ -141,7 +141,12 @@ fun AssistantScreen(
                         Icon(Icons.Outlined.AutoAwesome, null, Modifier.size(16.dp), tint = colors.onVariant)
                         Text("Assistant", style = TimeboxTheme.type.bodySmall, color = colors.onVariant)
                     }
-                    AssistantExchangeContent(controller, state, exchange, recoveryState, tracking, onOpenTask, onOpenDay, onOpenTrends)
+                    AssistantExchangeContent(controller, state, exchange, recoveryState, tracking, onOpenTask, onOpenDay, onOpenTrends) { answer ->
+                        follow = true
+                        val settings = planner?.voiceSettings ?: application.voiceSettings
+                        controller.send(answer, expectedServer = settings.assistantIdentity(),
+                            screen = AssistantScreenContext(AssistantPage.assistant))
+                    }
                     if (exchange.status == "Response in progress") Text(exchange.status, style = TimeboxTheme.type.bodySmall)
                     if (index == state.exchanges.lastIndex && state.busy) Text(
                         if (state.readingPlan) "Reading saved data…" else if (exchange.answer.isEmpty() && exchange.cards.isEmpty() && exchange.taskCards.isEmpty()) "Thinking…" else "Writing response…",
@@ -178,7 +183,11 @@ fun AssistantScreen(
         else AssistantComposer(draft, {
             if (it.length <= 4000) { draft = it; if (it.isBlank()) dictated = false }
         }, { draft = appendAssistantDictation(draft, it); dictated = true }, composerFocus, speech, state.busy,
-            if (state.exchanges.isEmpty()) "What’s on your mind?" else "Ask a follow-up…",
+            when {
+                state.pendingQuestion != null -> "Type your answer…"
+                state.exchanges.isEmpty() -> "What’s on your mind?"
+                else -> "Ask a follow-up…"
+            },
             controller::stop, {
                 follow = true
                 val settings = planner?.voiceSettings ?: application.voiceSettings
@@ -243,7 +252,8 @@ internal fun AmbientConversation(
                                 Text("Open in Assistant")
                             }
                         } else {
-                            AssistantExchangeContent(controller, state, exchange, recoveryState, tracking, onOpenTask, onOpenDay, onOpenTrends)
+                            AssistantExchangeContent(controller, state, exchange, recoveryState, tracking, onOpenTask, onOpenDay, onOpenTrends,
+                                onSend?.let { send -> { answer -> send(answer) } })
                             exchange.navigation?.let { destination ->
                                 if (onOpenDestination != null) TextButton(onClick = { onOpenDestination(exchange, destination) }) { Text("Open destination") }
                             }
@@ -264,7 +274,7 @@ internal fun AmbientConversation(
             Row(Modifier.fillMaxWidth().padding(bottom = 12.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (onSend != null) OutlinedTextField(draft, { if (it.length <= 4000) draft = it },
-                    Modifier.weight(1f).focusRequester(composerFocus), label = { Text("Ask Timebox") }, maxLines = 4)
+                    Modifier.weight(1f).focusRequester(composerFocus), label = { Text(if (state.pendingQuestion != null) "Your answer" else "Ask Timebox") }, maxLines = 4)
                 if (state.busy && state.exchanges.lastOrNull()?.status.isNullOrEmpty()) TextButton(onClick = controller::stop) { Text("Stop") }
                 else if (onSend != null) Button(enabled = state.canSendMessage && draft.isNotBlank(), onClick = {
                     focus.clearFocus()
@@ -279,6 +289,7 @@ internal fun AmbientConversation(
 internal fun AssistantExchangeContent(
     controller: AssistantController, state: AssistantState, exchange: AssistantExchange, recoveryState: TaskRecoveryState,
     tracking: ProposalTracking?, onOpenTask: (Int) -> Unit, onOpenDay: (LocalDate) -> Unit, onOpenTrends: (LocalDate, LocalDate) -> Unit,
+    onReply: ((String) -> Unit)? = null,
 ) {
     val recovery = controller.taskRecovery
     if (exchange.reviewLater && (exchange.proposal != null || exchange.trackingResult != null || exchange.status == "Interrupted")) {
@@ -330,6 +341,10 @@ internal fun AssistantExchangeContent(
     DomainProposalSlot(controller, exchange)
     AssistantReadCards(exchange, onOpenTask, onOpenDay, onOpenTrends)
     if (exchange.answer.isNotEmpty()) SelectionContainer { AssistantMarkdown(exchange.answer) }
+    if (exchange.askUser != null && onReply != null && state.canSendMessage &&
+        state.pendingQuestion == exchange) {
+        key(exchange.runId) { QuestionControls(exchange.askUser, onReply) }
+    }
 }
 
 @Composable

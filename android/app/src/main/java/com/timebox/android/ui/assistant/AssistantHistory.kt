@@ -96,6 +96,7 @@ data class AssistantTranscript(val id: String, val capabilities: Set<String>, va
                 (attempt.optionalText("created_at") ?: "") to AssistantExchange(
                     question = attempt.text("question"),
                     answer = attempt.text("answer"),
+                    askUser = attempt.objectOrNull("ask_user")?.let(AssistantQuestion::parse),
                     status = status,
                     error = attempt.optionalText("error"),
                     proposal = attempt.objectOrNull("tracking_proposal")?.let(TrackingProposal::parse),

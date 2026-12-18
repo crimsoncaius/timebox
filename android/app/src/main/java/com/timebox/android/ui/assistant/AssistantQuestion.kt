@@ -1,0 +1,156 @@
+package com.timebox.android.ui.assistant
+
+import android.app.DatePickerDialog
+import android.app.TimePickerDialog
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowForward
+import androidx.compose.material.icons.outlined.CalendarToday
+import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import com.timebox.android.ui.components.PrimaryButton
+import com.timebox.android.ui.theme.TimeboxTheme
+import java.time.LocalDate
+import java.time.LocalTime
+import kotlinx.serialization.json.*
+
+data class AssistantQuestion(val kind: String, val options: List<String>, val recommended: String?) {
+    companion object {
+        fun parse(data: JsonObject) = AssistantQuestion(
+            data.getValue("kind").jsonPrimitive.content,
+            data.getValue("options").jsonArray.map { it.jsonPrimitive.content },
+            data["recommended"]?.jsonPrimitive?.contentOrNull,
+        )
+    }
+}
+
+@Composable
+internal fun QuestionControls(question: AssistantQuestion, reply: (String) -> Unit) {
+    val colors = TimeboxTheme.colors
+    val type = TimeboxTheme.type
+    val context = LocalContext.current
+    val focus = LocalFocusManager.current
+    val rank = question.kind == "rank"
+    val multiple = rank || question.kind == "multiple"
+    var selected by rememberSaveable(question) { mutableStateOf(emptyList<String>()) }
+    var minutes by rememberSaveable(question) { mutableStateOf("") }
+
+    fun send(value: String) {
+        focus.clearFocus()
+        reply(value)
+    }
+
+    Column(Modifier.fillMaxWidth()) {
+        if (multiple) {
+            Text(
+                if (rank) "Tap in priority order · ${selected.size} of ${question.options.size} ranked"
+                else "Choose one or more",
+                style = type.bodySmall, color = colors.onVariant, modifier = Modifier.padding(bottom = 8.dp),
+            )
+        }
+        if (question.options.isNotEmpty()) {
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(colors.raised)) {
+                question.options.forEachIndexed { index, option ->
+                    if (index > 0) HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = colors.hairline)
+                    val position = selected.indexOf(option) + 1
+                    val chosen = position > 0
+                    val action = if (multiple) {
+                        Modifier.toggleable(chosen, role = Role.Checkbox) {
+                            selected = if (chosen) selected - option else selected + option
+                        }
+                    } else Modifier.clickable(role = Role.Button, onClickLabel = "Send answer") { send(option) }
+                    Row(
+                        Modifier.fillMaxWidth().background(if (chosen) colors.accentTint else colors.raised)
+                            .then(action).heightIn(min = 54.dp).padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(option, style = type.label, color = if (chosen) colors.accent else colors.on)
+                            if (option == question.recommended) {
+                                Text("Recommended", style = type.bodySmall, color = colors.accent)
+                            }
+                        }
+                        when {
+                            !multiple -> Icon(Icons.AutoMirrored.Outlined.ArrowForward, null,
+                                Modifier.size(18.dp), tint = colors.onVariant)
+                            rank -> Box(
+                                Modifier.size(24.dp).clip(CircleShape).then(
+                                    if (chosen) Modifier.background(colors.accent).semantics {
+                                        stateDescription = "Priority $position"
+                                    } else Modifier.border(1.dp, colors.outlineVariant, CircleShape)
+                                ), contentAlignment = Alignment.Center,
+                            ) {
+                                if (chosen) Text(position.toString(), color = colors.onAccent, style = type.label)
+                            }
+                            else -> Checkbox(checked = chosen, onCheckedChange = null,
+                                colors = CheckboxDefaults.colors(checkedColor = colors.accent, checkmarkColor = colors.onAccent))
+                        }
+                    }
+                }
+            }
+        }
+        if (multiple) {
+            PrimaryButton(
+                text = if (rank) "Send ranking" else if (selected.isEmpty()) "Send selection" else "Send selection (${selected.size})",
+                enabled = selected.isNotEmpty() && (!rank || selected.size == question.options.size),
+                onClick = { send(selected.joinToString(if (rank) " > " else ", ")) },
+                modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+            )
+        }
+        when (question.kind) {
+            "date", "time" -> {
+                val date = question.kind == "date"
+                OutlinedButton(
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    onClick = {
+                        if (date) {
+                            val today = LocalDate.now()
+                            DatePickerDialog(context, { _, y, m, d -> send(LocalDate.of(y, m + 1, d).toString()) },
+                                today.year, today.monthValue - 1, today.dayOfMonth).show()
+                        } else {
+                            val now = LocalTime.now()
+                            TimePickerDialog(context, { _, h, m -> send(LocalTime.of(h, m).toString()) },
+                                now.hour, now.minute, android.text.format.DateFormat.is24HourFormat(context)).show()
+                        }
+                    },
+                ) {
+                    Icon(if (date) Icons.Outlined.CalendarToday else Icons.Outlined.Schedule, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(if (date) "Choose date" else "Choose time", style = type.button)
+                }
+            }
+            "duration" -> {
+                OutlinedTextField(minutes, { if (it.length <= 9 && it.all(Char::isDigit)) minutes = it },
+                    modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp),
+                    label = { Text("Minutes") }, singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+                PrimaryButton("Send duration", { send("$minutes minutes") },
+                    Modifier.fillMaxWidth().padding(top = 12.dp), enabled = (minutes.toIntOrNull() ?: 0) > 0)
+            }
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            TextButton(onClick = { send("Skip this question") }) { Text("Skip", style = type.button, color = colors.onVariant) }
+            TextButton(onClick = { send("Cancel request") }) { Text("Cancel request", style = type.button, color = colors.onVariant) }
+        }
+    }
+}

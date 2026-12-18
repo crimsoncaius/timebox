@@ -38,6 +38,8 @@ interface AssistantTransport {
     suspend fun currentConversation(): AssistantTranscript? = null
     fun stream(conversation: String, run: String, message: String, reviewLater: Boolean,
                screen: AssistantScreenContext?, voice: Boolean): Flow<AssistantEvent> = stream(conversation, run, message, reviewLater)
+    fun streamReply(conversation: String, run: String, message: String, screen: AssistantScreenContext,
+                    voice: Boolean, replyTo: String): Flow<AssistantEvent> = error("Question replies unavailable")
     fun streamAmbient(conversation: String, run: String, message: String, reviewLater: Boolean,
                       screen: AssistantScreenContext, voice: Boolean, quick: AssistantQuickHandoff?): Flow<AssistantEvent> =
         stream(conversation, run, message, reviewLater, screen, voice)
@@ -108,7 +110,7 @@ class HttpAssistantTransport(
 
     private val capabilities = buildJsonArray {
         add("activity_cards_v1"); add("tracking_proposal_v1"); add("tracking_proposal_v2")
-        add("tracking_boundary_v1")
+        add("tracking_boundary_v1"); add("questions_v1")
         add("planning_proposal_v1"); add("domain_proposals_v1")
     }
 
@@ -302,9 +304,14 @@ class HttpAssistantTransport(
                                screen: AssistantScreenContext, voice: Boolean, quick: AssistantQuickHandoff?): Flow<AssistantEvent> =
         streamMessage(conversation, run, message, reviewLater, screen, voice, "ambient_v1", quick)
 
+    override fun streamReply(conversation: String, run: String, message: String, screen: AssistantScreenContext,
+                             voice: Boolean, replyTo: String): Flow<AssistantEvent> =
+        streamMessage(conversation, run, message, false, screen, voice,
+            if (screen.page == AssistantPage.assistant) "internal_v1" else "ambient_v1", replyTo = replyTo)
+
     private fun streamMessage(conversation: String, run: String, message: String, reviewLater: Boolean,
                               screen: AssistantScreenContext?, voice: Boolean, capability: String?,
-                              quick: AssistantQuickHandoff? = null): Flow<AssistantEvent> = callbackFlow {
+                              quick: AssistantQuickHandoff? = null, replyTo: String? = null): Flow<AssistantEvent> = callbackFlow {
         readCapabilities(capabilities.map { it.jsonPrimitive.content })
         // A missing report only makes device settings unknown to the Assistant.
         val reported = runCatching { deviceSettings?.invoke() }.getOrNull()
@@ -313,6 +320,7 @@ class HttpAssistantTransport(
         val call = client.newCall(request("conversations/$conversation/messages", body = buildJsonObject {
             put("run_id", run); put("message", message); put("tracking_mode", if (reviewLater) "review_later" else "confirm")
             put("capabilities", if (capability == null) capabilities else JsonArray(capabilities + JsonPrimitive(capability)))
+            replyTo?.let { put("reply_to", it) }
             logit?.let { put("ts150_dense_v1", it) }
             reported?.let { put("device_settings", it) }
             screen?.let { put("screen", Json.encodeToJsonElement(AssistantScreenContext.serializer(), it.bounded())) }

@@ -363,7 +363,40 @@ class AssistantControllerTest {
         assertTrue(api.ackTargets.isEmpty())
     }
 
+    @Test fun `question reply keeps the original run and requires review on both surfaces`() = runTest {
+        for (ambient in listOf(false, true)) {
+            val api = Fake()
+            val controller = AssistantController(backgroundScope, ambient = ambient) { api }
+            val screen = AssistantScreenContext(if (ambient) AssistantPage.day else AssistantPage.assistant)
+            val original = controller.send("Move my workout", screen = screen)
+            runCurrent()
+            api.emit("started")
+            api.emitData("text_delta") {
+                put("text", "Which workout?")
+                putJsonObject("ask_user") {
+                    put("kind", "single")
+                    putJsonArray("options") { add("Run"); add("Gym") }
+                    put("recommended", "Run")
+                }
+            }
+            api.emit("completed")
+            api.emit("eof")
+            runCurrent()
+            assertEquals("Run", controller.state.value.exchanges.single().askUser?.recommended)
+            controller.send("Gym", screen = screen, voice = true, reviewLater = true)
+            runCurrent()
+            assertEquals(original, api.replyTo)
+            assertFalse(controller.state.value.exchanges.last().reviewLater)
+        }
+    }
+
     private class Fake : AssistantTransport {
+        var replyTo: String? = null
+        override fun streamReply(conversation: String, run: String, message: String, screen: AssistantScreenContext,
+                                 voice: Boolean, replyTo: String): Flow<AssistantEvent> {
+            this.replyTo = replyTo
+            return stream(conversation, run, message)
+        }
         override var supportsActivityCards = true
         override var supportsTrackingProposals = true
         val events = MutableSharedFlow<AssistantEvent>()
