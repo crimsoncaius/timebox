@@ -66,10 +66,12 @@ fun TaskTypeRecommendation(recommendation: TaskType?, onAccept: (TaskType) -> Un
 
 @Composable
 internal fun DraftTaskType(name: String, types: List<TaskType>, selectedId: Int?, pendingPath: String?,
-                           cleared: Boolean, choose: (TaskType) -> Unit, clear: () -> Unit, change: () -> Unit) {
+                           cleared: Boolean, aligned: Boolean = false, choose: (TaskType) -> Unit, clear: () -> Unit, change: () -> Unit) {
     val selected = pendingPath ?: types.find { it.id == selectedId }?.name
     if (selectedId == null && pendingPath == null && !cleared && name.isNotBlank()) {
         AutomaticTaskType(name, types, choose, clear, rowLabel = "Task Type", change = change)
+    } else if (aligned) {
+        com.timebox.android.ui.components.SheetProperty("Task Type", selected ?: "Unset", onClear = clear.takeIf { selected != null }, onClick = change)
     } else {
         SheetRowLink("Task Type", change, value = selected ?: "Unset")
     }

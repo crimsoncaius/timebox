@@ -100,14 +100,24 @@ fun RoutineScreen(
                 } else {
                     SheetRowLink(if (fromHabits) "Habit name" else "Name", { open("Title") }, detail = state.title, enabled = editable)
                 }
-                SheetField("Repeat") {
-                    SheetRowLink(routineRuleSummary(state), { open("Repeat") },
-                        detail = routineDateRange(state), enabled = editable)
-                }
-                if (!fromHabits) {
-                    if (state.mode == RecurrenceMode.Scheduled) SheetRowLink("Pre-planning", { open("Pre-planning") },
-                        value = if (state.queuePreplanning) "Ready to Plan" else if (state.preplanningSlots.isEmpty()) "None" else "Planned time · ${state.preplanningSlots.size} slots",
-                        enabled = editable)
+                if (fromHabits) {
+                    SheetField("Repeat") {
+                        SheetRowLink(routineRuleSummary(state), { open("Repeat") },
+                            detail = routineDateRange(state), enabled = editable)
+                    }
+                } else {
+                    Column {
+                        Text("SCHEDULE", style = TimeboxTheme.type.laneLabel, color = colors.onVariant)
+                        SheetProperty("Repeat", routineRuleSummary(state), routineDateRange(state), editable) { open("Repeat") }
+                        if (state.mode == RecurrenceMode.Scheduled) {
+                            val planning = when {
+                                state.queuePreplanning -> "Ready to Plan"
+                                state.preplanningSlots.isEmpty() -> "No pre-planning"
+                                else -> "Planned time · ${state.preplanningSlots.size} slots"
+                            }
+                            SheetProperty("Pre-planning", planning, enabled = editable) { open("Pre-planning") }
+                        }
+                    }
                     template?.preplanningSchedule?.unavailableSlots?.forEach { slot ->
                         Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text("Planned time needs attention", style = TimeboxTheme.type.label, color = colors.on)
@@ -141,27 +151,34 @@ fun RoutineScreen(
                     }
                 }
                 if (!fromHabits) {
-                    if (!creating || !editable) SheetRowLink("Task Type", { open("Task Type") }, enabled = editable,
-                        value = state.pendingTypePath ?: state.taskTypes.find { it.id == state.taskTypeId }?.name?.takeUnless { it == "unspecified" } ?: "Unset")
-                    if (creating && editable) {
-                        com.timebox.android.ui.day.DraftTaskType(
-                            recommendationName, state.taskTypes, state.taskTypeId, state.pendingTypePath, state.typeCleared,
-                            choose = { commit(state.copy(title = recommendationName, taskTypeId = it.id)) },
-                            clear = { commit(state.copy(title = recommendationName, taskTypeId = null, pendingTypePath = null, typeCleared = true)) },
-                            change = { open("Task Type") },
-                        )
-                    }
                     var details by rememberSaveable { mutableStateOf(!creating) }
+                    Column {
+                        Text("TASK DEFAULTS", style = TimeboxTheme.type.laneLabel, color = colors.onVariant)
+                        if (creating && editable) {
+                            com.timebox.android.ui.day.DraftTaskType(
+                                recommendationName, state.taskTypes, state.taskTypeId, state.pendingTypePath, state.typeCleared, aligned = true,
+                                choose = { commit(state.copy(title = recommendationName, taskTypeId = it.id)) },
+                                clear = { commit(state.copy(title = recommendationName, taskTypeId = null, pendingTypePath = null, typeCleared = true)) },
+                                change = { open("Task Type") },
+                            )
+                        } else {
+                            val taskType = state.pendingTypePath ?: state.taskTypes.find { it.id == state.taskTypeId }?.name?.takeUnless { it == "unspecified" }
+                            SheetProperty("Task Type", taskType ?: "Unset", enabled = editable) { open("Task Type") }
+                        }
+                        if (details) {
+                            SheetProperty("Importance", state.importance?.label ?: "Not set", enabled = editable) { open("Importance") }
+                            SheetProperty("Urgency", state.urgency?.label ?: "Not set", enabled = editable) { open("Urgency") }
+                        }
+                    }
                     if (!details) {
                         SheetRowLink("More details", { details = true }, detail = "Description · Priorities · Subtasks · Upcoming")
                     } else {
                         SheetRowLink("Description", { open("Description") }, detail = state.description.ifBlank { null }, enabled = editable)
-                        SheetRowLink("Importance", { open("Importance") }, value = state.importance?.label ?: "Not set", enabled = editable)
-                        SheetRowLink("Urgency", { open("Urgency") }, value = state.urgency?.label ?: "Not set", enabled = editable)
                         val names = state.checklistText.lineSequence().filter { it.isNotBlank() }.toList()
                         TaskSubtasks(emptyList(), editable, busy, state.saveError, {}, {}, { commit(state.copy(checklistText = (names + it).joinToString("\n"))) },
-                            draftNames = names, onRemoveDraft = { index -> commit(state.copy(checklistText = names.filterIndexed { i, _ -> i != index }.joinToString("\n"))) })
-                        ContextualHelp("Checklist inheritance", "Each ${if (state.mode == RecurrenceMode.Quota) "Session Task" else "Task Occurrence"} receives these Checklist Items as Subtasks.")
+                            draftNames = names, onRemoveDraft = { index -> commit(state.copy(checklistText = names.filterIndexed { i, _ -> i != index }.joinToString("\n"))) },
+                            headingHelp = { ContextualHelp("Checklist inheritance", "Each ${if (state.mode == RecurrenceMode.Quota) "Session Task" else "Task Occurrence"} receives these Checklist Items as Subtasks.") },
+                        )
                         if (creating) PreviewCard(state, viewModel::refreshPreview)
                     }
                     if (template != null) {

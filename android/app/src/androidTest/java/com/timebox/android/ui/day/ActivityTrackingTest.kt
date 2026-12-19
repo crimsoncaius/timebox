@@ -105,7 +105,7 @@ class ActivityTrackingTest {
         compose.waitUntil(5000) { repository.state.value.snapshot != null }
         compose.onNodeWithContentDescription("Start tracking").performClick()
         compose.onNodeWithText("When did this change happen?").assertDoesNotExist()
-        compose.onNode(hasText("Choose a type to start") and hasClickAction()).assertIsNotEnabled()
+        compose.onNode(hasText("Enter a name or choose a type") and hasClickAction()).assertIsNotEnabled()
         compose.onNodeWithText("Cancel").performClick()
         compose.onNodeWithTag("activity-name-input").assertDoesNotExist()
         assertNull(repository.state.value.snapshot!!.current)
@@ -124,6 +124,7 @@ class ActivityTrackingTest {
 
     /** Picks a type in the Switch sheet's picker; a partial query keeps the typed text from matching the row. */
     private fun chooseTaskType(query: String, name: String) {
+        compose.onNode(hasText("Task type") and hasClickAction()).performScrollTo().performClick()
         compose.onAllNodes(hasSetTextAction()).onLast().performScrollTo().performTextInput(query)
         // The running activity behind the sheet can carry the same type name; the picker row comes last.
         compose.onAllNodesWithText(name, useUnmergedTree = true).onLast().performScrollTo().performClick()
@@ -157,7 +158,6 @@ class ActivityTrackingTest {
         compose.waitUntil(5000) { repository.state.value.feedback != null }
         compose.onNodeWithText("Reading").assertIsDisplayed()
         compose.onNodeWithText("A newer change on another device updated this time.").assertIsDisplayed()
-        compose.onNodeWithText("Stop").assertDoesNotExist()
         compose.onNodeWithText("Synced").assertDoesNotExist()
         compose.onNodeWithText("Stop").assertIsEnabled()
         assertFalse(repository.state.value.pending)
@@ -196,7 +196,7 @@ class ActivityTrackingTest {
         chooseTaskType("writ", "Writing")
         compose.onNode(hasText("Switch now") and hasClickAction()).performClick()
         compose.waitUntil(5000) { repository.state.value.snapshot?.current?.plannedBlockId == null }
-        compose.onNodeWithText("Chapter planned at", substring = true).assertIsDisplayed().performClick()
+        compose.onNodeWithText("Chapter · Writing planned at", substring = true).assertIsDisplayed().performClick()
         compose.waitUntil(5000) { repository.state.value.snapshot?.records?.count { it.plannedBlockId == 4 } == 2 }
         compose.onNodeWithText("2 sessions ·", substring = true).assertDoesNotExist()
         compose.onNodeWithText("on this plan", substring = true).assertDoesNotExist()
@@ -216,7 +216,7 @@ class ActivityTrackingTest {
         compose.setContent { TimeboxTheme(darkTheme = false) { ActivityTracking(emptyList(), {}, repository, focus = focus) } }
         compose.waitUntil(5000) { repository.state.value.snapshot != null }
         if (focus) {
-            compose.onNodeWithText("elapsed").assertIsDisplayed()
+            compose.onNodeWithText("Running Time").assertIsDisplayed()
             compose.onNodeWithText("on this plan", substring = true).assertDoesNotExist()
         } else {
             compose.onNodeWithText("on this plan", substring = true).assertDoesNotExist()
@@ -258,7 +258,7 @@ class ActivityTrackingTest {
         compose.waitUntil(5000) { repository.state.value.snapshot?.current != null }
         compose.onNodeWithText("Unnamed activity").assertIsDisplayed()
         compose.onNodeWithText("Switch").performClick()
-        compose.onNode(hasText("Choose a type to switch") and hasClickAction()).assertIsNotEnabled()
+        compose.onNode(hasText("Enter a name or choose a type") and hasClickAction()).assertIsNotEnabled()
         chooseTaskType("read", "reading")
         compose.onNode(hasText("Switch now") and hasClickAction()).performClick()
         compose.waitUntil(5000) { repository.state.value.snapshot?.current?.taskTypeId == 2 }

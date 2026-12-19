@@ -35,6 +35,7 @@ internal fun TaskSubtasks(
     onToggle: (Subtask) -> Unit,
     onTrash: (Subtask) -> Unit,
     onAdd: (String) -> Unit,
+    headingHelp: (@Composable () -> Unit)? = null,
     draftNames: List<String> = emptyList(),
     onRemoveDraft: (Int) -> Unit = {},
     rename: SubtaskRename? = null,
@@ -52,7 +53,9 @@ internal fun TaskSubtasks(
     }
     fun close() { if (!saving) { if (title.isNotBlank()) discard = true else adding = false } }
     Row(Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text("Subtasks", Modifier.weight(1f), style = TimeboxTheme.type.label)
+        Text("Subtasks", style = TimeboxTheme.type.label)
+        headingHelp?.invoke()
+        Spacer(Modifier.weight(1f))
         if (subtasks.isNotEmpty()) Text("${subtasks.count { it.checked }} / ${subtasks.size}")
     }
     subtasks.forEach { task ->

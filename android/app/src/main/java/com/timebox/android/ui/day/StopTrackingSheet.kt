@@ -1,6 +1,5 @@
 package com.timebox.android.ui.day
 
-import com.timebox.android.ui.components.ContextualHelp
 import com.timebox.android.ui.elapsedDuration
 
 import androidx.compose.material3.Text
@@ -14,7 +13,6 @@ import com.timebox.android.data.TaskType
 import com.timebox.android.data.remote.ActualBlockDto
 import com.timebox.android.data.remote.ActivityPlanDto
 import com.timebox.android.ui.components.RelatedCard
-import com.timebox.android.ui.components.SheetField
 import com.timebox.android.ui.components.SheetPrimary
 import com.timebox.android.ui.components.TimeboxSheet
 import com.timebox.android.ui.theme.TimeboxTheme
@@ -63,15 +61,12 @@ internal fun StopTrackingSheet(
             else -> SheetPrimary.Action("Stop at ${value.endLabel}", onConfirm)
         },
     ) {
-        SheetField("When did you stop?") {
-            ContextualHelp("Stop time", "Drag the line or tap a time. Nearby block boundaries snap into place.")
-            SwitchActivityTimeline(
-                currentId = currentId, start = start, records = records, plans = plans, taskTypes = taskTypes,
-                nextActivity = null, selected = selected, now = now, zone = zone,
-                enabled = enabled && !busy, loadPlanTitles = loadPlanTitles,
-                onSelect = { onTimingChange(it?.let { at -> ActivityTimeValue.from(at, zone) }) },
-            )
-        }
+        SwitchActivityTimeline(
+            currentId = currentId, start = start, records = records, plans = plans, taskTypes = taskTypes,
+            nextActivity = null, selected = selected, now = now, zone = zone,
+            enabled = enabled && !busy, loadPlanTitles = loadPlanTitles,
+            onSelect = { onTimingChange(it?.let { at -> ActivityTimeValue.from(at, zone) }) },
+        )
         RelatedCard(
             lane = Lane.Actual,
             caption = listOfNotNull("Recorded", value?.dateContext).joinToString(" · "),

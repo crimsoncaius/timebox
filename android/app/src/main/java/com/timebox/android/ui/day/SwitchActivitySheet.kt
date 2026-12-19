@@ -1,6 +1,5 @@
 package com.timebox.android.ui.day
 
-import com.timebox.android.ui.components.ContextualHelp
 import com.timebox.android.data.activityIdentityText
 import com.timebox.android.data.identityText
 import com.timebox.android.data.parseActivityInstant
@@ -14,6 +13,9 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.platform.LocalDensity
 import com.timebox.android.data.Lane
 import com.timebox.android.data.TaskType
 import com.timebox.android.ui.components.SheetField
@@ -102,7 +104,7 @@ internal fun SwitchActivitySheet(
     }
     val primary = when {
         busy -> SheetPrimary.Disabled("Saving…")
-        selectedType == null && name.isBlank() -> SheetPrimary.Disabled(if (startTracking) "Choose a type to start" else "Choose a type to switch")
+        selectedType == null && name.isBlank() -> SheetPrimary.Disabled("Enter a name or choose a type")
         !durationValid -> SheetPrimary.Disabled("Enter 1–90 minutes")
         planMinutes != null && !planEnabled -> SheetPrimary.Disabled("Connect to change your plan")
         !valid -> SheetPrimary.Disabled("Choose a time up to now")
@@ -128,7 +130,7 @@ internal fun SwitchActivitySheet(
         if (onPlanMinutes != null) SheetField("How long from now?") {
             if (!planEnabled) SheetHelp("Connect and sync to change your plan. Open-ended tracking is still available.")
             val lengths = listOf<Int?>(null, 15, 30, 60, 90)
-            SheetSegmented(
+            DurationOptions(
                 options = listOf(if (keepCurrent) "Keep plan" else "Open", "15m", "30m", "1h", "1h 30m", "Custom"),
                 selectedIndex = if (customDuration) lengths.size else lengths.indexOf(planMinutes).takeIf { it >= 0 },
                 onSelect = { index ->
@@ -162,8 +164,7 @@ internal fun SwitchActivitySheet(
         if (!keepCurrent && planMinutes == null && !customDuration) {
             if (startTracking) {
                 StartTime(StartHistory(records, plans, now, zone, timing, onTimingChange, loadPlanTitles), taskTypes, nextActivity, startExpanded, enabled && !busy) { startExpanded = true }
-            } else SheetField("When did this change happen?") {
-                ContextualHelp("Change time", "Drag the line. Hold near an edge to keep scrolling.")
+            } else {
                 SwitchActivityTimeline(
                     currentId = currentId, start = start, records = records, plans = plans, taskTypes = taskTypes,
                     nextActivity = nextActivity, selected = selected, now = now, zone = zone,
@@ -247,4 +248,21 @@ internal fun replacePlanBody(next: String, from: Instant, until: Instant, plans:
         "${switchTimeLabel(a, zone)} – ${switchTimeLabel(b, zone)} from ${title(plan)}"
     }
     return "$next until ${switchTimeLabel(until, zone)} takes ${parts.joinToString(" and ")}. The rest of your plan stays in place."
+}
+
+@Composable
+private fun DurationOptions(options: List<String>, selectedIndex: Int?, onSelect: (Int) -> Unit, enabled: Boolean) {
+    val measurer = rememberTextMeasurer()
+    val style = TimeboxTheme.type.bodySmall.copy(fontWeight = FontWeight.SemiBold)
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val widest = with(LocalDensity.current) { options.maxOf { measurer.measure(it, style).size.width }.toDp() }
+        // Allow for the segment padding, gaps and outer inset.
+        val columns = if ((maxWidth - 16.dp) / options.size >= maxOf(44.dp, widest + 4.dp)) options.size else 3
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            options.chunked(columns).forEachIndexed { row, labels ->
+                val offset = row * columns
+                SheetSegmented(labels, selectedIndex?.minus(offset), { onSelect(offset + it) }, enabled = enabled)
+            }
+        }
+    }
 }

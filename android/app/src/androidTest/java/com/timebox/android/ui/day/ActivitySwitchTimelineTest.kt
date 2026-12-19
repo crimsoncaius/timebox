@@ -40,14 +40,15 @@ class ActivitySwitchTimelineTest {
         val left = compose.onNodeWithTag("switch-planned-header").fetchSemanticsNode().boundsInRoot.left
         val right = compose.onNodeWithTag("switch-recorded-header").fetchSemanticsNode().boundsInRoot.left
         assertTrue(left < right)
-        compose.onNodeWithText("Dinner ends · 21:00").performScrollTo().performClick()
+        compose.onNodeWithText("Dinner · Meals ends · 21:00").performScrollTo().performClick()
         compose.onNodeWithText("Cancel").performClick()
         assertEquals(current, repository.state.value.snapshot!!.current)
         assertFalse(repository.state.value.pending)
         open()
+        compose.onNode(hasText("Task type") and hasClickAction()).performScrollTo().performClick()
         compose.onAllNodes(hasSetTextAction()).onLast().performScrollTo().performTextInput("meal")
         compose.onNodeWithText("Meals", useUnmergedTree = true).performScrollTo().performClick()
-        compose.onNodeWithText("Dinner ends · 21:00").performScrollTo().performClick()
+        compose.onNodeWithText("Dinner · Meals ends · 21:00").performScrollTo().performClick()
         compose.onNode(hasText("Switch at 21:00") and hasClickAction()).performClick()
         compose.waitUntil(5000) { repository.state.value.snapshot?.current?.taskTypeId == 2 }
         val saved = repository.state.value.snapshot!!
@@ -68,7 +69,7 @@ class ActivitySwitchTimelineTest {
                     { timing = it; selected = it ?: now }, loadPlanTitles = { mapOf(plan.id to "Evening meal") })
             }
         }
-        compose.onNodeWithText("Evening meal").assertExists()
+        compose.onNodeWithText("Evening meal · Meals").assertExists()
         compose.onNodeWithTag("switch-timeline").performTouchInput { swipe(Offset(width * .8f, height * .35f), Offset(width * .8f, height * .55f)) }
         compose.runOnIdle { assertTrue(timing!! >= Instant.parse(current.startAt)); assertTrue(timing!! <= now); busy = true }
         val before = timing

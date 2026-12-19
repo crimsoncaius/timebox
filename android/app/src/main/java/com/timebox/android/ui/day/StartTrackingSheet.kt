@@ -1,14 +1,10 @@
 package com.timebox.android.ui.day
 
-import com.timebox.android.ui.components.ContextualHelp
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -16,7 +12,6 @@ import androidx.compose.ui.unit.dp
 import com.timebox.android.data.Lane
 import com.timebox.android.data.TaskType
 import com.timebox.android.ui.components.CardLink
-import com.timebox.android.ui.components.SheetField
 import com.timebox.android.ui.components.SheetPrimary
 import com.timebox.android.ui.components.TimeboxSheet
 import com.timebox.android.data.activityIdentityText
@@ -73,7 +68,7 @@ internal fun StartTrackingSheet(
         busy = busy,
         primary = when {
             busy -> SheetPrimary.Disabled("Starting…")
-            selectedType == null && name.isBlank() -> SheetPrimary.Disabled("Choose a type to start")
+            selectedType == null && name.isBlank() -> SheetPrimary.Disabled("Enter a name or choose a type")
             !enabled -> SheetPrimary.Disabled("Tracking unavailable")
             earlier != null -> SheetPrimary.Action("Start at ${switchTimeLabel(earlier, history!!.zone)}", onConfirm)
             else -> SheetPrimary.Action("Start now", onConfirm)
@@ -94,20 +89,17 @@ internal fun StartTime(history: StartHistory, taskTypes: List<TaskType>, next: S
     val type = TimeboxTheme.type
     val selected = minOf(history.timing?.resolve(history.zone) ?: history.now, history.now)
     val label = switchTimeLabel(selected, history.zone)
-    if (expanded) SheetField("When did this start?") {
-        ContextualHelp("Start time", "Drag the line. Hold near an edge to keep scrolling.")
+    if (expanded) {
         SwitchActivityTimeline(
             currentId = -1, start = history.now, records = history.records, plans = history.plans, taskTypes = taskTypes,
             nextActivity = next, selected = selected, now = history.now, zone = history.zone, enabled = enabled,
             onSelect = { at -> history.onTimingChange(at?.takeIf { it < history.now }?.let { ActivityTimeValue.from(it, history.zone) }) },
-            loadPlanTitles = history.loadPlanTitles, allowHistory = true, afterLabel = "AFTER START",
+            loadPlanTitles = history.loadPlanTitles, allowHistory = true, starting = true,
         )
-    } else SheetField("Starts") {
-        Row(
-            Modifier.fillMaxWidth().clip(TimeboxShapes.cell).background(colors.low).padding(start = 14.dp, end = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text("Now · $label", Modifier.weight(1f), style = type.label.copy(fontWeight = FontWeight.SemiBold))
+    } else {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Starts", Modifier.weight(1f), style = type.label, color = colors.onVariant)
+            Text("Now · $label", style = type.label)
             CardLink("Started earlier?", Lane.Actual, onExpand, enabled = enabled)
         }
     }

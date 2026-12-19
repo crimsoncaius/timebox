@@ -22,6 +22,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.timebox.android.ui.components.ContextualHelp
 import com.timebox.android.data.TaskType
 import com.timebox.android.data.parseActivityInstant
 import com.timebox.android.data.remote.ActualBlockDto
@@ -40,7 +42,7 @@ internal fun SwitchActivityTimeline(
     enabled: Boolean, onSelect: (Instant?) -> Unit,
     loadPlanTitles: suspend (java.time.LocalDate) -> Map<Int, String> = { emptyMap() },
     allowHistory: Boolean = false,
-    afterLabel: String = "AFTER SWITCH",
+    starting: Boolean = false,
 ) {
     val stopping = nextActivity == null
     val tag = if (stopping) "stop" else "switch"
@@ -89,24 +91,38 @@ internal fun SwitchActivityTimeline(
             selectFraction(handle)
         }
     }
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            val question = when {
+                stopping -> "When did you stop?"
+                starting -> "When did this start?"
+                else -> "When did this change happen?"
+            }
+            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                Text(question, Modifier.weight(1f, fill = false), style = type.label, color = colors.on)
+                if (stopping) ContextualHelp("Stop time", "Drag the line or tap a time. Nearby block boundaries snap into place.")
+                else ContextualHelp(if (starting) "Start time" else "Change time", "Drag the line. Hold near an edge to keep scrolling.")
+            }
+            Text(if (selected == now) "Now · $label" else label, style = type.button, color = colors.actual)
+        }
+        HorizontalDivider(color = colors.hairline)
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = { window = window.shift(-2) }, enabled = enabled && (allowHistory && !stopping || window.start > start.minusSeconds(3600)),
-                modifier = Modifier.semantics { contentDescription = "Earlier context" }, contentPadding = PaddingValues(4.dp)) { Text("‹", style = type.sectionTitle) }
+                modifier = Modifier.width(44.dp).semantics { contentDescription = "Earlier context" }, contentPadding = PaddingValues(4.dp)) { Text("‹", style = type.sectionTitle.copy(fontSize = 22.sp)) }
             Column(Modifier.weight(1f)) {
                 val dates = if (window.start.atZone(zone).toLocalDate() == window.end.atZone(zone).toLocalDate())
                     window.start.atZone(zone).format(DateTimeFormatter.ofPattern("EEE, d MMM"))
                 else "${window.start.atZone(zone).format(DateTimeFormatter.ofPattern("d MMM"))} – ${window.end.atZone(zone).format(DateTimeFormatter.ofPattern("d MMM"))}"
                 Text(dates, style = type.bodySmall)
-                Text("${switchTimeLabel(window.start, zone)}–${switchTimeLabel(window.end, zone)} · ${zone.id}", style = type.monoSmall, color = colors.onVariant)
+                Text("${switchTimeLabel(window.start, zone)}–${switchTimeLabel(window.end, zone)} · ${zone.id}", style = type.bodySmall, color = colors.onVariant)
             }
             TextButton(onClick = { window = window.shift(2) }, enabled = enabled && window.end < now,
-                modifier = Modifier.semantics { contentDescription = "Later context" }, contentPadding = PaddingValues(4.dp)) { Text("›", style = type.sectionTitle) }
+                modifier = Modifier.width(44.dp).semantics { contentDescription = "Later context" }, contentPadding = PaddingValues(4.dp)) { Text("›", style = type.sectionTitle.copy(fontSize = 22.sp)) }
             TextButton(onClick = { onSelect(null); window = SwitchTimelineWindow.around(now) }, enabled = enabled) { Text("Now", style = type.bodySmall) }
         }
         Row(Modifier.fillMaxWidth().padding(start = 52.dp)) {
             Text("PLANNED", Modifier.weight(1f).testTag("$tag-planned-header"), style = type.laneLabel, color = colors.planned)
-            Text(if (stopping) "RECORDED" else afterLabel, Modifier.weight(1f).testTag("$tag-recorded-header"), style = type.laneLabel, color = colors.actual)
+            Text(if (stopping) "RECORDED" else if (starting) "AFTER START" else "AFTER SWITCH", Modifier.weight(1f).testTag("$tag-recorded-header"), style = type.laneLabel, color = colors.actual)
         }
         BoxWithConstraints(Modifier.fillMaxWidth().height(264.dp)) {
             val width = maxWidth
@@ -131,7 +147,7 @@ internal fun SwitchActivityTimeline(
             }) {
                 (0..6).forEach { index ->
                     val at = window.start.plusSeconds(index * 1800L)
-                    Text(switchTimeLabel(at, zone).replace(" ", "\n"), Modifier.offset(y = height * (index / 6f)), style = type.gutter, color = colors.onVariant)
+                    Text(switchTimeLabel(at, zone).replace(" ", "\n"), Modifier.offset(y = height * (index / 6f)), style = type.bodySmall, color = colors.onVariant)
                     HorizontalDivider(Modifier.offset(x = 50.dp, y = height * (index / 6f)).width(width - 50.dp), color = colors.hairline)
                 }
                 @Composable fun block(a: Instant, b: Instant, title: String, planned: Boolean, preview: Boolean = false, unrecorded: Boolean = false) {
@@ -173,7 +189,7 @@ internal fun SwitchActivityTimeline(
                                     x += step
                                 }
                             }, contentAlignment = Alignment.Center) {
-                            if (height * (bottom - top) >= 24.dp) Text("After now", style = type.monoSmall, color = colors.onVariant)
+                            if (height * (bottom - top) >= 24.dp) Text("After now", style = type.bodySmall, color = colors.onVariant)
                         }
                     }
                 } else block(selected, now, nextActivity!!, false, preview = true)
@@ -184,11 +200,11 @@ internal fun SwitchActivityTimeline(
                     HorizontalDivider(Modifier.offset(x = 50.dp, y = height * fraction).width(width - 50.dp), thickness = 2.dp, color = colors.primary)
                     Surface(color = colors.primary, contentColor = colors.onPrimary, shape = TimeboxShapes.chip,
                         modifier = Modifier.align(Alignment.TopEnd).offset(y = height * fraction - 12.dp)) {
-                        Text("↕ $label", Modifier.padding(horizontal = 8.dp, vertical = 5.dp), style = type.monoSmall)
+                        Text("↕ $label", Modifier.padding(horizontal = 8.dp, vertical = 5.dp), style = type.bodySmall)
                     }
                 }
             }
-            Text("Now · ${switchTimeLabel(now, zone)}", Modifier.align(Alignment.BottomEnd), style = type.monoSmall, color = colors.onVariant)
+            if (selected != now) Text("Now · ${switchTimeLabel(now, zone)}", Modifier.align(Alignment.BottomEnd), style = type.bodySmall, color = colors.onVariant)
         }
         if (visiblePlans.isEmpty()) Text("No planned blocks in this window.", style = type.bodySmall, color = colors.onVariant)
         val shortcuts = visiblePlans.flatMap { plan ->

@@ -109,6 +109,7 @@ fun TaskTypePicker(
     rowLabel: String? = null,
     automatic: Boolean = false,
     pendingPath: String? = null,
+    propertyLabel: String? = null,
 ) {
     var pickerOpen by remember { mutableStateOf(rowLabel == null && !initiallyCollapsed && !automatic) }
     var typed by remember { mutableStateOf(false) }
@@ -116,6 +117,9 @@ fun TaskTypePicker(
     val searchQuery = if (!typed && query == currentName) "" else query
     val previewVisible = automatic && pendingPath == null && selectedTypeId == null &&
         recommendationEnabled && recommendationLinkedTaskName == null && !recommendationName.isNullOrBlank()
+    if (propertyLabel != null && (previewVisible || pickerOpen)) {
+        Text(propertyLabel, Modifier.padding(top = 10.dp), style = TimeboxTheme.type.label, color = TimeboxTheme.colors.onVariant)
+    }
     if (previewVisible) {
         AutomaticTaskType(recommendationName.orEmpty(), taskTypes, onChoose, {
             if (allowUnset) onUnset()
@@ -137,6 +141,14 @@ fun TaskTypePicker(
     }
     if (pickerOpen && rowLabel != null && !previewVisible) com.timebox.android.ui.components.SheetLabel(rowLabel)
     if (!pickerOpen) {
+        if (propertyLabel != null) {
+            com.timebox.android.ui.components.SheetProperty(propertyLabel, currentName ?: "Unset", enabled = recommendationEnabled) {
+                typed = false
+                onQueryChange("")
+                pickerOpen = true
+            }
+            return
+        }
         val colors = TimeboxTheme.colors
         Surface(
             onClick = { typed = false; onQueryChange(""); pickerOpen = true },
