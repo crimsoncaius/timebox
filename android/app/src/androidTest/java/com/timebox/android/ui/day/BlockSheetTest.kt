@@ -58,7 +58,7 @@ class BlockSheetTest {
         }
 
         val nameTop = compose.onAllNodesWithText("Name", substring = true).onFirst().fetchSemanticsNode().boundsInRoot.top
-        val taskTypeTop = compose.onNodeWithText("Task type").fetchSemanticsNode().boundsInRoot.top
+        val taskTypeTop = compose.onNodeWithText("Task Type").fetchSemanticsNode().boundsInRoot.top
         assertTrue(nameTop < taskTypeTop)
         compose.onNodeWithTag("block-name-input").performTextInput("Dinner with Alex")
         compose.onNodeWithText("Create block").performClick()

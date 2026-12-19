@@ -379,19 +379,20 @@ fun SheetOutlinedButton(label: String, onClick: () -> Unit, modifier: Modifier =
 
 /** A full-width row that opens something else, e.g. Edit details or Notes. */
 @Composable
-fun SheetRowLink(label: String, onClick: () -> Unit, modifier: Modifier = Modifier, detail: String? = null, enabled: Boolean = true) {
+fun SheetRowLink(label: String, onClick: () -> Unit, modifier: Modifier = Modifier, detail: String? = null, enabled: Boolean = true, value: String? = null) {
     val colors = TimeboxTheme.colors
     Row(
-        modifier.fillMaxWidth().clip(TimeboxShapes.cell).background(colors.low)
+        modifier.fillMaxWidth().clip(TimeboxShapes.field).background(if (colors.isDark) colors.raised else colors.card)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .heightIn(min = 52.dp).padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Column(Modifier.weight(1f)) {
+        Column(if (value == null) Modifier.weight(1f) else Modifier) {
             Text(label, style = TimeboxTheme.type.body, color = if (enabled) colors.on else colors.disabledContent)
-            detail?.let { Text(it, style = TimeboxTheme.type.bodySmall, color = colors.onVariant, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+            detail?.let { Text(it, style = TimeboxTheme.type.bodySmall, color = colors.onVariant) }
         }
+        if (value != null) Text(value, Modifier.weight(1f), textAlign = TextAlign.End, style = TimeboxTheme.type.body, color = colors.onVariant)
         Text("›", style = TimeboxTheme.type.sectionTitle.copy(fontSize = 20.sp), color = colors.outline)
     }
 }
@@ -473,7 +474,23 @@ private fun SheetHeader(lane: Lane, kicker: String, title: String, subtitle: Str
 }
 
 @Composable
-private fun SheetFooter(lane: Lane, primary: SheetPrimary, secondary: SheetSecondary, onCancel: () -> Unit, busy: Boolean) {
+internal fun EditorFooter(
+    onCancel: () -> Unit,
+    busy: Boolean,
+    action: String? = null,
+    enabled: Boolean = true,
+    onSave: () -> Unit = {},
+) {
+    if (action == null) {
+        SheetOutlinedButton("Close", onCancel, Modifier.fillMaxWidth().padding(horizontal = SheetGutter, vertical = 12.dp), enabled = !busy)
+    } else {
+        val primary = if (enabled) SheetPrimary.Action(action, onSave) else SheetPrimary.Disabled(action)
+        SheetFooter(null, primary, SheetSecondary.Cancel, onCancel, busy)
+    }
+}
+
+@Composable
+private fun SheetFooter(lane: Lane?, primary: SheetPrimary, secondary: SheetSecondary, onCancel: () -> Unit, busy: Boolean) {
     val colors = TimeboxTheme.colors
     Column(Modifier.fillMaxWidth()) {
         Box(Modifier.fillMaxWidth().height(1.dp).background(colors.hairline))
@@ -502,19 +519,21 @@ private fun GhostButton(label: String, enabled: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun SheetPrimaryButton(primary: SheetPrimary, lane: Lane, modifier: Modifier, destructive: Boolean = false, enabled: Boolean = true) {
+private fun SheetPrimaryButton(primary: SheetPrimary, lane: Lane?, modifier: Modifier, destructive: Boolean = false, enabled: Boolean = true) {
     val colors = TimeboxTheme.colors
     val action = primary as? SheetPrimary.Action
     val active = action != null && enabled
     val container = when {
         !active -> colors.disabledContainer
         destructive -> colors.error
+        lane == null -> colors.accent
         lane == Lane.Planned -> colors.planned
         else -> colors.actual
     }
     val content = when {
         !active -> colors.disabledContent
         destructive -> colors.onError
+        lane == null -> colors.onAccent
         lane == Lane.Planned -> colors.onPlanned
         else -> colors.onActual
     }

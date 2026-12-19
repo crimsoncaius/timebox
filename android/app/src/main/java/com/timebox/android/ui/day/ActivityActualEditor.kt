@@ -175,17 +175,16 @@ fun ActivityActualEditor(state: DayUiState, onDismiss: () -> Unit,
             ) { CardLink("Open planned block", Lane.Planned, { onOpenPlanned(it.id) }) }
         }
         SheetTextField(name, { name = it.take(500) }, "Name", optional = true, placeholder = "Add a name", enabled = !saving, fieldModifier = Modifier.testTag("actual-name-input"))
-        SheetField("Task type") {
-            TaskTypePicker(
-                recommendationName = name, recommendationLinkedTaskName = actual.task?.title, recommendationEnabled = !saving && actual.plannedBlockId == null,
-                taskTypes = taskTypes,
-                query = typeQuery,
-                onQueryChange = { if (!saving) typeQuery = it },
-                selectedTypeId = type,
-                onChoose = { if (!saving) { type = it.id; typeQuery = it.name } },
-                onCreate = createType,
-            )
-        }
+        TaskTypePicker(
+            rowLabel = "Task Type",
+            recommendationName = name, recommendationLinkedTaskName = actual.task?.title, recommendationEnabled = !saving && actual.plannedBlockId == null,
+            taskTypes = taskTypes,
+            query = typeQuery,
+            onQueryChange = { if (!saving) typeQuery = it },
+            selectedTypeId = type,
+            onChoose = { if (!saving) { type = it.id; typeQuery = it.name } },
+            onCreate = createType,
+        )
         SheetTextField(note, { note = it }, "Note", optional = true, placeholder = "Add a note", enabled = !saving, singleLine = false, minLines = 2)
         ContextualHelp("Recording time", "Recording time does not change Task Completion.")
         actual.task?.let { task ->

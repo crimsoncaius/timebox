@@ -1,6 +1,10 @@
 package com.timebox.android.ui.battleplan
 
+import com.timebox.android.ui.components.EditorFooter
+import com.timebox.android.ui.components.SheetRowLink
+import com.timebox.android.ui.components.SheetTextField
 import com.timebox.android.ui.components.HelperText
+import androidx.compose.ui.platform.LocalConfiguration
 import android.app.TimePickerDialog
 import android.os.Build
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
@@ -13,7 +17,6 @@ import androidx.activity.findViewTreeOnBackPressedDispatcherOwner
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -24,7 +27,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Notes
-import androidx.compose.material.icons.automirrored.outlined.Label
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -68,11 +70,12 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 internal enum class TaskSheetField(val label: String) {
-    Title("Title"), Description("Description"), Project("Project"), TaskType("Task type"),
+    Title("Title"), Description("Description"), Project("Project"), TaskType("Task Type"),
     Importance("Importance"), Urgency("Urgency"), Deadline("Deadline"), Reminder("Reminder"), Status("Status"),
 }
 
-internal fun taskSheetHeightFraction(imeVisible: Boolean): Float = 0.94f
+@Composable
+internal fun Modifier.editorHeight() = heightIn(max = (LocalConfiguration.current.screenHeightDp * 0.94f).dp)
 
 /** Only the open field can change; other values may have advanced while it was open. */
 internal fun mergeTaskField(field: TaskSheetField, current: TaskDetailDraft, edited: TaskDetailDraft): TaskDetailDraft = when (field) {
@@ -179,31 +182,22 @@ internal fun TaskFieldsSheet(
     val editingText = activeField == TaskSheetField.Title || activeField == TaskSheetField.Description
     TaskSheetHost(inRouteDialog, editingText, confirmSheetHide, ::dismiss) {
         if (!inRouteDialog || !editingText) TaskSheetBackHandler(saving, ::dismiss)
-        Column(Modifier.fillMaxWidth().then(if (inRouteDialog && editingText) Modifier else Modifier.imePadding()).fillMaxHeight(taskSheetHeightFraction(false))) {
-            Row(Modifier.fillMaxWidth().padding(start = 22.dp, end = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(if (contextLabel == null) Icons.Outlined.Folder else Icons.Outlined.Repeat, null, Modifier.size(20.dp), tint = colors.onVariant)
-                TextButton(onClick = { open(TaskSheetField.Project) }, enabled = editable && !projectLocked, modifier = Modifier.weight(1f)) {
-                    Text(contextLabel ?: (projects.firstOrNull { it.id == draft.projectId }?.name ?: "Admin"), Modifier.weight(1f), color = colors.on)
-                    if (!projectLocked) Icon(Icons.Outlined.ExpandMore, null, Modifier.size(18.dp))
-                }
-                IconButton(onClick = ::dismiss, enabled = !saving) { Icon(Icons.Outlined.Close, "Close task") }
-            }
+        Column(Modifier.fillMaxWidth().then(if (inRouteDialog && editingText) Modifier else Modifier.imePadding()).editorHeight()) {
+            Text(if (creating) "New task" else "Task details", Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
+                style = TimeboxTheme.type.screenTitle, color = colors.on)
             if (saving && !(inRouteDialog && editingText)) LinearProgressIndicator(Modifier.fillMaxWidth())
-            Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.Top) {
+            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     if (!creating && completable) IconButton(onClick = onComplete, enabled = !saving && !dirty) {
                         Icon(if (completed) Icons.Outlined.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
                             if (completed) "Reopen task" else "Complete task", Modifier.size(28.dp), tint = if (completed) colors.done else colors.onVariant)
                     }
-                    if (creating) BasicTextField(createTitle, { title ->
+                    if (creating) SheetTextField(createTitle, { title ->
                         createTitle = title
                         if (BuildConfig.MULTI_USER) onChange(draft.copy(title = title))
-                    }, enabled = !saving && !fieldsLocked,
-                        textStyle = TextStyle(color = colors.on, fontSize = 25.sp, fontWeight = FontWeight.Medium),
-                        cursorBrush = SolidColor(colors.on), modifier = Modifier.weight(1f).padding(top = 7.dp, bottom = 14.dp).semantics { contentDescription = "Task title" },
-                        decorationBox = { inner -> if (createTitle.isEmpty()) Text("What needs doing?", color = colors.onVariant, fontSize = 25.sp); inner() })
-                    else Text(draft.title, color = colors.on, fontSize = 25.sp, fontWeight = FontWeight.Medium,
-                        modifier = Modifier.weight(1f).clickable(enabled = editable) { open(TaskSheetField.Title) }.padding(top = 7.dp, bottom = 14.dp))
+                    }, label = "Task name", placeholder = "What needs doing?", enabled = !saving && !fieldsLocked,
+                        fieldModifier = Modifier.semantics { contentDescription = "Task title" })
+                    else SheetRowLink(draft.title, { open(TaskSheetField.Title) }, enabled = editable)
                 }
                 if (completed) Text("Completed tasks are frozen. Reopen to edit.", color = colors.onVariant)
                 if (draft.description.isNotEmpty()) {
@@ -212,19 +206,12 @@ internal fun TaskFieldsSheet(
                         modifier = Modifier.fillMaxWidth().clickable(enabled = editable) { open(TaskSheetField.Description) }.padding(bottom = 8.dp))
                     if (draft.description.length >= 220) TextButton(onClick = { descriptionExpanded = !descriptionExpanded }) { Text(if (descriptionExpanded) "Show less" else "Read full description") }
                 }
-                HorizontalDivider(color = colors.hairline)
-                TaskSheetRow(Icons.Outlined.CalendarToday, deadlineText(draft), "Deadline", editable) { open(TaskSheetField.Deadline) }
-                HorizontalDivider(color = colors.hairline)
-                Row(Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TaskFieldChip(Icons.Outlined.Circle, draft.status.label, editable && completable) { open(TaskSheetField.Status) }
-                    if (draft.description.isEmpty()) TaskFieldChip(Icons.AutoMirrored.Outlined.Notes, "Description", editable) { open(TaskSheetField.Description) }
-                    TaskFieldChip(Icons.Outlined.Flag, "Importance${draft.importance?.let { ": ${it.name}" }.orEmpty()}", editable) { open(TaskSheetField.Importance) }
-                    TaskFieldChip(Icons.Outlined.Schedule, "Urgency${draft.urgency?.let { ": ${it.name}" }.orEmpty()}", editable) { open(TaskSheetField.Urgency) }
-                    if (!BuildConfig.MULTI_USER) {
-                        TaskFieldChip(Icons.Outlined.NotificationsNone, if (draft.reminderEnabled) "Reminder: ${draft.reminderDate} ${draft.reminderTime}" else "Reminder", editable) { open(TaskSheetField.Reminder) }
-                    }
-                    if (!creating) TaskFieldChip(Icons.AutoMirrored.Outlined.Label, draft.pendingTypePath ?: taskTypes.firstOrNull { it.id == draft.taskTypeId }?.takeUnless { it.name == "unspecified" }?.name ?: "Unset", editable) { open(TaskSheetField.TaskType) }
-                }
+                SheetRowLink(if (contextLabel == null) "Project" else "Recurring task", { open(TaskSheetField.Project) },
+                    value = contextLabel ?: projects.firstOrNull { it.id == draft.projectId }?.name ?: "Admin", enabled = editable && !projectLocked)
+                SheetRowLink("Deadline", { open(TaskSheetField.Deadline) }, value = deadlineText(draft), enabled = editable)
+                SheetRowLink("Status", { open(TaskSheetField.Status) }, value = draft.status.label, enabled = editable && completable)
+                if (!creating || !editable) SheetRowLink("Task Type", { open(TaskSheetField.TaskType) }, enabled = editable,
+                    value = draft.pendingTypePath ?: taskTypes.firstOrNull { it.id == draft.taskTypeId }?.name?.takeUnless { it == "unspecified" } ?: "Unset")
                 if (creating && editable) {
                     com.timebox.android.ui.day.DraftTaskType(
                         createTitle, taskTypes, draft.taskTypeId, draft.pendingTypePath, draft.typeCleared,
@@ -233,8 +220,19 @@ internal fun TaskFieldsSheet(
                         change = { open(TaskSheetField.TaskType) },
                     )
                 }
-                content()
-                Spacer(Modifier.height(16.dp))
+                var details by rememberSaveable { mutableStateOf(!creating) }
+                if (!details && !fieldsLocked) {
+                    SheetRowLink("More details", { details = true }, detail = if (BuildConfig.MULTI_USER)
+                        "Description · Priorities · Subtasks" else "Description · Priorities · Reminder · Subtasks")
+                } else {
+                    if (draft.description.isEmpty()) SheetRowLink("Description", { open(TaskSheetField.Description) }, enabled = editable)
+                    SheetRowLink("Importance", { open(TaskSheetField.Importance) }, value = draft.importance?.name ?: "Not set", enabled = editable)
+                    SheetRowLink("Urgency", { open(TaskSheetField.Urgency) }, value = draft.urgency?.name ?: "Not set", enabled = editable)
+                    if (!BuildConfig.MULTI_USER) SheetRowLink("Reminder", { open(TaskSheetField.Reminder) },
+                        value = if (draft.reminderEnabled) "${editorDate(draft.reminderDate)} · ${draft.reminderTime}" else "None", enabled = editable)
+                    content()
+                }
+                Spacer(Modifier.height(4.dp))
             }
             feedback()
             if (error != null) Text(error, color = colors.error, modifier = Modifier.padding(horizontal = 20.dp))
@@ -242,8 +240,16 @@ internal fun TaskFieldsSheet(
                 TextButton(onClick = onDiscard, enabled = !saving) { Text("Discard field edit") }
                 TextButton(onClick = onRetrySave, enabled = !saving) { Text("Retry save") }
             }
-            if (creating) Button(onClick = { focus.clearFocus(); publish(draft.copy(title = createTitle)); onCreate() }, enabled = !saving && createTitle.isNotBlank(),
-                modifier = Modifier.fillMaxWidth().padding(20.dp, 12.dp).heightIn(min = 48.dp)) { Text(if (saving) "Adding…" else if (fieldsLocked) "Retry remaining subtasks" else "Add task") }
+            EditorFooter(::dismiss, saving, when {
+                !creating -> null
+                saving -> "Adding…"
+                fieldsLocked -> "Retry remaining subtasks"
+                else -> "Add task"
+            }, enabled = createTitle.isNotBlank()) {
+                focus.clearFocus()
+                publish(draft.copy(title = createTitle))
+                onCreate()
+            }
         }
     }
     @Composable
@@ -292,76 +298,79 @@ internal fun TaskFieldsSheet(
             properties = ModalBottomSheetProperties(shouldDismissOnBackPress = false),
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true, confirmValueChange = {
                 if (it == SheetValue.Hidden) { dismissField(); false } else true
-            }), containerColor = colors.surf, contentColor = colors.on) {
+            }), containerColor = colors.sheet.copy(alpha = 1f), contentColor = colors.on) {
             TaskSheetBackHandler(saving, ::dismissField)
-            Column(Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (active == TaskSheetField.Project) "Move to project" else active.label, fontSize = 22.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
-                    IconButton(onClick = ::dismissField, enabled = !saving) { Icon(Icons.Outlined.Close, "Close ${active.label}") }
-                }
-                when (active) {
-                    TaskSheetField.Title, TaskSheetField.Description -> Unit
-                    TaskSheetField.Importance, TaskSheetField.Urgency -> {
-                        val selected = if (active == TaskSheetField.Importance) draft.importance else draft.urgency
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf(PriorityLevel.High, PriorityLevel.Medium, PriorityLevel.Low, null).forEach { level ->
-                                Surface(selected = selected == level, onClick = { commit(if (active == TaskSheetField.Importance) edited.copy(importance = level) else edited.copy(urgency = level)) },
-                                    enabled = !saving, shape = RoundedCornerShape(14.dp), color = if (selected == level) colors.selected else colors.low,
-                                    border = BorderStroke(1.dp, if (selected == level) colors.on else colors.outlineVariant), modifier = Modifier.widthIn(min = 76.dp)) {
-                                    Column(Modifier.padding(14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                                        Icon(if (selected == level) Icons.Outlined.CheckCircle else Icons.Outlined.Flag, null)
-                                        Text(level?.name ?: "Not set")
+            val scheduled = active == TaskSheetField.Deadline || active == TaskSheetField.Reminder
+            Column(Modifier.fillMaxWidth().editorHeight().imePadding()) {
+                Text(if (active == TaskSheetField.Project) "Move to project" else active.label,
+                    Modifier.padding(horizontal = 20.dp, vertical = 6.dp), style = TimeboxTheme.type.screenTitle)
+                Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    when (active) {
+                        TaskSheetField.Title, TaskSheetField.Description -> Unit
+                        TaskSheetField.Importance, TaskSheetField.Urgency -> {
+                            val selected = if (active == TaskSheetField.Importance) draft.importance else draft.urgency
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                listOf(PriorityLevel.High, PriorityLevel.Medium, PriorityLevel.Low, null).forEach { level ->
+                                    Surface(selected = selected == level, onClick = { commit(if (active == TaskSheetField.Importance) edited.copy(importance = level) else edited.copy(urgency = level)) },
+                                        enabled = !saving, shape = RoundedCornerShape(14.dp), color = if (selected == level) colors.selected else colors.low,
+                                        border = BorderStroke(1.dp, if (selected == level) colors.on else colors.outlineVariant), modifier = Modifier.widthIn(min = 76.dp)) {
+                                        Column(Modifier.padding(14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                            Icon(if (selected == level) Icons.Outlined.CheckCircle else Icons.Outlined.Flag, null)
+                                            Text(level?.name ?: "Not set")
+                                        }
                                     }
                                 }
                             }
                         }
-                    }
-                    TaskSheetField.Project -> {
-                        OutlinedTextField(search, { search = it }, singleLine = true, placeholder = { Text("Search") }, leadingIcon = { Icon(Icons.Outlined.Search, null) }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(28.dp))
-                        val choices = listOf("Admin" to null) + projects.map { it.name to it.id }
-                        val matches = choices.filter { it.first.contains(search.trim(), true) }
-                        Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            if (matches.isEmpty()) HelperText("No matches. Try another search.", Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
-                            matches.forEach { (label, id) ->
-                                val selected = id == draft.projectId
-                                Surface(selected = selected, onClick = { commit(edited.copy(projectId = id)) }, enabled = !saving,
-                                    shape = RoundedCornerShape(12.dp), color = if (selected) colors.selected else colors.low, modifier = Modifier.fillMaxWidth()) {
-                                    Row(Modifier.padding(16.dp).heightIn(min = 24.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        Text(label, Modifier.weight(1f)); if (selected) Icon(Icons.Outlined.Check, "Selected")
+                        TaskSheetField.Project -> {
+                            OutlinedTextField(search, { search = it }, singleLine = true, placeholder = { Text("Search") }, leadingIcon = { Icon(Icons.Outlined.Search, null) }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(28.dp))
+                            val choices = listOf("Admin" to null) + projects.map { it.name to it.id }
+                            val matches = choices.filter { it.first.contains(search.trim(), true) }
+                            Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                if (matches.isEmpty()) HelperText("No matches. Try another search.", Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
+                                matches.forEach { (label, id) ->
+                                    val selected = id == draft.projectId
+                                    Surface(selected = selected, onClick = { commit(edited.copy(projectId = id)) }, enabled = !saving,
+                                        shape = RoundedCornerShape(12.dp), color = if (selected) colors.selected else colors.low, modifier = Modifier.fillMaxWidth()) {
+                                        Row(Modifier.padding(16.dp).heightIn(min = 24.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            Text(label, Modifier.weight(1f)); if (selected) Icon(Icons.Outlined.Check, "Selected")
+                                        }
                                     }
                                 }
                             }
                         }
+                        TaskSheetField.TaskType -> {
+                            com.timebox.android.ui.day.TaskTypePicker(
+                                recommendationName = if (creating) null else draft.title, recommendationEnabled = !saving && !fieldsLocked && !completed,
+                                taskTypes = taskTypes,
+                                query = search,
+                                onQueryChange = { search = it },
+                                selectedTypeId = draft.taskTypeId.takeUnless { id -> taskTypes.find { it.id == id }?.name == "unspecified" },
+                                onChoose = { commit(edited.copy(taskTypeId = it.id, pendingTypePath = null)) },
+                                onCreate = { if (creating) commit(edited.copy(taskTypeId = null, typeCleared = false, pendingTypePath = it)) else onCreateTaskType(it) },
+                                allowUnset = true,
+                                onUnset = { commit(edited.copy(taskTypeId = null, typeCleared = creating, pendingTypePath = null)) },
+                            )
+                        }
+                        TaskSheetField.Status -> listOf(TaskStatus.Open, TaskStatus.InProgress).forEach { status ->
+                            TextButton(onClick = { commit(edited.copy(status = status)) }, enabled = !saving) { Text(status.label) }
+                        }
+                        TaskSheetField.Deadline, TaskSheetField.Reminder -> TaskScheduleEditor(edited, active == TaskSheetField.Reminder, timezone, today, !saving,
+                            notificationsAllowed, onRequestNotificationPermission, { edited = it })
                     }
-                    TaskSheetField.TaskType -> {
-                        com.timebox.android.ui.day.TaskTypePicker(
-                            recommendationName = if (creating) null else draft.title, recommendationEnabled = !saving && !fieldsLocked && !completed,
-                            taskTypes = taskTypes,
-                            query = search,
-                            onQueryChange = { search = it },
-                            selectedTypeId = draft.taskTypeId.takeUnless { id -> taskTypes.find { it.id == id }?.name == "unspecified" },
-                            onChoose = { commit(edited.copy(taskTypeId = it.id, pendingTypePath = null)) },
-                            onCreate = { if (creating) commit(edited.copy(taskTypeId = null, typeCleared = false, pendingTypePath = it)) else onCreateTaskType(it) },
-                            allowUnset = true,
-                            onUnset = { commit(edited.copy(taskTypeId = null, typeCleared = creating, pendingTypePath = null)) },
-                        )
+                    if (scheduled) validationMessage?.let { Text(it, color = colors.error) }
+                    if (error != null) {
+                        Text(error, color = colors.error)
+                        if (!scheduled) TextButton(onClick = onRetrySave, enabled = !saving) { Text("Retry save") }
                     }
-                    TaskSheetField.Status -> listOf(TaskStatus.Open, TaskStatus.InProgress).forEach { status ->
-                        TextButton(onClick = { commit(edited.copy(status = status)) }, enabled = !saving) { Text(status.label) }
-                    }
-                    TaskSheetField.Deadline, TaskSheetField.Reminder -> TaskScheduleEditor(edited, active == TaskSheetField.Reminder, timezone, today, !saving,
-                        notificationsAllowed, onRequestNotificationPermission, { edited = it })
                 }
-                if (active in listOf(TaskSheetField.Deadline, TaskSheetField.Reminder)) {
-                    validationMessage?.let { Text(it, color = colors.error) }
-                    if (error != null) Text(error, color = colors.error)
-                    Button(onClick = { commit(edited) }, enabled = !saving && validationMessage == null, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                        Text(if (saving) "Saving…" else if (creating) "Apply to draft" else "Save ${active.label.lowercase()}")
-                    }
-                } else if (error != null) {
-                    Text(error, color = colors.error)
-                    TextButton(onClick = onRetrySave, enabled = !saving) { Text("Retry save") }
-                }
+                EditorFooter(::dismissField, saving, when {
+                    !scheduled -> null
+                    saving -> "Saving…"
+                    creating -> "Apply to draft"
+                    else -> "Save ${active.label.lowercase()}"
+                }, validationMessage == null) { commit(edited) }
             }
         }
     }
@@ -541,8 +550,8 @@ internal fun TaskSheetBackHandler(saving: Boolean, onBack: () -> Unit) {
 
 internal fun deadlineText(draft: TaskDetailDraft): String = when (draft.deadlineMode) {
     TaskDeadlineMode.None -> "Add deadline"
-    TaskDeadlineMode.DateOnly -> draft.deadlineDate
-    TaskDeadlineMode.DateTime -> "${draft.deadlineDate} · ${draft.deadlineTime}"
+    TaskDeadlineMode.DateOnly -> editorDate(draft.deadlineDate)
+    TaskDeadlineMode.DateTime -> "${editorDate(draft.deadlineDate)} · ${draft.deadlineTime}"
 }
 
 @Composable
@@ -551,15 +560,6 @@ internal fun TaskSheetRow(icon: ImageVector, value: String, label: String, enabl
         Icon(icon, null, Modifier.size(21.dp), tint = TimeboxTheme.colors.onVariant)
         Text(value, Modifier.weight(1f).padding(start = 16.dp), color = TimeboxTheme.colors.on)
         Text(label, color = TimeboxTheme.colors.onVariant, fontSize = 12.sp)
-    }
-}
-
-@Composable
-internal fun TaskFieldChip(icon: ImageVector, label: String, enabled: Boolean, onClick: () -> Unit) {
-    Surface(onClick = onClick, enabled = enabled, color = TimeboxTheme.colors.high, shape = RoundedCornerShape(12.dp)) {
-        Row(Modifier.padding(12.dp).heightIn(min = 24.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-            Icon(icon, null, Modifier.size(18.dp)); Text(label, fontSize = 13.sp)
-        }
     }
 }
 

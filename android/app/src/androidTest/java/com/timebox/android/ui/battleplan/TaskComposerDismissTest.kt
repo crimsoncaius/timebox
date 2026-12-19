@@ -120,6 +120,7 @@ class TaskComposerDismissTest {
                 )
             }
         }
+        compose.onNodeWithText("Keep this draft").assertIsDisplayed()
         androidx.test.espresso.Espresso.pressBack()
         compose.onNodeWithText("Discard new task?").assertIsDisplayed()
         compose.onNodeWithText("Keep editing").performClick()
@@ -156,7 +157,7 @@ class TaskComposerDismissTest {
     }
 
     private fun swipeComposerDown() {
-        compose.onNodeWithContentDescription("Close task").performTouchInput {
+        compose.onNodeWithText("New task").performTouchInput {
             swipe(center, center + Offset(0f, 1400f), durationMillis = 400)
         }
     }

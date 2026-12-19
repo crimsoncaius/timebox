@@ -13,6 +13,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.timebox.android.TimeboxApplication
 import com.timebox.android.ui.LocalAccountPlanner
+import com.timebox.android.ui.components.SheetRowLink
 import com.timebox.android.data.TaskType
 import com.timebox.android.ui.theme.TimeboxShapes
 import com.timebox.android.ui.theme.TimeboxTheme
@@ -67,24 +68,17 @@ fun TaskTypeRecommendation(recommendation: TaskType?, onAccept: (TaskType) -> Un
 internal fun DraftTaskType(name: String, types: List<TaskType>, selectedId: Int?, pendingPath: String?,
                            cleared: Boolean, choose: (TaskType) -> Unit, clear: () -> Unit, change: () -> Unit) {
     val selected = pendingPath ?: types.find { it.id == selectedId }?.name
-    Column(Modifier.fillMaxWidth()) {
-        Text("Task Type", style = TimeboxTheme.type.bodySmall, color = TimeboxTheme.colors.onVariant)
-        if (selectedId == null && pendingPath == null && !cleared && name.isNotBlank()) {
-            AutomaticTaskType(name, types, choose, clear, change)
-        } else {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(selected ?: "Unset", Modifier.weight(1f).clickable(onClick = change), style = TimeboxTheme.type.body)
-                TextButton(onClick = change) { Text("Change") }
-                if (selected != null) TextButton(onClick = clear) { Text("Clear") }
-            }
-        }
+    if (selectedId == null && pendingPath == null && !cleared && name.isNotBlank()) {
+        AutomaticTaskType(name, types, choose, clear, rowLabel = "Task Type", change = change)
+    } else {
+        SheetRowLink("Task Type", change, value = selected ?: "Unset")
     }
 }
 
 /** The draft stays untouched until the user overrides or clears this preview. */
 @Composable
 fun AutomaticTaskType(name: String, types: List<TaskType>, choose: (TaskType) -> Unit,
-                      clear: () -> Unit, change: () -> Unit = {}) {
+                      clear: () -> Unit, rowLabel: String? = null, emptyLabel: String = "Unset", change: () -> Unit = {}) {
     if (name.isBlank()) return
     val repository = LocalAccountPlanner.current?.repository
         ?: (LocalContext.current.applicationContext as? TimeboxApplication)?.repository
@@ -105,16 +99,18 @@ fun AutomaticTaskType(name: String, types: List<TaskType>, choose: (TaskType) ->
         }
         val path = result?.taskTypeId?.let(catalog::get) ?: result?.newPath
         Column {
+            val summary = when {
+                loading -> "Identifying…"
+                path != null -> "✦ Inferred · $path"
+                else -> emptyLabel
+            }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(when {
-                    loading -> "Identifying…"
-                    path != null -> "✦ Inferred · $path"
-                    else -> "Unset"
-                }, Modifier.weight(1f).clickable(onClick = change), style = TimeboxTheme.type.body)
+                if (rowLabel != null) SheetRowLink(rowLabel, change, Modifier.weight(1f), value = summary)
+                else Text(summary, Modifier.weight(1f).clickable(onClick = change), style = TimeboxTheme.type.body)
                 if (result?.newPath != null) Surface(shape = TimeboxShapes.card, color = TimeboxTheme.colors.low) {
                     Text("New", Modifier.padding(6.dp), style = TimeboxTheme.type.bodySmall)
                 }
-                TextButton(onClick = change) { Text("Change") }
+                if (rowLabel == null) TextButton(onClick = change) { Text("Change") }
                 TextButton(onClick = clear) { Text("Clear") }
             }
             types.filter { it.id in result?.alternatives.orEmpty() && it.id != result?.taskTypeId }

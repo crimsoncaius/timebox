@@ -80,14 +80,19 @@ class RoutineScreenTest {
 
     @Test fun creationShowsSubtasksAndRepeatOptions() {
         show(creating = true, draft = RecurringEditorUiState(title = "Review", startDate = "2026-09-08"))
+        compose.onNodeWithText("From 8 Sep 2026 · No end date").assertExists()
+        compose.onNodeWithText("Add subtask").assertDoesNotExist()
+        compose.onNodeWithText("More details").performScrollTo().performClick()
         compose.onNodeWithText("Add subtask").performScrollTo().assertExists()
-        compose.onNodeWithText("Repeat", useUnmergedTree = true).performScrollTo().performClick()
+        compose.onNodeWithText("Every day").performScrollTo().performClick()
         compose.onNodeWithText("Keep unfinished", substring = true).performScrollTo().assertExists()
     }
 
     @Test fun endRequiresExplicitConfirmation() {
         show()
-        compose.onNodeWithText("End").performScrollTo().performClick()
+        // The asynchronously loaded calendar changes the position of the lifecycle actions.
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("No completed tasks yet").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("End").performScrollTo().assertIsDisplayed().assertIsEnabled().performClick()
         compose.runOnIdle { assertEquals(0, api.endCalls) }
         compose.onNodeWithText("Today's and future pristine tasks", substring = true).assertExists()
         compose.onNodeWithText("Cancel").performClick()
