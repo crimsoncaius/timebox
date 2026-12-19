@@ -1,0 +1,241 @@
+{
+  "version": 1,
+  "labels": {
+    "running": [
+      "running",
+      "runs",
+      "jogging"
+    ],
+    "swimming": [
+      "swimming",
+      "swim",
+      "swims"
+    ],
+    "strength": [
+      "strength training",
+      "weightlifting",
+      "weight training",
+      "lifting",
+      "strength",
+      "resistance training",
+      "weights"
+    ],
+    "coding": [
+      "coding",
+      "programming",
+      "implementation",
+      "writing code",
+      "feature development",
+      "development"
+    ],
+    "review": [
+      "code review",
+      "code reviews",
+      "reviewing code",
+      "pull request review",
+      "reviews"
+    ],
+    "easy": [
+      "easy runs",
+      "easy running",
+      "recovery runs",
+      "easy",
+      "easy recovery runs"
+    ],
+    "intervals": [
+      "intervals",
+      "interval training",
+      "interval runs",
+      "speed work",
+      "sprint intervals"
+    ],
+    "long": [
+      "long runs",
+      "long running",
+      "endurance runs",
+      "long endurance runs"
+    ],
+    "fiction": [
+      "fiction",
+      "novels",
+      "fiction reading"
+    ],
+    "academic": [
+      "textbooks",
+      "academic reading",
+      "textbook reading",
+      "academic",
+      "study"
+    ]
+  },
+  "cases": [
+    {
+      "id": "early",
+      "parent": "Exercise",
+      "groups": [
+        {"activity":"Morning run","weeks":1,"per_week":1,"minutes":45,"locked":false},
+        {"activity":"Swim laps","weeks":1,"per_week":1,"minutes":60,"locked":false},
+        {"activity":"Lift weights","weeks":1,"per_week":1,"minutes":40,"locked":false}
+      ],
+      "expected": [
+        "",
+        "",
+        ""
+      ]
+    },
+    {
+      "id": "established",
+      "parent": "Exercise",
+      "groups": [
+        {"activity":"Morning run","weeks":8,"per_week":2,"minutes":45,"locked":false},
+        {"activity":"Swim laps","weeks":8,"per_week":1,"minutes":60,"locked":false},
+        {"activity":"Lift weights","weeks":8,"per_week":2,"minutes":40,"locked":false},
+        {"activity":"Evening jog","weeks":6,"per_week":1,"minutes":30,"locked":false},
+        {"activity":"Workout","weeks":6,"per_week":1,"minutes":60,"locked":false},
+        {"activity":"Run with Sam","weeks":5,"per_week":1,"minutes":45,"locked":true}
+      ],
+      "expected": [
+        "running",
+        "swimming",
+        "strength",
+        "running",
+        "",
+        ""
+      ]
+    },
+    {
+      "id": "uniform",
+      "parent": "Exercise",
+      "groups": [
+        {"activity":"Morning run","weeks":20,"per_week":5,"minutes":60,"locked":false}
+      ],
+      "expected": [
+        ""
+      ]
+    },
+    {
+      "id": "outlier",
+      "parent": "Exercise",
+      "groups": [
+        {"activity":"Morning run","weeks":8,"per_week":2,"minutes":45,"locked":false},
+        {"activity":"Tried swimming once","weeks":1,"per_week":1,"minutes":45,"locked":false}
+      ],
+      "expected": [
+        "",
+        ""
+      ]
+    },
+    {
+      "id": "burst",
+      "parent": "Exercise",
+      "groups": [
+        {"activity":"Morning run","weeks":1,"per_week":5,"minutes":90,"locked":false},
+        {"activity":"Lift weights","weeks":1,"per_week":5,"minutes":90,"locked":false}
+      ],
+      "expected": [
+        "",
+        ""
+      ]
+    },
+    {
+      "id": "incidental",
+      "parent": "Exercise",
+      "groups": [
+        {"activity":"Morning run","weeks":8,"per_week":2,"minutes":45,"locked":false},
+        {"activity":"Evening run","weeks":8,"per_week":2,"minutes":45,"locked":false},
+        {"activity":"Run at the park","weeks":8,"per_week":2,"minutes":45,"locked":false}
+      ],
+      "expected": [
+        "",
+        "",
+        ""
+      ]
+    },
+    {
+      "id": "tiny",
+      "parent": "Exercise",
+      "groups": [
+        {"activity":"Stretch","weeks":8,"per_week":1,"minutes":2,"locked":false},
+        {"activity":"Walk","weeks":8,"per_week":1,"minutes":2,"locked":false}
+      ],
+      "expected": [
+        "",
+        ""
+      ]
+    },
+    {
+      "id": "duo",
+      "parent": "Exercise",
+      "groups": [
+        {"activity":"Swim laps","weeks":8,"per_week":1,"minutes":60,"locked":false},
+        {"activity":"Lift weights","weeks":8,"per_week":2,"minutes":40,"locked":false},
+        {"activity":"Try archery","weeks":1,"per_week":1,"minutes":45,"locked":false}
+      ],
+      "expected": [
+        "swimming",
+        "strength",
+        ""
+      ]
+    },
+    {
+      "id": "engineering",
+      "parent": "Software Development",
+      "groups": [
+        {"activity":"Implement features","weeks":10,"per_week":4,"minutes":90,"locked":false},
+        {"activity":"Review pull requests","weeks":10,"per_week":3,"minutes":60,"locked":false},
+        {"activity":"Review teammate's patch","weeks":7,"per_week":2,"minutes":45,"locked":false},
+        {"activity":"Write application code","weeks":5,"per_week":3,"minutes":60,"locked":false}
+      ],
+      "expected": [
+        "coding",
+        "review",
+        "review",
+        "coding"
+      ]
+    },
+    {
+      "id": "advanced",
+      "parent": "Exercise/Running",
+      "groups": [
+        {"activity":"Easy recovery run","weeks":12,"per_week":2,"minutes":45,"locked":false},
+        {"activity":"Sprint intervals","weeks":12,"per_week":1,"minutes":45,"locked":false},
+        {"activity":"Long endurance run","weeks":12,"per_week":1,"minutes":120,"locked":false}
+      ],
+      "expected": [
+        "easy",
+        "intervals",
+        "long"
+      ]
+    },
+    {
+      "id": "locked",
+      "parent": "Exercise",
+      "groups": [
+        {"activity":"Morning run","weeks":8,"per_week":2,"minutes":45,"locked":false},
+        {"activity":"Lift weights","weeks":8,"per_week":2,"minutes":40,"locked":false},
+        {"activity":"Swimming","weeks":7,"per_week":2,"minutes":60,"locked":true},
+        {"activity":"Unknown workout","weeks":5,"per_week":2,"minutes":30,"locked":false}
+      ],
+      "expected": [
+        "running",
+        "strength",
+        "",
+        ""
+      ]
+    },
+    {
+      "id": "reading",
+      "parent": "Reading",
+      "groups": [
+        {"activity":"Read novels","weeks":10,"per_week":3,"minutes":40,"locked":false},
+        {"activity":"Read textbooks","weeks":10,"per_week":4,"minutes":45,"locked":false},
+        {"activity":"Read fiction","weeks":8,"per_week":1,"minutes":60,"locked":false}
+      ],
+      "expected": [
+        "fiction",
+        "academic",
+        "fiction"
+      ]
+    }
+  ]
+}

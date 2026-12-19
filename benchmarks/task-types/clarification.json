@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "reviews": [3],
+  "initial": ["exercise", "entertainment", "eating", "socialising", "learning", "reading", "cooking"],
+  "tasks": [
+    {"task":"Basketball","choices":["exercise","entertainment"]},
+    {"task":"Dinner with friends","choices":["eating","socialising"]},
+    {"task":"Book club","choices":["reading","socialising"]},
+    {"task":"Cooking class","choices":["learning","cooking"]},
+    {"task":"Tennis","choices":[null,null],"skip":true},
+    {"task":"Football","choices":["exercise","entertainment"],"once":true},
+    {"task":"Go for a jog","root":"exercise"},
+    {"task":"Watch a basketball game on TV","root":"entertainment"},
+    {"task":"Read a mystery novel","root":"reading"},
+    {"task":"Follow up","root":null}
+  ]
+}

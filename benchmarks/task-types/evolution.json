@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "reviews": [4, 8, 12],
+  "histories": [
+    {
+      "id": "cold-sport", "initial": [], "split_week": 8,
+      "series": [
+        {"task":"Morning run","first":1,"last":12,"minutes":45,"root":"exercise","child":"running"},
+        {"task":"Swim laps","first":5,"last":12,"minutes":60,"root":"exercise","child":"swimming"}
+      ]
+    },
+    {
+      "id": "seeded-sport", "initial": ["exercise"], "split_week": 8,
+      "series": [
+        {"task":"Morning run","first":1,"last":12,"minutes":45,"root":"exercise","child":"running"},
+        {"task":"Swim laps","first":5,"last":12,"minutes":60,"root":"exercise","child":"swimming"},
+        {"task":"Run with Sam","first":6,"last":6,"minutes":50,"root":"exercise","lock":"exercise"},
+        {"task":"Personal walk","first":7,"last":7,"minutes":20,"root":null,"lock":null}
+      ]
+    },
+    {
+      "id": "single-sport", "initial": ["exercise"], "split_week": null,
+      "series": [
+        {"task":"Morning run","first":1,"last":12,"minutes":45,"root":"exercise"},
+        {"task":"Evening run","first":5,"last":8,"minutes":45,"root":"exercise"},
+        {"task":"Swim laps","first":10,"last":10,"minutes":45,"root":"exercise"}
+      ]
+    },
+    {
+      "id": "reading", "initial": ["reading"], "split_week": 4,
+      "series": [
+        {"task":"Read novels","first":1,"last":8,"minutes":40,"root":"reading","child":"fiction"},
+        {"task":"Read textbooks","first":1,"last":8,"minutes":45,"root":"reading","child":"academic"},
+        {"task":"Read fiction","first":9,"last":10,"minutes":60,"root":"reading","child":"fiction"},
+        {"task":"Read a textbook","first":11,"last":12,"minutes":60,"root":"reading","child":"academic"}
+      ]
+    }
+  ]
+}

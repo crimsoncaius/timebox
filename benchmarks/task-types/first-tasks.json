@@ -1,0 +1,163 @@
+[
+  {
+    "id": "sport",
+    "task": "Lift weights after work",
+    "root": "exercise",
+    "aliases": []
+  },
+  {
+    "id": "meal",
+    "task": "Have dinner at home",
+    "root": "meals",
+    "aliases": []
+  },
+  {
+    "id": "cook",
+    "task": "Make soup for tomorrow",
+    "root": "cooking",
+    "aliases": [
+      "meal preparation",
+      "food preparation",
+      "meal prep"
+    ]
+  },
+  {
+    "id": "sleep",
+    "task": "Take a nap",
+    "root": "sleep",
+    "aliases": [
+      "sleeping"
+    ]
+  },
+  {
+    "id": "care",
+    "task": "Shower and get dressed",
+    "root": "personal care",
+    "aliases": [
+      "hygiene",
+      "personal hygiene"
+    ]
+  },
+  {
+    "id": "home",
+    "task": "Wash the dishes",
+    "root": "chores",
+    "aliases": []
+  },
+  {
+    "id": "shop",
+    "task": "Pick up groceries",
+    "root": "groceries",
+    "aliases": []
+  },
+  {
+    "id": "commute",
+    "task": "Ride the train to work",
+    "root": "travel",
+    "aliases": [
+      "transportation",
+      "commuting",
+      "transport"
+    ]
+  },
+  {
+    "id": "learn",
+    "task": "Attend Spanish class",
+    "root": "study",
+    "aliases": [
+      "language learning"
+    ]
+  },
+  {
+    "id": "book",
+    "task": "Read a history textbook",
+    "root": "reading",
+    "aliases": []
+  },
+  {
+    "id": "write",
+    "task": "Draft a blog post about running",
+    "root": "writing",
+    "aliases": []
+  },
+  {
+    "id": "relax",
+    "task": "Watch a football match on TV",
+    "root": "entertainment",
+    "aliases": [
+      "watching tv",
+      "leisure"
+    ]
+  },
+  {
+    "id": "social",
+    "task": "Catch up with friends on a video call",
+    "root": "socialising",
+    "aliases": [
+      "socializing",
+      "social",
+      "social time"
+    ]
+  },
+  {
+    "id": "dependants",
+    "task": "Look after my niece",
+    "root": "caregiving",
+    "aliases": [
+      "childcare",
+      "child care",
+      "care giving"
+    ]
+  },
+  {
+    "id": "admin",
+    "task": "Pay the electricity bill",
+    "root": "administration",
+    "aliases": [
+      "admin",
+      "personal administration",
+      "personal finance",
+      "finances"
+    ]
+  },
+  {
+    "id": "plan",
+    "task": "Organise my schedule for next week",
+    "root": "planning",
+    "aliases": [
+      "scheduling"
+    ]
+  },
+  {
+    "id": "break",
+    "task": "Take a quiet break on the sofa",
+    "root": "rest",
+    "aliases": [
+      "relaxation",
+      "breaks"
+    ]
+  },
+  {
+    "id": "medical",
+    "task": "See my dentist for a check-up",
+    "root": "healthcare",
+    "aliases": [
+      "medical care",
+      "health care",
+      "health",
+      "medical appointments"
+    ]
+  },
+  {
+    "id": "specialist",
+    "task": "Debug a database migration",
+    "root": "development",
+    "aliases": []
+  },
+  {
+    "id": "unclear",
+    "task": "Follow up with James",
+    "root": null,
+    "aliases": []
+  }
+]

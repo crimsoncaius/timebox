@@ -1,0 +1,44 @@
+{
+  "judge": "gpt-6-luna with manual review of equivalence",
+  "aliases": {
+    "exercise": [
+      "fitness",
+      "workout",
+      "physical activity",
+      "workouts"
+    ],
+    "development": [
+      "software development",
+      "software engineering",
+      "programming",
+      "coding"
+    ],
+    "meals": [
+      "eating",
+      "dining",
+      "food",
+      "meal eating"
+    ],
+    "study": [
+      "studying",
+      "education",
+      "learning",
+      "academic study"
+    ],
+    "chores": [
+      "housework",
+      "household chores",
+      "home maintenance",
+      "cleaning",
+      "household"
+    ],
+    "groceries": [
+      "grocery shopping",
+      "shopping",
+      "compras",
+      "supermercado"
+    ],
+    "writing": [],
+    "reading": []
+  }
+}
