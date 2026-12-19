@@ -10,6 +10,32 @@ class TaskTypeSearchTest {
         TypeGroup("exercise", listOf(TaskType(3, "exercise/cardio", 0))),
     )
 
+    @Test
+    fun `outline keeps descendants before similarly named siblings`() {
+        val paths = listOf("coding", "coding/ai", "coding/ai/tools", "coding/ai research", "coding/ai-tools")
+        val types = paths.reversed().mapIndexed { id, name -> TaskType(id, name, 0) }
+        assertEquals(paths, groupTaskTypes(types).single().items.map { it.name })
+    }
+
+    @Test
+    fun `nested branches retain their own state through parent toggles and search`() {
+        val paths = listOf("coding", "coding/ai", "coding/ai/tools", "coding/ai research", "exercise")
+        val types = paths.mapIndexed { id, name -> TaskType(id, name, 0) }
+        fun TypesUiState.rows() = visibleGroups.flatMap { group -> group.items.map { it.name } }
+
+        val all = TypesUiState(groups = groupTaskTypes(types))
+        val nested = all.toggleBranch(1)
+        assertEquals(paths - "coding/ai/tools", nested.rows())
+        val closed = nested.toggleBranch(0)
+        assertEquals(listOf("coding", "exercise"), closed.rows())
+        val search = closed.copy(input = "tools")
+        assertEquals(listOf("coding/ai/tools"), search.rows())
+        val cleared = search.copy(input = "")
+        assertEquals(closed.rows(), cleared.rows())
+        assertEquals(nested.rows(), cleared.toggleBranch(0).rows())
+        assertEquals(paths, cleared.toggleBranch(0).toggleBranch(1).rows())
+    }
+
     private fun visible(input: String) =
         TypesUiState(groups = groups, input = input).visibleGroups.map { g -> g.root to g.items.map { it.name } }
 

@@ -11,6 +11,10 @@ Create a category path and verify that Timebox stores the hierarchy.
 
 - From the Battle Plan sidebar, select **Task Types**, or open `/task-types` directly. Use **Search or add (e.g. work)** to find or create a path.
 
+## Android outline
+
+Open **Task Types** from the navigation shelf. Add `coding/ai/tools` and `coding/android`. Tap **ai** to hide **tools**, then close and reopen **coding**. **ai** should stay closed and **android** should remain visible. Search for `tools` and check the full path. Clear the search and confirm **ai** is still closed.
+
 ## Driving it with Playwright
 
 Preconditions: neither `verification` nor `verification/planning` exists. Use a fresh database.

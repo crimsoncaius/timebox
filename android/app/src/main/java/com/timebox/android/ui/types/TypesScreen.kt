@@ -11,18 +11,22 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.SubdirectoryArrowRight
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -39,17 +43,22 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import com.timebox.android.data.TaskType
+import com.timebox.android.data.taskTypePathParts
 import com.timebox.android.ui.components.ErrorState
 import com.timebox.android.ui.components.EmptyStateCard
 import com.timebox.android.ui.components.Hairline
 import com.timebox.android.ui.components.LoadingState
-import com.timebox.android.ui.leafOf
 import com.timebox.android.ui.theme.TimeboxDimens
 import com.timebox.android.ui.theme.TimeboxShapes
 import com.timebox.android.ui.theme.TimeboxTheme
@@ -59,6 +68,7 @@ fun TypesScreen(
     state: TypesUiState,
     onInputChange: (String) -> Unit,
     onAdd: () -> Unit,
+    onToggleBranch: (Int) -> Unit,
     onDelete: (TaskType) -> Unit,
     onConfirmCascade: () -> Unit,
     onMigrateTarget: (Int?) -> Unit,
@@ -74,6 +84,9 @@ fun TypesScreen(
 ) {
     val colors = TimeboxTheme.colors
     val visibleGroups = state.visibleGroups
+    val parentPaths = remember(state.groups) {
+        state.groups.flatMap { it.items }.mapTo(mutableSetOf()) { it.name.substringBeforeLast('/', "") }
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
@@ -88,8 +101,11 @@ fun TypesScreen(
                 value = state.input,
                 onValueChange = onInputChange,
                 singleLine = true,
+                leadingIcon = {
+                    Icon(Icons.Outlined.Search, contentDescription = null, tint = colors.onVariant, modifier = Modifier.size(19.dp))
+                },
                 placeholder = {
-                    Text("Search or add (e.g. coding/ai)", style = TimeboxTheme.type.body, color = colors.outlineVariant)
+                    Text("Search or add (e.g. coding/ai)", style = TimeboxTheme.type.body, color = colors.onVariant)
                 },
                 textStyle = TimeboxTheme.type.body.copy(color = colors.on, fontSize = 14.sp),
                 shape = TimeboxShapes.field,
@@ -106,7 +122,7 @@ fun TypesScreen(
             )
             Box(
                 modifier = Modifier
-                    .size(44.dp)
+                    .size(48.dp)
                     .clip(TimeboxShapes.field)
                     .background(colors.accent)
                     .clickable(enabled = !state.saving, onClick = onAdd),
@@ -140,6 +156,7 @@ fun TypesScreen(
             )
             else -> LazyColumn(
                 modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
                 contentPadding = PaddingValues(
                     start = TimeboxDimens.screenPadding,
                     end = TimeboxDimens.screenPadding,
@@ -147,31 +164,27 @@ fun TypesScreen(
                 ),
             ) {
                 visibleGroups.forEach { group ->
-                    item(key = "header-${group.root}") {
-                        Text(
-                            text = group.root.uppercase(),
-                            style = TimeboxTheme.type.laneLabel.copy(
-                                fontSize = 9.5.sp,
-                                letterSpacing = 0.16.em,
-                            ),
-                            color = colors.onVariant,
-                            modifier = Modifier.padding(start = 4.dp, bottom = 6.dp),
-                        )
-                    }
                     item(key = "group-${group.root}") {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(TimeboxShapes.card)
-                                .background(colors.low)
-                                .padding(bottom = 0.dp),
+                                .background(colors.low),
                         ) {
                             group.items.forEachIndexed { index, type ->
                                 if (index > 0) Hairline()
-                                TypeRow(type = type, onDelete = { onDelete(type) }, onRename = { onRename(type) })
+                                TypeRow(
+                                    type = type,
+                                    showPath = state.input.isNotBlank(),
+                                    collapsed = type.id in state.collapsedIds,
+                                    onToggle = if (state.input.isBlank() && type.name in parentPaths) {
+                                        { onToggleBranch(type.id) }
+                                    } else null,
+                                    onDelete = { onDelete(type) },
+                                    onRename = { onRename(type) },
+                                )
                             }
                         }
-                        Spacer(Modifier.height(16.dp))
                     }
                 }
             }
@@ -232,70 +245,84 @@ fun TypesScreen(
 }
 
 @Composable
-private fun TypeRow(type: TaskType, onDelete: () -> Unit, onRename: () -> Unit) {
+private fun TypeRow(
+    type: TaskType,
+    showPath: Boolean,
+    collapsed: Boolean,
+    onToggle: (() -> Unit)?,
+    onDelete: () -> Unit,
+    onRename: () -> Unit,
+) {
     val colors = TimeboxTheme.colors
+    val parts = taskTypePathParts(type.name)
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 11.dp),
+            .heightIn(min = 52.dp)
+            .padding(start = 16.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        // Nesting depth reads as indentation, same as the design.
-        Spacer(Modifier.width((type.depth * 14).dp))
-        Column(modifier = Modifier.weight(1f)) {
+        val toggleModifier = if (onToggle == null) Modifier else Modifier
+            .clickable(
+                role = Role.Button,
+                onClickLabel = if (collapsed) "Expand ${type.name}" else "Collapse ${type.name}",
+                onClick = onToggle,
+            )
+            .semantics { stateDescription = if (collapsed) "Collapsed" else "Expanded" }
+        Row(
+            modifier = Modifier.weight(1f).then(toggleModifier).heightIn(min = 52.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (!showPath && (onToggle != null || type.depth > 0)) {
+                Spacer(Modifier.width((type.depth.coerceAtMost(4) * 16).dp))
+                Icon(
+                    imageVector = when {
+                        onToggle == null -> Icons.Outlined.SubdirectoryArrowRight
+                        collapsed -> Icons.Outlined.ChevronRight
+                        else -> Icons.Outlined.ExpandMore
+                    },
+                    contentDescription = null,
+                    tint = colors.onVariant,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(6.dp))
+            }
             Text(
-                text = leafOf(type.name),
+                text = buildAnnotatedString {
+                    if (showPath) withStyle(SpanStyle(color = colors.onVariant)) { append(parts.ancestors) }
+                    append(parts.leaf)
+                },
                 style = TimeboxTheme.type.label,
                 color = colors.on,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = type.name,
-                style = TimeboxTheme.type.monoSmall,
-                color = colors.onVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = 1.dp),
+                modifier = Modifier.padding(vertical = 8.dp),
             )
         }
         Text(
             text = if (type.totalUsageCount > 0) "${type.totalUsageCount}×" else "—",
             style = TimeboxTheme.type.mono,
             color = colors.onVariant,
+            modifier = Modifier.padding(horizontal = 8.dp),
         )
-        if (type.name != "unspecified") {
-            // The row's 10dp gap reads too wide between these two icons.
-            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .clickable(onClick = onRename),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Edit,
-                        contentDescription = "Rename ${type.name}",
-                        tint = colors.on,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .clickable(onClick = onDelete),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Delete,
-                        contentDescription = "Delete ${type.name}",
-                        tint = colors.error,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
+        if (type.name == "unspecified") {
+            Spacer(Modifier.width(96.dp))
+        } else {
+            IconButton(onClick = onRename) {
+                Icon(
+                    imageVector = Icons.Outlined.Edit,
+                    contentDescription = "Rename ${type.name}",
+                    tint = colors.on,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            IconButton(onClick = onDelete) {
+                Icon(
+                    imageVector = Icons.Outlined.Delete,
+                    contentDescription = "Delete ${type.name}",
+                    tint = colors.error,
+                    modifier = Modifier.size(18.dp),
+                )
             }
         }
     }
