@@ -47,7 +47,7 @@ def day(monkeypatch):
         ]
         path = f"/assistant/conversations/{key}"
 
-        def send(*steps, review=False, run_id=None, reply_to=None, message="Update my day"):
+        def send(*steps, review=False, run_id=None, reply_to=None, continue_schedule=False, selected=None, message="Update my day"):
             model = FixtureModel(steps=[*steps, {"answer": "Review the change if needed."}])
             monkeypatch.setattr(assistant_agent, "create_models", lambda: [model])
             result = client.post(
@@ -56,7 +56,9 @@ def day(monkeypatch):
                     run_id=run_id or str(uuid4()),
                     message=message,
                     reply_to=reply_to,
-                    capabilities=[*caps, "questions_v1"],
+                    continue_day_scheduling=continue_schedule,
+                    selected_range=selected,
+                    capabilities=[*caps, "questions_v1", "day_ranges_v1"],
                     screen=dict(page="day", date=TODAY.isoformat()),
                     tracking_mode="confirm" if review else "review_later",
                 ),
@@ -70,16 +72,71 @@ def day(monkeypatch):
         yield client, engine, path, send
 
 
-def test_day_question_reply_requires_review_before_saving(day):
+@pytest.mark.parametrize("matched", [True, False])
+def test_range_question_is_a_preview_and_only_selected_times_can_save(day, matched):
     client, engine, path, send = day
     run = str(uuid4())
-    question = dict(prompt="When should lunch start?", kind="single", options=["Noon", "1 pm"])
-    asked = send(dict(tool="ask_user", args=question), run_id=run, message="Schedule lunch today")
-    assert asked["text_delta"]["ask_user"]["prompt"] == question["prompt"]
-    client.post(f"{path}/runs/{run}/ack").raise_for_status()
-    reply = send(READ, plan(CREATE), review=True, reply_to=run, message="Noon")
-    assert "planning_proposal" in reply and "tracking_result" not in reply
+    draft = dict(name="Lunch", date=TODAY.isoformat(), start_minute=720, end_minute=780)
+    question = dict(prompt="When is lunch?", kind="time_range", draft=draft)
+    asked = send(dict(tool="ask_user", args=question), run_id=run, message="Plan lunch")
+    assert asked["text_delta"]["ask_user"]["draft"] == draft
+    assert client.get(path).json()["attempts"][-1]["ask_user"]["draft"] == draft
     assert not snapshot(engine)["blocks"]
+    client.post(f"{path}/runs/{run}/ack").raise_for_status()
+    selected = dict(draft, end_minute=750)
+    reply = send(READ, plan(CREATE if matched else dict(CREATE, end_minute=780)), review=True,
+                 reply_to=run, continue_schedule=True, selected=selected, message="Schedule lunch 12:00 to 12:30")
+    if matched:
+        assert reply["tracking_result"]["undo_available"]
+        assert reply["tracking_result"]["block_targets"][0]["end_minute"] == 750
+    else:
+        assert "planning_proposal" in reply and "tracking_result" not in reply
+        assert not snapshot(engine)["blocks"]
+
+
+@pytest.mark.parametrize("review, opt_in", [(True, True), (False, False), (False, True)])
+def test_day_scheduling_reply_respects_both_turns_and_keeps_undo(day, review, opt_in):
+    client, engine, path, send = day
+    reading = dict(CREATE, name="Reading", start_minute=600, end_minute=630)
+    send(READ, plan(reading))
+    before = snapshot(engine)
+    first, second, final = (str(uuid4()) for _ in range(3))
+    question = dict(prompt="How long?", kind="single", options=["30 mins", "1 hour"])
+    send(dict(tool="ask_user", args=question), run_id=first, review=review, message="Schedule gym at 10")
+    client.post(f"{path}/runs/{first}/ack").raise_for_status()
+    conflict = dict(prompt="Reading overlaps. Which should move?", kind="single", options=["Gym", "Reading"])
+    send(READ, dict(tool="ask_user", args=conflict), run_id=second, reply_to=first, review=True,
+         continue_schedule=opt_in, message="30 mins")
+    client.post(f"{path}/runs/{second}/ack").raise_for_status()
+    gym = dict(CREATE, name="Gym work", start_minute=630, end_minute=660)
+    reply = send(READ, plan(gym), review=True, reply_to=second, run_id=final, continue_schedule=True,
+                 message="Gym work; keep Reading at 10:00 am")
+    if review or not opt_in:
+        assert "planning_proposal" in reply and "tracking_result" not in reply
+        assert snapshot(engine) == before
+        return
+    result = reply["tracking_result"]
+    assert result["undo_available"] and "planning_proposal" not in reply
+    assert result["block_targets"] == [dict(id=result["planned_block_ids"][0], name="Gym work",
+        lane="planned", date=TODAY.isoformat(), start_minute=630, end_minute=660)]
+    assert len(snapshot(engine)["blocks"]) == 2
+    client.post(f"/assistant/runs/{final}/undo").raise_for_status()
+    assert snapshot(engine) == before
+
+
+def test_scheduling_reply_cannot_silently_move_an_existing_block(day):
+    client, engine, path, send = day
+    saved = send(READ, plan(CREATE))
+    key = saved["tracking_result"]["planned_block_ids"][0]
+    before = snapshot(engine)
+    run = str(uuid4())
+    question = dict(prompt="Which should move?", kind="single", options=["Gym", "Lunch"])
+    send(dict(tool="ask_user", args=question), run_id=run, message="Schedule gym at noon")
+    client.post(f"{path}/runs/{run}/ack").raise_for_status()
+    reply = send(READ, plan(dict(action="move_planned_block", block_id=key, start_minute=780)),
+                 review=True, reply_to=run, continue_schedule=True, message="Gym, keep Lunch at noon")
+    assert "confirmation_required" in reply and "planning_proposal" in reply
+    assert "tracking_result" not in reply and snapshot(engine) == before
 
 
 def test_later_failure_does_not_commit_first_plan_action(day):
@@ -91,8 +148,9 @@ def test_later_failure_does_not_commit_first_plan_action(day):
 
 def test_relative_resize_uses_the_target_end_after_a_move_and_undo_restores_it(day):
     client, engine, _, send = day
-    send(READ, plan(CREATE, {**CREATE, "name": "Study", "start_minute": 1320, "end_minute": 1350}))
+    created = send(READ, plan(CREATE, {**CREATE, "name": "Study", "start_minute": 1320, "end_minute": 1350}))
     before = snapshot(engine)
+    assert created["tracking_result"]["planned_block_ids"] == sorted(before["blocks"])
     key = next(k for k, v in before["names"].items() if v[0] == "Lunch")
     run_id = str(uuid4())
     result = send(READ, plan(
@@ -100,6 +158,10 @@ def test_relative_resize_uses_the_target_end_after_a_move_and_undo_restores_it(d
         dict(action="resize_planned_block", block_id=key, delta_minutes=10),
     ), run_id=run_id)
     assert result["tracking_result"]["undo_available"]
+    assert result["tracking_result"]["planned_block_ids"] == [key]
+    assert result["tracking_result"]["block_targets"] == [
+        dict(id=key, name="Lunch", lane="planned", date=TODAY.isoformat(), start_minute=1140, end_minute=1180)
+    ]
     assert snapshot(engine)["blocks"][key][2:4] == (1140, 1180)
     client.post(f"/assistant/runs/{run_id}/undo").raise_for_status()
     assert snapshot(engine) == before
@@ -153,6 +215,7 @@ def test_grouped_change_recovers_after_lost_reply_and_refuses_stale_undo(day):
     assert send(*steps, run_id=run_id) == "duplicate"
     result = client.get(f"/assistant/tracking-results/{run_id}").raise_for_status().json()
     assert result["status"] == "recorded"
+    assert result["planned_block_ids"] == sorted(snapshot(engine)["blocks"])
     transcript = client.get(path).raise_for_status().json()["attempts"][-1]
     assert transcript["tracking_result"] == result and not transcript["planning_proposal"]
     assert "day_undo" not in transcript
@@ -212,12 +275,25 @@ def test_linked_completion_still_needs_review(day):
     assert snapshot(engine) == before
 
 
+def test_backfill_receipt_points_at_the_stored_actual(day):
+    _, _, _, send = day
+    events = send(READ, dict(tool="record_activity", args=dict(
+        action="backfill", task_type_paths=["Reading"], hour=10, end_hour=11, date="today",
+    )))
+    target, = events["tracking_result"]["block_targets"]
+    assert target["lane"] == "actual"
+    assert target["date"] == TODAY.isoformat()
+    assert (target["start_minute"], target["end_minute"]) == (600, 660)
+
+
 def test_day_live_history_has_one_result_without_a_review(day):
     client, _, path, send = day
     events = send(READ, dict(tool="record_activity", args=dict(action="track", task_type_paths=["Reading"])))
     assert "tracking_proposal" not in events
     transcript = client.get(path).raise_for_status().json()["attempts"][-1]
     assert transcript["tracking_result"]["status"] == "recorded"
+    target, = transcript["tracking_result"]["block_targets"]
+    assert target["lane"] == "actual" and target["date"] == TODAY.isoformat()
     assert not transcript["answer"] and not transcript["tracking_proposal"]
 
 

@@ -1,5 +1,6 @@
 """A question ends a response. A reply starts a fresh, independently validated run."""
 
+from datetime import date as LocalDate
 from typing import Annotated, Literal
 
 from langchain_core.tools import tool
@@ -25,6 +26,42 @@ class Question(BaseModel, extra="forbid"):
         if self.recommended and self.recommended not in self.options:
             raise ValueError("Recommend one of the choices")
         return self
+
+
+class DraftRange(BaseModel, extra="forbid"):
+    name: Label
+    date: LocalDate
+    start_minute: int = Field(strict=True, ge=0, lt=1440)
+    end_minute: int = Field(strict=True, ge=1, le=1440)
+
+    @model_validator(mode="after")
+    def ordered(self):
+        if self.end_minute <= self.start_minute:
+            raise ValueError("A draft must end after it starts on the same day")
+        return self
+
+
+class DayQuestion(Question):
+    kind: Literal["single", "multiple", "rank", "text", "date", "time", "duration", "time_range"]
+    draft: DraftRange | None = None
+
+    @model_validator(mode="after")
+    def validate_draft(self):
+        if (self.kind == "time_range") != (self.draft is not None) or (self.draft and self.options):
+            raise ValueError("Only time_range takes a draft and it replaces options")
+        return self
+
+
+RANGE_PROMPT = """
+For a new Planned Block with a known activity and date, use ask_user kind time_range when the
+start or end is missing, or the user wants an editable draft. This replaces duration or time
+questions for scheduling. Read the destination plan first. Supply draft with name, ISO date,
+start_minute and end_minute (local minutes from midnight, ending by 1440). Preserve stated times.
+Suggest a free interval for missing details, defaulting to an hour when possible. For today prefer
+future times. Use a short prompt and no options. This is a preview only. Keep ordinary single-choice
+options for conflicts. When the user submits exact times, recheck and schedule the selected range.
+Never use time_range for recorded activity, recurring plans or edits to existing blocks.
+"""
 
 
 @tool(args_schema=Question)

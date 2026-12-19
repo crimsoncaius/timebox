@@ -8,6 +8,7 @@ import hashlib
 import json
 from contextlib import nullcontext
 from uuid import UUID, uuid4
+from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
 from sqlalchemy import func, select
@@ -34,6 +35,21 @@ from app.services.activity_reconciliation import ASSISTANT_ONLINE_DEVICE
 from app.services.assistant_db import assistant_session
 from app.services.assistant_limits import TASK_ADMISSION_SECONDS
 from app.services.change_history import capture
+
+
+def block_target(block, lane, start, end, timezone):
+    """Public display coordinates in the reporting zone, independent of private Undo state."""
+    zone = ZoneInfo(timezone)
+    local = instant(start).astimezone(zone)
+    until = instant(end).astimezone(zone) if end else None
+    return {
+        "id": block.id,
+        "lane": lane,
+        "name": block.name or (block.task.title if block.task else block.task_type.name),
+        "date": local.date().isoformat(),
+        "start_minute": local.hour * 60 + local.minute,
+        "end_minute": None if not until else (1440 if until.date() != local.date() else until.hour * 60 + until.minute),
+    }
 
 
 def instant(value):
@@ -189,6 +205,7 @@ def execute_run(run_id: str, *, expected_cursor: int | None = None, day=False, p
             if guarded:
                 result["undo_available"] = True
             if day:
+                result["block_targets"] = [block_target(block, "actual", block.start_at, block.end_at, after.reporting_timezone)]
                 attempt.tracking_proposal = None
             attempt.tracking_result = result
             db.commit()

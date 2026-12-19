@@ -275,10 +275,15 @@ def apply_recording(db, proposal, cursor, now, seen_blocks):
     result = activity_service.execute(db, command, get_settings().app_timezone, commit=False)
     op = db.get(ActivityOperation, str(command.operation_id))
     require(result.acknowledgement.outcome == "applied" and op.intent.get("switch_undo"))
-    return {"recording": op.operation_id}, "Updated recorded time." if block else "Recorded activity."
+    targets = [
+        assistant_reviews.block_target(item, "actual", start, end, result.reporting_timezone)
+        for item in result.records
+        if item.end_at and instant(item.start_at) == start and instant(item.end_at) == end
+    ]
+    return {"recording": op.operation_id}, "Updated recorded time." if block else "Recorded activity.", targets
 
 
-def finish(run_id, reads, proposal, protocol, cursor):
+def finish(run_id, reads, proposal, protocol, cursor, selected_range=None):
     """Publish neither a review nor a success claim until the entire action has been checked."""
     try:
         with assistant_changes.transaction() as db:
@@ -317,18 +322,32 @@ def finish(run_id, reads, proposal, protocol, cursor):
             tasks.finish_source(db, run_id, "completed")
             db.flush()
             with assistant_group(db):
+                targets = []
                 if plan:
                     undo, message = apply_plan(db, plan, now, seen_blocks, seen_tasks)
+                    for saved in undo["after"]:
+                        block = db.get(TimeBlock, saved["id"])
+                        start, end = planned_intervals.interval(block, undo["zone"])
+                        targets.append(assistant_reviews.block_target(block, "planned", start, end, undo["zone"]))
                 elif task:
                     undo, message = apply_tasks(db, task, now, seen_tasks)
                 else:
-                    undo, message = apply_recording(db, proposal, cursor, now, seen_blocks)
+                    undo, message, targets = apply_recording(db, proposal, cursor, now, seen_blocks)
+                if selected_range:
+                    # Roll back to review if the model interpreted the edited range differently.
+                    require(plan and len(targets) == 1 and plan.proposal["action"] == "create_planned_block")
+                    require(all(targets[0][k] == v for k, v in selected_range.model_dump(mode="json").items()))
                 turn.day_undo = undo
                 run.answer, run.snapshots, run.displayed_plan = message, reads, None
                 run.tracking_proposal = None
                 run.tracking_result = dict(
                     status="recorded", action="day", message=message, undo_available=True
                 )
+                if targets:
+                    run.tracking_result["block_targets"] = targets
+                if plan:
+                    # Only surviving blocks from this transaction may be highlighted on Day.
+                    run.tracking_result["planned_block_ids"] = sorted(block["id"] for block in undo["after"])
                 return run.tracking_result
     except (NeedsReview, ValueError):
         return None

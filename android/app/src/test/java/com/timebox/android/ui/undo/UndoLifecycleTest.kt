@@ -35,6 +35,24 @@ class UndoLifecycleTest {
         assertEquals(third, lifecycle.notice.value?.id)
     }
 
+    @Test fun `press and day jump preserve the remaining Assistant time including the fade`() = runTest {
+        val lifecycle = UndoLifecycle(backgroundScope) { testScheduler.currentTime }
+        lifecycle.setExposure("day:today", true, 6900)
+        val id = lifecycle.offer("day:today", "plan", "Saved", assistantRunId = "run", undo = { Result.success(Unit) })
+        advanceTimeBy(6500)
+        lifecycle.hold(id, true)
+        advanceTimeBy(10000)
+        lifecycle.setExposure("day:tomorrow", true, 6900)
+        assertEquals(6500L, lifecycle.exposureMillis())
+        assertEquals(UndoPhase.Ready, lifecycle.notice.value?.phase)
+        lifecycle.hold(id, false)
+        advanceTimeBy(399)
+        assertEquals(UndoPhase.Ready, lifecycle.notice.value?.phase)
+        advanceTimeBy(1)
+        runCurrent()
+        assertEquals(UndoPhase.Expiring, lifecycle.notice.value?.phase)
+    }
+
     @Test fun `late failure leaves newer undo in place and identifies the failed target`() = runTest {
         val deferred = CompletableDeferred<Result<Unit>>()
         val lifecycle = UndoLifecycle(backgroundScope) { 0L }

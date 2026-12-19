@@ -39,7 +39,7 @@ interface AssistantTransport {
     fun stream(conversation: String, run: String, message: String, reviewLater: Boolean,
                screen: AssistantScreenContext?, voice: Boolean): Flow<AssistantEvent> = stream(conversation, run, message, reviewLater)
     fun streamReply(conversation: String, run: String, message: String, screen: AssistantScreenContext,
-                    voice: Boolean, replyTo: String): Flow<AssistantEvent> = error("Question replies unavailable")
+                    voice: Boolean, replyTo: String, continueDayScheduling: Boolean, selectedRange: AssistantRange?): Flow<AssistantEvent> = error("Question replies unavailable")
     fun streamAmbient(conversation: String, run: String, message: String, reviewLater: Boolean,
                       screen: AssistantScreenContext, voice: Boolean, quick: AssistantQuickHandoff?): Flow<AssistantEvent> =
         stream(conversation, run, message, reviewLater, screen, voice)
@@ -305,13 +305,15 @@ class HttpAssistantTransport(
         streamMessage(conversation, run, message, reviewLater, screen, voice, "ambient_v1", quick)
 
     override fun streamReply(conversation: String, run: String, message: String, screen: AssistantScreenContext,
-                             voice: Boolean, replyTo: String): Flow<AssistantEvent> =
+                             voice: Boolean, replyTo: String, continueDayScheduling: Boolean, selectedRange: AssistantRange?): Flow<AssistantEvent> =
         streamMessage(conversation, run, message, false, screen, voice,
-            if (screen.page == AssistantPage.assistant) "internal_v1" else "ambient_v1", replyTo = replyTo)
+            if (screen.page == AssistantPage.assistant) "internal_v1" else "ambient_v1", replyTo = replyTo,
+            continueDayScheduling = continueDayScheduling, selectedRange = selectedRange)
 
     private fun streamMessage(conversation: String, run: String, message: String, reviewLater: Boolean,
                               screen: AssistantScreenContext?, voice: Boolean, capability: String?,
-                              quick: AssistantQuickHandoff? = null, replyTo: String? = null): Flow<AssistantEvent> = callbackFlow {
+                              quick: AssistantQuickHandoff? = null, replyTo: String? = null,
+                              continueDayScheduling: Boolean = false, selectedRange: AssistantRange? = null): Flow<AssistantEvent> = callbackFlow {
         readCapabilities(capabilities.map { it.jsonPrimitive.content })
         // A missing report only makes device settings unknown to the Assistant.
         val reported = runCatching { deviceSettings?.invoke() }.getOrNull()
@@ -323,9 +325,12 @@ class HttpAssistantTransport(
             capability?.let { requested.add(JsonPrimitive(it)) }
             if (capability == "ambient_v1" && screen?.page == AssistantPage.day) {
                 requested.add(JsonPrimitive("day_actions_v1"))
+                requested.add(JsonPrimitive("day_ranges_v1"))
             }
             put("capabilities", JsonArray(requested))
             replyTo?.let { put("reply_to", it) }
+            selectedRange?.let { put("selected_range", it.wire()) }
+            if (continueDayScheduling) put("continue_day_scheduling", true)
             logit?.let { put("ts150_dense_v1", it) }
             reported?.let { put("device_settings", it) }
             screen?.let { put("screen", Json.encodeToJsonElement(AssistantScreenContext.serializer(), it.bounded())) }

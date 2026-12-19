@@ -29,7 +29,6 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
@@ -40,7 +39,6 @@ import com.timebox.android.ui.plannerActivityRepository
 import com.timebox.android.ui.theme.TimeboxTheme
 import java.time.LocalDate
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonPrimitive
@@ -199,92 +197,6 @@ fun AssistantScreen(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-internal fun AmbientConversation(
-    controller: AssistantController,
-    onDismiss: () -> Unit,
-    onSend: ((String) -> String?)?,
-    onOpenInternal: ((AssistantExchange) -> Unit)?,
-    onOpenDestination: ((AssistantExchange, AssistantNavigation) -> Unit)?,
-    onOpenTask: (Int) -> Unit,
-    onOpenDay: (LocalDate) -> Unit,
-    onOpenTrends: (LocalDate, LocalDate) -> Unit,
-    focusComposer: Boolean = false,
-) {
-    val state by controller.state.collectAsState()
-    val recoveryState = controller.taskRecovery?.state?.collectAsState()?.value ?: TaskRecoveryState()
-    val tracking = rememberProposalTracking(controller, state, onOpenDay)
-    val list = rememberLazyListState()
-    var draft by rememberSaveable { mutableStateOf("") }
-    val focus = androidx.compose.ui.platform.LocalFocusManager.current
-    LaunchedEffect(controller) { controller.restoreAmbientConversation() }
-    val latest = state.exchanges.lastOrNull()
-    var follow by remember(latest?.runId) { mutableStateOf(true) }
-    LaunchedEffect(list, latest?.runId) {
-        snapshotFlow { list.isScrollInProgress to list.canScrollForward }.collect { (scrolling, more) ->
-            if (scrolling) follow = !more
-        }
-    }
-    LaunchedEffect(latest?.runId, latest?.hasProposal, latest?.status) {
-        if (latest != null && follow) list.requestScrollToItem(state.exchanges.lastIndex)
-    }
-    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet) {
-        val composerFocus = remember { FocusRequester() }
-        val keyboard = LocalSoftwareKeyboardController.current
-        if (focusComposer && onSend != null) LaunchedEffect(sheet) {
-            snapshotFlow { sheet.currentValue }.first { it == SheetValue.Expanded }
-            composerFocus.requestFocus()
-            keyboard?.show()
-        }
-        Column(Modifier.fillMaxWidth().fillMaxHeight(0.85f).imePadding().padding(horizontal = 20.dp)) {
-            Text("Ambient Assistant", style = TimeboxTheme.type.screenTitle)
-            LazyColumn(
-                Modifier.fillMaxWidth().weight(1f), state = list, contentPadding = PaddingValues(vertical = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(20.dp),
-            ) {
-                itemsIndexed(state.exchanges, key = { _, exchange -> exchange.runId }) { index, exchange ->
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (exchange.question.isNotBlank()) Text(exchange.question, style = TimeboxTheme.type.sectionTitle)
-                        if (exchange.internalConversationId != null) {
-                            if (onOpenInternal != null && exchange.status.isNotEmpty() && exchange.status != "Response in progress") TextButton(onClick = { onOpenInternal(exchange) }) {
-                                Text("Open in Assistant")
-                            }
-                        } else {
-                            AssistantExchangeContent(controller, state, exchange, recoveryState, tracking, onOpenTask, onOpenDay, onOpenTrends,
-                                onSend?.let { send -> { answer -> send(answer) } })
-                            exchange.navigation?.let { destination ->
-                                if (onOpenDestination != null) TextButton(onClick = { onOpenDestination(exchange, destination) }) { Text("Open destination") }
-                            }
-                        }
-                        val status = exchange.error ?: when {
-                            exchange.status == "Stopped" -> "Stopped"
-                            index == state.exchanges.lastIndex && state.busy && exchange.answer.isEmpty() -> "Working…"
-                            else -> null
-                        }
-                        status?.let { Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = TimeboxTheme.type.bodySmall) }
-                    }
-                }
-            }
-            state.historyError?.let { Text(it, style = TimeboxTheme.type.bodySmall) }
-            if (state.needsAmbientRefresh && !state.historyLoading) TextButton(onClick = controller::restoreAmbientConversation) {
-                Text("Refresh the previous response")
-            }
-            Row(Modifier.fillMaxWidth().padding(bottom = 12.dp), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (onSend != null) OutlinedTextField(draft, { if (it.length <= 4000) draft = it },
-                    Modifier.weight(1f).focusRequester(composerFocus), label = { Text(if (state.pendingQuestion != null) "Your answer" else "Ask Timebox") }, maxLines = 4)
-                if (state.busy && state.exchanges.lastOrNull()?.status.isNullOrEmpty()) TextButton(onClick = controller::stop) { Text("Stop") }
-                else if (onSend != null) Button(enabled = state.canSendMessage && draft.isNotBlank(), onClick = {
-                    focus.clearFocus()
-                    if (onSend(draft) != null) draft = ""
-                }) { Text("Send") }
-            }
-        }
-    }
-}
-
 @Composable
 internal fun AssistantExchangeContent(
     controller: AssistantController, state: AssistantState, exchange: AssistantExchange, recoveryState: TaskRecoveryState,
@@ -340,7 +252,7 @@ internal fun AssistantExchangeContent(
     }
     DomainProposalSlot(controller, exchange)
     AssistantReadCards(exchange, onOpenTask, onOpenDay, onOpenTrends)
-    if (exchange.answer.isNotEmpty() && !exchange.isDayChange) SelectionContainer { AssistantMarkdown(exchange.answer) }
+    if (exchange.answer.isNotEmpty() && !exchange.isDayChange && !(controller.ambient && exchange.hasProposal)) SelectionContainer { AssistantMarkdown(exchange.answer) }
     if (exchange.askUser != null && onReply != null && state.canSendMessage &&
         state.pendingQuestion == exchange) {
         key(exchange.runId) { QuestionControls(exchange.askUser, onReply) }

@@ -53,3 +53,19 @@ def test_cancellation_never_calls_model_or_runs_tracking(client, monkeypatch, is
     events = decode(submit(client, key, "Cancel request", reply_to=run, capabilities=caps))
     assert events[-1][0] == "completed", events
     assert events[-2][1]["text"] == "Request cancelled."
+
+
+def test_only_day_range_schema_accepts_a_valid_draft():
+    from app.services.assistant_questions import DayQuestion, Question
+
+    draft = dict(name="Gym", date="2026-12-20", start_minute=540, end_minute=600)
+    question = dict(kind="time_range", prompt="When should Gym start?", draft=draft)
+    with pytest.raises(ValueError):
+        Question.model_validate(question)
+    assert DayQuestion.model_validate(question).model_dump(mode="json")["draft"] == draft
+    for invalid in (None, dict(draft, end_minute=540), dict(draft, start_minute=-1),
+                    dict(draft, end_minute=1441), dict(draft, date="2026-02-30")):
+        with pytest.raises(ValueError):
+            DayQuestion.model_validate(dict(question, draft=invalid))
+    with pytest.raises(ValueError):
+        DayQuestion.model_validate(dict(question, options=["10 am", "11 am"]))

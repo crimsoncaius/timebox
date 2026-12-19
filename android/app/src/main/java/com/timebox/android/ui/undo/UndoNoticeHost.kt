@@ -11,6 +11,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import com.timebox.android.ui.components.TransientFeedback
+import com.timebox.android.ui.assistant.AssistantReplyDock
 import kotlinx.coroutines.delay
 
 @Composable
@@ -21,6 +22,7 @@ fun UndoNoticeHost(
     onExpiryFinished: () -> Unit,
     modifier: Modifier = Modifier,
     reducedMotion: Boolean = false,
+    compact: Boolean = false,
 ) {
     var visible by remember(notice.id) { mutableStateOf(true) }
     LaunchedEffect(notice.id, notice.phase, reducedMotion) {
@@ -33,7 +35,15 @@ fun UndoNoticeHost(
         }
     }
     AnimatedVisibility(visible = visible, exit = fadeOut(tween(150)), modifier = modifier) {
-        TransientFeedback(
+        if (compact) {
+            val running = notice.phase == UndoPhase.Running
+            AssistantReplyDock(
+                message = if (running) "Undoing…" else notice.message,
+                reducedMotion = reducedMotion,
+                action = if (notice.phase == UndoPhase.Ready) "Undo" else null,
+                onAction = onUndo,
+            )
+        } else TransientFeedback(
             message = when (notice.phase) {
                 UndoPhase.Ready, UndoPhase.Expiring -> notice.message
                 UndoPhase.Running -> "Undoing ${notice.title}…"

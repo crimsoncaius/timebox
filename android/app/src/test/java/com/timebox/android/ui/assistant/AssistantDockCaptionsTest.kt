@@ -7,6 +7,25 @@ import org.junit.Test
 class AssistantDockCaptionsTest {
     private val request = AssistantExchange("When am I free?", voice = true)
 
+    @Test fun inlineAnswersPreserveChoicesAndOnlySuggestDefaultsForDurations() {
+        val duration = AssistantQuestion("duration", emptyList(), null)
+        assertEquals(listOf("15 min", "30 min", "1 hour"), duration.inlineOptions)
+        val choices = listOf("45 minutes", "90 minutes")
+        assertEquals(choices, duration.copy(options = choices).inlineOptions)
+        assertTrue(duration.copy(kind = "text").inlineOptions.isEmpty())
+        assertEquals(choices, AssistantQuestion("single", choices, choices.last()).inlineOptions)
+    }
+
+    @Test fun onlyFinishedFollowUpsStayAboveTheShortcuts() {
+        val plain = request.copy(answer = "What time should I schedule it?", status = "Complete")
+        assertTrue(plain.awaitingAnswer)
+        assertTrue(plain.copy(answer = "Choose a time", askUser = AssistantQuestion("time", emptyList(), null)).awaitingAnswer)
+        assertFalse(plain.copy(status = "").awaitingAnswer)
+        assertFalse(plain.copy(status = "Interrupted").awaitingAnswer)
+        assertFalse(plain.copy(answer = "Scheduled.").awaitingAnswer)
+        assertFalse(plain.copy(internalConversationId = "other").awaitingAnswer)
+    }
+
     @Test fun transcriptStaysWhileAnswerStreamsAndCompletes() {
         val waiting = request.dockCaption()
         assertEquals(request.question, waiting.transcript)
@@ -25,6 +44,7 @@ class AssistantDockCaptionsTest {
         val change = request.copy(question = "Stop tracking", proposal = proposal)
         assertEquals("Open", change.dockCaption().action)
         val completed = change.copy(status = "Complete").dockCaption()
+        assertFalse(change.copy(answer = "Confirm?", status = "Complete").awaitingAnswer)
         assertEquals("Review", completed.action)
         assertEquals("Review the proposed changes.", completed.reply)
         assertEquals("Response ready.", request.copy(status = "Complete").dockCaption().reply)

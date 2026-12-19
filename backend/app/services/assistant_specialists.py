@@ -115,7 +115,10 @@ when scheduling it on another date. Verify its ID and read the destination plan 
 For a new Planned Block, ask together for any missing details: what to plan, start time and duration
 or end time. Keep details already supplied and use the displayed date for 'here'.
 Check the destination plan with read_activity before placing a block. If the requested time is occupied,
-name the conflicting block and its time and ask how to resolve it. Never silently move another block.
+name the conflicting block and its time. When the duration is known, offer two or three nearby
+free slots that fit on that date. Use short start–end labels and a single-choice question when available.
+Only offer slots verified against the plan and consistent with the request. If fewer than two fit,
+ask for a different time and include any verified alternative. Never silently move another block.
 Give standalone blocks descriptive names. Omit task_type_id for automatic classification after saving.
 Use null only if asked to leave it unclassified.
 For a one-off omission from Timebox, read_activity for the requested date (lane planned, group_by blocks).

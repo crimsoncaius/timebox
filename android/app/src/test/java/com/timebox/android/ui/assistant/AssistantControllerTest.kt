@@ -233,6 +233,7 @@ class AssistantControllerTest {
             put("action", "day")
             put("status", "recorded")
             put("message", "Saved Lunch.")
+            put("planned_block_ids", buildJsonArray { add(23); add(31) })
             put("undo_available", true)
         }
         api.emit("completed")
@@ -242,6 +243,8 @@ class AssistantControllerTest {
         val exchange = saved.exchanges.single()
         assertEquals("Complete", exchange.status)
         assertEquals("Saved Lunch.", exchange.trackingFeedback())
+        assertEquals(setOf(23, 31), exchange.savedPlanIds())
+        assertTrue(exchange.copy(trackingResult = null).savedPlanIds().isEmpty())
         assertFalse(exchange.hasProposal)
         assertTrue(saved.dayChangedSince(before))
         assertFalse(saved.copy(busy = true).dayChangedSince(saved))
@@ -252,6 +255,7 @@ class AssistantControllerTest {
         })
         assertTrue(saved.copy(exchanges = listOf(undone)).dayChangedSince(saved))
         assertEquals("Day change undone.", undone.trackingFeedback())
+        assertTrue(undone.savedPlanIds().isEmpty())
     }
 
     @Test fun `review later is per command and a lost completion preserves its saved receipt`() = runTest {
@@ -396,12 +400,13 @@ class AssistantControllerTest {
         assertTrue(api.ackTargets.isEmpty())
     }
 
-    @Test fun `question reply keeps the original run and requires review on both surfaces`() = runTest {
-        for (ambient in listOf(false, true)) {
+    @Test fun `only Day replies with immediate saves enabled on both turns continue scheduling`() = runTest {
+        for ((ambient, initial, current) in listOf(Triple(false, true, true), Triple(true, false, true),
+            Triple(true, true, false), Triple(true, true, true))) {
             val api = Fake()
             val controller = AssistantController(backgroundScope, ambient = ambient) { api }
             val screen = AssistantScreenContext(if (ambient) AssistantPage.day else AssistantPage.assistant)
-            val original = controller.send("Move my workout", screen = screen)
+            val original = controller.send("Move my workout", screen = screen, reviewLater = initial)
             runCurrent()
             api.emit("started")
             api.emitData("text_delta") {
@@ -416,19 +421,20 @@ class AssistantControllerTest {
             api.emit("eof")
             runCurrent()
             assertEquals("Run", controller.state.value.exchanges.single().askUser?.recommended)
-            controller.send("Gym", screen = screen, voice = true, reviewLater = true)
+            controller.send("Gym", screen = screen, voice = true, reviewLater = current)
             runCurrent()
             assertEquals(original, api.replyTo)
-            assertFalse(controller.state.value.exchanges.last().reviewLater)
+            assertEquals(ambient && initial && current, api.reviewLater)
+            assertEquals(api.reviewLater, controller.state.value.exchanges.last().reviewLater)
         }
     }
 
     private class Fake : AssistantTransport {
         var replyTo: String? = null
         override fun streamReply(conversation: String, run: String, message: String, screen: AssistantScreenContext,
-                                 voice: Boolean, replyTo: String): Flow<AssistantEvent> {
+                                 voice: Boolean, replyTo: String, continueDayScheduling: Boolean, selectedRange: AssistantRange?): Flow<AssistantEvent> {
             this.replyTo = replyTo
-            return stream(conversation, run, message)
+            return stream(conversation, run, message, continueDayScheduling)
         }
         override var supportsActivityCards = true
         override var supportsTrackingProposals = true
