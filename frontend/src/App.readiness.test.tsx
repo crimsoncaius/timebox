@@ -148,6 +148,20 @@ describe('Ready to Plan persistence resilience', () => {
     expect(coordinator.isSchedulable(task.id)).toBe(true)
   })
 
+  it('keeps unchanged rows and changes only projected ones', async () => {
+    const { task, coordinator } = setup()
+    const other = { ...task, id: task.id + 1000, ready_to_plan: false }
+    const row = { ...task, ready_to_plan: false }
+    const [same] = coordinator.projectTasks([row])
+    expect(same).toBe(row)
+    const save = coordinator.setReadyToPlan(row, true)
+    const [changed, unchanged] = coordinator.projectTasks([row, other])
+    expect(changed).not.toBe(row)
+    expect(changed.ready_to_plan).toBe(true)
+    expect(unchanged).toBe(other)
+    void save.catch(() => {})
+  })
+
   it('keeps completion authoritative over stale results', async () => {
     const { task, transport, coordinator } = setup()
     const save = coordinator.setReadyToPlan(task, true)

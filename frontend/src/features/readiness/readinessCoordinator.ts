@@ -127,13 +127,16 @@ export class ReadinessCoordinator {
     const taskIsStale = state?.newestVersion != null
       && (task.version == null || task.version < state.newestVersion)
     const source = taskIsStale && state.newestSnapshot ? state.newestSnapshot : task
-    return {
-      ...source,
-      ready_to_plan: isCompleted(source) ? false : (state?.desired ?? Boolean(source.ready_to_plan)),
-      session_tasks: source.session_tasks
-        ?.filter((session) => !this.entries.get(session.id)?.removed)
-        .map((session) => this.projectTask(session)),
-    }
+    const readyToPlan = isCompleted(source) ? false : (state?.desired ?? Boolean(source.ready_to_plan))
+    const sessions = source.session_tasks
+      ?.filter((session) => !this.entries.get(session.id)?.removed)
+      .map((session) => this.projectTask(session))
+    // Keep the row's identity when projection changes nothing, so memoized
+    // rows skip re-rendering on unrelated edits.
+    if (source === task && readyToPlan === task.ready_to_plan &&
+        sessions?.length === task.session_tasks?.length &&
+        (sessions ?? []).every((session, index) => session === task.session_tasks![index])) return task
+    return { ...source, ready_to_plan: readyToPlan, session_tasks: sessions }
   }
 
   projectTasks(tasks: BattleTask[]) {

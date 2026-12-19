@@ -33,6 +33,8 @@ import { TaskTypeFilterMenu } from './TaskTypeFilterMenu'
 import { taskTypeFilterCoverage } from './taskTypeFilter'
 import { BattlePlanCard } from './BattlePlanCard'
 import { useAppClock } from '../../lib/useAppClock'
+import { useDayStableIso } from '../../lib/useDayStableIso'
+import { useStableCallback } from '../../lib/useStableCallback'
 import { BattlePlanSidebar } from './BattlePlanSidebar'
 import { BATTLE_PLAN_STORAGE_KEY, type BattlePlanScope } from './battlePlanState'
 import { ProjectEditor } from './ProjectEditor'
@@ -482,6 +484,14 @@ export function BattlePlanPage() {
   const displayedStatuses = preferences.hideCompleted ? statusOrder.filter((status) => status !== 'completed') : statusOrder
   const collapsedCompleted = view === 'board' && preferences.collapseCompleted && !preferences.hideCompleted
   const composerProps = { projects, taskTypes, fixedProjectId, timezone, serverNowIso: screenNowIso, onCreate: createTask, onCreateTaskTypePath: createTaskTypePath }
+  // Cards are memoized: give them stable handlers and a clock that only moves
+  // when the calendar day does, so an edit or sync re-renders the changed rows.
+  const cardNowIso = useDayStableIso(screenNowIso, timezone)
+  const openCard = useStableCallback(openTask)
+  const addCardSubtask = useStableCallback(addSubtask)
+  const renameCardSubtask = useStableCallback((id: number, title: string) => patchTask(id, { title }))
+  const setCardSubtaskChecked = useStableCallback(setSubtaskChecked)
+  const setCardCompletion = useStableCallback(setTaskCompletion)
 
   return (
     <Layout mainClassName="w-full min-w-0 px-3 py-3 sm:px-5 sm:py-4">
@@ -615,12 +625,13 @@ export function BattlePlanPage() {
                       tasks={columns[status]}
                       scope={preferences.scope}
                       composerProps={composerProps}
-                      onOpen={openTask}
-                      onAddSubtask={addSubtask}
-                      onRenameSubtask={(id, title) => patchTask(id, { title })}
-                      onSetSubtaskChecked={setSubtaskChecked}
+                      cardNowIso={cardNowIso}
+                      onOpen={openCard}
+                      onAddSubtask={addCardSubtask}
+                      onRenameSubtask={renameCardSubtask}
+                      onSetSubtaskChecked={setCardSubtaskChecked}
                       onMoveProject={setMovingTask}
-                      onSetTaskCompletion={setTaskCompletion}
+                      onSetTaskCompletion={setCardCompletion}
                     />
                   ))}
                 </div>
@@ -730,7 +741,7 @@ export function BattlePlanPage() {
   )
 }
 
-function TaskGroup({ status, view, isCollapsed, onToggleCollapsed, tasks, scope, composerProps, onOpen, ...cardActions }: {
+function TaskGroup({ status, view, isCollapsed, onToggleCollapsed, tasks, scope, composerProps, cardNowIso, ...cardActions }: {
   status: TaskStatus
   view: TaskView
   isCollapsed: boolean
@@ -738,8 +749,8 @@ function TaskGroup({ status, view, isCollapsed, onToggleCollapsed, tasks, scope,
   tasks: BattleTask[]
   scope: Scope
   composerProps: Omit<ComponentProps<typeof TaskComposer>, 'status' | 'primary'>
-  onOpen: (id: number) => void
-} & Pick<ComponentProps<typeof BattlePlanCard>, 'onAddSubtask' | 'onRenameSubtask' | 'onSetSubtaskChecked' | 'onMoveProject' | 'onSetTaskCompletion'>) {
+  cardNowIso: string
+} & Pick<ComponentProps<typeof BattlePlanCard>, 'onOpen' | 'onAddSubtask' | 'onRenameSubtask' | 'onSetSubtaskChecked' | 'onMoveProject' | 'onSetTaskCompletion'>) {
   const readiness = useReadinessCoordinator()
   const { ref, isDropTarget } = useDroppable({ id: `column:${status}`, accept: 'battle-task' })
   const dropClass = isDropTarget ? 'ring-2 ring-accent' : ''
@@ -774,8 +785,7 @@ function TaskGroup({ status, view, isCollapsed, onToggleCollapsed, tasks, scope,
             index={index}
             column={status}
             timezone={composerProps.timezone}
-            serverNowIso={composerProps.serverNowIso}
-            onOpen={(id = task.id) => onOpen(id)}
+            serverNowIso={cardNowIso}
             {...cardActions}
           />
         ))}
