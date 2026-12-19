@@ -62,6 +62,8 @@ On Windows, the review launcher verifies the registered ports, Postgres identity
 
 It writes logs and machine-readable `status.json` under `%LOCALAPPDATA%\Temp\timebox-launch`. Use `.\scripts\stop-timebox.ps1` to stop only processes and containers whose Timebox identity is verified. Pass `-KeepDatabase` or `-KeepAndroid` when those surfaces should remain running.
 
+To use a personal ChatGPT subscription for Assistant, follow [Use a ChatGPT plan locally](docs/assistant.md#use-a-chatgpt-plan-locally) before starting the API.
+
 **Terminal 1 — API**
 
 ```bash

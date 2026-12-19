@@ -14,7 +14,6 @@ from langgraph.graph import END, START, MessagesState, StateGraph
 from openinference.instrumentation.langchain import get_current_span as get_langchain_span
 from opentelemetry import trace
 
-from app.core.config import get_settings
 from app.services import (
     assistant_change_tools,
     assistant_changes,
@@ -50,6 +49,7 @@ from app.services.assistant_reads import ReadOrder, run_round
 from app.services.assistant_task_intents import ProposeTaskChangesArgs
 from app.services.assistant_tasks import ReadTaskChoicesArgs, ReadTasksArgs, read_tasks
 from app.services.assistant_tracking import arguments_schema, model_result, propose
+from app.services.device_inference import assistant_settings as get_settings
 
 task_read_context = ContextVar("task_read_context", default=None)
 

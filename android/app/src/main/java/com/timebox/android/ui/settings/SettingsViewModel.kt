@@ -16,6 +16,9 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 data class SettingsUiState(
+    val plan: com.timebox.android.data.remote.ChatGPTPlan? = null,
+    val modelBusy: Boolean = false,
+    val modelError: String? = null,
     val timezone: String? = null,
     val reportingZoneInput: String = "",
     val baseUrlInput: String = "",
@@ -47,12 +50,28 @@ class SettingsViewModel(private val repository: TimeboxRepository) : ViewModel()
                 connectionPrimed = true
                 _state.update { it.copy(baseUrlInput = stored.baseUrl, apiKeyInput = stored.apiKey) }
             }
+            launch {
+                val plan = runCatching { repository.chatGPTPlan() }.getOrNull()
+                _state.update { if (it.modelBusy) it else it.copy(plan = plan) }
+            }
             val daily = repository.dailyReminders.first()
             val planned = repository.plannedBlockReminders.first()
             _state.update { it.copy(dailyReminders = daily, plannedBlockReminders = planned) }
             runCatching { repository.getActivity() }.fold(
                 onSuccess = { snapshot -> _state.update { it.copy(timezone = snapshot.reportingTimezone, reportingZoneInput = snapshot.reportingTimezone) } },
                 onFailure = { error -> _state.update { it.copy(message = error.apiError.message) } },
+            )
+        }
+    }
+
+    fun selectChatGPTModel(slug: String) {
+        val current = _state.value
+        if (current.modelBusy || current.connectionDirty || current.plan?.models?.none { it.slug == slug } != false) return
+        _state.update { it.copy(modelBusy = true, modelError = null) }
+        viewModelScope.launch {
+            runCatching { repository.selectChatGPTModel(slug) }.fold(
+                onSuccess = { plan -> _state.update { it.copy(plan = plan, modelBusy = false) } },
+                onFailure = { _state.update { it.copy(modelBusy = false, modelError = "Could not change model. Reopen Settings and try again.") } },
             )
         }
     }
@@ -113,7 +132,7 @@ class SettingsViewModel(private val repository: TimeboxRepository) : ViewModel()
         viewModelScope.launch {
             runCatching { repository.setConnection(address, current.apiKeyInput) }.fold(
                 onSuccess = {
-                    _state.update { it.copy(baseUrlInput = address, connectionDirty = false, connectionBusy = false,
+                    _state.update { it.copy(plan = null, baseUrlInput = address, connectionDirty = false, connectionBusy = false,
                         connectionStatus = "Connection settings saved. Test connection to check server access.") }
                     onSaved()
                     load(current.timezone)

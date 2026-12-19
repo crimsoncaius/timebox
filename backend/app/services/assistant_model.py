@@ -13,7 +13,7 @@ from collections.abc import Sequence
 
 import httpx
 
-from app.core.config import get_settings
+from app.services.device_inference import assistant_settings as get_settings
 
 TRANSIENT_STATUS = {408, 425, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524, 529}
 # A model that the provider no longer serves can still be replaced by the next one.
@@ -28,6 +28,12 @@ class EmptyModelResponse(RuntimeError):
 
 def chat_model_ids() -> list[str]:
     settings = get_settings()
+    if settings.local_chatgpt:
+        from app.services.device_inference import device
+        if current := device.get():
+            return [current.model]
+        from app.services.chatgpt_plan import load
+        return [load().get("model", "chatgpt")]
     if settings.openai_api_key:
         return [settings.openai_assistant_model]
     ids = [settings.assistant_chat_model.strip()]
@@ -39,6 +45,9 @@ def create_chat_model(model_id: str):
     from langchain_openrouter import ChatOpenRouter
 
     settings = get_settings()
+    if settings.local_chatgpt:
+        from app.services.assistant_chatgpt import ChatGPTPlan
+        return ChatGPTPlan(model=model_id, timeout=settings.assistant_model_timeout_seconds)
     if settings.openai_api_key:
         from app.services.assistant_openai import OpenAIChat
         return OpenAIChat(model=model_id, key=settings.openai_api_key, timeout=settings.assistant_model_timeout_seconds)

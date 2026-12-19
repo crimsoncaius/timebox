@@ -16,7 +16,6 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validato
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.api.routes import assistant_history, assistant_planning
-from app.core.config import get_settings
 from app.services import (
     assistant_ambient,
     assistant_changes,
@@ -47,6 +46,7 @@ from app.services.assistant_task_context import refresh, unverified
 from app.services.assistant_tasks import encoded, task_card
 from app.services.assistant_tracking import local_time, tracking_context
 from app.services.assistant_tracking_v2 import validate_proposal
+from app.services.device_inference import assistant_settings as get_settings
 
 router = APIRouter(prefix="/assistant", tags=["assistant"])
 router.include_router(assistant_planning.router)
@@ -298,6 +298,8 @@ async def send(conversation_id: str, body: MessageRequest, request: Request = No
     cursor = None
     if modern and body.tracking_mode == "review_later" and not quick:
         cursor = await asyncio.to_thread(assistant_reviews.activity_cursor)
+    from app.services.assistant_model import chat_model_ids
+    run_model = chat_model_ids()[0] if get_settings().local_chatgpt else MODEL
     conversation = conversations.reserve(conversation_id, run_id)
     try:
         conversation.refresh(await asyncio.to_thread(assistant_storage.load, conversation_id))
@@ -305,7 +307,7 @@ async def send(conversation_id: str, body: MessageRequest, request: Request = No
         if body.capabilities is not None:
             capabilities = [c for c in OFFERED if c in body.capabilities]
         try:
-            reply = await write(assistant_storage.begin, conversation_id, run_id, body.message, MODEL,
+            reply = await write(assistant_storage.begin, conversation_id, run_id, body.message, run_model,
                         owner=conversations.worker_id, capabilities=capabilities,
                         screen=screen if ambient else None, quick_request_id=quick_id,
                         reply_to=str(body.reply_to) if body.reply_to else None)
@@ -320,7 +322,7 @@ async def send(conversation_id: str, body: MessageRequest, request: Request = No
         if navigation_only:
             destination = None
         can_route = ambient and not quick and settings.subq_api_key
-        if not (body.cancels_question or navigation_only or can_route or settings.openai_api_key or settings.openrouter_api_key):
+        if not (body.cancels_question or navigation_only or can_route or settings.local_chatgpt or settings.openai_api_key or settings.openrouter_api_key):
             message = assistant_ambient.MissingChatProvider.public_message
             await write(assistant_storage.capture, run_id, "", {}, None, "interrupted", message)
             raise HTTPException(503, message)
@@ -359,7 +361,7 @@ async def send(conversation_id: str, body: MessageRequest, request: Request = No
         started = time.monotonic()
         with trace.get_tracer(__name__).start_as_current_span("assistant.response", record_exception=False) as span:
             span.set_attributes({"openinference.span.kind": "CHAIN", "session.id": conversation_id,
-                                 "assistant.run_id": run_id, "llm.model_name": MODEL,
+                                 "assistant.run_id": run_id, "llm.model_name": run_model,
                                  "input.value": json.dumps([m.model_dump(mode="json") for m in conversation.messages] +
                                                            [{"role": "user", "content": body.message}]),
                                  "input.mime_type": "application/json"})

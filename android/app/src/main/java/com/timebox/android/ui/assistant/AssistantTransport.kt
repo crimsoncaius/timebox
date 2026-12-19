@@ -9,6 +9,7 @@ import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.json.*
 import okhttp3.*
@@ -90,6 +91,7 @@ class HttpAssistantTransport(
         .readTimeout(30, TimeUnit.SECONDS).callTimeout(130, TimeUnit.SECONDS)
         .retryOnConnectionFailure(false).build()
 
+    internal var plan: com.timebox.android.auth.ChatGPTConnection? = null
     private val taskClient = client.newBuilder().callTimeout(30, TimeUnit.SECONDS).build()
     private val readClient = taskClient.newBuilder().retryOnConnectionFailure(true).build()
     private val quickClient = client.newBuilder().readTimeout(115, TimeUnit.SECONDS).callTimeout(120, TimeUnit.SECONDS).build()
@@ -115,6 +117,16 @@ class HttpAssistantTransport(
     }
 
     override suspend fun interpretQuick(body: JsonObject): com.timebox.android.data.QuickInterpretation = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        val connection = plan
+        val selected = connection?.status()?.model
+        if (selected != null) {
+            var result: com.timebox.android.data.QuickInterpretation? = null
+            connection.turn(client, request("device-turn", "GET"), selected, body, null) {
+                require(it.kind == "quick")
+                result = ApiFactory.json.decodeFromJsonElement<com.timebox.android.data.QuickInterpretation>(it.data)
+            }
+            return@withContext checkNotNull(result)
+        }
         val request = request("quick-tracking", body = JsonObject(body - "allow_assistant")).newBuilder().apply {
             if (body["allow_assistant"]?.jsonPrimitive?.booleanOrNull == true) header("X-Timebox-Voice-Assistant", "true")
         }
@@ -317,7 +329,7 @@ class HttpAssistantTransport(
         val reported = runCatching { deviceSettings?.invoke() }.getOrNull()
         val logit = if (capability == "ambient_v1" && screen != null && quick == null && routerDirectory != null)
             localRouteLogit(routerDirectory, screen, message) else null
-        val call = client.newCall(request("conversations/$conversation/messages", body = buildJsonObject {
+        val body = buildJsonObject {
             put("run_id", run); put("message", message); put("tracking_mode", if (reviewLater) "review_later" else "confirm")
             val requested = capabilities.toMutableList()
             capability?.let { requested.add(JsonPrimitive(it)) }
@@ -334,7 +346,15 @@ class HttpAssistantTransport(
                 put("direct_internal", it.directInternal)
                 it.quickRequestId?.let { id -> put("quick_request_id", id) }
             }
-        }))
+        }
+        val connection = plan
+        val selected = withContext(Dispatchers.IO) { connection?.status()?.model }
+        if (connection != null && selected != null) {
+            connection.turn(client, request("device-turn", "GET"), selected, body, conversation) { send(it) }
+            close()
+            return@callbackFlow
+        }
+        val call = client.newCall(request("conversations/$conversation/messages", body = body))
         val reader = launch(Dispatchers.IO) {
             try {
                 call.execute().use { response ->

@@ -54,6 +54,7 @@ internal class AccountPlanner(context: TimeboxApplication, val lease: AccountLea
     private val sessionPreferences = SessionPreferences()
     val preferences = AppPreferences(context, sessionPreferences, storage.partition)
     val voiceSettings get() = preferences.readSettings(sessionPreferences.data.value)
+    val chatGPT = com.timebox.android.auth.ChatGPTConnection(storage.chatGPT) { lease.active }
     val repository = TimeboxRepository(preferences, lease.client)
     val activityRepository = ActivityRepository(RepositoryActivityTransport(repository), storage.activity, retainSnapshot = false)
     val taskCompletion = TaskCompletion(RepositoryTaskCompletionTransport(repository))
@@ -66,11 +67,11 @@ internal class AccountPlanner(context: TimeboxApplication, val lease: AccountLea
             { lease.active }, BuildConfig.BATTLE_PLAN_WRITES)
     } else null
     private val recovery = context.createTaskRecovery(scope, taskJournal, repository, activityRepository, readinessCoordinator) {
-        HttpAssistantTransport(repository.settings.first(), accountClient = lease.client)
+        HttpAssistantTransport(repository.settings.first(), accountClient = lease.client).also { it.plan = chatGPT }
     }
     private fun assistantController(selection: AssistantConversationSelection? = null, ambient: Boolean = false) =
         AssistantController(scope, recovery, selection, ambient, isCurrentServer = { lease.active && it == storage.partition }) {
-            HttpAssistantTransport(repository.settings.first(), accountClient = lease.client)
+            HttpAssistantTransport(repository.settings.first(), accountClient = lease.client).also { it.plan = chatGPT }
         }
     val assistant = assistantController(object : AssistantConversationSelection {
         private var selected: String? = null
@@ -81,7 +82,7 @@ internal class AccountPlanner(context: TimeboxApplication, val lease: AccountLea
     val assistantVoiceRequests = MutableStateFlow(emptyList<VoiceAssistantRequest>())
     val reviewRequested = MutableStateFlow(false)
     val quickTracking = QuickTrackingController(context, repository, activityRepository, storage.quickFailures) {
-        HttpAssistantTransport(it, accountClient = lease.client)
+        HttpAssistantTransport(it, accountClient = lease.client).also { transport -> transport.plan = chatGPT }
     }
     val quickSpeech = QuickTrackingSpeech(context, quickTracking, this)
     init {

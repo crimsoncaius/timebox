@@ -10,12 +10,12 @@ from langchain_openrouter import ChatOpenRouter
 from sqlalchemy import select
 from sqlalchemy.orm import load_only
 
-from app.core.config import get_settings
 from app.db.session import get_engine
 from app.models.assistant import AssistantAttempt, AssistantConversation
 from app.services.assistant_db import assistant_session
 from app.services.assistant_limits import MAX_CONTEXT_EXCHANGES
 from app.services.assistant_storage import answer_without_schedule, displayed_cards, write_session
+from app.services.device_inference import assistant_settings as get_settings
 
 MAX_SUMMARY_CHARACTERS = 3600
 # Older conversations catch up in bounded batches on successive turns.
@@ -43,7 +43,10 @@ async def summarize(previous, exchanges):
     from app.services.assistant_agent import MODEL
 
     settings = get_settings()
-    if settings.openai_api_key:
+    if settings.local_chatgpt:
+        from app.services.assistant_model import chat_model_ids, create_chat_model
+        model = create_chat_model(chat_model_ids()[0])
+    elif settings.openai_api_key:
         from app.services.assistant_openai import OpenAIChat
         model = OpenAIChat(model=settings.assistant_summary_model or settings.openai_assistant_model,
                            key=settings.openai_api_key, max_tokens=1024, timeout=SUMMARY_TIMEOUT)
@@ -64,7 +67,7 @@ async def summarize(previous, exchanges):
     )
     data = HumanMessage(json.dumps({"previous_summary": previous, "exchanges": exchanges}, ensure_ascii=False))
     async with AsyncExitStack() as clients:
-        if not settings.openai_api_key:
+        if not settings.openai_api_key and not settings.local_chatgpt:
             clients.enter_context(model.client)
             await clients.enter_async_context(model.client)
         async with aclosing(model.astream([prompt, data])) as chunks:
