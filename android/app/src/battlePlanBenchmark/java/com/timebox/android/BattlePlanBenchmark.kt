@@ -118,7 +118,8 @@ abstract class BattlePlanHarness {
         try {
             val admitted = await { (activity.application as TimeboxApplication).accountPlanner.value != null }
             action("Battle Plan")
-            val ready = await { button("Filter tasks") != null && any { it.matches("Review project notes") } }
+            // The Active lane is composed off-screen with empty window bounds; wait for a visible To Do row.
+            val ready = await { button("Filter tasks") != null && any { it.matches("Draft weekly plan") } }
             timings["launch"] = mutableListOf((ready - start) / 1_000)
             timings["restore"] = mutableListOf((ready - admitted) / 1_000)
             test(activity, intent)
@@ -372,7 +373,7 @@ class BattlePlanRecovery : BattlePlanHarness() {
     @Test
     fun switchAccounts() = planner { activity, _ ->
         val app = activity.application as TimeboxApplication
-        val alice = "Review project notes"
+        val alice = "Draft weekly plan"
         val bob = "Update reading list"
         for ((name, expected, forbidden) in listOf(Triple("Bob", bob, alice), Triple("Alice", alice, bob))) {
             val previous = checkNotNull(app.accountPlanner.value?.battlePlanSync)
