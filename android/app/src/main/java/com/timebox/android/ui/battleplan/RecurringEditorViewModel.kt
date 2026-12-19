@@ -143,11 +143,11 @@ class RecurringEditorViewModel(private val repository: TimeboxRepository, privat
         baseline?.let { _state.value = it.copy(savedTemplateId = null, message = null) }
     }
 
-    fun open(templateId: Int?) {
+    fun open(templateId: Int?, newHabit: Boolean = false) {
         loadJob?.cancel()
         previewJob?.cancel()
         baseline = null
-        _state.value = RecurringEditorUiState(templateId = templateId, loading = true)
+        _state.value = RecurringEditorUiState(templateId = templateId, loading = true, trackAsHabit = newHabit)
         loadJob = viewModelScope.launch {
             val typesResult = repository.listTaskTypes()
             ensureActive()

@@ -494,15 +494,20 @@ function recurrenceSummary({
   return `${cadence}, starting ${start}, ${endingText}.`
 }
 
-function TemplateForm({ initialMode, template, applicationToday, taskTypes, onClose, onSaved, onCreateTaskTypePath }: {
+export function TemplateForm({ initialMode, template, applicationToday, onClose, onSaved, ...context }: {
   initialMode: RecurrenceMode
   template: RecurringTemplate | null
   applicationToday: string
-  taskTypes: TaskType[]
   onClose: () => void
   onSaved: (template: RecurringTemplate) => Promise<void>
+} & ({ habit: true } | {
+  habit?: false
+  taskTypes: TaskType[]
   onCreateTaskTypePath: (path: string) => Promise<TaskType>
-}) {
+})) {
+  const habit = context.habit
+  const heading = habit ? (template ? 'Edit habit' : 'New habit') : (template ? template.title : 'New recurring task')
+  const initialTracking = template?.track_as_habit ?? Boolean(habit)
   const [mode, setMode] = useState<RecurrenceMode>(initialMode)
   const [title, setTitle] = useState(template?.title ?? '')
   const [description, setDescription] = useState(template?.description ?? '')
@@ -519,7 +524,7 @@ function TemplateForm({ initialMode, template, applicationToday, taskTypes, onCl
   const [endDate, setEndDate] = useState(template?.end_date ?? '')
   const [cycleLimit, setCycleLimit] = useState(template?.cycle_limit ?? 10)
   const [checklist, setChecklist] = useState(template?.checklist_items.map((item) => item.title).join('\n') ?? '')
-  const [trackAsHabit, setTrackAsHabit] = useState(template?.track_as_habit ?? false)
+  const [trackAsHabit, setTrackAsHabit] = useState(initialTracking)
   const [keepUnfinishedOverdue, setKeepUnfinishedOverdue] = useState(template?.keep_unfinished_overdue ?? false)
   const initialPreplanningMode = template?.preplanning_mode ?? (template?.preplanning_schedule ? 'planned_time' : 'none')
   const [preplanningMode, setPreplanningMode] = useState(initialPreplanningMode)
@@ -554,11 +559,11 @@ function TemplateForm({ initialMode, template, applicationToday, taskTypes, onCl
     || endDate !== (template?.end_date ?? '')
     || cycleLimit !== (template?.cycle_limit ?? 10)
     || checklist !== (template?.checklist_items.map((item) => item.title).join('\n') ?? '')
-    || trackAsHabit !== (template?.track_as_habit ?? false)
+    || trackAsHabit !== initialTracking
     || keepUnfinishedOverdue !== (template?.keep_unfinished_overdue ?? false)
     || preplanningMode !== initialPreplanningMode
     || JSON.stringify(preplanningSlots) !== JSON.stringify(initialPreplanningSlots(template))
-  ), [applicationToday, checklist, cycleLimit, description, endDate, ending, frequency, importance, initialMode, interval, keepUnfinishedOverdue, mode, monthDay, preplanningMode, initialPreplanningMode, preplanningSlots, quotaCount, startDate, taskTypeId, template, title, trackAsHabit, urgency, weekdays])
+  ), [applicationToday, checklist, cycleLimit, description, endDate, ending, frequency, importance, initialMode, initialTracking, interval, keepUnfinishedOverdue, mode, monthDay, preplanningMode, initialPreplanningMode, preplanningSlots, quotaCount, startDate, taskTypeId, template, title, trackAsHabit, urgency, weekdays])
 
   const requestClose = useCallback(() => {
     if (saving) return
@@ -676,7 +681,9 @@ function TemplateForm({ initialMode, template, applicationToday, taskTypes, onCl
           preplanning_schedule: scheduleSlots.length ? { slots: scheduleSlots } : null,
         } : {}),
       }
-      const patchBody: Partial<RecurringTemplateWrite> = { ...body }
+      const patchBody: Partial<RecurringTemplateWrite> = habit
+        ? { ...rule, title: body.title, confirm_backfill: confirmBackfill, track_as_habit: body.track_as_habit }
+        : { ...body }
       delete patchBody.mode
       const saved = template
         ? await api.patchRecurringTemplate(template.id, patchBody)
@@ -691,14 +698,14 @@ function TemplateForm({ initialMode, template, applicationToday, taskTypes, onCl
 
   return (
     <div className="fixed inset-0 z-100 flex items-center justify-center overflow-hidden bg-black/35 p-3" onMouseDown={(event) => { if (event.target === event.currentTarget) requestClose() }}>
-      <form ref={dialog} role="dialog" aria-modal="true" aria-busy={saving} aria-label={template ? `Edit ${template.title}` : 'New recurring task'} onSubmit={(event) => void submit(event)} className="task-detail-dialog max-h-[94vh] w-full max-w-[640px] overflow-y-auto rounded-3xl border border-[var(--task-detail-border)] bg-surface text-[var(--task-detail-primary)] shadow-[var(--task-detail-shadow)] dark:bg-dark-background">
+      <form ref={dialog} role="dialog" aria-modal="true" aria-busy={saving} aria-label={template && !habit ? `Edit ${template.title}` : heading} onSubmit={(event) => void submit(event)} className="task-detail-dialog max-h-[94vh] w-full max-w-[640px] overflow-y-auto rounded-3xl border border-[var(--task-detail-border)] bg-surface text-[var(--task-detail-primary)] shadow-[var(--task-detail-shadow)] dark:bg-dark-background">
         <fieldset disabled={saving} className="contents">
         <header className="flex items-start justify-between gap-4 px-5 pt-[26px] pb-[18px] sm:px-7">
           <div>
-            <p className="font-label text-[11px] uppercase tracking-[0.18em] text-[var(--task-detail-muted)]">Recurring task series</p>
-            <h2 className="mt-2 wrap-anywhere font-headline text-2xl font-medium tracking-tight">{template ? template.title : 'New recurring task'}</h2>
+            <p className="font-label text-[11px] uppercase tracking-[0.18em] text-[var(--task-detail-muted)]">{habit ? 'Habits' : 'Recurring task series'}</p>
+            <h2 className="mt-2 wrap-anywhere font-headline text-2xl font-medium tracking-tight">{heading}</h2>
           </div>
-          <button type="button" aria-label="Close recurring form" onClick={requestClose} className="min-h-11 min-w-11 border-0 bg-transparent p-1.5 text-[var(--task-detail-secondary)] transition-colors duration-120 ease-out hover:text-[var(--task-detail-primary)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--task-detail-secondary)]">
+          <button type="button" aria-label={habit ? 'Close habit form' : 'Close recurring form'} onClick={requestClose} className="min-h-11 min-w-11 border-0 bg-transparent p-1.5 text-[var(--task-detail-secondary)] transition-colors duration-120 ease-out hover:text-[var(--task-detail-primary)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--task-detail-secondary)]">
             <span className="material-symbols-outlined text-[20px]" aria-hidden>close</span>
           </button>
         </header>
@@ -720,20 +727,26 @@ function TemplateForm({ initialMode, template, applicationToday, taskTypes, onCl
         {error ? <div role="alert" className="mx-5 mb-5 rounded-xl bg-error-container/20 px-4 py-3 text-sm text-on-error-container sm:mx-7">{error}</div> : null}
 
         <section className="border-t border-[var(--task-detail-divider)] px-5 py-[18px] sm:px-7 sm:py-[22px]">
-          <SectionHeading>The task</SectionHeading>
-          <input autoFocus required aria-label="Title" placeholder="Untitled recurring task" value={title} onChange={(event) => setTitle(event.target.value)} className="w-full border-0 bg-transparent p-0 font-headline text-2xl font-light tracking-[-0.02em] text-[var(--task-detail-primary)] outline-none placeholder:text-[var(--task-detail-title-placeholder)]" />
-          <textarea rows={2} aria-label="Description" placeholder="Notes and context" value={description} onChange={(event) => setDescription(event.target.value)} className="mt-3.5 w-full resize-y border-0 border-l-2 border-l-[var(--color-outline-variant)] bg-transparent py-0.5 pr-0 pl-3.5 text-sm leading-[1.7] text-[var(--task-detail-primary)] outline-none placeholder:text-[var(--task-detail-muted)]" />
-          <div className="mt-[18px] grid gap-3.5 sm:grid-cols-2">
-            <TaskTypePathCombobox
-        key={template?.id ?? "new"} recommendationName={title} recommendationEnabled={!saving}
-              label="Task type"
-              allowUnset
-              taskTypes={taskTypes}
-              valueTaskTypeId={taskTypeId ? Number(taskTypeId) : null}
-              onSelectTaskTypeId={(id) => setTaskTypeId(id == null ? '' : String(id))}
-              onCreateTaskTypePath={onCreateTaskTypePath}
-            />
-          </div>
+          <SectionHeading>{habit ? 'Habit name' : 'The task'}</SectionHeading>
+          <input autoFocus required aria-label={habit ? 'Habit name' : 'Title'} placeholder={habit ? 'e.g. Meditate' : 'Untitled recurring task'} value={title} onChange={(event) => setTitle(event.target.value)} className="w-full border-0 bg-transparent p-0 font-headline text-2xl font-light tracking-[-0.02em] text-[var(--task-detail-primary)] outline-none placeholder:text-[var(--task-detail-title-placeholder)]" />
+          {habit ? (
+            <p className="mt-2 text-sm text-[var(--task-detail-muted)]">
+              {template ? 'Changes also apply to the recurring task.' : 'This habit also appears in Recurring Tasks.'}
+            </p>
+          ) : <>
+            <textarea rows={2} aria-label="Description" placeholder="Notes and context" value={description} onChange={(event) => setDescription(event.target.value)} className="mt-3.5 w-full resize-y border-0 border-l-2 border-l-[var(--color-outline-variant)] bg-transparent py-0.5 pr-0 pl-3.5 text-sm leading-[1.7] text-[var(--task-detail-primary)] outline-none placeholder:text-[var(--task-detail-muted)]" />
+            <div className="mt-[18px] grid gap-3.5 sm:grid-cols-2">
+              <TaskTypePathCombobox
+                key={template?.id ?? "new"} recommendationName={title} recommendationEnabled={!saving}
+                label="Task type"
+                allowUnset
+                taskTypes={context.taskTypes}
+                valueTaskTypeId={taskTypeId ? Number(taskTypeId) : null}
+                onSelectTaskTypeId={(id) => setTaskTypeId(id == null ? '' : String(id))}
+                onCreateTaskTypePath={context.onCreateTaskTypePath}
+              />
+            </div>
+          </>}
         </section>
 
         <section className="border-t border-[var(--task-detail-divider)] px-5 py-[18px] sm:px-7 sm:py-[22px]">
@@ -796,7 +809,7 @@ function TemplateForm({ initialMode, template, applicationToday, taskTypes, onCl
             </div>
           ) : null}
 
-          {mode === 'scheduled' ? (
+          {!habit && mode === 'scheduled' ? (
             <label className="mt-4 flex cursor-pointer items-start gap-3 rounded-xl border border-[var(--task-detail-border)] p-3.5">
               <input
                 type="checkbox"
@@ -810,9 +823,9 @@ function TemplateForm({ initialMode, template, applicationToday, taskTypes, onCl
               </span>
             </label>
           ) : null}
-          {mode === 'scheduled' ? <ContextualHelp title="Unfinished occurrences">After its recurrence period, unfinished work leaves current work unless kept overdue or linked to a future Planned Block.</ContextualHelp> : null}
+          {!habit && mode === 'scheduled' ? <ContextualHelp title="Unfinished occurrences">After its recurrence period, unfinished work leaves current work unless kept overdue or linked to a future Planned Block.</ContextualHelp> : null}
 
-          {mode === 'scheduled' ? (
+          {!habit && mode === 'scheduled' ? (
             <div className="mt-4 rounded-xl border border-[var(--task-detail-border)] p-3.5">
               <Select label="Pre-planning" value={preplanningMode} onChange={(value) => {
                 const destination = value as typeof preplanningMode
@@ -873,29 +886,39 @@ function TemplateForm({ initialMode, template, applicationToday, taskTypes, onCl
           </div>
         </section>
 
-        <section className="border-t border-[var(--task-detail-divider)] px-5 py-[18px] sm:px-7 sm:py-[22px]">
-          <SectionHeading>{mode === 'scheduled' ? 'Priority & checklist' : 'Priority'}</SectionHeading>
-          <div className="flex items-center justify-between gap-4 border-b border-[var(--task-detail-divider)] py-2.5">
-            <span className="text-[13px] text-[var(--task-detail-muted)]">Urgency</span>
-            <PriorityControl label="Urgency" value={urgency} onChange={setUrgency} />
-          </div>
-          <div className="flex items-center justify-between gap-4 py-2.5">
-            <span className="text-[13px] text-[var(--task-detail-muted)]">Importance</span>
-            <PriorityControl label="Importance" value={importance} onChange={setImportance} />
-          </div>
-          {mode === 'scheduled' ? (
-            <textarea rows={3} aria-label="Checklist (one title per line)" placeholder="One checklist item per line" value={checklist} onChange={(event) => setChecklist(event.target.value)} className={`${recurringFieldClass} mt-3.5 resize-y leading-[1.7]`} />
-          ) : <p className="mt-3.5 text-xs text-[var(--task-detail-muted)]">Checklists are available on scheduled recurring tasks only.</p>}
-          <label className="mt-4 flex min-h-11 w-fit cursor-pointer items-center gap-2 text-sm">
-            <input type="checkbox" checked={trackAsHabit} onChange={(event) => setTrackAsHabit(event.target.checked)} />
-            Track as habit
+        {habit && template?.track_as_habit && (
+          <label className="mx-7 mb-5 flex items-start gap-3 text-sm">
+            <input type="checkbox" className="mt-1" checked={trackAsHabit} onChange={event => setTrackAsHabit(event.target.checked)} />
+            <span>Track as habit
+              <span className="block text-xs text-[var(--task-detail-muted)]">Turning this off keeps the recurring task and its history.{template.checklist_items.length > 0 && ' It also stops tracking all checklist items.'}</span>
+            </span>
           </label>
-          {mode === 'scheduled' && <p className="text-xs text-[var(--task-detail-muted)]">Turning this on also tracks checklist items.</p>}
-        </section>
+        )}
+        {!habit && (
+          <section className="border-t border-[var(--task-detail-divider)] px-5 py-[18px] sm:px-7 sm:py-[22px]">
+            <SectionHeading>{mode === 'scheduled' ? 'Priority & checklist' : 'Priority'}</SectionHeading>
+            <div className="flex items-center justify-between gap-4 border-b border-[var(--task-detail-divider)] py-2.5">
+              <span className="text-[13px] text-[var(--task-detail-muted)]">Urgency</span>
+              <PriorityControl label="Urgency" value={urgency} onChange={setUrgency} />
+            </div>
+            <div className="flex items-center justify-between gap-4 py-2.5">
+              <span className="text-[13px] text-[var(--task-detail-muted)]">Importance</span>
+              <PriorityControl label="Importance" value={importance} onChange={setImportance} />
+            </div>
+            {mode === 'scheduled' ? (
+              <textarea rows={3} aria-label="Checklist (one title per line)" placeholder="One checklist item per line" value={checklist} onChange={(event) => setChecklist(event.target.value)} className={`${recurringFieldClass} mt-3.5 resize-y leading-[1.7]`} />
+            ) : <p className="mt-3.5 text-xs text-[var(--task-detail-muted)]">Checklists are available on scheduled recurring tasks only.</p>}
+            <label className="mt-4 flex min-h-11 w-fit cursor-pointer items-center gap-2 text-sm">
+              <input type="checkbox" checked={trackAsHabit} onChange={(event) => setTrackAsHabit(event.target.checked)} />
+              Track as habit
+            </label>
+            {mode === 'scheduled' && <p className="text-xs text-[var(--task-detail-muted)]">Turning this on also tracks checklist items.</p>}
+          </section>
+        )}
 
         <footer className="flex items-center justify-end gap-2.5 border-t border-[var(--task-detail-divider)] px-5 py-[18px] sm:px-7">
           <button type="button" className="border-0 bg-transparent px-2 py-[9px] text-[13px] text-[var(--task-detail-secondary)] transition-colors duration-120 ease-out hover:text-[var(--task-detail-primary)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--task-detail-secondary)]" onClick={requestClose}>Cancel</button>
-          <button type="submit" disabled={saving || !title.trim() || Boolean(preplanningError)} className="rounded-[10px] bg-primary px-5 py-[9px] text-[13px] font-medium text-on-primary transition-colors duration-120 ease-out hover:bg-primary-dim focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--task-detail-secondary)] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-primary">{saving ? 'Saving…' : template ? 'Save changes' : 'Create recurrence'}</button>
+          <button type="submit" disabled={saving || !title.trim() || Boolean(preplanningError)} className="rounded-[10px] bg-primary px-5 py-[9px] text-[13px] font-medium text-on-primary transition-colors duration-120 ease-out hover:bg-primary-dim focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--task-detail-secondary)] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-primary">{saving ? 'Saving…' : template ? 'Save changes' : habit ? 'Create habit' : 'Create recurrence'}</button>
         </footer>
         </fieldset>
       </form>

@@ -28,6 +28,7 @@ data class HabitsUiState(
     val error: String? = null,
     val actionError: String? = null,
     val pending: Set<HabitCellKey> = emptySet(),
+    val choosingExisting: Boolean = false,
     val candidates: List<RecurringTemplate>? = null,
     val candidatesError: String? = null,
     val hasActiveRoutines: Boolean = false,
@@ -138,8 +139,10 @@ class HabitsViewModel(private val repository: TimeboxRepository) : ViewModel() {
 
     fun dismissActionError() = _state.update { it.copy(actionError = null) }
 
+    fun dismissCandidates() = _state.update { it.copy(choosingExisting = false) }
+
     fun loadCandidates() {
-        _state.update { it.copy(candidates = null, candidatesError = null) }
+        _state.update { it.copy(choosingExisting = true, candidates = null, candidatesError = null) }
         viewModelScope.launch {
             repository.listRecurringTemplates(RecurrenceStatus.Active).fold(
                 onSuccess = { templates ->
