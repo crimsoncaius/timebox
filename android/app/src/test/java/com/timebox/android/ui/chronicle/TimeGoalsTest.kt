@@ -15,6 +15,34 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class TimeGoalsTest {
+    @Test fun cachedReportsDistinguishReconnectFromBackgroundRefresh() = runTest(dispatcher) {
+        var disconnected = false
+        val api = Proxy.newProxyInstance(TimeboxApi::class.java.classLoader, arrayOf(TimeboxApi::class.java)) { _, method, args ->
+            if (disconnected) return@newProxyInstance offline(args)
+            when (method.name) {
+                "habitsWeek" -> HabitsWeekDto("2026-09-27", "2026-09-21", "2026-09-07", emptyList())
+                "timeGoals" -> week("2026-09-21")
+                else -> error(method.name)
+            }
+        } as TimeboxApi
+        val repository = TimeboxRepository(api, dispatcher)
+        val habits = HabitsViewModel(repository)
+        val goals = TimeGoalsViewModel(repository)
+        habits.refresh(); goals.refresh(); advanceUntilIdle()
+        disconnected = true
+        habits.refresh(); goals.refresh()
+        assertTrue(habits.state.value.backgroundRefresh)
+        assertTrue(goals.state.value.backgroundRefresh)
+        advanceUntilIdle()
+        disconnected = false
+        habits.refresh(); goals.refresh()
+        assertTrue(habits.state.value.loading && habits.state.value.offline && !habits.state.value.backgroundRefresh)
+        assertTrue(goals.state.value.loading && goals.state.value.offline && !goals.state.value.backgroundRefresh)
+        advanceUntilIdle()
+        assertFalse(habits.state.value.offline)
+        assertFalse(goals.state.value.offline)
+    }
+
     @Suppress("UNCHECKED_CAST")
     private fun offline(args: Array<Any?>?): Any {
         (args!!.last() as kotlin.coroutines.Continuation<Any?>).resumeWith(Result.failure(IOException("offline")))

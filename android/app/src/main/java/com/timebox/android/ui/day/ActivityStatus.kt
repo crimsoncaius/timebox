@@ -6,9 +6,11 @@ data class StatusFlags(
     val busy: Boolean,
     val hasSnapshot: Boolean,
     val error: String?,
+    val refreshing: Boolean = false,
 )
 
 fun compactStatusLabel(flags: StatusFlags) = when {
+    flags.refreshing && flags.pending -> "Unsynced"
     !flags.hasSnapshot -> "Connection required"
     flags.offline && flags.busy -> "Offline · Saving…"
     flags.offline && flags.pending -> "Offline · Unsynced"
@@ -21,6 +23,13 @@ fun compactStatusLabel(flags: StatusFlags) = when {
 fun statusAttention(flags: StatusFlags) =
     flags.offline || flags.pending || flags.busy || !flags.hasSnapshot || flags.error != null
 
-fun statusMarkKind(flags: StatusFlags) = if (statusAttention(flags)) "chip" else null
+fun statusConnecting(flags: StatusFlags) =
+    flags.refreshing || (!flags.hasSnapshot && flags.error == null && !flags.offline)
 
-fun statusShowsRetry(flags: StatusFlags) = flags.error != null || flags.pending
+fun statusMarkKind(flags: StatusFlags) = when {
+    statusConnecting(flags) && !flags.pending -> "progress"
+    statusAttention(flags) -> "chip"
+    else -> null
+}
+
+fun statusShowsRetry(flags: StatusFlags) = !statusConnecting(flags) && (flags.error != null || flags.pending)

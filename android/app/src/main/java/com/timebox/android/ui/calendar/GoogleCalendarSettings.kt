@@ -57,6 +57,7 @@ internal fun GoogleCalendarSettings(
     onDisconnect: () -> Unit,
     onForget: () -> Unit,
     onDismissError: () -> Unit,
+    checking: Boolean = false,
 ) {
     val colors = TimeboxTheme.colors
     val connected = state?.b("connected") == true
@@ -64,13 +65,15 @@ internal fun GoogleCalendarSettings(
     val account = state?.s("account")
     val syncError = state?.s("error").takeIf { connected && configured }
     val reconnect = syncError?.contains("reconnect", ignoreCase = true) == true
-    val enabled = busy == null
+    val connecting = checking || busy == CHECKING_CALENDAR || busy == SYNCING_CALENDAR ||
+        (state == null && loadError == null)
+    val enabled = busy == null && !connecting
     var manage by remember { mutableStateOf(false) }
     var accountOptions by remember { mutableStateOf(false) }
     val order = selected ?: state?.strings("selected").orEmpty()
     val calendars = state?.objects("calendars").orEmpty()
     val title = when {
-        state == null && loadError == null -> "Checking connection…"
+        connecting -> busy ?: CHECKING_CALENDAR
         loadError != null -> "Connection unavailable"
         !configured -> "Setup needed"
         awaitingGoogle -> "Finish connecting in Google"
@@ -82,7 +85,7 @@ internal fun GoogleCalendarSettings(
     }
     Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.Top) {
-            if (state == null && loadError == null) {
+            if (connecting) {
                 CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
             } else Icon(
                 when {
@@ -101,17 +104,18 @@ internal fun GoogleCalendarSettings(
                         state?.s("last_success")?.let { "Last synced ${stamp(it, state.s("timezone") ?: "UTC")}" } ?: "No successful sync yet",
                         style = TimeboxTheme.type.bodySmall, color = colors.onVariant, modifier = Modifier.weight(1f),
                     )
-                    if (configured && syncError == null && loadError == null && !awaitingGoogle) {
+                    if (!connecting && configured && syncError == null && loadError == null && !awaitingGoogle) {
                         TextButton(onClick = onRefresh, enabled = enabled) { Text("Sync now", style = TimeboxTheme.type.bodySmall) }
                     }
                 }
             }
         }
         when {
+            connecting -> Unit
             loadError != null -> {
                 CalendarHelp(loadError)
                 if (state != null) CalendarHelp("Showing the last known connection. Check again before making changes.")
-                OutlinedButton(onClick = onRetry, enabled = enabled) { Text(if (busy == "Checking connection…") busy else "Try again") }
+                OutlinedButton(onClick = onRetry, enabled = enabled) { Text("Try again") }
             }
             state != null && !configured -> {
                 CalendarHelp("Google Calendar is not available on this Timebox server yet. Ask the person who manages it to complete setup.")
@@ -133,7 +137,7 @@ internal fun GoogleCalendarSettings(
                 Button(onClick = if (reconnect) onConnect else onRefresh, enabled = enabled) { Text(if (reconnect) "Reconnect Google" else "Retry sync") }
             }
         }
-        if (busy != null) Text(busy, style = TimeboxTheme.type.bodySmall, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+        if (busy != null && !connecting) Text(busy, style = TimeboxTheme.type.bodySmall, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
         if (actionError != null) {
             Surface(color = colors.errorContainer, contentColor = colors.onErrorContainer, shape = MaterialTheme.shapes.medium) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {

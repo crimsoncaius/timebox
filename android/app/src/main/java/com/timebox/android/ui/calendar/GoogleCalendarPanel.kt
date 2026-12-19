@@ -1,7 +1,11 @@
 package com.timebox.android.ui.calendar
 
+import com.timebox.android.ui.components.ConnectionProgress
 import android.content.Intent
 import android.net.Uri
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import java.io.IOException
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -29,6 +33,9 @@ import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
+internal const val CHECKING_CALENDAR = "Checking connection…"
+internal const val SYNCING_CALENDAR = "Syncing calendars…"
+
 internal fun JsonObject.s(key: String) = (get(key) as? JsonPrimitive)?.contentOrNull
 internal fun JsonObject.b(key: String) = (get(key) as? JsonPrimitive)?.booleanOrNull == true
 internal fun JsonObject.objects(key: String) = (get(key) as? JsonArray)?.mapNotNull { it as? JsonObject }.orEmpty()
@@ -39,6 +46,14 @@ internal fun stamp(value: String?, zone: String): String = value?.let { runCatch
     val repeated = time.zone.rules.getValidOffsets(time.toLocalDateTime()).size > 1
     time.format(DateTimeFormatter.ofPattern(if (repeated) "MMM d, HH:mm xxx" else "MMM d, HH:mm"))
 }.getOrDefault(it) }.orEmpty()
+
+// A cold connection can fail immediately. Retry only the read, never a calendar action.
+internal suspend fun readDayCalendar(read: suspend () -> JsonObject): JsonObject = try {
+    read()
+} catch (_: IOException) {
+    delay(1_000)
+    read()
+}
 
 @Composable
 fun GoogleCalendarPanel(date: String? = null, onChanged: () -> Unit = {}) {
@@ -51,7 +66,8 @@ fun GoogleCalendarPanel(date: String? = null, onChanged: () -> Unit = {}) {
     var error by remember(date) { mutableStateOf<String?>(null) }
     var operation by remember { mutableStateOf<String?>(null) }
     val busy = operation != null
-    var loadError by remember { mutableStateOf<String?>(null) }
+    var checking by remember(date) { mutableStateOf(true) }
+    var loadError by remember(date) { mutableStateOf<String?>(null) }
     var awaitingGoogle by remember { mutableStateOf(false) }
     var reloadVersion by remember { mutableIntStateOf(0) }
     var opened by remember(date) { mutableStateOf(false) }
@@ -59,9 +75,17 @@ fun GoogleCalendarPanel(date: String? = null, onChanged: () -> Unit = {}) {
     var detail by remember { mutableStateOf<JsonObject?>(null) }
     var preview by remember { mutableStateOf<Pair<JsonObject, JsonObject>?>(null) }
     var message by remember { mutableStateOf<String?>(null) }
-    suspend fun reload() {
+    suspend fun reload(retryTransport: Boolean = false) {
         val version = ++reloadVersion
-        val next = repository.googleCalendar(date)
+        val next = try {
+            if (retryTransport) readDayCalendar { repository.googleCalendar(date) }
+            else repository.googleCalendar(date)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (version == reloadVersion) loadError = calendarFailure(e)
+            return
+        }
         if (version != reloadVersion) return
         val oldSync = state?.s("last_success")
         if (state?.s("account") != next.s("account") || !next.b("connected")) selected = null
@@ -85,27 +109,36 @@ fun GoogleCalendarPanel(date: String? = null, onChanged: () -> Unit = {}) {
                     val configured = state?.b("configured") == true
                     state = (result["state"] as? JsonObject ?: state)?.let { JsonObject(it + ("configured" to JsonPrimitive(configured))) }
                     changed(); message = "Calendar plan updated"
-                    try { reload() } catch (e: CancellationException) { throw e }
-                    catch (e: Exception) { loadError = calendarFailure(e) }
+                    reload()
                 }
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { error = calendarFailure(e); if (fingerprint != null) preview = null }
             finally { operation = null }
         }
     }
-    LaunchedEffect(date) {
-        while (true) {
-            if (operation == null) {
-                try { reload() } catch (e: CancellationException) { throw e }
-                catch (e: Exception) { loadError = calendarFailure(e) }
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle, date) {
+        // Entering RESUMED covers both the initial load and subsequent returns.
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            var first = true
+            while (true) {
+                if (operation == null) {
+                    checking = first || loadError != null || state?.s("error") != null
+                    try {
+                        reload(retryTransport = date != null && checking)
+                    } finally {
+                        checking = false
+                    }
+                } else checking = false
+                first = false
+                delay(30_000)
             }
-            delay(30_000)
         }
     }
     fun retry(refresh: Boolean = false) {
         if (operation != null) return
         scope.launch {
-            operation = if (refresh) "Syncing calendars…" else "Checking connection…"
+            operation = if (refresh) SYNCING_CALENDAR else CHECKING_CALENDAR
             if (refresh) error = null
             try {
                 if (refresh) repository.googleCalendarAction("refresh")
@@ -116,14 +149,6 @@ fun GoogleCalendarPanel(date: String? = null, onChanged: () -> Unit = {}) {
                 if (refresh) error = calendarFailure(e) else loadError = calendarFailure(e)
             } finally { operation = null }
         }
-    }
-    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner, date) {
-        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) retry()
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
     fun connect(enableMoves: Boolean = false) {
         if (operation != null) return
@@ -148,20 +173,27 @@ fun GoogleCalendarPanel(date: String? = null, onChanged: () -> Unit = {}) {
     val occurrences = current?.objects("occurrences").orEmpty()
     val pending = occurrences.filter { it.s("status") == "pending" }
     // Update history remains in the calendar data for a future surface outside Day.
-    if (date != null && pending.isEmpty() && error == null && loadError == null && current?.s("error") == null) return
+    val dayError = if (checking || busy) null else error ?: loadError ?: current?.s("error")
+    if (date != null) {
+        if (checking || busy) {
+            ConnectionProgress()
+        }
+        if (pending.isEmpty() && dayError == null) return
+    }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (date == null) {
             GoogleCalendarSettings(
                 state = current, busy = operation, loadError = loadError, actionError = error,
+                checking = checking && (current == null || loadError != null || current.s("error") != null),
                 awaitingGoogle = awaitingGoogle, selected = selected, onSelect = { selected = it },
                 onConnect = { connect() }, onEnableMoves = { connect(true) }, onRefresh = { retry(true) }, onRetry = { retry() },
                 onReview = { action(command("select") { put("selected", JsonArray((selected ?: current?.strings("selected").orEmpty()).map(::JsonPrimitive))) }) },
                 onDisconnect = { action(command("disconnect")) }, onForget = { action(command("forget")) },
                 onDismissError = { error = null },
             )
-        } else {
-            (error ?: loadError ?: current?.s("error"))?.let { Text(it, color = TimeboxTheme.colors.error, style = TimeboxTheme.type.bodySmall) }
-            if (error != null || loadError != null || current?.s("error") != null) TextButton(enabled = !busy, onClick = { retry(current?.b("connected") == true) }) { Text("Try again") }
+        } else if (dayError != null) {
+            Text(dayError, color = TimeboxTheme.colors.error, style = TimeboxTheme.type.bodySmall)
+            TextButton(onClick = { retry(current?.b("connected") == true) }) { Text("Try again") }
         }
         message?.let { Text(it, style = TimeboxTheme.type.bodySmall) }
         if (pending.isNotEmpty()) TextButton(onClick = { opened = !opened }) { Text(if (opened) "Hide meetings needing attention" else "${pending.size} ${if (pending.size == 1) "meeting needs" else "meetings need"} attention") }

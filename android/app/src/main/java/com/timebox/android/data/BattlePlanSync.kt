@@ -261,13 +261,14 @@ internal data class BattlePlanSyncView(
 
 internal data class BattlePlanSyncHealth(
     val readError: Boolean = false,
+    val retryingRead: Boolean = false,
     val sendError: Boolean = false,
     val storageError: Boolean = false,
 ) {
     val message: String? get() = when {
         storageError -> "Could not access Battle Plan storage on this device."
         sendError -> "Task changes are saved on this device. Sync will retry."
-        readError -> "Battle Plan could not sync. Check your connection."
+        readError && !retryingRead -> "Battle Plan could not sync. Check your connection."
         else -> null
     }
 }
@@ -538,9 +539,15 @@ internal class BattlePlanSync(
             // A wake arriving during the previous read is covered by the next
             // checkpoint probe. Keep wakes that arrive after the probe starts.
             refresh.tryReceive()
-            val result = attempt { staged = syncSnapshot(firstRead, staged) }
+            _health.update { it.copy(retryingRead = it.readError) }
+            val result = try {
+                attempt { staged = syncSnapshot(firstRead, staged) }
+            } catch (cancelled: CancellationException) {
+                _health.update { it.copy(retryingRead = false) }
+                throw cancelled
+            }
             if (result.isFailure) staged = null
-            _health.update { it.copy(readError = result.isFailure) }
+            _health.update { it.copy(readError = result.isFailure, retryingRead = false) }
             firstRead = firstRead && result.isFailure
             failures = if (result.isSuccess) 0 else failures + 1
             if (staged != null || !resumed.value) continue

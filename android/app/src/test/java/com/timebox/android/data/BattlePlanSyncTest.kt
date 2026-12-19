@@ -49,6 +49,15 @@ import javax.crypto.KeyGenerator
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class BattlePlanSyncTest {
+    @Test fun retryHidesOnlyTheReadFailure() {
+        val failed = BattlePlanSyncHealth(readError = true)
+        assertTrue(failed.message != null)
+        val retry = failed.copy(retryingRead = true)
+        assertNull(retry.message)
+        assertEquals(BattlePlanSyncHealth(sendError = true).message, retry.copy(sendError = true).message)
+        assertEquals(BattlePlanSyncHealth(storageError = true).message, retry.copy(storageError = true).message)
+    }
+
     private val at = Instant.parse("2026-12-07T10:00:00Z")
     private val alice = UUID.randomUUID()
     private val files = mutableMapOf<String, ByteArray>()

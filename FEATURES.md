@@ -18,7 +18,7 @@ For external clients, the [MCP tool catalog](plugins/timebox/README.md) lists re
 | Task Completion · complete linked work and undo the completion | [Task detail](frontend/src/features/battle-plan/TaskDetailPanel.tsx) | [Completion](android/app/src/main/java/com/timebox/android/ui/taskcompletion/) | [Completion rules](backend/app/services/task_completion_service.py) | Check the Task, running activity and future plans before completion and after undo. |
 | Recurring · preview schedules and quotas, choose where occurrences appear, pause, resume or end a series | [/battle-plan?view=recurring](frontend/src/features/battle-plan/RecurringPage.tsx) | [Recurring](android/app/src/main/java/com/timebox/android/ui/battleplan/RecurringScreen.kt) | [Series](backend/app/api/routes/recurring.py) | [Pause and resume a series](.agents/skills/verify-timebox/features/recurring.md) and compare upcoming dates. |
 | Task Types · create hierarchical paths, rename, merge and get [Task Type recommendations](docs/adr/0033-shared-task-type-recommendations.md) | [/task-types](frontend/src/features/task-types/TaskTypesPage.tsx) | [Types](android/app/src/main/java/com/timebox/android/ui/types/TypesScreen.kt) | [Types](backend/app/api/routes/task_types.py), [recommendations](backend/app/api/routes/task_type_recommendations.py) | [Create a nested path](.agents/skills/verify-timebox/features/task-types.md). For merges, compare the preview with affected records. |
-| Google Calendar · connect, select calendars, import events and move eligible linked events | [Day and Settings](frontend/src/features/calendar/) | [Calendar](android/app/src/main/java/com/timebox/android/ui/calendar/) | [Calendar](backend/app/api/routes/google_calendar.py) | Use [mocked integration tests](backend/tests/test_google_calendar_move.py) to check ownership and failed moves. |
+| Google Calendar · connect, select calendars, import events and move eligible linked events | [Day and Settings](frontend/src/features/calendar/) | [Calendar](android/app/src/main/java/com/timebox/android/ui/calendar/) | [Calendar](backend/app/api/routes/google_calendar.py) | On Android Day, check that a slow connection shows a thin progress bar and a failed check offers retry. Use [mocked integration tests](backend/tests/test_google_calendar_move.py) to check ownership and failed moves. |
 
 ## Recorded time and progress
 
@@ -43,6 +43,8 @@ For external clients, the [MCP tool catalog](plugins/timebox/README.md) lists re
 | MCP · connect an external client, authorize planner access and revoke a grant | [Account settings](frontend/src/features/settings/AccountSettings.tsx) | [Settings](android/app/src/main/java/com/timebox/android/ui/settings/) | [OAuth](backend/app/api/routes/mcp_auth.py), [connector](plugins/timebox/server.py) | Run [connector checks](plugins/timebox/README.md#local-verification). Check read-only access, explicit write consent and revocation. |
 
 ## Accounts, preferences and sync
+
+On Android, simulate a failed read followed by a slow retry in Activity Tracking, Battle Plan, Habits, Time Goals and Calendar Settings. Check that progress replaces the connection warning, cached content stays visible and unsynced changes still have a warning. A successful background refresh should stay quiet.
 
 | Feature and actions | Web | Android | Server | What to verify |
 | --- | --- | --- | --- | --- |

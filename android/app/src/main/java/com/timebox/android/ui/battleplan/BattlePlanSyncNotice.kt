@@ -1,5 +1,6 @@
 package com.timebox.android.ui.battleplan
 
+import com.timebox.android.ui.components.ConnectionProgress
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -30,6 +31,7 @@ internal fun BattlePlanSyncNotice() {
     val scope = rememberCoroutineScope()
     var reviewing by remember { mutableStateOf(false) }
     val conflict = view.conflicts.firstOrNull()
+    if (health.retryingRead && conflict == null && !health.storageError) ConnectionProgress()
     val message = if (conflict != null) "A planner change could not be applied." else health.message ?: return
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 16.dp),

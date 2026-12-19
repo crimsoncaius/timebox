@@ -1,5 +1,6 @@
 package com.timebox.android.ui.day
 
+import com.timebox.android.ui.components.ConnectionProgress
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -32,7 +33,8 @@ fun ActivityTrackingStatusChip(
     onRetry: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    if (statusMarkKind(flags) == null) return
+    if (statusConnecting(flags)) ConnectionProgress()
+    if (statusMarkKind(flags) != "chip") return
     val colors = TimeboxTheme.colors
     val label = compactStatusLabel(flags)
     val retry = statusShowsRetry(flags)

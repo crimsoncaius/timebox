@@ -120,8 +120,8 @@ fun DayScreen(
     val activityState by activityRepository.state.collectAsState()
     val trackingAttention = when {
         activityState.pending -> "Change not confirmed"
-        activityState.error != null -> "Activity needs attention"
-        activityState.offline -> "Offline"
+        !activityState.refreshing && activityState.error != null -> "Activity needs attention"
+        !activityState.refreshing && activityState.offline -> "Offline"
         !accountReview && activityState.snapshot?.checkIn?.question != null -> "Check-in waiting"
         activityState.rejectedRecovery != null || activityState.legacyRecovery != null -> "Recovery available"
         else -> null
@@ -184,8 +184,8 @@ fun DayScreen(
                 onNavigateToday = onNavigateToday,
             )
 
-            if (trackingVisible) Spacer(Modifier.height(8.dp))
             com.timebox.android.ui.calendar.GoogleCalendarPanel(date = state.date.toString(), onChanged = { onRetry(state.date) })
+            if (trackingVisible) Spacer(Modifier.height(8.dp))
             ActivityTracking(controlsVisible = trackingVisible, taskTypes = state.taskTypes, onChanged = { onRetry(state.date) }, onEnterFocus = onEnterFocus, planning = state.focusPlanningBlocked)
             // The same rule as under the week strip separates tracking from the lanes.
             if (trackingVisible) {
