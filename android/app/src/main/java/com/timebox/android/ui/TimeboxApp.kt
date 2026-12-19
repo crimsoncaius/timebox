@@ -89,6 +89,7 @@ import com.timebox.android.ui.assistant.trackingFeedback
 import com.timebox.android.ui.assistant.trendStart
 import com.timebox.android.ui.assistant.trendsContext
 import com.timebox.android.ui.undo.UndoNoticeHost
+import com.timebox.android.ui.undo.UndoPhase
 import com.timebox.android.ui.battleplan.BattlePlanUiState
 import com.timebox.android.ui.battleplan.BattlePlanViewModel
 import com.timebox.android.ui.battleplan.RecurringEditorViewModel
@@ -695,6 +696,7 @@ fun TimeboxApp(
             refreshVisibleReport()
         }
     }
+    var ambientNoticeId by remember { mutableStateOf<Long?>(null) }
     var offeredAmbientUndo by rememberSaveable { mutableStateOf<String?>(null) }
     LaunchedEffect(latestAmbient?.runId, trackingResult, undoContext, appResumed) {
         val exchange = latestAmbient ?: return@LaunchedEffect
@@ -709,7 +711,10 @@ fun TimeboxApp(
                 dayViewModel.load(showSpinner = false)
             }
         })
-        if (notice >= 0) offeredAmbientUndo = exchange.runId
+        if (notice >= 0) {
+            offeredAmbientUndo = exchange.runId
+            ambientNoticeId = notice
+        }
     }
     LaunchedEffect(ambient, assistant) {
         for (controller in listOf(ambient, assistant)) {
@@ -860,7 +865,9 @@ fun TimeboxApp(
                     it.cards.isEmpty() && it.taskCards.isEmpty() && it.trackingResult == null &&
                     it.status == "Complete")
         }
-        LaunchedEffect(exchange?.runId, exchange?.status, voiceFeedbackTimeout, appResumed, appliedAmbientNavigation) {
+        var inspectingSteps by remember(exchange?.runId) { mutableStateOf(false) }
+        LaunchedEffect(exchange?.runId, exchange?.status, voiceFeedbackTimeout, appResumed, appliedAmbientNavigation, inspectingSteps) {
+            if (inspectingSteps) return@LaunchedEffect
             if (appResumed && exchange?.status == "Complete" && !exchange.hasProposal &&
                 exchange.internalConversationId == null && (exchange.navigation == null || exchange.runId == appliedAmbientNavigation)) {
                 delay(voiceFeedbackTimeout)
@@ -875,6 +882,10 @@ fun TimeboxApp(
                 exchange.trackingResult != null -> it.copy(reply = exchange.trackingFeedback() ?: it.reply)
                 else -> it
             }
+        }
+        val inlineUndo = undoNotice?.takeIf {
+            caption?.saved == true && exchange?.runId == offeredAmbientUndo && it.id == ambientNoticeId &&
+                it.phase == UndoPhase.Ready
         }
         val feedbackBottom = if (showDock || caption != null) navigationHeight + 12.dp else 24.dp
         LaunchedEffect(showNavigation) { if (!showNavigation) shelfOpen = false }
@@ -911,24 +922,29 @@ fun TimeboxApp(
                 .onSizeChanged { navigationHeight = with(density) { it.height.toDp() } }
                 .then(if (showDock) Modifier else Modifier.navigationBarsPadding()),
                 horizontalAlignment = Alignment.CenterHorizontally) {
-                if (caption != null) AssistantDockCaptions(caption, onOpen = {
-                    if (exchange != null) {
-                        if (canLeavePage && exchange.internalConversationId != null && exchange.status == "Complete") {
-                            openInternalHandoff(exchange, automatic = false)
-                        } else {
-                            val destination = exchange.navigation
-                            if (canLeavePage && destination != null && exchange.runId != appliedAmbientNavigation)
-                                openAmbientDestination(exchange, destination)
-                            else {
-                                focusAmbientComposer = false
-                                ambientPanelOpen = true
+                if (caption != null) key(exchange?.runId) {
+                    AssistantDockCaptions(caption,
+                        onExpand = { inspectingSteps = it },
+                        onUndo = inlineUndo?.let { notice -> { undoLifecycle.undo(notice.id) } },
+                        onOpen = {
+                            if (exchange != null) {
+                                if (canLeavePage && exchange.internalConversationId != null && exchange.status == "Complete") {
+                                    openInternalHandoff(exchange, automatic = false)
+                                } else {
+                                    val destination = exchange.navigation
+                                    if (canLeavePage && destination != null && exchange.runId != appliedAmbientNavigation)
+                                        openAmbientDestination(exchange, destination)
+                                    else {
+                                        focusAmbientComposer = false
+                                        ambientPanelOpen = true
+                                    }
+                                }
                             }
-                        }
-                    }
-                }, onDismiss = {
-                    if (capture != null) speech.cancel() else dismissedVoiceRun = exchange?.runId
-                }, onStop = if (exchange != null && exchange.status.isEmpty() && ambientState.busy)
-                    ambient::stop else null)
+                        }, onDismiss = {
+                            if (capture != null) speech.cancel() else dismissedVoiceRun = exchange?.runId
+                        }, onStop = if (exchange != null && exchange.status.isEmpty() && ambientState.busy)
+                            ambient::stop else null)
+                }
                 if (showDock) NavigationDock(dockShortcuts, route, { selectDestination(it, fromShortcut = true) },
                     resetScroll = shortcutEditorOpen, trailingAction = assistantAction)
             }
@@ -937,7 +953,12 @@ fun TimeboxApp(
             ambient, onDismiss = { ambientPanelOpen = false }, focusComposer = focusAmbientComposer,
             onSend = if (page?.supportsAmbient == true) { text ->
                 val screen = captureScreen(page)
-                sendAmbient(text, screen, false, origin(screen.date))
+                sendAmbient(text, screen, false, origin(screen.date))?.also {
+                    if (focusAmbientComposer) {
+                        focusAmbientComposer = false
+                        ambientPanelOpen = false
+                    }
+                }
             } else null,
             onOpenInternal = if (canLeavePage) ({ openInternalHandoff(it, automatic = false) }) else null,
             onOpenDestination = if (canLeavePage) ({ exchange, destination ->
@@ -971,7 +992,7 @@ fun TimeboxApp(
         }
 
         if (route != AppRoutes.TaskDetailPattern) {
-            undoNotice?.let { notice ->
+            if (inlineUndo == null) undoNotice?.let { notice ->
                 UndoNoticeHost(
                     notice = notice,
                     onUndo = { undoLifecycle.undo(notice.id) },

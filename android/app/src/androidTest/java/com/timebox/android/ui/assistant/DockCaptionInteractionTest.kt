@@ -19,6 +19,28 @@ import org.junit.Test
 class DockCaptionInteractionTest {
     @get:Rule val compose = createComposeRule()
 
+    @Test fun liveStepsCollapseIntoAnInspectableReceipt() {
+        val steps = listOf(AssistantStep("a", "Check schedule", true), AssistantStep("b", "Prepare plan change"))
+        val caption = mutableStateOf(DockCaption("Move Gym", "Working", streaming = true, steps = steps))
+        var undone = false
+        compose.setContent { TimeboxTheme {
+            AssistantDockCaptions(caption.value, {}, {}, onUndo = { undone = true })
+        } }
+        compose.onNodeWithText("Check schedule").assertIsDisplayed()
+        compose.onNodeWithText("Prepare plan change").assertIsDisplayed()
+        compose.runOnIdle {
+            caption.value = caption.value.copy(streaming = false, saved = true, steps = steps.map { it.copy(ok = true) },
+                reschedule = Reschedule("Gym", "Today at 6", "Tomorrow at 6"))
+        }
+        compose.onNodeWithText("Today at 6").assertIsDisplayed()
+        compose.onNodeWithText("Tomorrow at 6").assertIsDisplayed()
+        compose.onNodeWithText("Check schedule").assertDoesNotExist()
+        compose.onNodeWithText("Show steps (2)").performClick()
+        compose.onNodeWithText("Check schedule").assertIsDisplayed()
+        compose.onNodeWithText("Undo").performClick()
+        compose.runOnIdle { assertTrue(undone) }
+    }
+
     @Test fun partialRecognitionIsOptIn() {
         assertFalse(voiceIntent().getBooleanExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true))
         assertTrue(voiceIntent(partialResults = true).getBooleanExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false))

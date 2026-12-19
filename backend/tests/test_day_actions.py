@@ -260,7 +260,10 @@ def test_undo_refuses_to_restore_into_a_new_booking(day):
     (key,) = snapshot(engine)["blocks"]
     run = str(uuid4())
     move = dict(action="move_planned_block", block_id=key, start_minute=780)
-    assert "tracking_result" in send(READ, plan(move), run_id=run)
+    receipt = send(READ, plan(move), run_id=run)["tracking_result"]
+    assert receipt["reschedule"]["previous"].endswith("12:00–12:30")
+    assert receipt["reschedule"]["current"].endswith("13:00–13:30")
+    assert receipt["reschedule"]["title"] == "Lunch"
     assert "tracking_result" in send(READ, plan({**CREATE, "name": "New appointment"}))
     before = snapshot(engine)
     assert client.post(f"/assistant/runs/{run}/undo").status_code == 409

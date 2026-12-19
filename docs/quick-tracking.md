@@ -21,9 +21,14 @@ With [local ChatGPT mode](assistant.md#use-a-chatgpt-plan-locally), both clients
 ## Android capture
 
 The Quick Settings tile and default digital assistant open the same voice capture.
-The microphone starts automatically; an undisputed final transcript submits immediately.
-Text is secondary. Permission denial, unavailable recognition, and model failures
-keep an explicit retry/text path. Leaving capture stops the mic and requests a
+The microphone starts automatically. The listening waveform responds to microphone
+levels when available. An undisputed final transcript submits immediately.
+Before submission, **Cancel** or **×** discards the recording. **Type activity**
+also cancels recording and opens the keyboard in the same panel. Silence offers **Retry**.
+During interpretation and recording, the panel shows progress without exposing
+the transcript. Once the result appears, use **Show steps** to inspect the
+completed operations. Permission denial, unavailable recognition, and model failures
+keep an explicit retry/text path. Leaving via Home or Back stops the mic and requests a
 final result; switching to typing or rotating cancels capture. A retained draft never
 executes automatically after restart or reconnect.
 

@@ -20,11 +20,22 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.timebox.android.ui.theme.TimeboxTheme
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
+
+internal data class Reschedule(val title: String, val previous: String, val current: String)
+
+private fun JsonObject.reschedule(): Reschedule? {
+    val change = get("reschedule") as? JsonObject ?: return null
+    fun field(key: String) = (change[key] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+    return Reschedule(field("title") ?: return null, field("previous") ?: return null, field("current") ?: return null)
+}
 
 internal data class DockCaption(
     val transcript: String,
@@ -33,6 +44,9 @@ internal data class DockCaption(
     val capturing: Boolean = false,
     val error: Boolean = false,
     val streaming: Boolean = false,
+    val steps: List<AssistantStep> = emptyList(),
+    val reschedule: Reschedule? = null,
+    val saved: Boolean = false,
 )
 
 internal fun AssistantExchange.trackingFeedback(): String? {
@@ -65,14 +79,21 @@ internal fun AssistantExchange.dockCaption(): DockCaption {
             }
         }
     }
+    val saved = status == "Complete" && trackingResult?.get("status")?.jsonPrimitive?.contentOrNull == "recorded"
     return DockCaption(question, reply, if (review) "Review" else "Open",
-        error = status == "Interrupted", streaming = status.isEmpty())
+        error = status == "Interrupted", streaming = status.isEmpty(), steps = steps, saved = saved,
+        reschedule = if (saved) trackingResult?.reschedule() else null)
 }
 
 @Composable
-internal fun AssistantDockCaptions(caption: DockCaption, onOpen: () -> Unit, onDismiss: () -> Unit, onStop: (() -> Unit)? = null) {
+internal fun AssistantDockCaptions(caption: DockCaption, onOpen: () -> Unit, onDismiss: () -> Unit, onStop: (() -> Unit)? = null,
+                                   onUndo: (() -> Unit)? = null, onExpand: (Boolean) -> Unit = {}) {
     val colors = TimeboxTheme.colors
     val type = TimeboxTheme.type
+    if (!caption.capturing && (caption.streaming || caption.steps.isNotEmpty() || caption.saved)) {
+        LiveActionPanel(caption, onOpen, onDismiss, onStop, onUndo, onExpand)
+        return
+    }
     Surface(
         modifier = Modifier.widthIn(max = 600.dp).fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
         shape = RoundedCornerShape(20.dp), color = colors.raised,
@@ -118,6 +139,62 @@ internal fun AssistantDockCaptions(caption: DockCaption, onOpen: () -> Unit, onD
                         Text(label, style = type.label)
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LiveActionPanel(caption: DockCaption, onOpen: () -> Unit, onDismiss: () -> Unit,
+                            onStop: (() -> Unit)?, onUndo: (() -> Unit)?, onExpand: (Boolean) -> Unit) {
+    val colors = TimeboxTheme.colors
+    val type = TimeboxTheme.type
+    Surface(
+        Modifier.widthIn(max = 600.dp).fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp),
+        shape = RoundedCornerShape(24.dp), color = colors.raised, contentColor = colors.on,
+        border = BorderStroke(1.dp, colors.hairline), shadowElevation = 3.dp,
+    ) {
+        Column(Modifier.padding(start = 16.dp, end = 12.dp, bottom = 8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Outlined.GraphicEq, null, Modifier.size(20.dp))
+                Text(if (caption.saved) "Change saved" else "Assistant", Modifier.weight(1f).padding(start = 8.dp),
+                    style = type.sectionTitle)
+                IconButton(onClick = onDismiss) { Icon(Icons.Outlined.Close, "Dismiss captions") }
+            }
+            if (!caption.saved) Text(caption.transcript, Modifier.padding(bottom = 8.dp),
+                style = type.body, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (caption.saved) {
+                Surface(shape = RoundedCornerShape(14.dp), color = colors.plannedBlock, contentColor = colors.planned) {
+                    Column(Modifier.fillMaxWidth().padding(12.dp).semantics { liveRegion = LiveRegionMode.Polite }) {
+                        val change = caption.reschedule
+                        if (change != null) {
+                            Text(change.title, style = type.sectionTitle, maxLines = 2,
+                                overflow = TextOverflow.Ellipsis)
+                            Text(change.previous, style = type.bodySmall,
+                                textDecoration = TextDecoration.LineThrough)
+                            Text(change.current, style = type.body)
+                        } else Text(caption.reply, style = type.body, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+            AssistantSteps(caption.steps, caption.streaming, onExpand)
+            if (!caption.saved && (!caption.streaming || caption.steps.none { it.ok == null })) {
+                Row(Modifier.heightIn(min = 36.dp), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (caption.streaming) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                    Text(caption.reply, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = type.button,
+                        color = if (caption.error) colors.error else colors.on, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            HorizontalDivider(Modifier.padding(vertical = 6.dp), color = colors.hairline)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                if (onUndo != null) TextButton(onClick = onUndo) { Text("Undo") }
+                Spacer(Modifier.weight(1f))
+                TextButton(onClick = onOpen) { Text(caption.action ?: "Open") }
+                if (onStop != null) FilledTonalButton(onClick = onStop) {
+                    Icon(Icons.Outlined.Stop, "Stop Ambient Assistant", Modifier.size(18.dp))
+                    Text("Stop")
+                } else if (caption.saved) Button(onClick = onDismiss) { Text("Done") }
             }
         }
     }

@@ -9,6 +9,7 @@ import com.timebox.android.data.remote.ActivityKind
 import com.timebox.android.data.remote.ActivitySnapshotDto
 import com.timebox.android.data.remote.ApiFactory
 import com.timebox.android.ui.assistant.HttpAssistantTransport
+import com.timebox.android.ui.assistant.AssistantStep
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.serialization.encodeToString
@@ -21,6 +22,7 @@ data class QuickCaptureState(
     val recorded: Boolean = false, val failureId: String? = null, val undoId: String? = null, val undoFeedback: Boolean = false,
     val assistantRequest: VoiceAssistantRequest? = null,
     val canStop: Boolean = false,
+    val steps: List<AssistantStep> = emptyList(),
 )
 
 data class VoiceAssistantRequest(
@@ -279,6 +281,10 @@ class QuickTrackingController(context: Context, private val repository: TimeboxR
         }
         val requestId = request.getValue("request_id").jsonPrimitive.content
         update(id) { it.copy(request = request, requestIds = (it.requestIds + requestId).distinct(), stage = "interpretation", status = "uncertain", reason = "Checking command") }
+        mutableState.value = state.value.copy(steps = listOf(
+            AssistantStep("context", "Checked current activity", true),
+            AssistantStep("interpret", "Interpreting request…"),
+        ))
         val result = transport(settings).interpretQuick(request)
         currentCoroutineContext().ensureActive()
         check(repository.settings.first().assistantIdentity() == record.endpoint) { "Return to the original server to recover this command." }
@@ -310,7 +316,11 @@ class QuickTrackingController(context: Context, private val repository: TimeboxR
                 return
             }
         }
-        mutableState.value = state.value.copy(canStop = false)
+        val steps = state.value.steps.filter { it.ok == true } + listOf(
+            AssistantStep("interpret", "Interpreted request", true),
+            AssistantStep("record", "Updating activity…"),
+        )
+        mutableState.value = state.value.copy(canStop = false, steps = steps)
         update(id) { it.copy(stage = "recording", status = "uncertain", reason = "Checking whether this was recorded", retryable = false) }
         val message = activity.applyQuick(result, fingerprint)
         val recorded = activity.hasQuickOperation(result.requestId)
@@ -318,7 +328,8 @@ class QuickTrackingController(context: Context, private val repository: TimeboxR
         update(id) { it.copy(status = if (pending) "uncertain" else if (recorded) "recorded" else "information",
             reason = if (pending) "Saved on this device. Waiting to check recording." else message, stage = if (pending) "sync" else it.stage, retryable = false) }
         val undoId = result.requestId.takeIf(activity::canUndoQuick)
-        mutableState.value = QuickCaptureState(entry(id).command.orEmpty(), message = message, saved = true, recorded = recorded, undoId = undoId)
+        mutableState.value = QuickCaptureState(entry(id).command.orEmpty(), message = message, saved = true, recorded = recorded, undoId = undoId,
+            steps = if (recorded) steps.dropLast(1) + AssistantStep("record", "Recorded on this device", true) else emptyList())
         if (undoId != null) scope.launch { delay(undoTimeoutMillis); clearUndo(undoId) }
         mutablePreview.value = null
     }
