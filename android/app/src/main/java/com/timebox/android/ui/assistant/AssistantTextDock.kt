@@ -96,7 +96,7 @@ internal fun AssistantReplyDock(
             .graphicsLayer {
                 alpha = reveal.value
                 translationY = (1 - reveal.value) * 10.dp.toPx()
-            }.semantics { liveRegion = LiveRegionMode.Polite },
+            }.semantics { if (onStop == null) liveRegion = LiveRegionMode.Polite },
         shape = CircleShape, color = colors.raised, contentColor = colors.on, shadowElevation = 6.dp,
     ) {
         Row(Modifier.heightIn(min = 60.dp).padding(start = 16.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {

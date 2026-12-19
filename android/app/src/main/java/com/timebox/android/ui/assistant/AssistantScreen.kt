@@ -255,7 +255,7 @@ internal fun AssistantExchangeContent(
     if (exchange.answer.isNotEmpty() && !exchange.isDayChange && !(controller.ambient && exchange.hasProposal)) SelectionContainer { AssistantMarkdown(exchange.answer) }
     if (exchange.askUser != null && onReply != null && state.canSendMessage &&
         state.pendingQuestion == exchange) {
-        key(exchange.runId) { QuestionControls(exchange.askUser, onReply) }
+        key(exchange.runId) { QuestionControls(exchange.askUser, reply = onReply) }
     }
 }
 

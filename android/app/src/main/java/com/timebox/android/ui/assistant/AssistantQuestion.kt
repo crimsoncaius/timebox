@@ -94,7 +94,7 @@ private fun InlineAnswers(question: AssistantQuestion, send: (String) -> Unit) {
 }
 
 @Composable
-internal fun QuestionControls(question: AssistantQuestion, reply: (String) -> Unit, inline: Boolean = false) {
+internal fun QuestionControls(question: AssistantQuestion, inline: Boolean = false, reply: (String) -> Unit) {
     val colors = TimeboxTheme.colors
     val type = TimeboxTheme.type
     val context = LocalContext.current

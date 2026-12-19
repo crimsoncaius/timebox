@@ -1009,7 +1009,7 @@ fun TimeboxApp(
                     key(exchange.runId, caption.streaming, resolved) {
                         AssistantReplyDock(
                             message = when {
-                                caption.streaming -> "Working…"
+                                caption.streaming && (exchange.hasProposal || exchange.selectedRange != null) -> "Working…"
                                 !resolved && exchange.planningProposal != null -> exchange.planningProposal.title
                                 else -> caption.reply
                             },
