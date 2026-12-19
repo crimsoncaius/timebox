@@ -54,6 +54,73 @@ With a fresh disposable fixture, also run `node scripts/verify-planner-types.mjs
 
 For Android, use the harness below on Alice with a fresh fixture and unique titles. Run `client paused`, then `bench planning -e title Summit`. Restore `client healthy` and run `bench planning -e title Summit -e verify true -e settle true` in a new process. Repeat with `bench multiDay -e title Alpine` and its verification invocation. Use `-e minute 885` on both invocations to choose a different empty slot. Always restore the proxy to healthy. The harness exercises repository and store methods on the device. Check the rendered Day and Task Detail separately.
 
+### Latency budgets, December 19, 2026
+
+Synthetic accounts only. **Keep the rollout on hold.** The comparison build is `c944ecd0`. The candidate adds `4db1dbef` on web and `c89deb74` on Android. Targets are p95 per client: input under 50 ms; Task Detail, navigation, filtering and Day swipe under 100 ms; save to a durable, editable result under 100 ms; warm resume under 200 ms; cold local restore under 500 ms; remote commit visible within 2 s.
+
+**Causes found.** Profiling came before any change. Android used Perfetto app sections, scheduler and frame tracks on the emulator. Chromium used CDP CPU profiles aligned to the measured interactions.
+
+- Android title saves waited on the store lock. A changed confirmed window encoded about 825 KB of JSON and made about 23 Keystore encryption calls under that lock, holding it for 40–100 ms. A rename arriving during that write queued behind it. The rename commit itself took 5–50 ms, mostly Keystore binder calls and journal fsyncs.
+- The first save in each Android pair started while the frames that follow input were still running. These include synchronous inset frames with 30–38 ms `postAndWait` and RenderThread buffer waits. Compose recomposition of the page was not the cost. With a 600 ms pause before saving, both builds saved in about 21 ms at the median.
+- Android return navigation and Task Detail are dominated by debug-build board composition and lazy subcomposition, 11–75 ms per frame. Cold start is dominated by debug Day composition and class verification. SQLite loading stays off the main thread.
+- On web each local save or server delta re-rendered all 500 cards. The card was not memoized, its handlers were recreated on every render, and a delta moves `server_now_iso`. Readiness projection also copied every row. React development rendering made this 8–22 ms per card group. IndexedDB was not among the top costs.
+
+**What changed.**
+
+- Android encodes and encrypts a changed confirmed window before taking the store lock. Under the lock it writes the prepared ciphertext together with the queue in one SQLite transaction. The prepared record is used only if it is exactly the confirmed state being committed. Otherwise the write is encoded under the lock as before. Success is still shown only after the local commit.
+- Android SQLite uses WAL with `synchronous=FULL`. Each commit syncs one file and an acknowledged save survives power loss. Opening fails if either setting is missing. Older APKs open a WAL database normally, and `deleteDatabase` removes the `-wal` and `-shm` files, so account erasure and rollback are unchanged.
+- Web cards are memoized and receive stable handlers. Cards get a clock that changes only with the calendar day in the account time zone, and readiness projection returns unchanged rows as they are. Deadline and planned-date labels depend only on that day.
+- The Android harness matches the renamed empty To Do state. `admittedPlanner` accepts `-e settleKeyboard true` to pause 600 ms before each save. `verify-planner-sync.mjs` matches the renamed To Do column.
+
+**Method.** Pixel 9 API 37 emulator `emulator-5566`, Dev debug builds with the benchmark source set, Alice with 500 Tasks and 1,000 Subtasks. Other agents' emulators and builds kept the host load average between 15 and 35. To control for load, each comparison alternated builds: five rounds of 10 `admittedPlanner` loops per build, and 10 blocks of five cold starts per build. Raw samples are pooled. Each loop has two title inputs and saves. "First" and "second" split each pair. Chromium 147 ran headless at 1440 × 900 against Vite development servers on the disposable API. The baseline was a detached `c944ecd0` worktree on 15180 and the candidate was 15181. There were two interleaved runs of 25 loops per build for Bob with 18 Tasks. Values are nearest-rank p50 / p95 in milliseconds. Bold marks a p95 that misses its target.
+
+| Android interaction | Target | Baseline | Candidate |
+| --- | ---: | ---: | ---: |
+| Input, both | 50 | 41.0 / **112.3** | 36.2 / **98.1** |
+| Input, second of pair | 50 | 39.2 / **103.2** | 25.2 / **68.6** |
+| Save, both | 100 | 70.8 / **197.9** | 37.9 / **143.4** |
+| Save, first of pair | 100 | 88.8 / **232.0** | 67.7 / **171.7** |
+| Save, second of pair | 100 | 46.8 / **155.6** | 33.4 / 81.6 |
+| Save after 600 ms pause | 100 | 21.4 / 73.7 | 20.9 / 47.6 |
+| Task Detail | 100 | 126.9 / **284.6** | 100.3 / **197.2** |
+| Return to Battle Plan | 100 | 122.8 / **277.5** | 105.2 / **184.8** |
+| Filter | 100 | 91.2 / **200.3** | 82.6 / **171.6** |
+| Warm resume | 200 | 36.2 / **222.0** | 33.2 / 95.3 |
+| Cold restore after admission | 500 | 398.0 / **503.4** | 263.4 / 491.2 |
+| Cold including auth | — | 1655.9 / 1946.7 | 1670.3 / 1776.0 |
+| Swipe to settled Day | 100 | 83.1 / 98.7 | 82.5 / 99.3 |
+| Change date | 100 | 32.1 / 65.1 | 29.8 / 67.3 |
+| Foreground propagation | 2,000 | 116.0 / 138.6 | 100.2 / 123.4 |
+
+Baseline filter has 42 samples because one baseline run timed out in the filter phase under load. In the settled series, which had lower host load, the candidate's Task Detail, return and filter p95 were 274.4, 180.8 and 143.0 ms. Swipe, date change and propagation are separate 50-sample runs: the baseline before any change and the candidate on the final APK. They were not interleaved.
+
+| Chromium interaction | Target | Baseline | Candidate |
+| --- | ---: | ---: | ---: |
+| Input | 50 | 11.4 / 15.7 | 14.8 / 16.3 |
+| Save to editable title | 100 | 41.4 / 90.2 | 23.8 / 58.6 |
+| Task Detail | 100 | 20.6 / 34.6 | 15.5 / 32.6 |
+| Filter | 100 | 21.4 / 26.5 | 16.4 / 51.5 |
+| Return to Battle Plan | 100 | 28.7 / 72.5 | 28.0 / 82.6 |
+| Open Day | 100 | 19.0 / 43.9 | 18.0 / 38.4 |
+| Change date | 100 | 14.7 / 24.7 | 14.3 / 25.0 |
+| Resume | 200 | 2.1 / 12.8 | 2.4 / 10.5 |
+| Reload after session | 500 | 475.1 / 484.9 | 425.6 / 429.6 |
+| Foreground propagation | 2,000 | — | 125.9 / 166.4 |
+
+The baseline save maximum was 142.9 ms and the candidate maximum 65.6 ms. Baseline reload has 25 samples because a run stopped before its startup phase. The harness measures propagation only on the candidate.
+
+**What still misses and why.**
+
+- Android input and the first save in each pair still miss. Both overlap the frames that follow a text change and the IME or inset work on the emulator. Without those frames a save takes about 21 ms. The keyboard did not appear in this instrumentation session (`mInputShown=false`), so the remaining cost is window and RenderThread work rather than storage. Measure this on a physical device with a real keyboard before changing the editor.
+- Android Task Detail, return navigation and filtering miss on debug builds. The cost is board composition. Next, measure release builds with baseline profiles, then reduce what the board composes on return.
+- Remaining Android rename commits still show fsync and Keystore spikes up to about 150 ms under host load. The next storage step would be envelope encryption: one Keystore-wrapped data key held in memory for the account. That changes the storage format, downgrade and the security design, so it needs its own review. It was not done here.
+- The Chromium filter p95 and return p95 moved within the run-to-run variance seen before. These runs use React's development build. Use a production build before acting on either.
+- In three of six baseline web runs, including two smoke runs, the final API title after the drain was `Update reading list revised` instead of `Update reading list`. The candidate passed all five of its runs. The cause is not established. One possibility is that readiness projection showed an older snapshot's title, so the reverting edit compared equal and was never queued. Track and fix this separately before rollout. Do not treat the candidate's passes as a fix.
+
+**Reproduction.** Use the [shared review ports](#reproduce-the-shared-review) and [device helpers](#run-the-proof). Install the same benchmark APK for both builds. For each round, install a build, run `bench drain -e large true`, then `bench admittedPlanner -e samples 10`, and again with `-e settleKeyboard true`. Alternate builds every round. For cold restore, alternate blocks of five `bench cold` runs. On web, start a baseline Vite instance from a detached worktree on 15180 and the candidate on 15181, both pointing directly to 18055. Alternate `TIMEBOX_DELTA_BENCH=1 node scripts/benchmark-planner-sync.mjs <build> healthy 25` and copy each JSON result before the next run. `verify-planner-sync.mjs` adds a Task to Alice. Move it to Trash before the next `-e large true` drain, which expects exactly 500 Tasks.
+
+**Checks.** In android, `./gradlew testDevUnitTest assembleDev` passed 619 unit tests. On the device, `bench migrateEncryptedQueue` and `bench drain -e large true` passed, and the WAL files were present. In frontend, `npm test` passed 658 tests, `npm run build` succeeded and `npm run lint` reported only two existing warnings in `GoogleCalendar.tsx`. `verify-planner-large.mjs` and `verify-planner-sync.mjs` passed against the candidate.
+
 ### Title save and first input
 
 December 17, 2026. On web, an all-rename queue now shares unchanged rows with the confirmed window and updates linked Day blocks. Any create or general action still uses full replay. Each IndexedDB transaction checks the account's stored window and queue. Only the same token and revision can reuse the existing immutable window. A read under the upload lock or a receipt that changes no visible operations, rejected flags, IDs, errors or confirmed data no longer redraws the board. Remapped IDs, remote updates and conflicts still publish. No database format or durability change is involved.
