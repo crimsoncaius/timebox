@@ -584,6 +584,7 @@ private fun NavGraphBuilder.typesRoute(dependencies: TimeboxNavigationDependenci
                     state = typesState,
                     onInputChange = typesViewModel::onInputChange,
                     onAdd = typesViewModel::addType,
+                    onToggleBranch = typesViewModel::toggleBranch,
                     onDelete = typesViewModel::deleteType,
                     onConfirmCascade = typesViewModel::confirmCascadeDelete,
                     onMigrateTarget = typesViewModel::setMigrateBlocksTo,

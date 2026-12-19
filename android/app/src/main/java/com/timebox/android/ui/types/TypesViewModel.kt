@@ -33,11 +33,27 @@ data class TypesUiState(
     val renameError: String? = null,
     val mergePreview: com.timebox.android.data.remote.TaskTypeMergePreview? = null,
     val mergeRevision: Long = 0,
+    val collapsedIds: Set<Int> = emptySet(),
 ) {
-    /** [groups] narrowed to the types matching [input]; everything while [input] is blank. */
+    fun toggleBranch(id: Int): TypesUiState = copy(
+        collapsedIds = if (id in collapsedIds) collapsedIds - id else collapsedIds + id,
+    )
+
+    /** Search bypasses the outline without changing which branches are closed. */
     val visibleGroups: List<TypeGroup>
         get() {
-            if (input.isBlank()) return groups
+            if (input.isBlank()) {
+                if (collapsedIds.isEmpty()) return groups
+                return groups.map { group ->
+                    // Descendants are contiguous in outline order. Skip the whole closed subtree.
+                    var hiddenPrefix: String? = null
+                    group.copy(items = group.items.filter { type ->
+                        if (hiddenPrefix?.let { type.name.startsWith(it) } == true) return@filter false
+                        hiddenPrefix = if (type.id in collapsedIds) "${type.name}/" else null
+                        true
+                    })
+                }
+            }
             val matches = rankTaskTypes(groups.flatMap { it.items }, input).mapTo(mutableSetOf()) { it.id }
             return groups
                 .map { group -> group.copy(items = group.items.filter { it.id in matches }) }
@@ -56,7 +72,7 @@ class TypesViewModel(private val repository: TimeboxRepository) : ViewModel() {
                 sync.view.collect { window ->
                     if (window.tasks != null) _state.update { current ->
                         val usage = current.groups.flatMap { it.items }.associateBy { it.id }
-                        current.copy(loading = false, groups = group(window.taskTypes.map { type ->
+                        current.copy(loading = false, groups = groupTaskTypes(window.taskTypes.map { type ->
                             usage[type.id]?.copy(name = type.name) ?: type
                         }))
                     }
@@ -73,7 +89,7 @@ class TypesViewModel(private val repository: TimeboxRepository) : ViewModel() {
                     val local = repository.battlePlanSync?.view?.value?.takeIf { it.tasks != null }
                     val usage = types.associateBy { it.id }
                     val rows = local?.taskTypes?.map { type -> usage[type.id]?.copy(name = type.name) ?: type } ?: types
-                    _state.update { it.copy(groups = group(rows), loading = false, error = null) }
+                    _state.update { it.copy(groups = groupTaskTypes(rows), loading = false, error = null) }
                 },
                 onFailure = { e ->
                     _state.update { it.copy(loading = false, error = e.apiError.message) }
@@ -81,6 +97,8 @@ class TypesViewModel(private val repository: TimeboxRepository) : ViewModel() {
             )
         }
     }
+
+    fun toggleBranch(id: Int) = _state.update { it.toggleBranch(id) }
 
     fun onInputChange(value: String) = _state.update { it.copy(input = value) }
 
@@ -111,7 +129,7 @@ class TypesViewModel(private val repository: TimeboxRepository) : ViewModel() {
             repository.renameTaskType(type.id, name, type.name).fold(
                 onSuccess = {
                     _state.update { current -> current.copy(
-                        groups = group(current.groups.flatMap { it.items }.map { item ->
+                        groups = groupTaskTypes(current.groups.flatMap { it.items }.map { item ->
                             if (item.id == type.id || item.name.startsWith("${type.name}/"))
                                 item.copy(name = name + item.name.removePrefix(type.name)) else item
                         }),
@@ -172,8 +190,18 @@ class TypesViewModel(private val repository: TimeboxRepository) : ViewModel() {
         _state.update { it.copy(saving = true) }
         viewModelScope.launch {
             repository.createTaskType(name).fold(
-                onSuccess = {
-                    _state.update { it.copy(input = "", saving = false, message = "Added $name") }
+                onSuccess = { created ->
+                    _state.update { state ->
+                        val ancestors = state.groups.flatMap { it.items }
+                            .filter { created.name.startsWith("${it.name}/") }
+                            .map { it.id }
+                        state.copy(
+                            input = "",
+                            saving = false,
+                            message = "Added $name",
+                            collapsedIds = state.collapsedIds - ancestors.toSet(),
+                        )
+                    }
                     load()
                 },
                 onFailure = { e ->
@@ -234,13 +262,13 @@ class TypesViewModel(private val repository: TimeboxRepository) : ViewModel() {
             )
         }
     }
-
-    private fun group(types: List<TaskType>): List<TypeGroup> =
-        types.sortedBy { it.name.lowercase() }
-            .groupBy { it.root }
-            .map { (root, items) -> TypeGroup(root, items) }
-            .sortedBy { it.root.lowercase() }
 }
+
+// Sort separators before spaces and punctuation so coding/ai/tools stays with ai, ahead of ai research.
+internal fun groupTaskTypes(types: List<TaskType>): List<TypeGroup> =
+    types.sortedBy { it.name.lowercase().replace('/', '\u0000') }
+        .groupBy { it.root }
+        .map { (root, items) -> TypeGroup(root, items) }
 
 val TaskType.hasTaskReferences: Boolean
     get() = taskUsageCount > 0 || recurringTemplateUsageCount > 0
