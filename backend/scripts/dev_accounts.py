@@ -33,7 +33,7 @@ ACCESS_LIFETIME = 3600
 TASKS = {
     "alice": (
         TaskCreate(title="Draft weekly plan"),
-        TaskCreate(title="Review project notes", ready_to_plan=True),
+        TaskCreate(title="Review project notes", status="in_progress"),
         TaskCreate(
             title="Confirm meeting agenda", is_blocked=True, blocking_reason="Waiting for the draft agenda"
         ),

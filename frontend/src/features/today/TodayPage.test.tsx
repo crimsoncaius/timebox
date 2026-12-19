@@ -218,6 +218,8 @@ describe('TodayPage inspector rail', () => {
             {
               id: 77,
               title: 'Write launch narrative',
+              status: 'open',
+              recurrence_kind: 'scheduled',
               ready_to_plan: true,
               task_type_id: 1,
               task_type: taskTypes[0],
@@ -225,6 +227,7 @@ describe('TodayPage inspector rail', () => {
               session_tasks: [{
                 id: 79,
                 title: 'Gym · Session 1',
+                recurrence_kind: 'quota_session',
                 ready_to_plan: true,
                 task_type_id: 1,
                 task_type: taskTypes[0],
@@ -235,6 +238,8 @@ describe('TodayPage inspector rail', () => {
             {
               id: 78,
               title: 'Plan untyped report',
+              status: 'open',
+              recurrence_kind: 'scheduled',
               ready_to_plan: true,
               task_type_id: null,
               task_type: null,

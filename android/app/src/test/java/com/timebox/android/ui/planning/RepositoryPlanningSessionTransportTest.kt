@@ -86,8 +86,8 @@ class RepositoryPlanningSessionTransportTest {
         viewModel.refreshReadyToPlan()
         planningSession.state.first { !it.queueLoading }
         runCurrent()
-        assertEquals(listOf(2), planningSession.state.value.readyTasks.map(BattleTask::id))
-        assertEquals(listOf(2), viewModel.state.value.readyTasks.map(BattleTask::id))
+        assertEquals(listOf(2, 3), planningSession.state.value.readyTasks.map(BattleTask::id))
+        assertEquals(listOf(2, 3), viewModel.state.value.readyTasks.map(BattleTask::id))
 
         coordinator.setReady(task(3, ready = false), true)
         runCurrent()

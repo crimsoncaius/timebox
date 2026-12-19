@@ -337,31 +337,12 @@ export function BattlePlanPage() {
           expected:expectedFields(row,Object.keys(values))},patch.title ?? row.title)
         return
       }
-      if (patch.ready_to_plan !== undefined && current) {
-        await setReadyToPlan(id, patch.ready_to_plan)
-      }
-      const remaining = { ...patch }
-      delete remaining.ready_to_plan
-      if (Object.keys(remaining).length > 0) {
-        await api.patchBattleTask(id, remaining)
-        await loadActive()
-      }
+      await api.patchBattleTask(id, patch)
+      await loadActive()
     } catch (cause) {
       setError(errorMessage(cause))
       throw cause
     }
-  }
-
-  const setReadyToPlan = async (id: number, ready: boolean) => {
-    const current = tasks.find((task) => task.id === id)
-    if (!current) return
-    setError(null)
-    if (plannerSync && !current.recurrence_kind) return patchTask(id, {ready_to_plan:ready})
-    if (id < 0 || synced?.edits.some(edit => (synced.ids[edit.local] ?? edit.local) === id)) {
-      setError('Wait for this Task to sync before changing readiness.')
-      return
-    }
-    await readiness.setReadyToPlan(current, ready)
   }
 
   const handleDragEnd = async (event: DragEndEvent) => {
@@ -592,7 +573,7 @@ export function BattlePlanPage() {
                     </label>
                     {view === 'board' && !preferences.hideCompleted ? (
                       <label className={toolbarControl}>
-                        <input type="checkbox" checked={preferences.collapseCompleted} onChange={(event) => setPrefs({ collapseCompleted: event.target.checked })} /> Collapse Completed
+                        <input type="checkbox" checked={preferences.collapseCompleted} onChange={(event) => setPrefs({ collapseCompleted: event.target.checked })} /> Collapse Done
                       </label>
                     ) : null}
                     {columns.completed.length > 0 ? (
@@ -639,7 +620,6 @@ export function BattlePlanPage() {
                       onRenameSubtask={(id, title) => patchTask(id, { title })}
                       onSetSubtaskChecked={setSubtaskChecked}
                       onMoveProject={setMovingTask}
-                      onToggleReady={setReadyToPlan}
                       onSetTaskCompletion={setTaskCompletion}
                     />
                   ))}
@@ -759,16 +739,16 @@ function TaskGroup({ status, view, isCollapsed, onToggleCollapsed, tasks, scope,
   scope: Scope
   composerProps: Omit<ComponentProps<typeof TaskComposer>, 'status' | 'primary'>
   onOpen: (id: number) => void
-} & Pick<ComponentProps<typeof BattlePlanCard>, 'onAddSubtask' | 'onRenameSubtask' | 'onSetSubtaskChecked' | 'onMoveProject' | 'onToggleReady' | 'onSetTaskCompletion'>) {
+} & Pick<ComponentProps<typeof BattlePlanCard>, 'onAddSubtask' | 'onRenameSubtask' | 'onSetSubtaskChecked' | 'onMoveProject' | 'onSetTaskCompletion'>) {
   const readiness = useReadinessCoordinator()
   const { ref, isDropTarget } = useDroppable({ id: `column:${status}`, accept: 'battle-task' })
   const dropClass = isDropTarget ? 'ring-2 ring-accent' : ''
   if (isCollapsed) {
     return (
-      <section ref={ref} aria-label="Completed tasks" className={`rounded-xl border border-outline-variant/60 bg-surface-container-low ${dropClass}`}>
-        <button type="button" aria-label={`Expand Completed (${tasks.length})`} aria-expanded={false} onClick={onToggleCollapsed} className="flex min-h-10 w-full items-center gap-2 rounded-xl px-2 text-sm font-medium hover:bg-surface-container focus-visible:outline-2 focus-visible:outline-accent md:flex-col md:px-0 md:py-2">
+      <section ref={ref} aria-label="Done tasks" className={`rounded-xl border border-outline-variant/60 bg-surface-container-low ${dropClass}`}>
+        <button type="button" aria-label={`Expand Done (${tasks.length})`} aria-expanded={false} onClick={onToggleCollapsed} className="flex min-h-10 w-full items-center gap-2 rounded-xl px-2 text-sm font-medium hover:bg-surface-container focus-visible:outline-2 focus-visible:outline-accent md:flex-col md:px-0 md:py-2">
           <span className="material-symbols-outlined text-[18px]" aria-hidden>unfold_more</span>
-          <span className="md:[writing-mode:vertical-rl]">Completed</span>
+          <span className="md:[writing-mode:vertical-rl]">Done</span>
           <span className="text-xs text-on-surface-variant tabular-nums">{tasks.length}</span>
         </button>
       </section>
@@ -779,7 +759,7 @@ function TaskGroup({ status, view, isCollapsed, onToggleCollapsed, tasks, scope,
       <div className={`flex min-h-8 flex-wrap items-center gap-x-2 px-2 ${view === 'list' ? 'rounded-t-xl bg-surface-container-low' : ''}`}>
         <h2 className="text-sm font-semibold">{STATUS_LABELS[status]}</h2>
         <span className="text-xs text-on-surface-variant tabular-nums">{tasks.length}</span>
-        {onToggleCollapsed ? <button type="button" aria-label="Collapse Completed" aria-expanded={true} onClick={onToggleCollapsed} className="ml-auto inline-grid size-8 shrink-0 place-items-center rounded-md text-on-surface-variant hover:bg-surface-container focus-visible:outline-2 focus-visible:outline-accent">
+        {onToggleCollapsed ? <button type="button" aria-label="Collapse Done" aria-expanded={true} onClick={onToggleCollapsed} className="ml-auto inline-grid size-8 shrink-0 place-items-center rounded-md text-on-surface-variant hover:bg-surface-container focus-visible:outline-2 focus-visible:outline-accent">
           <span className="material-symbols-outlined text-[18px]" aria-hidden>unfold_less</span>
         </button> : null}
         <TaskComposer key={scope} status={status} {...composerProps} />

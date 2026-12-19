@@ -38,7 +38,6 @@ type CardProps = {
   onRenameSubtask: (id: number, title: string) => Promise<void>
   onAddSubtask: (parentId: number, title: string) => Promise<void>
   onSetSubtaskChecked: (id: number, checked: boolean) => Promise<void>
-  onToggleReady: (id: number, ready: boolean) => Promise<void>
   onSetTaskCompletion: (id: number, completed: boolean) => Promise<void>
 }
 
@@ -100,7 +99,6 @@ function SortableCard({
   onAddSubtask,
   onRenameSubtask,
   onSetSubtaskChecked,
-  onToggleReady,
   onSetTaskCompletion,
   onMoveProject,
 }: CardProps & { transferFocus: React.RefObject<boolean> }) {
@@ -138,24 +136,6 @@ function SortableCard({
   const progressLabel = task.subtasks.length === 0
     ? `Add a subtask to ${task.title}`
     : `${completed} of ${task.subtasks.length} subtasks completed for ${task.title}`
-
-  const readyButton = !isCompleted ? (
-    <button
-      type="button"
-      aria-label={`${task.ready_to_plan ? 'Remove' : 'Add'} ${task.title} ${task.ready_to_plan ? 'from' : 'to'} Ready to Plan`}
-      aria-pressed={task.ready_to_plan}
-      aria-busy={readinessPending || undefined}
-      title={task.ready_to_plan ? 'Remove from Ready to Plan' : 'Add to Ready to Plan'}
-      className={`${iconAction} ${task.ready_to_plan ? 'bg-accent-tint text-accent dark:bg-accent-dark-tint dark:text-accent-dark' : ''}`}
-      onPointerDown={(event) => event.stopPropagation()}
-      onClick={(event) => {
-        event.stopPropagation()
-        void onToggleReady(task.id, !task.ready_to_plan)
-      }}
-    >
-      <span className="material-symbols-outlined text-[16px]" aria-hidden>{task.ready_to_plan ? 'event_available' : 'event_upcoming'}</span>
-    </button>
-  ) : null
 
   const metadata = (
     <div className={`flex min-w-0 flex-wrap items-center text-xs text-on-surface-variant ${list ? 'gap-x-1.5' : 'gap-x-2'}`}>
@@ -260,7 +240,6 @@ function SortableCard({
           ) : null}
         </div>
         <div className="flex items-center">
-          {list ? readyButton : null}
           {!isCompleted ? (
             <details className="relative" onPointerDown={(event) => event.stopPropagation()} onClick={(event) => event.stopPropagation()}>
               <summary aria-label={`Actions for ${task.title}`} className={`${iconAction} cursor-pointer list-none`}>
@@ -279,7 +258,6 @@ function SortableCard({
       {!list && (!isCompleted || planned || due || task.subtasks.length || task.urgency || task.importance) ? (
         <div className="mt-0.5 flex min-h-7 items-center justify-between gap-1 pl-1">
           {metadata}
-          {readyButton}
         </div>
       ) : null}
       {readinessPending ? <span role="status" aria-label={`${task.title} readiness`} className="sr-only">Saving Ready to Plan…</span> : null}

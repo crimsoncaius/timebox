@@ -554,8 +554,8 @@ def _validate_planning_session(db, placements, tasks):
     for placement in placements:
         _validate_minutes(placement.start_minute, placement.end_minute)
         task = tasks[placement.task_id]
-        if not task.ready_to_plan:
-            raise ValueError(f"Task {task.id} is no longer ready to plan")
+        if task.is_blocked:
+            raise ValueError(f"Task {task.id} is blocked")
         _validate_recurrence_schedule(task, Day(date=placement.date))
         task_type = _requested_planned_type(db, task, placement.task_type_id)
         midnight = dt.datetime.combine(placement.date, dt.time(), get_zone(zone))

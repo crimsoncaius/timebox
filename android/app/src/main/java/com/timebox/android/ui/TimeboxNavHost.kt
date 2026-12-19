@@ -319,7 +319,6 @@ private fun NavGraphBuilder.battlePlanRoute(dependencies: TimeboxNavigationDepen
                             if (sync != null) taskDetailViewModel.load(taskId)
                             navController.navigate(AppRoutes.taskDetail(taskId))
                         },
-                        toggleReady = battlePlanViewModel::toggleReady,
                         move = battlePlanViewModel::moveTask,
                         moveToBoundary = battlePlanViewModel::moveTaskToBoundary,
                         drop = battlePlanViewModel::dropTask,
@@ -423,7 +422,6 @@ private fun NavGraphBuilder.taskDetailRoute(dependencies: TimeboxNavigationDepen
                     notificationsAllowed = notificationsAllowed,
                     onReminderDateChange = taskDetailViewModel::setReminderDate,
                     onReminderTimeChange = taskDetailViewModel::setReminderTime,
-                    onReadyChange = taskDetailViewModel::setReadyImmediately,
                     onOpenDay = { date, blockId -> navController.navigate(AppRoutes.day(date, blockId)) },
                     onAddSubtask = taskDetailViewModel::addSubtask,
                     onToggleSubtask = taskDetailViewModel::toggleSubtask,

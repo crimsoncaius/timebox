@@ -241,7 +241,7 @@ export function applyAction(view: Snapshot, action: Action, ids: number[], at: s
           validate &&
           block.task_id &&
           !target &&
-          (!linked || linked.status === 'completed' || (kind === 'plan' && !linked.ready_to_plan))
+          (!linked || linked.status === 'completed' || (kind === 'plan' && linked.is_blocked))
         )
           throw Error('Task is no longer available to plan.')
         if (

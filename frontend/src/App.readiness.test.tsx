@@ -1,16 +1,7 @@
-import { act, render, screen, waitFor, within } from '@testing-library/react'
-import userEvent from '@testing-library/user-event'
-import { MemoryRouter } from 'react-router-dom'
+import { waitFor } from '@testing-library/react'
+import { ReadinessCoordinator } from './features/readiness/readinessCoordinator'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { AppRoutes } from './App'
 import type { BattleTask } from './lib/api'
-
-async function expectCompletedWithoutReadiness() {
-  const completed = within(await screen.findByRole('region', { name: 'Completed tasks' }))
-  expect(await completed.findByRole('heading', { name: 'Server completed task' })).toBeInTheDocument()
-  expect(completed.queryByRole('button', { name: /Ready to Plan/ })).not.toBeInTheDocument()
-  expect(completed.queryByRole('status', { name: 'Server completed task readiness' })).not.toBeInTheDocument()
-}
 
 function jsonResponse(data: unknown, status = 200) {
   return new Response(JSON.stringify(data), {
@@ -133,295 +124,61 @@ describe('Ready to Plan persistence resilience', () => {
     vi.restoreAllMocks()
   })
 
-  it('serializes a compensating readiness write behind the in-flight write', async () => {
-    const transport = controllableTransport([battleTask()])
+  function setup() {
+    const task = battleTask({ recurrence_kind: 'scheduled' })
+    const transport = controllableTransport([task])
     globalThis.fetch = transport.fetch as typeof fetch
-    const user = userEvent.setup()
-    render(
-      <MemoryRouter initialEntries={['/battle-plan']}>
-        <AppRoutes />
-      </MemoryRouter>,
-    )
+    const coordinator = new ReadinessCoordinator()
+    coordinator.observeTasks([task])
+    return { task, transport, coordinator }
+  }
 
-    await user.click(await screen.findByRole('button', { name: 'Add Prepare launch narrative to Ready to Plan' }))
-    await user.click(screen.getByRole('button', { name: 'Remove Prepare launch narrative from Ready to Plan' }))
-
+  it('serializes a reversal and prevents placement during a pending change', async () => {
+    const { task, transport, coordinator } = setup()
+    const save = coordinator.setReadyToPlan(task, true)
+    void coordinator.setReadyToPlan(task, false)
+    expect(coordinator.isSchedulable(task.id)).toBe(false)
     expect(transport.patchRequests).toHaveLength(1)
-    expect(transport.patchRequests[0]).toMatchObject({ taskId: 77, ready: true })
-    expect(screen.getByRole('button', { name: 'Add Prepare launch narrative to Ready to Plan' })).toHaveAttribute('aria-busy', 'true')
-
-    transport.patchRequests[0].resolve(battleTask({ ready_to_plan: true, version: 2 }))
+    transport.patchRequests[0].resolve({ ...task, version: 2, ready_to_plan: true })
     await waitFor(() => expect(transport.patchRequests).toHaveLength(2))
-    expect(transport.patchRequests[1]).toMatchObject({ taskId: 77, ready: false })
-    expect(screen.getByRole('button', { name: 'Add Prepare launch narrative to Ready to Plan' })).toBeInTheDocument()
-
-    transport.patchRequests[1].resolve(battleTask({ ready_to_plan: false, version: 3 }))
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Add Prepare launch narrative to Ready to Plan' })).not.toHaveAttribute('aria-busy'))
+    expect(transport.patchRequests[1].ready).toBe(false)
+    transport.patchRequests[1].resolve({ ...task, version: 3 })
+    await save
+    expect(coordinator.stateFor(task.id).desired).toBe(false)
+    expect(coordinator.isSchedulable(task.id)).toBe(true)
   })
 
-  it('uses task versions to keep stale responses and reloads from reverting a newer task snapshot', async () => {
-    const transport = controllableTransport([battleTask({ version: 5 })])
-    globalThis.fetch = transport.fetch as typeof fetch
-    const user = userEvent.setup()
-    render(
-      <MemoryRouter initialEntries={['/battle-plan']}>
-        <AppRoutes />
-      </MemoryRouter>,
-    )
-
-    await user.click(await screen.findByRole('button', { name: 'Add Prepare launch narrative to Ready to Plan' }))
-    transport.setServerTasks([battleTask({ ready_to_plan: true, version: 7, title: 'Prepare newer narrative' })])
-    await user.click(screen.getByRole('link', { name: 'Day' }))
-    expect((await screen.findAllByRole('button', { name: 'Prepare newer narrative is saving and unavailable to plan' }))[0]).toBeDisabled()
-    transport.patchRequests[0].resolve(battleTask({ ready_to_plan: false, version: 6, title: 'Stale response title' }))
-    await waitFor(() => expect(screen.getAllByRole('button', { name: 'Prepare newer narrative' })[0]).toBeEnabled())
-    transport.setServerTasks([battleTask({ ready_to_plan: false, version: 5, title: 'Stale reload title' })])
-    await user.click(screen.getByRole('link', { name: 'Battle Plan' }))
-
-    expect(await screen.findByRole('button', { name: 'Remove Prepare newer narrative from Ready to Plan' })).toBeInTheDocument()
-    expect(screen.queryByText('Stale reload title')).not.toBeInTheDocument()
-    expect(transport.patchRequests).toHaveLength(1)
+  it('keeps completion authoritative over stale results', async () => {
+    const { task, transport, coordinator } = setup()
+    const save = coordinator.setReadyToPlan(task, true)
+    coordinator.observeTasks([completedBattleTask({ version: 3 })])
+    transport.patchRequests[0].resolve({ ...task, version: 2, ready_to_plan: true })
+    await save
+    expect(coordinator.projectTask(task).ready_to_plan).toBe(false)
+    expect(coordinator.isSchedulable(task.id)).toBe(false)
+    expect(coordinator.stateFor(task.id).failure).toBeNull()
   })
 
-  it('merges a successful readiness response without replacing unrelated task fields or flickering', async () => {
-    const transport = controllableTransport([battleTask({ title: 'Current launch narrative', description: 'Keep this copy' })])
-    globalThis.fetch = transport.fetch as typeof fetch
-    const user = userEvent.setup()
-    render(<MemoryRouter initialEntries={['/battle-plan']}><AppRoutes /></MemoryRouter>)
-
-    await user.click(await screen.findByRole('button', { name: 'Add Current launch narrative to Ready to Plan' }))
-    expect(screen.getByRole('button', { name: 'Remove Current launch narrative from Ready to Plan' })).toHaveAttribute('aria-busy', 'true')
-
-    transport.patchRequests[0].resolve(battleTask({
-      title: 'Stale response title',
-      description: 'Stale response copy',
-      ready_to_plan: true,
-      version: 2,
-    }))
-
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Remove Current launch narrative from Ready to Plan' })).not.toHaveAttribute('aria-busy'))
-    expect(screen.queryByText('Stale response title')).not.toBeInTheDocument()
+  it.each([true, false])('retains retry when reconciliation is available = %s', async available => {
+    const { task, transport, coordinator } = setup()
+    const save = coordinator.setReadyToPlan(task, true)
+    if (!available) transport.failNextTaskRead()
+    transport.patchRequests[0].reject()
+    await save
+    expect(coordinator.stateFor(task.id).failure?.desired).toBe(true)
+    const retry = coordinator.retry(task)
+    transport.patchRequests[1].resolve({ ...task, ready_to_plan: true, version: 2 })
+    await retry
+    expect(coordinator.stateFor(task.id).failure).toBeNull()
+    expect(coordinator.projectTask(task).ready_to_plan).toBe(true)
   })
 
-  it('reconciles a failed latest intent and keeps its task-scoped Retry after navigation', async () => {
-    const transport = controllableTransport([battleTask()])
-    globalThis.fetch = transport.fetch as typeof fetch
-    const user = userEvent.setup()
-    render(
-      <MemoryRouter initialEntries={['/battle-plan']}>
-        <AppRoutes />
-      </MemoryRouter>,
-    )
-
-    await user.click(await screen.findByRole('button', { name: 'Add Prepare launch narrative to Ready to Plan' }))
-    transport.setServerTasks([battleTask({ version: 2 })])
-    transport.patchRequests[0].reject(503, 'Database unavailable')
-
-    const failure = await screen.findByRole('alert', { name: 'Prepare launch narrative readiness error' })
-    expect(failure).toHaveTextContent('Ready to Plan was not saved')
-    expect(screen.getByRole('button', { name: 'Add Prepare launch narrative to Ready to Plan' })).not.toHaveAttribute('aria-busy')
-
-    await user.click(screen.getByRole('link', { name: 'Day' }))
-    await screen.findByTestId('day-date')
-    await user.click(screen.getByRole('link', { name: 'Battle Plan' }))
-
-    await user.click(await screen.findByRole('button', { name: 'Retry Ready to Plan for Prepare launch narrative' }))
-    await waitFor(() => expect(transport.patchRequests).toHaveLength(2))
-    expect(transport.patchRequests[1]).toMatchObject({ taskId: 77, ready: true })
-  })
-
-  it('clears a pending Ready to Plan change when an authoritative reload reports Task Completion', async () => {
-    const transport = controllableTransport([battleTask()])
-    globalThis.fetch = transport.fetch as typeof fetch
-    const user = userEvent.setup()
-    render(<MemoryRouter initialEntries={['/battle-plan']}><AppRoutes /></MemoryRouter>)
-
-    await user.click(await screen.findByRole('button', { name: 'Add Prepare launch narrative to Ready to Plan' }))
-    transport.setServerTasks([completedBattleTask()])
-    await user.click(screen.getByRole('link', { name: 'Day' }))
-    await user.click(screen.getByRole('link', { name: 'Battle Plan' }))
-
-    await expectCompletedWithoutReadiness()
-    expect(screen.queryByRole('alert', { name: 'Server completed task readiness error' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Retry Ready to Plan for Server completed task' })).not.toBeInTheDocument()
-    expect(transport.patchRequests).toHaveLength(1)
-    expect(screen.queryByText('Prepare launch narrative')).not.toBeInTheDocument()
-  })
-
-  it('clears Ready to Plan recovery when failed-write reconciliation reports Task Completion', async () => {
-    const transport = controllableTransport([battleTask()])
-    globalThis.fetch = transport.fetch as typeof fetch
-    const user = userEvent.setup()
-    render(<MemoryRouter initialEntries={['/battle-plan']}><AppRoutes /></MemoryRouter>)
-
-    await user.click(await screen.findByRole('button', { name: 'Add Prepare launch narrative to Ready to Plan' }))
-    transport.setServerTasks([completedBattleTask()])
-    transport.patchRequests[0].reject(409, 'Completed tasks cannot be Ready to Plan')
-
-    await expectCompletedWithoutReadiness()
-    expect(screen.queryByRole('alert', { name: 'Server completed task readiness error' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Retry Ready to Plan for Server completed task' })).not.toBeInTheDocument()
-    expect(transport.patchRequests).toHaveLength(1)
-  })
-
-  it('does not expose Retry or issue another readiness write for a completed task', async () => {
-    const transport = controllableTransport([battleTask()])
-    globalThis.fetch = transport.fetch as typeof fetch
-    const user = userEvent.setup()
-    render(<MemoryRouter initialEntries={['/battle-plan']}><AppRoutes /></MemoryRouter>)
-
-    await user.click(await screen.findByRole('button', { name: 'Add Prepare launch narrative to Ready to Plan' }))
-    transport.setServerTasks([completedBattleTask()])
-    transport.patchRequests[0].reject(409, 'Completed tasks cannot be Ready to Plan')
-
-    await screen.findByRole('region', { name: 'Completed tasks' })
-    expect(screen.queryByRole('button', { name: 'Retry Ready to Plan for Server completed task' })).not.toBeInTheDocument()
-    expect(transport.patchRequests).toHaveLength(1)
-  })
-
-  it('does not restore Ready to Plan when an earlier write succeeds after Task Completion', async () => {
-    const transport = controllableTransport([battleTask()])
-    globalThis.fetch = transport.fetch as typeof fetch
-    const user = userEvent.setup()
-    render(<MemoryRouter initialEntries={['/battle-plan']}><AppRoutes /></MemoryRouter>)
-
-    await user.click(await screen.findByRole('button', { name: 'Add Prepare launch narrative to Ready to Plan' }))
-    transport.setServerTasks([completedBattleTask()])
-    await user.click(screen.getByRole('link', { name: 'Day' }))
-    await user.click(screen.getByRole('link', { name: 'Battle Plan' }))
-    await screen.findByRole('region', { name: 'Completed tasks' })
-    await act(async () => { transport.patchRequests[0].resolve(battleTask({ ready_to_plan: true, version: 3 })) })
-    await expectCompletedWithoutReadiness()
-    expect(screen.queryByRole('alert', { name: 'Server completed task readiness error' })).not.toBeInTheDocument()
-  })
-
-  it('does not restore a readiness error when an earlier write fails after Task Completion', async () => {
-    const transport = controllableTransport([battleTask()])
-    globalThis.fetch = transport.fetch as typeof fetch
-    const user = userEvent.setup()
-    render(<MemoryRouter initialEntries={['/battle-plan']}><AppRoutes /></MemoryRouter>)
-
-    await user.click(await screen.findByRole('button', { name: 'Add Prepare launch narrative to Ready to Plan' }))
-    transport.setServerTasks([completedBattleTask()])
-    await user.click(screen.getByRole('link', { name: 'Day' }))
-    await user.click(screen.getByRole('link', { name: 'Battle Plan' }))
-    await screen.findByRole('region', { name: 'Completed tasks' })
-    await act(async () => { transport.patchRequests[0].reject(409, 'Completed tasks cannot be Ready to Plan') })
-    await expectCompletedWithoutReadiness()
-    expect(screen.queryByRole('alert', { name: 'Server completed task readiness error' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Retry Ready to Plan for Server completed task' })).not.toBeInTheDocument()
-  })
-
-  it('settles silently when reconciliation shows that the latest desired readiness was saved', async () => {
-    const transport = controllableTransport([battleTask()])
-    globalThis.fetch = transport.fetch as typeof fetch
-    const user = userEvent.setup()
-    render(<MemoryRouter initialEntries={['/battle-plan']}><AppRoutes /></MemoryRouter>)
-
-    await user.click(await screen.findByRole('button', { name: 'Add Prepare launch narrative to Ready to Plan' }))
-    transport.setServerTasks([battleTask({ ready_to_plan: true, version: 2 })])
-    transport.patchRequests[0].reject(503)
-
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Remove Prepare launch narrative from Ready to Plan' })).not.toHaveAttribute('aria-busy'))
-    expect(screen.queryByRole('alert', { name: 'Prepare launch narrative readiness error' })).not.toBeInTheDocument()
-    expect(transport.patchRequests).toHaveLength(1)
-  })
-
-  it('settles an obsolete failure silently when the newer intent already matches saved state', async () => {
-    const transport = controllableTransport([battleTask()])
-    globalThis.fetch = transport.fetch as typeof fetch
-    const user = userEvent.setup()
-    render(<MemoryRouter initialEntries={['/battle-plan']}><AppRoutes /></MemoryRouter>)
-
-    await user.click(await screen.findByRole('button', { name: 'Add Prepare launch narrative to Ready to Plan' }))
-    await user.click(screen.getByRole('button', { name: 'Remove Prepare launch narrative from Ready to Plan' }))
-    transport.setServerTasks([battleTask({ version: 2 })])
-    transport.patchRequests[0].reject(503)
-
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Add Prepare launch narrative to Ready to Plan' })).not.toHaveAttribute('aria-busy'))
-    expect(screen.queryByRole('alert', { name: 'Prepare launch narrative readiness error' })).not.toBeInTheDocument()
-    expect(transport.patchRequests).toHaveLength(1)
-  })
-
-  it('falls back to confirmed readiness and retains Retry when reconciliation is unavailable', async () => {
-    const transport = controllableTransport([battleTask()])
-    globalThis.fetch = transport.fetch as typeof fetch
-    const user = userEvent.setup()
-    render(<MemoryRouter initialEntries={['/battle-plan']}><AppRoutes /></MemoryRouter>)
-
-    await user.click(await screen.findByRole('button', { name: 'Add Prepare launch narrative to Ready to Plan' }))
-    transport.failNextTaskRead()
-    transport.patchRequests[0].reject(504, 'Timed out')
-
-    const failure = await screen.findByRole('alert', { name: 'Prepare launch narrative readiness error' })
-    expect(failure).toHaveTextContent('could not be confirmed')
-    expect(screen.getByRole('button', { name: 'Add Prepare launch narrative to Ready to Plan' })).not.toHaveAttribute('aria-busy')
-
-    await user.click(screen.getByRole('link', { name: 'Day' }))
-    await screen.findByTestId('day-date')
-    expect(screen.queryByRole('button', { name: 'Prepare launch narrative' })).not.toBeInTheDocument()
-    await user.click(screen.getByRole('link', { name: 'Battle Plan' }))
-    await user.click(await screen.findByRole('button', { name: 'Retry Ready to Plan for Prepare launch narrative' }))
-    await waitFor(() => expect(transport.patchRequests).toHaveLength(2))
-    expect(transport.patchRequests[1]).toMatchObject({ taskId: 77, ready: true })
-  })
-
-  it('keeps failures and retries independent for different tasks', async () => {
-    const second = battleTask({ id: 88, title: 'Prepare support briefing' })
-    const transport = controllableTransport([battleTask(), second])
-    globalThis.fetch = transport.fetch as typeof fetch
-    const user = userEvent.setup()
-    render(<MemoryRouter initialEntries={['/battle-plan']}><AppRoutes /></MemoryRouter>)
-
-    await user.click(await screen.findByRole('button', { name: 'Add Prepare launch narrative to Ready to Plan' }))
-    await user.click(screen.getByRole('button', { name: 'Add Prepare support briefing to Ready to Plan' }))
-    expect(transport.patchRequests).toHaveLength(2)
-    transport.setServerTasks([battleTask({ version: 2 }), { ...second, version: 2 }])
-    transport.patchRequests[0].reject(503)
-    transport.patchRequests[1].reject(503)
-
-    await screen.findByRole('alert', { name: 'Prepare launch narrative readiness error' })
-    await screen.findByRole('alert', { name: 'Prepare support briefing readiness error' })
-    await user.click(screen.getByRole('button', { name: 'Retry Ready to Plan for Prepare launch narrative' }))
-    await user.click(screen.getByRole('button', { name: 'Retry Ready to Plan for Prepare support briefing' }))
-    await waitFor(() => expect(transport.patchRequests).toHaveLength(4))
-    expect(transport.patchRequests.slice(2)).toEqual(expect.arrayContaining([
-      expect.objectContaining({ taskId: 77, ready: true }),
-      expect.objectContaining({ taskId: 88, ready: true }),
-    ]))
-  })
-
-  it('clears an old failed Retry when a new explicit toggle supersedes it', async () => {
-    const transport = controllableTransport([battleTask()])
-    globalThis.fetch = transport.fetch as typeof fetch
-    const user = userEvent.setup()
-    render(<MemoryRouter initialEntries={['/battle-plan']}><AppRoutes /></MemoryRouter>)
-
-    await user.click(await screen.findByRole('button', { name: 'Add Prepare launch narrative to Ready to Plan' }))
-    transport.setServerTasks([battleTask({ version: 2 })])
-    transport.patchRequests[0].reject(503)
-    await screen.findByRole('alert', { name: 'Prepare launch narrative readiness error' })
-
-    await user.click(screen.getByRole('button', { name: 'Add Prepare launch narrative to Ready to Plan' }))
-    expect(screen.queryByRole('alert', { name: 'Prepare launch narrative readiness error' })).not.toBeInTheDocument()
-    await waitFor(() => expect(transport.patchRequests).toHaveLength(2))
-    expect(transport.patchRequests[1]).toMatchObject({ taskId: 77, ready: true })
-  })
-
-  it('keeps a failed removal recovery action with the still-schedulable task on Day', async () => {
-    const transport = controllableTransport([battleTask({ ready_to_plan: true })])
-    globalThis.fetch = transport.fetch as typeof fetch
-    const user = userEvent.setup()
-    render(<MemoryRouter initialEntries={['/battle-plan']}><AppRoutes /></MemoryRouter>)
-
-    await user.click(await screen.findByRole('button', { name: 'Remove Prepare launch narrative from Ready to Plan' }))
-    transport.setServerTasks([battleTask({ ready_to_plan: true, version: 2 })])
-    transport.patchRequests[0].reject(409, 'Completed tasks cannot change readiness')
-    await screen.findByRole('alert', { name: 'Prepare launch narrative readiness error' })
-
-    await user.click(screen.getByRole('link', { name: 'Day' }))
-    await waitFor(() => expect(screen.getAllByRole('button', { name: 'Prepare launch narrative' })[0]).toBeEnabled())
-    expect(screen.getAllByRole('alert', { name: 'Prepare launch narrative readiness error' }).length).toBeGreaterThan(0)
-    expect(screen.getAllByRole('button', { name: 'Retry Ready to Plan for Prepare launch narrative' }).length).toBeGreaterThan(0)
+  it('settles when reconciliation confirms a lost response', async () => {
+    const { task, transport, coordinator } = setup()
+    const save = coordinator.setReadyToPlan(task, true)
+    transport.setServerTasks([{ ...task, ready_to_plan: true, version: 2 }])
+    transport.patchRequests[0].reject()
+    await save
+    expect(coordinator.stateFor(task.id)).toMatchObject({ desired: true, failure: null })
   })
 })

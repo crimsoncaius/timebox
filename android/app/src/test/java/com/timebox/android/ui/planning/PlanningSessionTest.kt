@@ -18,6 +18,15 @@ import java.time.LocalDate
 
 class PlanningSessionTest {
     @Test
+    fun `Active is suggested and To Do remains searchable without an explicit queue flag`() {
+        val active = task(1).copy(status = com.timebox.android.data.TaskStatus.InProgress)
+        val candidates = listOf(active, task(2), active.copy(id = 3, isBlocked = true),
+            active.copy(id = 4, status = com.timebox.android.data.TaskStatus.Completed)).planningCandidates()
+        assertEquals(listOf(1, 2), candidates.map { it.id })
+        assertEquals(listOf(active), candidates.filter { it.suggestedForPlanning })
+    }
+
+    @Test
     fun `queue load flattens Ready to Plan session Tasks and keeps failure retryable`() = runTest {
         val nested = task(2, ready = true)
         val transport = InMemoryPlanningSessionTransport(
@@ -99,7 +108,7 @@ class PlanningSessionTest {
     }
 
     @Test
-    fun `pending removal clears matching selection and unsubmitted planning draft`() = runTest {
+    fun `blocking clears matching selection and unsubmitted planning draft`() = runTest {
         val session = PlanningSession(InMemoryPlanningSessionTransport(listOf(task(8, ready = true))))
         session.refreshQueue()
         session.begin()
@@ -107,17 +116,17 @@ class PlanningSessionTest {
         assertEquals(8, session.state.value.selectedTaskId)
 
         session.applyReadinessProjection { tasks ->
-            tasks.map { task -> if (task.id == 8) task.copy(readyToPlan = false) else task }
+            tasks.map { task -> if (task.id == 8) task.copy(isBlocked = true) else task }
         }
 
         assertNull(session.state.value.selectedTaskId)
         session.applyReadinessProjection { tasks ->
-            tasks.map { task -> if (task.id == 8) task.copy(readyToPlan = true) else task }
+            tasks.map { task -> if (task.id == 8) task.copy(isBlocked = false) else task }
         }
         assertEquals(PlanningEditResult.Accepted, session.place(8, day(), 9 * 60))
 
         session.applyReadinessProjection { tasks ->
-            tasks.map { task -> if (task.id == 8) task.copy(readyToPlan = false) else task }
+            tasks.map { task -> if (task.id == 8) task.copy(isBlocked = true) else task }
         }
 
         assertTrue(session.state.value.drafts.isEmpty())

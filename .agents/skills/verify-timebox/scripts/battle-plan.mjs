@@ -27,8 +27,8 @@ try {
   const project = page.getByRole('button', { name: projectName, exact: true })
   await project.click()
 
-  const open = page.getByRole('region', { name: 'Open tasks' })
-  await open.getByRole('button', { name: 'Add Open task' }).click()
+  const open = page.getByRole('region', { name: 'To Do tasks' })
+  await open.getByRole('button', { name: 'Add To Do task' }).click()
   const composer = open.getByRole('form', { name: 'New task' })
   await composer.getByLabel('Task title').fill(taskTitle)
   await page.screenshot({ path: join(evidence, 'task-before-save.png') })

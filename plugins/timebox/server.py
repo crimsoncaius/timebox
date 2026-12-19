@@ -173,7 +173,10 @@ def task_details(task):
         "urgency": task["urgency"],
         "importance": task["importance"],
         "completed_at": task["completed_at"],
-        "ready_to_plan": task["ready_to_plan"],
+        "ready_to_plan": not task["is_blocked"] and (
+            task["status"] == "in_progress"
+            or (task["status"] == "open" and bool(task.get("recurrence_kind")) and task["ready_to_plan"])
+        ),
         "is_blocked": task["is_blocked"],
         "deadline_date": task["deadline_date"],
         "deadline_at": task["deadline_at"],

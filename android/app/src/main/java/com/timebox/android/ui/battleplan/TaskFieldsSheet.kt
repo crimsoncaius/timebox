@@ -109,7 +109,6 @@ internal fun TaskFieldsSheet(
     onCreate: () -> Unit = {},
     onCreateTaskType: (String) -> Unit = {},
     onComplete: () -> Unit = {},
-    onReady: (Boolean) -> Unit = { onChange(draft.copy(readyToPlan = it)) },
     savedReminder: java.time.Instant? = null,
     fieldsLocked: Boolean = false,
     projectLocked: Boolean = false,
@@ -215,13 +214,9 @@ internal fun TaskFieldsSheet(
                 }
                 HorizontalDivider(color = colors.hairline)
                 TaskSheetRow(Icons.Outlined.CalendarToday, deadlineText(draft), "Deadline", editable) { open(TaskSheetField.Deadline) }
-                if (completable) Row(Modifier.fillMaxWidth().heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Outlined.EventAvailable, null, Modifier.size(21.dp), tint = colors.onVariant)
-                    Text("Ready to Plan", Modifier.weight(1f).padding(start = 16.dp), color = colors.on)
-                    Switch(draft.readyToPlan, onReady, enabled = !fieldsLocked && !completed && !saving && (creating || !dirty), modifier = Modifier.semantics { contentDescription = "Ready to Plan" })
-                }
                 HorizontalDivider(color = colors.hairline)
                 Row(Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TaskFieldChip(Icons.Outlined.Circle, draft.status.label, editable && completable) { open(TaskSheetField.Status) }
                     if (draft.description.isEmpty()) TaskFieldChip(Icons.AutoMirrored.Outlined.Notes, "Description", editable) { open(TaskSheetField.Description) }
                     TaskFieldChip(Icons.Outlined.Flag, "Importance${draft.importance?.let { ": ${it.name}" }.orEmpty()}", editable) { open(TaskSheetField.Importance) }
                     TaskFieldChip(Icons.Outlined.Schedule, "Urgency${draft.urgency?.let { ": ${it.name}" }.orEmpty()}", editable) { open(TaskSheetField.Urgency) }
@@ -229,7 +224,6 @@ internal fun TaskFieldsSheet(
                         TaskFieldChip(Icons.Outlined.NotificationsNone, if (draft.reminderEnabled) "Reminder: ${draft.reminderDate} ${draft.reminderTime}" else "Reminder", editable) { open(TaskSheetField.Reminder) }
                     }
                     TaskFieldChip(Icons.AutoMirrored.Outlined.Label, taskTypes.firstOrNull { it.id == draft.taskTypeId }?.takeUnless { it.name == "unspecified" }?.name ?: "Unset", editable) { open(TaskSheetField.TaskType) }
-                    TaskFieldChip(Icons.Outlined.Circle, draft.status.label, editable && completable) { open(TaskSheetField.Status) }
                 }
                 content()
                 Spacer(Modifier.height(16.dp))

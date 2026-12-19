@@ -9,6 +9,7 @@ import com.timebox.android.data.PlanningCommitPlacement
 import com.timebox.android.data.TimeboxRepository
 import com.timebox.android.data.apiError
 import com.timebox.android.data.flattenBattleTasks
+import com.timebox.android.data.TaskStatus
 import com.timebox.android.ui.readiness.ReadyToPlanCoordinator
 import com.timebox.android.ui.day.nearestPlanningDragStart
 import com.timebox.android.ui.day.NO_NEARBY_BLOCK_SPACE
@@ -114,7 +115,7 @@ class PlanningSession internal constructor(
         transport.loadScopedTasks(date).fold(
             onSuccess = { tasks ->
                 scopedTasks = tasks
-                val ready = tasks.readyToPlanTasks()
+                val ready = tasks.planningCandidates()
                 _state.value = _state.value.copy(
                     readyTasks = ready,
                     queueLoading = false,
@@ -239,7 +240,7 @@ class PlanningSession internal constructor(
     /** Project the app-scoped readiness state over this planning date's authoritative Task set. */
     internal fun applyReadinessProjection(project: (List<BattleTask>) -> List<BattleTask>) {
         scopedTasks = project(scopedTasks)
-        val readyTasks = scopedTasks.readyToPlanTasks()
+        val readyTasks = scopedTasks.planningCandidates()
         val eligibleIds = readyTasks.asSequence()
             .filterNot(BattleTask::readinessPending)
             .mapTo(mutableSetOf(), BattleTask::id)
@@ -319,5 +320,11 @@ internal fun planningRangeAvailable(
 internal fun intervalsOverlap(start: Int, end: Int, otherStart: Int, otherEnd: Int): Boolean =
     start < otherEnd && otherStart < end
 
-internal fun List<BattleTask>.readyToPlanTasks(): List<BattleTask> =
-    flattenBattleTasks().filter(BattleTask::readyToPlan)
+internal fun List<BattleTask>.planningCandidates(): List<BattleTask> =
+    flattenBattleTasks().filter {
+        it.status in listOf(TaskStatus.Open, TaskStatus.InProgress) && !it.isBlocked &&
+            it.sessionTasks.isEmpty() && it.recurrenceKind != "quota_parent" && it.deletedAt == null && it.archivedAt == null
+    }
+
+internal val BattleTask.suggestedForPlanning: Boolean
+    get() = status == TaskStatus.InProgress || (recurrenceKind != null && readyToPlan)

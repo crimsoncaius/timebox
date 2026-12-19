@@ -32,7 +32,7 @@ def register(server, request, day_details, resolve_days):
 
     @server.tool(annotations=ADD)
     async def commit_plan(placements: list[Placement]) -> dict[str, Any]:
-        """Schedule Ready to Plan tasks atomically. For tomorrow use {"day_offset": 1} as each placement's date."""
+        """Schedule incomplete, unblocked tasks atomically, including To Do tasks. For tomorrow use {"day_offset": 1} as each placement's date."""
         days = await resolve_days(*(placement.date for placement in placements))
         body = [{**placement.body(), "date": day.isoformat()} for placement, day in zip(placements, days, strict=True)]
         data = await request("POST", "/days/plan", json={"placements": body})

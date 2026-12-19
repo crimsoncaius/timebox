@@ -19,7 +19,10 @@ export function ReadyToPlanDrawer({ tasks, selectedTaskId, dragInstance, busyTas
   const [query, setQuery] = useState('')
   const [expanded, setExpanded] = useState(!startCollapsed)
   const listId = useId()
-  const visible = tasks.filter((task) => task.title.toLowerCase().includes(query.trim().toLowerCase()))
+  const suggestions = tasks.filter(task => task.status === 'in_progress' || (task.recurrence_kind && task.ready_to_plan))
+  const visible = query.trim()
+    ? tasks.filter(task => task.title.toLowerCase().includes(query.trim().toLowerCase()))
+    : suggestions
   const readiness = useReadinessCoordinator()
 
   return (
@@ -29,23 +32,21 @@ export function ReadyToPlanDrawer({ tasks, selectedTaskId, dragInstance, busyTas
           <button type="button" aria-expanded={expanded} aria-controls={listId}
             className="flex min-h-9 w-full items-center gap-2 text-left text-sm font-semibold"
             onClick={() => setExpanded(current => !current)}>
-            Ready to Plan <span className="font-normal tabular-nums text-on-surface-variant">{tasks.length}</span>
+            Ready to Plan <span className="font-normal tabular-nums text-on-surface-variant">{suggestions.length}</span>
             <span aria-hidden className="material-symbols-outlined ml-auto text-base text-on-surface-variant">{expanded ? 'expand_less' : 'expand_more'}</span>
           </button>
         </h2>
-        {expanded && <ContextualHelp title="Ready to Plan">Drag a task to Planned, or select it and choose a time slot.</ContextualHelp>}
+        {expanded && <ContextualHelp title="Ready to Plan">Active tasks appear here automatically. Search to schedule a To Do task without changing its status.</ContextualHelp>}
       </div>
       <div id={listId} hidden={!expanded} className="pb-2">
-        {tasks.length > 4 || query.length > 0 ? (
           <input
             type="search"
-            aria-label="Search Ready to Plan tasks"
-            placeholder="Search tasks"
+            aria-label="Search all tasks"
+            placeholder="Search all tasks"
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             className="mb-2 w-full rounded-md border border-outline-variant/25 bg-surface px-2 py-1.5 text-sm focus:border-accent dark:border-dark-outline-variant dark:bg-dark-surface"
           />
-        ) : null}
 
         <div
           data-testid="ready-to-plan-list"
@@ -67,7 +68,7 @@ export function ReadyToPlanDrawer({ tasks, selectedTaskId, dragInstance, busyTas
           })}
           {visible.length === 0 ? (
             <p className="px-1 py-1.5 text-xs text-on-surface-variant">
-              {tasks.length === 0 ? 'No tasks are waiting to be planned.' : 'No matching tasks.'}
+              {!query.trim() ? 'No suggestions. Search for a To Do task.' : 'No matching tasks.'}
             </p>
           ) : null}
         </div>

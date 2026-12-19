@@ -478,7 +478,7 @@ internal class BattlePlanSync(
                                 it.startMinute < block.endMinute && block.startMinute < it.endMinute }) { "Choose an available time." }
                         if (kind == "plan") {
                             val task = projection.recurring[key]?.find { it.id == block.taskId } ?: projection.rows[block.taskId]
-                            check(task?.readyToPlan == true) { "Task is no longer ready to plan." }
+                            check(task != null && task.status != "completed" && !task.isBlocked) { "Task is unavailable to plan." }
                         }
                     }
                 }

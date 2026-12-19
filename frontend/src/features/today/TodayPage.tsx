@@ -184,7 +184,7 @@ export function TodayPage() {
   useLayoutEffect(() => { readyDropPreviewRef.current = readyDropPreview }, [readyDropPreview])
 
   const [planningSaves, setPlanningSaves] = useState(0)
-  const planningActive = planMode || allBattleTasks.some((task) => task.id === planningTaskId && task.ready_to_plan)
+  const planningActive = planMode || allBattleTasks.some((task) => task.id === planningTaskId)
     || draft?.lane === 'planned'
     || (selectedBlockRef?.lane === 'planned' && inspectorDirty)
     || blockDragActive || readyTaskDragging || planningTaskBusyId != null || planningSaves > 0
@@ -312,7 +312,7 @@ export function TodayPage() {
   const planReadyTaskAt = useCallback(
     async (taskId: number, startMinute: number, previewed = false) => {
       if (!date || !day || planningTaskInFlightRef.current || planSaving) return
-      const task = allBattleTasks.find((item) => item.id === taskId && item.ready_to_plan && readiness.isSchedulable(item.id))
+      const task = allBattleTasks.find((item) => item.id === taskId && readiness.isSchedulable(item.id))
       if (!task || planSession?.placements.some(item => item.task.id === taskId)) {
         if (planSession) setError('That task is unavailable to plan.')
         return
@@ -778,7 +778,7 @@ export function TodayPage() {
     if (!planSession?.placements.length || planningTaskInFlightRef.current) return
     const unavailable = planSession.placements.find(({ task }) => !readiness.isSchedulable(task.id))
     if (unavailable) {
-      setPlanSession({ ...planSession, error: `${unavailable.task.title} is unavailable to plan. Remove its draft or make the task Ready to Plan.` })
+      setPlanSession({ ...planSession, error: `${unavailable.task.title} is unavailable to plan. Remove its draft or review the task in Battle Plan.` })
       return
     }
     const attempt = ++planningAttempt.current
@@ -878,7 +878,10 @@ export function TodayPage() {
     },
   }
 
-  const readyTasks = allBattleTasks.filter(task => task.ready_to_plan && !planSession?.placements.some(item => item.task.id === task.id))
+  const readyTasks = allBattleTasks.filter(task =>
+    !task.is_blocked && (task.status === 'open' || task.status === 'in_progress') &&
+    !task.archived_at && !task.deleted_at && task.recurrence_kind !== 'quota_parent' &&
+    !planSession?.placements.some(item => item.task.id === task.id))
   const planningTask = readyTasks.find((task) => task.id === planningTaskId) ?? null
   const dayPlanningDrafts = planSession?.placements.filter(placement => placement.date === day.date) ?? []
   const editingPlanningDraft = dayPlanningDrafts.find(placement => placement.task.id === editingPlanTaskId)
@@ -965,7 +968,7 @@ export function TodayPage() {
           </div>
           {planSession && <section aria-label="Plan mode" className="mt-2 rounded-xl bg-surface-container-low px-3 py-2">
             <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-              <p role="status" className="text-sm text-on-surface-variant">{planSession.placements.length === 0 ? 'Choose a Ready to Plan task' : `${planSession.placements.length} ${planSession.placements.length === 1 ? 'draft' : 'drafts'}`}</p>
+              <p role="status" className="text-sm text-on-surface-variant">{planSession.placements.length === 0 ? 'Choose a task' : `${planSession.placements.length} ${planSession.placements.length === 1 ? 'draft' : 'drafts'}`}</p>
               <div className="ml-auto flex items-center gap-2">
                 <button type="button" disabled={planSaving} className="min-h-10 rounded-lg px-3 text-sm disabled:opacity-50" onClick={cancelPlanning}>Cancel planning</button>
                 <button type="button" disabled={planSaving || !planSession.placements.length}

@@ -702,16 +702,6 @@ class BattlePlanViewModel internal constructor(
         }
     }
 
-    fun toggleReady(task: BattleTask) {
-        if (task.status == TaskStatus.Completed) return
-        if (repository.battlePlanSync != null && task.recurrenceKind == null) {
-            mutate("Ready to Plan updated") { repository.patchBattleTask(task.id,BattleTaskPatch(readyToPlan=PatchField.of(!task.readyToPlan))) }
-            return
-        }
-        _state.update { it.copy(message = null) }
-        readinessCoordinator.setReady(task, !task.readyToPlan)
-    }
-
     fun moveTask(task: BattleTask, target: TaskStatus) {
         if (task.status == target) return
         if (task.status == TaskStatus.Completed && target != TaskStatus.Open) return
@@ -1109,10 +1099,10 @@ internal fun List<BattleTask>.inScope(scope: BattlePlanScope): List<BattleTask> 
 }
 
 val TaskStatus.label: String get() = when (this) {
-    TaskStatus.Open -> "Open"
-    TaskStatus.InProgress -> "In Progress"
+    TaskStatus.Open -> "To Do"
+    TaskStatus.InProgress -> "Active"
     TaskStatus.Blocked -> "Blocked"
-    TaskStatus.Completed -> "Completed"
+    TaskStatus.Completed -> "Done"
 }
 
 internal val battlePlanStatuses = listOf(
