@@ -205,7 +205,7 @@ class BattlePlanScreenTest {
             }
         }
 
-        compose.onNodeWithContentDescription("Close task").performClick()
+        compose.onNodeWithText("Cancel").performClick()
         compose.runOnIdle { check(dismisses == 1) }
     }
 
@@ -226,7 +226,7 @@ class BattlePlanScreenTest {
             }
         }
 
-        compose.onNodeWithContentDescription("Close task").performClick()
+        compose.onNodeWithText("Cancel").performClick()
         compose.onNodeWithText("Discard new task?").fetchSemanticsNode()
         compose.runOnIdle { check(dismisses == 0) }
     }
@@ -407,7 +407,7 @@ class BattlePlanScreenTest {
 
         compose.onNodeWithText("Retry save").assertIsEnabled().performClick()
         compose.onNodeWithContentDescription("Complete task").assertIsNotEnabled()
-        compose.onNodeWithContentDescription("Close task").performClick()
+        compose.onNodeWithText("Close").performClick()
         compose.onNodeWithText("Discard this field edit?").fetchSemanticsNode()
         compose.onNodeWithText("Discard").performClick()
         compose.runOnIdle {

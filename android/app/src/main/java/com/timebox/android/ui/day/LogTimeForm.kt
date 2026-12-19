@@ -9,7 +9,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.timebox.android.data.Lane
 import com.timebox.android.data.TaskType
-import com.timebox.android.ui.components.SheetField
 import com.timebox.android.ui.components.SheetHelp
 import com.timebox.android.ui.components.SheetPrimary
 import com.timebox.android.ui.components.SheetTextField
@@ -60,9 +59,11 @@ internal fun LogTimeForm(
         }
         range.exceptionOrNull()?.let { SheetHelp(it.message ?: "Choose a valid time range.", color = colors.error) }
         SheetTextField(name, onName, "Name", optional = true, placeholder = "Add a name", enabled = !saving, fieldModifier = Modifier.testTag("log-name-input"))
-        SheetField("Task type") {
-            TaskTypePicker(taskTypes, query, onQuery, selectedTypeId, onChooseType, onCreateType, pendingPath = pendingPath, automatic = true, recommendationName = name, recommendationEnabled = !saving)
-        }
+        TaskTypePicker(
+            taskTypes, query, onQuery, selectedTypeId, onChooseType, onCreateType,
+            rowLabel = "Task Type", pendingPath = pendingPath, automatic = true,
+            recommendationName = name, recommendationEnabled = !saving,
+        )
         SheetTextField(note, onNote, "Note", optional = true, placeholder = "Add a note", enabled = !saving, singleLine = false, minLines = 2)
         ContextualHelp("Recording time", "Records past time. Recording time does not change Task Completion.")
         error?.let { Text(it, style = TimeboxTheme.type.bodySmall, color = colors.error) }

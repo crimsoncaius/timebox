@@ -298,9 +298,13 @@ class BattlePlanUiLogicTest {
     }
 
     @Test
-    fun taskSheetKeepsOneExpandedHeightWhetherTheKeyboardIsVisible() {
-        assertEquals(0.94f, taskSheetHeightFraction(true))
-        assertEquals(0.94f, taskSheetHeightFraction(false))
+    fun repeatRangeUsesReadableDatesForEveryEnding() {
+        val daily = RecurringEditorUiState(startDate = "2026-12-19")
+        assertEquals("From 19 Dec 2026 · No end date", routineDateRange(daily))
+        assertEquals("19 Dec 2026 – 2 Jan 2027", routineDateRange(daily.copy(
+            endMode = RecurrenceEndMode.EndDate, endDate = "2027-01-02")))
+        assertEquals("From 19 Dec 2026 · 3 cycles", routineDateRange(daily.copy(
+            endMode = RecurrenceEndMode.CycleLimit, cycleLimit = "3")))
     }
 }
 

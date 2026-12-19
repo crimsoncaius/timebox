@@ -143,17 +143,16 @@ fun BlockSheet(
             state.nameInput, onNameChange, "Name", optional = true, placeholder = "Add a name",
             fieldModifier = Modifier.testTag("block-name-input"),
         )
-        SheetField("Task type") {
-            TaskTypePicker(
-                pendingPath = state.draft?.pendingTypePath, automatic = block == null && state.draft?.taskId == null, recommendationName = state.nameInput, recommendationLinkedTaskName = block?.task?.title ?: state.readyTasks.find { it.id == state.draft?.taskId }?.title, recommendationEnabled = !state.saving,
-                taskTypes = state.taskTypes,
-                query = state.typeQuery,
-                onQueryChange = onTypeQueryChange,
-                selectedTypeId = state.typeInput ?: block?.taskTypeId ?: state.draft?.taskTypeId,
-                onChoose = onChooseType,
-                onCreate = onCreateType,
-            )
-        }
+        TaskTypePicker(
+            rowLabel = "Task Type",
+            pendingPath = state.draft?.pendingTypePath, automatic = block == null && state.draft?.taskId == null, recommendationName = state.nameInput, recommendationLinkedTaskName = block?.task?.title ?: state.readyTasks.find { it.id == state.draft?.taskId }?.title, recommendationEnabled = !state.saving,
+            taskTypes = state.taskTypes,
+            query = state.typeQuery,
+            onQueryChange = onTypeQueryChange,
+            selectedTypeId = state.typeInput ?: block?.taskTypeId ?: state.draft?.taskTypeId,
+            onChoose = onChooseType,
+            onCreate = onCreateType,
+        )
         SheetTextField(state.noteInput, onNoteChange, "Note", optional = true, placeholder = "Add a note", singleLine = false, minLines = 3, maxLines = 4)
         block?.task?.let { task ->
             Row(

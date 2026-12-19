@@ -106,10 +106,11 @@ fun TaskTypePicker(
     recommendationEnabled: Boolean = true,
     recommendationLinkedTaskName: String? = null,
     initiallyCollapsed: Boolean = false,
+    rowLabel: String? = null,
     automatic: Boolean = false,
     pendingPath: String? = null,
 ) {
-    var pickerOpen by remember { mutableStateOf(!initiallyCollapsed && !automatic) }
+    var pickerOpen by remember { mutableStateOf(rowLabel == null && !initiallyCollapsed && !automatic) }
     var typed by remember { mutableStateOf(false) }
     val currentName = pendingPath ?: taskTypes.find { it.id == selectedTypeId }?.name
     val searchQuery = if (!typed && query == currentName) "" else query
@@ -119,13 +120,22 @@ fun TaskTypePicker(
         AutomaticTaskType(recommendationName.orEmpty(), taskTypes, onChoose, {
             if (allowUnset) onUnset()
             else taskTypes.find { it.name == UnspecifiedName }?.let(onChoose) ?: onCreate(UnspecifiedName)
-        }) { pickerOpen = !pickerOpen }
+        }, rowLabel = rowLabel, emptyLabel = if (rowLabel == null || allowUnset) "Unset" else UnspecifiedName) { pickerOpen = !pickerOpen }
     }
     val (localRecommendationState, prediction) = rememberTaskTypeRecommendation(
         recommendationName, taskTypes, selectedTypeId, recommendationEnabled && pickerOpen && (!automatic || searchQuery.isNotBlank()), searchQuery, recommendationLinkedTaskName)
     // Typing the suggested path exactly makes the card a duplicate of the matching row.
     val recommendation = prediction?.takeUnless { isSameTaskTypePath(searchQuery, it.name) }
     if (!pickerOpen && previewVisible) return
+    if (!pickerOpen && rowLabel != null) {
+        com.timebox.android.ui.components.SheetRowLink(rowLabel, {
+            typed = false
+            onQueryChange("")
+            pickerOpen = true
+        }, modifier, value = currentName ?: UnspecifiedName)
+        return
+    }
+    if (pickerOpen && rowLabel != null && !previewVisible) com.timebox.android.ui.components.SheetLabel(rowLabel)
     if (!pickerOpen) {
         val colors = TimeboxTheme.colors
         Surface(

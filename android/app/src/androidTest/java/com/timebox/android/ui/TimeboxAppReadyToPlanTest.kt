@@ -195,7 +195,7 @@ class TimeboxAppReadyToPlanTest {
             compose.onAllNodesWithTag("battle-plan-task-10").fetchSemanticsNodes().isNotEmpty()
         }
         compose.onNodeWithTag("battle-plan-task-10").performTouchInput { click(center.copy(y = center.y / 3f)) }
-        compose.waitUntil(5_000) { compose.onAllNodesWithContentDescription("Close task").fetchSemanticsNodes().isNotEmpty() }
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Task details").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("Description").performClick()
         compose.onNodeWithContentDescription("Task description").performTextReplacement("Saved notes")
         compose.onNodeWithText("Save").performClick()

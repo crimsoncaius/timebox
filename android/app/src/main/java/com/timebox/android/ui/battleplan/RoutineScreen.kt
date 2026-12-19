@@ -3,15 +3,11 @@ package com.timebox.android.ui.battleplan
 import com.timebox.android.ui.components.ContextualHelp
 
 import androidx.compose.foundation.clickable
-import java.time.LocalDate
-import java.time.format.DateTimeFormatter
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
-import androidx.compose.material.icons.automirrored.outlined.Label
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -20,7 +16,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.timebox.android.data.*
 import com.timebox.android.ui.components.*
 import com.timebox.android.ui.day.TaskTypePicker
@@ -41,7 +36,7 @@ fun RoutineScreen(
     onOpenDay: (java.time.LocalDate) -> Unit = {},
 ) {
     val newHabit = state.templateId == null && state.trackAsHabit && fromHabits
-    val heading = if (newHabit) "New habit" else if (fromHabits) "Edit habit" else "Recurring routine"
+    val heading = if (newHabit) "New habit" else if (fromHabits) "Edit habit" else if (state.templateId == null) "New recurring task" else "Recurring task"
     val closeLabel = if (fromHabits) "Close habit" else "Close routine"
     if (state.loading || state.error != null) {
         ModalBottomSheet(onDismissRequest = onBack, containerColor = TimeboxTheme.colors.sheet) {
@@ -90,44 +85,29 @@ fun RoutineScreen(
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true, confirmValueChange = confirmSheetChange),
         containerColor = colors.sheet.copy(alpha = 1f)) {
         TaskSheetBackHandler(busy, ::close)
-        Column(Modifier.fillMaxWidth().then(if (fromHabits) Modifier else Modifier.fillMaxHeight(0.94f)).imePadding()) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (newHabit) {
-                    Text(heading, Modifier.weight(1f), style = TimeboxTheme.type.screenTitle, color = colors.on)
-                } else {
-                    Icon(Icons.Outlined.Repeat, null, tint = colors.onVariant)
-                    Text(heading, Modifier.weight(1f).padding(start = 12.dp), color = colors.onVariant)
-                }
-                IconButton(::close, enabled = !busy) { Icon(Icons.Outlined.Close, closeLabel) }
-            }
+        Column(Modifier.fillMaxWidth().editorHeight().imePadding()) {
+            Text(heading, Modifier.padding(horizontal = 20.dp, vertical = 6.dp), style = TimeboxTheme.type.screenTitle, color = colors.on)
             if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-            Column(Modifier.weight(1f, fill = !fromHabits).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (template != null) Text((lifecycle?.selectedTemplate?.status ?: template.status).name, style = TimeboxTheme.type.kicker, color = colors.onVariant)
-                if (newHabit) {
+                if (creating) {
+                    val label = if (newHabit) "Habit name" else "What repeats?"
                     SheetTextField(
-                        state.title, viewModel::setTitle, label = "Habit name", modifier = Modifier.padding(top = 8.dp), placeholder = "e.g. Read before bed",
-                        enabled = editable, fieldModifier = Modifier.semantics { contentDescription = "Habit name" },
+                        state.title, viewModel::setTitle, label,
+                        placeholder = if (newHabit) "e.g. Read before bed" else "e.g. Weekly review",
+                        enabled = editable, fieldModifier = Modifier.semantics { contentDescription = label },
                     )
-                    SheetField("Repeat", Modifier.padding(top = 8.dp)) {
-                        SheetRowLink(routineRuleSummary(state), { open("Repeat") },
-                            detail = habitDateRange(state), enabled = editable)
-                    }
                 } else {
-                    Text(state.title.ifBlank { "What repeats?" }, fontSize = 25.sp, color = colors.on,
-                        modifier = Modifier.fillMaxWidth().clickable(enabled = editable) { open("Title") }.padding(vertical = 12.dp))
-                    if (!fromHabits) Text(state.description.ifBlank { "Add description" }, color = colors.onVariant,
-                        modifier = Modifier.fillMaxWidth().clickable(enabled = editable) { open("Description") }.padding(bottom = 8.dp))
-                    HorizontalDivider(color = colors.hairline)
-                    TaskSheetRow(Icons.Outlined.Repeat, routineRuleSummary(state), "Repeat", editable) { open("Repeat") }
-                    Text("From ${state.startDate}" + when (state.endMode) {
-                        RecurrenceEndMode.Never -> " · no end date"
-                        RecurrenceEndMode.EndDate -> " · through ${state.endDate}"
-                        RecurrenceEndMode.CycleLimit -> " · ${state.cycleLimit} cycles"
-                    }, style = TimeboxTheme.type.bodySmall, color = colors.onVariant)
+                    SheetRowLink(if (fromHabits) "Habit name" else "Name", { open("Title") }, detail = state.title, enabled = editable)
+                }
+                SheetField("Repeat") {
+                    SheetRowLink(routineRuleSummary(state), { open("Repeat") },
+                        detail = routineDateRange(state), enabled = editable)
                 }
                 if (!fromHabits) {
-                    if (state.mode == RecurrenceMode.Scheduled) TaskSheetRow(Icons.Outlined.EventAvailable,
-                        if (state.queuePreplanning) "Ready to Plan" else if (state.preplanningSlots.isEmpty()) "No pre-planning" else "Planned time · ${state.preplanningSlots.size} slots", "Pre-planning", editable) { open("Pre-planning") }
+                    if (state.mode == RecurrenceMode.Scheduled) SheetRowLink("Pre-planning", { open("Pre-planning") },
+                        value = if (state.queuePreplanning) "Ready to Plan" else if (state.preplanningSlots.isEmpty()) "None" else "Planned time · ${state.preplanningSlots.size} slots",
+                        enabled = editable)
                     template?.preplanningSchedule?.unavailableSlots?.forEach { slot ->
                         Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text("Planned time needs attention", style = TimeboxTheme.type.label, color = colors.on)
@@ -142,8 +122,7 @@ fun RoutineScreen(
                 }
                 if (!newHabit) {
                     Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Outlined.TaskAlt, null, tint = colors.onVariant)
-                        Column(Modifier.weight(1f).padding(start = 16.dp)) {
+                        Column(Modifier.weight(1f)) {
                             Text("Track as habit", color = colors.on)
                             Text(when {
                                 !fromHabits -> "Show in Habits"
@@ -162,12 +141,8 @@ fun RoutineScreen(
                     }
                 }
                 if (!fromHabits) {
-                    HorizontalDivider(color = colors.hairline)
-                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TaskFieldChip(Icons.Outlined.Flag, "Importance: ${state.importance?.label ?: "Not set"}", editable) { open("Importance") }
-                        TaskFieldChip(Icons.Outlined.Schedule, "Urgency: ${state.urgency?.label ?: "Not set"}", editable) { open("Urgency") }
-                        if (!creating) TaskFieldChip(Icons.AutoMirrored.Outlined.Label, "Task: ${state.pendingTypePath ?: state.taskTypes.find { it.id == state.taskTypeId }?.name ?: "Unset"}", editable) { open("Task Type") }
-                    }
+                    if (!creating || !editable) SheetRowLink("Task Type", { open("Task Type") }, enabled = editable,
+                        value = state.pendingTypePath ?: state.taskTypes.find { it.id == state.taskTypeId }?.name?.takeUnless { it == "unspecified" } ?: "Unset")
                     if (creating && editable) {
                         com.timebox.android.ui.day.DraftTaskType(
                             recommendationName, state.taskTypes, state.taskTypeId, state.pendingTypePath, state.typeCleared,
@@ -176,11 +151,19 @@ fun RoutineScreen(
                             change = { open("Task Type") },
                         )
                     }
-                    val names = state.checklistText.lineSequence().filter { it.isNotBlank() }.toList()
-                    TaskSubtasks(emptyList(), editable, busy, state.saveError, {}, {}, { commit(state.copy(checklistText = (names + it).joinToString("\n"))) },
-                        draftNames = names, onRemoveDraft = { index -> commit(state.copy(checklistText = names.filterIndexed { i, _ -> i != index }.joinToString("\n"))) })
-                    ContextualHelp("Checklist inheritance", "Each ${if (state.mode == RecurrenceMode.Quota) "Session Task" else "Task Occurrence"} receives these Checklist Items as Subtasks.")
-                    if (creating) PreviewCard(state, viewModel::refreshPreview)
+                    var details by rememberSaveable { mutableStateOf(!creating) }
+                    if (!details) {
+                        SheetRowLink("More details", { details = true }, detail = "Description · Priorities · Subtasks · Upcoming")
+                    } else {
+                        SheetRowLink("Description", { open("Description") }, detail = state.description.ifBlank { null }, enabled = editable)
+                        SheetRowLink("Importance", { open("Importance") }, value = state.importance?.label ?: "Not set", enabled = editable)
+                        SheetRowLink("Urgency", { open("Urgency") }, value = state.urgency?.label ?: "Not set", enabled = editable)
+                        val names = state.checklistText.lineSequence().filter { it.isNotBlank() }.toList()
+                        TaskSubtasks(emptyList(), editable, busy, state.saveError, {}, {}, { commit(state.copy(checklistText = (names + it).joinToString("\n"))) },
+                            draftNames = names, onRemoveDraft = { index -> commit(state.copy(checklistText = names.filterIndexed { i, _ -> i != index }.joinToString("\n"))) })
+                        ContextualHelp("Checklist inheritance", "Each ${if (state.mode == RecurrenceMode.Quota) "Session Task" else "Task Occurrence"} receives these Checklist Items as Subtasks.")
+                        if (creating) PreviewCard(state, viewModel::refreshPreview)
+                    }
                     if (template != null) {
                         HorizontalDivider(Modifier.padding(top = 16.dp), color = colors.hairline)
                         Text("Current work", style = TimeboxTheme.type.sectionTitle)
@@ -190,7 +173,7 @@ fun RoutineScreen(
                         }
                         RoutineCalendarSection(template, viewModel::calendar)
                         val status = lifecycle?.selectedTemplate?.status ?: template.status
-                        Row(Modifier.horizontalScroll(rememberScrollState())) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             if (status == RecurrenceStatus.Active) TextButton({ lifecycleViewModel?.pause() }, enabled = !busy && !state.dirty) { Text("Pause") }
                             if (status == RecurrenceStatus.Paused) TextButton({ lifecycleViewModel?.resume() }, enabled = !busy && !state.dirty) { Text("Resume") }
                             if (status != RecurrenceStatus.Ended) TextButton({ confirmEnd = true }, enabled = !busy && !state.dirty) { Text("End", color = colors.error) }
@@ -202,7 +185,10 @@ fun RoutineScreen(
                     if (newHabit) "Also shown in Recurring Tasks." else "Name and schedule changes also apply to the recurring task.",
                     style = TimeboxTheme.type.bodySmall, color = colors.onVariant,
                 )
-                Spacer(Modifier.height(20.dp))
+                if (newHabit && onTrackExisting != null) TextButton({
+                    if (state.dirty) afterDiscard = onTrackExisting else onTrackExisting()
+                }, Modifier.fillMaxWidth(), enabled = !busy) { Text("Track an existing recurring task") }
+                Spacer(Modifier.height(4.dp))
             }
             lifecycle?.message?.let { Text(it, modifier = Modifier.padding(horizontal = 20.dp)) }
             state.saveError?.let { Text(it, color = colors.error, modifier = Modifier.padding(horizontal = 20.dp)) }
@@ -210,16 +196,11 @@ fun RoutineScreen(
                 TextButton({ viewModel.save() }) { Text("Retry save") }
                 TextButton(viewModel::discardDraft) { Text("Discard edit") }
             }
-            if (newHabit) {
-                Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 8.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally) {
-                    PrimaryButton("Create habit", { viewModel.save() }, modifier = Modifier.fillMaxWidth(),
-                        enabled = !busy && validateRecurrenceDraft(state, true) == null)
-                    if (onTrackExisting != null) TextButton({
-                        if (state.dirty) afterDiscard = onTrackExisting else onTrackExisting()
-                    }, enabled = !busy) { Text("Track an existing recurring task") }
-                }
-            } else if (creating) Button({ viewModel.save() }, enabled = !busy && validateRecurrenceDraft(state, true) == null, modifier = Modifier.fillMaxWidth().padding(20.dp)) { Text("Create routine") }
+            EditorFooter(::close, busy, when {
+                !creating -> null
+                newHabit -> "Create habit"
+                else -> "Create recurring task"
+            }, enabled = validateRecurrenceDraft(state, true) == null) { viewModel.save() }
         }
     }
     if (editor == "Repeat") RoutineRepeatEditor(state, creating, { editor = null }, ::commit)
@@ -228,40 +209,33 @@ fun RoutineScreen(
             properties = ModalBottomSheetProperties(shouldDismissOnBackPress = false),
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true, confirmValueChange = { value -> if (value == SheetValue.Hidden && draft != state) { discardField = true; false } else true }), containerColor = colors.sheet.copy(alpha = 1f)) {
             TaskSheetBackHandler(false, ::closeField)
-            Column(Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (field == "Pre-planning") {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(field, Modifier.weight(1f), style = TimeboxTheme.type.screenTitle)
-                        IconButton(::closeField) { Icon(Icons.Outlined.Close, "Close pre-planning") }
+            val error = if (field == "Pre-planning") validateRecurrenceDraft(draft, false) else null
+            Column(Modifier.fillMaxWidth().editorHeight().imePadding()) {
+                Text(field, Modifier.padding(horizontal = 20.dp, vertical = 6.dp), style = TimeboxTheme.type.screenTitle)
+                Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (field == "Pre-planning") {
+                        Text("${state.title} · ${routineRuleSummary(state)}", style = TimeboxTheme.type.bodySmall, color = colors.onVariant)
                     }
-                    Text("${state.title} \u00b7 ${routineRuleSummary(state)}", style = TimeboxTheme.type.bodySmall, color = colors.onVariant)
-                    Spacer(Modifier.height(10.dp))
-                } else Text(field, style = TimeboxTheme.type.sectionTitle)
-                when (field) {
-                    "Title" -> OutlinedTextField(draft.title, { draft = draft.copy(title = it) }, label = { Text("Title") }, modifier = Modifier.fillMaxWidth())
-                    "Description" -> OutlinedTextField(draft.description, { draft = draft.copy(description = it) }, label = { Text("Description") }, modifier = Modifier.fillMaxWidth())
-                    "Importance", "Urgency" -> (listOf<PriorityLevel?>(null) + PriorityLevel.entries).forEach { value ->
-                        val selected = if (field == "Importance") draft.importance else draft.urgency
-                        TimeboxChip(value?.label ?: "Not set", selected == value, { draft = if (field == "Importance") draft.copy(importance = value) else draft.copy(urgency = value) })
+                    when (field) {
+                        "Title" -> OutlinedTextField(draft.title, { draft = draft.copy(title = it) }, label = { Text("Title") }, modifier = Modifier.fillMaxWidth())
+                        "Description" -> OutlinedTextField(draft.description, { draft = draft.copy(description = it) }, label = { Text("Description") }, modifier = Modifier.fillMaxWidth())
+                        "Importance", "Urgency" -> (listOf<PriorityLevel?>(null) + PriorityLevel.entries).forEach { value ->
+                            val selected = if (field == "Importance") draft.importance else draft.urgency
+                            TimeboxChip(value?.label ?: "Not set", selected == value, { draft = if (field == "Importance") draft.copy(importance = value) else draft.copy(urgency = value) })
+                        }
+                        "Task Type" -> {
+                            var query by remember { mutableStateOf("") }
+                            TaskTypePicker(recommendationName = if (creating) null else recommendationName, recommendationEnabled = !busy, taskTypes = state.taskTypes, query = query, onQueryChange = { query = it }, selectedTypeId = draft.taskTypeId, pendingPath = draft.pendingTypePath,
+                                onChoose = { draft = draft.copy(taskTypeId = it.id, pendingTypePath = null) }, onCreate = { path -> if (creating) draft = draft.copy(taskTypeId = null, typeCleared = false, pendingTypePath = path) else viewModel.createRoutineTaskType(path) { id -> draft = draft.copy(taskTypeId = id) } }, allowUnset = true, onUnset = { draft = draft.copy(taskTypeId = null, typeCleared = creating, pendingTypePath = null) })
+                        }
+                        "Pre-planning" -> RoutinePreplanningFields(draft) { draft = it }
                     }
-                    "Task Type" -> {
-                        var query by remember { mutableStateOf("") }
-                        TaskTypePicker(recommendationName = if (creating) null else recommendationName, recommendationEnabled = !busy, taskTypes = state.taskTypes, query = query, onQueryChange = { query = it }, selectedTypeId = draft.taskTypeId,
-                            onChoose = { draft = draft.copy(taskTypeId = it.id, pendingTypePath = null) }, onCreate = { path -> if (creating) draft = draft.copy(taskTypeId = null, typeCleared = false, pendingTypePath = path) else viewModel.createRoutineTaskType(path) { id -> draft = draft.copy(taskTypeId = id) } }, allowUnset = true, onUnset = { draft = draft.copy(taskTypeId = null, typeCleared = creating, pendingTypePath = null) })
-                    }
-                    "Pre-planning" -> RoutinePreplanningFields(draft) { draft = it }
+                    if (field == "Task Type") state.saveError?.let { Text(it, color = colors.error) }
+                    if (error != null) Text(error, color = colors.error)
                 }
-                if (field == "Task Type") state.saveError?.let { Text(it, color = colors.error) }
-                val error = if (field == "Pre-planning") validateRecurrenceDraft(draft, false) else null
-                if (error != null) Text(error, color = colors.error)
-                if (field == "Pre-planning") {
-                    Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        TextButton(::closeField, Modifier.weight(1f)) { Text("Cancel") }
-                        Button({ commit(draft) }, enabled = error == null, modifier = Modifier.weight(2f).height(48.dp)) { Text("Save") }
-                    }
-                } else {
-                    Button({ commit(draft) }, enabled = error == null && (field != "Title" || draft.title.isNotBlank()), modifier = Modifier.fillMaxWidth()) { Text("Save") }
-                    TextButton(::closeField) { Text("Cancel") }
+                EditorFooter(::closeField, busy, "Save", error == null && (field != "Title" || draft.title.isNotBlank())) {
+                    commit(draft)
                 }
             }
         }
@@ -281,16 +255,6 @@ fun RoutineScreen(
     lifecycle?.pendingDelete?.let { templateToDelete -> RecurringDeleteDialog(templateToDelete, { lifecycleViewModel?.dismissDelete() }, { lifecycleViewModel?.confirmDelete(onBack) }) }
 }
 
-
-private fun habitDateRange(state: RecurringEditorUiState): String {
-    val format = DateTimeFormatter.ofPattern("d MMM yyyy")
-    val start = LocalDate.parse(state.startDate).format(format)
-    return when (state.endMode) {
-        RecurrenceEndMode.Never -> "From $start · No end date"
-        RecurrenceEndMode.EndDate -> "$start – ${LocalDate.parse(state.endDate).format(format)}"
-        RecurrenceEndMode.CycleLimit -> "From $start · ${state.cycleLimit} cycles"
-    }
-}
 
 /** Which Checklist Items are Habits, kept apart from editing the checklist itself (ADR 0016). */
 @Composable

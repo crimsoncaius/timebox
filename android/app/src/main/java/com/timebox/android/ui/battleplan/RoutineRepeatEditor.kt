@@ -1,5 +1,6 @@
 package com.timebox.android.ui.battleplan
 
+import com.timebox.android.ui.components.EditorFooter
 import com.timebox.android.ui.components.ContextualHelp
 
 import androidx.compose.foundation.horizontalScroll
@@ -25,6 +26,23 @@ internal fun routineRuleSample(quota: Boolean) = RecurringEditorUiState(
     frequency = RecurrenceFrequency.Weekly, weekdays = setOf(0), quotaCount = "3",
     startDate = "2026-09-21", monthDay = "21", cycleLimit = "12",
 )
+
+private val editorDateFormat = DateTimeFormatter.ofPattern("d MMM yyyy", java.util.Locale.ENGLISH)
+
+internal fun editorDate(date: String): String = try {
+    LocalDate.parse(date).format(editorDateFormat)
+} catch (_: java.time.format.DateTimeParseException) {
+    date
+}
+
+internal fun routineDateRange(state: RecurringEditorUiState): String {
+    val start = editorDate(state.startDate)
+    return when (state.endMode) {
+        RecurrenceEndMode.Never -> "From $start · No end date"
+        RecurrenceEndMode.EndDate -> "$start – ${editorDate(state.endDate)}"
+        RecurrenceEndMode.CycleLimit -> "From $start · ${state.cycleLimit} cycles"
+    }
+}
 
 internal fun routineRuleSummary(state: RecurringEditorUiState): String {
     val unit = when (state.frequency) {
@@ -53,15 +71,11 @@ internal fun RoutineRepeatEditor(saved: RecurringEditorUiState, creating: Boolea
     var discard by remember { mutableStateOf(false) }
     fun dismiss() { if (state != saved) discard = true else onDismiss() }
     val validation = validateRecurrenceDraft(state, requireTitle = false)
-    val dateFormat = DateTimeFormatter.ofPattern("d MMM yyyy")
     ModalBottomSheet(onDismissRequest = ::dismiss, properties = ModalBottomSheetProperties(shouldDismissOnBackPress = false), sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true, confirmValueChange = { value -> if (value == SheetValue.Hidden && state != saved) { discard = true; false } else true }), containerColor = colors.sheet.copy(alpha = 1f)) {
         TaskSheetBackHandler(false, ::dismiss)
-        Column(Modifier.fillMaxWidth().fillMaxHeight(0.94f).imePadding()) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("Repeat", Modifier.weight(1f), style = TimeboxTheme.type.sectionTitle)
-                TextButton(::dismiss) { Text("Cancel") }
-            }
-            Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Column(Modifier.fillMaxWidth().editorHeight().imePadding()) {
+            Text("Repeat", Modifier.padding(horizontal = 20.dp, vertical = 6.dp), style = TimeboxTheme.type.screenTitle)
+            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (creating) {
                     CreationMode("On a schedule", "Create tasks on particular dates", !quota, true) { state = state.copy(mode = RecurrenceMode.Scheduled) }
                     CreationMode("Flexible quota", "Complete a number of sessions each period", quota, true) { state = state.copy(mode = RecurrenceMode.Quota, interval = "1", keepUnfinishedOverdue = false, queuePreplanning = false, preplanningSlots = emptyList()) }
@@ -89,14 +103,14 @@ internal fun RoutineRepeatEditor(saved: RecurringEditorUiState, creating: Boolea
                     }
                 }
                 HorizontalDivider(color = colors.hairline)
-                CreationDateRow("Starts", LocalDate.parse(state.startDate).format(dateFormat), true) { dateTarget = "start" }
+                CreationDateRow("Starts", editorDate(state.startDate), true) { dateTarget = "start" }
                 Text("Ends", style = TimeboxTheme.type.label)
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(RecurrenceEndMode.Never to "Never", RecurrenceEndMode.EndDate to "On date", RecurrenceEndMode.CycleLimit to "After cycles").forEach { (mode, label) ->
                         TimeboxChip(label, state.endMode == mode, { state = state.copy(endMode = mode, cycleLimit = state.cycleLimit.ifEmpty { "12" }, endDate = state.endDate.ifEmpty { LocalDate.parse(state.startDate).plusMonths(3).toString() }) })
                     }
                 }
-                if (state.endMode == RecurrenceEndMode.EndDate) CreationDateRow("End date", state.endDate, true) { dateTarget = "end" }
+                if (state.endMode == RecurrenceEndMode.EndDate) CreationDateRow("End date", editorDate(state.endDate), true) { dateTarget = "end" }
                 if (state.endMode == RecurrenceEndMode.CycleLimit) {
                     CreationCount("Cycles", state.cycleLimit.toIntOrNull() ?: 12, 10000) { state = state.copy(cycleLimit = it) }
                     ContextualHelp("Cycles", "A cycle is one recurrence period, not one completed task.")
@@ -115,15 +129,11 @@ internal fun RoutineRepeatEditor(saved: RecurringEditorUiState, creating: Boolea
                 }
                 HorizontalDivider(color = colors.hairline)
                 Text(routineRuleSummary(state), style = TimeboxTheme.type.label)
-                Text("From ${LocalDate.parse(state.startDate).format(dateFormat)}" + when (state.endMode) {
-                    RecurrenceEndMode.Never -> " · no end date"
-                    RecurrenceEndMode.EndDate -> " · through ${state.endDate}"
-                    RecurrenceEndMode.CycleLimit -> " · ${state.cycleLimit} cycles"
-                }, style = TimeboxTheme.type.bodySmall, color = colors.onVariant)
+                Text(routineDateRange(state), style = TimeboxTheme.type.bodySmall, color = colors.onVariant)
                 if (validation != null) Text(validation, color = colors.error)
                 Spacer(Modifier.height(12.dp))
             }
-            Button({ onSave(state) }, enabled = validation == null, modifier = Modifier.fillMaxWidth().padding(20.dp)) { Text(if (creating) "Set repeat" else "Save repeat") }
+            EditorFooter(::dismiss, false, if (creating) "Set repeat" else "Save repeat", validation == null) { onSave(state) }
         }
     }
     if (discard) AlertDialog(onDismissRequest = { discard = false }, title = { Text("Discard repeat changes?") }, confirmButton = { TextButton(onDismiss) { Text("Discard") } }, dismissButton = { TextButton({ discard = false }) { Text("Keep editing") } })
