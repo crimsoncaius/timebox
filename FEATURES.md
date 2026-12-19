@@ -6,6 +6,7 @@ For terminology see [CONTEXT.md](CONTEXT.md), for decisions see [ADRs](docs/adr/
 
 Start with [web routes and global controls](frontend/src/App.tsx) or [Android navigation](android/app/src/main/java/com/timebox/android/ui/TimeboxNavHost.kt).
 Web paths are browser routes. Android links point to native screens or services.
+On Android phones, the [main activity](android/app/src/main/AndroidManifest.xml) stays in portrait. With auto-rotate enabled, turn the phone sideways on Day and check that the timeline and Shortcut Bar stay in place.
 A feature on both platforms can have different controls, permissions and save behavior.
 For external clients, the [MCP tool catalog](plugins/timebox/README.md) lists read and write support separately.
 
