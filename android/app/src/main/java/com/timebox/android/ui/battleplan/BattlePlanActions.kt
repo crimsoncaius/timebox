@@ -32,7 +32,6 @@ internal data class BattlePlanFilterActions(
 @Immutable
 internal data class BattlePlanTaskActions(
     val open: (Int) -> Unit = {},
-    val toggleReady: (BattleTask) -> Unit = {},
     val move: (BattleTask, TaskStatus) -> Unit = { _, _ -> },
     val moveToBoundary: (BattleTask, Boolean) -> Unit = { _, _ -> },
     val drop: (BattleTask, TaskStatus, Int) -> Unit = { _, _, _ -> },

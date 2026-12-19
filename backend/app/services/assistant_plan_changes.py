@@ -143,15 +143,18 @@ def prepare_commit_plan(db, command, *, apply=False):
     zone = plans.zone_name(db)
     timezone = ZoneInfo(zone)
     details, guard = [], []
+    leaves_queue = []
     for placement, task, task_type in day.preview_planning_session(db, placements):
         start = local_minute(placement.date, placement.start_minute, timezone)
         end = local_minute(placement.date, placement.end_minute, timezone)
         type_name = task_type.name if task_type else UNSPECIFIED_TASK_TYPE
         title = f"{task.title} ({task.project.name})" if task.project else task.title
         details.append(f"{title} · {span(start, end, zone)} · {type_name}")
+        leaves_queue.append(task.ready_to_plan and task.recurrence_kind and task.status.value == "open")
         guard.append([task_facts(task), task.project_id, task_type.id if task_type else None])
     count = len(placements)
-    details.append(f"{'This Task leaves' if count == 1 else 'These Tasks leave'} Ready to Plan.")
+    if all(leaves_queue):
+        details.append(f"{'This Task leaves' if count == 1 else 'These Tasks leave'} Ready to Plan.")
     return ChangeReview(f"Schedule {count} {'Task' if count == 1 else 'Tasks'}", details, "Save plan",
                         [zone, guard, details])
 

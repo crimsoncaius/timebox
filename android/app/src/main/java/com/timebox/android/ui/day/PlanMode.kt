@@ -73,6 +73,8 @@ import com.timebox.android.ui.planning.PlanningDraftPlacement
 import com.timebox.android.ui.planning.PlanningEditResult
 import com.timebox.android.ui.planning.planningRangeAvailable
 import com.timebox.android.ui.readiness.ReadyToPlanFailureNotice
+import com.timebox.android.ui.planning.suggestedForPlanning
+import androidx.compose.material3.OutlinedTextField
 import com.timebox.android.ui.theme.TimeboxDimens
 import com.timebox.android.ui.theme.TimeboxShapes
 import com.timebox.android.ui.theme.TimeboxTheme
@@ -375,7 +377,11 @@ private fun PlanningTaskRail(
     modifier: Modifier = Modifier,
 ) {
     val colors = TimeboxTheme.colors
-    val visibleTasks = state.readyTasks.filterNot { it.id in state.planningDrafts }
+    var query by remember { mutableStateOf("") }
+    val visibleTasks = state.readyTasks.filter {
+        it.id !in state.planningDrafts && if (query.isBlank()) it.suggestedForPlanning
+        else it.title.contains(query.trim(), ignoreCase = true)
+    }
     Column(
         modifier = modifier
             .testTag("planning-task-rail")
@@ -388,6 +394,11 @@ private fun PlanningTaskRail(
             )
             .onGloballyPositioned { onBoundsChanged(it.boundsInRoot()) },
     ) {
+        OutlinedTextField(
+            value = query, onValueChange = { query = it }, singleLine = true,
+            placeholder = { Text("Search", style = TimeboxTheme.type.bodySmall) },
+            modifier = Modifier.fillMaxWidth().padding(6.dp),
+        )
         state.accessibilityPlanningTask?.let { task ->
             Column(
                 Modifier.fillMaxWidth().background(colors.plannedSurface).padding(8.dp),
@@ -410,7 +421,7 @@ private fun PlanningTaskRail(
                 TextButton(onClick = onRetry) { Text("Retry") }
             }
             visibleTasks.isEmpty() -> Text(
-                "Nothing waiting to be planned.",
+                if (query.isBlank()) "No suggestions. Search for a To Do task." else "No matching tasks.",
                 style = TimeboxTheme.type.bodySmall,
                 color = colors.onVariant,
                 modifier = Modifier.padding(10.dp),

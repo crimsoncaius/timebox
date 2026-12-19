@@ -378,3 +378,16 @@ def test_refresh_nested_identities_share_the_forty_identity_bound(conversation):
     assert current["refreshed_ids"] == [ids[0]]
     assert current["unverified_ids"] == [ids[1]]
     assert sum(c["availability"] == "available" for c in current["children"].values()) == 20
+
+
+def test_planning_suggestions_follow_active_status_and_blocking(conversation):
+    with Session(get_engine()) as db:
+        db.add_all([
+            Task(title="Current", status=TaskStatus.in_progress),
+            Task(title="Waiting", status=TaskStatus.in_progress, is_blocked=True),
+            Task(title="Legacy To Do", ready_to_plan=True),
+            Task(title="Finished", status=TaskStatus.completed),
+        ])
+        db.commit()
+    result = read(conversation, mode="search", filters={"ready_to_plan": True})
+    assert [row["title"] for row in result["rows"]] == ["Current"]

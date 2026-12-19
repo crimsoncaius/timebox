@@ -220,7 +220,11 @@ A condition indicating that an incomplete Battle Plan Task cannot currently prog
 _Avoid_: Blocked status
 
 **Ready to Plan**:
-A queue condition indicating that an incomplete Battle Plan Task is available to receive a Planned Block, without an assigned day or time. It is chosen explicitly for a Task or through its scheduled Recurring Task Series' Recurring Pre-planning choice; completed Tasks are never Ready to Plan.
+Day suggests unblocked Active Tasks and incomplete, unblocked Task Occurrences queued by recurring pre-planning. Search also finds unblocked To Do Tasks. Scheduling leaves work status unchanged. Active Tasks stay suggested until blocked, moved to To Do or completed. The stored ready_to_plan flag is used for recurring suggestions. Ordinary Tasks use status alone.
+
+**Active Task**:
+
+A Task selected for current work, whether started or not. The three work statuses are To Do (open), Active (in_progress) and Done (completed). Blocked is independent.
 _Avoid_: Open status, unscheduled task
 
 **Pending Ready to Plan Change**:

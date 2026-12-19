@@ -363,7 +363,11 @@ def _base(today, *, state="active", now=None):
     relevance = case((period_start > today, "saved_future"),
                      (or_(lifecycle != "incomplete", expired), "history"), else_="current")
     fields = [Task.id, Task.title, Task.parent_id, Task.project_id, Task.task_type_id,
-              Task.recurring_template_id, Task.ready_to_plan, Task.is_blocked, Task.blocking_reason,
+              Task.recurring_template_id,
+              and_(~Task.is_blocked, Task.status != TaskStatus.completed,
+                   or_(Task.status == TaskStatus.in_progress,
+                       and_(Task.recurrence_kind.is_not(None), Task.ready_to_plan))).label("ready_to_plan"),
+              Task.is_blocked, Task.blocking_reason,
               Task.urgency, Task.importance, Task.deadline_date, Task.deadline_at, Task.reminder_at,
               Task.status, Task.completed_at, Task.completion_precision, Task.completion_local_date, Task.completion_timezone, Task.position, Task.expected_sessions,
               Project.name.label("project_name"), TaskType.name.label("type_path"),

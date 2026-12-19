@@ -24,7 +24,7 @@ test.describe('Desktop layout', () => {
   test('day-timeline-remains-readable', async ({ page, request }) => {
     for (let index = 0; index < 12; index += 1) {
       const created = await request.post(`${apiBase}/tasks`, {
-        data: { title: `${titlePrefix}${Date.now()}-${index}`, ready_to_plan: true },
+        data: { title: `${titlePrefix}${Date.now()}-${index}`, status: 'in_progress' },
       })
       expect(created.ok()).toBeTruthy()
     }

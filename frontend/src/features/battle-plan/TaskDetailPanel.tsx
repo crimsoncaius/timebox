@@ -1,4 +1,3 @@
-import { ContextualHelp } from '../../components/ContextualHelp'
 import { SubtaskTitle } from './SubtaskTitle'
 import { getActivityRepository } from '../activity/activityRepository'
 import { ChangeHistory } from '../assistant/ChangeHistory'
@@ -23,7 +22,6 @@ import type {
   TaskStatus,
   TaskType,
 } from '../../lib/api'
-import { ReadinessFailureNotice } from '../readiness/ReadinessFailureNotice'
 import { TaskTypePathCombobox } from '../../components/TaskTypePathCombobox'
 import { calendarIsoDateInTimeZone, zonedLocalToIso } from '../../lib/time'
 import { errorMessage } from '../../lib/errors'
@@ -59,7 +57,6 @@ function draftFromTask(task: BattleTask, timezone: string): TaskDraft {
 
 export function TaskDetailPanel({
   task,
-  readinessPending,
   error,
   projects,
   taskTypes,
@@ -462,21 +459,6 @@ export function TaskDetailPanel({
                 </section>
               ) : null}
 
-              <div className="border-t border-[var(--task-detail-divider)] py-4">
-                <button
-                  type="button"
-                  aria-pressed={task.ready_to_plan}
-                  aria-busy={readinessPending || undefined}
-                  onClick={() => void onPatch(task.id, { ready_to_plan: !task.ready_to_plan })}
-                  className={`flex w-full items-center justify-center gap-2 rounded-[10px] px-4 py-2.5 text-[13px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--task-detail-secondary)] disabled:opacity-50 ${task.ready_to_plan ? 'bg-accent-tint text-accent dark:bg-accent-dark-tint dark:text-accent-dark' : 'border border-[var(--task-detail-input-border)] text-on-surface-variant hover:border-[var(--task-detail-input-hover)] hover:text-on-surface'}`}
-                >
-                  <span className="material-symbols-outlined text-[18px]" aria-hidden>{task.ready_to_plan ? 'event_available' : 'event_upcoming'}</span>
-                  {task.ready_to_plan ? 'Ready to Plan' : 'Add to Ready to Plan'}
-                </button>
-                {readinessPending ? <p role="status" aria-label={`${task.title} readiness`} className="mt-2 text-xs text-[var(--task-detail-muted)]">Saving Ready to Plan…</p> : null}
-                <ReadinessFailureNotice task={task} className="mt-2" />
-                <ContextualHelp title="Ready to Plan">Planning readiness is separate from work status.</ContextualHelp>
-              </div>
             </div>
           </aside>
         </fieldset>

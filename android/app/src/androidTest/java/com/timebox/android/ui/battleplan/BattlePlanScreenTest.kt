@@ -99,8 +99,8 @@ class BattlePlanScreenTest {
         compose.onNodeWithText("Unset").performScrollTo().performClick()
         compose.onNode(hasSetTextAction() and !hasContentDescription("Task title")).performTextInput("des")
         compose.onNodeWithText("Design", useUnmergedTree = true).performScrollTo().performClick()
-        compose.onNodeWithText("Open").performScrollTo().performClick()
-        compose.onNodeWithText("In Progress").performClick()
+        compose.onNodeWithText("To Do").performScrollTo().performClick()
+        compose.onNodeWithText("Active").performClick()
         compose.onNodeWithText("Add task").performClick()
 
         compose.runOnIdle {
@@ -141,7 +141,6 @@ class BattlePlanScreenTest {
 
     @Test
     fun compactCardsShowMetadataAndKeepPlanningBesideOverflow() {
-        val readyToggles = mutableListOf<Int>()
         val blockedChanges = mutableListOf<Pair<Int, Boolean>>()
         val plannedDate = LocalDate.parse("2099-01-01")
         compose.setContent {
@@ -168,7 +167,6 @@ class BattlePlanScreenTest {
                     ),
                     onRetry = {},
                     taskActions = BattlePlanTaskActions(
-                        toggleReady = { readyToggles += it.id },
                         setBlocked = { task, blocked, _ -> blockedChanges += task.id to blocked },
                     ),
                 )
@@ -181,15 +179,11 @@ class BattlePlanScreenTest {
         compose.onNodeWithText("Design").fetchSemanticsNode()
         compose.onNodeWithText("Website redesign").fetchSemanticsNode()
         compose.onNodeWithText("Due 1 Jan 2099").fetchSemanticsNode()
-        val planning = compose.onNodeWithContentDescription("Add Blocked task to Ready to Plan").fetchSemanticsNode().boundsInRoot
-        val overflow = compose.onNodeWithContentDescription("Actions for Blocked task").fetchSemanticsNode().boundsInRoot
-        check(kotlin.math.abs(planning.center.y - overflow.center.y) < 2f)
-        check(planning.right <= overflow.left)
+        compose.onNodeWithContentDescription("Add Blocked task to Ready to Plan").assertDoesNotExist()
         check(compose.onAllNodesWithText("Blocker: Waiting for approval").fetchSemanticsNodes().isEmpty())
         compose.onNodeWithContentDescription("Actions for Blocked task").performClick()
         compose.onNodeWithText("Unblock task").performClick()
         compose.runOnIdle {
-            check(readyToggles.isEmpty())
             check(blockedChanges == listOf(1 to false))
         }
     }
@@ -238,8 +232,7 @@ class BattlePlanScreenTest {
     }
 
     @Test
-    fun pendingReadyToPlanControlAnnouncesSavingAndStillAllowsReversal() {
-        val toggled = mutableListOf<Int>()
+    fun pendingRecurringReadinessDoesNotAddACardControl() {
         compose.setContent {
             TimeboxTheme(darkTheme = false) {
                 BattlePlanScreen(
@@ -250,14 +243,12 @@ class BattlePlanScreenTest {
                         ),
                     ),
                     onRetry = {},
-                    taskActions = BattlePlanTaskActions(toggleReady = { toggled += it.id }),
                 )
             }
         }
 
         compose.onNodeWithContentDescription("Saving Ready to Plan for Task 1")
-            .performClick()
-        compose.runOnIdle { check(toggled == listOf(1)) }
+            .assertDoesNotExist()
     }
 
     @Test
@@ -279,7 +270,7 @@ class BattlePlanScreenTest {
                     onTaskTypeChange = {}, onUrgencyChange = {}, onImportanceChange = {},
                     onDeadlineModeChange = {}, onDeadlineDateChange = {}, onDeadlineTimeChange = {},
                     onReminderEnabledChange = {}, notificationsAllowed = true,
-                    onReminderDateChange = {}, onReminderTimeChange = {}, onReadyChange = {},
+                    onReminderDateChange = {}, onReminderTimeChange = {},
                     onOpenDay = { date, _ -> openedDay = date }, onAddSubtask = {},
                     onToggleSubtask = {},
                     onTrashSubtask = {}, onDismissSubtaskTrash = {}, onConfirmSubtaskTrash = {},
@@ -300,7 +291,6 @@ class BattlePlanScreenTest {
 
     @Test
     fun taskDetailsFieldsAreEditableWithoutWholePageEditMode() {
-        var readyToPlan: Boolean? = null
         var importance: PriorityLevel? = null
         val task = battleTask(1)
         compose.setContent {
@@ -319,7 +309,7 @@ class BattlePlanScreenTest {
                     onTaskTypeChange = {}, onUrgencyChange = {}, onImportanceChange = {}, onSaveField = { importance = it.importance },
                     onDeadlineModeChange = {}, onDeadlineDateChange = {}, onDeadlineTimeChange = {},
                     onReminderEnabledChange = {}, notificationsAllowed = true,
-                    onReminderDateChange = {}, onReminderTimeChange = {}, onReadyChange = { readyToPlan = it },
+                    onReminderDateChange = {}, onReminderTimeChange = {},
                     onOpenDay = { _, _ -> }, onAddSubtask = {}, onToggleSubtask = {},
                     onTrashSubtask = {}, onDismissSubtaskTrash = {}, onConfirmSubtaskTrash = {},
                     onUndoSubtaskTrash = {}, onRequestTrash = {}, onDismissTrash = {},
@@ -330,12 +320,11 @@ class BattlePlanScreenTest {
         }
 
         compose.onNodeWithText("Save changes").assertDoesNotExist()
-        compose.onNodeWithContentDescription("Ready to Plan").performClick()
+        compose.onNodeWithContentDescription("Ready to Plan").assertDoesNotExist()
         compose.onNodeWithText("Importance").performClick()
         compose.onNodeWithText("High").performClick()
 
         compose.runOnIdle {
-            check(readyToPlan == true)
             check(importance == PriorityLevel.High)
         }
     }
@@ -360,7 +349,7 @@ class BattlePlanScreenTest {
                     onTaskTypeChange = {}, onUrgencyChange = {}, onImportanceChange = {},
                     onDeadlineModeChange = {}, onDeadlineDateChange = {}, onDeadlineTimeChange = {},
                     onReminderEnabledChange = {}, notificationsAllowed = true,
-                    onReminderDateChange = {}, onReminderTimeChange = {}, onReadyChange = {},
+                    onReminderDateChange = {}, onReminderTimeChange = {},
                     onOpenDay = { _, _ -> }, onAddSubtask = {}, onToggleSubtask = {},
                     onTrashSubtask = {}, onDismissSubtaskTrash = {}, onConfirmSubtaskTrash = {},
                     onUndoSubtaskTrash = {}, onRequestTrash = {}, onDismissTrash = {},
@@ -405,7 +394,7 @@ class BattlePlanScreenTest {
                     onTaskTypeChange = {}, onUrgencyChange = {}, onImportanceChange = {},
                     onDeadlineModeChange = {}, onDeadlineDateChange = {}, onDeadlineTimeChange = {},
                     onReminderEnabledChange = {}, notificationsAllowed = true,
-                    onReminderDateChange = {}, onReminderTimeChange = {}, onReadyChange = {},
+                    onReminderDateChange = {}, onReminderTimeChange = {},
                     onOpenDay = { _, _ -> }, onAddSubtask = {}, onToggleSubtask = {},
                     onTrashSubtask = {}, onDismissSubtaskTrash = {}, onConfirmSubtaskTrash = {},
                     onUndoSubtaskTrash = {}, onRequestTrash = {}, onDismissTrash = {},
@@ -457,7 +446,7 @@ class BattlePlanScreenTest {
                     onTaskTypeChange = {}, onUrgencyChange = {}, onImportanceChange = {},
                     onDeadlineModeChange = {}, onDeadlineDateChange = {}, onDeadlineTimeChange = {},
                     onReminderEnabledChange = {}, notificationsAllowed = true,
-                    onReminderDateChange = {}, onReminderTimeChange = {}, onReadyChange = {},
+                    onReminderDateChange = {}, onReminderTimeChange = {},
                     onOpenDay = { _, _ -> }, onAddSubtask = {}, onToggleSubtask = {},
                     onTrashSubtask = {}, onDismissSubtaskTrash = {}, onConfirmSubtaskTrash = {},
                     onUndoSubtaskTrash = {}, onRequestTrash = {}, onDismissTrash = {},
@@ -502,9 +491,9 @@ class BattlePlanScreenTest {
         compose.onNodeWithText("Trash").fetchSemanticsNode()
         compose.onNodeWithText("Recurring").performClick()
         compose.runOnIdle { check(recurringOpened) }
-        compose.onNodeWithText("Open", substring = true).fetchSemanticsNode()
-        compose.onNodeWithText("In Progress", substring = true).fetchSemanticsNode()
-        compose.onNodeWithText("Completed", substring = true).fetchSemanticsNode()
+        compose.onNodeWithText("To Do", substring = true).fetchSemanticsNode()
+        compose.onNodeWithText("Active", substring = true).fetchSemanticsNode()
+        compose.onNodeWithText("Done", substring = true).fetchSemanticsNode()
     }
 
     @Test
@@ -632,7 +621,7 @@ class BattlePlanScreenTest {
         compose.runOnIdle { check(boundaryMoves.last() == (2 to true)) }
 
         compose.onNodeWithContentDescription("Actions for Task 1").performClick()
-        check(compose.onAllNodesWithText("Move to In Progress").fetchSemanticsNodes().isEmpty())
+        check(compose.onAllNodesWithText("Move to Active").fetchSemanticsNodes().isEmpty())
         check(compose.onAllNodesWithText("Move to Completed").fetchSemanticsNodes().isEmpty())
         compose.onNodeWithText("Block task").performClick()
         compose.onNodeWithText("Mark blocked").performClick()

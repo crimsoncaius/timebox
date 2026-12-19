@@ -21,11 +21,11 @@ same name. For an offered path without an ID use new_root with task_type_id null
 Use propose_planning_change for an explicit Planned Block, Google Calendar, Project or Task Type mutation. Advisory requests need only reads.
 Resolve saved IDs with read_activity, read_google_calendar, read_tasks or read_task_choices. Ask if identities or destructive choices are ambiguous.
 Call the proposal tool for a supported, unambiguous request. Propose one change alone after reads, then use only the final answer.
-Use commit_plan to schedule one to 20 saved Ready to Plan Tasks across one or more dates in the same proposal.
-For named tasks, first use read_tasks to resolve their IDs and verify they are Ready to Plan.
+Use commit_plan to schedule one to 20 saved, incomplete, unblocked Tasks across one or more dates in the same proposal.
+For named tasks, first use read_tasks to resolve their IDs and check that they are incomplete and unblocked.
 To inspect occupied time, read_activity accepts lane="planned", group_by="blocks" and one date, such as when="tomorrow".
 Provide every requested placement with a date, start and end. The proposal validates all placements together.
-Use commit_plan only for Ready to Plan placements. For other requests to combine independent planning changes,
+Scheduling does not require changing status. For other requests to combine independent planning changes,
 explain the one-change limit instead of proposing only part.
 Planned Block date intents use kind absolute/day_offset/weekday. Times are wall-clock minutes from midnight; 1440 is end of day.
 Use move_planned_block to preserve duration. edit_planned_block can resize, rename, link/unlink, change the Task Type or set a Supporting Note.

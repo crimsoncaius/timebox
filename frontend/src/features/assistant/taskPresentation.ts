@@ -12,8 +12,9 @@ export function taskDisplayValue(value: unknown, field: string, zone: string, re
   if (field === 'description') return 'Description changed · separate review'
   if (value == null) return 'None'
   if (field === 'status' || field === 'quota_tracker_status') {
-    if (value === 'in_progress') return 'In progress'
-    if (value === 'open') return 'Open'
+    if (value === 'in_progress') return 'Active'
+    if (value === 'open') return 'To Do'
+    if (value === 'completed') return 'Done'
   }
   if (field === 'project_id' || field === 'task_type_id') {
     const ref = references[`${field}:${value}`]

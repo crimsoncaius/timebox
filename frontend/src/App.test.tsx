@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -93,9 +93,7 @@ describe('Ready to Plan route projection', () => {
     vi.restoreAllMocks()
   })
 
-  it('shows a pending addition across routes without making it schedulable', async () => {
-    let releaseSave!: () => void
-    let saveGate = new Promise<void>((resolve) => { releaseSave = resolve })
+  it('suggests Active automatically and finds To Do through search', async () => {
     const task = {
       id: 77,
       parent_id: null,
@@ -122,7 +120,7 @@ describe('Ready to Plan route projection', () => {
       subtasks: [],
     }
     const requests: Array<{ url: string; method: string; body?: string }> = []
-    let serverReady = false
+
 
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
@@ -133,13 +131,12 @@ describe('Ready to Plan route projection', () => {
       if (url.endsWith('/projects')) return jsonResponse([])
       if (url.endsWith('/task-types')) return jsonResponse([task.task_type])
       if (url.includes('/tasks?state=active')) {
-        return jsonResponse({ items: [{ ...task, ready_to_plan: serverReady }], timezone: 'UTC', server_now_iso: '2026-04-13T12:00:00Z' })
-      }
-      if (url.endsWith('/tasks/77') && method === 'PATCH') {
-        const requested = JSON.parse(String(init?.body)) as { ready_to_plan: boolean }
-        await saveGate
-        serverReady = requested.ready_to_plan
-        return jsonResponse({ ...task, ready_to_plan: requested.ready_to_plan })
+        return jsonResponse({ items: [
+          { ...task, status: 'in_progress' },
+          { ...task, id: 78, title: 'Future task', ready_to_plan: true },
+          { ...task, id: 79, title: 'Blocked task', is_blocked: true, status: 'in_progress' },
+          { ...task, id: 80, title: 'Finished task', status: 'completed' },
+        ], timezone: 'UTC', server_now_iso: '2026-04-13T12:00:00Z' })
       }
       if (url.includes('/days/2026-04-13') && !url.includes('/blocks')) {
         return jsonResponse({
@@ -162,42 +159,16 @@ describe('Ready to Plan route projection', () => {
       </MemoryRouter>,
     )
 
-    await user.click(await screen.findByRole('button', { name: 'Add Prepare launch narrative to Ready to Plan' }))
-    expect(await screen.findByRole('status', { name: 'Prepare launch narrative readiness' })).toHaveTextContent('Saving')
-    expect(screen.getByRole('button', { name: 'Remove Prepare launch narrative from Ready to Plan' })).toBeEnabled()
-
+    await screen.findByRole('heading', { name: task.title })
+    expect(screen.queryByRole('button', { name: /Ready to Plan/ })).not.toBeInTheDocument()
     await user.click(screen.getByRole('link', { name: 'Day' }))
-
-    const pendingChoices = await screen.findAllByRole('button', { name: 'Prepare launch narrative is saving and unavailable to plan' })
-    expect(pendingChoices.length).toBeGreaterThan(0)
-    pendingChoices.forEach((choice) => expect(choice).toBeDisabled())
-    screen.getAllByRole('button', { name: 'Drag Prepare launch narrative to Planned timeline' })
-      .forEach((handle) => expect(handle).toBeDisabled())
-    expect(requests.some(({ url }) => url.includes('/days/2026-04-13/blocks'))).toBe(false)
-
-    releaseSave()
-    await waitFor(() => {
-      expect(screen.getAllByRole('button', { name: 'Prepare launch narrative' })[0]).toBeEnabled()
-    })
-
-    await user.click(screen.getAllByRole('button', { name: 'Prepare launch narrative' })[0])
-    expect(screen.getAllByRole('button', { name: 'Prepare launch narrative' })[0]).toHaveAttribute('aria-pressed', 'true')
-    await user.click(screen.getByRole('link', { name: 'Battle Plan' }))
-    await user.click(await screen.findByRole('heading', { name: 'Prepare launch narrative' }))
-
-    saveGate = new Promise<void>((resolve) => { releaseSave = resolve })
-    await user.click(await screen.findByRole('button', { name: 'Ready to Plan' }))
-    expect(await screen.findByRole('button', { name: 'Add to Ready to Plan' })).toHaveAttribute('aria-busy', 'true')
-
-    await user.click(screen.getByRole('link', { name: 'Day' }))
-    await screen.findAllByTestId('ready-to-plan-list')
-    expect(screen.queryByRole('button', { name: 'Prepare launch narrative' })).not.toBeInTheDocument()
-    expect(screen.queryByText(/Prepare launch narrative is selected/)).not.toBeInTheDocument()
-    expect(requests.some(({ url }) => url.includes('/days/2026-04-13/blocks'))).toBe(false)
-
-    releaseSave()
-    await waitFor(() => {
-      expect(requests.filter(({ url, method }) => url.endsWith('/tasks/77') && method === 'PATCH')).toHaveLength(2)
-    })
+    expect(await screen.findByRole('button', { name: task.title })).toBeEnabled()
+    expect(screen.queryByText('Future task')).not.toBeInTheDocument()
+    await user.type(screen.getByRole('searchbox', { name: 'Search all tasks' }), 'task')
+    await user.click(screen.getByRole('button', { name: 'Future task' }))
+    expect(screen.getByRole('button', { name: 'Future task' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.queryByText('Blocked task')).not.toBeInTheDocument()
+    expect(screen.queryByText('Finished task')).not.toBeInTheDocument()
+    expect(requests.some(({ method }) => method === 'PATCH')).toBe(false)
   })
 })

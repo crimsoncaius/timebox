@@ -6,7 +6,7 @@ import { ReadyToPlanDrawer } from './ReadyToPlanDrawer'
 const tasks: BattleTask[] = Array.from({ length: 5 }, (_, index) => ({
   id: index + 1, title: `Task ${index + 1}`, parent_id: null,
   project_id: null, project: null, task_type_id: null, task_type: null,
-  description: '', ready_to_plan: true, status: 'open', urgency: null,
+  description: '', ready_to_plan: false, status: 'in_progress', urgency: null,
   importance: null, deadline_date: null, deadline_at: null, reminder_at: null,
   reminder_delivered_at: null, reminder_skipped_at: null, position: index, archived_at: null, deleted_at: null,
   created_at: '', updated_at: '', overdue: false, subtasks: [],
@@ -23,7 +23,7 @@ describe('ReadyToPlanDrawer search', () => {
     expect(screen.getByRole('searchbox')).toHaveValue('no match')
 
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: '' } })
-    expect(screen.queryByRole('searchbox')).not.toBeInTheDocument()
+    expect(screen.getByRole('searchbox')).toHaveValue('')
     for (const task of tasks.slice(0, 4)) {
       expect(screen.getByRole('button', { name: task.title })).toBeEnabled()
     }

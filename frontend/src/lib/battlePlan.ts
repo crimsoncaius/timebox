@@ -5,10 +5,10 @@ export const TASK_STATUSES: TaskStatus[] = ['open', 'in_progress', 'blocked', 'c
 export const PRIORITY_LEVELS: PriorityLevel[] = ['low', 'medium', 'high']
 
 export const STATUS_LABELS: Record<TaskStatus, string> = {
-  open: 'Open',
-  in_progress: 'In progress',
+  open: 'To Do',
+  in_progress: 'Active',
   blocked: 'Blocked',
-  completed: 'Completed',
+  completed: 'Done',
 }
 
 export type DeadlineTone = 'overdue' | 'today' | 'tomorrow' | 'upcoming' | 'later'

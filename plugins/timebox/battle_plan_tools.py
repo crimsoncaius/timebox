@@ -52,7 +52,7 @@ def register(server, request, task_details):
 
     @server.tool(annotations=ADD)
     async def create_task(title: Title, fields: TaskFields | None = None) -> dict[str, Any]:
-        """Create a Battle Plan Task. Use either a deadline_date or an offset-aware deadline_at."""
+        """Create a Battle Plan Task. Use in_progress for Active, open for To Do. Use either a deadline_date or an offset-aware deadline_at."""
         body = fields.body() if fields else {}
         return task_details(await request("POST", "/tasks", json={**body, "title": title}))
 

@@ -68,7 +68,7 @@ TaskOperation = Annotated[
     Field(discriminator="op"),
 ]
 
-SCHEDULING = """Use commit_plan for one to twenty Ready to Plan placements. Resolve saved IDs first.
+SCHEDULING = """Use commit_plan for one to twenty incomplete, unblocked Task placements. Resolve saved IDs first.
 For a single other Task use create_planned_block with its task_id. Use local minutes from midnight;
 1440 is end of day. Never silently split a request or assume a deadline is a booking."""
 
@@ -160,7 +160,7 @@ Changing the routine itself belongs to Recurring.""",
         prompt="""For 'what should I tackle?' check incomplete work, deadlines, importance and blockers. Explain
 the trade-off without reordering anything unless asked. Resolve Projects separately from Task Types and
 verify the parent before changing a Subtask. Deleting a Project permanently deletes its assigned Tasks.
-Distinguish setting a deadline, marking Ready to Plan and booking time. Check the destination plan before
+Active means in_progress, To Do means open and Done means completed. Active Tasks are suggested automatically. Scheduling a To Do Task does not change its status. Check the destination plan before
 placing saved Tasks; link each placement to its Task. Change a saved occurrence here, not its series rule.
 """ + SCHEDULING,
         change_schema=BattlePlanning,

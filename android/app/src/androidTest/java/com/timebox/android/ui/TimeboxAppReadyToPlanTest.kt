@@ -174,230 +174,25 @@ class TimeboxAppReadyToPlanTest {
     }
 
     @Test
-    fun pendingReadyToPlanChoiceSurvivesNavigationAndSettlesWithoutFlicker() {
+    fun activeTaskAppearsInPlanningWithoutAReadinessWrite() {
         val transport = ControllableTimeboxApi()
-        val repository = TimeboxRepository(transport.proxy())
-        val readinessCoordinator = testReadyToPlanCoordinator(repository)
-        compose.setContent {
-            TimeboxApp(
-                isDark = false,
-                onToggleDark = {},
-                notificationsAllowed = true,
-                onRequestNotificationPermission = {},
-                onOpenNotificationSettings = {},
-                repository = repository,
-                taskCompletion = TaskCompletion(RepositoryTaskCompletionTransport(repository)),
-                readinessCoordinator = readinessCoordinator,
-                imeVisibleOverride = false,
-            )
-        }
-
-        compose.waitUntil(15_000) {
-            compose.onAllNodesWithTag("shortcut-strip").fetchSemanticsNodes().isNotEmpty()
-        }
-        navigate("Battle Plan")
+        transport.setServerTask(ready = false, version = 2, status = "in_progress")
+        setAppContent(transport)
+        enterPlanningMode()
         compose.waitUntil(5_000) {
-            compose.onAllNodesWithContentDescription("Add App projection Task to Ready to Plan")
-                .fetchSemanticsNodes().isNotEmpty()
+            compose.onAllNodesWithContentDescription("Schedule App projection Task").fetchSemanticsNodes().isNotEmpty()
         }
-        compose.onNodeWithContentDescription("Add App projection Task to Ready to Plan").performClick()
-        compose.onNodeWithContentDescription("Saving Ready to Plan for App projection Task")
-            .assertIsEnabled()
-
-        navigate("Day")
-        compose.onNodeWithTag("planning-mode-action").performClick()
-        compose.onNodeWithContentDescription("App projection Task is saving and unavailable")
-            .assertIsNotEnabled()
-
-        navigate("Battle Plan")
-        compose.onNodeWithContentDescription("Saving Ready to Plan for App projection Task")
-            .assertIsEnabled()
-
-        awaitReadinessRequest(transport)
-        compose.runOnIdle { transport.completeReadiness(ready = true, version = 2) }
-        compose.waitUntil(5_000) {
-            compose.onAllNodesWithContentDescription("Remove App projection Task from Ready to Plan")
-                .fetchSemanticsNodes().isNotEmpty()
-        }
-
-        navigate("Day")
         compose.onNodeWithContentDescription("Schedule App projection Task").assertIsEnabled()
+        compose.runOnIdle { check(transport.readinessCalls.isEmpty()) }
     }
 
     @Test
-    fun leavingPlanningClearsDraftAndRemovalRemainsConsistentOnReturn() {
-        val transport = ControllableTimeboxApi(initialReady = true)
-        setAppContent(transport)
-
-        enterPlanningMode()
-        compose.onNodeWithContentDescription("Schedule App projection Task")
-            .performSemanticsAction(SemanticsActions.OnClick)
-        compose.onNodeWithText("App projection Task selected", useUnmergedTree = true).assertExists()
-
-        navigate("Battle Plan")
-        compose.onNodeWithContentDescription("Remove App projection Task from Ready to Plan").performClick()
-        navigate("Day")
-        compose.onNodeWithText("App projection Task selected", useUnmergedTree = true).assertDoesNotExist()
-
-        awaitReadinessRequest(transport)
-        compose.runOnIdle { transport.completeReadiness(ready = false, version = 2) }
-        navigate("Battle Plan")
-        compose.waitUntil(5_000) {
-            compose.onAllNodesWithContentDescription("Add App projection Task to Ready to Plan")
-                .fetchSemanticsNodes().isNotEmpty()
-        }
-        compose.onNodeWithContentDescription("Add App projection Task to Ready to Plan").performClick()
-        awaitReadinessRequest(transport)
-        compose.runOnIdle { transport.completeReadiness(ready = true, version = 3) }
-
-        navigate("Day")
-        compose.onNodeWithContentDescription("Schedule App projection Task")
-            .performSemanticsAction(SemanticsActions.OnClick)
-        compose.onNodeWithTag("day-lane-planned").performTouchInput { click(center) }
-        compose.onNodeWithContentDescription("Planning draft App projection Task").assertExists()
-        compose.onNodeWithTag("shortcut-strip").assertDoesNotExist()
-
-        navigate("Battle Plan")
-        compose.onNodeWithContentDescription("Remove App projection Task from Ready to Plan").performClick()
-        navigate("Day")
-        compose.onNodeWithContentDescription("Planning draft App projection Task").assertDoesNotExist()
-    }
-
-    @Test
-    fun serverLifecycleRejectionIsAuthoritativeAcrossAppNavigation() {
-        val transport = ControllableTimeboxApi()
-        setAppContent(transport)
-
-        navigate("Battle Plan")
-        compose.waitUntil(5_000) {
-            compose.onAllNodesWithContentDescription("Add App projection Task to Ready to Plan")
-                .fetchSemanticsNodes().isNotEmpty()
-        }
-        compose.onNodeWithContentDescription("Add App projection Task to Ready to Plan").performClick()
-        awaitReadinessRequest(transport)
-        compose.runOnIdle {
-            transport.setServerTask(ready = false, version = 2, status = "completed")
-            transport.failReadiness()
-        }
-        compose.onNodeWithContentDescription("Add App projection Task to Ready to Plan").assertDoesNotExist()
-        // Reconciliation resumes asynchronously after the failed write. The old
-        // Add action is also absent while saving, so its absence is not a barrier.
-        compose.waitUntil(5_000) {
-            compose.onAllNodesWithText("Completed  1").fetchSemanticsNodes().isNotEmpty()
-        }
-        compose.onNodeWithText("Completed  1").performClick()
-        compose.onNodeWithText("App projection Task").assertExists()
-        compose.onNodeWithContentDescription("App projection Task readiness error").assertDoesNotExist()
-        compose.onNodeWithText("Retry").assertDoesNotExist()
-        compose.runOnIdle { assertEquals(listOf(true), transport.readinessCalls) }
-
-        navigate("Day")
-        compose.onNodeWithTag("planning-mode-action").performClick()
-        compose.onNodeWithContentDescription("Schedule App projection Task").assertDoesNotExist()
-    }
-
-    @Test
-    fun ordinaryCompletedRefreshOverridesPendingReadinessAndIgnoresLateWriteResponse() {
-        val transport = ControllableTimeboxApi()
-        setAppContent(transport)
-
-        navigate("Battle Plan")
-        compose.waitUntil(5_000) {
-            compose.onAllNodesWithContentDescription("Add App projection Task to Ready to Plan")
-                .fetchSemanticsNodes().isNotEmpty()
-        }
-        compose.onNodeWithContentDescription("Add App projection Task to Ready to Plan").performClick()
-        compose.onNodeWithContentDescription("Saving Ready to Plan for App projection Task")
-            .assertExists()
-
-        awaitReadinessRequest(transport)
-        compose.runOnIdle { transport.setServerTask(ready = false, version = 2, status = "completed") }
-        navigate("Day")
-        navigate("Battle Plan")
-        compose.waitUntil(5_000) {
-            compose.onAllNodesWithText("Completed").fetchSemanticsNodes().isNotEmpty()
-        }
-        compose.onNodeWithText("Completed").performClick()
-        compose.onNodeWithText("App projection Task").assertExists()
-        compose.onNodeWithContentDescription("App projection Task readiness error").assertDoesNotExist()
-        compose.onNodeWithText("Retry").assertDoesNotExist()
-
-        compose.runOnIdle { transport.completeReadiness(ready = true, version = 3) }
-        compose.waitForIdle()
-
-        compose.onNodeWithText("App projection Task").assertExists()
-        compose.onNodeWithContentDescription("Remove App projection Task from Ready to Plan")
-            .assertDoesNotExist()
-        compose.onNodeWithContentDescription("App projection Task readiness error").assertDoesNotExist()
-        compose.runOnIdle { assertEquals(listOf(true), transport.readinessCalls) }
-    }
-
-    @Test
-    fun failedLatestChoiceReconcilesAndKeepsManualRetryAcrossNavigation() {
-        val transport = ControllableTimeboxApi()
-        setAppContent(transport)
-
-        navigate("Battle Plan")
-        compose.waitUntil(5_000) {
-            compose.onAllNodesWithContentDescription("Add App projection Task to Ready to Plan")
-                .fetchSemanticsNodes().isNotEmpty()
-        }
-        compose.onNodeWithContentDescription("Add App projection Task to Ready to Plan").performClick()
-        awaitReadinessRequest(transport)
-        compose.runOnIdle { transport.failReadiness() }
-
-        compose.waitUntil(5_000) {
-            compose.onAllNodesWithContentDescription("App projection Task readiness error")
-                .fetchSemanticsNodes().isNotEmpty()
-        }
-        compose.onNodeWithText("Ready to Plan was not saved. Retry your latest choice.").assertExists()
-
-        navigate("Day")
-        navigate("Battle Plan")
-        compose.waitUntil(5_000) {
-            compose.onAllNodesWithContentDescription("App projection Task readiness error")
-                .fetchSemanticsNodes().isNotEmpty()
-        }
-        compose.onNodeWithText("Retry").performClick()
-
-        compose.runOnIdle {
-            assertEquals(2, transport.readinessCalls.size)
-            assertEquals(listOf(true, true), transport.readinessCalls)
-        }
-    }
-
-    @Test
-    fun unavailableReconciliationFallsBackAndKeepsAdditionOutOfDay() {
-        val transport = ControllableTimeboxApi()
-        setAppContent(transport)
-
-        navigate("Battle Plan")
-        compose.waitUntil(5_000) {
-            compose.onAllNodesWithContentDescription("Add App projection Task to Ready to Plan")
-                .fetchSemanticsNodes().isNotEmpty()
-        }
-        compose.onNodeWithContentDescription("Add App projection Task to Ready to Plan").performClick()
-        awaitReadinessRequest(transport)
-        compose.runOnIdle {
-            transport.failNextBattleTaskRead = true
-            transport.failReadiness()
-        }
-
-        compose.waitUntil(5_000) {
-            compose.onAllNodesWithText("Ready to Plan could not be confirmed. Retry your latest choice.")
-                .fetchSemanticsNodes().isNotEmpty()
-        }
-        enterPlanningMode()
-        compose.onNodeWithContentDescription("Schedule App projection Task").assertDoesNotExist()
-    }
-
-    @Test
-    fun TaskDetailSavesFieldsInPlaceAndReadinessUsesCoordinatorImmediately() {
+    fun taskDetailSavesFieldsInPlaceWithoutAPlanningSwitch() {
         val transport = ControllableTimeboxApi()
         setAppContent(transport)
         navigate("Battle Plan")
         compose.waitUntil(5_000) {
-            compose.onAllNodesWithContentDescription("Add App projection Task to Ready to Plan").fetchSemanticsNodes().isNotEmpty()
+            compose.onAllNodesWithTag("battle-plan-task-10").fetchSemanticsNodes().isNotEmpty()
         }
         compose.onNodeWithTag("battle-plan-task-10").performTouchInput { click(center.copy(y = center.y / 3f)) }
         compose.waitUntil(5_000) { compose.onAllNodesWithContentDescription("Close task").fetchSemanticsNodes().isNotEmpty() }
@@ -410,11 +205,8 @@ class TimeboxAppReadyToPlanTest {
             transport.completePatch(ready = false, version = 2)
         }
         compose.waitUntil(5_000) { compose.onAllNodesWithText("Edit task").fetchSemanticsNodes().isEmpty() }
-        compose.onNodeWithContentDescription("Ready to Plan").performClick()
-        awaitReadinessRequest(transport)
-        compose.runOnIdle { assertEquals(listOf(true), transport.readinessCalls) }
-        compose.onNodeWithContentDescription("Ready to Plan").assertIsEnabled()
-        compose.runOnIdle { transport.completeReadiness(ready = true, version = 3) }
+        compose.onNodeWithContentDescription("Ready to Plan").assertDoesNotExist()
+        compose.runOnIdle { check(transport.readinessCalls.isEmpty()) }
     }
 
     private var resumePlanning = false

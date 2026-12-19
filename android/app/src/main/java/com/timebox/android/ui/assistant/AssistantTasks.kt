@@ -287,8 +287,9 @@ internal fun taskValue(value: JsonElement?, field: String = "", references: Json
     if (field == "description") return "Description changed · separate review"
     if (value == null || value == JsonNull) return "None"
     if (field == "status" || field == "quota_tracker_status") {
-        if (value == JsonPrimitive("in_progress")) return "In progress"
-        if (value == JsonPrimitive("open")) return "Open"
+        if (value == JsonPrimitive("in_progress")) return "Active"
+        if (value == JsonPrimitive("open")) return "To Do"
+        if (value == JsonPrimitive("completed")) return "Done"
     }
     if (field == "parent_id") return "Task #${value.jsonPrimitive.content}"
     if (field in setOf("project_id", "task_type_id")) {

@@ -46,7 +46,7 @@ it('shows the full generic Undo receipt for the original task result', () => {
   expect(screen.getByText('Undo affected Task #9, Task #12.')).toBeVisible()
 })
 
-it.each([['open', 'Open'], ['in_progress', 'In progress']])('shows a saved %s status as an edit', (status, label) => {
+it.each([['open', 'To Do'], ['in_progress', 'Active']])('shows a saved %s status as an edit', (status, label) => {
   const result: TaskOperationResult = {
     proposal_id: ids.proposal, operation_id: ids.operation, status: 'applied', submission: null,
     receipt: {

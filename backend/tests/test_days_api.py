@@ -366,10 +366,19 @@ def test_delete_actual_block(client):
     assert client.get("/days/2026-04-16").json()["actual_blocks"] == []
 
 
+def test_commit_plan_rejects_blocked_task(client):
+    task = client.post("/tasks", json={"title": "Waiting", "is_blocked": True}).json()
+    result = client.post("/days/plan", json={"placements": [
+        {"date": "2026-08-24", "task_id": task["id"], "start_minute": 540, "end_minute": 570},
+    ]})
+    assert result.status_code == 422
+    assert "blocked" in result.text
+
+
 def test_commit_plan_is_atomic_across_days(client):
     task_type_id = _tid(client, "planning-session")
-    first = client.post("/tasks", json={"title": "First", "ready_to_plan": True}).json()
-    second = client.post("/tasks", json={"title": "Second", "ready_to_plan": True}).json()
+    first = client.post("/tasks", json={"title": "First", "status": "in_progress"}).json()
+    second = client.post("/tasks", json={"title": "Second", "status": "open"}).json()
 
     response = client.post(
         "/days/plan",
@@ -398,6 +407,8 @@ def test_commit_plan_is_atomic_across_days(client):
     assert [day["date"] for day in days] == ["2026-08-24", "2026-08-25"]
     assert [day["time_blocks"][0]["task_id"] for day in days] == [first["id"], second["id"]]
     tasks = {task["id"]: task for task in client.get("/tasks").json()["items"]}
+    assert tasks[first["id"]]["status"] == "in_progress"
+    assert tasks[second["id"]]["status"] == "open"
     assert tasks[first["id"]]["ready_to_plan"] is False
     assert tasks[second["id"]]["ready_to_plan"] is False
 

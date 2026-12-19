@@ -144,7 +144,7 @@ export class ReadinessCoordinator {
 
   isSchedulable(taskId: number) {
     const state = this.entries.get(taskId)
-    return state ? state.desired && !state.pending && !state.removed && !isCompleted(state.newestSnapshot) : false
+    return state ? !state.pending && !state.removed && !state.newestSnapshot?.is_blocked && !isCompleted(state.newestSnapshot) : false
   }
 
   async setReadyToPlan(task: ReadinessTask, ready: boolean) {

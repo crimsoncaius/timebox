@@ -274,7 +274,7 @@ private fun PlanningDayPage(
         if (!showTaskRail) {
             EmptyStateCard(
                 title = "Your planning queue is clear",
-                description = "Mark a Battle Plan Task Ready to Plan when you want to schedule it.",
+                description = "Add a task in Battle Plan or unblock an existing task.",
                 modifier = Modifier.padding(horizontal = TimeboxDimens.screenPadding, vertical = 4.dp),
             )
         }

@@ -31,7 +31,7 @@ test.describe('Desktop layout', () => {
     await page.goto('/battle-plan')
 
     const board = page.getByTestId('battle-plan-board')
-    const openLane = page.getByRole('region', { name: 'Open tasks' })
+    const openLane = page.getByRole('region', { name: 'To Do tasks' })
     const laneBox = await openLane.boundingBox()
     expect(laneBox).toBeTruthy()
     expect(laneBox!.width).toBeGreaterThanOrEqual(240)

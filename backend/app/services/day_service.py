@@ -559,8 +559,8 @@ def _validate_planning_session(db, placements, tasks):
     for placement in placements:
         _validate_minutes(placement.start_minute, placement.end_minute)
         task = tasks[placement.task_id]
-        if not task.ready_to_plan:
-            raise ValueError(f"Task {task.id} is no longer ready to plan")
+        if task.is_blocked:
+            raise ValueError(f"Task {task.id} is blocked")
         _validate_recurrence_schedule(task, Day(date=placement.date))
         from app.services.task_type_inference import agent
         clear = (agent(db) or "inference_commit" in db.info) and "task_type_id" in placement.model_fields_set and placement.task_type_id is None

@@ -85,7 +85,6 @@ describe('BattlePlanPage', () => {
   let failNextRestore: boolean
   let failNextSubtaskCheck: boolean
   let restoreGate: Promise<void> | null
-  let readyGate: Promise<void> | null
   let activeListReads: number
   let taskTimezone: string
 
@@ -171,7 +170,6 @@ describe('BattlePlanPage', () => {
     failNextRestore = false
     failNextSubtaskCheck = false
     restoreGate = null
-    readyGate = null
     activeListReads = 0
     taskTimezone = 'UTC'
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -252,7 +250,6 @@ describe('BattlePlanPage', () => {
       }
       if (/\/tasks\/\d+$/.test(url) && method === 'PATCH') {
         const body = JSON.parse(String(init?.body)) as Partial<BattleTask>
-        if ('ready_to_plan' in body && readyGate) await readyGate
         if ('project_id' in body && failNextMove) { failNextMove = false; return response({ detail: 'Move failed' }, 500) }
         const id = Number(url.split('/').pop())
         let patched: BattleTask | undefined
@@ -333,10 +330,10 @@ describe('BattlePlanPage', () => {
   it('renders the four columns and balanced task summary', async () => {
     render(<MemoryRouter initialEntries={['/battle-plan']}><BattlePlanPage /></MemoryRouter>)
     expect(await screen.findByText('Draft launch brief')).toBeInTheDocument()
-    expect(screen.getByRole('region', { name: 'Open tasks' })).toBeInTheDocument()
-    expect(screen.getByRole('region', { name: 'In progress tasks' })).toBeInTheDocument()
+    expect(screen.getByRole('region', { name: 'To Do tasks' })).toBeInTheDocument()
+    expect(screen.getByRole('region', { name: 'Active tasks' })).toBeInTheDocument()
     expect(screen.getByRole('region', { name: 'Blocked tasks' })).toBeInTheDocument()
-    expect(screen.getByRole('region', { name: 'Completed tasks' })).toBeInTheDocument()
+    expect(screen.getByRole('region', { name: 'Done tasks' })).toBeInTheDocument()
     expect(screen.getByTitle('work/deep')).toHaveTextContent('deep')
     expect(screen.getByLabelText('Urgency: high')).toHaveTextContent('U↑')
     expect(screen.queryByText('0/0')).not.toBeInTheDocument()
@@ -378,26 +375,12 @@ describe('BattlePlanPage', () => {
     const completed = await screen.findByText('Already done')
     expect(completed).toBeVisible()
     await user.click(screen.getByLabelText('Display'))
-    await user.click(screen.getByRole('checkbox', { name: 'Collapse Completed' }))
+    await user.click(screen.getByRole('checkbox', { name: 'Collapse Done' }))
     expect(screen.queryByText('Already done')).not.toBeInTheDocument()
 
-    await user.click(within(screen.getByRole('region', { name: 'Completed tasks' })).getByRole('button', { name: 'Expand Completed (1)' }))
+    await user.click(within(screen.getByRole('region', { name: 'Done tasks' })).getByRole('button', { name: 'Expand Done (1)' }))
     expect(screen.getByText('Already done')).toBeVisible()
     expect(screen.getByRole('button', { name: 'Reopen Task' })).toBeEnabled()
-  })
-
-  it('shows a Ready to Plan card state before its save finishes', async () => {
-    let release!: () => void
-    readyGate = new Promise<void>((resolve) => { release = resolve })
-    const user = userEvent.setup()
-    render(<MemoryRouter initialEntries={['/battle-plan']}><BattlePlanPage /></MemoryRouter>)
-    const button = await screen.findByRole('button', { name: 'Add Draft launch brief to Ready to Plan' })
-
-    await user.click(button)
-
-    expect(screen.getByRole('button', { name: 'Remove Draft launch brief from Ready to Plan' })).toBeInTheDocument()
-    release()
-    await waitFor(() => expect(activeTasks[0].ready_to_plan).toBe(true))
   })
 
   it('keeps a saved blocked condition visible after reopening and reloading without changing underlying progress', async () => {
@@ -450,7 +433,7 @@ describe('BattlePlanPage', () => {
     const user = userEvent.setup()
     render(<MemoryRouter initialEntries={['/battle-plan?task=11']}><BattlePlanPage /></MemoryRouter>)
     const dialog = await screen.findByRole('dialog', { name: 'Task details' })
-    await user.click(screen.getByLabelText('Add Open task'))
+    await user.click(screen.getByLabelText('Add To Do task'))
     const composer = screen.getByRole('form', { name: 'New task' })
     const title = within(composer).getByLabelText('Task title')
     const listsAfterOpen = activeListReads
@@ -593,27 +576,21 @@ describe('BattlePlanPage', () => {
     expect(within(section).getByRole('button', { name: 'Show less' })).toBeInTheDocument()
   })
 
-  it('toggles Ready to Plan without changing work status', async () => {
+  it('uses Active without a separate planning control on the card or detail', async () => {
     const user = userEvent.setup()
     render(<MemoryRouter initialEntries={['/battle-plan']}><BattlePlanPage /></MemoryRouter>)
-
-    await user.click(await screen.findByRole('button', { name: 'Add Draft launch brief to Ready to Plan' }))
-
-    await waitFor(() => expect(globalThis.fetch).toHaveBeenCalledWith(
-      expect.stringMatching(/\/tasks\/11$/),
-      expect.objectContaining({
-        method: 'PATCH',
-        body: JSON.stringify({ ready_to_plan: true }),
-      }),
-    ))
-    expect(await screen.findByRole('button', { name: 'Remove Draft launch brief from Ready to Plan' })).toBeInTheDocument()
-    expect(activeTasks[0]?.status).toBe('open')
+    await user.click(await screen.findByRole('heading', { name: 'Draft launch brief' }))
+    await user.selectOptions(await screen.findByLabelText('Status'), 'in_progress')
+    expect(screen.queryByRole('button', { name: /Ready to Plan/ })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(activeTasks[0].status).toBe('in_progress'))
+    expect(activeTasks[0].ready_to_plan).toBeFalsy()
   })
 
   it('quick-adds an Admin task from All Tasks', async () => {
     const user = userEvent.setup()
     render(<MemoryRouter initialEntries={['/battle-plan']}><BattlePlanPage /></MemoryRouter>)
-    await user.click(await screen.findByLabelText('Add Open task'))
+    await user.click(await screen.findByLabelText('Add To Do task'))
     await user.type(screen.getByLabelText('Task title'), 'Pay invoice{Enter}')
     expect(await screen.findByText('Pay invoice')).toBeInTheDocument()
     expect(globalThis.fetch).toHaveBeenCalledWith(
@@ -1079,7 +1056,7 @@ describe('BattlePlanPage', () => {
   it('creates a richly configured task and renders its relative deadline', async () => {
     const user = userEvent.setup()
     render(<MemoryRouter initialEntries={['/battle-plan']}><BattlePlanPage /></MemoryRouter>)
-    await user.click(await screen.findByLabelText('Add Open task'))
+    await user.click(await screen.findByLabelText('Add To Do task'))
     const composer = screen.getByRole('form', { name: 'New task' })
     await user.type(within(composer).getByLabelText('Task title'), 'Prepare review #Atlas !low ~medium')
     await user.type(within(composer).getByLabelText('Task description'), 'Bring the draft')
@@ -1109,7 +1086,7 @@ describe('BattlePlanPage', () => {
   it('keeps a failed task draft open and supports Escape cancellation', async () => {
     const user = userEvent.setup()
     render(<MemoryRouter initialEntries={['/battle-plan']}><BattlePlanPage /></MemoryRouter>)
-    await user.click(await screen.findByLabelText('Add Open task'))
+    await user.click(await screen.findByLabelText('Add To Do task'))
     const title = screen.getByLabelText('Task title')
     await user.type(title, 'Retry me')
     failNextCreate = true

@@ -15,8 +15,8 @@ test('Battle Plan creates a dated project task, persists subtask progress, trash
 
   await page.goto('/battle-plan')
   await page.getByRole('button', { name: projectName, exact: true }).click()
-  const open = page.getByRole('region', { name: 'Open tasks' })
-  await open.getByRole('button', { name: 'Add Open task' }).click()
+  const open = page.getByRole('region', { name: 'To Do tasks' })
+  await open.getByRole('button', { name: 'Add To Do task' }).click()
   const composer = open.getByRole('form', { name: 'New task' })
   await composer.getByLabel('Task title').fill(taskTitle)
   await composer.getByLabel('Task description').fill('Prepare the launch review')

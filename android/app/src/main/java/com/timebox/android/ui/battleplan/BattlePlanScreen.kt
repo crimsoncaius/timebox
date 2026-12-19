@@ -553,7 +553,6 @@ private fun MobileKanbanBoard(
                     serverNow = state.serverNow,
                     timezone = state.timezone,
                     onOpen = taskActions.open,
-                    onToggleReady = taskActions.toggleReady,
                     onRequestMoveProject = onRequestMoveProject,
                     onDrop = taskActions.drop,
                     onMoveToBoundary = taskActions.moveToBoundary,
@@ -920,7 +919,6 @@ private fun MobileTaskLane(
     serverNow: java.time.Instant,
     timezone: String,
     onOpen: (Int) -> Unit,
-    onToggleReady: (BattleTask) -> Unit,
     onRequestMoveProject: (BattleTask) -> Unit,
     onDrop: (BattleTask, TaskStatus, Int) -> Unit,
     onMoveToBoundary: (BattleTask, Boolean) -> Unit,
@@ -999,7 +997,6 @@ private fun MobileTaskLane(
                             timezone = timezone,
                             bottomSpacing = if (index < visibleTasks.lastIndex && insertionIndex != index + 1) 10.dp else 0.dp,
                             onOpen = onOpen,
-                            onToggleReady = onToggleReady,
                             onRequestMoveProject = onRequestMoveProject,
                             onDrop = onDrop,
                             onMoveToBoundary = onMoveToBoundary,
@@ -1019,8 +1016,8 @@ private fun MobileTaskLane(
                 CenteredEmptyState(
                     icon = if (status == TaskStatus.Completed) Icons.Outlined.CheckCircle else Icons.Outlined.Checklist,
                     title = if (hasFilters) "No matching ${status.label.lowercase()} tasks" else when (status) {
-                        TaskStatus.Open -> "No open tasks"
-                        TaskStatus.InProgress -> "Nothing in progress"
+                        TaskStatus.Open -> "No To Do tasks"
+                        TaskStatus.InProgress -> "No active tasks"
                         else -> "No completed tasks yet"
                     },
                     description = if (hasFilters) "Try changing your filters to see more tasks." else when (status) {
@@ -1030,7 +1027,7 @@ private fun MobileTaskLane(
                     },
                 ) {
                     if (status == TaskStatus.Open) PrimaryButton("New task", onNewTask, enabled = canCreate)
-                    else PrimaryButton("View open tasks", onViewOpen)
+                    else PrimaryButton("View To Do tasks", onViewOpen)
                 }
             }
         }
@@ -1072,7 +1069,6 @@ private fun MobileKanbanCard(
     timezone: String,
     bottomSpacing: Dp,
     onOpen: (Int) -> Unit,
-    onToggleReady: (BattleTask) -> Unit,
     onRequestMoveProject: (BattleTask) -> Unit,
     onDrop: (BattleTask, TaskStatus, Int) -> Unit,
     onMoveToBoundary: (BattleTask, Boolean) -> Unit,
@@ -1121,18 +1117,6 @@ private fun MobileKanbanCard(
                     )
                 }
                 CompactTaskTitle(task, Modifier.weight(1f).padding(top = 11.dp, end = 12.dp, bottom = 9.dp))
-                Box(
-                    Modifier
-                        .width(MobileTaskPlanningSlotWidth)
-                        .padding(start = 8.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    MobilePlanningControl(
-                        task = task,
-                        plannedSummary = null,
-                        onToggleReady = onToggleReady,
-                    )
-                }
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Box {
                         IconButton(
@@ -1184,7 +1168,7 @@ private fun MobileKanbanCard(
     }
 }
 
-private val MobileTaskPlanningSlotWidth = 116.dp
+
 
 /** Shared by the resting card and lifted preview. */
 @Composable
@@ -1459,14 +1443,6 @@ private fun MobileTaskDragPreview(
                     null, Modifier.size(21.dp), tint = colors.onVariant)
             }
             CompactTaskTitle(drag.task, Modifier.weight(1f).padding(top = 11.dp, end = 12.dp, bottom = 9.dp))
-            Box(
-                Modifier
-                    .width(MobileTaskPlanningSlotWidth)
-                    .padding(start = 8.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                MobilePlanningControl(drag.task, null, {}, allowInteraction = false)
-            }
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Box(Modifier.size(TimeboxDimens.touchTarget), contentAlignment = Alignment.Center) {
                     Icon(Icons.Outlined.MoreVert, null, tint = colors.onVariant)
@@ -1570,7 +1546,6 @@ fun TaskDetailScreen(
     notificationsAllowed: Boolean,
     onReminderDateChange: (String) -> Unit,
     onReminderTimeChange: (String) -> Unit,
-    onReadyChange: (Boolean) -> Unit,
     onOpenDay: (java.time.LocalDate, Int?) -> Unit,
     onAddSubtask: (String) -> Unit,
     onToggleSubtask: (Subtask) -> Unit,
@@ -1626,7 +1601,6 @@ fun TaskDetailScreen(
             onRequestNotificationPermission = onRequestNotificationPermission,
             onChange = onSaveField, onDismiss = onBack, onDiscard = onDiscardChanges,
             onRetrySave = onSave, onComplete = if (state.status == TaskStatus.Completed) onReopen else onComplete,
-            onReady = onReadyChange,
             onCreateTaskType = onCreateTaskType,
             projectLocked = state.isSubtask || state.task?.recurringTemplateId != null,
             contextLabel = state.task?.recurringTemplateTitle,
@@ -1635,8 +1609,6 @@ fun TaskDetailScreen(
             feedback = feedback,
         ) {
             state.task?.let {
-                if (it.readinessPending) Text(if (it.readyToPlan) "Saving · Ready to Plan" else "Saving · Not Ready to Plan",
-                    modifier = Modifier.semantics { contentDescription = readyToPlanActionDescription(it) }, color = TimeboxTheme.colors.onVariant)
                 ReadyToPlanFailureNotice(it)
                 if (it.status == TaskStatus.Completed && it.completedAt != null) {
                     HelperText("Completed: " + if (it.completionPrecision == "date") it.completionLocalDate.toString()
@@ -1708,91 +1680,6 @@ fun TaskDetailScreen(
             dismissButton = { TextButton(onClick = onDismissSubtaskTrash) { Text("Cancel") } },
         )
     }
-}
-
-@Composable
-private fun MobilePlanningControl(
-    task: BattleTask,
-    plannedSummary: PlannedDateSummary?,
-    onToggleReady: (BattleTask) -> Unit,
-    modifier: Modifier = Modifier,
-    allowInteraction: Boolean = true,
-) {
-    val colors = TimeboxTheme.colors
-    val completed = task.status == TaskStatus.Completed
-    val actionable = !completed && plannedSummary == null
-    val interactive = allowInteraction && actionable
-    val label = when {
-        completed -> "Completed"
-        plannedSummary != null -> plannedSummary.label
-        task.readinessPending && task.readyToPlan -> "Saving · Ready to Plan"
-        task.readinessPending -> "Saving · Not Ready to Plan"
-        task.readyToPlan -> "Ready to Plan"
-        else -> "Add to Ready to Plan"
-    }
-    val accented = !completed && (plannedSummary != null || task.readyToPlan)
-    val interactiveModifier = if (interactive) Modifier.clickable { onToggleReady(task) } else Modifier
-    Box(
-        modifier.heightIn(min = 44.dp).then(interactiveModifier).semantics {
-            contentDescription = when {
-                completed -> "Completed Task"
-                plannedSummary != null -> plannedSummary.label
-                else -> readyToPlanActionDescription(task)
-            }
-            stateDescription = label
-        },
-        contentAlignment = Alignment.Center,
-    ) {
-        Row(
-            Modifier.clip(TimeboxShapes.chip)
-                .background(if (accented) colors.plannedSurface else Color.Transparent)
-                .border(1.dp, if (accented) colors.plannedBorder else colors.hairline, TimeboxShapes.chip)
-                .padding(horizontal = 8.dp, vertical = 5.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                if (actionable) {
-                    // Measure both labels so toggling and saving never resize the pill,
-                    // including when the user increases their font size.
-                    listOf("Add to Plan", "Ready to Plan").forEach { sizingLabel ->
-                        Text(
-                            sizingLabel,
-                            modifier = Modifier.alpha(0f).clearAndSetSemantics {},
-                            style = TimeboxTheme.type.bodySmall,
-                        )
-                    }
-                }
-                Text(
-                    if (actionable) {
-                        if (task.readyToPlan) "Ready to Plan" else "Add to Plan"
-                    } else label,
-                    style = TimeboxTheme.type.bodySmall,
-                    color = if (accented) colors.accent else colors.onVariant,
-                )
-            }
-            if (actionable) Box(Modifier.width(14.dp), contentAlignment = Alignment.Center) {
-                if (task.readinessPending) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(14.dp).clearAndSetSemantics {},
-                        color = if (accented) colors.accent else colors.onVariant,
-                        strokeWidth = 1.5.dp,
-                    )
-                } else Text(
-                    if (task.readyToPlan) "→" else "+",
-                    style = TimeboxTheme.type.bodySmall,
-                    color = if (accented) colors.accent else colors.onVariant,
-                )
-            }
-        }
-    }
-}
-
-private fun readyToPlanActionDescription(task: BattleTask): String = when {
-    task.readinessPending && task.readyToPlan -> "Saving Ready to Plan for ${task.title}"
-    task.readinessPending -> "Saving removal from Ready to Plan for ${task.title}"
-    task.readyToPlan -> "Remove ${task.title} from Ready to Plan"
-    else -> "Add ${task.title} to Ready to Plan"
 }
 
 @Composable

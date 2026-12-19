@@ -114,7 +114,7 @@ class AssistantTasksTest {
         )
         val target = TaskChangeProposal.parse(data).targets.single()
         assertEquals("Quota Tracker status", taskFieldLabel("quota_tracker_status"))
-        assertEquals("In progress", taskValue(target.after["quota_tracker_status"], "quota_tracker_status"))
+        assertEquals("Active", taskValue(target.after["quota_tracker_status"], "quota_tracker_status"))
     }
 
     @Test fun `series review keeps a series identity and its removed work as separate targets`() {
