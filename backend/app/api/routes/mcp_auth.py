@@ -33,6 +33,7 @@ READ = {
     "GET /planner/health",
     "GET /projects",
     "GET /task-types",
+    "GET /task-types/clarifications",
     "GET /tasks",
     "GET /tasks/{task_id}",
     "GET /days/{date}",
@@ -55,6 +56,7 @@ WRITE = {
     "PATCH /projects/{project_id}",
     "DELETE /projects/{project_id}",
     "POST /task-types",
+    "PUT /task-types/clarifications",
     "PATCH /task-types/{task_type_id}",
     "POST /tasks",
     "PATCH /tasks/{task_id}",
@@ -173,6 +175,7 @@ def mcp_owner(request: Request, token: str) -> UUID:
             raise HTTPException(403, "Not allowed by this MCP grant")
         if request.headers.get("X-Timebox-Source") != "mcp":
             raise HTTPException(403, "MCP source required")
+        request.state.mcp_grant_id = grant.id
         return grant.account_id
 
 

@@ -77,7 +77,7 @@ The legacy execution surface that combines plan-following time recording with an
 _Avoid_: Task detail, Task status, timer mode
 
 **Activity Tracking**:
-Continuous recording of time in Actual Blocks while enabled, independently of Focus Mode or a Planned Block. Starting takes its Task Type from the Planned Block covering the current instant, or otherwise from an explicit choice; it never defaults to `unspecified`. Starting or switching may take effect from an earlier instant, replacing recorded time from that instant onward. Switching activities continues the record; stopping tracking leaves subsequent time unrecorded. A Current Activity that already has the covering Planned Block's Task Type and Task can count toward that Planned Block without switching, remaining one continuous Actual Block.
+Continuous recording of time in Actual Blocks while enabled, independently of Focus Mode or a Planned Block. Starting can adopt a covering Planned Block or use an explicit selection. Named standalone agent captures can start under `unspecified` while Timebox classifies them after saving. Starting or switching may take effect from an earlier instant, replacing recorded time from that instant onward. Switching activities continues the record; stopping tracking leaves subsequent time unrecorded. A Current Activity that already has the covering Planned Block's Task Type and Task can count toward that Planned Block without switching, remaining one continuous Actual Block.
 _Avoid_: Work Mode, Focus session
 
 **Offline**:

@@ -38,6 +38,13 @@ class DeleteProject(Strict):
     project_id: SavedId
 
 
+class AnswerClassification(Strict):
+    action: Literal["answer_classification"]
+    name: TypePath
+    task_type_id: SavedId | None
+    new_root: TypePath | None = None
+
+
 class CreateTaskType(Strict):
     action: Literal["create_task_type"]
     path: TypePath
@@ -162,6 +169,10 @@ def prepare_type_deletion(db, command, row, rows, *, apply):
 def prepare_task_type(db, command, *, apply=False):
     action = command["action"]
     task_type_id = command.get("task_type_id")
+    if action == "answer_classification":
+        from app.services.task_type_inference import Answer, answer_question
+        title, guard = answer_question(db, Answer(name=command["name"], task_type_id=task_type_id, new_root=command.get("new_root")), apply=apply)
+        return ChangeReview(title, ["Past entries stay unchanged."], "Save preference", guard)
     rows = task_type_service.list_task_types(db)
     if action == "merge_task_types":
         preview = task_type_merge.preview(db, task_type_id, command["destination_id"])

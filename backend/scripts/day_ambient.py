@@ -210,7 +210,18 @@ def observe_resolution(record, live, change):
         evidence.update(result.model_dump())
         return result
 
-    return patch.object(task_type_recommendation, "recommend", resolve)
+    # Keep the historical Jev comparison confined to the semantic benchmark.
+    propose = assistant_changes.propose
+
+    def legacy_proposal(intent, *args):
+        if (intent.action == "create_planned_block" and intent.name and not intent.task_id
+                and "task_type_id" not in intent.model_fields_set):
+            result = resolve(intent.name, [(i, path) for path, i in TYPES.items()], get_settings())
+            if result.task_type_id:
+                intent = intent.model_copy(update={"task_type_id": result.task_type_id})
+        return propose(intent, *args)
+
+    return patch.object(assistant_changes, "propose", legacy_proposal)
 
 
 def submit(client, path, text, screen, turn, live, record, case):
@@ -368,6 +379,7 @@ def run(case, model=None, *, legacy_screen=False):
         else:
             stack.enter_context(patch.object(get_settings(), "subq_api_key", None))
             stack.enter_context(patch.object(get_settings(), "jev_api_key", None))
+            stack.enter_context(patch.object(get_settings(), "openai_api_key", None))
         report["router_enabled"] = bool(get_settings().subq_api_key)
         with frozen_clock(instant(TODAY, 900).isoformat()):
             setup(case, client, engine)

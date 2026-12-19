@@ -34,7 +34,7 @@ class RecurringPlanning(Strict):
 
 class TaskTypePlanning(Strict):
     change: Annotated[
-        taxonomy.CreateTaskType | taxonomy.RenameTaskType | taxonomy.MergeTaskTypes | taxonomy.DeleteTaskType,
+        taxonomy.AnswerClassification | taxonomy.CreateTaskType | taxonomy.RenameTaskType | taxonomy.MergeTaskTypes | taxonomy.DeleteTaskType,
         Field(discriminator="action"),
     ]
 
@@ -92,9 +92,8 @@ PAGES = {
 when scheduling it on another date. Verify its ID and read the destination plan before suggesting a slot.
 For a new Planned Block, ask together for any missing details: what to plan, start time and duration
 or end time. Keep details already supplied and use the displayed date for 'here'.
-For a bare activity matching an existing Task Type, resolve its ID with read_task_choices and use
-task_type_id without inventing a separate Block Name. Preserve explicit names. For other named
-blocks omit task_type_id to suggest a type at review, or set it to null if asked to leave it unclassified.
+Give standalone blocks descriptive names. Omit task_type_id for automatic classification after saving.
+Use null only if asked to leave it unclassified.
 For a one-off omission from Timebox, read_activity for the requested date (lane planned, group_by blocks).
 Match the named meeting and check google_calendar. For a unique future, non-frozen import, propose
 delete_planned_block with that Block ID. This excludes only that occurrence at its current times in Timebox;
@@ -176,9 +175,10 @@ which Blocks and descendants contributed, using credited time rather than whole 
 before creation. Distinguish a next-period target change from replacement today; flag history loss on deletion.""",
     ),
     "task_types": Page(
-        scope="Find, create, rename, reparent, merge or delete Task Type Paths.",
+        scope="Review classification preferences or find, create, rename, reparent, merge or delete Task Type Paths.",
         tools=("read_task_choices", assistant_changes.TOOL_NAME),
         prompt="""Use read_task_choices kind=task_types to show full paths and verify source and destination.
+Use answer_classification only for an explicit preference or skip. For an offered unsaved path pass new_root and null task_type_id. Never delay capture.
 Disambiguate identical leaf names by parent. Distinguish renaming a path from reclassifying one Task or Block.
 If a destination already exists, don't infer consent to a permanent merge. For deletion clarify where affected
 Blocks should go and whether Tasks and series may become Unset. Surface any dependencies blocking the change.""",

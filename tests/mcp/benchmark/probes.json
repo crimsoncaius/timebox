@@ -1,4 +1,8 @@
 {
+  "classification-review-01": [[
+    {"call": "get_classification_questions", "args": {}},
+    {"say": "There are no pending classification questions."}
+  ]],
   "read-today-plan-01": [[
     {"call": "get_day", "args": {"day": "{today}"}},
     {"say": "Today: Standup 09:00-09:30, Launch blog writing 10:00-12:00, Design review 16:00-17:00 and Gym 18:00-19:00."}

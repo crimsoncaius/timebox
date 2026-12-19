@@ -35,7 +35,7 @@ class CreatePlannedBlock(Strict):
     end_minute: Minute
     name: BlockName | None = None
     task_id: SavedId | None = None
-    task_type_id: SavedId | None = None
+    task_type_id: SavedId | None = Field(None, description="Omit to inherit or infer on creation and preserve on edits. Null leaves unclassified. An existing ID overrides inference.")
     note: SupportingNote | None = None
 
 
@@ -44,7 +44,7 @@ class ReadyPlacement(Strict):
     task_id: SavedId
     start_minute: Minute
     end_minute: Minute
-    task_type_id: SavedId | None = None
+    task_type_id: SavedId | None = Field(None, description="Omit to inherit or infer on creation and preserve on edits. Null leaves unclassified. An existing ID overrides inference.")
 
 
 class CommitPlan(Strict):
@@ -60,14 +60,14 @@ class EditPlannedBlock(Strict):
     end_minute: Minute | None = None
     name: BlockName | None = None
     task_id: SavedId | None = None
-    task_type_id: SavedId | None = None
+    task_type_id: SavedId | None = Field(None, description="Omit to inherit or infer on creation and preserve on edits. Null leaves unclassified. An existing ID overrides inference.")
     note: SupportingNote | None = None
     append_note: SupportingNote | None = None
 
     @model_validator(mode="after")
     def validate_changes(self):
         changed = self.model_fields_set - {"action", "block_id"}
-        if not changed or any(getattr(self, key) is None for key in changed & {"date", "start_minute", "end_minute", "task_type_id"}):
+        if not changed or any(getattr(self, key) is None for key in changed & {"date", "start_minute", "end_minute"}):
             raise ValueError("Provide changed fields, positive intervals and an existing Task Type when reclassifying")
         if "append_note" in changed and (not (self.append_note or "").strip() or "note" in changed):
             raise ValueError("Provide text to append or replace the Supporting Note")
@@ -249,7 +249,8 @@ def prepare(db, command, now, *, apply=False):
         body = TimeBlockPatch(date=date, **data) if "date" in command and not exact else TimeBlockPatch(**data)
         type_changed = False
         if "task_type_id" in data:
-            task_type = task_type_service.get_task_type(db, body.task_type_id)
+            task_type = (task_type_service.get_task_type(db, body.task_type_id) if body.task_type_id
+                         else db.scalar(select(TaskType).where(TaskType.name == UNSPECIFIED_TASK_TYPE)))
             if task_type is None:
                 raise ValueError("Choose an existing Task Type")
             type_changed = task_type.id != block.task_type_id
@@ -272,13 +273,15 @@ def prepare(db, command, now, *, apply=False):
             day.patch_time_block(db, block.day, block.id, body, exact_interval=(a, b) if exact and timing_changed else None)
     else:
         body = PlannedBlockCreate(**data)
-        type_id = body.task_type_id or (task.task_type_id if task else None)
+        type_id = data.get("task_type_id", task.task_type_id if task else None)
         task_type = db.get(TaskType, type_id) if type_id else None
         if type_id and (task_type is None or task_type.is_merged):
             raise ValueError("Choose an existing Task Type")
         type_name = task_type.name if task_type else UNSPECIFIED_TASK_TYPE
         title = f"Create Planned Block {body.name or (task.title if task else type_name)}"
         details = [span(a, b, zone), f"Task Type · {type_name}"]
+        if body.name and not task and "task_type_id" not in data:
+            details.append("After saving, Timebox may reuse a Task Type or create a broad category.")
         if task:
             details.append(f"Link to {task.title}.")
             if task.ready_to_plan:

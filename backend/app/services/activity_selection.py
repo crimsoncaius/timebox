@@ -49,7 +49,9 @@ def resolve(
 ) -> dict[str, Any]:
     plan_id = body.planned_block_id
     type_id, task_id, name, note = body.task_type_id, body.task_id, body.name, body.note
-    if body.kind == "start" and not body.selection_snapshot and all(
+    from app.services.task_type_inference import agent
+    explicit = agent(db) and "task_type_id" in body.model_fields_set
+    if body.kind == "start" and not explicit and not body.selection_snapshot and all(
             value is None for value in (plan_id, type_id, task_id, name)):
         plan = next((p for p in plans(db, timezone)
                      if dt.datetime.fromisoformat(p["start_at"]) <= start < dt.datetime.fromisoformat(p["end_at"])), None)
@@ -71,8 +73,10 @@ def resolve(
         task = db.get(Task, task_id)
         if task is None:
             raise ValueError("Task not found")
-        type_id, name = task.task_type_id, task.title
-    if body.kind == "switch" and type_id is None and task_id is None:
+        if not explicit:
+            type_id = task.task_type_id
+        name = (name or task.title) if agent(db) else task.title
+    if body.kind == "switch" and type_id is None and task_id is None and not (agent(db) and (name or "").strip()):
         raise ValueError("Task Type is required when switching")
     type_id = type_id or task_type_service.get_or_create_unspecified(db).id
     actuals.validate_item(db, type_id, task_id)

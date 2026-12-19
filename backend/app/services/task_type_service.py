@@ -84,7 +84,7 @@ def resolve_task_type_id(db: Session, task_type_id: int | None) -> int | None:
     return row.id
 
 
-def create_task_type(db: Session, body: TaskTypeCreate) -> TaskType:
+def create_task_type(db: Session, body: TaskTypeCreate, *, commit: bool = True) -> TaskType:
     path = canonicalize_task_type_path(body.name)
     prefixes = path_prefixes(path)
     existing_rows = list(
@@ -100,9 +100,10 @@ def create_task_type(db: Session, body: TaskTypeCreate) -> TaskType:
         db.add(row)
         db.flush()
         existing_by_name[prefix] = row
-    db.commit()
     leaf = existing_by_name[path]
-    db.refresh(leaf)
+    if commit:
+        db.commit()
+        db.refresh(leaf)
     return leaf
 
 

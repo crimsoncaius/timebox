@@ -98,7 +98,8 @@ def record(db, captured, created_ids, completion_tokens, wire, digest):
     created = []
     for task_id in sorted(created_ids):
         row = db.get(Task, task_id)
-        created.append({"id": task_id, "version": row.version, "created_at": wire(row.created_at)})
+        created.append({"id": task_id, "version": row.version, "created_at": wire(row.created_at),
+                        "inference_token": row.inference_token})
     if not created and not completion_tokens and not any(item["set"] for item in inverse):
         return None
     members = {i: _children(db, i) for i in sorted(parents | set(created_ids))}
@@ -131,7 +132,12 @@ def apply(db, token, legacy_task_id, now, wire, digest):
     rows = {item["id"]: db.get(Task, item["id"]) for item in entries}
     for item in entries:
         row = rows[item["id"]]
-        if row is None or row.version != item["version"] or wire(row.created_at) != item["created_at"]:
+        # A single guarded classification is part of creation. Any other edit
+        # (including a later manual correction) still invalidates the inverse.
+        inferred = (row is not None and item.get("inference_token")
+                    and row.inference_token == "applied:" + item["inference_token"]
+                    and row.version == item["version"] + 1)
+        if row is None or (row.version != item["version"] and not inferred) or wire(row.created_at) != item["created_at"]:
             raise ValueError("A Task changed since confirmation")
     for item in record["inverse"]:
         fields = item["set"]

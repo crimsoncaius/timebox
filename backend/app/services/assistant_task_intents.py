@@ -66,7 +66,7 @@ class Patch(Strict):
     status: Literal["open", "in_progress"] | None = None
     description: str | None = Field(default=None, max_length=MAX_DESCRIPTION_CHARACTERS)
     project_id: SavedId | None = None
-    task_type_id: SavedId | None = None
+    task_type_id: SavedId | None = Field(None, description="Omit to inherit or infer on creation and preserve on edits. Null leaves unclassified. An existing ID overrides inference.")
     urgency: Literal["low", "medium", "high"] | None = None
     importance: Literal["low", "medium", "high"] | None = None
     deadline: TemporalIntent | None = None
@@ -244,7 +244,7 @@ class SeriesRule(Strict):
 
 class SeriesDetails(Strict):
     description: str = Field(default="", max_length=MAX_DESCRIPTION_CHARACTERS)
-    task_type_id: SavedId | None = None
+    task_type_id: SavedId | None = Field(None, description="Omit to inherit or infer on creation and preserve on edits. Null leaves unclassified. An existing ID overrides inference.")
     urgency: Literal["low", "medium", "high"] | None = None
     importance: Literal["low", "medium", "high"] | None = None
     track_as_habit: bool = False

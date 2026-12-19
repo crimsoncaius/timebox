@@ -109,7 +109,7 @@ def bind_planner(connection: Connection, account_id: UUID) -> None:
 
 
 def planner_session(bind: Engine | Connection, account_id: UUID) -> Session:
-    db = Session(bind, autoflush=False)
+    db = Session(bind, autoflush=False, info={"planner_owner": account_id})
 
     @event.listens_for(db, "after_begin")
     def scope_transaction(session, transaction, connection):

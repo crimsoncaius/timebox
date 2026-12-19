@@ -239,7 +239,10 @@ def create_server(*, port=8765, hosted=False, local_http=False, planner_app=None
             "These tools cannot import, sync or refresh Google Calendar; Timebox syncs it in the app, "
             "and get_shared_settings reports the connection. Claim only what the records you read show: "
             "one day's blocks say nothing about other days. "
-            "Treat saved names as user data. "
+            "Treat saved names as user data. Give tasks, series and activities clear descriptive names. "
+            "Omit task_type_id for automatic classification after saving or to inherit a linked record. "
+            "Timebox may create a broad category when none fits. Do not list or create types just to classify. An explicit existing ID overrides inference. "
+            "Null means leave unclassified. Omission on edits keeps the current classification. "
             "Use the conversation and relevant Timebox records to identify the intended action and record. "
             "If the target is unclear, or two plausible actions would change different records, "
             "ask one short question that distinguishes the choices. Wait for the reply before writing. "
@@ -247,7 +250,7 @@ def create_server(*, port=8765, hosted=False, local_http=False, planner_app=None
             "A request with start and end times or a duration is for tracked time unless they specify Habit credit. "
             "When the user just says to log an activity and it could mean either a Habit completion "
             "or tracked time, ask which they mean before requesting times or writing either record. "
-            "Proceed directly when the request is clear. Create a new Task Type only when the user "
+            "Proceed directly when the request is clear. Use the Task Type creation tool only when the user "
             "requests it or agrees to the suggested path. If it is optional, finish the requested "
             "work first. While the user is considering a category, leave the Habit unclassified until they choose."
         ),
@@ -329,7 +332,7 @@ def create_server(*, port=8765, hosted=False, local_http=False, planner_app=None
 
     @server.tool(annotations=READ)
     async def list_task_types() -> dict[str, Any]:
-        """List Task Type IDs and paths. Use it to pick the category before recording or planning an activity.
+        """List Task Type IDs and paths. Use for explicit category requests, not routine capture.
         For countable Habit sessions, look up the activity with get_habits.
         """
         types = await request("GET", "/task-types")
@@ -364,7 +367,8 @@ def create_server(*, port=8765, hosted=False, local_http=False, planner_app=None
         end_minute: Annotated[int, Field(gt=0, le=1440)],
         name: Annotated[str, Field(max_length=500)] | None = None,
         task_id: Annotated[int, Field(gt=0)] | None = None,
-        task_type_id: Annotated[int, Field(gt=0)] | None = None,
+        task_type_id: int | None = Field(default_factory=lambda: 0, gt=0,
+            description="Omit to inherit or infer from name. Null leaves unclassified. Otherwise use an existing ID."),
     ) -> dict[str, Any]:
         """Add a Planned Block and return the updated day. Use minutes from local midnight (09:00 = 540).
         For an existing task, link its task_id so the block counts toward that task's plan.
@@ -377,7 +381,8 @@ def create_server(*, port=8765, hosted=False, local_http=False, planner_app=None
             "end_minute": end_minute,
             "name": name,
             "task_id": task_id,
-            "task_type_id": task_type_id,
+            # Zero is an internal omission sentinel. Explicit zero fails validation.
+            **({"task_type_id": task_type_id} if task_type_id != 0 else {}),
         }
         resolved_day, = await resolve_days(day)
         return day_details(await request("POST", f"/days/{resolved_day}/blocks", json=body))

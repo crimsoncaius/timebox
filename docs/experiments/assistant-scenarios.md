@@ -60,6 +60,8 @@ Use the same fixtures and utterances for each architecture. Voice cases start wi
 
 ### Day Task Type resolution
 
+DP20 through DP25 retain the historical Jev comparison through a benchmark-only adapter. These rows do not evaluate the [production post-save classifier](../adr/0034-agent-task-type-inference.md).
+
 These cases exercise [ADR 0033](../adr/0033-shared-task-type-recommendations.md) through Day Ambient.
 
 Use the standard Day catalog, no tasks or blocks. Preserve each supplied Block Name verbatim and create just one Planned Block today, 16:00–16:30, only after confirmation.

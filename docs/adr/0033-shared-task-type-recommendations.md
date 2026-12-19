@@ -24,3 +24,7 @@ This decision does not authorize automatic classification of tracking writes, ed
 Spelling handles clear matches without a network call. JEV handles paraphrases and competing context at the cost of latency and an external request. Defer embeddings: a nearest neighbor is not necessarily suitable, and an embedding index would add model and catalog maintenance. Reconsider if larger catalogs show recurring misses, excessive latency or cost. Compare against this resolver on wrong assignments as well as missed matches and correct abstentions.
 
 In the initial [Day semantic benchmark](../experiments/assistant-scenarios.md#day-task-type-resolution), DP20–DP23 selected the expected types through live JEV, DP24 returned no match and DP25 bypassed resolution as requested. This was one run with eight eligible types, not evidence of reliability at production scale. Check `resolutions` separately from scenario passes: a direct ID can yield the correct outcome without exercising the resolver.
+
+## Amendment for agent captures
+
+[ADR 0034](0034-agent-task-type-inference.md) governs delegated classification after an authorized agent capture. Omission can authorize reuse or creation of one broad root when no saved path fits, including on a first capture. This replaces pre-confirmation resolution for new named Day Ambient Blocks. The shared picker still requires acceptance and cannot create categories automatically. Linked copying and independent history remain in force.

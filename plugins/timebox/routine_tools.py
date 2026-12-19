@@ -42,8 +42,7 @@ class SeriesOptions(Fields):
     description: str = ""
     checklist_titles: list[str] = Field(default_factory=list)
     task_type_id: Id | None = Field(
-        default=None, description="Optional. Omit to leave the series unclassified. "
-        "If the user is deciding on a category, leave it unset until they choose.",
+        default=None, description="Omit to infer from title on create or preserve on edit. Null leaves unclassified. An existing ID overrides inference.",
     )
     urgency: Priority | None = None
     importance: Priority | None = None
@@ -196,7 +195,7 @@ def register(server, request):
         title: Title, rule: Rule, options: SeriesOptions | None = None
     ) -> dict[str, Any]:
         """Create a scheduled or quota series. Preview and confirm backfill before accepting past occurrences.
-        Use options.track_as_habit to track it. While a Task Type is undecided, leave task_type_id unset. Planned-time pre-planning uses slots of at least 30 minutes.
+        Use options.track_as_habit to track it. Name the series clearly and omit task_type_id for automatic classification. Planned-time pre-planning uses slots of at least 30 minutes.
         """
         if rule.mode == "quota" and options and options.checklist_titles:
             raise ValueError("Checklist Items are supported on scheduled series.")

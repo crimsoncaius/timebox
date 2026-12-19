@@ -234,6 +234,7 @@ class TrackingProposalV2(BaseModel):
     schema_version: Literal[2] = 2
     proposal_id: str
     action: Literal["track", "stop", "backfill", "edit", "split", "delete", "move_boundary"]
+    infer_task_type: bool = False
     task_types: list[ProposalTaskType] = Field(max_length=4)
     block_name: str | None = None
     task: ProposalTask | None = None
@@ -358,6 +359,7 @@ class ProposeActualBlockChangeArgs(BaseModel):
     at_hour: int | None = Field(default=None, ge=0, le=23, description="Split only: where the block divides.")
     at_minute: int = Field(default=0, ge=0, le=59)
     at_meridiem: Meridiem | None = None
+    task_type_id: int | None = Field(None, gt=0, description="Omit to preserve, null to clear or give an existing ID.")
     task_type_path: str | None = Field(default=None, description="Edit: new Task Type. Split: Task Type after the split.")
     block_name: str | None = Field(default=None, max_length=500)
     clear_block_name: bool = False
@@ -493,10 +495,18 @@ def propose(args: ProposeTrackingV2Args, sent_at: dt.datetime, context: dict, db
 def _propose(args: ProposeTrackingV2Args, sent_at: dt.datetime, context: dict, db: Session) -> dict:
     zone = context["reporting_timezone"]
     if args.action == "stop":
-        if args.task_id or args.planned_block_id or args.note:
+        if args.task_id or args.planned_block_id or args.note or "task_type_id" in args.model_fields_set:
             raise ProposalError("Stop ends whatever is running; it takes no task_id, planned_block_id or note.")
         return _live("stop", args, sent_at, zone, [], db)
     chosen, missing = _paths(args.task_type_paths, context)
+    explicit = "task_type_id" in args.model_fields_set
+    if explicit:
+        if args.task_type_paths:
+            raise ProposalError("Use one category selector.")
+        selected = db.get(TaskType, args.task_type_id or _unspecified(db))
+        if not selected or selected.is_merged:
+            raise ProposalError("Choose an existing Task Type.")
+        chosen = [_type(db, selected.id)]
     if args.task_type_paths and not chosen:
         raise ProposalError(f"No existing Task Type matches {', '.join(missing)}. Ask the user which existing "
                             "Task Type to use; you cannot create Task Types.")
@@ -508,12 +518,17 @@ def _propose(args: ProposeTrackingV2Args, sent_at: dt.datetime, context: dict, d
         if args.task_id is not None and args.task_id != plan.task_id:
             raise ProposalError("An adopted Planned Block keeps its own Task linkage; omit task_id.")
         chosen = [_type(db, plan.task_type_id)]
+    infer = False
+    if not chosen and not args.task_id and _name(args.block_name):
+        chosen = [_type(db, _unspecified(db))]
+        infer = True
     if args.action == "track":
         if args.note:
             raise ProposalError("Track takes no note; add a Supporting Note with an edit after it is recorded.")
         result = _live("track", args, sent_at, zone, chosen, db, plan=(plan, plan_start, plan_end))
     else:
         result = _backfill(args, sent_at, zone, chosen, db, plan=(plan, plan_start, plan_end))
+    result["proposal"]["infer_task_type"] = infer
     if missing:
         result["ignored_paths"] = missing
     return result
@@ -542,9 +557,9 @@ def _live(action, args, sent_at, zone, chosen, db, plan=(None, None, None)) -> d
     elif args.task_id is not None:
         task = _task(db, args.task_id, chosen[0]["id"] if len(chosen) == 1 else None, None)
         if not chosen:
-            chosen = [_type(db, task.task_type_id)] if task.task_type_id else []
+            chosen = [_type(db, task.task_type_id or _unspecified(db))]
     if not chosen:
-        raise ProposalError("Choose one to four task_type_paths from the Task Type Paths, or ask the user which to use.")
+        raise ProposalError("Give the activity a descriptive block_name or link a Task or Planned Block.")
     if task is not None and len(chosen) > 1:
         raise ProposalError("A linked Task needs exactly one Task Type.")
     name = _name(args.block_name) or (row.name if row is not None else None) or (task.title if task else None)
@@ -575,11 +590,11 @@ def _backfill(args, sent_at, zone, chosen, db, plan=(None, None, None)) -> dict:
     if row is None and args.task_id is not None:
         task = _task(db, args.task_id, chosen[0]["id"] if len(chosen) == 1 else None, end)
         if not chosen:
-            chosen = [_type(db, task.task_type_id)] if task.task_type_id else []
+            chosen = [_type(db, task.task_type_id or _unspecified(db))]
     elif task is not None:
         _task(db, task.id, row.task_type_id, end)
     if not chosen:
-        raise ProposalError("Choose one to four task_type_paths from the Task Type Paths, or ask the user which to use.")
+        raise ProposalError("Give the activity a descriptive block_name or link a Task or Planned Block.")
     if task is not None and len(chosen) > 1:
         raise ProposalError("A linked Task needs exactly one Task Type.")
     name = _name(args.block_name) or (row.name if row is not None else None) or (task.title if task else None)
@@ -609,6 +624,11 @@ def _change(args: ProposeActualBlockChangeArgs, sent_at: dt.datetime, context: d
     start, end = as_utc(row.start_at), as_utc(row.end_at) if row.end_at else None
     running = end is None
     chosen = []
+    if "task_type_id" in args.model_fields_set:
+        selected = db.get(TaskType, args.task_type_id or _unspecified(db))
+        if args.task_type_path or not selected or selected.is_merged:
+            raise ProposalError("Choose one existing Task Type.")
+        chosen = [_type(db, selected.id)]
     if args.task_type_path is not None:
         chosen, missing = _paths([args.task_type_path], context)
         if not chosen:
@@ -682,8 +702,6 @@ def _change(args: ProposeActualBlockChangeArgs, sent_at: dt.datetime, context: d
     task = None
     if args.task_id is not None:
         task = _task(db, args.task_id, type_id or row.task_type_id, new_end, current=row.task_id)
-        if type_id is None and task.task_type_id and task.task_type_id != row.task_type_id:
-            chosen = [_type(db, task.task_type_id)]
     note = args.note if args.note is None else args.note.strip()
     if note == "" and args.note is not None:
         raise ProposalError("Use clear_note to remove a Supporting Note.")
@@ -705,6 +723,8 @@ def model_result(result: dict) -> dict:
     p = result["proposal"]
     zone = p["reporting_timezone"]
     shown = {"action": p["action"]}
+    if p.get("infer_task_type"):
+        shown["classification"] = "After saving, Timebox may reuse a Task Type or create a broad category."
     if p["task_types"]:
         shown["task_types"] = [t["path"] for t in p["task_types"]]
     for key in ("block_name",):
@@ -754,7 +774,10 @@ def replay_proposal(proposal: dict, call_id: str) -> tuple[AIMessage, ToolMessag
         if proposal.get("at"):
             _, args["at_hour"], args["at_minute"] = _clock(proposal["at"], zone)
         if proposal["task_types"]:
-            args["task_type_path"] = proposal["task_types"][0]["path"]
+            if proposal["task_types"][0]["path"] == "unspecified":
+                args["task_type_id"] = None
+            else:
+                args["task_type_path"] = proposal["task_types"][0]["path"]
         if proposal.get("note") is not None:
             args.update(note=proposal["note"], note_mode=proposal["note_mode"])
         for field in proposal.get("clear", []):
@@ -762,8 +785,11 @@ def replay_proposal(proposal: dict, call_id: str) -> tuple[AIMessage, ToolMessag
     else:
         name = "propose_tracking"
         args = {"action": action}
-        if proposal["task_types"]:
-            args["task_type_paths"] = [t["path"] for t in proposal["task_types"]]
+        if proposal["task_types"] and not proposal.get("infer_task_type"):
+            if proposal["task_types"][0]["path"] == "unspecified":
+                args["task_type_id"] = None
+            else:
+                args["task_type_paths"] = [t["path"] for t in proposal["task_types"]]
         if proposal.get("at"):
             elapsed = dt.datetime.fromisoformat(proposal["proposed_at"]) - dt.datetime.fromisoformat(proposal["at"])
             args["minutes_ago"] = round(elapsed.total_seconds() / 60)
@@ -809,21 +835,26 @@ def tools(sent_at: dt.datetime, context: dict) -> list:
 
     track_schema, change_schema = arguments_schemas(context)
 
-    @tool("propose_tracking", args_schema=track_schema, response_format="content_and_artifact")
+    @tool("propose_tracking", args_schema=track_schema.model_json_schema(), response_format="content_and_artifact")
     async def propose_tracking(**arguments) -> tuple[str, dict]:
         """Propose tracking (optionally linked to a Task or adopting a Planned Block), stopping, or backfilling a
         closed past interval. The user must confirm it."""
-        result = await asyncio.to_thread(propose, ProposeTrackingV2Args.model_validate(arguments), sent_at, context)
+        try:
+            args = track_schema.model_validate(arguments)
+        except ValueError:
+            return json.dumps({"error": "Invalid tracking arguments."}), {}
+        result = await asyncio.to_thread(propose, args, sent_at, context)
         return json.dumps(model_result(result)), result
 
-    @tool("propose_actual_block_change", args_schema=change_schema, response_format="content_and_artifact")
+    @tool("propose_actual_block_change", args_schema=change_schema.model_json_schema(), response_format="content_and_artifact")
     async def propose_actual_block_change(**arguments) -> tuple[str, dict]:
         """Propose editing, splitting or deleting one recorded Actual Block, including its Supporting Note.
         The user must confirm it."""
-        result = await asyncio.to_thread(propose_change, change_schema.model_validate(arguments), sent_at, context)
+        try:
+            args = change_schema.model_validate(arguments)
+        except ValueError:
+            return json.dumps({"error": "Invalid tracking arguments."}), {}
+        result = await asyncio.to_thread(propose_change, args, sent_at, context)
         return json.dumps(model_result(result)), result
 
-    for item in (propose_tracking, propose_actual_block_change):
-        item.handle_validation_error = (lambda name: lambda error: json.dumps(
-            {"error": f"Invalid {name} arguments: " + "; ".join(e["msg"] for e in error.errors())}))(item.name)
     return [propose_tracking, propose_actual_block_change]

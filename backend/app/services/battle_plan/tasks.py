@@ -121,6 +121,9 @@ def create_task(db: Session, body: TaskCreate, settings: Settings, *,
         row.created_at = created_at
     _validate_reminder(row, settings)
     db.add(row)
+    if parent is None:
+        from app.services.task_type_inference import enqueue
+        enqueue(db, row, body)
     if parent is not None:
         protect_task_occurrence(db, parent)
     db.commit() if commit else db.flush()
@@ -130,6 +133,8 @@ def create_task(db: Session, body: TaskCreate, settings: Settings, *,
 def patch_task(db: Session, task_id: int, body: TaskPatch, settings: Settings, *, commit: bool = True) -> Task:
     row = _load_task_for_mutation(db, task_id)
     fields = body.model_fields_set
+    if fields & {"title", "task_type_id"}:
+        row.inference_token = None
     if row.archived_at is not None or row.deleted_at is not None:
         raise ValueError("Inactive tasks are read-only")
     if row.status == TaskStatus.completed or (

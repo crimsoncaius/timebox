@@ -46,7 +46,7 @@ PlannedIntent = (
 CalendarIntent = assistant_calendar.RefreshCalendar | assistant_calendar.ResolveCalendarConflict
 TaxonomyIntent = (
     assistant_taxonomy_changes.CreateProject | assistant_taxonomy_changes.RenameProject | assistant_taxonomy_changes.DeleteProject |
-    assistant_taxonomy_changes.CreateTaskType | assistant_taxonomy_changes.RenameTaskType |
+    assistant_taxonomy_changes.AnswerClassification | assistant_taxonomy_changes.CreateTaskType | assistant_taxonomy_changes.RenameTaskType |
     assistant_taxonomy_changes.MergeTaskTypes | assistant_taxonomy_changes.DeleteTaskType
 )
 
@@ -95,6 +95,7 @@ def transaction():
                 # SELECT or SAVEPOINT. The outer transaction must own both.
                 connection.exec_driver_sql("BEGIN")
             with Session(connection, join_transaction_mode="rollback_only", autoflush=False, expire_on_commit=False) as db:
+                db.info["inference_commit"] = outer
                 yield db
                 db.flush()
 

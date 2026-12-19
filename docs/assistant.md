@@ -285,6 +285,16 @@ would send it a schema 2 payload. Android offers both capabilities. New Web
 conversations offer only v1 because a split needs two journal writes and the
 Web journal cannot commit them together.
 
+Apply migration `053_type_inference` before enabling [delegated classification](adr/0034-agent-task-type-inference.md).
+Give Tasks and series descriptive titles and standalone plans or activities descriptive names.
+Omit `task_type_id` to inherit or classify after saving, pass an existing ID to override, or null to leave unclassified.
+Timebox reuses a fitting path or can create a broad root on first use, even in an empty planner.
+Edits preserve omitted classifications. Tracking proposals use the reserved neutral ID with
+`infer_task_type: true` for delegation. Only the confirmed command or an authorized Review Later execution
+can enqueue work. Use `read_task_choices` with `kind=task_types` to inspect optional questions and
+`answer_classification` in a confirmed planning proposal to remember a future preference or skip.
+For an offered new category, pass its exact path as `new_root` with a null ID. Leave both null to skip.
+
 The model has two tracking tools, both of the tracking kind (at most one Tracking Proposal per response):
 
 - `propose_tracking` — `action` `track` | `stop` | `backfill`. Schema 1 time fields (`minutes_ago`, or

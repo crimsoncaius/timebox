@@ -19,6 +19,8 @@ def track_writes(request: Request, db: Session = Depends(get_db)):
         "/reporting-timezone/initialize"
     ):
         from_mcp = getattr(request.state, "mcp", False) if hasattr(request.state, "account_id") else request.headers.get("X-Timebox-Source") == "mcp"
+        db.info["mcp_write"] = from_mcp
+        db.info["mcp_grant_id"] = getattr(request.state, "mcp_grant_id", None)
         capture(db, "mcp" if from_mcp else "manual")
 
 

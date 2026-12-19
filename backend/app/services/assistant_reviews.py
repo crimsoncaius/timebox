@@ -160,6 +160,7 @@ def execute_run(run_id: str, *, expected_cursor: int | None = None):
                 task_id=(proposal.get("task") or {}).get("id"), planned_block_id=(proposal.get("planned_block") or {}).get("id"))
             old_source = snapshot.provenance.get(current.id, f"baseline:{current.id}") if current else None
             capture(db, "assistant")
+            db.info["tracking_capture"] = proposal
             after = activity_service.execute(db, command, get_settings().app_timezone, commit=False)
             if after.acknowledgement.outcome != "applied":
                 raise ValueError("Tracking changed before this command could apply. Review the current activity and try again.")

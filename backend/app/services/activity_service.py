@@ -84,9 +84,14 @@ def execute(db: Session, body: ActivityCommand, timezone: str, *, commit: bool =
     state = _lock(db)
     timezone = state.reporting_timezone or timezone
     envelope = body.model_dump(mode="json")
+    mcp = db.info.get("mcp_write", False)
+    if mcp and "task_type_id" not in body.model_fields_set:
+        envelope.pop("task_type_id")
     previous = db.get(ActivityOperation, str(body.operation_id))
     if previous:
-        if ActivityCommand.model_validate(previous.envelope).model_dump(mode="json") != envelope:
+        changed_presence = ("task_type_id" in previous.envelope) != ("task_type_id" in envelope)
+        if (ActivityCommand.model_validate(previous.envelope).model_dump(mode="json") != body.model_dump(mode="json")
+                or (mcp and changed_presence)):
             raise ValueError("Operation ID already used with different content")
         effective_at = previous.effective_at
         if effective_at is not None and effective_at.tzinfo is None:
@@ -139,7 +144,7 @@ def execute(db: Session, body: ActivityCommand, timezone: str, *, commit: bool =
         else:
             db.flush()
         return result
-    if body.kind == "undo_switch" or body.effective.mode != "server_now" or state.reconciliation is not None or body.selection_snapshot or body.task_id is not None or body.planned_block_id is not None:
+    if mcp or body.assistant_proposal_id or body.kind == "undo_switch" or body.effective.mode != "server_now" or state.reconciliation is not None or body.selection_snapshot or body.task_id is not None or body.planned_block_id is not None:
         reconciliation.initialize(db, state)
         operations = list(db.scalars(select(ActivityOperation)))
         intent, effective_at = reconciliation.prepare(db, state, body, operations, timezone)
@@ -150,6 +155,9 @@ def execute(db: Session, body: ActivityCommand, timezone: str, *, commit: bool =
         db.add(operation)
         operations.append(operation)
         reconciliation.materialize(db, state, operations)
+        if mcp or body.assistant_proposal_id or db.info.get("tracking_capture"):
+            from app.services.task_type_inference import enqueue_activity
+            enqueue_activity(db, body, operation)
         if body.kind == "move_boundary" and operation.outcome != "applied":
             raise ValueError("Activity changed. Refresh before moving the boundary.")
         db.flush()
