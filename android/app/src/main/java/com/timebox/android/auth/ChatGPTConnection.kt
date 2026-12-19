@@ -218,9 +218,7 @@ internal class ChatGPTConnection(
                 if (url.queryParameterValues("state") != listOf(state)) return@use
                 val valid = url.queryParameter("error") == null && url.queryParameterValues("code").size == 1 &&
                     url.queryParameterValues("client_id").size == 1
-                val message = "Return to Timebox to finish connecting. You can close this tab."
-                val response = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nCache-Control: no-store\r\nContent-Length: ${message.length}\r\nConnection: close\r\n\r\n$message"
-                it.getOutputStream().write(response.toByteArray())
+                it.getOutputStream().write(planCallbackResponse(valid))
                 if (!valid) throw ConnectionProblem("ChatGPT did not authorize plan usage. Check permissions and try again.")
                 return url
             }

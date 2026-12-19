@@ -82,7 +82,17 @@ class PhonePlanTest {
                         .addQueryParameter("state", url.queryParameter("state")).build())
                 } }
                 val url = callback.await()
-                OkHttpClient().newCall(Request.Builder().url(url).build()).execute().use { assertTrue(it.isSuccessful) }
+                OkHttpClient().newCall(Request.Builder().url(url).build()).execute().use {
+                    assertTrue(it.isSuccessful)
+                    assertEquals("no-store", it.header("Cache-Control"))
+                    assertEquals("no-referrer", it.header("Referrer-Policy"))
+                    assertEquals("text/html; charset=utf-8", it.header("Content-Type"))
+                    val page = it.body!!.string()
+                    assertTrue(page.contains("package=${com.timebox.android.BuildConfig.APPLICATION_ID};end"))
+                    assertTrue(page.contains("Open Timebox"))
+                    assertFalse(page.contains("auth-code"))
+                    assertFalse(page.contains(url.queryParameter("state")!!))
+                }
                 signIn.await()
                 assertEquals("device", connection.status().model)
                 assertEquals("new", connection.token())
@@ -93,6 +103,13 @@ class PhonePlanTest {
                 assertEquals(setOf("host"), Json.parseToJsonElement(storage.raw!!).jsonObject.keys)
             }
         } finally { Dispatchers.resetMain() }
+    }
+
+    @Test fun deniedCallbackOffersReturnWithoutClaimingSuccess() {
+        val page = planCallbackResponse(false).decodeToString()
+        assertTrue(page.contains("Access not granted"))
+        assertTrue(page.contains("Open Timebox"))
+        assertFalse(page.contains("Finish connecting"))
     }
 
     @Test fun phoneSeparatesPlannerAndChatGPTBearers() = runBlocking {
