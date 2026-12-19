@@ -1,5 +1,10 @@
 package com.timebox.android.ui.day
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.collectAsState
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import com.timebox.android.data.*
@@ -150,14 +155,29 @@ class ActivityTrackingTest {
             }
         }
         val repository = ActivityRepository(transport, storage)
-        compose.setContent { TimeboxTheme(darkTheme = false) { ActivityTracking(listOf(TaskType(2, "Reading", 0)), {}, repository) } }
+        compose.setContent {
+            TimeboxTheme(darkTheme = false) {
+                Box(Modifier.fillMaxSize()) {
+                    ActivityTracking(listOf(TaskType(2, "Reading", 0)), {}, repository)
+                    repository.state.collectAsState().value.syncNoticeId?.let {
+                        ActivitySyncNotice(repository, it, Modifier.align(Alignment.BottomCenter))
+                    }
+                }
+            }
+        }
         compose.waitUntil(5000) { repository.state.value.snapshot != null }
         compose.onNodeWithContentDescription("Start tracking").performClick()
         chooseTaskType("read", "Reading")
         compose.onNode(hasText("Start now") and hasClickAction()).performClick()
-        compose.waitUntil(5000) { repository.state.value.feedback != null }
+        compose.waitUntil(5000) { repository.state.value.syncNoticeId != null }
         compose.onNodeWithText("Reading").assertIsDisplayed()
-        compose.onNodeWithText("A newer change on another device updated this time.").assertIsDisplayed()
+        val notice = compose.onNodeWithText("Time updated on another device")
+        notice.assertIsDisplayed()
+        val stop = compose.onNodeWithText("Stop")
+        val position = stop.getUnclippedBoundsInRoot()
+        compose.onNodeWithContentDescription("Dismiss").performClick()
+        notice.assertDoesNotExist()
+        assertEquals(position, stop.getUnclippedBoundsInRoot())
         compose.onNodeWithText("Synced").assertDoesNotExist()
         compose.onNodeWithText("Stop").assertIsEnabled()
         assertFalse(repository.state.value.pending)

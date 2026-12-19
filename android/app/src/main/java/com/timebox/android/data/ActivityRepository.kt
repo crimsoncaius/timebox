@@ -58,6 +58,7 @@ class AndroidActivityStorage(context: Context) : ActivityStorage {
     val rejected: ActivityCommandDto? = null,
     val outbox: List<ActivityCommandDto> = emptyList(),
     val rejectedOutbox: List<ActivityCommandDto> = emptyList(),
+    val supersededIds: Set<String> = emptySet(),
     val retiredJournal: String? = null,
     val rejectedRecoveryReviewed: Boolean = false,
     val calibration: ActivityCalibrationDto? = null,
@@ -80,6 +81,7 @@ data class ActivityUiState(
     val rejectedRecovery: String? = null,
     val quickReviews: List<QuickLocalReview> = emptyList(),
     val refreshing: Boolean = false,
+    val syncNoticeId: String? = null,
 )
 /** Confirmed history plus durable local intent. Acknowledgements never restamp intent. */
 class ActivityRepository(private val transport: ActivityTransport, private val storage: ActivityStorage,
@@ -110,7 +112,6 @@ class ActivityRepository(private val transport: ActivityTransport, private val s
         val snapshot = transport.read()
         check(snapshot.offlineReady) { "Activity Tracking is not ready. Reconnect before confirming." }
         if (newer(snapshot)) {
-            noteReconciliation(snapshot)
             val server = parseActivityInstant(snapshot.serverAt).toEpochMilli()
             save(journal.copy(snapshot = snapshot, calibration = ActivityCalibrationDto(snapshot.serverAt, server - wallTime())))
             serverAnchor = server; monotonicAnchor = monotonicTime()
@@ -151,6 +152,7 @@ class ActivityRepository(private val transport: ActivityTransport, private val s
             }
         }.getOrNull()?.takeIf { it.isNotBlank() } ?: "Server request failed (HTTP ${error.code()})"
     }
+    private var syncNoticeId: String? = null
     private var feedback: String? = null
     init {
         try {
@@ -267,13 +269,23 @@ class ActivityRepository(private val transport: ActivityTransport, private val s
                     journal.rejectedOutbox.any { it.operationId == result.requestId } -> QuickLocalReview(result, true)
                     else -> null
                 }
-            })
+            }, syncNoticeId = syncNoticeId)
     }
+    private fun ActivityJournal.localConflicts(): Set<String> =
+        snapshot?.operationOutcomes?.filterValues {
+            it.deviceId == device && it.outcome == ActivityOutcome.Superseded
+        }?.keys ?: supersededIds
+
     private fun save(value: ActivityJournal) {
-        val retained = if (retainSnapshot) value else value.copy(snapshot = null)
+        // Account storage drops the timeline. Preserve the comparison across process restarts.
+        val changed = value.snapshot !== journal.snapshot && value.snapshot != null
+        val conflicts = if (changed) value.localConflicts() else value.supersededIds
+        val previous = if (changed && retainSnapshot) journal.localConflicts() else journal.supersededIds
+        val retained = if (retainSnapshot) value else value.copy(snapshot = null, supersededIds = conflicts)
         try { storage.save(ApiFactory.json.encodeToString(retained)) }
         catch (error: Exception) { throw IllegalStateException("Activity storage failed. Change was not saved on this device.", error) }
-        journal = value
+        if (changed) conflicts.firstOrNull { it !in previous }?.let { syncNoticeId = it }
+        journal = if (retainSnapshot) value else value.copy(supersededIds = conflicts)
     }
     private suspend fun checkEndpoint() {
         check(storageError == null) { storageError!! }
@@ -303,11 +315,11 @@ class ActivityRepository(private val transport: ActivityTransport, private val s
             false
         }
     }
-    private fun noteReconciliation(snapshot: ActivitySnapshotDto) {
-        if (newer(snapshot) && snapshot.operationOutcomes.any { (id, result) ->
-            result.deviceId == journal.device && result.outcome == ActivityOutcome.Superseded &&
-                journal.snapshot?.operationOutcomes?.get(id)?.outcome != ActivityOutcome.Superseded
-        }) feedback = "A newer change on another device updated this time."
+    suspend fun dismissSyncNotice(id: String) = mutex.withLock {
+        if (syncNoticeId == id) {
+            syncNoticeId = null
+            publish(state.value.error)
+        }
     }
     private suspend fun drain() {
         drainPlan()
@@ -325,7 +337,6 @@ class ActivityRepository(private val transport: ActivityTransport, private val s
             val ack = checkNotNull(response.acknowledgement) { "Activity acknowledgement missing" }
             check(ack.operationId == command.operationId) { "Activity acknowledgement does not match" }
             val applied = ack.outcome == ActivityOutcome.Applied || ack.outcome == ActivityOutcome.Superseded
-            noteReconciliation(response)
             save(journal.copy(snapshot = if (newer(response)) response else journal.snapshot,
                 undoRestorations = if (applied) journal.undoRestorations - command.operationId else emptyMap(),
                 outbox = if (applied) journal.outbox.drop(1) else emptyList(),
@@ -429,7 +440,6 @@ class ActivityRepository(private val transport: ActivityTransport, private val s
             catch (error: Exception) { offline = error is java.io.IOException; throw error }
             offline = false
             if (newer(snapshot)) {
-                noteReconciliation(snapshot)
                 val server = parseActivityInstant(snapshot.serverAt).toEpochMilli()
                 save(journal.copy(snapshot = snapshot, calibration = ActivityCalibrationDto(snapshot.serverAt, server - wallTime())))
                 serverAnchor = server
@@ -700,7 +710,6 @@ class ActivityRepository(private val transport: ActivityTransport, private val s
             check(acknowledgement.operationId == command.operationId) { "Activity acknowledgement does not match" }
             val applied = acknowledgement.outcome == ActivityOutcome.Applied ||
                 (kind == ActivityKind.Edit && acknowledgement.outcome == ActivityOutcome.Superseded)
-            noteReconciliation(response)
             val server = parseActivityInstant(response.serverAt).toEpochMilli()
             save(
                 journal.copy(
