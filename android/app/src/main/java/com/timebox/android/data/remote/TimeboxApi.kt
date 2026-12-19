@@ -25,6 +25,8 @@ data class AssistantGrant(
     val client: String,
     @SerialName("created_at") val createdAt: String,
     val permissions: List<String>,
+    @SerialName("assistant_id") val assistantId: String? = null,
+    @SerialName("write_paused") val writePaused: Boolean = false,
 )
 
 interface TimeboxApi {
@@ -45,6 +47,12 @@ interface TimeboxApi {
 
     @GET("account/grants")
     suspend fun grants(): List<AssistantGrant>
+
+    @PATCH("account/assistants/{id}")
+    suspend fun setAssistantAccess(@Path("id") id: String, @Body access: Map<String, Boolean>)
+
+    @DELETE("account/assistants/{id}")
+    suspend fun disconnectAssistant(@Path("id") id: String)
 
     @DELETE("account/grants/{id}")
     suspend fun revokeGrant(@Path("id") id: String)

@@ -1,12 +1,12 @@
 import { plannerSync } from '../battle-plan/plannerSync'
 import { useState } from 'react'
-import { SettingsRow, SettingsSection, settingsButtonClassName as button, settingsInputClassName } from '../../components/SettingsControls'
+import { SettingsRow, SettingsSection, SettingsToggle, settingsButtonClassName as button, settingsInputClassName } from '../../components/SettingsControls'
 import { fetchExport, fetchVoid } from '../../lib/api/client'
 import { plannerSession } from '../../lib/plannerSession'
 import { AccountError } from '../auth/AccountError'
 import { useAccountData, type Account } from '../auth/useAccountData'
 
-type Grant = { id: string; client: string; created_at: string; permissions: string[] }
+type Grant = { id: string; assistant_id: string; write_paused: boolean; client: string; created_at: string; permissions: string[] }
 type Directory = {
   accounts: { id: string; email: string; status: string; created_at: string; last_sign_in_at: string | null; provider: string }[]
   invitations: { email: string; issued_at: string }[]
@@ -70,13 +70,52 @@ export function AccountSettings() {
 
 function AssistantSettings() {
   const { data, busy, run, error, reload } = useAccountData<Grant[]>('/account/grants')
+  const groups = new Map<string, Grant[]>()
+  for (const grant of data ?? []) {
+    const id = grant.assistant_id ?? grant.id
+    const connections = groups.get(id)
+    if (connections) connections.push(grant)
+    else groups.set(id, [grant])
+  }
   return <SettingsSection id="settings-grants" title="Connected assistants" scope="shared">
     {!data && busy && <p role="status" className="px-4 text-sm">Loading assistants…</p>}
     {data?.length === 0 && <p className="px-4 text-sm">No assistants connected.</p>}
-    <div className="space-y-2 wrap-anywhere">{data?.map(grant => <SettingsRow key={grant.id} label={grant.client}
-      description={`${grant.permissions.includes('write') ? 'Read and write' : 'Read only'} · Connected ${date(grant.created_at)}`}>
-      <button className={button} disabled={busy} onClick={() => void run(() => fetchVoid(`/account/grants/${encodeURIComponent(grant.id)}`, { method: 'DELETE' }))}>Revoke access</button>
-    </SettingsRow>)}</div>
+    {[...groups].map(([id, connections]) => {
+      const first = connections[0]
+      const allowed = connections.some(g => g.permissions.includes('write'))
+      const adjustable = first.assistant_id && (allowed || connections.some(g => g.write_paused))
+      const path = first.assistant_id ? `/account/assistants/${id}` : `/account/grants/${id}`
+      const description = adjustable ? 'Allow changes to my planner'
+        : !first.assistant_id ? (allowed ? 'Read and write' : 'Read only')
+        : 'Read only. Reconnect and approve changes to allow edits.'
+      return <div key={id} className="wrap-anywhere">
+        <SettingsRow label={first.client} description={description}>
+          {adjustable && <SettingsToggle label={`Allow changes by ${first.client}`} checked={allowed} disabled={busy}
+            onChange={enabled => void run(() => fetchVoid(path, {
+              method: 'PATCH', body: JSON.stringify({ allow_changes: enabled }),
+            }))} />}
+        </SettingsRow>
+        <div className="flex items-start justify-between gap-3 px-3.5 pb-2">
+          <details className="min-w-0 grow">
+            <summary className="cursor-pointer py-3 text-sm">
+              {connections.length} {connections.length === 1 ? 'connection' : 'connections'}
+            </summary>
+            {connections.map(grant => <SettingsRow key={grant.id}
+              label={grant.write_paused ? 'Changes paused' : grant.permissions.includes('write') ? 'Read and write' : 'Read only'}
+              description={`Connected ${date(grant.created_at)}`}>
+              <button className={button} disabled={busy} onClick={() => {
+                if (confirm(`Remove only this connection for ${first.client}?`))
+                  void run(() => fetchVoid(`/account/grants/${grant.id}`, { method: 'DELETE' }))
+              }}>Revoke access</button>
+            </SettingsRow>)}
+          </details>
+          <button className={destructive} disabled={busy} onClick={() => {
+            if (confirm(`Disconnect ${first.client}? This removes all its listed connections.`))
+              void run(() => fetchVoid(path, { method: 'DELETE' }))
+          }}>Disconnect</button>
+        </div>
+      </div>
+    })}
     <AccountError error={error} reload={reload} />
   </SettingsSection>
 }

@@ -2,6 +2,7 @@
 
 import base64
 import hashlib
+import json
 import os
 import re
 import secrets
@@ -205,6 +206,34 @@ def _pending(db: Session, request_id: UUID, owner: UUID) -> MCPRequest:
     return pending
 
 
+class AssistantAccess(BaseModel):
+    allow_changes: StrictBool
+
+
+def _assistant_id(grant: MCPGrant, name: str) -> str:
+    # Hosted clients can register again. Loopback listeners have no stable identity.
+    callback = grant.redirect_uri
+    identity = callback if callback.startswith("https://") and _redirect_allowed(callback) else str(grant.client_id)
+    return _digest(json.dumps([grant.resource, name, identity]))
+
+
+def _connections(owner: UUID):
+    return (
+        select(MCPGrant, MCPClient.name)
+        .join(MCPClient)
+        .where(MCPGrant.account_id == owner, MCPGrant.expires_at > utc_now())
+        .order_by(MCPGrant.created_at.desc(), MCPGrant.id)
+    )
+
+
+def _assistant_grants(db: Session, owner: UUID, assistant_id: str):
+    rows = db.execute(_connections(owner).with_for_update(of=MCPGrant))
+    matches = [grant for grant, name in rows if _assistant_id(grant, name) == assistant_id]
+    if not matches:
+        raise HTTPException(404, "Assistant unavailable")
+    return matches
+
+
 def include_mcp_auth(app: FastAPI, owner_dependency, recent_owner_dependency, identity_dependency):
     issuer = os.getenv("TIMEBOX_OAUTH_ISSUER", "").rstrip("/")
     consent_url = os.getenv("TIMEBOX_MCP_CONSENT_URL", "")
@@ -212,21 +241,46 @@ def include_mcp_auth(app: FastAPI, owner_dependency, recent_owner_dependency, id
     @app.get("/account/grants")
     def grants(response: Response, owner: UUID = Depends(owner_dependency), db: Session = Depends(get_db)):
         response.headers.update(NO_STORE)
-        rows = db.execute(
-            select(MCPGrant, MCPClient.name)
-            .join(MCPClient)
-            .where(MCPGrant.account_id == owner, MCPGrant.expires_at > utc_now())
-            .order_by(MCPGrant.created_at.desc())
-        )
+        rows = db.execute(_connections(owner).where(MCPGrant.code_hash.is_(None)))
         return [
             dict(
                 id=grant.id,
                 client=name,
+                assistant_id=_assistant_id(grant, name),
+                write_paused=grant.write_paused,
                 created_at=as_utc(grant.created_at),
                 permissions=["read", "write"] if grant.can_write else ["read"],
             )
             for grant, name in rows
         ]
+
+    @app.patch("/account/assistants/{assistant_id}", status_code=204)
+    def change_access(
+        assistant_id: str,
+        body: AssistantAccess,
+        owner: UUID = Depends(recent_owner_dependency),
+        identity: GoogleIdentity = Depends(identity_dependency),
+    ):
+        with controls(owner, identity) as (db, _):
+            grants = _assistant_grants(db, owner, assistant_id)
+            writers = [grant for grant in grants if grant.can_write or grant.write_paused]
+            if body.allow_changes and not writers:
+                raise HTTPException(409, "Reconnect the assistant and approve changes first")
+            for grant in writers:
+                grant.can_write = body.allow_changes
+                grant.write_paused = not body.allow_changes
+            audit(db, "mcp_write_resumed" if body.allow_changes else "mcp_write_paused", owner, owner)
+
+    @app.delete("/account/assistants/{assistant_id}", status_code=204)
+    def disconnect(
+        assistant_id: str,
+        owner: UUID = Depends(recent_owner_dependency),
+        identity: GoogleIdentity = Depends(identity_dependency),
+    ):
+        with controls(owner, identity) as (db, _):
+            for grant in _assistant_grants(db, owner, assistant_id):
+                db.delete(grant)
+            audit(db, "mcp_disconnected", owner, owner)
 
     @app.delete("/account/grants/{grant_id}", status_code=204)
     def revoke(

@@ -130,8 +130,8 @@ def approve(api, path, verifier, params, user=ALICE, write=False):
     )
 
 
-def issue(api, user=ALICE, write=False):
-    verifier, params = registration(api)
+def issue(api, user=ALICE, write=False, redirect=CALLBACK):
+    verifier, params = registration(api, redirect)
     params["scope"] = "timebox timebox.write"
     data = approve(api, review(api, params, user), verifier, params, user, write)
     response = api.post("/oauth/token", data=data).raise_for_status()
@@ -220,7 +220,7 @@ def test_grant_scope_and_immediate_independent_revocation(api):
     )
     grants = api.get("/account/grants", headers=ALICE).json()
     assert len(grants) == 2 and grants[0]["permissions"] == ["read", "write"]
-    assert set(grants[1]) == {"id", "client", "created_at", "permissions"}
+    assert set(grants[1]) == {"id", "client", "created_at", "permissions", "assistant_id", "write_paused"}
     assert grants[1]["permissions"] == ["read"] and grants[1]["client"] == "Example"
     path = "/account/grants/" + grants[1]["id"]
     assert api.get("/account/grants", headers=BOB).json() == []
@@ -426,3 +426,38 @@ def test_postgres_grants_follow_planner_rls_and_never_revive(monkeypatch):
                 assert client.post("/oauth/token", data=code).status_code == 400
                 assert client.get("/account/grants", headers=BOB).json() == []
                 assert "Alice's project" in client.get("/projects", headers=alice).raise_for_status().text
+
+
+def test_assistant_controls_preserve_consent_and_account_boundaries(api):
+    reader, _, _ = issue(api)
+    path = "/account/assistants/" + api.get("/account/grants", headers=ALICE).json()[0]["assistant_id"]
+    enable = {"allow_changes": True}
+    assert api.patch(path, headers=ALICE, json=enable).status_code == 409
+    writer, _, _ = issue(api, write=True)
+    grants = api.get("/account/grants", headers=ALICE).json()
+    assert grants[0]["assistant_id"] == grants[1]["assistant_id"]
+    assert api.delete(path, headers=BOB).status_code == 404
+    assert api.patch(path, headers=bearer("old"), json=enable).status_code == 428
+    assert api.patch(path, headers=ALICE, json={"allow_changes": False}).status_code == 204
+    assert api.get("/projects", headers=writer).status_code == 200
+    assert api.post("/projects", headers=writer, json={"name": "Blocked"}).status_code == 403
+    assert api.get("/account/grants", headers=ALICE).json()[0]["write_paused"]
+    assert api.patch(path, headers=ALICE, json=enable).status_code == 204
+    assert api.post("/projects", headers=reader, json={"name": "Still blocked"}).status_code == 403
+    assert api.post("/projects", headers=writer, json={"name": "Allowed"}).status_code == 201
+    assert api.delete(path, headers=ALICE).status_code == 204
+    for headers in (reader, writer):
+        assert api.get("/projects", headers=headers).status_code == 401
+
+
+def test_equal_names_do_not_merge_local_registrations_or_hosted_clients(api):
+    hosted, _, _ = issue(api)
+    local, _, _ = issue(api, redirect="http://localhost:4567/callback")
+    other, _, _ = issue(api, redirect="http://localhost:4567/callback")
+    grants = api.get("/account/grants", headers=ALICE).json()
+    assert len({grant["assistant_id"] for grant in grants}) == 3
+    path = "/account/assistants/" + grants[0]["assistant_id"]
+    assert api.delete(path, headers=ALICE).status_code == 204
+    assert api.get("/projects", headers=other).status_code == 401
+    for headers in (hosted, local):
+        assert api.get("/projects", headers=headers).status_code == 200

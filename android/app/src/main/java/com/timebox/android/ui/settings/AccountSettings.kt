@@ -4,6 +4,7 @@ import android.content.ActivityNotFoundException
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
@@ -23,6 +24,7 @@ import com.timebox.android.data.remote.AccountInfo
 import com.timebox.android.data.remote.AssistantGrant
 import com.timebox.android.ui.LocalAccountPlanner
 import com.timebox.android.ui.components.SettingRow
+import com.timebox.android.ui.components.TimeboxSwitch
 import com.timebox.android.ui.theme.TimeboxTheme
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -161,15 +163,51 @@ internal fun AccountSettings(onSignOut: () -> Unit) {
     grants?.let { connected ->
         SettingsGroup(title = "Connected assistants", scope = "All devices",
             description = if (connected.isEmpty()) "No assistants have access." else null) {
-            connected.forEach { grant ->
-                val access = if ("write" in grant.permissions) "Read and write" else "Read only"
-                SettingRow(grant.client, "$access · Connected ${grant.createdAt.take(10)}") {
+            connected.groupBy { it.assistantId ?: it.id }.forEach { (id, connections) ->
+                val first = connections.first()
+                val name = first.client
+                val allowed = connections.any { "write" in it.permissions }
+                val adjustable = first.assistantId != null && (allowed || connections.any { it.writePaused })
+                var expanded by remember(id) { mutableStateOf(false) }
+                SettingRow(name, when {
+                    adjustable -> "Allow changes to my planner"
+                    first.assistantId == null -> if (allowed) "Read and write" else "Read only"
+                    else -> "Read only. Reconnect and approve changes to allow edits."
+                }) {
+                    if (adjustable) TimeboxSwitch(checked = allowed, label = "Allow changes by $name",
+                        onCheckedChange = { enabled ->
+                            runAction {
+                                api.setAssistantAccess(id, mapOf("allow_changes" to enabled))
+                                grants = api.grants()
+                            }
+                        })
+                }
+                Row {
+                    TextButton(onClick = { expanded = !expanded }) {
+                        val count = if (connections.size == 1) "1 connection" else "${connections.size} connections"
+                        Text(if (expanded) "Hide connections" else count)
+                    }
                     TextButton(enabled = !busy, onClick = {
-                        confirmation = Confirmation("Revoke access?", "${grant.client} will no longer have access through this connection.") {
-                            api.revokeGrant(grant.id)
-                            grants = connected - grant
+                        confirmation = Confirmation("Disconnect $name?", "This removes all listed connections for $name.") {
+                            if (first.assistantId == null) api.revokeGrant(first.id) else api.disconnectAssistant(id)
+                            grants = api.grants()
                         }
-                    }) { Text("Revoke") }
+                    }) { Text("Disconnect") }
+                }
+                if (expanded) connections.forEach { grant ->
+                    val access = when {
+                        grant.writePaused -> "Changes paused"
+                        "write" in grant.permissions -> "Read and write"
+                        else -> "Read only"
+                    }
+                    SettingRow(access, "Connected ${grant.createdAt.take(16).replace('T', ' ')} UTC") {
+                        TextButton(enabled = !busy, onClick = {
+                            confirmation = Confirmation("Revoke access?", "Remove only this connection for $name.") {
+                                api.revokeGrant(grant.id)
+                                grants = api.grants()
+                            }
+                        }) { Text("Revoke") }
+                    }
                 }
             }
         }

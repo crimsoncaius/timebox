@@ -71,7 +71,7 @@ it('lists grants and revokes one without ending the session', async () => {
     { id: 'one', client: 'Reader', permissions: ['read'], created_at },
   ])).mockResolvedValueOnce(Response.json(account)).mockResolvedValueOnce(new Response(null, { status: 204 }))
   render(<AccountSettings />)
-  await screen.findByText(/Read only/)
+  fireEvent.click(await screen.findByText('1 connection'))
   fireEvent.click(screen.getByText('Revoke access'))
   await screen.findByText('No assistants connected.')
   expect(api.mock.calls[2][0]).toBe('/api/account/grants/one')
@@ -118,4 +118,35 @@ it.each([
   await waitFor(() => expect(replace).toHaveBeenCalledWith(`${redirect_uri}?state=test`))
   expect(api.mock.calls[2][0]).toBe('/api/account/mcp/consent/request-1')
   expect(JSON.parse(api.mock.calls[2][1].body)).toEqual({ approve: action === 'Allow', write })
+})
+
+it('groups by assistant identity and pauses only the selected assistant', async () => {
+  const reader = { id: 'one', assistant_id: 'a', client: 'Example', permissions: ['read'], created_at }
+  api.mockResolvedValueOnce(Response.json([
+    reader, { ...reader, id: 'two', permissions: ['read', 'write'] },
+    { ...reader, id: 'three', assistant_id: 'b' },
+  ])).mockResolvedValueOnce(Response.json(account)).mockResolvedValueOnce(new Response(null, { status: 204 }))
+  render(<AccountSettings />)
+  fireEvent.click(await screen.findByText('2 connections'))
+  expect(screen.getAllByText('Example')).toHaveLength(2)
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Allow changes by Example' }))
+  await screen.findByText('No assistants connected.')
+  expect(api.mock.calls[2][0]).toBe('/api/account/assistants/a')
+  expect(api.mock.calls[2][1]).toMatchObject({ method: 'PATCH', body: '{"allow_changes":false}' })
+})
+
+it('confirms disconnecting every connection for one assistant', async () => {
+  const paused = { id: 'one', assistant_id: 'a', client: 'Example', permissions: ['read'], created_at, write_paused: true }
+  api.mockResolvedValueOnce(Response.json([paused, { ...paused, id: 'two' }]))
+    .mockResolvedValueOnce(Response.json(account)).mockResolvedValueOnce(new Response(null, { status: 204 }))
+  render(<AccountSettings />)
+  const disconnect = await screen.findByText('Disconnect')
+  expect((screen.getByRole('checkbox') as HTMLInputElement).checked).toBe(false)
+  vi.mocked(confirm).mockReturnValueOnce(false)
+  fireEvent.click(disconnect)
+  expect(api).toHaveBeenCalledTimes(2)
+  fireEvent.click(disconnect)
+  await screen.findByText('No assistants connected.')
+  expect(api.mock.calls[2][0]).toBe('/api/account/assistants/a')
+  expect(api.mock.calls[2][1].method).toBe('DELETE')
 })
