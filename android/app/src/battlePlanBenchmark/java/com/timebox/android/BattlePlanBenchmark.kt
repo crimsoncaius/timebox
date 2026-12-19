@@ -109,6 +109,15 @@ abstract class BattlePlanHarness {
         timings.getOrPut(name) { mutableListOf() }.add(duration)
     }
 
+    /**
+     * Pauses before the next step so any keyboard show animation and its
+     * synchronized inset frames finish first. Traces show them within 300 ms.
+     */
+    protected fun settle() {
+        SystemClock.sleep(600)
+        runner.waitForIdleSync()
+    }
+
     protected fun planner(test: (MainActivity, Intent) -> Unit) {
         check(BuildConfig.APPLICATION_ID == "com.timebox.android.issue353.dev")
         val intent = Intent(runner.targetContext, MainActivity::class.java)
@@ -585,6 +594,7 @@ class BattlePlanBenchmark : BattlePlanHarness() {
         val original = "Draft weekly plan"
         val changed = "Draft weekly plan edited"
         val foregroundOnly = args.getString("foregroundOnly") == "true"
+        val settleKeyboard = args.getString("settleKeyboard") == "true"
         await { button(original) != null }
         repeat(samples) { index ->
             action("Day")
@@ -596,6 +606,9 @@ class BattlePlanBenchmark : BattlePlanHarness() {
                 measure("input", action("Task title", title)) {
                     any { it.config.getOrNull(SemanticsProperties.EditableText)?.text == title }
                 }
+                // Editing can raise the soft keyboard. Optionally save only after its
+                // animation ends, as a user does who reads the text before saving.
+                if (settleKeyboard) settle()
                 measure("save", action("Save")) { button(title) != null && none { it.matches("Edit task") } }
             }
             action("Close task")
@@ -611,7 +624,7 @@ class BattlePlanBenchmark : BattlePlanHarness() {
         }
         action("Filter tasks")
         repeat(samples) {
-            measure("filter", action("High")) { any { it.matches("No matching open tasks") } }
+            measure("filter", action("High")) { any { it.matches("No matching to do tasks") } }
             action("Clear all")
             await { button(original) != null }
         }

@@ -38,8 +38,8 @@ try {
     return route.continue()
   })
   paused = true
-  const open = page.getByRole('region',{name:'Open tasks'})
-  await open.getByRole('button',{name:'Add Open task'}).click()
+  const open = page.getByRole('region',{name:'To Do tasks'})
+  await open.getByRole('button',{name:'Add To Do task'}).click()
   await open.getByLabel('Task title').fill(name)
   await open.getByRole('button',{name:'Add task',exact:true}).click()
   await rename(page,name,name+' first')
