@@ -22,7 +22,7 @@ import java.time.*
 import java.time.format.DateTimeFormatter
 
 @Composable
-fun QuickFailureReview(controller: AssistantController, history: Boolean, onOpenDay: (LocalDate) -> Unit) {
+fun QuickFailureReview(controller: AssistantController, history: Boolean, onOpenDay: (LocalDate) -> Unit, onPendingCount: (Int, Boolean) -> Unit = { _, _ -> }) {
     val context = LocalContext.current
     val app = context.applicationContext as TimeboxApplication
     val recovery = com.timebox.android.ui.LocalAccountPlanner.current?.quickTracking ?: app.quickTracking
@@ -33,6 +33,7 @@ fun QuickFailureReview(controller: AssistantController, history: Boolean, onOpen
     val preview by recovery.preview.collectAsState()
     val activity by repository.state.collectAsState()
     val scope = rememberCoroutineScope()
+    var loaded by remember(endpoint, history) { mutableStateOf(false) }
     var remote by remember(endpoint, history) { mutableStateOf<List<JsonObject>>(emptyList()) }
     var error by remember(endpoint, history) { mutableStateOf<String?>(null) }
     var next by remember(endpoint, history) { mutableStateOf<String?>(null) }
@@ -49,6 +50,7 @@ fun QuickFailureReview(controller: AssistantController, history: Boolean, onOpen
             next = page["next_before"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.content
             retryWindow = page["retry_window_seconds"]?.jsonPrimitive?.longOrNull ?: DEFAULT_QUICK_RETRY_WINDOW_SECONDS
             error = null
+            loaded = true
         } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
         catch (_: Exception) { error = "Could not load shared command history. Saved commands on this phone are still available." }
     }
@@ -59,8 +61,13 @@ fun QuickFailureReview(controller: AssistantController, history: Boolean, onOpen
         .filter { recovery.owns(it) || it.id !in sharedIds }
         .filter { it.history.isNotEmpty() || it.status !in listOf("recorded", "information") || it.stage == "capture" }
         .sortedByDescending { it.occurredAt }
+    val shared = remote.filter { it.getValue("id").jsonPrimitive.content !in ownIds }
+    if (!history && error == null) SideEffect { onPendingCount(shown.size + shared.size, next != null) }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        if (capture.undoId != null || capture.undoFeedback) Row {
+        if (history && shown.isEmpty() && shared.isEmpty() && error == null && next == null) {
+            Text(if (loaded) "No past commands" else "Loading commands…", style = TimeboxTheme.type.bodySmall)
+        }
+        if (!history && (capture.undoId != null || capture.undoFeedback)) Row {
             Text(capture.message.orEmpty(), Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite })
             if (capture.undoId != null) TextButton(onClick = recovery::undo) { Text("Undo") }
         }
@@ -103,7 +110,7 @@ fun QuickFailureReview(controller: AssistantController, history: Boolean, onOpen
             }
             HorizontalDivider()
         }
-        for (row in remote.filter { it.getValue("id").jsonPrimitive.content !in ownIds }) {
+        for (row in shared) {
             fun field(key: String) = row[key]?.takeUnless { it is JsonNull }?.jsonPrimitive?.content
             val id = field("id")!!
             Text(field("command")?.let { "“$it”" } ?: "No transcript captured", style = TimeboxTheme.type.body)
@@ -121,7 +128,7 @@ fun QuickFailureReview(controller: AssistantController, history: Boolean, onOpen
         }
         if (next != null) TextButton(onClick = { scope.launch { load(true) } }) { Text("Earlier commands") }
     }
-    preview?.takeIf { it.retry }?.let { proposed ->
+    preview?.takeIf { !history && it.retry }?.let { proposed ->
         QuickConfirmationDialog(proposed, capture.busy, recovery::confirmRetry, recovery::cancelPreview)
     }
 }

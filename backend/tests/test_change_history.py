@@ -105,6 +105,8 @@ def test_agent_completion_groups_its_effects_and_acknowledges_once(client):
     for _ in range(2):
         assert client.post(f"/change-history/{entry['id']}/acknowledge").status_code == 204
     assert history(client, needs_review=True) == []
+    assert history(client, status="reviewed") == [dict(entry, needs_review=False)]
+    assert history(client, status="needs_review") == []
     assert history(client) == [dict(entry, needs_review=False), *prior]
 
 
@@ -138,6 +140,9 @@ def test_tracking_receipts_keep_their_own_review_state(client, monkeypatch):
     quick, previous = history(client)
     assert quick["source"] == "quick_tracking" and quick["needs_review"]
     assert quick["review_id"] != previous["review_id"]
+    assert history(client, status="reviewed", limit=1) == [previous]
+    assert history(client, status="needs_review") == [quick]
+    assert history(client, status="reviewed", source="quick_tracking") == []
     assert "Workout" in str(quick["details"])
 
 
@@ -176,3 +181,17 @@ def test_uncertain_attempt_does_not_claim_a_recording_or_copy_speech(client):
     assert entry["attempt_status"] == "uncertain"
     assert client.post(f"/assistant/quick-failures/{body['id']}/dismiss").is_success
     assert not history(client)[0]["needs_review"]
+
+
+def test_failed_status_includes_dismissed_failures_but_not_uncertain_attempts(client):
+    failed = report()
+    for body in [failed, report(status="uncertain")]:
+        assert client.post("/assistant/quick-failures", json=body).is_success
+    uncertain, failure = history(client)
+    assert history(client, status="failed", limit=1) == [failure]
+    assert history(client, status="needs_review", order="oldest") == [failure, uncertain]
+    assert client.post(f"/assistant/quick-failures/{failed['id']}/dismiss").is_success
+    assert history(client, status="needs_review") == [uncertain]
+    assert history(client, status="failed") == [dict(failure, needs_review=False)]
+    assert history(client, status="reviewed") == []
+    assert client.get("/change-history?status=invalid").status_code == 422

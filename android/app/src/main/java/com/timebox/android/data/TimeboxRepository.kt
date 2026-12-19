@@ -191,9 +191,9 @@ class TimeboxRepository private constructor(
 
     suspend fun changeHistory(
         before: Long? = null, taskId: Int? = null, needsReview: Boolean = false,
-        source: ChangeSource? = null, oldestFirst: Boolean = false,
+        source: ChangeSource? = null, oldestFirst: Boolean = false, status: String? = null,
     ) = call {
-        api().changeHistory(before, 50, taskId, true.takeIf { needsReview }, source?.wireName, "oldest".takeIf { oldestFirst })
+        api().changeHistory(before, 50, taskId, true.takeIf { needsReview }, source?.wireName, "oldest".takeIf { oldestFirst }, status)
     }
 
     suspend fun acknowledgeChange(id: Long) = call { api().acknowledgeChange(id) }
