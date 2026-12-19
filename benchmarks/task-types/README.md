@@ -262,5 +262,3 @@ These are synthetic product hypotheses. They cannot establish whether a real use
 Use `--rubric ../benchmarks/task-types/rubric-v2.json` from backend/ to reproduce the reviewed scores offline. The two additions to the original aliases are Household for chores and Meal Eating for meals. Keep Running distinct from Exercise, Code Review distinct from Development and Home Dining distinct from Meals. The automated judge sometimes accepted these narrower terms, so review its proposed matches before using them as a benchmark.
 
 GPT-6 Luna with reasoning effort none scored 46, 56 and 67 out of 89 in joint mode and 60, 64 and 52 in split mode. The original single runs rescored at 52 and 38. Strict scores for the revised runs were 46, 56, 65 and 60, 64, 52 respectively. The local reviewed.json report in artifacts/task-types/ includes all failed case IDs and decisions. For example, drift-3 exposed confusion between eating dinner and preparing it. These are repeated runs on the same histories. The measured difference cannot establish a reliable winner.
-
-
