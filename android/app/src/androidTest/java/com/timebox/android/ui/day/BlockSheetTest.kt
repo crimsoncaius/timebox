@@ -35,7 +35,7 @@ class BlockSheetTest {
             var state by remember {
                 mutableStateOf(
                     DayUiState(
-                        draft = Draft(Lane.Planned, 18 * 60, 19 * 60),
+                        draft = Draft(java.time.LocalDate.now(), Lane.Planned, 18 * 60, 19 * 60),
                     )
                 )
             }
@@ -119,7 +119,7 @@ class BlockSheetTest {
                                 materialized = true,
                             )
                         ),
-                        selectedBlockId = block.id,
+                        selected = BlockRef(date, block.id),
                         nameInput = block.name.orEmpty(),
                         noteInput = block.note.orEmpty(),
                     )

@@ -78,6 +78,12 @@ internal fun timeBlockPatchBody(
     if (endMinute != null) int("end_minute", PatchField.of(endMinute))
 }
 
+/** A Planned Block's one exact interval, which may cross midnight. */
+internal fun timeBlockIntervalBody(startAt: java.time.Instant, endAt: java.time.Instant): JsonObject = patchBody {
+    string("start_at", PatchField.of(InstantEncoder(startAt)))
+    string("end_at", PatchField.of(InstantEncoder(endAt)))
+}
+
 private val LocalDateEncoder: (java.time.LocalDate) -> String = { it.toString() }
 private val InstantEncoder: (java.time.Instant) -> String = { it.toString() }
 

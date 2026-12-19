@@ -37,7 +37,7 @@ class ActivityCorrectionTest {
             val day = activity.snapshot!!.projectDay(date, null)
             TimeboxTheme(darkTheme = false) {
                 Text("${day.actualBlocks.first().durationMinutes}m on this day")
-                if (open) ActivityActualEditor(DayUiState(date = date, pages = mapOf(date to DayPageState(day, false)), selectedBlockId = 42), { open = false }, repository)
+                if (open) ActivityActualEditor(DayUiState(date = date, pages = mapOf(date to DayPageState(day, false)), selected = BlockRef(date, 42)), { open = false }, repository)
             }
         }
         compose.onNode(hasSetTextAction() and hasText("Start")).assertTextContains("2025-11-01T23:30")

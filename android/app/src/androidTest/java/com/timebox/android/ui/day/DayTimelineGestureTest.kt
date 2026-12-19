@@ -4,10 +4,13 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
@@ -24,6 +27,27 @@ import java.time.LocalDate
 
 class DayTimelineGestureTest {
     @get:Rule val compose = createComposeRule()
+
+    @Test
+    fun overnightBlockShowsOneTitleAcrossMidnight() {
+        val date = LocalDate.of(2026, 8, 20)
+        val next = date.plusDays(1)
+        val base = stateWithBlock(date, startMinute = 1380, endMinute = 1440, serverNowMinute = 1410)
+        val day = base.day!!
+        val start = date.atTime(23, 0).atZone(java.time.ZoneId.of(day.timezone)).toInstant()
+        val block = day.blocks.single().copy(planStartAt = start, planEndAt = start.plusSeconds(150 * 60L))
+        val first = day.copy(blocks = listOf(block))
+        val second = day.copy(date = next, blocks = listOf(block.copy(startMinute = 0, endMinute = 90)))
+        val state = base.copy(pages = mapOf(
+            date to base.page(date).copy(day = first),
+            next to base.page(date).copy(day = second),
+        ))
+        setDayContent(state, RecordingHaptics())
+
+        compose.onNodeWithContentDescription("Friday 21 August").assertIsDisplayed()
+        compose.onNodeWithText("23:00 – Fri 01:30").assertIsDisplayed()
+        compose.onAllNodesWithText("Focused work", useUnmergedTree = true).assertCountEquals(1)
+    }
 
     @Test
     fun droppingBlockCannotJumpViewportDuringBackgroundRefresh() {
@@ -491,7 +515,7 @@ class DayTimelineGestureTest {
         setDayContent(
             state = stateWithBlock(date),
             haptics = haptics,
-            onDateSettled = { settledDate = it },
+            onShownDateChange = { settledDate = it },
             onSelectBlock = { selected = true },
             onCommitMove = { _, _, _ -> moved = true },
         )
@@ -514,12 +538,12 @@ class DayTimelineGestureTest {
         setDayContent(
             state = stateWithBlock(thursday),
             haptics = RecordingHaptics(),
-            onDateSettled = navigated::add,
+            onShownDateChange = navigated::add,
         )
         compose.waitForIdle()
         compose.mainClock.autoAdvance = false
 
-        compose.onNodeWithTag("day-pager").performTouchInput {
+        compose.onNodeWithTag("day-column").performTouchInput {
             down(center)
             moveTo(center + Offset(-500f, 0f))
             cancel()
@@ -535,13 +559,15 @@ class DayTimelineGestureTest {
         val date = LocalDate.of(2026, 8, 20)
         var committedMove: Triple<Int, Int, Int>? = null
 
-        val day = stateWithBlock(date, Lane.Actual, startMinute = 540, endMinute = 550, serverNowMinute = 720).day!!
+        // Now at 09:30 opens the column with the block in view.
+        val state = stateWithBlock(date, Lane.Actual, startMinute = 540, endMinute = 550, serverNowMinute = 9 * 60 + 30)
         compose.setContent {
             TimeboxTheme {
                 // A ten-minute block needs zoom before it exposes resize handles.
                 CompositionLocalProvider(LocalTimelineZoom provides TimelineZoom(3f)) {
-                    DayTimeline(day, null, null, onTapSlot = { _, _ -> }, onSelectBlock = {},
-                        onCommitMove = { id, start, end -> committedMove = Triple(id, start, end) })
+                    DayColumn(state, landing = null, onReadingDateChange = {}, onRetry = {}, onTapSlot = { _, _, _ -> },
+                        onSelectBlock = {}, onLogGap = null,
+                        onCommitMove = { ref, span -> committedMove = Triple(ref.id, span.start - columnMinute(ref.date, 0), span.end - columnMinute(ref.date, 0)) })
                 }
             }
         }
@@ -587,7 +613,7 @@ class DayTimelineGestureTest {
     private fun setDayContent(
         state: DayUiState,
         haptics: RecordingHaptics,
-        onDateSettled: (LocalDate) -> Unit = {},
+        onShownDateChange: (LocalDate) -> Unit = {},
         onTapSlot: (Lane, Int) -> Unit = { _, _ -> },
         onSelectBlock: (Int) -> Unit = {},
         onCommitMove: (Int, Int, Int) -> Unit = { _, _, _ -> },
@@ -598,8 +624,15 @@ class DayTimelineGestureTest {
                 CompositionLocalProvider(LocalHapticFeedback provides haptics) {
                     DayScreen(
                         state = stateProvider(),
-                        onDateSettled = onDateSettled, onRetry = {}, onTapSlot = onTapSlot,
-                        onSelectBlock = onSelectBlock, onCommitMove = onCommitMove,
+                        onDateSettled = {},
+                        // The view model ignores a report of the date it already shows.
+                        onReadingDateChange = { if (it != state.date) onShownDateChange(it) },
+                        onRetry = {}, onTapSlot = { _, lane, minute -> onTapSlot(lane, minute) },
+                        onSelectBlock = { onSelectBlock(it.id) },
+                        onCommitMove = { ref, span ->
+                            val midnight = columnMinute(ref.date, 0)
+                            onCommitMove(ref.id, span.start - midnight, span.end - midnight)
+                        },
                         onDismissSheet = {}, onChooseType = {}, onTypeQueryChange = {},
                         onCreateType = {}, onNoteChange = {}, onDeleteSelected = {},
                         onConfirmSelectedTaskCompletion = {}, onReopenSelectedTask = {},

@@ -62,13 +62,13 @@ class TimeboxAppReadyToPlanTest {
     @Test
     fun launchesOnDayAndSidebarButtonOpensShelf() {
         setAppContent(ControllableTimeboxApi())
-        compose.onNodeWithTag("day-pager").assertIsDisplayed()
+        compose.onNodeWithTag("day-column").assertIsDisplayed()
         compose.onNodeWithText("Navigation").assertDoesNotExist()
         compose.onNodeWithContentDescription("Open navigation shelf").performClick()
         compose.onNodeWithText("Navigation").assertIsDisplayed()
         compose.onNodeWithTag("shortcut-strip").assertDoesNotExist()
         compose.onNodeWithContentDescription("Close navigation shelf").performClick()
-        compose.onNodeWithTag("day-pager").assertIsDisplayed()
+        compose.onNodeWithTag("day-column").assertIsDisplayed()
     }
 
     @Test
@@ -102,14 +102,14 @@ class TimeboxAppReadyToPlanTest {
         compose.onNodeWithContentDescription("Open navigation shelf").performClick()
         compose.onNodeWithText("Edit shortcuts").performScrollTo().performClick()
         compose.onNodeWithContentDescription("Back").performClick()
-        compose.onNodeWithTag("day-pager").assertIsDisplayed()
+        compose.onNodeWithTag("day-column").assertIsDisplayed()
         compose.onNodeWithTag("shortcut-strip").assertIsDisplayed()
     }
 
     @Test
     fun dayContentExtendsBehindFloatingNavigation() {
         setAppContent(ControllableTimeboxApi())
-        val day = compose.onNodeWithTag("day-pager").getUnclippedBoundsInRoot()
+        val day = compose.onNodeWithTag("day-column").getUnclippedBoundsInRoot()
         val navigation = compose.onNodeWithTag("shortcut-strip").getUnclippedBoundsInRoot()
         assertTrue("Day must extend below the floating navigation", day.bottom > navigation.bottom)
     }

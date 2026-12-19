@@ -33,11 +33,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerInputScope
@@ -59,7 +59,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.timebox.android.data.Day
 import com.timebox.android.data.Lane
-import com.timebox.android.data.MIN_ACTUAL_BLOCK_MINUTES
 import com.timebox.android.data.MIN_PLANNED_BLOCK_MINUTES
 import com.timebox.android.data.SLOT_MINUTES
 import com.timebox.android.data.TimeBlock
@@ -76,26 +75,34 @@ import kotlinx.coroutines.delay
 import kotlin.math.max
 import kotlin.math.roundToInt
 
-/** A move or resize in progress, held locally so dragging stays at 60fps. */
-private data class DragState(
-    val id: Int,
-    val startMinute: Int,
-    val endMinute: Int,
-    val previewStartMinute: Int = startMinute,
-    val previewEndMinute: Int = endMinute,
-    val valid: Boolean = true,
-)
+enum class DragMode { Move, ResizeStart, ResizeEnd }
 
-private enum class DragMode { Move, ResizeStart, ResizeEnd }
+/**
+ * A saved block's move or resize as a timeline reports it. The Day column owns the drag, since a
+ * block can be carried across dates; pointer y's are in root coordinates.
+ */
+sealed interface BlockDragEvent {
+    data class Start(val blockId: Int, val mode: DragMode, val pointerY: Float) : BlockDragEvent
+    data class Move(val pointerY: Float) : BlockDragEvent
+    data object End : BlockDragEvent
+    data object Cancel : BlockDragEvent
+    /** The accessibility action that moves a block by [minutes]. */
+    data class Nudge(val blockId: Int, val minutes: Int) : BlockDragEvent
+}
 
-private fun PointerInputScope.dragModeForPress(pressY: Float): DragMode {
+/**
+ * The drawn groove is only 8dp, so the grab zone reaches a little further than the paint, but never
+ * more than a third of the card, or a one-slot block would have no move surface. An edge without a
+ * groove only moves.
+ */
+private fun PointerInputScope.dragModeForPress(pressY: Float, startEdge: Boolean = true, endEdge: Boolean = true): DragMode {
     val grab = minOf(
         maxOf(TimeboxDimens.grooveHeight.toPx(), 14.dp.toPx()),
         size.height / 3f,
     )
     return when {
-        pressY < grab -> DragMode.ResizeStart
-        pressY > size.height - grab -> DragMode.ResizeEnd
+        startEdge && pressY < grab -> DragMode.ResizeStart
+        endEdge && pressY > size.height - grab -> DragMode.ResizeEnd
         else -> DragMode.Move
     }
 }
@@ -133,14 +140,17 @@ fun DayTimeline(
     draft: Draft?,
     onTapSlot: (Lane, Int) -> Unit,
     onSelectBlock: (Int) -> Unit,
-    onCommitMove: (Int, Int, Int) -> Unit,
-    onSavedPlannedBlockDragPointer: (Float?) -> Unit = {},
+    /** Saved blocks' moves and resizes; null leaves their times fixed. */
+    onBlockDrag: ((BlockDragEvent) -> Unit)? = null,
+    /** The block a drag holds. Its cards hide while the Day column draws it. */
+    heldBlockId: Int? = null,
     showActual: Boolean = true,
+    continuous: Boolean = false,
+    labelsAbove: Set<Int> = emptySet(),
     planningPreview: PlanningDropPreview? = null,
     placementSelected: Boolean = false,
     onPlacementError: (String) -> Unit = {},
     onPlannedLaneBoundsChanged: (Rect) -> Unit = {},
-    blockGesturesEnabled: Boolean = true,
     planningDrafts: List<PlanningDraftPlacement> = emptyList(),
     planningDraftGesturesEnabled: Boolean = true,
     draggingPlanningTaskId: Int? = null,
@@ -158,14 +168,13 @@ fun DayTimeline(
     val slots = day.slotCount
     val totalHeight = slotHeight * slots
 
-    var drag by remember { mutableStateOf<DragState?>(null) }
-
     Box(modifier = modifier.fillMaxWidth().height(totalHeight)) {
         Row(
             modifier = Modifier.fillMaxSize(),
             horizontalArrangement = Arrangement.spacedBy(TimeboxDimens.laneGap),
         ) {
             HourGutter(
+                continuous = continuous,
                 day = day,
                 slotHeight = slotHeight,
                 modifier = Modifier
@@ -174,21 +183,20 @@ fun DayTimeline(
             )
             LaneColumn(
                 day = day,
+                continuous = continuous,
+                labelsAbove = labelsAbove,
                 lane = Lane.Planned,
                 slotHeight = slotHeight,
                 selectedBlockId = selectedBlockId,
                 draft = draft,
-                drag = drag,
-                onDragChange = { drag = it },
+                onBlockDrag = onBlockDrag,
+                heldBlockId = heldBlockId,
                 onTapSlot = onTapSlot,
                 onSelectBlock = onSelectBlock,
-                onCommitMove = onCommitMove,
-                onSavedPlannedBlockDragPointer = onSavedPlannedBlockDragPointer,
                 planningPreview = planningPreview,
                 placementSelected = placementSelected,
                 onPlacementError = onPlacementError,
                 onBoundsChanged = onPlannedLaneBoundsChanged,
-                blockGesturesEnabled = blockGesturesEnabled,
                 planningDrafts = planningDrafts,
                 planningDraftGesturesEnabled = planningDraftGesturesEnabled,
                 draggingPlanningTaskId = draggingPlanningTaskId,
@@ -203,16 +211,17 @@ fun DayTimeline(
             if (showActual) {
                 LaneColumn(
                     day = day,
+                    continuous = continuous,
+                    labelsAbove = labelsAbove,
                     lane = Lane.Actual,
                     onPlacementError = onPlacementError,
                     slotHeight = slotHeight,
                     selectedBlockId = selectedBlockId,
                     draft = draft,
-                    drag = drag,
-                    onDragChange = { drag = it },
+                    onBlockDrag = onBlockDrag,
+                    heldBlockId = heldBlockId,
                     onTapSlot = onTapSlot,
                     onSelectBlock = onSelectBlock,
-                    onCommitMove = onCommitMove,
                     onLogGap = onLogGap,
                     modifier = Modifier.weight(1f).fillMaxSize(),
                 )
@@ -277,7 +286,7 @@ private fun rememberNowMinute(day: Day): Int? {
 }
 
 @Composable
-private fun HourGutter(day: Day, slotHeight: Dp, modifier: Modifier = Modifier) {
+private fun HourGutter(continuous: Boolean, day: Day, slotHeight: Dp, modifier: Modifier = Modifier) {
     val colors = TimeboxTheme.colors
     // The rule is drawn against the gutter's full width so the hour ticks meet it.
     // Only the labels are inset, which is what keeps them clear of the rule.
@@ -295,7 +304,11 @@ private fun HourGutter(day: Day, slotHeight: Dp, modifier: Modifier = Modifier) 
                     Modifier
                         .fillMaxWidth()
                         .height(1.dp)
-                        .background(if (onHour) colors.gridStrong else colors.gridSoft),
+                        .background(when {
+                            continuous && index == 0 -> Color.Transparent
+                            onHour -> colors.gridStrong
+                            else -> colors.gridSoft
+                        }),
                 )
                 if (onHour || index == 0) {
                     Text(
@@ -326,22 +339,21 @@ private fun Modifier.drawRightHairline(color: Color): Modifier = drawBehind {
 
 @Composable
 private fun LaneColumn(
+    continuous: Boolean,
+    labelsAbove: Set<Int>,
     day: Day,
     lane: Lane,
     slotHeight: Dp,
     selectedBlockId: Int?,
     draft: Draft?,
-    drag: DragState?,
-    onDragChange: (DragState?) -> Unit,
+    onBlockDrag: ((BlockDragEvent) -> Unit)?,
+    heldBlockId: Int?,
     onTapSlot: (Lane, Int) -> Unit,
     onSelectBlock: (Int) -> Unit,
-    onCommitMove: (Int, Int, Int) -> Unit,
-    onSavedPlannedBlockDragPointer: (Float?) -> Unit = {},
     planningPreview: PlanningDropPreview? = null,
     placementSelected: Boolean = false,
     onPlacementError: (String) -> Unit = {},
     onBoundsChanged: ((Rect) -> Unit)? = null,
-    blockGesturesEnabled: Boolean = true,
     planningDrafts: List<PlanningDraftPlacement> = emptyList(),
     planningDraftGesturesEnabled: Boolean = true,
     draggingPlanningTaskId: Int? = null,
@@ -360,11 +372,19 @@ private fun LaneColumn(
     val density = LocalDensity.current
     val slotPx = with(density) { slotHeight.toPx() }
 
+    // In the scrolling column, midnight owns the only horizontal rule between dates.
+    val frame = if (continuous) {
+        Modifier.clipInPlace(RectangleShape).background(surface).drawBehind {
+            val width = 1.dp.roundToPx().toFloat()
+            drawRect(borderColor, size = Size(width, size.height))
+            drawRect(borderColor, Offset(size.width - width, 0f), Size(width, size.height))
+        }
+    } else {
+        val shape = RoundedCornerShape(3.dp)
+        Modifier.clipInPlace(shape).background(surface).border(1.dp, borderColor, shape)
+    }
     Box(
-        modifier = modifier
-            .clipInPlace(RoundedCornerShape(3.dp))
-            .background(surface)
-            .border(1.dp, borderColor, RoundedCornerShape(3.dp))
+        modifier = modifier.then(frame)
             .testTag("day-lane-${lane.name.lowercase()}")
             .then(
                 if (onBoundsChanged != null) {
@@ -386,7 +406,7 @@ private fun LaneColumn(
             },
     ) {
         // Slot rules, matching the gutter's hour/half-hour weighting.
-        repeat(day.slotCount) { index ->
+        for (index in (if (continuous) 1 else 0) until day.slotCount) {
             val minute = day.visibleStart + index * SLOT_MINUTES
             Box(
                 modifier = Modifier
@@ -401,75 +421,34 @@ private fun LaneColumn(
         }
 
         val nowMinute = rememberNowMinute(day)
-        if (lane == Lane.Actual && onLogGap != null && drag == null) {
+        if (lane == Lane.Actual && onLogGap != null && heldBlockId == null) {
             untrackedGaps(day, nowMinute).forEach { gap ->
                 UntrackedGapRegion(gap, day.visibleStart, slotHeight, onLogGap)
             }
         }
         day.lane(lane).forEach { block ->
-            val timeEditable = blockGesturesEnabled && !isLiveActualBlock(block, day) && block.googleCalendar == null
-            val live = if (drag != null && drag.id == block.id) drag else null
-            val start = live?.startMinute ?: block.startMinute
             val running = isLiveActualBlock(block, day)
-            val end = if (running) displayedBlockEndMinute(block, day, nowMinute)
-                else live?.endMinute ?: block.endMinute
-            val previewStart = live?.previewStartMinute ?: start
-            val previewEnd = live?.previewEndMinute ?: end
+            val end = if (running) displayedBlockEndMinute(block, day, nowMinute) else block.endMinute
+            val clockLabel = remember(day, block) {
+                if (block.lane == Lane.Planned) plannedLabel(day, block, block.startMinute, block.endMinute)
+                else day.actualBlocks.firstOrNull { it.actualBlock.id == block.actualBlockId }?.actualBlock?.let { record ->
+                    record.endAt?.let { ExactInterval(record.startAt, it).label(java.time.ZoneId.of(day.timezone), day.date) }
+                }
+            }?.takeIf { it.explanation != null }
             BlockCard(
+                showDetails = block.id !in labelsAbove,
+                clockLabel = clockLabel,
                 block = block,
-                startMinute = start,
+                startMinute = block.startMinute,
                 endMinute = end,
-                previewStartMinute = previewStart,
-                previewEndMinute = previewEnd,
                 visibleStart = day.visibleStart,
                 slotHeight = slotHeight,
                 selected = selectedBlockId == block.id,
-                dragging = live != null,
-                invalid = live?.valid == false,
-                durationMinutes = blockDurationMinutes(block, day, previewStart, previewEnd, dragging = live != null),
-                moveEnabled = timeEditable,
-                resizeEnabled = timeEditable,
+                continuation = midnightContinuation(block, day),
+                held = heldBlockId == block.id,
+                durationMinutes = clockLabel?.minutes ?: blockDurationMinutes(block, day, block.startMinute, end),
                 onTap = { onSelectBlock(block.id) },
-                // Both callbacks recompute from the block's committed times and the raw
-                // gesture delta. Reading the drag state here instead would capture the
-                // value from when the gesture started — always null — and never commit.
-                onDrag = { mode, deltaPx ->
-                    resolveSavedBlockDrag(mode, deltaPx, slotPx, block, day).also(onDragChange)
-                },
-                onDragEnd = { resolved ->
-                    onDragChange(null)
-                    resolved?.let {
-                        if (resolved.valid) onCommitMove(block.id, resolved.previewStartMinute, resolved.previewEndMinute)
-                        else onPlacementError(NO_NEARBY_BLOCK_SPACE)
-                    }
-                },
-                onDragCancel = { onDragChange(null) },
-                onAccessibleMove = if (timeEditable) {
-                    { deltaMinutes ->
-                        val duration = block.endMinute - block.startMinute
-                        nearestSavedBlockDragStart(
-                            day = day,
-                            movingBlockId = block.id,
-                            intendedStart = block.startMinute + deltaMinutes,
-                            durationMinutes = duration,
-                            lane = block.lane,
-                        )?.let { start -> onCommitMove(block.id, start, start + duration) }
-                            ?: run { onPlacementError(NO_NEARBY_BLOCK_SPACE) }
-                    }
-                } else {
-                    null
-                },
-                onDragPointer = if (block.lane == Lane.Planned) onSavedPlannedBlockDragPointer else null,
-            )
-        }
-
-        if (drag != null && drag.valid && day.lane(lane).any { it.id == drag.id }) {
-            SavedBlockMovePreview(
-                lane = lane,
-                startMinute = drag.previewStartMinute,
-                endMinute = drag.previewEndMinute,
-                visibleStart = day.visibleStart,
-                slotHeight = slotHeight,
+                onDrag = onBlockDrag?.takeIf { !running && block.googleCalendar == null },
             )
         }
 
@@ -561,122 +540,6 @@ private fun PlanningPreviewCard(
             .border(1.dp, border.copy(alpha = 0.65f), TimeboxShapes.block)
             .testTag("planning-drop-outline"),
     )
-}
-
-/** Snap a raw pixel delta to five-minute steps and apply it to the block's saved times. */
-private fun resolveDrag(
-    mode: DragMode,
-    deltaPx: Float,
-    slotPx: Float,
-    block: TimeBlock,
-    day: Day,
-): Pair<Int, Int> = applyDrag(
-    mode = mode,
-    deltaMinutes = snapBlockDeltaMinutes(deltaPx, slotPx),
-    originalStart = block.startMinute,
-    originalEnd = block.endMinute,
-    visibleStart = day.visibleStart,
-    visibleEnd = day.visibleEnd,
-    minimumDuration = if (block.lane == Lane.Planned) {
-        MIN_PLANNED_BLOCK_MINUTES
-    } else {
-        MIN_ACTUAL_BLOCK_MINUTES
-    },
-)
-
-/** Keeps the carried card under the finger while committing the same nearest valid preview. */
-private fun resolveSavedBlockDrag(
-    mode: DragMode,
-    deltaPx: Float,
-    slotPx: Float,
-    block: TimeBlock,
-    day: Day,
-): DragState? {
-    var (start, end) = resolveDrag(mode, deltaPx, slotPx, block, day)
-    if (mode != DragMode.Move) {
-        val (lower, upper) = blockResizeBounds(day, block.startMinute, block.endMinute, movingBlockId = block.id, lane = block.lane)
-        if (mode == DragMode.ResizeStart) start = maxOf(start, lower)
-        else end = minOf(end, upper)
-    }
-    val previewStart = if (mode == DragMode.Move) {
-        nearestSavedBlockDragStart(day, block.id,
-            block.startMinute + snapBlockDeltaMinutes(deltaPx, slotPx), block.endMinute - block.startMinute, lane = block.lane)
-    } else {
-        start
-    }
-    return DragState(
-        id = block.id,
-        startMinute = start,
-        endMinute = end,
-        previewStartMinute = previewStart ?: start,
-        previewEndMinute = (previewStart ?: start) + (end - start),
-        valid = previewStart != null,
-    )
-}
-
-private fun snapBlockDeltaMinutes(deltaPx: Float, slotPx: Float): Int {
-    val rawDeltaMinutes = deltaPx / slotPx * SLOT_MINUTES
-    return snapToBlockInteractionStep(rawDeltaMinutes)
-}
-
-@Composable
-private fun SavedBlockMovePreview(
-    lane: Lane,
-    startMinute: Int,
-    endMinute: Int,
-    visibleStart: Int,
-    slotHeight: Dp,
-) {
-    val top = slotHeight * ((startMinute - visibleStart).toFloat() / SLOT_MINUTES)
-    val height = slotHeight * ((endMinute - startMinute).toFloat() / SLOT_MINUTES)
-    Box(
-        modifier = Modifier
-            .offset(y = top)
-            .padding(horizontal = 3.dp)
-            .fillMaxWidth()
-            .height(height)
-            .border(1.dp, (if (lane == Lane.Planned) TimeboxTheme.colors.planned else TimeboxTheme.colors.actual).copy(alpha = 0.65f), TimeboxShapes.block)
-            .testTag("saved-${lane.wire}-move-preview"),
-    )
-}
-
-/** Clamp a move/resize to the visible window, mirroring the prototype's rules. */
-private fun applyDrag(
-    mode: DragMode,
-    deltaMinutes: Int,
-    originalStart: Int,
-    originalEnd: Int,
-    visibleStart: Int,
-    visibleEnd: Int,
-    minimumDuration: Int,
-): Pair<Int, Int> {
-    var start = originalStart
-    var end = originalEnd
-    when (mode) {
-        DragMode.Move -> {
-            start = originalStart + deltaMinutes
-            end = originalEnd + deltaMinutes
-        }
-        DragMode.ResizeStart -> start = minOf(
-            originalStart + deltaMinutes,
-            originalEnd - minimumDuration,
-        )
-        DragMode.ResizeEnd -> end = maxOf(
-            originalEnd + deltaMinutes,
-            originalStart + minimumDuration,
-        )
-    }
-    if (start < visibleStart) {
-        val shift = visibleStart - start
-        start += shift
-        if (mode == DragMode.Move) end += shift
-    }
-    if (end > visibleEnd) {
-        val shift = end - visibleEnd
-        end -= shift
-        if (mode == DragMode.Move) start -= shift
-    }
-    return start to end
 }
 
 @Composable
@@ -856,36 +719,33 @@ private fun BlockCard(
     block: TimeBlock,
     startMinute: Int,
     endMinute: Int,
-    previewStartMinute: Int,
-    previewEndMinute: Int,
     visibleStart: Int,
     slotHeight: Dp,
     selected: Boolean,
-    dragging: Boolean,
-    invalid: Boolean = false,
+    continuation: MidnightContinuation?,
+    showDetails: Boolean,
+    clockLabel: DayClockLabel?,
+    held: Boolean,
     durationMinutes: Int,
-    moveEnabled: Boolean,
-    resizeEnabled: Boolean,
     onTap: () -> Unit,
-    onDrag: (DragMode, Float) -> DragState?,
-    onDragEnd: (DragState?) -> Unit,
-    onDragCancel: () -> Unit,
-    onAccessibleMove: ((Int) -> Unit)?,
-    onDragPointer: ((Float?) -> Unit)?,
+    onDrag: ((BlockDragEvent) -> Unit)?,
 ) {
     val colors = TimeboxTheme.colors
     val haptics = LocalHapticFeedback.current
-    val preciseStart = if (!dragging) block.startPosition?.toFloat() ?: startMinute.toFloat() else startMinute.toFloat()
-    val preciseEnd = if (!dragging) block.endPosition?.toFloat() ?: endMinute.toFloat() else endMinute.toFloat()
+    val preciseStart = block.startPosition?.toFloat() ?: startMinute.toFloat()
+    val preciseEnd = block.endPosition?.toFloat() ?: endMinute.toFloat()
     val top = slotHeight * ((preciseStart - visibleStart) / SLOT_MINUTES)
     val slotsTall = (preciseEnd - preciseStart) / SLOT_MINUTES
     val height = max(slotHeight.value * slotsTall, 1f).dp
-    val grooves = resizeEnabled && (height >= TimeboxDimens.resizeHandleMinHeight || dragging)
-    val innerHeight = height - if (grooves) TimeboxDimens.grooveHeight * 2 else 0.dp
+    val editable = onDrag != null
+    // Only a real edge resizes. A card's midnight edge continues the block on the next or previous date.
+    val grooves = editable && height >= TimeboxDimens.resizeHandleMinHeight
+    val startEdge = grooves && continuation?.fromPrevious != true
+    val endEdge = grooves && continuation?.intoNext != true
     val cardTopInRoot = remember(block.id) { mutableFloatStateOf(0f) }
-    var resolvedDrag by remember(block.id) { mutableStateOf<DragState?>(null) }
     val currentDrag by rememberUpdatedState(onDrag)
     val currentTap by rememberUpdatedState(onTap)
+    val shape = continuation?.let { blockShape(it) } ?: TimeboxShapes.block
 
     Box(
         modifier = Modifier
@@ -895,20 +755,21 @@ private fun BlockCard(
             .height(height)
             .onGloballyPositioned { cardTopInRoot.floatValue = it.positionInRoot().y }
             .testTag("day-block-${block.id}")
-            .then(if (dragging) Modifier.graphicsLayer { rotationZ = -1f }.shadow(16.dp, TimeboxShapes.block, clip = false) else Modifier)
+            // The Day column draws a held block; its cards stay laid out so the gesture lives on.
+            .graphicsLayer { alpha = if (held) 0f else 1f }
             .blockEmphasis(block.id, spaceAbove = top, planned = block.lane == Lane.Planned)
-            .clipInPlace(TimeboxShapes.block)
-            .background(blockFill(colors, block.lane, raised = dragging || selected, sliver = height < 22.dp))
+            .clipInPlace(shape)
+            .background(blockFill(colors, block.lane, raised = selected, sliver = height < 22.dp))
             .semantics {
-                contentDescription = "${block.primaryIdentity()}, ${hhmm(startMinute)} to ${hhmm(endMinute)}, ${durationShort(durationMinutes)}"
-                customActions = onAccessibleMove?.let { move ->
+                contentDescription = "${block.primaryIdentity()}, ${clockLabel?.range ?: continuation?.range ?: "${hhmm(startMinute)} to ${hhmm(endMinute)}"}, ${durationShort(durationMinutes)}" + clockLabel?.explanation?.let { ", $it" }.orEmpty()
+                customActions = onDrag?.let { drag ->
                     listOf(
                         CustomAccessibilityAction("Move 5 minutes earlier") {
-                            move(-BLOCK_INTERACTION_STEP_MINUTES)
+                            drag(BlockDragEvent.Nudge(block.id, -BLOCK_INTERACTION_STEP_MINUTES))
                             true
                         },
                         CustomAccessibilityAction("Move 5 minutes later") {
-                            move(BLOCK_INTERACTION_STEP_MINUTES)
+                            drag(BlockDragEvent.Nudge(block.id, BLOCK_INTERACTION_STEP_MINUTES))
                             true
                         },
                     )
@@ -918,110 +779,135 @@ private fun BlockCard(
             // handler owns all of them. Edge presses resize immediately; a body press
             // still arms movement with a long press. Movement before body arming remains
             // available to the surrounding timeline scroll and day pager.
-            .pointerInput(block.id, block.startMinute, block.endMinute, moveEnabled, resizeEnabled, slotHeight) {
-                var mode = DragMode.Move
-                var total = 0f
-                detectLongPressArmedDragGestures(
-                    onLongPress = {
-                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                    },
-                    onTap = { currentTap() },
-                    gestureEnabled = { down ->
-                        when (if (grooves) dragModeForPress(down.y) else DragMode.Move) {
-                            DragMode.Move -> moveEnabled
-                            DragMode.ResizeStart, DragMode.ResizeEnd -> resizeEnabled
-                        }
-                    },
-                    armImmediately = { down ->
-                        resizeEnabled && grooves && dragModeForPress(down.y) != DragMode.Move
-                    },
-                    onDragStart = { down ->
-                        // The drawn groove is only 8dp, so the grab zone is given a
-                        // little more reach than the paint — but never more than a third
-                        // of the card, or a one-slot block would have no move surface.
-                        mode = if (grooves) dragModeForPress(down.y) else DragMode.Move
-                        total = 0f
-                        resolvedDrag = null
-                        if (mode == DragMode.Move) onDragPointer?.invoke(cardTopInRoot.floatValue + down.y)
-                    },
-                    onDrag = { change, moved ->
-                        total += moved.y
-                        if (mode == DragMode.Move) onDragPointer?.invoke(cardTopInRoot.floatValue + change.position.y)
-                        resolvedDrag = currentDrag(mode, total)
-                    },
-                    onDragEnd = {
-                        onDragPointer?.invoke(null)
-                        onDragEnd(resolvedDrag)
-                        resolvedDrag = null
-                    },
-                    onDragCancel = {
-                        onDragPointer?.invoke(null)
-                        onDragCancel()
-                        resolvedDrag = null
-                    },
-                )
+            .pointerInput(block.id, block.startMinute, block.endMinute, editable, startEdge, endEdge, slotHeight) {
+                var dragging = false
+                fun report(event: BlockDragEvent) = currentDrag?.invoke(event)
+                try {
+                    detectLongPressArmedDragGestures(
+                        onLongPress = {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        },
+                        onTap = { currentTap() },
+                        gestureEnabled = { editable },
+                        armImmediately = { down -> dragModeForPress(down.y, startEdge, endEdge) != DragMode.Move },
+                        onDragStart = { down ->
+                            dragging = true
+                            report(BlockDragEvent.Start(block.id, dragModeForPress(down.y, startEdge, endEdge), cardTopInRoot.floatValue + down.y))
+                        },
+                        onDrag = { change, _ -> report(BlockDragEvent.Move(cardTopInRoot.floatValue + change.position.y)) },
+                        onDragEnd = {
+                            dragging = false
+                            report(BlockDragEvent.End)
+                        },
+                        onDragCancel = {
+                            dragging = false
+                            report(BlockDragEvent.Cancel)
+                        },
+                    )
+                } finally {
+                    // A recomposition can restart this handler mid-drag; the column must not keep holding the block.
+                    if (dragging) report(BlockDragEvent.Cancel)
+                }
             },
     ) {
-        val laneColor = if (block.lane == Lane.Planned) colors.planned else colors.actual
-        // The lane-colored edge says which lane a block belongs to at any size and in either theme.
-        Box(Modifier.width(3.dp).fillMaxHeight().background(laneColor))
-        Column(modifier = Modifier.fillMaxSize()) {
-            if (grooves) Groove()
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .padding(start = 9.dp, end = 6.dp, top = if (grooves) 0.dp else 3.dp),
-                verticalArrangement = if (innerHeight < 30.dp) Arrangement.Center else Arrangement.Top,
-            ) {
-                if (innerHeight >= 22.dp) Row(verticalAlignment = Alignment.Top) {
-                    Text(
-                        text = buildString {
-                            append(block.primaryIdentity())
-                            block.task?.let { append(if (it.status == com.timebox.android.data.TaskStatus.Completed) " · Task ✓" else " · Task ○") }
-                        },
-                        style = if (selected) TimeboxTheme.type.blockTitleSelected else TimeboxTheme.type.blockTitle,
-                        color = colors.on,
-                        maxLines = blockTitleLines(innerHeight.value),
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f).padding(end = 6.dp),
-                    )
-                    Text(
-                        durationShort(durationMinutes),
-                        style = TimeboxTheme.type.bodySmall.copy(fontSize = 11.sp, lineHeight = 15.sp),
-                        color = laneColor,
-                        maxLines = 1,
-                        modifier = Modifier.clearAndSetSemantics {},
-                    )
-                }
-                val secondary = when {
-                    invalid -> NO_NEARBY_BLOCK_SPACE
-                    dragging -> "${hhmm(previewStartMinute)} – ${hhmm(previewEndMinute)}"
-                    else -> block.secondaryIdentity()
-                }
-                if (secondary != null && innerHeight >= 36.dp) {
-                    Text(
-                        text = secondary,
-                        style = TimeboxTheme.type.bodySmall.copy(fontSize = 11.sp, lineHeight = 15.sp),
-                        color = colors.onVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                val note = block.note
-                if (!note.isNullOrBlank() && innerHeight >= 52.dp) {
-                    Text(
-                        text = "“$note”",
-                        style = TimeboxTheme.type.bodySmall.copy(fontSize = 11.sp, lineHeight = 15.sp),
-                        color = colors.onVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-            if (grooves) Groove()
-        }
+        BlockFace(
+            block = block,
+            height = height,
+            startGroove = startEdge,
+            endGroove = endEdge,
+            selected = selected,
+            durationMinutes = durationMinutes,
+            secondary = clockLabel?.range ?: continuation?.range ?: block.secondaryIdentity(),
+            clockChange = clockLabel?.change,
+            showDetails = showDetails,
+        )
     }
+}
+
+/** A block's paint inside its card: the lane edge, grooves on real edges, then its title, duration, one secondary line and its note. */
+@Composable
+internal fun BlockFace(
+    block: TimeBlock,
+    height: Dp,
+    startGroove: Boolean,
+    endGroove: Boolean,
+    selected: Boolean,
+    durationMinutes: Int?,
+    clockChange: String?,
+    secondary: String?,
+    showDetails: Boolean = true,
+) {
+    val colors = TimeboxTheme.colors
+    val innerHeight = height - TimeboxDimens.grooveHeight * ((if (startGroove) 1 else 0) + (if (endGroove) 1 else 0))
+    val laneColor = if (block.lane == Lane.Planned) colors.planned else colors.actual
+    // The lane-colored edge says which lane a block belongs to at any size and in either theme.
+    Box(Modifier.width(3.dp).fillMaxHeight().background(laneColor))
+    Column(modifier = Modifier.fillMaxSize()) {
+        if (startGroove) Groove()
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .padding(start = 9.dp, end = 6.dp, top = if (startGroove) 0.dp else 3.dp),
+            verticalArrangement = if (innerHeight < 30.dp) Arrangement.Center else Arrangement.Top,
+        ) details@{
+            if (!showDetails) return@details
+            if (innerHeight >= 22.dp) Row(verticalAlignment = Alignment.Top) {
+                Text(
+                    text = buildString {
+                        append(block.primaryIdentity())
+                        block.task?.let { append(if (it.status == com.timebox.android.data.TaskStatus.Completed) " · Task ✓" else " · Task ○") }
+                    },
+                    style = if (selected) TimeboxTheme.type.blockTitleSelected else TimeboxTheme.type.blockTitle,
+                    color = colors.on,
+                    maxLines = blockTitleLines(innerHeight.value),
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f).padding(end = 6.dp),
+                )
+                if (durationMinutes != null) Text(
+                    durationShort(durationMinutes),
+                    style = TimeboxTheme.type.bodySmall.copy(fontSize = 11.sp, lineHeight = 15.sp),
+                    color = laneColor,
+                    maxLines = 1,
+                    modifier = Modifier.clearAndSetSemantics {},
+                )
+            }
+            if (clockChange != null && innerHeight >= 36.dp) {
+                Text(clockChange, style = TimeboxTheme.type.bodySmall.copy(fontSize = 11.sp, lineHeight = 15.sp), color = laneColor)
+            }
+            if (secondary != null && innerHeight >= (if (clockChange == null) 36.dp else 52.dp)) {
+                Text(
+                    text = secondary,
+                    style = TimeboxTheme.type.bodySmall.copy(fontSize = 11.sp, lineHeight = 15.sp),
+                    color = colors.onVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            val note = block.note
+            if (!note.isNullOrBlank() && innerHeight >= 52.dp) {
+                Text(
+                    text = "“$note”",
+                    style = TimeboxTheme.type.bodySmall.copy(fontSize = 11.sp, lineHeight = 15.sp),
+                    color = colors.onVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        if (endGroove) Groove()
+    }
+}
+
+/** A card that meets midnight is square where it meets it, so the two dates' cards read as one block. */
+private fun blockShape(continuation: MidnightContinuation): androidx.compose.ui.graphics.Shape = with(TimeboxShapes.block) {
+    val flat = androidx.compose.foundation.shape.CornerSize(0)
+    copy(
+        topStart = if (continuation.fromPrevious) flat else topStart,
+        topEnd = if (continuation.fromPrevious) flat else topEnd,
+        bottomEnd = if (continuation.intoNext) flat else bottomEnd,
+        bottomStart = if (continuation.intoNext) flat else bottomStart,
+    )
 }
 
 /** A block's fill: its lane's tint, stronger while selected or dragged, and solid when too short for text. */

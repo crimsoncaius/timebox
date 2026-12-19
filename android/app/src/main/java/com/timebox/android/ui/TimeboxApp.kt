@@ -385,9 +385,9 @@ fun TimeboxApp(
             route == AppRoutes.DayPattern &&
             routeBlockId != null &&
             dayState.day?.date == routeDate &&
-            dayState.selectedBlockId != routeBlockId
+            dayState.selected?.id != routeBlockId
         ) {
-            dayViewModel.selectBlock(routeBlockId)
+            dayViewModel.selectBlock(com.timebox.android.ui.day.BlockRef(dayState.date, routeBlockId))
         }
     }
     LaunchedEffect(typesState.message) {

@@ -1,28 +1,14 @@
 package com.timebox.android.ui.day
 
 
-import com.timebox.android.ui.components.LocalNavigationDockInset
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.core.animate
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.foundation.ScrollState
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.scrollBy
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -30,23 +16,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.boundsInRoot
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -55,15 +31,12 @@ import com.timebox.android.data.Lane
 import com.timebox.android.data.TaskType
 import com.timebox.android.ui.components.ErrorState
 import com.timebox.android.ui.components.EmptyStateCard
-import com.timebox.android.ui.components.Kicker
 import com.timebox.android.ui.components.LoadingState
 import com.timebox.android.ui.planning.PlanningDraftPlacement
 import com.timebox.android.ui.planning.PlanningEditResult
 import com.timebox.android.ui.theme.TimeboxDimens
 import com.timebox.android.ui.theme.TimeboxTheme
 import kotlinx.coroutines.launch
-import com.timebox.android.ui.components.TransientFeedback
-import kotlinx.coroutines.delay
 import java.time.LocalDate
 import kotlin.math.roundToInt
 
@@ -71,10 +44,11 @@ import kotlin.math.roundToInt
 fun DayScreen(
     state: DayUiState,
     onDateSettled: (LocalDate) -> Unit,
+    onReadingDateChange: (LocalDate) -> Unit = {},
     onRetry: (LocalDate) -> Unit,
-    onTapSlot: (Lane, Int) -> Unit,
-    onSelectBlock: (Int) -> Unit,
-    onCommitMove: (Int, Int, Int) -> Unit,
+    onTapSlot: (LocalDate, Lane, Int) -> Unit,
+    onSelectBlock: (BlockRef) -> Unit,
+    onCommitMove: (BlockRef, ColumnSpan) -> Unit,
     onDismissSheet: () -> Unit,
     onChooseType: (TaskType) -> Unit,
     onTypeQueryChange: (String) -> Unit,
@@ -104,7 +78,7 @@ fun DayScreen(
     onRecordPlanned: () -> Unit = {},
     onCancelRecording: () -> Unit = {},
     onUndoRecording: () -> Unit = {},
-    onLogGap: (Int, Int) -> Unit = { _, _ -> },
+    onLogGap: (LocalDate, Int, Int) -> Unit = { _, _, _ -> },
 ) {
     val accountReview = com.timebox.android.BuildConfig.MULTI_USER
     val preferences = com.timebox.android.ui.rememberPlannerPreferences()
@@ -152,8 +126,6 @@ fun DayScreen(
         onUntrackedGaps = { setVisible(com.timebox.android.data.DayViewSection.UntrackedGaps, it) },
         onDismiss = { viewOpen = false },
     )
-    var displayedDate by remember(state.date) { mutableStateOf(state.date) }
-
     BackHandler(enabled = state.isPlanningMode) {
         if (!state.saving && !state.planning.saving) onCancelPlanningMode()
     }
@@ -182,7 +154,7 @@ fun DayScreen(
                         androidx.compose.material3.Text((if (activityState.snapshot?.current != null) "● Tracking" else "Tracking") + (if (trackingAttention != null) " !" else ""), color = TimeboxTheme.colors.actual)
                     }
                 },
-                selectedDate = displayedDate,
+                selectedDate = state.date,
                 today = state.today,
                 isPlanningMode = state.isPlanningMode,
                 planningActionEnabled = state.planningActionEnabled,
@@ -201,13 +173,13 @@ fun DayScreen(
                 Spacer(Modifier.height(8.dp))
                 com.timebox.android.ui.components.Hairline()
             }
+            if (!state.isPlanningMode) DayLaneHeader(state, onRetry)
             Box(Modifier.weight(1f)) {
                 if (state.isPlanningMode) {
                     PlanningDayPage(
                         state = state,
                         onRetry = onRetry,
-                        onSelectBlock = onSelectBlock,
-                        onCommitMove = onCommitMove,
+                        onSelectBlock = { onSelectBlock(BlockRef(state.date, it)) },
                         onPlanTask = onPlanTask,
                         onDropPlanningTask = onDropPlanningTask,
                         onUpdatePlanningDraft = onUpdatePlanningDraft,
@@ -216,16 +188,15 @@ fun DayScreen(
                         onRetryReadyTasks = onRetryReadyTasks,
                     )
                 } else {
-                    InteractiveDayPager(
+                    DayColumn(
                         state = state,
-                        onDateSettled = onDateSettled,
-                        onDisplayedDateChange = { displayedDate = it },
+                        landing = arrivalLanding ?: landingTarget,
+                        onReadingDateChange = onReadingDateChange,
                         onRetry = onRetry,
                         onTapSlot = onTapSlot,
                         onSelectBlock = onSelectBlock,
                         onCommitMove = onCommitMove,
                         onLogGap = if (visibility.untrackedGaps) onLogGap else null,
-                        landingTarget = arrivalLanding ?: landingTarget,
                     )
                 }
             }
@@ -254,12 +225,12 @@ fun DayScreen(
             onOpenGoogleSettings = onOpenGoogleSettings,
             onGoogleMoveChanged = onGoogleMoveChanged,
             onRecordPlanned = onRecordPlanned,
-            onOpenActual = onSelectBlock,
+            onOpenActual = { onSelectBlock(BlockRef(state.sheetDate, it)) },
             onUndoRecording = onUndoRecording,
         )
     }
     state.recordingPreview?.let { (planId, preview) ->
-        RecordingPreview(preview, state.day?.timezone ?: "UTC", state.saving, onRecordPlanned, onCancelRecording, state.recordingError, state.day?.blocks?.find { it.id == planId && it.lane == Lane.Planned })
+        RecordingPreview(preview, state.sheetDay?.timezone ?: "UTC", state.saving, onRecordPlanned, onCancelRecording, state.recordingError, state.sheetDay?.blocks?.find { it.id == planId && it.lane == Lane.Planned })
     }
 }
 
@@ -268,7 +239,6 @@ private fun PlanningDayPage(
     state: DayUiState,
     onRetry: (LocalDate) -> Unit,
     onSelectBlock: (Int) -> Unit,
-    onCommitMove: (Int, Int, Int) -> Unit,
     onPlanTask: (Int, Int) -> Unit,
     onDropPlanningTask: ((PlanningDraftPlacement) -> PlanningEditResult)?,
     onUpdatePlanningDraft: (Int, Int, Int) -> Unit,
@@ -299,7 +269,6 @@ private fun PlanningDayPage(
                 state = state,
                 day = day,
                 onSelectBlock = onSelectBlock,
-                onCommitMove = onCommitMove,
                 onPlanTask = onPlanTask,
                 onDropPlanningTask = onDropPlanningTask,
                 onUpdatePlanningDraft = onUpdatePlanningDraft,
@@ -315,262 +284,6 @@ private fun PlanningDayPage(
 /** A lane header with its total, e.g. "Planned 8h 15m"; the total is left off when it is zero. */
 internal fun laneHeader(label: String, minutes: Int): String =
     if (minutes > 0) "$label ${com.timebox.android.ui.durationShort(minutes)}" else label
-
-/** How far sideways a drag must travel before it counts as changing the day. */
-private val DAY_SWIPE_THRESHOLD = 55.dp
-private val SAVED_BLOCK_DRAG_EDGE_ZONE = 48.dp
-private const val SAVED_BLOCK_DRAG_SCROLL_STEP_PX = 18f
-private const val SAVED_BLOCK_DRAG_SCROLL_FRAME_MILLIS = 16L
-
-/**
- * A clipped three-page track. The track follows the finger directly, then settles to
- * the adjacent page or returns home. A committed target is exposed immediately for
- * the header; durable navigation still waits for the animation to finish.
- */
-@Composable
-private fun InteractiveDayPager(
-    state: DayUiState,
-    onDateSettled: (LocalDate) -> Unit,
-    onDisplayedDateChange: (LocalDate) -> Unit,
-    onRetry: (LocalDate) -> Unit,
-    onTapSlot: (Lane, Int) -> Unit,
-    onSelectBlock: (Int) -> Unit,
-    onCommitMove: (Int, Int, Int) -> Unit,
-    onLogGap: ((Int, Int) -> Unit)?,
-    landingTarget: LandingTarget? = null,
-) {
-    var dragOffsetPx by remember { mutableFloatStateOf(0f) }
-    var settling by remember { mutableStateOf(false) }
-    val isSettling = rememberUpdatedState(settling)
-    val settleDate = rememberUpdatedState(onDateSettled)
-    val scope = rememberCoroutineScope()
-    // Only the visible page owns this state. Offscreen pages mirror its position
-    // using independent states, so their measurements cannot clamp the visible page.
-    val timelineScroll = rememberScrollState()
-    val density = LocalDensity.current
-
-    BoxWithConstraints(Modifier.fillMaxSize().clipToBounds().testTag("day-pager")) {
-        val pageWidthPx = constraints.maxWidth.toFloat()
-        val thresholdPx = with(density) { DAY_SWIPE_THRESHOLD.toPx() }
-
-        fun settle(dayDelta: Long?) {
-            if (settling || pageWidthPx <= 0f) return
-            val baseDate = state.date
-            val targetDate = dayDelta?.let(baseDate::plusDays) ?: baseDate
-            settling = true
-            onDisplayedDateChange(targetDate)
-            scope.launch {
-                val target = dayDelta?.let { -it * pageWidthPx } ?: 0f
-                // The finger already covered most of a long swipe. Only
-                // animate the remaining fraction of a page after release.
-                val remaining = kotlin.math.abs(target - dragOffsetPx) / pageWidthPx
-                animate(
-                    initialValue = dragOffsetPx,
-                    targetValue = target,
-                    animationSpec = tween((65 * remaining).toInt().coerceIn(16, 65), easing = LinearOutSlowInEasing),
-                ) { value, _ ->
-                    dragOffsetPx = value
-                }
-                if (dayDelta != null) settleDate.value(targetDate)
-                dragOffsetPx = 0f
-                settling = false
-            }
-        }
-
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                // This remains outside the vertical scroll and block handlers. Compose's
-                // gesture arbitration therefore preserves their existing priority.
-                .pointerInput(state.date, pageWidthPx) {
-                    detectHorizontalDragGestures(
-                        onDragStart = {
-                            if (!isSettling.value) dragOffsetPx = 0f
-                        },
-                        onDragCancel = { settle(null) },
-                        onDragEnd = {
-                            settle(committedDayDelta(dragOffsetPx, thresholdPx))
-                        },
-                        onHorizontalDrag = { change, amount ->
-                            if (!isSettling.value) {
-                                change.consume()
-                                dragOffsetPx = (dragOffsetPx + amount)
-                                    .coerceIn(-pageWidthPx, pageWidthPx)
-                            }
-                        },
-                    )
-                },
-        ) {
-            (-1..1).forEach { pagePosition ->
-                val date: LocalDate = state.date.plusDays(pagePosition.toLong())
-                val interactive = pagePosition == 0 && !settling
-                key(date) {
-                    val previewScroll = rememberScrollState(timelineScroll.value)
-                    androidx.compose.runtime.LaunchedEffect(pagePosition, timelineScroll.value, previewScroll.maxValue) {
-                        if (pagePosition != 0) previewScroll.scrollTo(timelineScroll.value)
-                    }
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .offset {
-                                IntOffset(
-                                    x = (pagePosition * pageWidthPx + dragOffsetPx).roundToInt(),
-                                    y = 0,
-                                )
-                            },
-                    ) {
-                        DayPage(
-                            date = date,
-                            page = state.page(date),
-                            scrollState = if (pagePosition == 0) timelineScroll else previewScroll,
-                            active = pagePosition == 0,
-                            autoScrollToNow = pagePosition == 0 && !state.skipScrollToNow,
-                            scrollToNowRequest = state.scrollToNowRequest,
-                            landing = landingTarget?.takeIf { pagePosition == 0 && it.date == date },
-                            selectedBlockId = if (interactive) state.selectedBlockId else null,
-                            draft = if (interactive) state.draft else null,
-                            onRetry = { onRetry(date) },
-                            onTapSlot = if (interactive) onTapSlot else ({ _, _ -> }),
-                            onSelectBlock = if (interactive) onSelectBlock else ({ }),
-                            onCommitMove = if (interactive) onCommitMove else ({ _, _, _ -> }),
-                            onLogGap = if (interactive) onLogGap else null,
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-/** The date change represented by a released drag, or null when it should snap back. */
-internal fun committedDayDelta(dragPx: Float, thresholdPx: Float): Long? = when {
-    dragPx < -thresholdPx -> 1L
-    dragPx > thresholdPx -> -1L
-    else -> null
-}
-
-@Composable
-private fun DayPage(
-    date: LocalDate,
-    page: DayPageState,
-    scrollState: ScrollState,
-    active: Boolean,
-    autoScrollToNow: Boolean,
-    scrollToNowRequest: Int,
-    landing: LandingTarget?,
-    selectedBlockId: Int?,
-    draft: Draft?,
-    onRetry: () -> Unit,
-    onTapSlot: (Lane, Int) -> Unit,
-    onSelectBlock: (Int) -> Unit,
-    onCommitMove: (Int, Int, Int) -> Unit,
-    onLogGap: ((Int, Int) -> Unit)? = null,
-) {
-    val colors = TimeboxTheme.colors
-    var viewportHeightPx by remember(date) { mutableIntStateOf(0) }
-    var viewportBounds by remember(date) { mutableStateOf(Rect.Zero) }
-    var savedBlockDragPointerY by remember(date) { mutableStateOf<Float?>(null) }
-    var placementFailure by remember(date) { mutableStateOf<String?>(null) }
-    androidx.compose.runtime.LaunchedEffect(placementFailure) {
-        if (placementFailure != null) { delay(4_000); placementFailure = null }
-    }
-    Column(Modifier.fillMaxSize().then(
-        if (active && page.day != null) Modifier.testTag("loaded-day-$date") else Modifier
-    )) {
-        val day = page.day
-        // A Day that never loaded draws no lanes, so it cannot pass for an empty one.
-        if (day != null) Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = TimeboxDimens.screenPadding)
-                .padding(vertical = 16.dp)
-                .testTag("day-lane-headers"),
-            horizontalArrangement = Arrangement.spacedBy(TimeboxDimens.laneGap),
-        ) {
-            Spacer(Modifier.width(TimeboxDimens.gutterWidth))
-            Kicker(laneHeader("Planned", day.lane(Lane.Planned).sumOf { it.endMinute - it.startMinute }), colors.planned, Modifier.weight(1f))
-            Kicker(laneHeader("Actual", day.actualBlocks.sumOf { it.durationMinutes }), colors.actual, Modifier.weight(1f))
-        }
-
-        if (day != null && page.problem != null) StaleDayStatus(page.problem, onRetry)
-        when {
-            page.loading && day == null -> LoadingState(Modifier.weight(1f))
-            day == null && (page.problem != null || page.error != null) -> DayCouldNotLoad(
-                date = date,
-                problem = page.problem ?: LoadProblem.Other,
-                onRetry = onRetry,
-                modifier = Modifier.weight(1f),
-            )
-            day != null -> Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .onSizeChanged { viewportHeightPx = it.height }
-                    .onGloballyPositioned { viewportBounds = it.boundsInRoot() }
-                    .timelinePinch(scrollState, active = active)
-                    .verticalScroll(scrollState)
-                    .padding(horizontal = TimeboxDimens.screenPadding)
-                    .padding(bottom = LocalNavigationDockInset.current),
-            ) {
-                val elapsedDay = day.actualBlocks.any { it.dayLengthMinutes != 1440 }
-                Column {
-                if (elapsedDay) ReportingDayActuals(day, onSelectBlock)
-                val layout = LocalArrivalLayout.current
-                DayTimeline(
-                    modifier = if (active && layout != null) Modifier.onGloballyPositioned(layout::measure) else Modifier,
-                    day = if (elapsedDay) day.copy(blocks = day.blocks.filter { it.lane != com.timebox.android.data.Lane.Actual }) else day,
-                    selectedBlockId = selectedBlockId,
-                    draft = draft,
-                    onTapSlot = onTapSlot,
-                    onSelectBlock = onSelectBlock,
-                    onCommitMove = onCommitMove,
-                    onSavedPlannedBlockDragPointer = { savedBlockDragPointerY = it },
-                    onPlacementError = { placementFailure = it },
-                    onLogGap = onLogGap,
-                )
-                }
-                SavedPlannedBlockDragEdgeScroll(
-                    pointerY = savedBlockDragPointerY,
-                    viewportBounds = viewportBounds,
-                    scrollState = scrollState,
-                )
-                AutoScrollTimelineToNowOnce(
-                    day = day,
-                    enabled = autoScrollToNow,
-                    scrollState = scrollState,
-                    viewportHeightPx = viewportHeightPx,
-                    scrollToNowRequest = scrollToNowRequest,
-                    landing = landing,
-                )
-            }
-        }
-        placementFailure?.let { message ->
-            TransientFeedback(message, Modifier.padding(8.dp), isError = true)
-        }
-    }
-}
-
-/** Keeps the ordinary Day timeline moving while a saved Planned Block is held at an edge. */
-@Composable
-private fun SavedPlannedBlockDragEdgeScroll(
-    pointerY: Float?,
-    viewportBounds: Rect,
-    scrollState: ScrollState,
-) {
-    val edgeZonePx = with(LocalDensity.current) { SAVED_BLOCK_DRAG_EDGE_ZONE.toPx() }
-    val latestPointerY by rememberUpdatedState(pointerY)
-    androidx.compose.runtime.LaunchedEffect(pointerY != null, viewportBounds, scrollState.maxValue) {
-        while (latestPointerY != null) {
-            val pointer = latestPointerY ?: break
-            val delta = when {
-                pointer < viewportBounds.top + edgeZonePx -> -SAVED_BLOCK_DRAG_SCROLL_STEP_PX
-                pointer > viewportBounds.bottom - edgeZonePx -> SAVED_BLOCK_DRAG_SCROLL_STEP_PX
-                else -> 0f
-            }
-            if (delta != 0f) scrollState.scrollBy(delta)
-            delay(SAVED_BLOCK_DRAG_SCROLL_FRAME_MILLIS)
-        }
-    }
-}
 
 /** A finished block Day was opened on, placed where the Now Line would be. */
 internal data class LandingTarget(val key: String, val date: LocalDate, val minute: Int, val draft: Boolean = false)

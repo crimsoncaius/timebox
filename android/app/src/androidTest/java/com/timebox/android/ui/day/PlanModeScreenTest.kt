@@ -76,7 +76,6 @@ class PlanModeScreenTest {
             TimeboxTheme(darkTheme = false) {
                 PlanningWorkspace(state = state, day = day,
                     onSelectBlock = { error("Placement must take priority over opening the card") },
-                    onCommitMove = { _, _, _ -> },
                     onPlanTask = { id, minute -> requestedMinute = minute; session.place(id, day, minute); state = state.copy(planning = session.state.value) },
                     onUpdatePlanningDraft = { _, _, _ -> }, onReturnPlanningDraft = {},
                     onArmAccessibleTask = {}, onRetryReadyTasks = {}, modifier = Modifier.height(400.dp))
@@ -113,7 +112,7 @@ class PlanModeScreenTest {
             TimeboxTheme(darkTheme = false) {
                 PlanningWorkspace(
                     state = state, day = day,
-                    onSelectBlock = {}, onCommitMove = { _, _, _ -> },
+                    onSelectBlock = {},
                     onPlanTask = { _, _ -> error("Pending Task cannot be planned") },
                     onUpdatePlanningDraft = { _, _, _ -> }, onReturnPlanningDraft = {},
                     onArmAccessibleTask = { error("Pending Task cannot be selected") },
@@ -140,7 +139,7 @@ class PlanModeScreenTest {
             TimeboxTheme(darkTheme = false) {
                 PlanningWorkspace(
                     state = state, day = day,
-                    onSelectBlock = {}, onCommitMove = { _, _, _ -> },
+                    onSelectBlock = {},
                     onPlanTask = { id, minute -> placement = id to minute },
                     onUpdatePlanningDraft = { _, _, _ -> }, onReturnPlanningDraft = {},
                     onArmAccessibleTask = {}, onRetryReadyTasks = {},
@@ -232,8 +231,8 @@ class PlanModeScreenTest {
             TimeboxTheme(darkTheme = false) {
                 DayScreen(
                     state = state,
-                    onDateSettled = {}, onRetry = {}, onTapSlot = { _, _ -> },
-                    onSelectBlock = {}, onCommitMove = { _, _, _ -> }, onDismissSheet = {},
+                    onDateSettled = {}, onRetry = {}, onTapSlot = { _, _, _ -> },
+                    onSelectBlock = {}, onCommitMove = { _, _ -> }, onDismissSheet = {},
                     onChooseType = {}, onTypeQueryChange = {}, onCreateType = {},
                     onNoteChange = {}, onDeleteSelected = {},
                     onConfirmSelectedTaskCompletion = {},
@@ -266,8 +265,8 @@ class PlanModeScreenTest {
             TimeboxTheme(darkTheme = false) {
                 DayScreen(
                     state = state,
-                    onDateSettled = {}, onRetry = {}, onTapSlot = { _, _ -> },
-                    onSelectBlock = {}, onCommitMove = { _, _, _ -> }, onDismissSheet = {},
+                    onDateSettled = {}, onRetry = {}, onTapSlot = { _, _, _ -> },
+                    onSelectBlock = {}, onCommitMove = { _, _ -> }, onDismissSheet = {},
                     onChooseType = {}, onTypeQueryChange = {}, onCreateType = {},
                     onNoteChange = {}, onDeleteSelected = {},
                     onConfirmSelectedTaskCompletion = {},
@@ -306,8 +305,8 @@ class PlanModeScreenTest {
             TimeboxTheme(darkTheme = false) {
                 DayScreen(
                     state = state,
-                    onDateSettled = {}, onRetry = {}, onTapSlot = { _, _ -> },
-                    onSelectBlock = {}, onCommitMove = { _, _, _ -> }, onDismissSheet = {},
+                    onDateSettled = {}, onRetry = {}, onTapSlot = { _, _, _ -> },
+                    onSelectBlock = {}, onCommitMove = { _, _ -> }, onDismissSheet = {},
                     onChooseType = {}, onTypeQueryChange = {}, onCreateType = {},
                     onNoteChange = {}, onDeleteSelected = {},
                     onConfirmSelectedTaskCompletion = {},
@@ -345,8 +344,8 @@ class PlanModeScreenTest {
                 CompositionLocalProvider(LocalHapticFeedback provides haptics) {
                     DayScreen(
                         state = state,
-                        onDateSettled = {}, onRetry = {}, onTapSlot = { _, _ -> },
-                        onSelectBlock = {}, onCommitMove = { _, _, _ -> }, onDismissSheet = {},
+                        onDateSettled = {}, onRetry = {}, onTapSlot = { _, _, _ -> },
+                        onSelectBlock = {}, onCommitMove = { _, _ -> }, onDismissSheet = {},
                         onChooseType = {}, onTypeQueryChange = {}, onCreateType = {},
                         onNoteChange = {}, onDeleteSelected = {},
                         onConfirmSelectedTaskCompletion = {},
@@ -470,8 +469,8 @@ class PlanModeScreenTest {
             TimeboxTheme(darkTheme = false) {
                 DayScreen(
                     state = state,
-                    onDateSettled = {}, onRetry = {}, onTapSlot = { _, _ -> },
-                    onSelectBlock = {}, onCommitMove = { _, _, _ -> }, onDismissSheet = {},
+                    onDateSettled = {}, onRetry = {}, onTapSlot = { _, _, _ -> },
+                    onSelectBlock = {}, onCommitMove = { _, _ -> }, onDismissSheet = {},
                     onChooseType = {}, onTypeQueryChange = {}, onCreateType = {},
                     onNoteChange = {}, onDeleteSelected = {},
                     onConfirmSelectedTaskCompletion = {},
@@ -559,7 +558,7 @@ class PlanModeScreenTest {
             TimeboxTheme(darkTheme = false) {
                 PlanningWorkspace(
                     state = state, day = day,
-                    onSelectBlock = {}, onCommitMove = { _, _, _ -> }, onPlanTask = { _, _ -> },
+                    onSelectBlock = {}, onPlanTask = { _, _ -> },
                     onUpdatePlanningDraft = { _, _, _ -> }, onReturnPlanningDraft = {},
                     onArmAccessibleTask = {}, onRetryReadyTasks = {}, modifier = Modifier.height(400.dp),
                 )
@@ -600,7 +599,7 @@ class PlanModeScreenTest {
             TimeboxTheme(darkTheme = false) {
                 PlanningWorkspace(
                     state = state, day = day,
-                    onSelectBlock = {}, onCommitMove = { _, _, _ -> }, onPlanTask = { _, _ -> error("Use drag validation") },
+                    onSelectBlock = {}, onPlanTask = { _, _ -> error("Use drag validation") },
                     onDropPlanningTask = { session.drop(it.taskId, latestDay, it.startMinute, it.endMinute) },
                     onUpdatePlanningDraft = { _, _, _ -> }, onReturnPlanningDraft = {},
                     onArmAccessibleTask = {}, onRetryReadyTasks = {}, modifier = Modifier.height(400.dp),
@@ -678,8 +677,8 @@ class PlanModeScreenTest {
                 CompositionLocalProvider(LocalHapticFeedback provides haptics) {
                     DayScreen(
                         state = state,
-                        onDateSettled = {}, onRetry = {}, onTapSlot = { _, _ -> },
-                        onSelectBlock = {}, onCommitMove = { _, _, _ -> moved = true }, onDismissSheet = {},
+                        onDateSettled = {}, onRetry = {}, onTapSlot = { _, _, _ -> },
+                        onSelectBlock = {}, onCommitMove = { _, _ -> moved = true }, onDismissSheet = {},
                         onChooseType = {}, onTypeQueryChange = {}, onCreateType = {},
                         onNoteChange = {}, onDeleteSelected = {},
                         onConfirmSelectedTaskCompletion = {},
@@ -844,8 +843,8 @@ class PlanModeScreenTest {
                 CompositionLocalProvider(LocalHapticFeedback provides haptics) {
                     DayScreen(
                         state = state,
-                        onDateSettled = {}, onRetry = {}, onTapSlot = { _, _ -> },
-                        onSelectBlock = {}, onCommitMove = { _, _, _ -> }, onDismissSheet = {},
+                        onDateSettled = {}, onRetry = {}, onTapSlot = { _, _, _ -> },
+                        onSelectBlock = {}, onCommitMove = { _, _ -> }, onDismissSheet = {},
                         onChooseType = {}, onTypeQueryChange = {}, onCreateType = {},
                         onNoteChange = {}, onDeleteSelected = {},
                         onConfirmSelectedTaskCompletion = {},
@@ -924,8 +923,8 @@ class PlanModeScreenTest {
                 CompositionLocalProvider(LocalHapticFeedback provides haptics) {
                     DayScreen(
                         state = state,
-                        onDateSettled = {}, onRetry = {}, onTapSlot = { _, _ -> },
-                        onSelectBlock = {}, onCommitMove = { _, _, _ -> }, onDismissSheet = {},
+                        onDateSettled = {}, onRetry = {}, onTapSlot = { _, _, _ -> },
+                        onSelectBlock = {}, onCommitMove = { _, _ -> }, onDismissSheet = {},
                         onChooseType = {}, onTypeQueryChange = {}, onCreateType = {},
                         onNoteChange = {}, onDeleteSelected = {},
                         onConfirmSelectedTaskCompletion = {}, onReopenSelectedTask = {},

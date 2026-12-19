@@ -6,9 +6,7 @@ import com.timebox.android.data.TimeBlock
 import com.timebox.android.ui.battleplan.task
 import com.timebox.android.ui.planning.PlanningDraftPlacement
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.LocalDate
 
@@ -17,21 +15,17 @@ class PlanningDragPlacementTest {
     fun `Actual placement uses only Actual obstacles and accepts short records`() {
         val day = day(block(1, 600, 630).copy(lane = Lane.Actual), block(2, 630, 1200))
             .let { it.copy(today = it.date.plusDays(1)) }
-        assertEquals(630, nearestSavedBlockDragStart(day, -1, 600, 30, Lane.Actual))
-        assertEquals(630, nearestSavedBlockDragStart(day, -1, 629, 1, Lane.Actual))
-        assertEquals(630, nearestSavedBlockDragStart(day, -1, 580, 90, Lane.Actual))
-        assertEquals(0 to 600, blockResizeBounds(day, 540, 570, lane = Lane.Actual))
-        assertFalse(savedBlockRangeAvailable(day, -1, 610, 640, Lane.Actual))
-        assertTrue(savedBlockRangeAvailable(day, -1, 630, 631, Lane.Actual))
+        assertEquals(630, nearestActualStart(day, 600, 30))
+        assertEquals(630, nearestActualStart(day, 629, 1))
+        assertEquals(630, nearestActualStart(day, 580, 90))
     }
 
     @Test
     fun `Actual placement never extends beyond the server clock or into future days`() {
         val day = day().copy(elapsedRealtime = { 0L }, serverNowMinute = 615, capturedAtElapsedMillis = 0L)
-        assertEquals(585, nearestSavedBlockDragStart(day, -1, 600, 30, Lane.Actual))
-        assertEquals(585, nearestSavedBlockDragStart(day, -1, 630, 30, Lane.Actual))
-        assertFalse(savedBlockRangeAvailable(day, -1, 600, 630, Lane.Actual))
-        assertNull(nearestSavedBlockDragStart(day.copy(today = day.date.minusDays(1)), -1, 600, 30, Lane.Actual))
+        assertEquals(585, nearestActualStart(day, 600, 30))
+        assertEquals(585, nearestActualStart(day, 630, 30))
+        assertNull(nearestActualStart(day.copy(today = day.date.minusDays(1)), 600, 30))
     }
 
     @Test
@@ -84,22 +78,10 @@ class PlanningDragPlacementTest {
     }
 
     @Test
-    fun `saved Planned Block movement excludes itself and resolves around other Planned Blocks`() {
-        val day = day(block(7, 540, 600), block(8, 600, 660))
-
-        assertEquals(540, nearestSavedBlockDragStart(day, 7, 540, 60))
-        assertEquals(660, nearestSavedBlockDragStart(day, 7, 600, 60))
-        assertTrue(savedBlockRangeAvailable(day, 7, 540, 600))
-        assertFalse(savedBlockRangeAvailable(day, 7, 600, 660))
-    }
-
-    @Test
     fun `placements farther than thirty minutes remain available`() {
         val occupied = day(block(1, 480, 630))
         assertEquals(630, nearestPlanningDragStart(occupied, emptyList(), null, 600, 30))
         assertEquals(630, nearestPlanningDragStart(occupied, emptyList(), null, 599, 30))
-        assertEquals(630, nearestSavedBlockDragStart(occupied, 99, 600, 60))
-        assertEquals(630, nearestSavedBlockDragStart(occupied, 99, 599, 60))
     }
 
     private fun day(vararg blocks: TimeBlock) = Day(

@@ -61,7 +61,7 @@ class AmbientPageTest {
             today = date, serverNowMinute = 900, elapsedRealtime = { 0L })
         val state = DayUiState(date = date, pages = mapOf(date to DayPageState(day)),
             planning = PlanningSessionState(selectedTaskId = 7))
-        fun selected(id: Int) = state.copy(selectedBlockId = id).assistantContext().selected_ids
+        fun selected(id: Int) = state.copy(selected = com.timebox.android.ui.day.BlockRef(date, id)).assistantContext().selected_ids
         assertEquals(listOf("7", "planned_block:7"), selected(7))
         assertEquals(listOf("7", "actual_block:7"), selected(-3))
         assertEquals(listOf("7"), selected(-4))

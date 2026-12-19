@@ -40,12 +40,12 @@ class DayRedesignLogicTest {
 
     @Test
     fun shortGapsUseTheEntireRangeAndLongGapsStartNearTheTap() {
-        assertEquals(Draft(Lane.Actual, 500, 520), UntrackedGap(500, 520).draftAt(15f))
-        assertEquals(Draft(Lane.Actual, 540, 570), UntrackedGap(540, 570).draftAt(28f))
-        assertEquals(Draft(Lane.Actual, 610, 631), UntrackedGap(600, 631).draftAt(10f))
+        assertEquals(UntrackedGap(500, 520), UntrackedGap(500, 520).draftAt(15f))
+        assertEquals(UntrackedGap(540, 570), UntrackedGap(540, 570).draftAt(28f))
+        assertEquals(UntrackedGap(610, 631), UntrackedGap(600, 631).draftAt(10f))
         val gap = UntrackedGap(600, 860)
-        assertEquals(Draft(Lane.Actual, 720, 750), gap.draftAt(121f))
-        assertEquals(Draft(Lane.Actual, 855, 860), gap.draftAt(259f))
+        assertEquals(UntrackedGap(720, 750), gap.draftAt(121f))
+        assertEquals(UntrackedGap(855, 860), gap.draftAt(259f))
     }
 
     @Test

@@ -46,18 +46,18 @@ fun ActivityActualEditor(state: DayUiState, onDismiss: () -> Unit,
                          onOpenLinkedTask: (Int) -> Unit = {},
                          onOpenPlanned: (Int) -> Unit = {}) {
     val snapshot by repository.state.collectAsState()
-    val actual = snapshot.snapshot?.records?.find { it.id == state.selectedBlockId }
-    val openedRunning = remember(state.selectedBlockId) { actual != null && actual.endAt == null }
+    val actual = snapshot.snapshot?.records?.find { it.id == state.selected?.id }
+    val openedRunning = remember(state.selected) { actual != null && actual.endAt == null }
     if (openedRunning) {
         if (actual != null) RunningActualSheet(actual, repository, onDismiss, onOpenLinkedTask)
         else LaunchedEffect(Unit) { onDismiss() }
         return
     }
-    val zone = ZoneId.of(snapshot.snapshot?.reportingTimezone ?: state.day?.timezone ?: "UTC")
+    val zone = ZoneId.of(snapshot.snapshot?.reportingTimezone ?: state.sheetDay?.timezone ?: "UTC")
     val initialStart = actual?.let { ActivityTimeValue.from(parseActivityInstant(it.startAt), zone) }
-        ?: ActivityTimeValue(state.date.atStartOfDay().plusMinutes(state.sheetStart.toLong()).toString())
+        ?: ActivityTimeValue(state.sheetDate.atStartOfDay().plusMinutes(state.sheetStart.toLong()).toString())
     val initialEnd = actual?.endAt?.let { ActivityTimeValue.from(parseActivityInstant(it), zone) }
-        ?: ActivityTimeValue(state.date.atStartOfDay().plusMinutes(state.sheetEnd.toLong()).toString())
+        ?: ActivityTimeValue(state.sheetDate.atStartOfDay().plusMinutes(state.sheetEnd.toLong()).toString())
     var start by remember { mutableStateOf(initialStart) }; var end by remember { mutableStateOf(initialEnd) }
     var name by remember { mutableStateOf(actual?.name.orEmpty()) }; var note by remember { mutableStateOf(actual?.note.orEmpty()) }
     var pendingPath by remember { mutableStateOf<String?>(null) }
@@ -140,12 +140,12 @@ fun ActivityActualEditor(state: DayUiState, onDismiss: () -> Unit,
     val clock = DateTimeFormatter.ofPattern("HH:mm")
     val dateTime = DateTimeFormatter.ofPattern("d MMM HH:mm")
     val format = if (localStart.toLocalDate() == localEnd.toLocalDate()) clock else dateTime
-    val range = "${format.format(localStart)} – ${format.format(localEnd)}"
+    val range = "${format.format(localStart)}${localStart.occurrenceMark()} – ${format.format(localEnd)}${localEnd.occurrenceMark()}"
     val changed = runCatching { start.resolve(zone) != startAt || end.resolve(zone) != endAt }.getOrDefault(true) ||
         name.trim() != actual.name.orEmpty() || note != actual.note.orEmpty() || type != actual.taskTypeId
     TimeboxSheet(
         lane = Lane.Actual,
-        kicker = "Actual block",
+        kicker = sheetKicker("Actual block", state.sheetDate, state.date),
         title = range,
         meta = elapsedDuration(Duration.between(startAt, endAt).toMinutes()),
         onDismiss = onDismiss,
@@ -156,12 +156,13 @@ fun ActivityActualEditor(state: DayUiState, onDismiss: () -> Unit,
             else -> SheetPrimary.Action("Save changes", save)
         },
     ) {
+        ExactInterval(startAt, endAt).label(zone).explanation?.let { HelperText(it) }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Box(Modifier.weight(1f)) { ActivityTimeField("Start", start, zone, compact = true, enabled = !saving, onChange = { start = it }) }
             Box(Modifier.weight(1f)) { ActivityTimeField("End", end, zone, compact = true, enabled = !saving, onChange = { end = it }) }
         }
         val plan = actual.plannedBlockId?.let { planId ->
-            state.day?.blocks?.firstOrNull { it.lane == Lane.Planned && it.id == planId }
+            state.sheetDay?.blocks?.firstOrNull { it.lane == Lane.Planned && it.id == planId }
         }
         plan?.let {
             val startMinute = localStart.hour * 60 + localStart.minute

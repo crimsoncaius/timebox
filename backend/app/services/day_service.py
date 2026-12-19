@@ -637,18 +637,22 @@ def commit_planning_session(
 
 def patch_time_block(
     db: Session, day: Day, block_id: int, patch: TimeBlockPatch,
-    *, commit: bool = True, exact_interval: tuple[dt.datetime, dt.datetime] | None = None,
+    *, commit: bool = True,
     check_locked: Callable[[TimeBlock | None], None] | None = None,
 ) -> TimeBlock:
     activity_selection.lock_if_enabled(db)
     data = patch.model_dump(exclude_unset=True)
+    exact_interval = (data.pop("start_at"), data.pop("end_at")) if "start_at" in data else None
     target_date = data.pop("date", None) or day.date
     target_task = None
     if "task_id" in data:
         target_task = _active_task(
             db, data["task_id"], for_update=True, allow_completed=True
         )
-    target_day = _lock_schedule(db, day.date, target_date)[target_date]
+    timezone = planned_intervals.zone_name(db)
+    # Lock every date the new interval covers so its overlap check holds there too.
+    covered = planned_intervals.local_dates(*exact_interval, timezone) if exact_interval else []
+    target_day = _lock_schedule(db, day.date, target_date, *covered)[target_date]
     # Task eligibility is locked before Planned; correspondence mutations then
     # retain the Planned -> Actual order.
     block = get_block(db, day, block_id, for_update=True)
@@ -667,18 +671,15 @@ def patch_time_block(
     original_item = (block.task_type_id, block.task_id)
     exact = block.lane == BlockLane.planned and block.start_at is not None
     if exact_interval is not None:
-        if not exact:
-            raise ValueError("Exact interval edits require an existing exact Planned Block")
-        timezone = planned_intervals.zone_name(db)
-        start_at, end_at = exact_interval
-        if end_at <= start_at:
-            raise ValueError("Planned Block end must be after its start")
-        planned_intervals.assert_no_overlap(db, start_at, end_at, timezone, {block.id})
-        planned_intervals.set_interval(db, block, start_at, end_at, timezone)
+        if block.lane != BlockLane.planned:
+            raise ValueError("Only Planned Blocks can take an exact interval")
+        # This also converts a grid plan into one exact record, even across midnight.
+        planned_intervals.assert_no_overlap(db, *exact_interval, timezone, {block.id})
+        planned_intervals.set_interval(db, block, *exact_interval, timezone)
+        exact = True
         target_day = block.day
         target_date = target_day.date
     elif exact and (target_date != day.date or "start_minute" in data or "end_minute" in data):
-        timezone = planned_intervals.zone_name(db)
         a, b = planned_intervals.interval(block, timezone)
         projection = planned_intervals.project(block, day.date, timezone)
         midnight = dt.datetime.combine(target_date, dt.time(), get_zone(timezone))

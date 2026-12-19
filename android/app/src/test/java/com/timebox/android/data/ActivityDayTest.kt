@@ -3,7 +3,8 @@ package com.timebox.android.data
 import com.timebox.android.data.remote.ActivitySnapshotDto
 import com.timebox.android.data.remote.ActualBlockDto
 import com.timebox.android.data.remote.TaskTypeDto
-import com.timebox.android.ui.day.savedBlockRangeAvailable
+import com.timebox.android.ui.day.laneRoom
+import com.timebox.android.ui.day.realSpan
 import java.time.LocalDate
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -22,6 +23,8 @@ class ActivityDayTest {
 
         assertEquals(LocalDate.parse("2026-08-30"), day.today)
         assertEquals(12 * 60, day.serverNowMinute)
-        assertTrue(savedBlockRangeAvailable(day, 44, 8 * 60 + 15, 9 * 60 + 15, lane = Lane.Actual))
+        val card = day.lane(Lane.Actual).single()
+        val original = realSpan(card, day)
+        assertTrue(laneRoom(mapOf(day.date to day), day.date, card).fits(original, original.shift(15)))
     }
 }

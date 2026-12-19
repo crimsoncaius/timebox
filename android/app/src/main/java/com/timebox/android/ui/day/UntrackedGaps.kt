@@ -62,12 +62,12 @@ internal fun untrackedGaps(day: Day, nowMinute: Int?): List<UntrackedGap> {
 }
 
 /** Keep short gaps intact and cap longer drafts at the next block or now. */
-internal fun UntrackedGap.draftAt(offsetMinutes: Float): Draft {
+internal fun UntrackedGap.draftAt(offsetMinutes: Float): UntrackedGap {
     val offset = if (minutes <= SLOT_MINUTES) 0 else {
         snapToBlockInteractionStep(offsetMinutes).coerceIn(0, minutes - BLOCK_INTERACTION_STEP_MINUTES)
     }
     val start = startMinute + offset
-    return Draft(Lane.Actual, start, minOf(start + SLOT_MINUTES, endMinute))
+    return UntrackedGap(start, minOf(start + SLOT_MINUTES, endMinute))
 }
 
 @Composable

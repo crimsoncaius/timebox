@@ -1,0 +1,126 @@
+"""One Planned Block saved across midnight through the exact start_at/end_at patch (#142)."""
+
+from __future__ import annotations
+
+import datetime as dt
+
+import pytest
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.db.session import get_engine
+from app.models.activity import ActivityState
+from app.models.time_block import BlockLane, TimeBlock
+
+FRI, SAT = dt.date(2026, 11, 13), dt.date(2026, 11, 14)
+
+
+def at(text: str) -> dt.datetime:
+    return dt.datetime.fromisoformat(text)
+
+
+def plan(client, date, start, end, name="Reading"):
+    task_type = client.post("/task-types", json={"name": name}).json()["id"]
+    saved = client.post(f"/days/{date}/blocks", json={"task_type_id": task_type, "start_minute": start, "end_minute": end})
+    assert saved.status_code == 200, saved.text
+    return next(b["id"] for b in saved.json()["planned_blocks"] if b["start_minute"] == start)
+
+
+def shown(client, date, block_id):
+    day = client.get(f"/days/{date}").json()
+    return day, next((b for b in day["time_blocks"] if b["id"] == block_id), None)
+
+
+def planned_rows():
+    with Session(get_engine()) as db:
+        return [(row.id, row.start_at, row.end_at) for row in db.scalars(select(TimeBlock).where(TimeBlock.lane == BlockLane.planned))]
+
+
+def test_grid_plan_extends_past_midnight_as_one_exact_record(client):
+    block = plan(client, FRI, 1350, 1410)
+    response = client.patch(f"/days/{FRI}/blocks/{block}",
+                            json={"start_at": "2026-11-13T22:30:00Z", "end_at": "2026-11-14T00:45:00Z"})
+    assert response.status_code == 200, response.text
+    assert response.json()["date"] == str(FRI)
+
+    (row,) = planned_rows()
+    assert row[0] == block
+    friday, on_friday = shown(client, FRI, block)
+    saturday, on_saturday = shown(client, SAT, block)
+    assert [b["id"] for b in response.json()["time_blocks"]] == [block]
+    for view in (on_friday, on_saturday):
+        assert (at(view["start_at"]), at(view["end_at"])) == (at("2026-11-13T22:30:00Z"), at("2026-11-14T00:45:00Z"))
+        assert view["duration_minutes"] == 135
+    assert (on_friday["start_minute"], on_friday["end_minute"], on_friday["minutes_in_day"]) == (1350, 1440, 90)
+    assert (on_saturday["start_minute"], on_saturday["end_minute"], on_saturday["minutes_in_day"]) == (0, 45, 45)
+    assert (friday["planned_minutes"], saturday["planned_minutes"]) == (90, 45)
+    assert [client.get(f"/days/{d}/summary").json()["planned_minutes"] for d in (FRI, SAT)] == [90, 45]
+    month = client.get(f"/days/chronicle?month={FRI:%Y-%m}").json()["days"]
+    assert [(d["date"], d["planned_count"], d["planned_minutes"]) for d in month] == [(str(FRI), 1, 90), (str(SAT), 1, 45)]
+
+
+def test_exact_plan_moves_back_across_midnight(client):
+    block = plan(client, SAT, 15, 60)
+    exact = {"start_at": "2026-11-14T00:15:00Z", "end_at": "2026-11-14T01:00:00Z"}
+    assert client.patch(f"/days/{SAT}/blocks/{block}", json=exact).status_code == 200
+    moved = client.patch(f"/days/{SAT}/blocks/{block}",
+                         json={"start_at": "2026-11-13T23:45:00Z", "end_at": "2026-11-14T00:30:00Z"})
+    assert moved.status_code == 200, moved.text
+
+    assert planned_rows() == [(block, at("2026-11-13T23:45:00"), at("2026-11-14T00:30:00"))]
+    _, on_friday = shown(client, FRI, block)
+    _, on_saturday = shown(client, SAT, block)
+    assert (on_friday["start_minute"], on_friday["end_minute"], on_friday["minutes_in_day"]) == (1425, 1440, 15)
+    assert (on_saturday["start_minute"], on_saturday["end_minute"], on_saturday["minutes_in_day"]) == (0, 30, 30)
+    assert moved.json()["planned_minutes"] == 30
+
+
+def test_overlap_with_a_plan_on_the_next_date_changes_nothing(client):
+    block = plan(client, FRI, 1320, 1380)
+    plan(client, SAT, 30, 60, name="Sleep")
+    before = [client.get(f"/days/{d}").json()["time_blocks"] for d in (FRI, SAT)]
+    response = client.patch(f"/days/{FRI}/blocks/{block}",
+                            json={"start_at": "2026-11-13T22:00:00Z", "end_at": "2026-11-14T00:45:00Z"})
+    assert response.status_code == 422
+    assert response.json()["detail"] == "Block overlaps another block in the same lane"
+    assert [client.get(f"/days/{d}").json()["time_blocks"] for d in (FRI, SAT)] == before
+    assert all(start is None for _, start, _ in planned_rows())
+
+
+@pytest.mark.parametrize(("body", "rule"), [
+    ({"start_at": "2026-11-13T22:30:00Z"}, "Send start_at and end_at together"),
+    ({"end_at": "2026-11-14T00:45:00Z"}, "Send start_at and end_at together"),
+    ({"start_at": None, "end_at": None}, "Send start_at and end_at together"),
+    ({"start_at": "2026-11-13T22:30:00Z", "end_at": "2026-11-14T00:45:00Z", "start_minute": 1350},
+     "Send either start_at and end_at or date, start_minute and end_minute"),
+    ({"start_at": "2026-11-13T22:30:00Z", "end_at": "2026-11-14T00:45:00Z", "date": str(SAT)},
+     "Send either start_at and end_at or date, start_minute and end_minute"),
+    ({"start_at": "2026-11-13T22:30:00Z", "end_at": "2026-11-13T22:30:00Z"}, "Planned Block end must be after its start"),
+    ({"start_at": "2026-11-13T22:30:00Z", "end_at": "2026-11-15T00:45:00Z"}, "A Planned Block can last at most 24 hours"),
+    ({"start_at": "2026-11-13T22:30:00", "end_at": "2026-11-14T00:45:00"}, "timezone"),
+])
+def test_invalid_exact_interval_patch_names_the_rule(client, body, rule):
+    block = plan(client, FRI, 1350, 1410)
+    response = client.patch(f"/days/{FRI}/blocks/{block}", json=body)
+    assert response.status_code == 422
+    assert rule in response.text
+    assert planned_rows() == [(block, None, None)]
+
+
+def test_spring_forward_interval_is_stored_as_given(client):
+    with Session(get_engine()) as db:
+        db.add(ActivityState(id=1, reporting_timezone="Europe/London"))
+        db.commit()
+    saturday, sunday = dt.date(2026, 3, 28), dt.date(2026, 3, 29)
+    block = plan(client, saturday, 1380, 1410)
+    response = client.patch(f"/days/{saturday}/blocks/{block}",
+                            json={"start_at": "2026-03-28T23:00:00+00:00", "end_at": "2026-03-29T02:30:00+01:00"})
+    assert response.status_code == 200, response.text
+
+    assert planned_rows() == [(block, at("2026-03-28T23:00:00"), at("2026-03-29T01:30:00"))]
+    _, on_saturday = shown(client, saturday, block)
+    _, on_sunday = shown(client, sunday, block)
+    assert on_saturday["duration_minutes"] == 150
+    assert (on_saturday["start_minute"], on_saturday["end_minute"], on_saturday["minutes_in_day"]) == (1380, 1440, 60)
+    # Sunday lost 01:00-02:00 BST, so 00:00 GMT to 02:30 BST is 90 elapsed minutes.
+    assert (on_sunday["start_minute"], on_sunday["end_minute"], on_sunday["minutes_in_day"]) == (0, 150, 90)

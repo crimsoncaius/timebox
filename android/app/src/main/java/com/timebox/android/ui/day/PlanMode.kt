@@ -119,7 +119,6 @@ internal fun PlanningWorkspace(
     state: DayUiState,
     day: Day,
     onSelectBlock: (Int) -> Unit,
-    onCommitMove: (Int, Int, Int) -> Unit,
     onPlanTask: (Int, Int) -> Unit,
     onDropPlanningTask: ((PlanningDraftPlacement) -> PlanningEditResult)? = null,
     onUpdatePlanningDraft: (Int, Int, Int) -> Unit,
@@ -278,7 +277,7 @@ internal fun PlanningWorkspace(
             ) {
                 DayTimeline(
                     day = day,
-                    selectedBlockId = state.selectedBlockId,
+                    selectedBlockId = state.selected?.id,
                     draft = null,
                     onTapSlot = { lane, minute ->
                         val accessibleTask = state.accessibilityPlanningTaskId
@@ -288,13 +287,11 @@ internal fun PlanningWorkspace(
                         }
                     },
                     onSelectBlock = onSelectBlock,
-                    onCommitMove = onCommitMove,
                     showActual = false,
                     planningPreview = activePreview,
                     placementSelected = state.accessibilityPlanningTaskId != null,
                     onPlacementError = { dropFailure = it },
                     onPlannedLaneBoundsChanged = { laneBounds = it },
-                    blockGesturesEnabled = false,
                     planningDrafts = planningDrafts,
                     planningDraftGesturesEnabled = !state.saving && !state.planning.saving,
                     draggingPlanningTaskId = drag?.draft?.taskId,
