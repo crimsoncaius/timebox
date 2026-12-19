@@ -7,6 +7,7 @@ from langchain_core.tools import tool
 from app.services import assistant_calendar, assistant_changes
 from app.services.assistant_limits import TASK_READ_TIMEOUT
 from app.services.assistant_presentation import snapshot
+from app.services.assistant_specialists import DayActions
 
 PROMPT = """
 Use read_google_calendar for current Google Calendar sync status, Calendar Import Conflicts and Excluded Calendar Occurrences.
@@ -70,7 +71,10 @@ def proposal_tool(context, schema=assistant_changes.ProposePlanningChangeArgs):
         try:
             change = args.change
             result = await asyncio.to_thread(assistant_changes.propose, change, context["conversation_id"],
-                                             context["run_id"], context["sent_at"], context["zone"])
+                                             context["run_id"], context["sent_at"], context["zone"],
+                                             review_type=False)
+            if isinstance(args, DayActions):
+                return json.dumps({"title": result["title"], "status": "awaiting_server_checks"}), result
             return json.dumps({"title": result["title"], "requires_confirmation": True}), result
         except (ValueError, OverflowError) as error:
             return json.dumps({"error": str(error)}), None

@@ -130,7 +130,13 @@ data class BattleTask(
 }
 
 internal fun List<BattleTask>.flattenBattleTasks(): List<BattleTask> =
-    flatMap { task -> listOf(task) + task.sessionTasks.flattenBattleTasks() }
+    if (none { it.sessionTasks.isNotEmpty() }) this
+    else buildList {
+        for (task in this@flattenBattleTasks) {
+            add(task)
+            addAll(task.sessionTasks.flattenBattleTasks())
+        }
+    }
 
 data class Subtask(
     val id: Int,

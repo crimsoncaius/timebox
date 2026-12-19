@@ -607,7 +607,7 @@ export class ActivityRepository {
   }
   currentPlan = () => this.state.snapshot?.plans?.find(p => Date.parse(p.start_at) <= this.now() && this.now() < Date.parse(p.end_at))
   async trackTask(task: { id: number; title: string; task_type_id: number | null; recurrence_kind?: string | null; status: string }) {
-    if (task.recurrence_kind === 'quota_parent' || task.status === 'completed') return false
+    if (task.id < 0 || task.recurrence_kind === 'quota_parent' || task.status === 'completed') return false
     if (!this.state.snapshot) await this.refresh()
     const type = task.task_type_id ?? this.state.snapshot?.task_types?.find(t => t.name === 'unspecified')?.id
     const result = await this.command(this.state.snapshot?.current ? 'switch' : 'start', type, task.title, false, { task_id: task.id })

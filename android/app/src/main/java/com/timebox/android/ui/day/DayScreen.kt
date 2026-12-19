@@ -4,7 +4,8 @@ package com.timebox.android.ui.day
 import com.timebox.android.ui.components.LocalNavigationDockInset
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animate
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.scrollBy
@@ -119,8 +120,8 @@ fun DayScreen(
     val activityState by activityRepository.state.collectAsState()
     val trackingAttention = when {
         activityState.pending -> "Change not confirmed"
-        activityState.error != null -> "Activity needs attention"
-        activityState.offline -> "Offline"
+        !activityState.refreshing && activityState.error != null -> "Activity needs attention"
+        !activityState.refreshing && activityState.offline -> "Offline"
         !accountReview && activityState.snapshot?.checkIn?.question != null -> "Check-in waiting"
         activityState.rejectedRecovery != null || activityState.legacyRecovery != null -> "Recovery available"
         else -> null
@@ -183,8 +184,8 @@ fun DayScreen(
                 onNavigateToday = onNavigateToday,
             )
 
-            if (trackingVisible) Spacer(Modifier.height(8.dp))
             com.timebox.android.ui.calendar.GoogleCalendarPanel(date = state.date.toString(), onChanged = { onRetry(state.date) })
+            if (trackingVisible) Spacer(Modifier.height(8.dp))
             ActivityTracking(controlsVisible = trackingVisible, taskTypes = state.taskTypes, onChanged = { onRetry(state.date) }, onEnterFocus = onEnterFocus, planning = state.focusPlanningBlocked)
             // The same rule as under the week strip separates tracking from the lanes.
             if (trackingVisible) {
@@ -351,10 +352,13 @@ private fun InteractiveDayPager(
             onDisplayedDateChange(targetDate)
             scope.launch {
                 val target = dayDelta?.let { -it * pageWidthPx } ?: 0f
+                // The finger already covered most of a long swipe. Only
+                // animate the remaining fraction of a page after release.
+                val remaining = kotlin.math.abs(target - dragOffsetPx) / pageWidthPx
                 animate(
                     initialValue = dragOffsetPx,
                     targetValue = target,
-                    animationSpec = spring(dampingRatio = 1f, stiffness = 520f),
+                    animationSpec = tween((65 * remaining).toInt().coerceIn(16, 65), easing = LinearOutSlowInEasing),
                 ) { value, _ ->
                     dragOffsetPx = value
                 }
@@ -461,7 +465,9 @@ private fun DayPage(
     androidx.compose.runtime.LaunchedEffect(placementFailure) {
         if (placementFailure != null) { delay(4_000); placementFailure = null }
     }
-    Column(Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxSize().then(
+        if (active && page.day != null) Modifier.testTag("loaded-day-$date") else Modifier
+    )) {
         val day = page.day
         // A Day that never loaded draws no lanes, so it cannot pass for an empty one.
         if (day != null) Row(

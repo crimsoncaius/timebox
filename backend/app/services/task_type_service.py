@@ -107,7 +107,7 @@ def create_task_type(db: Session, body: TaskTypeCreate, *, commit: bool = True) 
     return leaf
 
 
-def patch_task_type(db: Session, task_type_id: int, body: TaskTypePatch) -> TaskType:
+def patch_task_type(db: Session, task_type_id: int, body: TaskTypePatch, *, commit: bool = True) -> TaskType:
     row = db.get(TaskType, task_type_id)
     if row is None or row.is_merged:
         raise ValueError("Task type not found")
@@ -158,7 +158,7 @@ def patch_task_type(db: Session, task_type_id: int, body: TaskTypePatch) -> Task
         exists = db.execute(select(TaskType.id).where(TaskType.name == prefix).limit(1)).scalar_one_or_none()
         if exists is None:
             db.add(TaskType(name=prefix))
-    db.commit()
+    db.commit() if commit else db.flush()
     db.refresh(row)
     return row
 

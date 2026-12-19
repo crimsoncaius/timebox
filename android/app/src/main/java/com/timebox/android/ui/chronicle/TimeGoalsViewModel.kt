@@ -23,6 +23,7 @@ data class TimeGoalsUiState(
     val goalSaving: Boolean = false,
     val goalError: String? = null,
     val offline: Boolean = false,
+    val backgroundRefresh: Boolean = false,
     val selectingGoal: Int? = null,
 )
 
@@ -47,7 +48,13 @@ class TimeGoalsViewModel(private val repository: TimeboxRepository) : ViewModel(
         loadJob?.cancel()
         selectionJob?.cancel()
         if (week != _state.value.goals?.weekStart) goalAnchors.clear()
-        _state.update { it.copy(loading = true, error = null, selectingGoal = null) }
+        _state.update {
+            it.copy(
+                loading = true,
+                backgroundRefresh = it.goals != null && week == it.goals.weekStart && !it.offline && it.error == null,
+                error = null, selectingGoal = null,
+            )
+        }
         loadJob = viewModelScope.launch {
             val goalsResult = repository.timeGoals(week)
             if (goalsResult.isFailure) {

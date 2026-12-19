@@ -17,6 +17,28 @@ class DayPlanning(Strict):
     change: Annotated[assistant_changes.PlannedIntent, Field(discriminator="action")]
 
 
+class ResizePlannedBlock(Strict):
+    action: Literal["resize_planned_block"]
+    block_id: SavedId
+    delta_minutes: int = Field(
+        ge=-1440, le=1440, description="Signed change to duration. Positive extends the end, negative shortens it."
+    )
+
+
+DayIntent = assistant_changes.PlannedIntent | ResizePlannedBlock
+
+
+class PlanSequence(Strict):
+    action: Literal["plan_sequence"]
+    changes: list[Annotated[DayIntent, Field(discriminator="action")]] = Field(
+        min_length=2, max_length=MAX_TASK_OPERATIONS
+    )
+
+
+class DayActions(Strict):
+    change: Annotated[DayIntent | PlanSequence, Field(discriminator="action")]
+
+
 class ScheduleTask(CreatePlannedBlock):
     task_id: SavedId
 
@@ -92,6 +114,8 @@ PAGES = {
 when scheduling it on another date. Verify its ID and read the destination plan before suggesting a slot.
 For a new Planned Block, ask together for any missing details: what to plan, start time and duration
 or end time. Keep details already supplied and use the displayed date for 'here'.
+Check the destination plan with read_activity before placing a block. If the requested time is occupied,
+name the conflicting block and its time and ask how to resolve it. Never silently move another block.
 Give standalone blocks descriptive names. Omit task_type_id for automatic classification after saving.
 Use null only if asked to leave it unclassified.
 For a one-off omission from Timebox, read_activity for the requested date (lane planned, group_by blocks).
@@ -101,6 +125,14 @@ it does not cancel the source event or change the series. Ask if the occurrence 
 Distinguish free time in the plan from gaps in recorded time. For 'what's next?' compare the plan with
 the server clock and current activity. For corrections, identify the lane and re-read the exact Block;
 don't change a plan to record what happened, or treat a finished interval as live tracking.
+For a list of sessions, report each date, lane (planned or actual) and start–end time. For multiple
+dates, find active dates with group_by task_type and detail day, then read blocks for each of those
+dates in parallel. Daily totals alone do not identify individual sessions.
+When logging a completed interval today, rule out future times BEFORE deciding whether to ask about
+AM/PM. A single elapsed interpretation is unambiguous. Check its overlap and backfill it directly.
+For example, at 14:00, "log exercise today from 8 until 8:45" means 08:00–08:45. Check that range
+and use backfill with date today and the stated hours. Ask only if two elapsed readings are plausible.
+Explicit AM/PM and 24-hour times always win.
 If a requested Actual interval ends in the future, explicitly explain that you cannot record it until
 it ends. Do not shorten it, start tracking or create a plan instead.
 Before adding a past recording, use check_recording_overlap. If it conflicts, name each conflicting

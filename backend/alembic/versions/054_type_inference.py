@@ -2,8 +2,8 @@
 import sqlalchemy as sa
 from alembic import op
 
-revision = "053_type_inference"
-down_revision = "052_ambient_turns"
+revision = "054_type_inference"
+down_revision = "053_day_action_undo"
 branch_labels = depends_on = None
 targets = ("tasks", "recurring_templates", "time_blocks")
 

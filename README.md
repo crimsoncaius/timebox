@@ -106,16 +106,17 @@ Invoke-Pester .\scripts\tests\Timebox.Launch.Tests.ps1
 
 **E2E note:** Playwright uses the dedicated ports declared in [frontend/playwright.config.ts](frontend/playwright.config.ts) and may reuse listeners already occupying those exact ports outside CI. If a stale E2E server or schema causes failures, stop that listener or delete `backend/e2e.sqlite` so Playwright can start a fresh API using `AUTO_CREATE_TABLES=1`.
 
-Android unit tests and builds are available after Android Studio has generated the Gradle wrapper. On Windows, use the repository launcher so Gradle automatically uses an installed JDK 17+ without changing the machine-wide Java configuration:
+Android unit tests and builds use the checked-in Gradle wrapper. On Windows, use the repository launcher so Gradle automatically uses an installed JDK 17+ without changing the machine-wide Java configuration:
 
 ```powershell
 .\scripts\android-gradle.ps1 testDebugUnitTest assembleDebug
 ```
 
-Android device tests use the shared emulator reservation helper:
+Android instrumentation tests use the [isolated emulator helper](docs/agents/android-emulators.md).
+Check its SDK image prerequisites first. From the repository root run
 
-```powershell
-python scripts/android-emulator.py test --owner "your-task-id"
+```sh
+python3 scripts/android-emulator.py test --owner "your-task-id"
 ```
 
 It selects an isolated emulator and releases it after testing. Interactive work
@@ -142,7 +143,7 @@ See the [feature map](FEATURES.md) for platform availability, implementation lin
 ## API assumptions
 
 - **Timezone:** The backend owns `APP_TIMEZONE`; the UI uses `meta` from day responses for “today” and server time.
-- **Auth and readiness:** The legacy `app.main:app` and local `npm run build` use single-user access. Never unset `API_KEY` on an exposed legacy server. Google Calendar consent does not authenticate planner access. The [account rollout](docs/account-rollout.md) pairs `app.multi_user:create_app --factory` with `npm run build:accounts`, Google sign-in via Supabase, and an ownership-converted PostgreSQL database. Vercel builds target this pair. `/health` and `/ready` remain open; account readiness checks the restricted database role, migration revision and planner policies.
+- **Auth and readiness:** The legacy `app.main:app` and local `npm run build` use single-user access. Never unset `API_KEY` on an exposed legacy server. Google Calendar consent does not authenticate planner access. The [account rollout](docs/account-rollout.md) pairs `app.multi_user:create_app --factory` with `npm run build:accounts`, Google sign-in via Supabase, and an ownership-converted PostgreSQL database with the [planner sync schema](docs/agents/battle-plan-sync.md#defaults-and-emergency-controls). Account builds default to local planner saves. Vercel builds target this pair. `/health` and `/ready` remain open; account readiness checks the restricted database role, migration revision and planner policies.
 - **Day summary:** `GET /days/{date}/summary` returns planned/actual totals plus per-task-type minutes without creating the day. The old Android Day Review UI was removed while reporting is reconsidered; this endpoint remains as a possible reporting primitive.
 - **Day preview:** `GET /days/{date}/preview` returns renderable day data without creating a missing day. The Android client uses it for adjacent pages during an interactive swipe.
 - **Day and Chronicle reads:** `GET /days/{date}` renders missing dates without saving a Day row. `GET /days/chronicle?month=YYYY-MM` returns qualifying dates for the requested month, defaulting to the current month in the Reporting Time Zone. Empty saved Day rows stay stored but do not appear in Chronicle.

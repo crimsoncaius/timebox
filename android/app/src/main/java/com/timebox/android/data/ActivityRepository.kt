@@ -79,6 +79,7 @@ data class ActivityUiState(
     val legacyRecovery: String? = null,
     val rejectedRecovery: String? = null,
     val quickReviews: List<QuickLocalReview> = emptyList(),
+    val refreshing: Boolean = false,
 )
 /** Confirmed history plus durable local intent. Acknowledgements never restamp intent. */
 class ActivityRepository(private val transport: ActivityTransport, private val storage: ActivityStorage,
@@ -416,6 +417,10 @@ class ActivityRepository(private val transport: ActivityTransport, private val s
         }
     }
     suspend fun refresh() = mutex.withLock {
+        val previous = mutableState.value
+        if (previous.snapshot == null || previous.offline || previous.error != null || previous.pending) {
+            mutableState.value = previous.copy(refreshing = true)
+        }
         try {
             checkEndpoint()
             drain()
@@ -726,7 +731,7 @@ class ActivityRepository(private val transport: ActivityTransport, private val s
     }
     fun currentPlan(): ActivityPlanDto? = state.value.snapshot?.plans?.find { parseActivityInstant(it.startAt) <= now() && now() < parseActivityInstant(it.endAt) }
     suspend fun trackTask(task: BattleTask): Boolean {
-        if (task.recurrenceKind == "quota_parent" || task.status == TaskStatus.Completed) return false
+        if (task.id < 0 || task.recurrenceKind == "quota_parent" || task.status == TaskStatus.Completed) return false
         if (state.value.snapshot == null) refresh()
         val type = task.taskTypeId ?: state.value.snapshot?.taskTypes?.find { it.name == "unspecified" }?.id
         val saved = command(if (state.value.snapshot?.current == null) ActivityKind.Start else ActivityKind.Switch, type, task.title, taskId = task.id)

@@ -1,5 +1,6 @@
 package com.timebox.android.ui.assistant
 
+import com.timebox.android.ui.dayChangedSince
 import com.timebox.android.VoiceResult
 import com.timebox.android.data.*
 import com.timebox.android.data.remote.*
@@ -221,6 +222,38 @@ class AssistantControllerTest {
         assertNotNull(applied.record)
     }
 
+    @Test fun `Day saves without a proposal and refreshes on receipt and Undo`() = runTest {
+        val api = Fake()
+        val controller = AssistantController(backgroundScope, ambient = true) { api }
+        controller.send("Plan lunch", reviewLater = true, screen = AssistantScreenContext(AssistantPage.day, "2026-12-12"))
+        runCurrent()
+        val before = controller.state.value
+        api.emit("started")
+        api.emitData("tracking_result") {
+            put("action", "day")
+            put("status", "recorded")
+            put("message", "Saved Lunch.")
+            put("undo_available", true)
+        }
+        api.emit("completed")
+        api.emit("eof")
+        runCurrent()
+        val saved = controller.state.value
+        val exchange = saved.exchanges.single()
+        assertEquals("Complete", exchange.status)
+        assertEquals("Saved Lunch.", exchange.trackingFeedback())
+        assertFalse(exchange.hasProposal)
+        assertTrue(saved.dayChangedSince(before))
+        assertFalse(saved.copy(busy = true).dayChangedSince(saved))
+        val undone = exchange.copy(trackingResult = buildJsonObject {
+            put("action", "day")
+            put("status", "undone")
+            put("message", "Day change undone.")
+        })
+        assertTrue(saved.copy(exchanges = listOf(undone)).dayChangedSince(saved))
+        assertEquals("Day change undone.", undone.trackingFeedback())
+    }
+
     @Test fun `review later is per command and a lost completion preserves its saved receipt`() = runTest {
         val api = Fake()
         val controller = AssistantController(backgroundScope) { api }
@@ -363,7 +396,40 @@ class AssistantControllerTest {
         assertTrue(api.ackTargets.isEmpty())
     }
 
+    @Test fun `question reply keeps the original run and requires review on both surfaces`() = runTest {
+        for (ambient in listOf(false, true)) {
+            val api = Fake()
+            val controller = AssistantController(backgroundScope, ambient = ambient) { api }
+            val screen = AssistantScreenContext(if (ambient) AssistantPage.day else AssistantPage.assistant)
+            val original = controller.send("Move my workout", screen = screen)
+            runCurrent()
+            api.emit("started")
+            api.emitData("text_delta") {
+                put("text", "Which workout?")
+                putJsonObject("ask_user") {
+                    put("kind", "single")
+                    putJsonArray("options") { add("Run"); add("Gym") }
+                    put("recommended", "Run")
+                }
+            }
+            api.emit("completed")
+            api.emit("eof")
+            runCurrent()
+            assertEquals("Run", controller.state.value.exchanges.single().askUser?.recommended)
+            controller.send("Gym", screen = screen, voice = true, reviewLater = true)
+            runCurrent()
+            assertEquals(original, api.replyTo)
+            assertFalse(controller.state.value.exchanges.last().reviewLater)
+        }
+    }
+
     private class Fake : AssistantTransport {
+        var replyTo: String? = null
+        override fun streamReply(conversation: String, run: String, message: String, screen: AssistantScreenContext,
+                                 voice: Boolean, replyTo: String): Flow<AssistantEvent> {
+            this.replyTo = replyTo
+            return stream(conversation, run, message)
+        }
         override var supportsActivityCards = true
         override var supportsTrackingProposals = true
         val events = MutableSharedFlow<AssistantEvent>()

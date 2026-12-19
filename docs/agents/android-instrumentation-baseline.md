@@ -1,5 +1,13 @@
 # Android instrumentation baseline
 
+## Apple Silicon helper verification — 2026-12-18
+
+The focused `ActivityInstantPlatformTest` passed on the managed Android 36.1
+Google Play ARM64 image. This verifies the [macOS instrumentation workflow](android-emulators.md#acquire-and-use)
+only. The full-suite results below describe earlier x86_64 runs. Reproduce
+uncertain failures on the base revision with the same image and test filter
+before classifying them as pre-existing.
+
 ## Audit fixes follow-up — 2026-11-06
 
 The focused `SettingsNotificationTest` and `RoutineScreenTest` run passed all

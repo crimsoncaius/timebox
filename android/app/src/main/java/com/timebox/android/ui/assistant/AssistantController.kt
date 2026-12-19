@@ -18,7 +18,10 @@ data class AssistantExchange(val question: String, val answer: String = "", val 
                              val historicalTrackingStatus: String? = null,
                              val screen: AssistantScreenContext? = null, val voice: Boolean = false,
                              val expectedServer: String? = null, val navigation: AssistantNavigation? = null,
-                             val internalConversationId: String? = null) {
+                             val internalConversationId: String? = null, val askUser: AssistantQuestion? = null) {
+    internal val isDayChange: Boolean
+        get() = trackingResult?.get("action")?.jsonPrimitive?.content == "day"
+
     internal val hasProposal: Boolean
         get() = proposal != null || taskProposal != null || planningProposal != null || domainProposal != null
 
@@ -36,6 +39,11 @@ data class AssistantState(val exchanges: List<AssistantExchange> = emptyList(), 
 
 internal val AssistantState.canSendMessage: Boolean
     get() = !busy && ended == null && !historyLoading && !historyClosed && !historyRunning && !historyRestoreFailed
+
+internal val AssistantState.pendingQuestion: AssistantExchange?
+    get() = exchanges.lastOrNull { it.status == "Complete" }?.takeIf {
+        it.askUser != null && it.internalConversationId == null
+    }
 
 internal val AssistantState.needsAmbientRefresh: Boolean
     get() = historyRunning || exchanges.lastOrNull()?.status == "Interrupted"
@@ -81,7 +89,8 @@ class AssistantController(
         val epoch = generation
         val recovering = ambient && state.value.needsAmbientRefresh
         run = runId
-        val exchange = AssistantExchange(message, reviewLater = reviewLater, runId = runId, screen = screen,
+        val replyTo = if (quick == null) state.value.pendingQuestion?.runId else null
+        val exchange = AssistantExchange(message, reviewLater = reviewLater && replyTo == null, runId = runId, screen = screen,
             voice = voice, expectedServer = expectedServer)
         var pausedDrafts = emptySet<String>()
         fun begin(previous: AssistantState) {
@@ -172,7 +181,9 @@ class AssistantController(
                 }
                 var sequence = 0
                 var owner = id
-                val events = if (ambient) api.streamAmbient(id, runId, message, reviewLater, checkNotNull(screen), voice, quick)
+                val events = if (replyTo != null) api.streamReply(id, runId, message,
+                    screen ?: AssistantScreenContext(AssistantPage.assistant), voice, replyTo)
+                    else if (ambient) api.streamAmbient(id, runId, message, reviewLater, checkNotNull(screen), voice, quick)
                     else if (screen == null && !voice) api.stream(id, runId, message, reviewLater)
                     else api.stream(id, runId, message, reviewLater, screen, voice)
                 events.collect { event ->
@@ -236,7 +247,8 @@ class AssistantController(
                         }
                         "text_delta" -> {
                             event.data["dismissed_proposal_id"]?.jsonPrimitive?.content?.let(domainProposals::dismissed)
-                            updateLast { it.copy(answer = it.answer + event.data.getValue("text").jsonPrimitive.content) }
+                            updateLast { it.copy(answer = it.answer + event.data.getValue("text").jsonPrimitive.content,
+                                askUser = event.data["ask_user"]?.jsonObject?.let(AssistantQuestion::parse) ?: it.askUser) }
                         }
                         "tool_started" -> mutableState.value = state.value.copy(readingPlan = true)
                         "tool_completed" -> mutableState.value = state.value.copy(readingPlan = false)
@@ -277,7 +289,7 @@ class AssistantController(
                 if (!completed) {
                     val last = state.value.exchanges.last()
                     val message = if (last.reviewLater && last.trackingResult == null)
-                        "Connection lost. Check whether the activity was saved before asking again."
+                        "Connection lost. Check whether the change was saved before asking again."
                     else if (ambient) "Connection lost. Refresh the previous response."
                     else "Connection lost before the response finished. Please retry."
                     throw java.io.IOException(message)

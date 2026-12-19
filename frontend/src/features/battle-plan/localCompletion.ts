@@ -1,0 +1,26 @@
+import type { BattleTask } from '../../lib/api/types'
+import { getActivityRepository } from '../activity/activityRepository'
+import { expectedFields } from './plannerActions'
+import { plannerSync } from './plannerSync'
+
+export async function localCompletion(task: BattleTask, completed: boolean) {
+  const sync = plannerSync
+  if (!sync) throw Error('Planner sync is unavailable.')
+  const activity = getActivityRepository().state
+  if (activity.pending || activity.busy) throw Error('Finish syncing Activity Tracking before changing completion.')
+  const current = activity.snapshot?.current
+  const running = current?.task_id === task.id ? current : null
+  const operation = await sync.action({
+    kind: completed ? 'complete' : 'reopen',
+    target: task.id,
+    values: completed ? {
+      captured_at: new Date().toISOString(),
+      running_id: running?.id ?? null,
+      keep_id: running?.planned_block_id ?? null,
+    } : {},
+    expected: expectedFields(task, ['status', 'completed_at']),
+  }, task.title)
+  return async () => {
+    await sync.action({ kind: 'undo', target: task.id, values: { operation, previous: task.status } }, task.title)
+  }
+}

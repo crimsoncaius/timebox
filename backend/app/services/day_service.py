@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import datetime as dt
+from collections.abc import Callable
 
 from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.config import Settings
@@ -167,6 +169,11 @@ def get_day_by_date(db: Session, d: dt.date) -> Day | None:
 
 
 def create_day(db: Session, d: dt.date) -> Day:
+    if db.get_bind().dialect.name == "postgresql":
+        # An absent date cannot be locked. Let the unique index arbitrate the
+        # first insert, then lock the winner before validating any intervals.
+        db.execute(pg_insert(Day).values(date=d).on_conflict_do_nothing(constraint="uq_days_date"))
+        return db.scalars(select(Day).where(Day.date == d).with_for_update()).one()
     day = Day(date=d)
     db.add(day)
     db.flush()
@@ -211,20 +218,51 @@ def read_day(db: Session, day: Day | None, d: dt.date, settings: Settings) -> Da
     return DayRead(id=None, created_at=None, updated_at=None, **preview.model_dump())
 
 
+def planner_window(db: Session, dates: list[dt.date], settings: Settings) -> tuple[list[DayRead], list[int]]:
+    """Load the grid and crossing exact intervals once for the entire sync window."""
+    if not dates:
+        return [], []
+    zone = settings.app_timezone
+    start = planned_intervals.bounds(min(dates), zone)[0]
+    end = planned_intervals.bounds(max(dates), zone)[1]
+    by_date = {d.date: d for d in db.scalars(select(Day).where(Day.date.in_(dates)))}
+    blocks = list(db.scalars(
+        select(TimeBlock).join(TimeBlock.day).where(
+            TimeBlock.lane == BlockLane.planned,
+            (Day.date.in_(dates) & TimeBlock.start_at.is_(None))
+            | ((TimeBlock.start_at < end) & (TimeBlock.end_at > start)),
+        ).options(selectinload(TimeBlock.day), selectinload(TimeBlock.task_type),
+                  selectinload(TimeBlock.task), selectinload(TimeBlock.completion_actuals))
+    ))
+    online = [b.id for b in blocks if b.start_at or b.google_calendar]
+    intervals = [(b, *planned_intervals.interval(b, zone)) for b in blocks]
+    result = []
+    for date in dates:
+        a, b = planned_intervals.bounds(date, zone)
+        selected = [row for row, left, right in intervals if left < b and right > a]
+        selected.sort(key=lambda row: (planned_intervals.interval(row, zone)[0], row.id))
+        day = by_date.get(date)
+        preview = build_day_preview(db, day, date, settings, window_blocks=selected)
+        result.append(DayRead(id=day.id if day else None, created_at=day.created_at if day else None,
+                              updated_at=day.updated_at if day else None, **preview.model_dump()))
+    return result, online
+
+
 def build_day_preview(
     db: Session,
     day: Day | None,
     d: dt.date,
     settings: Settings,
+    *, window_blocks: list[TimeBlock] | None = None,
 ) -> DayPreviewRead:
     """Return a renderable day without materialising a missing date."""
 
-    if day is None:
+    if day is None or window_blocks is not None:
         blocks: list[TimeBlock] = []
     else:
         blocks = sorted(day.time_blocks, key=lambda b: (b.lane.value, b.start_minute, b.id))
 
-    planned = planned_intervals.on_day(db, d, settings.app_timezone)
+    planned = window_blocks if window_blocks is not None else planned_intervals.on_day(db, d, settings.app_timezone)
     projected = [planned_intervals.project(p, d, settings.app_timezone) for p in planned]
     actual = actual_block_service.project_actual_blocks_for_day(db, d, settings)
 
@@ -447,12 +485,24 @@ def try_update_generated_planned_blocks(
     return updated_ids
 
 
-def create_time_block(db: Session, day: Day, body: PlannedBlockCreate) -> TimeBlock:
+def _lock_schedule(db: Session, *dates: dt.date) -> dict[dt.date, Day]:
+    # Lock in calendar order even for opposite moves. A route may have loaded
+    # the old blocks before waiting, so refresh them after acquiring each lock.
+    days = {}
+    for date in sorted(set(dates)):
+        day = db.scalar(
+            select(Day).where(Day.date == date).with_for_update()
+            .options(selectinload(Day.time_blocks))
+            .execution_options(populate_existing=True)
+        )
+        days[date] = day or create_day(db, date)
+    return days
+
+
+def create_time_block(db: Session, day: Day, body: PlannedBlockCreate, *, commit: bool = True) -> TimeBlock:
     _validate_minutes(body.start_minute, body.end_minute)
     task = _active_task(db, body.task_id, for_update=True)
-    day = db.execute(
-        select(Day).where(Day.id == day.id).with_for_update()
-    ).scalar_one()
+    day = _lock_schedule(db, day.date)[day.date]
     _assert_no_overlap(day, body.lane, body.start_minute, body.end_minute)
     _validate_recurrence_schedule(task, day)
     from app.services.task_type_inference import agent, preview_id
@@ -482,7 +532,7 @@ def create_time_block(db: Session, day: Day, body: PlannedBlockCreate) -> TimeBl
         record_task_overrides(task, {"ready_to_plan"})
         protect_task_occurrence(db, task)
     _touch_day(day)
-    db.commit()
+    db.commit() if commit else db.flush()
     db.refresh(block)
     db.refresh(day)
     return block
@@ -541,6 +591,7 @@ def preview_planning_session(db, placements):
 def commit_planning_session(
     db: Session,
     placements: list[PlanningPlacementCreate],
+    *, commit: bool = True,
 ) -> list[Day]:
     """Atomically turn one Plan-mode session into linked Planned blocks."""
     tasks = _planning_session_tasks(db, placements, lock=True)
@@ -571,7 +622,7 @@ def commit_planning_session(
             record_task_overrides(task, {"ready_to_plan"})
             protect_task_occurrence(db, task)
             _touch_day(day)
-        db.commit()
+        db.commit() if commit else db.flush()
     except Exception:
         db.rollback()
         raise
@@ -586,7 +637,8 @@ def commit_planning_session(
 
 def patch_time_block(
     db: Session, day: Day, block_id: int, patch: TimeBlockPatch,
-    *, exact_interval: tuple[dt.datetime, dt.datetime] | None = None,
+    *, commit: bool = True, exact_interval: tuple[dt.datetime, dt.datetime] | None = None,
+    check_locked: Callable[[TimeBlock | None], None] | None = None,
 ) -> TimeBlock:
     activity_selection.lock_if_enabled(db)
     data = patch.model_dump(exclude_unset=True)
@@ -596,9 +648,12 @@ def patch_time_block(
         target_task = _active_task(
             db, data["task_id"], for_update=True, allow_completed=True
         )
+    target_day = _lock_schedule(db, day.date, target_date)[target_date]
     # Task eligibility is locked before Planned; correspondence mutations then
     # retain the Planned -> Actual order.
     block = get_block(db, day, block_id, for_update=True)
+    if check_locked:
+        check_locked(block)
     if block is None:
         raise ValueError("Block not found")
     if {"name", "task_id", "task_type_id"} & data.keys():
@@ -609,16 +664,6 @@ def patch_time_block(
     google = linked(db, block.id)
     if google and (exact_interval is not None or "name" in data and data["name"] != block.name or target_date != day.date or "start_minute" in data or "end_minute" in data):
         raise ValueError("Change Google meeting names and times in Google Calendar.")
-    target_day = day
-    if target_date != day.date:
-        target_day = get_day_by_date(db, target_date) or create_day(db, target_date)
-        target_day = db.execute(
-            select(Day)
-            .where(Day.id == target_day.id)
-            .options(selectinload(Day.time_blocks))
-            .execution_options(populate_existing=True)
-            .with_for_update()
-        ).scalar_one()
     original_item = (block.task_type_id, block.task_id)
     exact = block.lane == BlockLane.planned and block.start_at is not None
     if exact_interval is not None:
@@ -715,7 +760,7 @@ def patch_time_block(
     if target_day.id != day.id:
         _touch_day(target_day)
     try:
-        db.commit()
+        db.commit() if commit else db.flush()
     except Exception:
         db.rollback()
         raise
@@ -724,10 +769,16 @@ def patch_time_block(
     return block
 
 
-def delete_time_block(db: Session, day: Day, block_id: int) -> None:
+def delete_time_block(
+    db: Session, day: Day, block_id: int, *, commit: bool = True,
+    check_locked: Callable[[TimeBlock | None], None] | None = None,
+) -> None:
     activity_selection.lock_if_enabled(db)
-    # Same Planned -> Actual lock order as relink and Undo.
+    # Match patch order. Taking the block first can deadlock on _touch_day.
+    _lock_schedule(db, day.date)
     block = get_block(db, day, block_id, for_update=True)
+    if check_locked:
+        check_locked(block)
     if block is None:
         raise ValueError("Block not found")
     from app.services.google_calendar import exclude, linked
@@ -736,7 +787,7 @@ def delete_time_block(db: Session, day: Day, block_id: int) -> None:
         now = utc_now()
         if planned_intervals.interval(block, planned_intervals.zone_name(db))[0] > now and not google.data.get("frozen"):
             exclude(db, google, now)
-            db.commit()
+            db.commit() if commit else db.flush()
             return
         google.data = {**google.data, "frozen": True, "status": "frozen"}
     if block.lane == BlockLane.planned:
@@ -754,7 +805,7 @@ def delete_time_block(db: Session, day: Day, block_id: int) -> None:
             linked_actual.planned_block_id = None
     db.delete(block)
     _touch_day(day)
-    db.commit()
+    db.commit() if commit else db.flush()
     db.refresh(day)
 
 

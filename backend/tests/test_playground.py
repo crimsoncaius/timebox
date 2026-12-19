@@ -8,6 +8,7 @@ from sqlalchemy import create_engine, text
 
 from scripts.playground.__main__ import app
 from scripts.playground.runtime import Base, Experiment, copy_planner, get_settings, price, run, seed
+from scripts.presentation_replay import FixtureModel
 
 DAY = dict(page="day", date="2026-10-08", selected_ids=["planned_block:1"])
 
@@ -23,6 +24,30 @@ def test_scripted_trace():
     assert "planned_block:1" in json.dumps(models[0])
     assert not models[0]["usage"]
     assert [r["details"]["accepted"] for r in trace["rows"] if r["kind"] == "router"] == ["stay"]
+
+
+def test_day_can_save_a_meeting_in_the_sample_planner():
+    change = dict(
+        action="create_planned_block",
+        date=dict(kind="day_offset", days=0),
+        start_minute=1371,
+        end_minute=1411,
+        name="meeting",
+        task_type_id=None,
+    )
+    model = FixtureModel(
+        steps=[
+            dict(tool="read_activity", args=dict(when="today", lane="planned")),
+            dict(tool="change_plan", args=dict(change=change)),
+            dict(answer="Awaiting server checks."),
+        ]
+    )
+    with patch("scripts.playground.runtime.FixtureModel", return_value=model):
+        trace = run(Experiment(message="Plan meeting today at 22:51 for 40 minutes", screen=DAY, demo=True))
+    assert trace["status"] == "completed"
+    receipt = dict(trace["events"])["tracking_result"]
+    assert receipt["status"] == "recorded" and receipt["undo_available"]
+    assert "22:51–23:31" in receipt["message"]
 
 
 @pytest.mark.parametrize("destination", ["day", "habits", "internal"])

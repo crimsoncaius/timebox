@@ -52,3 +52,36 @@ PLANNER_ISOLATED = text("""
      JOIN pg_class relation ON relation.relname = inventory.name
         AND relation.relnamespace = 'public'::regnamespace)
 """).bindparams(tables=list(PLANNER_TABLES), expected=len(PLANNER_TABLES), policy=OWNER_POLICY)
+
+
+SYNC_SOURCES = (
+    "google_calendar_occurrences",
+    "tasks",
+    "projects",
+    "task_types",
+    "activity_state",
+    "days",
+    "time_blocks",
+    "recurrence_occurrences",
+    "recurring_templates",
+    "recurring_checklist_items",
+    "recurring_preplanning_slots",
+    "recurring_planned_block_realizations",
+)
+SYNC_TABLES = ["battle_plan_sync_revisions", "battle_plan_sync_receipts"]
+
+
+def sync_installed(connection) -> bool:
+    return connection.scalar(
+        PLANNER_ISOLATED, {"tables": SYNC_TABLES, "expected": len(SYNC_TABLES)}
+    ) and connection.scalar(
+        text("""
+            SELECT count(*) = :expected
+            FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
+            WHERE c.relnamespace = 'public'::regnamespace AND c.relname = ANY(:sources)
+                AND t.tgname = 'battle_plan_sync_projection' AND t.tgenabled IN ('O', 'A')
+                AND t.tgfoid = to_regprocedure('public.advance_battle_plan_revision()')
+                AND t.tgdeferrable AND t.tginitdeferred
+        """),
+        {"sources": list(SYNC_SOURCES), "expected": len(SYNC_SOURCES)},
+    )

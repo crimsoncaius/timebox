@@ -199,7 +199,7 @@ def prepare(db, command, now, *, apply=False):
             else:
                 start = local_minute(date, minute, timezone)
             return google_calendar_move.prepare(db, block, source, start, now)
-        if source and ("date" in command or {"start_minute", "end_minute", "name"} & data.keys()):
+        if source and ("date" in command or {"start_minute", "end_minute", "delta_minutes", "name"} & data.keys()):
             raise ValueError("Change Google meeting names and times in Google Calendar")
     else:
         current = None
@@ -212,7 +212,12 @@ def prepare(db, command, now, *, apply=False):
         day._validate_recurrence_schedule(task, SimpleNamespace(date=date))
 
     exact = block is not None and block.start_at is not None
-    timing_changed = block is None or "date" in command or bool({"start_minute", "end_minute"} & data.keys())
+    delta = data.pop("delta_minutes", None)
+    if delta == 0:
+        raise ValueError("Specify how many minutes to extend or shorten the block")
+    if delta is not None and not exact:
+        data["end_minute"] = block.end_minute + delta
+    timing_changed = block is None or "date" in command or delta is not None or bool({"start_minute", "end_minute"} & data.keys())
     if exact:
         shift = date - old_a.astimezone(timezone).date()
         a, b = old_a, old_b
@@ -230,6 +235,8 @@ def prepare(db, command, now, *, apply=False):
             a = requested
         if "end_minute" in data:
             b = local_minute(date, data.pop("end_minute"), timezone)
+        if delta is not None:
+            b += dt.timedelta(minutes=delta)
     elif timing_changed:
         start = data.get("start_minute", block.start_minute if block else None)
         end = data.get("end_minute", block.end_minute if block else None)
@@ -243,7 +250,9 @@ def prepare(db, command, now, *, apply=False):
     if timing_changed:
         if b <= a:
             raise ValueError("Planned Block end must be after its start")
-        plans.assert_no_overlap(db, a, b, zone, {block.id} if block else ())
+        if conflict := plans.first_overlap(db, a, b, zone, {block.id} if block else ()):
+            other, start, end = conflict
+            raise ValueError(f"Requested time overlaps {block_title(other)} ({span(start, end, zone)})")
 
     if block:
         body = TimeBlockPatch(date=date, **data) if "date" in command and not exact else TimeBlockPatch(**data)

@@ -93,7 +93,7 @@ def request_stop(db, conversation_id, run_id, owner, now):
     """Record a stop request. Returns True when another live worker must honour it."""
     row = db.scalar(select(AssistantAttempt).where(
         AssistantAttempt.conversation_id == conversation_id, AssistantAttempt.run_id == run_id).with_for_update())
-    if row is None:
+    if row is None or (row.tracking_result or {}).get("status") in {"recorded", "undone"}:
         return False
     remote = row.owner not in (None, owner) and is_live(row, now)
     if row.status == "running" and row.stop_requested_at is None:

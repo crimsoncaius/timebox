@@ -1,12 +1,14 @@
 package com.timebox.android.ui.components
 
 import android.content.Context
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.*
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.width
+import androidx.compose.ui.unit.height
 import androidx.test.core.app.ApplicationProvider
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -57,16 +59,16 @@ class NavigationShortcutsTest {
         compose.runOnIdle { pins.value = navigationDestinations.take(4).map { it.route } }
         compose.waitForIdle()
         val four = strip.getUnclippedBoundsInRoot()
-        val fourth = compose.onNodeWithText("Trends").getUnclippedBoundsInRoot()
+        val fourth = compose.onNodeWithContentDescription("Trends").getUnclippedBoundsInRoot()
         assertTrue("Fourth shortcut must fit completely", fourth.right <= four.right)
-        compose.onNodeWithText("Trends").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Trends").assertIsDisplayed()
         compose.runOnIdle { pins.value = navigationDestinations.take(7).map { it.route } }
         compose.waitForIdle()
         val full = strip.getUnclippedBoundsInRoot()
         assertTrue((full.right - full.left) > (single.right - single.left))
         assertEquals(((host.left + host.right) / 2).value, ((full.left + full.right) / 2).value, 1f)
         assertTrue(strip.fetchSemanticsNode().config[SemanticsProperties.HorizontalScrollAxisRange].maxValue() > 0)
-        compose.onNodeWithText(navigationDestinations[6].label).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithContentDescription(navigationDestinations[6].label).performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Add shortcut").assertDoesNotExist()
         compose.runOnIdle { pins.value = emptyList() }
         compose.waitForIdle()
@@ -81,8 +83,8 @@ class NavigationShortcutsTest {
         } }
         val strip = compose.onNodeWithTag("shortcut-strip")
         val itemWidth = with(compose.density) {
-            (compose.onNodeWithText("Battle Plan").getUnclippedBoundsInRoot().left -
-                compose.onNodeWithText("Day").getUnclippedBoundsInRoot().left).toPx()
+            (compose.onNodeWithContentDescription("Battle Plan").getUnclippedBoundsInRoot().left -
+                compose.onNodeWithContentDescription("Day").getUnclippedBoundsInRoot().left).toPx()
         }
         for ((distance, duration) in listOf(1.4f to 1000L, 2.4f to 200L, -1.4f to 1000L, 10f to 1000L)) {
             strip.performTouchInput {
@@ -97,6 +99,21 @@ class NavigationShortcutsTest {
             assertTrue("Unsnapped offset: $offset", abs(offset - range.maxValue()) < 2f ||
                 abs(offset - (offset / itemWidth).roundToInt() * itemWidth) < 2f)
         }
+    }
+
+    @Test fun editorPreviewSnapsBetweenTheEnds() {
+        compose.setContent { TimeboxTheme {
+            NavigationShortcutEditor(navigationDestinations.map { it.route }, {}, {})
+        } }
+        val strip = compose.onNodeWithTag("editable-shortcut-strip")
+        strip.performTouchInput {
+            swipe(Offset(width * .85f, centerY), Offset(width * .50f, centerY), 850L)
+        }
+        compose.waitForIdle()
+        val range = strip.fetchSemanticsNode().config[SemanticsProperties.HorizontalScrollAxisRange]
+        val itemWidth = strip.fetchSemanticsNode().boundsInRoot.width / 4
+        assertTrue("Expected an interior position", range.value() > 0 && range.value() < range.maxValue())
+        assertEquals(itemWidth, range.value(), 2f)
     }
 
     @Test fun settingsPreserveOrderAndExplicitEmptySelection() = runBlocking {
@@ -115,49 +132,64 @@ class NavigationShortcutsTest {
         } finally { preferences.setNavigationShortcuts(navigationShortcutRoutes(before)) }
     }
 
-    @Test fun editorAllowsMoreThanThreeRestoresDraftAndSavesOrder() {
-        var saved: List<String>? = null
+    @Composable
+    private fun TestEditor(
+        initial: List<String> = navigationShortcutRoutes(null),
+        onBack: () -> Unit = {},
+        onChange: (List<String>) -> Unit,
+    ) {
+        var shortcuts by remember { mutableStateOf(initial) }
+        NavigationShortcutEditor(shortcuts, onBack, { shortcuts = it; onChange(it) })
+    }
+
+    @Test fun editorAppliesMoreThanThreeAndRestoresOrder() {
+        var saved = navigationShortcutRoutes(null)
         val restoration = StateRestorationTester(compose)
         restoration.setContent { TimeboxTheme {
-            NavigationShortcutEditor(navigationShortcutRoutes(null), {}, { saved = it })
+            TestEditor(saved) { saved = it }
         } }
         compose.onNode(hasText("Habits") and isToggleable()).performScrollTo().performClick()
         compose.onNode(hasText("Trends") and isToggleable()).performScrollTo().performClick()
         compose.onNodeWithTag("edit-shortcut-${AppRoutes.Habits}").fetchSemanticsNode().config[SemanticsActions.CustomActions]
             .first { it.label == "Move left" }.let { action -> compose.runOnIdle { assertTrue(action.action()) } }
         restoration.emulateSavedInstanceStateRestore()
-        compose.onNodeWithText("Save").performClick()
+        compose.onNodeWithText("4 selected").assertIsDisplayed()
         compose.runOnIdle { assertEquals(listOf(AppRoutes.DayPattern, AppRoutes.Habits, AppRoutes.BattlePlan, AppRoutes.Trends), saved) }
     }
 
-    @Test fun cancelAndSystemBackNeverCommitEdits() {
-        var cancelled = 0
-        var saved = false
-        compose.setContent { TimeboxTheme {
-            NavigationShortcutEditor(navigationShortcutRoutes(null), { cancelled++ }, { saved = true })
-        } }
-        compose.onNodeWithContentDescription("Remove Day").performClick()
-        compose.onNodeWithText("Cancel").performClick()
-        androidx.test.espresso.Espresso.pressBack()
-        compose.runOnIdle { assertEquals(2, cancelled); assertFalse(saved) }
-    }
-
-    @Test fun saveFailureKeepsEmptyDraftAndAllowsRetry() {
-        var attempts = 0
+    @Test fun bothBackActionsKeepImmediateEdits() {
+        var exits = 0
         var saved: List<String>? = null
         compose.setContent { TimeboxTheme {
-            NavigationShortcutEditor(navigationShortcutRoutes(null), {}, {
-                if (++attempts == 1) throw IOException("disk unavailable")
-                saved = it
-            })
+            TestEditor(onBack = { exits++ }) { saved = it }
+        } }
+        compose.onNodeWithText("Cancel").assertDoesNotExist()
+        compose.onNodeWithText("Save").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Remove Day").performClick()
+        compose.runOnIdle { assertEquals(listOf(AppRoutes.BattlePlan), saved) }
+        compose.onNodeWithContentDescription("Back").performClick()
+        androidx.test.espresso.Espresso.pressBack()
+        compose.runOnIdle { assertEquals(2, exits); assertEquals(listOf(AppRoutes.BattlePlan), saved) }
+    }
+
+    @Test fun failedEditRestoresSavedOrderAndCanBeRetried() {
+        var failures = 0
+        compose.setContent { TimeboxTheme {
+            val scope = rememberCoroutineScope()
+            var saved by remember { mutableStateOf(navigationShortcutRoutes(null)) }
+            val changes = remember {
+                ShortcutChanges(scope, {
+                    if (failures == 0) throw IOException("disk unavailable")
+                    saved = it
+                }, { failures++ })
+            }
+            NavigationShortcutEditor(changes.pending ?: saved, {}, changes::update)
         } }
         compose.onNodeWithContentDescription("Remove Day").performClick()
-        compose.onNodeWithContentDescription("Remove Battle Plan").performClick()
-        compose.onNodeWithText("Save").performClick()
-        compose.onNodeWithText("Couldn't save shortcuts. Try again.").assertIsDisplayed()
-        compose.onNodeWithText("0 selected").assertIsDisplayed()
-        compose.onNodeWithText("Save").performClick()
-        compose.runOnIdle { assertEquals(emptyList<String>(), saved) }
+        compose.waitUntil { failures == 1 }
+        compose.onNodeWithText("2 selected").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Remove Day").performClick()
+        compose.onNodeWithText("1 selected").assertIsDisplayed()
     }
 
     @Test fun emptyDockIsHidden() {
@@ -172,20 +204,19 @@ class NavigationShortcutsTest {
     @Test fun editorMovesShortcutLaterAndSavesOrder() {
         var saved: List<String>? = null
         compose.setContent { TimeboxTheme {
-            NavigationShortcutEditor(navigationShortcutRoutes(null), {}, { saved = it })
+            TestEditor { saved = it }
         } }
         compose.onNodeWithTag("edit-shortcut-${AppRoutes.BattlePlan}").fetchSemanticsNode().config[SemanticsActions.CustomActions]
             .let { assertFalse(it.any { action -> action.label == "Move right" }) }
         compose.onNodeWithTag("edit-shortcut-${AppRoutes.DayPattern}").fetchSemanticsNode().config[SemanticsActions.CustomActions]
             .first { it.label == "Move right" }.let { action -> compose.runOnIdle { assertTrue(action.action()) } }
-        compose.onNodeWithText("Save").performClick()
         compose.runOnIdle { assertEquals(listOf(AppRoutes.BattlePlan, AppRoutes.DayPattern), saved) }
     }
 
-    @Test fun draggingReordersAndMinusRemovesWithoutSavingUntilSave() {
+    @Test fun draggingAndMinusApplyImmediately() {
         var saved: List<String>? = null
         compose.setContent { TimeboxTheme {
-            NavigationShortcutEditor(navigationShortcutRoutes(null), {}, { saved = it })
+            TestEditor { saved = it }
         } }
         compose.onNodeWithText("Your shortcuts").assertDoesNotExist()
         val day = compose.onNodeWithTag("edit-shortcut-${AppRoutes.DayPattern}")
@@ -198,12 +229,11 @@ class NavigationShortcutsTest {
         }
         compose.onNodeWithTag("edit-shortcut-${AppRoutes.DayPattern}")
             .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "2 of 2"))
-        compose.runOnIdle { assertNull(saved) }
+        compose.runOnIdle { assertEquals(listOf(AppRoutes.BattlePlan, AppRoutes.DayPattern), saved) }
         compose.onNodeWithContentDescription("Remove Battle Plan").performClick()
         compose.onNode(hasText("Battle Plan") and isToggleable()).assertIsOff()
         compose.onNodeWithContentDescription("Remove Day").performClick()
         compose.onNodeWithText("No shortcuts selected").assertIsDisplayed()
-        compose.onNodeWithText("Save").performClick()
         compose.runOnIdle { assertEquals(emptyList<String>(), saved) }
     }
 
@@ -211,7 +241,7 @@ class NavigationShortcutsTest {
         val routes = navigationDestinations.take(7).map { it.route }
         var saved: List<String>? = null
         compose.setContent { TimeboxTheme {
-            NavigationShortcutEditor(routes, {}, { saved = it })
+            TestEditor(routes) { saved = it }
         } }
         val strip = compose.onNodeWithTag("editable-shortcut-strip")
         val first = compose.onNodeWithTag("edit-shortcut-${routes.first()}")
@@ -237,7 +267,6 @@ class NavigationShortcutsTest {
         strip.performTouchInput { up() }
         compose.mainClock.autoAdvance = true
         first.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "1 of 7"))
-        compose.onNodeWithText("Save").performClick()
         compose.runOnIdle { assertEquals(routes, saved) }
     }
 
@@ -262,13 +291,29 @@ class NavigationShortcutsTest {
             NavigationDock(listOf(AppRoutes.DayPattern, AppRoutes.BattlePlan, AppRoutes.Habits, AppRoutes.Trends, AppRoutes.Settings),
                 route.value, { route.value = it }, resetScroll = editing.value)
         } }
-        compose.onNodeWithText("Settings").performScrollTo().performClick()
-        compose.onNodeWithText("Day").assertIsDisplayed()
-        compose.onNodeWithText("Settings").performScrollTo()
+        compose.onNodeWithContentDescription("Settings").performScrollTo().performClick()
+        compose.onNodeWithContentDescription("Day").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Settings").performScrollTo()
         compose.runOnIdle { editing.value = true }
         compose.runOnIdle { editing.value = false }
-        compose.onNodeWithText("Day").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Day").assertIsDisplayed()
         compose.onNodeWithText("Navigate").assertDoesNotExist()
+    }
+
+    @Test fun assistantMatchesShortcutWidthAndBarHeight() {
+        compose.setContent { TimeboxTheme {
+            NavigationDock(navigationDestinations.take(4).map { it.route }, AppRoutes.DayPattern, {},
+                trailingAction = {
+                    com.timebox.android.ui.assistant.AssistantButton(false, false, true, {}, {})
+                })
+        } }
+        compose.onNodeWithText("Day").assertDoesNotExist()
+        val day = compose.onNodeWithContentDescription("Day").getUnclippedBoundsInRoot()
+        val agent = compose.onNodeWithContentDescription("Start voice assistant").getUnclippedBoundsInRoot()
+        assertEquals(day.width.value, agent.width.value, 1f)
+        assertEquals(60f, agent.height.value, 1f)
+        assertEquals(((day.top + day.bottom) / 2).value, ((agent.top + agent.bottom) / 2).value, 1f)
+        compose.onNodeWithContentDescription("Trends").assertIsDisplayed()
     }
 
     @Test fun dockReselectDoesNothingAndOtherShortcutsNavigate() {
@@ -276,9 +321,9 @@ class NavigationShortcutsTest {
         compose.setContent { TimeboxTheme {
             NavigationDock(navigationShortcutRoutes(null), AppRoutes.DayPattern, { selected = it })
         } }
-        compose.onNodeWithText("Day").assertIsSelected().performClick()
+        compose.onNodeWithContentDescription("Day").assertIsSelected().performClick()
         compose.runOnIdle { assertNull(selected) }
-        compose.onNodeWithText("Battle Plan").performClick()
+        compose.onNodeWithContentDescription("Battle Plan").performClick()
         compose.runOnIdle { assertEquals(AppRoutes.BattlePlan, selected) }
     }
 }

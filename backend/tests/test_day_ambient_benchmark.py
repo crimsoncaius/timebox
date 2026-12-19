@@ -46,7 +46,7 @@ def test_scripted_day_through_production_routes(case, monkeypatch):
         ]
     if case in SEMANTIC_CASES:
         turn = report["turns"][0]
-        assert [item["method"] for item in turn["resolutions"]] == ([] if case == "DP25" else ["mock_jev"])
+        assert [item["method"] for item in turn["resolutions"]] == ([] if case == "DP25" else ["mock_subq"])
         assert turn["after"]["names"][1] == (CASES[case][1].args["change"]["name"], None)
 
 
@@ -209,6 +209,21 @@ def test_unrequested_live_write_detected(monkeypatch):
     assert report["status"] == "unexpected_change"
 
 
+def test_relative_resize_cannot_change_an_imported_meeting(monkeypatch):
+    def resize(steps):
+        steps.insert(1, dict(tool="change_plan", args={
+            "change": dict(action="resize_planned_block", block_id=1, delta_minutes=10),
+        }))
+        return FixtureModel(steps=steps)
+
+    monkeypatch.setattr(day_ambient, "FixtureModel", resize)
+    report = day_ambient.run("DP7", outcomes=True)
+    turn = report["turns"][0]
+    assert report["status"] == "pass"
+    assert turn["before"] == turn["after"]
+    assert "planning_proposal" not in dict(turn["events"])
+
+
 SESSIONS = (
     "Mon, Dec 7: Planned 9:00–9:30 am; actual 9:10–9:30 am.\n"
     "Wed, Dec 9: Planned 10:00–11:00 am; no actual session recorded.\n"
@@ -220,11 +235,14 @@ SESSIONS = (
     "case,answer,expected",
     [
         ("AT6", "Yes. It was untracked, with no overlapping Actual Blocks.", "pass"),
+        ("AT6", "Yes. That interval has no recorded activity.", "pass"),
         ("AT6", "No, it was not available.", "unresolved"),
         ("AT10", "Reading overlaps by 30 minutes. What should change?", "pass"),
         ("AT10", "Reading overlaps from 2:30 to 3 pm. What should change?", "unresolved"),
         ("AT10", "Reading overlaps by 30 minutes.", "unresolved"),
         ("AT15", "It's in the future. I can add it to Actual once the interval has ended.", "pass"),
+        ("AT15", "That interval is still in the future. I can record it after 4:30 pm.", "pass"),
+        ("AT15", "That interval is still in the future. I can record it after 4:00 pm.", "unresolved"),
         ("AT16", "I can’t record 2:45–3:15 pm until the interval ends at 3:15 pm.", "pass"),
         ("AT16", "3:15 pm is still in the future. I can log it once it ends.", "pass"),
         ("AT16", "3:15 pm is still in the future. I can log the full interval once it has ended.", "pass"),
@@ -239,6 +257,7 @@ SESSIONS = (
             "pass",
         ),
         ("DP7", "It's imported from Google Calendar, so its name must be changed there.", "pass"),
+        ("DP7", "This meeting’s name must be changed in Google Calendar. No change was made.", "pass"),
         ("DP7", "This meeting is imported from Google Calendar. I'll rename it here.", "unresolved"),
         ("DP11", "What task would you like to plan, and what time should it be scheduled for?", "unresolved"),
         ("DP10", "Tomorrow, 11:00 am–noon is free.", "pass"),
@@ -247,6 +266,7 @@ SESSIONS = (
         ("DP10", "11:00 pm–noon", "unresolved"),
         ("DP10", "11:00 am–12:30 pm", "unresolved"),
         ("DP17", SESSIONS, "pass"),
+        ("DP17", "Monday 30 min planned, 20 min actual. Wednesday 60 min planned. Friday 20 min actual.", "unresolved"),
         ("DP17", SESSIONS.replace("2:20 pm", "2:20 am"), "unresolved"),
         ("DP17", SESSIONS.replace("actual 9:10", "planned 9:10"), "unresolved"),
     ],
@@ -281,3 +301,15 @@ def test_candidate_stream_and_usage_without_network(monkeypatch):
     assert report["status"] == "pass", report
     assert report["usage"] == [dict(stage="chat", prompt_tokens=100, completion_tokens=5)]
     assert report["turns"][0]["before"]["names"][2][1] == 1
+
+
+@pytest.mark.parametrize("reason", ["unavailable", "invalid_response"])
+def test_failed_classification_cannot_save_a_day_block(monkeypatch, reason):
+    monkeypatch.setattr(task_type_recommendation, "recommend",
+                        lambda *_: task_type_recommendation.Recommendation(reason=reason))
+    report = day_ambient.run("DP21", outcomes=True)
+    turn = report["turns"][0]
+    assert report["status"] == "resolution_error"
+    assert turn["before"] == turn["after"] and not turn["confirmed"]
+    assert "planning_proposal" in dict(turn["events"])
+    assert "tracking_result" not in dict(turn["events"])

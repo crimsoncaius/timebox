@@ -1,3 +1,4 @@
+import { AssistantQuestion } from './AssistantQuestion'
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { untrackedGaps } from '../../components/DayTimelineGaps'
 import { fetchJson, fetchVoid } from '../../lib/api/client'
@@ -71,7 +72,7 @@ export function AssistantTranscript({ savedTaskResults, submissions, getScreen, 
   const [tasks] = useState(() => new TaskProposalStore(submissions))
   const restore = useCallback((attempts: SavedAttempt[], id: string | null) => {
     const restored: Exchange[] = attempts.map(a => ({
-      run: a.run_id, question: a.question, answer: a.answer, error: a.error ?? undefined,
+      run: a.run_id, question: a.question, answer: a.answer, askUser: a.ask_user, error: a.error ?? undefined,
       serverProposals: id ? restoreServerProposals(a, id) : [],
       taskOperation: a.task_proposals[0]?.review.operation_id,
       status: a.status === 'completed' ? 'complete' : a.status, cards: [], saved: a,
@@ -100,13 +101,13 @@ export function AssistantTranscript({ savedTaskResults, submissions, getScreen, 
       ? { ...exchange, ...change } : exchange))
   }
 
-  async function send(question: string) {
+  async function send(question: string, replyTo?: string) {
     if (active.current || closingRef.current || composerBlocked || !question) return
     const run: ActiveRun = { id: crypto.randomUUID(), controller: new AbortController(), messagesStarted: false, stopBeforeMessages: false }
     active.current = run
     setBusy(true)
     setControlError('')
-    const initial: Exchange = { run: run.id, question, answer: '', cards: [], status: 'running' }
+    const initial: Exchange = { run: run.id, question, replyTo, answer: '', cards: [], status: 'running' }
     let exchange = initial
     setExchanges(all => [...all, initial])
     try {
@@ -166,7 +167,7 @@ export function AssistantTranscript({ savedTaskResults, submissions, getScreen, 
           exchange = next
           update(run.id, next)
         }
-      }, screen)
+      }, screen, replyTo)
       if (await run.stopRequest || status === 'stopped') {
         if (active.current === run) {
           tasks.fail(run.id)
@@ -241,6 +242,7 @@ export function AssistantTranscript({ savedTaskResults, submissions, getScreen, 
   }
 
   const last = exchanges.at(-1)
+  const pending = exchanges.findLast(exchange => exchange.status === 'complete')
   const starter = !history.loading && !exchanges.length ? conversationStarters(getScreen?.(), new Date(repository.now()), snapshot) : null
   return <div className={`assistant-conversation${starter ? ' assistant-conversation-start' : ''}`}>
     <div className="assistant-conversation-actions">
@@ -270,10 +272,12 @@ export function AssistantTranscript({ savedTaskResults, submissions, getScreen, 
         sourceStatus={exchange.status} readOnly={history.closed || history.loading || closing} />)}
       {exchange.saved ? <SavedReadCards cards={exchange.saved.cards} /> : <AssistantCards key={exchange.cardRevision} cards={exchange.cards} />}
       {exchange.answer && <MarkdownAnswer answer={exchange.answer} />}
+      {exchange === pending && exchange.askUser && !composerBlocked && !busy &&
+        <AssistantQuestion question={exchange.askUser} reply={answer => void send(answer, exchange.run)} />}
       {!exchange.saved && exchange.status === 'stopped' && <p>Response stopped.</p>}
       {exchange.error && <p role="alert">{exchange.error}</p>}
       {exchange === last && (exchange.status === 'stopped' || exchange.status === 'interrupted') &&
-        <button type="button" disabled={busy || composerBlocked} onClick={() => void send(exchange.question)}>Retry</button>}
+        <button type="button" disabled={busy || composerBlocked} onClick={() => void send(exchange.question, exchange.replyTo)}>Retry</button>}
     </article>)}</div>
     {busy && <p role="status" className="assistant-tool-status">{stopping ? 'Stopping…' : reading ? 'Reading Timebox data…' : 'Thinking…'}</p>}
     {controlError && <p role="alert">{controlError}</p>}
@@ -282,10 +286,10 @@ export function AssistantTranscript({ savedTaskResults, submissions, getScreen, 
       if (active.current || closingRef.current || composerBlocked || !draft.trim()) return
       const question = draft.trim()
       setDraft('')
-      void send(question)
+      void send(question, pending?.askUser ? pending.run : undefined)
     }} className="assistant-composer">
       <label className="sr-only" htmlFor="tracking-command">Message Assistant</label>
-      <input ref={input} id="tracking-command" maxLength={4000} value={draft} onChange={event => setDraft(event.target.value)} placeholder="Ask or give an instruction…" />
+      <input ref={input} id="tracking-command" maxLength={4000} value={draft} onChange={event => setDraft(event.target.value)} placeholder={pending?.askUser ? "Answer in your own words…" : "Ask or give an instruction…"} />
         {busy ? <button disabled={closing || stopping} type="button" onClick={stop}>Stop</button>
           : <button disabled={composerBlocked || !draft.trim()} type="submit" aria-label="Send →">
             Send <span aria-hidden className="material-symbols-outlined">arrow_forward</span>

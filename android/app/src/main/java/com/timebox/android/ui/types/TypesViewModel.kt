@@ -50,12 +50,30 @@ class TypesViewModel(private val repository: TimeboxRepository) : ViewModel() {
     private val _state = MutableStateFlow(TypesUiState())
     val state: StateFlow<TypesUiState> = _state.asStateFlow()
 
+    init {
+        repository.battlePlanSync?.let { sync ->
+            viewModelScope.launch {
+                sync.view.collect { window ->
+                    if (window.tasks != null) _state.update { current ->
+                        val usage = current.groups.flatMap { it.items }.associateBy { it.id }
+                        current.copy(loading = false, groups = group(window.taskTypes.map { type ->
+                            usage[type.id]?.copy(name = type.name) ?: type
+                        }))
+                    }
+                }
+            }
+        }
+    }
+
     fun load() {
         _state.update { it.copy(loading = it.groups.isEmpty(), error = null) }
         viewModelScope.launch {
-            repository.listTaskTypes().fold(
+            repository.taskTypeUsage().fold(
                 onSuccess = { types ->
-                    _state.update { it.copy(groups = group(types), loading = false, error = null) }
+                    val local = repository.battlePlanSync?.view?.value?.takeIf { it.tasks != null }
+                    val usage = types.associateBy { it.id }
+                    val rows = local?.taskTypes?.map { type -> usage[type.id]?.copy(name = type.name) ?: type } ?: types
+                    _state.update { it.copy(groups = group(rows), loading = false, error = null) }
                 },
                 onFailure = { e ->
                     _state.update { it.copy(loading = false, error = e.apiError.message) }
@@ -90,7 +108,7 @@ class TypesViewModel(private val repository: TimeboxRepository) : ViewModel() {
         if (target != null) { previewMerge(target.id); return }
         _state.update { it.copy(saving = true, renameError = null) }
         viewModelScope.launch {
-            repository.renameTaskType(type.id, name).fold(
+            repository.renameTaskType(type.id, name, type.name).fold(
                 onSuccess = {
                     _state.update { current -> current.copy(
                         groups = group(current.groups.flatMap { it.items }.map { item ->

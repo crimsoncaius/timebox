@@ -92,12 +92,19 @@ export async function apiResponse(path: string, init?: RequestInit, timeoutMs = 
   const session = plannerSession()
   const timeout = mergeSignals(session?.signal, timeoutSignal(timeoutMs))
   const headers = protocolHeaders()
-  const response = await fetch(`${apiPrefix()}${path}`, {
+  const send = () => fetch(`${apiPrefix()}${path}`, {
     ...init,
     ...(session && { redirect: 'error', cache: 'no-store' }),
     signal: mergeSignals(init?.signal, timeout),
     headers: { 'Content-Type': 'application/json', ...init?.headers, ...headers },
   })
+  const preview = path.endsWith('/preview') || path.endsWith('/merge-preview') || path.endsWith('/recommendation')
+  const guarded = !preview && session && (import.meta.env.VITE_BATTLE_PLAN_SYNC ?? '1') === '1' && init?.method &&
+    init.method !== 'GET' && /^\/(tasks|projects|subtasks|days|task-types|recurring-templates|time-goals|habits|google-calendar|activity\/reporting-timezone)(\/|$)/.test(path)
+  const sync = guarded ? (await import('../../features/battle-plan/plannerSync')).plannerSync : undefined
+  if (sync && (/^\/(tasks|task-types|projects|subtasks)\/-/.test(path) || (typeof init?.body === 'string' && /"(task_id|parent_id|task_type_id|project_id)"\s*:\s*-/.test(init.body)))) throw Error('Wait for this planner item to sync.')
+  const response = sync ? await sync.withDrainedQueue(send) : await send()
+  if (sync && response.ok) sync.retry()
   session?.signal.throwIfAborted()
   if (session && (response.status === 401 || response.status === 403) && headers.Authorization === `Bearer ${session.accessToken()}`) {
     session.recheck()

@@ -6,6 +6,9 @@ from pathlib import Path
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+SUBQ_CHOICE_URL = "https://api.subq.ai/v1/systemone"
+SUBQ_CHOICE_MODEL = "subq-snap-1.3"
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
@@ -37,7 +40,8 @@ class Settings(BaseSettings):
     quick_tracking_extraction_model: str = "z-ai/glm-5.3-flash"
     quick_tracking_fallback_model: str = "z-ai/glm-5.3-flash"
     quick_tracking_retry_window_minutes: int = Field(default=15, ge=1, le=1440)
-    jev_api_key: str | None = None
+    # Kept for historical provider comparisons in scripts.assistant_decisions only.
+    jev_api_key: str | None = Field(default=None, repr=False)
     typesafe_model: str = "jev-1.13.0"
     # Explicit opt-in telemetry; credentials stay on the backend.
     assistant_trace_endpoint: str | None = None

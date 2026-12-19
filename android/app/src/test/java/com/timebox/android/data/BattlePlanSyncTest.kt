@@ -5,6 +5,11 @@ import com.timebox.android.data.remote.BattlePlanReceiptDto
 import com.timebox.android.data.remote.BattlePlanSnapshotDto
 import com.timebox.android.data.remote.BattleTaskDto
 import com.timebox.android.data.remote.BattleTaskListDto
+import com.timebox.android.data.remote.DayDto
+import com.timebox.android.data.remote.DayMetaDto
+import com.timebox.android.data.remote.PlannerDeltaDto
+import com.timebox.android.data.remote.ProjectDto
+import com.timebox.android.data.remote.SubtaskDto
 import com.timebox.android.data.remote.TimeboxApi
 import com.timebox.android.ui.battleplan.TaskDetailViewModel
 import com.timebox.android.ui.taskcompletion.RepositoryTaskCompletionTransport
@@ -44,6 +49,15 @@ import javax.crypto.KeyGenerator
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class BattlePlanSyncTest {
+    @Test fun retryHidesOnlyTheReadFailure() {
+        val failed = BattlePlanSyncHealth(readError = true)
+        assertTrue(failed.message != null)
+        val retry = failed.copy(retryingRead = true)
+        assertNull(retry.message)
+        assertEquals(BattlePlanSyncHealth(sendError = true).message, retry.copy(sendError = true).message)
+        assertEquals(BattlePlanSyncHealth(storageError = true).message, retry.copy(storageError = true).message)
+    }
+
     private val at = Instant.parse("2026-12-07T10:00:00Z")
     private val alice = UUID.randomUUID()
     private val files = mutableMapOf<String, ByteArray>()
@@ -51,6 +65,148 @@ class BattlePlanSyncTest {
     private val fileAccesses = mutableListOf<String>()
     private var failWrite = false
     private var failWriteFor: String? = null
+
+    @Test fun `appending a rename matches a complete replay for existing local and mapped rows`() {
+        val server = Server()
+        (1..3).forEach { server.remoteTask(it, "Task $it") }
+        val tasks = BattleTaskListDto(server.tasks.values.toList(), "UTC", at.toString())
+        val initial = BattlePlanDiskState(revision = 3, tasks = tasks, capturedAt = at.toString())
+        val create = BattlePlanRecord("create", -1, "Local", null, at.toString())
+        for ((before, id) in listOf(
+            initial to 1,
+            initial.copy(operations = listOf(create)) to -1,
+            initial.copy(localIds = mapOf(-1 to 1)) to -1,
+        )) {
+            val view = before.project(at)
+            val rename = BattlePlanRecord("rename", id, "Changed", "Observed", at.toString())
+            val next = before.copy(operations = before.operations + rename, acceptedRename = rename.operationId)
+            val actual = view.withRename(next, rename, at.plusSeconds(1))
+            assertEquals(next.project(at.plusSeconds(1)), actual)
+            assertTrue(view.tasks!!.items.last { it.id == 3 } === actual.tasks!!.items.last { it.id == 3 })
+        }
+    }
+
+    @Test fun `delta replaces changed rows and uses authoritative membership before projecting queued work`() {
+        val server = Server()
+        (1..3).forEach { server.remoteTask(it, "Task $it") }
+        val list = BattleTaskListDto(server.tasks.values.toList(), "UTC", at.toString())
+        val meta = DayMetaDto("UTC", "2026-12-11", at.toString())
+        val days = (10..17).map { DayDto(date = "2026-12-$it", timeBlocks = emptyList(), meta = meta) }
+        val local = BattlePlanDiskState(revision = 5, tasks = list, days = days, capturedAt = at.toString(),
+            recurring = days.associate { it.date to emptyList<BattleTaskDto>() },
+            operations = listOf(BattlePlanRecord("rename", 3, "Local", "Task 3", at.toString())))
+        val now = at.plusSeconds(1).toString()
+        val patch = PlannerDeltaDto("base", 5, listOf(3, 2, 4), days.associate { it.date to now })
+        val changed = list.items.first().copy(id = 2, title = "Changed")
+        val reply = BattlePlanSnapshotDto(7, list.copy(items = listOf(changed, changed.copy(id = 4))),
+            emptyList(), emptyList(), emptyList(), days = listOf(days.first().copy(id = 10)),
+            recurring = mapOf(days.first().date to listOf(changed)), delta = patch, token = "new")
+        val merged = reply.expand(local, "base")
+        assertEquals(listOf(3, 2, 4), merged.tasks!!.items.map { it.id })
+        assertEquals("Task 3", merged.tasks.items.first().title)
+        assertEquals("Local", local.copy(tasks = merged.tasks).project(at).tasks!!.items.first().title)
+        assertEquals(10, merged.days.first().id)
+        assertEquals(now, merged.days.last().meta.serverNowIso)
+        assertEquals(8, merged.recurring.size)
+        assertEquals(changed, merged.recurring.getValue(days.first().date).single())
+        assertTrue(runCatching { reply.expand(local, "other") }.isFailure)
+        assertTrue(runCatching { reply.expand(local.copy(revision = 6), "base") }.isFailure)
+        for (ids in listOf(listOf(2, 2, 4), listOf(4, 9, 2))) {
+            assertTrue(runCatching { reply.copy(delta = patch.copy(taskIds = ids)).expand(local, "base") }.isFailure)
+        }
+        assertTrue(runCatching { reply.copy(recurring = emptyMap()).expand(local, "base") }.isFailure)
+    }
+
+    @Test fun `reuse only unchanged confirmed rows and reapply aliases and project changes`() {
+        val time = at.toString()
+        val project = ProjectDto(7, "First", time, time)
+        val server = Server()
+        server.remoteTask(1, "One")
+        server.remoteTask(2, "Two")
+        val one = server.tasks.getValue(1).copy(projectId = 7, project = project)
+        val two = server.tasks.getValue(2)
+        val list = BattleTaskListDto(listOf(one, two), "UTC", time)
+        val initial = BattlePlanDiskState(tasks = list, projects = listOf(project), capturedAt = time)
+        val first = initial.project(at)
+        val pending = initial.copy(
+            localIds = mapOf(-1 to 1),
+            operations = listOf(BattlePlanRecord("rename", -1, "Draft", "One", time)),
+        )
+        val overlay = pending.project(at, initial, first)
+        assertTrue(first.confirmed === overlay.confirmed)
+        assertTrue(overlay.tasks!!.items.last() === first.confirmed.last())
+        assertEquals("Draft", overlay.tasks.items.first().title)
+        assertEquals("One", overlay.confirmed.first().title)
+        val child = SubtaskDto(3, 2, "Child", false, false, 0, time, time)
+        val next = pending.copy(
+            tasks = list.copy(items = listOf(one.copy(), two.copy(subtasks = listOf(child)))),
+            projects = listOf(project.copy(name = "Second")),
+            operations = emptyList(),
+        )
+        val updated = next.project(at, pending, overlay)
+        assertTrue(first.confirmed.first() === updated.confirmed.first())
+        assertEquals("Child", updated.confirmed.last().subtasks.single().title)
+        val visible = updated.tasks!!.items.first()
+        assertEquals("One", visible.title)
+        assertEquals("Second", visible.project?.name)
+        assertEquals(-1, visible.navigationId)
+        assertEquals(next.project(at), updated)
+        val reordered = next.copy(tasks = list.copy(items = listOf(two, one)))
+        assertEquals(reordered.project(at), reordered.project(at, next, updated))
+    }
+
+    @Test fun `resume and restart probe a recent window and reconcile a burst of titles once`() = runTest {
+        val server = Server()
+        val meta = DayMetaDto("UTC", "2026-12-07", at.toString())
+        server.days = listOf(DayDto(date = meta.today, timeBlocks = emptyList(), meta = meta))
+        server.remoteTask(1, "Original")
+        val sync = sync(server)
+        val resumed = MutableStateFlow(true)
+        val running = backgroundScope.launch { sync.foreground(resumed) }
+        runCurrent()
+        resumed.value = false
+        runCurrent()
+        resumed.value = true
+        runCurrent()
+        assertEquals(listOf(null, 1L), server.checkpoints)
+        sync.renameOnlyRow("Second")
+        runCurrent()
+        sync.renameOnlyRow("Third")
+        runCurrent()
+        assertEquals("Third", server.tasks.getValue(1).title)
+        assertEquals(2, sync.view.value.pending)
+        advanceTimeBy(401)
+        assertEquals(0, sync.view.value.pending)
+        assertEquals(listOf(null, 1L, 1L), server.checkpoints)
+        running.cancel()
+        val restarted = sync(server)
+        restarted.restore().getOrThrow()
+        assertEquals("Third", restarted.row().title)
+        assertEquals(3, server.checkpoints.size)
+        backgroundScope.launch { restarted.foreground() }
+        runCurrent()
+        assertEquals(3L, server.checkpoints.last())
+        assertEquals("Third", restarted.row().title)
+        assertTrue(meta.today in restarted.view.value.days)
+    }
+
+    @Test fun `unchanged snapshot can pause new writes and resume without dropping the queue`() = runTest {
+        val server = Server()
+        val sync = sync(server)
+        backgroundScope.launch { sync.foreground() }
+        runCurrent()
+        server.admissions = false
+        sync.requestSnapshot()
+        runCurrent()
+        assertTrue(sync.enqueueCreate("Paused").isFailure)
+        assertTrue(server.commands.isEmpty())
+        server.admissions = true
+        sync.requestSnapshot()
+        runCurrent()
+        sync.enqueueCreate("Resumed").getOrThrow()
+        runCurrent()
+        assertEquals("Resumed", server.tasks.values.single().title)
+    }
 
     @Test fun `echo before reply preserves one row and serializes consecutive names`() = runTest {
         val server = Server()
@@ -80,8 +236,31 @@ class BattlePlanSyncTest {
         assertEquals(listOf(null, 1, 1), server.commands.map { it.taskId() })
         assertEquals(listOf(null, "First", "Second"), server.commands.map { it.text("expected_title") })
         assertEquals("Third", server.tasks.values.single().title)
+        advanceTimeBy(401)
         assertEquals(id, sync.row().navigationId)
         assertFalse(sync.blocksLegacy(listOf(1)))
+    }
+
+    @Test fun `pause retains a slow snapshot as the next base without starting another read`() = runTest {
+        val server = Server()
+        server.remoteTask(1, "Original")
+        val meta = DayMetaDto("UTC", "2026-12-07", at.toString())
+        server.days = listOf(DayDto(date = meta.today, timeBlocks = emptyList(), meta = meta))
+        val reply = CompletableDeferred<Unit>()
+        server.beforeSnapshot = { reply.await() }
+        val sync = sync(server)
+        val resumed = MutableStateFlow(true)
+        backgroundScope.launch { sync.foreground(resumed) }
+        runCurrent()
+        resumed.value = false
+        runCurrent()
+        reply.complete(Unit)
+        advanceTimeBy(3_001)
+        assertEquals("Original", sync.row().title)
+        assertEquals(1, server.requestedBases.size)
+        resumed.value = true
+        runCurrent()
+        assertEquals(listOf(null, "base-1"), server.requestedBases)
     }
 
     @Test fun `pausing preserves a slow reply but starts no new work until resume`() = runTest {
@@ -189,8 +368,11 @@ class BattlePlanSyncTest {
         first.complete(Unit)
         runCurrent()
         assertEquals(id, sync.row().id)
+        assertEquals("base-${server.revision}", server.requestedBases.last())
         second.complete(Unit)
+        // This unchanged reply supplies the missing receipt for the staged window.
         runCurrent()
+        assertEquals(server.revision, server.checkpoints.last())
         assertEquals(id, sync.row().navigationId)
         assertEquals(1, sync.row().id)
         reply.complete(Unit)
@@ -522,17 +704,26 @@ class BattlePlanSyncTest {
     }
 
     private inner class Server : TimeboxApi by unusedApi() {
+        var days = emptyList<DayDto>()
+        var admissions = true
         val tasks = linkedMapOf<Int, BattleTaskDto>()
         val commands = mutableListOf<JsonObject>()
         val receipts = linkedMapOf<String, BattlePlanReceiptDto>()
         val checkpoints = mutableListOf<Long?>()
+        val requestedBases = mutableListOf<String?>()
         var revision = 0L
         var serverNow = at
         var expiredCheckpoint = false
         var beforeSnapshot: suspend () -> Unit = {}
         var afterCommit: suspend (JsonObject) -> Unit = {}
 
-        override suspend fun battlePlanSnapshot(body: JsonObject): BattlePlanSnapshotDto {
+        override suspend fun battlePlanChanges(revision: Long): Boolean {
+            kotlinx.coroutines.delay(1000)
+            return true
+        }
+
+        override suspend fun battlePlanSnapshot(body: JsonObject, base: String?): BattlePlanSnapshotDto {
+            requestedBases += base
             beforeSnapshot()
             assertTrue("revision" in body)
             val previous = body["revision"]?.jsonPrimitive?.longOrNull
@@ -543,7 +734,8 @@ class BattlePlanSyncTest {
             }
             val list = BattleTaskListDto(tasks.values.toList(), "UTC", serverNow.toString())
             val covered = body.getValue("operations").jsonArray.mapNotNull { receipts[it.jsonPrimitive.content] }
-            return BattlePlanSnapshotDto(revision, list.takeIf { previous != revision }, emptyList(), emptyList(), covered)
+            return BattlePlanSnapshotDto(revision, list.takeIf { previous != revision }, emptyList(), emptyList(), covered, days = days, writesEnabled = admissions,
+                token = "base-$revision".takeIf { previous != revision })
         }
 
         override suspend fun patchBattleTask(taskId: Int, body: JsonObject): BattleTaskDto {

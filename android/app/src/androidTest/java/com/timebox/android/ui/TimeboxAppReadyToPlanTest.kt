@@ -97,11 +97,11 @@ class TimeboxAppReadyToPlanTest {
     }
 
     @Test
-    fun shelfShortcutEditorCancelReturnsToDay() {
+    fun shelfShortcutEditorBackReturnsToDay() {
         setAppContent(ControllableTimeboxApi())
         compose.onNodeWithContentDescription("Open navigation shelf").performClick()
         compose.onNodeWithText("Edit shortcuts").performScrollTo().performClick()
-        compose.onNodeWithText("Cancel").performClick()
+        compose.onNodeWithContentDescription("Back").performClick()
         compose.onNodeWithTag("day-pager").assertIsDisplayed()
         compose.onNodeWithTag("shortcut-strip").assertIsDisplayed()
     }
@@ -117,13 +117,13 @@ class TimeboxAppReadyToPlanTest {
     @Test
     fun shortcutMovesThePageHeadingWhileDockStaysFixed() {
         setAppContent(ControllableTimeboxApi())
-        val dock = compose.onAllNodesWithText("Battle Plan").onLast()
+        val dock = compose.onNodeWithContentDescription("Battle Plan")
         val dockLeft = dock.getUnclippedBoundsInRoot().left
         compose.mainClock.autoAdvance = false
         dock.performClick()
         compose.mainClock.advanceTimeBy(96)
         val movingLeft = compose.onAllNodesWithText("Battle Plan").onFirst().getUnclippedBoundsInRoot().left
-        assertEquals(dockLeft, compose.onAllNodesWithText("Battle Plan").onLast().getUnclippedBoundsInRoot().left)
+        assertEquals(dockLeft, compose.onNodeWithContentDescription("Battle Plan").getUnclippedBoundsInRoot().left)
         compose.mainClock.advanceTimeBy(400)
         val settledLeft = compose.onAllNodesWithText("Battle Plan").onFirst().getUnclippedBoundsInRoot().left
         assertTrue("Page heading must move left as the right-hand shortcut enters", movingLeft > settledLeft)

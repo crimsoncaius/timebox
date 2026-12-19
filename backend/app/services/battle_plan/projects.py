@@ -12,7 +12,7 @@ def list_projects(db: Session) -> list[Project]:
     return list(db.execute(select(Project).order_by(Project.position, Project.id)).scalars())
 
 
-def create_project(db: Session, body: ProjectCreate) -> Project:
+def create_project(db: Session, body: ProjectCreate, *, commit: bool = True) -> Project:
     name = _clean_name(body.name)
     exists = db.execute(select(Project.id).where(func.lower(Project.name) == name.lower())).scalar_one_or_none()
     if exists is not None:
@@ -22,12 +22,12 @@ def create_project(db: Session, body: ProjectCreate) -> Project:
         position=(db.scalar(select(func.max(Project.position))) or 0) + 1,
     )
     db.add(row)
-    db.commit()
+    db.commit() if commit else db.flush()
     db.refresh(row)
     return row
 
 
-def patch_project(db: Session, project_id: int, body: ProjectPatch) -> Project:
+def patch_project(db: Session, project_id: int, body: ProjectPatch, *, commit: bool = True) -> Project:
     row = db.get(Project, project_id)
     if row is None:
         raise ValueError("Project not found")
@@ -40,25 +40,25 @@ def patch_project(db: Session, project_id: int, body: ProjectPatch) -> Project:
         if exists is not None:
             raise ValueError("A project with this name already exists")
         row.name = name
-    db.commit()
+    db.commit() if commit else db.flush()
     db.refresh(row)
     return row
 
 
-def delete_project(db: Session, project_id: int) -> None:
+def delete_project(db: Session, project_id: int, *, commit: bool = True) -> None:
     row = db.get(Project, project_id)
     if row is None:
         raise ValueError("Project not found")
     db.delete(row)
-    db.commit()
+    db.commit() if commit else db.flush()
 
 
-def reorder_projects(db: Session, project_ids: list[int]) -> list[Project]:
+def reorder_projects(db: Session, project_ids: list[int], *, commit: bool = True) -> list[Project]:
     rows = list_projects(db)
     by_id = {row.id: row for row in rows}
     if len(project_ids) != len(set(project_ids)) or set(project_ids) != set(by_id):
         raise ValueError("Project list changed. Refresh and try again with every project exactly once.")
     for position, project_id in enumerate(project_ids):
         by_id[project_id].position = position
-    db.commit()
+    db.commit() if commit else db.flush()
     return list_projects(db)

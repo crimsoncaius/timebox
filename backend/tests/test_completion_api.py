@@ -448,7 +448,9 @@ def test_database_failure_rolls_back_finished_actual_task_cleanup_and_undo_recor
     with get_engine().begin() as connection:
         connection.execute(
             sql_text(
-                """
+                "ALTER TABLE task_completion_operations ADD CONSTRAINT reject_completion_operation CHECK (false)"
+                if connection.dialect.name == "postgresql"
+                else """
                 CREATE TRIGGER reject_completion_operation
                 BEFORE INSERT ON task_completion_operations
                 BEGIN

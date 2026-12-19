@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict, StrictInt
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
-from app.core.config import get_settings
+from app.core.config import SUBQ_CHOICE_MODEL, SUBQ_CHOICE_URL, get_settings
 from app.core.time import as_utc
 from app.db.activity_admission import admission
 from app.db.session import get_engine
@@ -260,8 +260,8 @@ async def _request(url, key, payload, timeout):
 async def _snap(key, context):
     options = _options(context)
     try:
-        data = await _request("https://api.subq.ai/v1/systemone", key, {
-            "model": "subq-snap-1.3", "state": context,
+        data = await _request(SUBQ_CHOICE_URL, key, {
+            "model": SUBQ_CHOICE_MODEL, "state": context,
             "questions": {"action": {
                 "type": "choice", "instructions": INSTRUCTIONS,
                 "criteria": {code: label for code, (label, _) in options.items()},

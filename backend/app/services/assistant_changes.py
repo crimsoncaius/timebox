@@ -27,7 +27,7 @@ from app.services import (
     google_calendar_move,
 )
 from app.services.assistant_db import assistant_session
-from app.services.assistant_limits import TASK_ADMISSION_SECONDS, TASK_PROPOSAL_SECONDS
+from app.services.assistant_limits import MAX_TASK_OPERATIONS, TASK_ADMISSION_SECONDS, TASK_PROPOSAL_SECONDS
 from app.services.assistant_task_operations import gate
 from app.services.assistant_tasks import Strict
 from app.services.change_history import assistant_group
@@ -61,6 +61,10 @@ class ProposePlanningChangeArgs(Strict):
 def canonical(intent, anchor, zone):
     if isinstance(intent, assistant_series_changes.SeriesIntent):
         return assistant_series_changes.canonical(intent, anchor, zone)
+    if intent.action == "plan_sequence":
+        return {"action": intent.action, "changes": [canonical(item, anchor, zone) for item in intent.changes]}
+    if intent.action == "resize_planned_block":
+        return {"action": "edit_planned_block", "block_id": intent.block_id, "delta_minutes": intent.delta_minutes}
     if isinstance(intent, PlannedIntent):
         return assistant_plan_changes.canonical(intent, anchor, zone)
     if isinstance(intent, CalendarIntent):
@@ -72,6 +76,8 @@ def prepare(db, command, now, *, apply=False):
     action = command["action"]
     if action in assistant_series_changes.PLANNING_ACTIONS:
         return assistant_series_changes.prepare(db, command, now, apply=apply)
+    if action == "plan_sequence":
+        return prepare_sequence(db, command["changes"], now, apply=apply)
     if action == "commit_plan":
         return assistant_plan_changes.prepare_commit_plan(db, command, apply=apply)
     if action.endswith("_planned_block"):
@@ -104,7 +110,7 @@ def source(db, run_id):
     return db.scalar(select(AssistantAttempt).where(AssistantAttempt.run_id == run_id))
 
 
-def propose(intent, conversation_id, run_id, anchor, zone):
+def propose(intent, conversation_id, run_id, anchor, zone, *, review_type=False):
     command = canonical(intent, anchor, zone)
     now = utc_now()
     with transaction() as db:
@@ -120,6 +126,8 @@ def propose(intent, conversation_id, run_id, anchor, zone):
             action=command["action"], title=review.title, details=review.details, confirm_label=review.confirm_label,
             expires_at=(now + dt.timedelta(seconds=TASK_PROPOSAL_SECONDS)).isoformat(),
         )
+        if review_type:
+            payload["review_task_type"] = True
         if len(json.dumps(payload, ensure_ascii=False).encode("utf-8")) > 32 * 1024:
             raise ValueError("The review has too many changes. Review this operation on its Timebox surface.")
         db.add(AssistantChange(id=proposal_id, run_id=run_id, proposal=payload, command=command,
@@ -242,3 +250,34 @@ def recent_outcomes(conversation_id):
                           .order_by(AssistantAttempt.id.desc()).limit(5)).all()
         now = utc_now()
         return [dict(action=row.proposal["action"], title=row.proposal["title"], **status(db, row, now)) for row in rows]
+
+
+def prepare_sequence(db, changes, now, *, apply):
+    """Preview in a savepoint so each step sees the actual result of the previous one."""
+    from app.services.assistant_change_review import ChangeReview
+
+    targets = {item["block_id"] for item in changes if "block_id" in item}
+    for key in targets:
+        assistant_plan_changes.get_block(db, key)
+        if google_calendar.linked(db, key):
+            raise ValueError("Review imported meetings separately before changing the plan.")
+    if sum(len(item.get("placements", [item])) for item in changes) > MAX_TASK_OPERATIONS:
+        raise ValueError("Too many changes for one plan.")
+    if apply:
+        for item in changes:
+            prepare(db, item, now, apply=True)
+        return
+    connection = db.connection()
+    preview = connection.begin_nested()
+    details, guards = [], []
+    try:
+        with Session(connection, join_transaction_mode="rollback_only", autoflush=False, expire_on_commit=False) as trial:
+            for item in changes:
+                review = prepare(trial, item, now)
+                prepare(trial, item, now, apply=True)
+                details.extend([review.title, *review.details])
+                guards.append(review.guard)
+    finally:
+        if preview.is_active:
+            preview.rollback()
+    return ChangeReview(f"Apply {len(changes)} plan changes", details, "Save plan", guards)

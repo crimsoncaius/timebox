@@ -6,4 +6,4 @@ A live shared classification (retcon or write-back) was rejected so historical t
 
 ## Amendment for agent captures
 
-[ADR 0034](0034-agent-task-type-inference.md) governs delegated classification after an authorized agent capture. It preserves linked copying and independent history, and replaces pre-confirmation resolution for new named Day Ambient Blocks.
+[ADR 0035](0035-agent-task-type-inference.md) governs delegated classification after an authorized agent capture. It preserves linked copying and independent history, and replaces pre-confirmation resolution for new named Day Ambient Blocks.

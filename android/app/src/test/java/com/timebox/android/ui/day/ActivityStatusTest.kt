@@ -7,6 +7,19 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ActivityStatusTest {
+    @Test fun connectingHidesStaleRetryButKeepsUnsentWorkVisible() {
+        assertEquals("progress", statusMarkKind(flags(hasSnapshot = false)))
+        val failed = flags(offline = true, error = "Offline")
+        assertTrue(statusShowsRetry(failed))
+        val retry = failed.copy(refreshing = true)
+        assertEquals("progress", statusMarkKind(retry))
+        assertFalse(statusShowsRetry(retry))
+        val pending = retry.copy(pending = true)
+        assertEquals("chip", statusMarkKind(pending))
+        assertEquals("Unsynced", compactStatusLabel(pending))
+        assertFalse(statusShowsRetry(pending))
+    }
+
     private fun flags(
         offline: Boolean = false,
         pending: Boolean = false,

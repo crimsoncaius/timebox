@@ -136,9 +136,11 @@ def transcript(db, row):
             .join(AssistantAmbientTurn, AssistantAmbientTurn.run_id == AssistantAttempt.run_id)
             .where(AssistantAmbientTurn.origin_id == row.id, AssistantAmbientTurn.destination == "internal")
             .order_by(AssistantAttempt.id)).mappings()]
-    attempts = list(db.scalars(select(AssistantAttempt).where(
+    # Project only the public question, keeping large private model inputs deferred.
+    rows = db.execute(select(AssistantAttempt, AssistantAttempt.context_inputs["ask_user"]).where(
         AssistantAttempt.conversation_id == row.id,
-    ).options(defer(AssistantAttempt.snapshots), defer(AssistantAttempt.context_inputs)).order_by(AssistantAttempt.id)))
+    ).options(defer(AssistantAttempt.snapshots), defer(AssistantAttempt.context_inputs)).order_by(AssistantAttempt.id)).all()
+    attempts = [attempt for attempt, _ in rows]
     by_run = defaultdict(list)
     for proposal in db.scalars(select(AssistantTaskProposal).where(
         AssistantTaskProposal.conversation_id == row.id,
@@ -164,21 +166,22 @@ def transcript(db, row):
             "run_id": attempt.run_id,
             "question": attempt.question,
             "answer": assistant_storage.answer_without_schedule(attempt),
+            **({"ask_user": question} if question and attempt.status == "completed" else {}),
             "status": attempt.status,
             "acknowledged": attempt.acknowledged,
             "error": attempt.error,
             "created_at": timestamp(attempt.created_at),
             "updated_at": timestamp(attempt.updated_at),
             "cards": [public_card(card) for card in assistant_storage.displayed_cards(attempt.displayed_plan)],
-            "task_proposals": by_run[attempt.run_id],
-            "planning_proposal": planning_by_run.get(attempt.run_id),
+            "task_proposals": [] if (attempt.tracking_result or {}).get("action") == "day" else by_run[attempt.run_id],
+            "planning_proposal": None if (attempt.tracking_result or {}).get("action") == "day" else planning_by_run.get(attempt.run_id),
             "domain_proposals": [domain_history(proposal, attempt.status, now)
                                  for proposal in domain_by_run[attempt.run_id]],
             "tracking_mode": attempt.tracking_mode,
             "tracking_proposal": attempt.tracking_proposal,
             "tracking_proposal_status": tracking_status(attempt, now) if attempt.tracking_proposal else None,
             "tracking_result": attempt.tracking_result,
-        } for attempt in attempts],
+        } for attempt, question in rows],
     }
 
 

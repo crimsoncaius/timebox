@@ -17,7 +17,7 @@ from fastapi.testclient import TestClient
 from alembic import command
 from app.core.config import get_settings
 from app.core.time import utc_now
-from app.db.ownership import PLANNER_TABLES
+from app.db.ownership import PLANNER_TABLES, SYNC_TABLES
 from app.main import app as legacy_app
 from app.models.account import Account, Invitation
 from app.models.mcp import MCPClient, MCPGrant, MCPRequest
@@ -27,6 +27,7 @@ from app.services.accounts import AccessDenied, GoogleIdentity, active_owner, pl
 from scripts.account_cutover import rehearse, snapshot
 from scripts.account_maintenance import maintenance_grants
 from scripts.check_account_cutover import disposable_database
+from scripts.install_battle_plan_sync import install_schema
 
 
 def check_lifecycle_restore(source, docker, owner, identity):
@@ -47,6 +48,10 @@ def check_lifecycle_restore(source, docker, owner, identity):
                 sa.text("INSERT INTO projects(account_id, name) VALUES(:owner, 'Restore test')"),
                 {"owner": account},
             )
+        connection.execute(sa.text("""
+            INSERT INTO battle_plan_sync_receipts(account_id, operation_id, task_id, revision, intent)
+            VALUES (:owner, :operation, 1, 1, '{}')
+        """), {"owner": purged, "operation": uuid4()})
         connection.execute(sa.insert(Invitation).values(email="test@example.invalid", issued_at=now))
         connection.exec_driver_sql("UPDATE google_calendar_connection SET credentials='obsolete'")
         client = uuid4()
@@ -170,7 +175,7 @@ def check_lifecycle_restore(source, docker, owner, identity):
                     sa.select(Account.id, Account.status, Account.deletion_requested_at)
                 )
             } == {key: value for key, value in current.items() if key != purged}
-            for table in PLANNER_TABLES:
+            for table in (*PLANNER_TABLES, *SYNC_TABLES):
                 assert not connection.scalar(
                     sa.text(f"SELECT EXISTS(SELECT FROM {table} WHERE account_id=:id)"), {"id": purged}
                 ), table
@@ -189,7 +194,7 @@ def check_lifecycle_restore(source, docker, owner, identity):
         maintenance.dispose()
         restored.dispose()
     print(
-        "Verified isolated 051 recovery, incomplete-history refusal, lifecycle reconciliation and repeat maintenance."
+        "Verified isolated 052 recovery with sync, incomplete-history refusal, lifecycle reconciliation and repeat maintenance."
     )
 
 
@@ -209,7 +214,7 @@ def check_restore(source, runtime, container):
             ),
             {"start": now - dt.timedelta(hours=2), "end": now - dt.timedelta(hours=1)},
         )
-        original = snapshot(connection, now)
+        original = snapshot(connection, now, legacy_049=True)
         assert original[1].duration_seconds == 3600
     docker = ["docker", "exec", container]
     subprocess.run(
@@ -228,7 +233,7 @@ def check_restore(source, runtime, container):
                 connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one()
                 == "049_change_history"
             )
-            assert snapshot(connection, now) == original
+            assert snapshot(connection, now, legacy_049=True) == original
         return database
 
     clone = restore("timebox_clone_trial")
@@ -246,6 +251,7 @@ def check_restore(source, runtime, container):
         assert snapshot(connection, now) == original
         assert connection.exec_driver_sql("SELECT count(*) FROM accounts").scalar_one() == 0
     rehearse(clone, owner, identity.supabase_id, identity.subject, verified_email=identity.email)
+    install_schema(clone)
     scoped = sa.create_engine(runtime.url.set(database=clone.url.database))
     with (
         patch("app.main.get_engine", return_value=scoped),

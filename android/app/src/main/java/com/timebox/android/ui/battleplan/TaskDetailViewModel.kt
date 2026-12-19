@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.timebox.android.data.BattleTask
 import com.timebox.android.data.BattlePlanPendingMessage
+import kotlinx.serialization.json.*
 import com.timebox.android.data.BattlePlanSyncView
 import com.timebox.android.data.BattleTaskCreate
 import com.timebox.android.data.BattleTaskPatch
@@ -127,6 +128,7 @@ data class TrashUndoTarget(
     val taskId: Int,
     val title: String,
     val leaveTaskDetail: Boolean,
+    val operation: String? = null,
 )
 
 class TaskDetailViewModel internal constructor(
@@ -262,8 +264,11 @@ class TaskDetailViewModel internal constructor(
             _state.value = current.copy(task = null, loading = false, saving = false, error = "Task is no longer in Battle Plan.")
             return
         }
-        repository.rememberBattleTaskParents(snapshot.confirmed)
-        readinessCoordinator?.mergeServerTasks(snapshot.confirmed)
+        // The board and Day reconcile their own lists. Detail needs only the
+        // selected Task tree, including its parent for a quota session.
+        val root = task.parentId?.let { list.items.findSnapshotTask(it) } ?: task
+        repository.rememberBattleTaskParents(listOf(root))
+        readinessCoordinator?.mergeServerTasks(listOf(root))
         val readiness = readinessCoordinator?.projectedTask(task.id)
         val projected = readiness?.let {
             task.copy(readyToPlan = it.readyToPlan, readinessPending = it.readinessPending,
@@ -441,6 +446,11 @@ class TaskDetailViewModel internal constructor(
         if (title.isBlank() || _state.value.saving) return
         _state.update { it.copy(saving = true, saveError = null) }
         viewModelScope.launch {
+            repository.battlePlanSync?.let { sync ->
+                sync.action("create",buildJsonObject { put("parent_id",parent.id); put("title",title.trim()) })
+                    .fold({ _state.update { it.copy(saving=false) } }, { e -> _state.update { it.copy(saving=false,saveError=e.apiError.message) } })
+                return@launch
+            }
             repository.createBattleTask(BattleTaskCreate(title.trim(), parentId = parent.id)).fold(
                 onSuccess = { child ->
                     val current = _state.value.task?.takeIf { it.id == parent.id } ?: return@fold
@@ -457,6 +467,11 @@ class TaskDetailViewModel internal constructor(
         val parentTaskId = _state.value.task?.id ?: return
         _state.update { it.copy(message = null, saveError = null) }
         viewModelScope.launch {
+            repository.battlePlanSync?.let { sync ->
+                sync.action("check",buildJsonObject { put("checked",!task.checked) },task.id)
+                    .onFailure { e -> _state.update { it.copy(saveError=e.apiError.message) } }
+                return@launch
+            }
             val result = if (task.checked) repository.uncheckSubtask(task.id) else repository.checkSubtask(task.id)
             result.fold(
                 onSuccess = { saved -> applySubtask(parentTaskId, saved) },
@@ -485,6 +500,12 @@ class TaskDetailViewModel internal constructor(
         if (current.saving || current.dirty || current.subtaskRename?.saving == true) return
         _state.update { it.copy(subtaskRename = SubtaskRename(subtask.id, saving = true), saveError = null, message = null) }
         viewModelScope.launch {
+            repository.battlePlanSync?.let { sync ->
+                sync.action("edit",buildJsonObject { put("title",trimmed) },subtask.id)
+                    .fold({ _state.update { it.copy(subtaskRename=null) } },
+                        { e -> _state.update { it.copy(subtaskRename=SubtaskRename(subtask.id,error=e.apiError.message)) } })
+                return@launch
+            }
             repository.patchBattleTask(subtask.id, BattleTaskPatch(title = PatchField.of(trimmed))).fold(
                 onSuccess = { saved ->
                     _state.value.task?.takeIf { it.id == parent.id }?.let { latest ->
@@ -535,11 +556,11 @@ class TaskDetailViewModel internal constructor(
         _state.update { it.copy(pendingSubtaskTrash = null, saveError = null) }
         viewModelScope.launch {
             repository.trashBattleTask(task.id).fold(
-                onSuccess = {
+                onSuccess = { operation ->
                     val current = _state.value.task?.takeIf { it.id == taskId } ?: return@fold
                     applySubtasks(current.copy(subtasks = current.subtasks.filterNot { it.id == task.id }))
                     _state.update {
-                        it.copy(trashUndoTarget = TrashUndoTarget(task.id, task.title, leaveTaskDetail = false))
+                        it.copy(trashUndoTarget = TrashUndoTarget(task.id, task.title, leaveTaskDetail = false, operation = operation))
                     }
                 },
                 onFailure = { error -> _state.update { it.copy(saveError = error.apiError.message) } },
@@ -553,11 +574,11 @@ class TaskDetailViewModel internal constructor(
         _state.update { it.copy(confirmTrash = false, saveError = null) }
         viewModelScope.launch {
             repository.trashBattleTask(task.id).fold(
-                onSuccess = {
+                onSuccess = { operation ->
                     _state.update {
                         it.copy(
                             trashed = true,
-                            trashUndoTarget = TrashUndoTarget(task.id, task.title, leaveTaskDetail = true),
+                            trashUndoTarget = TrashUndoTarget(task.id, task.title, leaveTaskDetail = true, operation = operation),
                         )
                     }
                 },
@@ -590,6 +611,13 @@ class TaskDetailViewModel internal constructor(
         val current = _state.value
         val task = current.task ?: return
         if (current.saving || current.dirty || task.status == TaskStatus.Completed) return
+        if (repository.battlePlanSync != null && task.recurrenceKind == null) {
+            viewModelScope.launch {
+                repository.patchBattleTask(task.id,BattleTaskPatch(readyToPlan=PatchField.of(ready)))
+                    .onFailure { e -> _state.update { it.copy(saveError=e.apiError.message) } }
+            }
+            return
+        }
         if (repository.battlePlanSync?.blocksLegacy(listOf(task.id)) == true) {
             _state.update { it.copy(saveError = BattlePlanPendingMessage) }
             return
@@ -669,9 +697,17 @@ class TaskDetailViewModel internal constructor(
             return
         }
         if (persistDraft) persistCurrentDraft()
-        if (sync?.blocksLegacy(listOf(original.id)) == true) {
+        if (original.recurrenceKind != null && sync?.blocksLegacy(listOf(original.id)) == true) {
             _state.update { it.copy(saveError = BattlePlanPendingMessage) }
             return
+        }
+        val local = sync != null && original.recurrenceKind == null && sync.view.value.days.isNotEmpty()
+        if (local) {
+            val latest = original.toTaskDetailDraft(ZoneId.of(current.timezone)).normalized()
+            if (latest != normalizedBaseline) {
+                _state.update { it.copy(saveError="Task changed. Reopen it to review the latest fields.") }
+                return
+            }
         }
         val readinessBoundary = readinessCoordinator?.intentVersion(original.id)
         val nonReadinessChanged = draft.copy(readyToPlan = normalizedBaseline.readyToPlan) != normalizedBaseline
@@ -700,13 +736,13 @@ class TaskDetailViewModel internal constructor(
                         draft.reminderDate == normalizedBaseline.reminderDate &&
                         draft.reminderTime == normalizedBaseline.reminderTime
                     ) PatchField.Absent else parsed.reminderAt.changedNullableFrom(original.reminderAt),
-                    readyToPlan = if (readinessCoordinator == null) {
+                    readyToPlan = if (local || readinessCoordinator == null) {
                         draft.readyToPlan.changedFrom(normalizedBaseline.readyToPlan)
                     } else {
                         PatchField.Absent
                     },
                 )
-            val saved = if (readinessCoordinator == null || nonReadinessChanged) {
+            val saved = if (local || readinessCoordinator == null || nonReadinessChanged) {
                 repository.patchBattleTask(original.id, patch).getOrElse { error ->
                     _state.update {
                         it.copy(
@@ -720,7 +756,7 @@ class TaskDetailViewModel internal constructor(
             } else {
                 original
             }
-            readinessCoordinator?.let { coordinator ->
+            if (!local) readinessCoordinator?.let { coordinator ->
                 coordinator.mergeServerTasks(listOf(saved))
                 coordinator.setReadyFromDraft(
                     task = saved,
@@ -971,9 +1007,12 @@ sealed interface TaskDraftValidation {
     data class Invalid(val field: TaskDraftField?, val message: String) : TaskDraftValidation
 }
 
+internal fun titleLengthError(length: Int): String? =
+    if (length > 500) "Task title must be 500 characters or fewer." else null
+
 internal fun validateTaskDraft(state: TaskDetailUiState, now: Instant = Instant.now(), savedReminder: Instant? = state.task?.reminderAt): TaskDraftValidation {
     if (state.title.isBlank()) return TaskDraftValidation.Invalid(TaskDraftField.Title, "Task title is required.")
-    if (state.title.length > 500) return TaskDraftValidation.Invalid(TaskDraftField.Title, "Task title must be 500 characters or fewer.")
+    titleLengthError(state.title.length)?.let { return TaskDraftValidation.Invalid(TaskDraftField.Title, it) }
     val zone = runCatching { ZoneId.of(state.timezone) }
         .getOrElse { return TaskDraftValidation.Invalid(null, "Unknown app timezone.") }
     val date = if (state.deadlineMode != TaskDeadlineMode.None) runCatching { LocalDate.parse(state.deadlineDate) }.getOrNull() else null

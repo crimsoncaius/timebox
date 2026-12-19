@@ -10,4 +10,4 @@ Save uses a recent matching planner, name and catalog preview when available. Th
 
 ## Integration
 
-Apply migration `053_type_inference` once. This branch incorporates the shared inference service and migration from the in-progress `t3/agent-task-type-inference` worktree. Reconcile that service when combining branches. Keep its agent authorization, preference and clarification handling, and this branch's preview, transactional path support and Web/Android save hooks. The provider choice can carry a new path in addition to an existing ID or abstention. Agent writes remain outside this branch's automatic UI path. No client runs a classifier.
+Apply migration `054_type_inference` once. Agent writes and editable fields share the same authorization-aware inference service. No client runs a classifier.

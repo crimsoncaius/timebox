@@ -12,11 +12,13 @@ import json
 import re
 from dataclasses import dataclass
 
+from app.services.assistant_proposal_policy import DAY_ACTIONS
+
 TRACKING = "propose_tracking"
 TASKS = "propose_task_changes"
 # Every proposal tool; the first two are the ones prose claims are attributed to (other kinds stay ambiguous).
 PROPOSAL_TOOLS = (TRACKING, TASKS, "propose_actual_block_change", "propose_planning_change",
-                  "propose_habit_ticks", "propose_time_goal", "propose_setting")
+                  "propose_habit_ticks", "propose_time_goal", "propose_setting", *DAY_ACTIONS)
 TASK_OPERATIONS = {"create_task", "patch_task", "add_subtask", "rename_subtask", "set_subtask_checked",
                    "complete_now", "complete_at", "reopen_task"}
 

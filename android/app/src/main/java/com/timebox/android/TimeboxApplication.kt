@@ -151,7 +151,7 @@ class TimeboxApplication : Application() {
                 }
             }
             accountAuth = AccountAuth(this, applicationScope) { accountId ->
-                if (BuildConfig.BUILD_TYPE == "dev") {
+                if (BuildConfig.BATTLE_PLAN_SYNC || BuildConfig.BUILD_TYPE == "dev") {
                     val sync = activePlanner.value?.takeIf { it.lease.accountId == accountId }?.battlePlanSync
                     val liveCleared = sync != null && runCatching { sync.eraseRevokedAccount() }.isSuccess
                     if (!liveCleared) runCatching {

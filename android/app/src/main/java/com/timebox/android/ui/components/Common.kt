@@ -20,6 +20,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.requiredHeight
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -256,6 +258,15 @@ fun LoadingState(modifier: Modifier = Modifier) {
             modifier = Modifier.size(28.dp),
         )
     }
+}
+
+/** Overlay the section boundary so loading never pushes cached content down. */
+@Composable
+internal fun ConnectionProgress() {
+    LinearProgressIndicator(
+        modifier = Modifier.fillMaxWidth().height(0.dp).requiredHeight(2.dp),
+        color = TimeboxTheme.colors.planned,
+    )
 }
 
 /** Full-screen failure with a retry affordance. */

@@ -1630,7 +1630,7 @@ fun TaskDetailScreen(
             onCreateTaskType = onCreateTaskType,
             projectLocked = state.isSubtask || state.task?.recurringTemplateId != null,
             contextLabel = state.task?.recurringTemplateTitle,
-            completable = !state.legacyActionsBlocked && state.task?.recurrenceKind != "quota_parent",
+            completable = state.task?.recurrenceKind != "quota_parent",
             onRename = onRename,
             feedback = feedback,
         ) {
@@ -1650,7 +1650,7 @@ fun TaskDetailScreen(
                 }
             }
             if (!state.isSubtask && state.task?.recurrenceKind != "quota_parent") TaskSubtasks(
-                state.subtasks, !state.legacyActionsBlocked && state.status != TaskStatus.Completed && !state.dirty,
+                state.subtasks, state.status != TaskStatus.Completed && !state.dirty,
                 state.saving, state.saveError, onToggleSubtask, onTrashSubtask, onAddSubtask,
                 rename = state.subtaskRename, onStartRename = onStartSubtaskRename,
                 onRename = onRenameSubtask, onDismissRename = onDismissSubtaskRename,

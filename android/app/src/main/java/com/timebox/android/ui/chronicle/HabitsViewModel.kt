@@ -32,6 +32,7 @@ data class HabitsUiState(
     val candidatesError: String? = null,
     val hasActiveRoutines: Boolean = false,
     val offline: Boolean = false,
+    val backgroundRefresh: Boolean = false,
 )
 
 /** A tick or untick shown on the grid before the server has recorded it. */
@@ -64,7 +65,13 @@ class HabitsViewModel(private val repository: TimeboxRepository) : ViewModel() {
 
     fun load(week: LocalDate?) {
         loadJob?.cancel()
-        _state.update { it.copy(loading = true, error = null) }
+        _state.update {
+            it.copy(
+                loading = true,
+                backgroundRefresh = it.week != null && week == it.week.weekStart && !it.offline && it.error == null,
+                error = null,
+            )
+        }
         val confirmationsBefore = confirmations
         loadJob = viewModelScope.launch {
             repository.habitsWeek(week).fold(

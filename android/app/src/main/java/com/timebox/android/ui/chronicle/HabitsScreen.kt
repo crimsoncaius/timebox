@@ -81,6 +81,7 @@ import com.timebox.android.data.HabitTotalTone
 import com.timebox.android.data.RecurrenceFrequency
 import com.timebox.android.data.RecurrenceMode
 import com.timebox.android.ui.components.ErrorState
+import com.timebox.android.ui.components.ConnectionProgress
 import com.timebox.android.ui.components.LoadingState
 import com.timebox.android.ui.components.PrimaryButton
 import com.timebox.android.ui.components.RoundIconButton
@@ -194,7 +195,9 @@ fun HabitsScreen(viewModel: HabitsViewModel, state: HabitsUiState, onCreateRouti
 
         }
 
-        (state.error ?: if (state.offline) "Offline" else null)?.let { message ->
+        if (state.loading) {
+            if (!state.backgroundRefresh) ConnectionProgress()
+        } else (state.error ?: if (state.offline) "Offline" else null)?.let { message ->
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(if (state.offline) "Offline · showing the last loaded week." else message,
                     Modifier.weight(1f), style = TimeboxTheme.type.bodySmall, color = colors.onVariant)
@@ -286,12 +289,6 @@ fun HabitsScreen(viewModel: HabitsViewModel, state: HabitsUiState, onCreateRouti
                         Text(message, color = colors.error, style = TimeboxTheme.type.bodySmall, modifier = Modifier.weight(1f))
                         TextButton(onClick = viewModel::dismissActionError) { Text("Dismiss") }
                     }
-                }
-                if (state.loading) {
-                    CircularProgressIndicator(
-                        Modifier.padding(top = 8.dp).size(18.dp).align(Alignment.CenterHorizontally),
-                        color = colors.onVariant, strokeWidth = 2.dp,
-                    )
                 }
                 if (week.habits.isNotEmpty()) ContextualHelp(
                     "Record habits", "Tap a day to record it. Long-press a quota day to remove a session.",

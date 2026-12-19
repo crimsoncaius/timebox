@@ -1,6 +1,7 @@
-import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { Link, NavLink, useLocation } from 'react-router-dom'
 import { getActivityRepository } from '../features/activity/activityRepository'
+import { plannerSync } from '../features/battle-plan/plannerSync'
 import { CurrentActivityControl } from '../features/activity/CurrentActivityControl'
 import { CommandBar } from '../features/activity/CommandBar'
 import { api } from '../lib/api'
@@ -8,6 +9,9 @@ import { plannerKey } from '../lib/plannerSession'
 import { calendarIsoDateInTimeZone } from '../lib/time'
 import { ThemeToggle } from './ThemeToggle'
 import { NavigationRail } from './NavigationRail'
+
+const plannerZone = () => plannerSync?.current().data?.tasks.timezone
+const noSubscription = () => () => {}
 
 const destinations = [
   { label: 'Day', icon: 'calendar_today', to: '/' },
@@ -81,6 +85,7 @@ function ShortcutEditor({ shortcuts, close, save }: { shortcuts: Destination[]; 
 
 export function Layout({ children, mainClassName }: { children: ReactNode; mainClassName?: string }) {
   const { pathname, search } = useLocation()
+  const zone = useSyncExternalStore(plannerSync?.subscribe ?? noSubscription, plannerZone)
   const [today, setToday] = useState<string | null>(null)
   const [shortcuts, setShortcuts] = useState(readShortcuts)
   const [editing, setEditing] = useState(false)
@@ -105,15 +110,17 @@ export function Layout({ children, mainClassName }: { children: ReactNode; mainC
   }, [])
   useEffect(() => {
     const repository = getActivityRepository()
-    void api.health().then(health => setToday(health.today)).catch(() => setToday(null))
+    if (!zone) void api.health().then(health => setToday(health.today)).catch(() => setToday(null))
     return repository.subscribe(() => {
       const snapshot = repository.getSnapshot().snapshot
       if (snapshot) setToday(calendarIsoDateInTimeZone(new Date(repository.now()), snapshot.reporting_timezone))
     })
-  }, [])
+  }, [zone])
+  // A remounted rail must link directly to the cached Day before health replies.
+  const dayDate = zone ? calendarIsoDateInTimeZone(new Date(getActivityRepository().now()), zone) : today
   const subview = `${pathname}?view=${new URLSearchParams(search).get('view')}`
   const selected = pathname.startsWith('/day/') ? '/' : destinations.find(item => item.to === subview)?.to ?? pathname
-  const href = (item: Destination) => item.to === '/' && today ? `/day/${today}` : item.to
+  const href = (item: Destination) => item.to === '/' && dayDate ? `/day/${dayDate}` : item.to
   function link(item: Destination, mobile = false, compact = false) {
     const active = selected === item.to
     const shape = mobile ? 'grow flex-col justify-center gap-0.5 px-3 text-[10px] whitespace-nowrap' : compact ? 'justify-center' : 'gap-3 px-3 text-sm lg:min-h-9'

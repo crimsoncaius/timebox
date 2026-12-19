@@ -19,6 +19,9 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
+import androidx.compose.runtime.remember
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.flowWithLifecycle
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
@@ -286,9 +289,15 @@ private fun NavGraphBuilder.chronicleRoute(dependencies: TimeboxNavigationDepend
 private fun NavGraphBuilder.battlePlanRoute(dependencies: TimeboxNavigationDependencies) {
     with(dependencies) {
         with(models) {
-            screen(dependencies, AppRoutes.BattlePlan) {
-                val battlePlanState by battlePlanViewModel.state.collectAsState()
+            screen(dependencies, AppRoutes.BattlePlan) { entry ->
+                // The dialog owns Task Detail. Keep receiving sync in the ViewModel,
+                // but don't recompose the covered board for each local edit and echo.
+                val board = battlePlanViewModel.state
                 val sync = LocalAccountPlanner.current?.battlePlanSync
+                val visibleBoard = remember(board, entry, sync) {
+                    if (sync == null) board else board.flowWithLifecycle(entry.lifecycle, Lifecycle.State.RESUMED)
+                }
+                val battlePlanState by visibleBoard.collectAsState(initial = board.value)
                 val currentOptions by options
                 val notificationsAllowed = currentOptions.notificationsAllowed
                 val onRequestNotificationPermission = currentOptions.onRequestNotificationPermission

@@ -37,10 +37,35 @@ older acknowledged exchanges contribute a rolling summary (see Conversation hist
 Android acknowledges the previous completed response before sending the next
 message. A lost acknowledgement can be repeated without regenerating an answer.
 
+## Answering agent questions
+
+The web and Android Internal Agent and Android Ambient specialists can ask one
+question per turn. A question may offer a single choice, several choices, a
+ranking, date, time or duration. Type a custom answer in the composer or use
+Android voice input. Skip asks the agent to continue where safe. Cancel request
+ends the request without invoking the model. A question never authorizes a change.
+
+Clients advertise `questions_v1` on each message. The standalone `ask_user` tool
+ends the run with a `text_delta` containing the prompt and an `ask_user` object
+(kind, prompt, options and optional recommended label). The transcript returns
+the same object for completed questions. Show controls only on the latest
+completed turn in an open, idle conversation. Acknowledge that run, then send
+the answer as a new message with `reply_to` set to its run ID and tracking mode
+`confirm`. Stale answers return 409. Ambient replies resume the specialist with
+the original screen, even after navigation. Check the saved transcript after
+reloading, then verify that a second answer to the same question is rejected.
+
+Both Android agents use the same question controls. Tap a single answer to
+send it immediately. For multiple answers, select the rows and tap **Send
+selection**. For a ranking, tap every row in priority order, then tap **Send
+ranking**. Tapping a ranked row again removes it and renumbers the remaining
+choices. The composer stays available for a custom answer.
+
 ## Ambient and Internal Agents
 
-Apply migration `052_ambient_turns` before updating Android. Downgrade is blocked
-while Ambient conversations exist so they cannot appear in Internal history.
+Apply migrations through `053_day_action_undo` before updating Android. Downgrade
+past 053 is blocked while private Day inverses exist. Downgrade past 052 is
+blocked while Ambient conversations exist so they cannot appear in Internal history.
 The Android assistant button opens one **Ambient Agent** conversation for voice and text
 across Day, Battle Plan, Habits, Calendar (Chronicle), Trends, Time Goals,
 Recurring, Task Types, Settings and Change History. Each starts a full model
@@ -90,15 +115,39 @@ Android pauses the draft while routing. For other owners and navigation-only
 turns, `completed` includes `preserve_task_drafts: true` so the draft becomes
 available again. This does not reopen a previously suspended draft.
 
-**Settings → Assistant changes** controls live tracking separately for Ambient
-(on by default) and Internal (off by default). **Always confirm changes** overrides
-both. An Internal handoff always requires confirmation. Only a single reversible
-live start, switch or stop may save immediately. New links, stated times, multiple
-choices and mixed proposals require review. If tracking changed during the request,
-the server refuses the save. Check an interrupted save by run ID rather than
-resending. **Refresh the previous response** retrieves the saved Ambient turn
-without starting another one. `POST /assistant/runs/{run_id}/undo` returns the same result on retry
-and refuses to overwrite newer activity.
+### Day actions and Undo
+
+**Settings → Assistant changes** controls immediate saves for Ambient (on by
+default) and live tracking for Internal (off by default). **Always confirm
+changes** overrides both. An Internal handoff always requires confirmation.
+
+Android sends `day_actions_v1` on Ambient messages from Day. When Day owns
+the response and `tracking_mode` is `review_later`, the server can save
+reversible plan edits, Ready to Plan placements, ordinary Task changes, live
+tracking, gap backfills and corrections to ended recordings. Related plan
+edits can use one ordered `plan_sequence`. A plan sequence or Task set saves
+together and has one Undo. Mixed Task and tracking changes, consequential
+linked changes, imported meetings and Task Type Recommendations still need
+review. The shared [Task Type resolver](adr/0033-shared-task-type-recommendations.md)
+uses the same `SUBQ_API_KEY` and Snap 1.3 as routing. If classification fails,
+Day shows a review. A valid no-match can save an unclassified block.
+See [ADR 0034](adr/0034-day-ambient-actions.md) for the boundaries.
+
+For a relative change such as “extend Lunch by ten minutes”, Day can send
+`resize_planned_block` with a signed `delta_minutes`. The server adjusts the
+saved end of that block, including any earlier move in the same sequence.
+An overlap stops the change and identifies the conflicting block and interval.
+For a completed recording today without AM or PM, Day uses the only elapsed
+interpretation when one exists. Explicit times take precedence.
+
+A direct save returns a `tracking_result` event and no review card. Plan, Task
+and historical recording receipts include `action=day`, `message` and
+`undo_available`. Live tracking keeps its existing receipt. Use **Refresh
+the previous response** or `GET /assistant/tracking-results/{run_id}` after
+an interruption. Avoid resending a command whose outcome is unknown.
+`POST /assistant/runs/{run_id}/undo` returns the same result on retry and
+refuses to overwrite newer edits. Undoing Task creation moves it to Trash.
+Older clients retain the existing proposal and live tracking behavior.
 
 ## Voice commands
 
@@ -285,7 +334,7 @@ would send it a schema 2 payload. Android offers both capabilities. New Web
 conversations offer only v1 because a split needs two journal writes and the
 Web journal cannot commit them together.
 
-Apply migration `053_type_inference` before enabling [delegated classification](adr/0034-agent-task-type-inference.md).
+Apply migration `054_type_inference` before enabling [delegated classification](adr/0035-agent-task-type-inference.md).
 Give Tasks and series descriptive titles and standalone plans or activities descriptive names.
 Omit `task_type_id` to inherit or classify after saving, pass an existing ID to override, or null to leave unclassified.
 Timebox reuses a fitting path or can create a broad root on first use, even in an empty planner.
@@ -337,7 +386,8 @@ Android applies a confirmed schema 2 proposal through the activity journal only 
 running activity already matches the adopted Planned Block, `Add` for backfill (carrying `planned_block_id`), `Edit`
 for edits (append composes the local note), `Edit` then `Add` for a split, and `Delete`.
 Legacy Review later allows live track/stop with links. Ambient and Internal
-require explicit confirmation for new links and changes to recorded time.
+require confirmation for new tracking links. Only [Day actions](#day-actions-and-undo)
+can apply eligible historical corrections immediately.
 
 A response may carry one Tracking Proposal and one task change proposal, each its own card, confirmed separately.
 They can be requested together in one batch or in successive calls; reads end at the first proposal.
@@ -452,7 +502,7 @@ ISO date in the Reporting Time Zone to include expired conflicts on that Day.
 Calendar reads are retained as schema 5 snapshots for text answers. They do
 not contain credentials, Supporting Notes, or Google event descriptions.
 
-`propose_planning_change` prepares one Assistant Planning Proposal per response.
+Outside [Day actions](#day-actions-and-undo), `propose_planning_change` prepares one Assistant Planning Proposal per response.
 Planned Blocks can be created, moved, resized, renamed, linked or unlinked,
 reclassified, or deleted. Proposals can set, clear, or append to a Supporting Note.
 `commit_plan` reviews up to 20 Ready to Plan placements across one or more days

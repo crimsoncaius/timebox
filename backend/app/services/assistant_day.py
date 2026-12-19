@@ -1,0 +1,355 @@
+"""Day execution policy. Admit the complete turn once, under the domain writer lock."""
+
+from zoneinfo import ZoneInfo
+
+from sqlalchemy import event, select
+
+from app.core.config import get_settings
+from app.core.time import utc_now
+from app.models.activity import ActivityOperation
+from app.models.assistant import (
+    AssistantAmbientTurn,
+    AssistantAttempt,
+    AssistantConversation,
+    AssistantTaskProposal,
+)
+from app.models.assistant_change import AssistantChange
+from app.models.battle_plan import RecurringPlannedBlockRealization, Task
+from app.models.day import Day
+from app.models.task_type import TaskType
+from app.models.time_block import BlockLane, TimeBlock
+from app.services import (
+    activity_service,
+    assistant_changes,
+    assistant_plan_changes,
+    assistant_reviews,
+    assistant_runs,
+    assistant_storage,
+    day_service,
+    google_calendar,
+    plan_now,
+    planned_intervals,
+)
+from app.services import (
+    assistant_task_operations as tasks,
+)
+from app.services.activity_reconciliation import instant
+from app.services.change_history import assistant_group
+from app.services.reporting import reporting_settings
+
+
+class NeedsReview(Exception):
+    """Rollback the trial and return the ordinary review to the caller."""
+
+
+def require(condition):
+    if not condition:
+        raise NeedsReview
+
+
+def local_block(db, block):
+    return (
+        block.lane == BlockLane.planned
+        and not google_calendar.linked(db, block.id)
+        and not assistant_plan_changes.correspondence(db, block.id)
+        and not db.scalar(
+            select(RecurringPlannedBlockRealization.id).where(
+                RecurringPlannedBlockRealization.planned_block_id == block.id
+            )
+        )
+    )
+
+
+def plan_state(block):
+    return {
+        **plan_now.saved_plan(block),
+        "created_at": tasks.wire(block.created_at),
+        "updated_at": tasks.wire(block.updated_at),
+    }
+
+
+def apply_plan(db, row, now, seen_blocks, seen_tasks):
+    require(not row.proposal.get("review_task_type"))
+    commands = row.command.get("changes", [row.command])
+    before, linked = {}, {}
+    for item in commands:
+        if key := item.get("block_id"):
+            block = assistant_plan_changes.get_block(db, key)
+            observed = seen_blocks.get(key)
+            start, end = planned_intervals.interval(block, planned_intervals.zone_name(db))
+            require(
+                observed
+                and observed["lane"] == "planned"
+                and local_block(db, block)
+                and observed["name"] == block.name
+                and observed["task_id"] == block.task_id
+                and observed["task_type"] == block.task_type.name
+                and start == instant(observed["start_at"])
+                and end == instant(observed["end_at"])
+            )
+            require(not ("note" in item and block.note))
+            require(not (block.task_id and (item["action"] == "delete_planned_block" or "task_id" in item)))
+            before[key] = plan_state(block)
+            if block.task_id:
+                linked[block.task_id] = block.task
+        for placement in item.get("placements", [item]):
+            if key := placement.get("task_id"):
+                linked[key] = db.get(Task, key)
+                require(linked[key] and seen_tasks.get(key) == linked[key].title)
+    require(all(task and not task.recurring_template_id for task in linked.values()))
+    ready = {key: task.ready_to_plan for key, task in linked.items()}
+    require(assistant_changes.status(db, row, now)["status"] == "pending")
+    review = assistant_changes.prepare(db, row.command, now)
+    require(google_calendar.digest(review.guard) == row.guard)
+    added = []
+
+    @event.listens_for(db, "pending_to_persistent")
+    def collect(session, obj):
+        if isinstance(obj, TimeBlock) and obj.lane == BlockLane.planned:
+            added.append(obj.id)
+
+    assistant_changes.prepare(db, row.command, now, apply=True)
+    db.flush()
+    db.expire_all()
+    ids = set(before) | set(added)
+    after = [plan_state(block) for block in db.scalars(select(TimeBlock).where(TimeBlock.id.in_(ids)))]
+    undo = dict(
+        before=list(before.values()),
+        after=after,
+        ids=sorted(ids),
+        zone=planned_intervals.zone_name(db),
+        tasks=[[key, ready[key], task.version] for key, task in linked.items()],
+    )
+    row.receipt = assistant_changes.result(row, "applied", "Saved from Day.", now.isoformat())
+    if len(commands) > 1:
+        message = f"Saved {len(commands)} plan changes."
+    elif row.command["action"] == "commit_plan":
+        count = len(row.command["placements"])
+        message = f"Scheduled {count} task{'s' if count != 1 else ''}."
+    elif not after:
+        message = f"Removed {review.title.removeprefix('Delete Planned Block ')} from the plan."
+    else:
+        block = db.get(TimeBlock, after[0]["id"])
+        start, end = planned_intervals.interval(block, undo["zone"])
+        zone = ZoneInfo(undo["zone"])
+        message = (
+            f"Saved {assistant_plan_changes.block_title(block)} · "
+            f"{start.astimezone(zone):%a %d %b, %H:%M}–{end.astimezone(zone):%H:%M}."
+        )
+    return undo, message
+
+
+def undo_plan(db, saved):
+    zone = planned_intervals.zone_name(db)
+    if zone != saved["zone"]:
+        raise ValueError("The reporting time zone changed.")
+    ids = saved["ids"]
+    current = {b.id: b for b in db.scalars(select(TimeBlock).where(TimeBlock.id.in_(ids)))}
+    if {key: plan_state(row) for key, row in current.items()} != {
+        v["id"]: v for v in saved["after"]
+    } or not all(local_block(db, row) for row in current.values()):
+        raise ValueError("The affected plan changed. Nothing was undone.")
+    for key, ready, version in saved["tasks"]:
+        task = db.get(Task, key)
+        if not task or task.version != version:
+            raise ValueError("A linked Task changed. Nothing was undone.")
+        task.ready_to_plan = ready
+    for row in current.values():
+        day_service._touch_day(row.day)
+    for original in saved["before"]:
+        row = current.pop(original["id"], None) or TimeBlock(lane=BlockLane.planned)
+        day = db.get(Day, original["day_id"])
+        category = db.get(TaskType, original["task_type_id"])
+        if not day or not category or category.is_merged:
+            raise ValueError("The original day or Task Type is unavailable.")
+        for field, value in original.items():
+            if field != "updated_at":
+                setattr(row, field, instant(value) if field.endswith("_at") and value else value)
+        row.day = day
+        db.add(row)
+        day_service._touch_day(day)
+        start, end = planned_intervals.interval(row, zone)
+        planned_intervals.assert_no_overlap(db, start, end, zone, ids)
+    for row in current.values():
+        db.delete(row)
+    db.flush()
+
+
+def apply_tasks(db, row, now, seen_tasks):
+    require(row.status == "pending" and instant(row.review["expires_at"]) > now)
+    tasks.lock_domain(db, row)
+    operations = row.review["operations"]
+    for op in operations:
+        require(
+            op["op"]
+            in {
+                "create_task",
+                "patch_task",
+                "complete_now",
+                "add_subtask",
+                "rename_subtask",
+                "set_subtask_checked",
+                "reopen_task",
+            }
+        )
+        require(not {"description", "reminder_at"} & op.get("set", op).keys())
+        if op["op"] == "complete_now":
+            require("id" in op["target"])
+            effect = row.review["side_effects"][str(op["target"]["id"])]
+            target = db.get(Task, op["target"]["id"])
+            require(target and not target.reminder_at and not target.is_blocked)
+            require(
+                not (effect["running_actual"] or effect["removed_plans"] or effect["detached_actual_ids"])
+            )
+    for key in row.guards["tasks"]:
+        task = db.get(Task, int(key))
+        require(task and seen_tasks.get(task.id) == task.title and not task.recurring_template_id)
+    anchor = row.review["request_anchor"]
+    _, _, guards, _ = tasks.build_review(
+        db, operations, instant(anchor["received_at"]), now, anchor["reporting_timezone"]
+    )
+    require(guards == row.guards)
+    receipt = tasks.apply_operations(db, row, now, reporting_settings(db, get_settings()))
+    require(row.undo_token and len(tasks.encoded(receipt)) <= tasks.MAX_TASK_RECEIPT_BYTES)
+    tasks.transition(row, "applied", now)
+    row.receipt = {**receipt, "status_events": row.events[-1:]}
+    title = row.review["review_targets"][0]["title"]
+    if len(operations) > 1:
+        return {"task": row.id}, f"Saved {len(operations)} task changes."
+    action = operations[0]["op"]
+    verb = {"create_task": "Created", "complete_now": "Completed", "reopen_task": "Reopened"}.get(
+        action, "Updated"
+    )
+    return {"task": row.id}, f"{verb} {title}."
+
+
+def apply_recording(db, proposal, cursor, now, seen_blocks):
+    require(
+        proposal["action"] in {"backfill", "edit"}
+        and not proposal.get("planned_block")
+        and not proposal.get("task")
+        and not proposal.get("clear")
+        and instant(proposal["expires_at"]) > now
+    )
+    state = activity_service._lock(db)
+    require(state.cursor == cursor and state.enabled)
+    target = proposal["target"]
+    fields = {}
+    block = None
+    if target:
+        block = db.get(TimeBlock, target["id"])
+        require(
+            block
+            and block.id in seen_blocks
+            and block.lane == BlockLane.actual
+            and block.end_at
+            and not block.task_id
+            and not block.planned_block_id
+            and instant(block.start_at) == instant(target["start_at"])
+            and instant(block.end_at) == instant(target["end_at"])
+        )
+    choices = proposal["task_types"]
+    require(len(choices) == 1 or (block and not choices))
+    if choices:
+        category = db.get(TaskType, choices[0]["id"])
+        require(category and not category.is_merged and category.name == choices[0]["path"])
+        fields["task_type_id"] = category.id
+    if proposal["block_name"] is not None:
+        fields["name"] = proposal["block_name"]
+    if proposal["note"] is not None:
+        require(not block or not block.note or proposal["note_mode"] == "append")
+        fields["note"] = "\n".join(filter(None, [block and block.note, proposal["note"]]))
+    start = instant(proposal["start"] or target["start_at"])
+    end = instant(proposal["end"] or target["end_at"])
+    require(start < end <= now)
+    command = assistant_reviews._command(
+        db,
+        state,
+        kind="edit" if block else "add",
+        target=block,
+        operation_id=proposal["proposal_id"],
+        at=start,
+        end=end,
+        **fields,
+    )
+    result = activity_service.execute(db, command, get_settings().app_timezone, commit=False)
+    op = db.get(ActivityOperation, str(command.operation_id))
+    require(result.acknowledgement.outcome == "applied" and op.intent.get("switch_undo"))
+    return {"recording": op.operation_id}, "Updated recorded time." if block else "Recorded activity."
+
+
+def finish(run_id, reads, proposal, protocol, cursor):
+    """Publish neither a review nor a success claim until the entire action has been checked."""
+    try:
+        with assistant_changes.transaction() as db:
+            now = utc_now()
+            run = db.scalar(
+                select(AssistantAttempt).where(AssistantAttempt.run_id == run_id).with_for_update()
+            )
+            turn = db.get(AssistantAmbientTurn, run_id)
+            if not run or not assistant_runs.is_live(run, now) or run.stop_requested_at is not None:
+                raise assistant_storage.OwnershipLost()
+            require(
+                turn
+                and turn.destination == "day"
+                and turn.screen["page"] == "day"
+                and turn.origin_id == run.conversation_id
+                and run.tracking_mode == "review_later"
+                and db.get(AssistantConversation, run.conversation_id).closed_at is None
+            )
+            tasks.gate(db, protocol, write=True)
+            plan = db.scalar(select(AssistantChange).where(AssistantChange.run_id == run_id))
+            task = db.scalar(select(AssistantTaskProposal).where(AssistantTaskProposal.run_id == run_id))
+            require(sum(item is not None for item in (plan, task, proposal)) == 1)
+            seen_blocks = {b["id"]: b for read in reads.values() for b in read.get("blocks", [])}
+            seen_tasks = {
+                int(t["id"]): t["label"] for t in turn.screen.get("tasks", []) if str(t["id"]).isdigit()
+            }
+            for read in reads.values():
+                if read.get("kind") == "tasks":
+                    for item in read["rows"]:
+                        if item.get("availability") == "available":
+                            seen_tasks[item["id"]] = item["title"]
+                            for child in item.get("subtasks") or []:
+                                if child.get("title"):
+                                    seen_tasks[child["id"]] = child["title"]
+            run.status = "completed"
+            tasks.finish_source(db, run_id, "completed")
+            db.flush()
+            with assistant_group(db):
+                if plan:
+                    undo, message = apply_plan(db, plan, now, seen_blocks, seen_tasks)
+                elif task:
+                    undo, message = apply_tasks(db, task, now, seen_tasks)
+                else:
+                    undo, message = apply_recording(db, proposal, cursor, now, seen_blocks)
+                turn.day_undo = undo
+                run.answer, run.snapshots, run.displayed_plan = message, reads, None
+                run.tracking_proposal = None
+                run.tracking_result = dict(
+                    status="recorded", action="day", message=message, undo_available=True
+                )
+                return run.tracking_result
+    except (NeedsReview, ValueError):
+        return None
+
+
+def undo(db, run, protocol):
+    tasks.gate(db, protocol, write=True)
+    turn = db.get(AssistantAmbientTurn, run.run_id)
+    if not turn or not turn.day_undo:
+        raise ValueError("This Day change cannot be undone.")
+    saved = turn.day_undo
+    if "recording" in saved:
+        return saved["recording"]
+    if "task" in saved:
+        row = db.get(AssistantTaskProposal, saved["task"])
+        if not row or row.run_id != run.run_id or not row.undo_token or row.undo_receipt:
+            raise ValueError("This Task change cannot be undone.")
+        tasks.apply_undo(db, row, utc_now())
+    else:
+        with assistant_group(db):
+            undo_plan(db, saved)
+            plan = db.scalar(select(AssistantChange).where(AssistantChange.run_id == run.run_id))
+            plan.receipt = {**plan.receipt, "undone": True}
+    return None

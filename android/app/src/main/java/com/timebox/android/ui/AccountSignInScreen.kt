@@ -79,6 +79,24 @@ internal fun AccountSignInScreen(
 ) {
     val colors = TimeboxTheme.colors
     val background = if (colors.isDark) Color(0xFF121212) else colors.bg
+    val message = when (state) {
+        is AccountAuthState.SignedOut -> state.message ?: signInPrompt
+        is AccountAuthState.Retry -> state.message
+        AccountAuthState.WaitingForBrowser -> "Finish signing in with Google in your browser."
+        AccountAuthState.PendingDeletion -> com.timebox.android.auth.AccountAuthFailure.PENDING_DELETION.text
+        is AccountAuthState.Checking, is AccountAuthState.Active -> {
+            // The verified planner can arrive one frame after the Active state.
+            Box(Modifier.fillMaxSize().background(background), contentAlignment = Alignment.Center) {
+                Text(
+                    "Checking your session…",
+                    Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    color = colors.onVariant,
+                    style = TimeboxTheme.type.body,
+                )
+            }
+            return
+        }
+    }
     val topInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Top)
     BoxWithConstraints(
         Modifier.fillMaxSize().background(background)
@@ -101,7 +119,7 @@ internal fun AccountSignInScreen(
             content = {
                 SignInPlanner(artWidth, wide, topInsets)
                 SignInForm(
-                    state, auth, onSignIn, compact, headingSize,
+                    state, auth, onSignIn, compact, headingSize, message,
                     modifier = if (wide) Modifier.windowInsetsPadding(topInsets) else Modifier,
                 )
             },
@@ -149,17 +167,11 @@ private fun SignInForm(
     onSignIn: () -> Unit,
     compact: Boolean,
     headingSize: TextUnit,
+    message: String,
     modifier: Modifier = Modifier,
 ) {
     val colors = TimeboxTheme.colors
     val type = TimeboxTheme.type
-    val message = when (state) {
-        is AccountAuthState.SignedOut -> state.message ?: signInPrompt
-        is AccountAuthState.Retry -> state.message
-        AccountAuthState.WaitingForBrowser -> "Finish signing in with Google in your browser."
-        AccountAuthState.PendingDeletion -> com.timebox.android.auth.AccountAuthFailure.PENDING_DELETION.text
-        else -> "Checking your session…"
-    }
     val messageColor = when {
         state is AccountAuthState.Retry || state is AccountAuthState.SignedOut && state.message != null -> colors.error
         colors.isDark -> Color(0xFFB9B4B1)

@@ -8,6 +8,7 @@ import com.timebox.android.ui.components.LocalNavigationBlockers
 import com.timebox.android.ui.components.LocalNavigationDockInset
 import com.timebox.android.ui.components.NavigationDock
 import com.timebox.android.ui.components.NavigationShortcutEditor
+import com.timebox.android.ui.components.ShortcutChanges
 import com.timebox.android.ui.components.navigationShortcutRoutes
 import com.timebox.android.ui.components.navigationDestinations
 import androidx.compose.foundation.background
@@ -201,7 +202,10 @@ fun TimeboxApp(
     val chronicleState by chronicleViewModel.state.collectAsState()
     val typesState by typesViewModel.state.collectAsState()
     val settingsState by settingsViewModel.state.collectAsState()
-    val battlePlanState by battlePlanViewModel.state.collectAsState()
+    val board = battlePlanViewModel.state.collectAsState()
+    val boardMessage by remember(board) { derivedStateOf { board.value.message } }
+    val createdNotice by remember(board) { derivedStateOf { board.value.createdTaskNotice } }
+    val restoredTaskId by remember(board) { derivedStateOf { board.value.restoredTrashTaskId } }
     val taskDetailState = taskDetailViewModel.state.collectAsState()
     val taskMessage by remember(taskDetailState) { derivedStateOf { taskDetailState.value.message } }
     val taskUndoTarget by remember(taskDetailState) { derivedStateOf { taskDetailState.value.trashUndoTarget } }
@@ -305,7 +309,9 @@ fun TimeboxApp(
                     }
                     dayViewModel.start()
                 }
-                dayViewModel.refreshTaskTypes()
+                // Navigation can reuse the admitted snapshot. Explicit refreshes
+                // after a type mutation still read the complete hierarchy.
+                if (battlePlanSync?.view?.value?.tasks == null) dayViewModel.refreshTaskTypes()
                 dayViewModel.refreshReadyToPlan()
             }
             AppRoutes.Chronicle, AppRoutes.Trends, AppRoutes.Habits, AppRoutes.TimeGoals -> {
@@ -369,11 +375,11 @@ fun TimeboxApp(
     LaunchedEffect(settingsState.message) {
         settingsState.message?.let { snackbarHostState.showSnackbar(it); settingsViewModel.consumeMessage() }
     }
-    LaunchedEffect(battlePlanState.message) {
-        battlePlanState.message?.let { snackbarHostState.showSnackbar(it); battlePlanViewModel.consumeMessage() }
+    LaunchedEffect(boardMessage) {
+        boardMessage?.let { snackbarHostState.showSnackbar(it); battlePlanViewModel.consumeMessage() }
     }
-    LaunchedEffect(battlePlanState.createdTaskNotice?.taskId) {
-        battlePlanState.createdTaskNotice?.let { notice ->
+    LaunchedEffect(createdNotice?.taskId) {
+        createdNotice?.let { notice ->
             val result = snackbarHostState.showSnackbar(
                 message = notice.message,
                 actionLabel = "Open",
@@ -389,13 +395,13 @@ fun TimeboxApp(
     LaunchedEffect(taskUndoTarget) {
         taskUndoTarget?.let { target ->
             taskDetailViewModel.consumeTrashUndoTarget()
-            battlePlanViewModel.offerUndo(target.taskId, target.title)
+            battlePlanViewModel.offerUndo(target.taskId, target.title, target.operation)
             battlePlanViewModel.applyRemovedTask(target.taskId)
             if (target.leaveTaskDetail && route == AppRoutes.TaskDetailPattern) navController.popBackStack()
         }
     }
-    LaunchedEffect(battlePlanState.restoredTrashTaskId) {
-        battlePlanState.restoredTrashTaskId?.let {
+    LaunchedEffect(restoredTaskId) {
+        restoredTaskId?.let {
             battlePlanViewModel.consumeRestoredTrashTask()
             battlePlanViewModel.load(showSpinner = false)
             if (route == AppRoutes.TaskDetailPattern) routeTaskId?.let(taskDetailViewModel::load)
@@ -468,7 +474,14 @@ fun TimeboxApp(
     val navigationBlockers = remember { mutableStateOf(0) }
     var shelfOpen by remember { mutableStateOf(false) }
     var shortcutEditorOpen by rememberSaveable { mutableStateOf(false) }
-    val shortcuts by remember(repository) { repository.navigationShortcuts.map(::navigationShortcutRoutes) }.collectAsState(initial = null)
+    val shortcutScope = rememberCoroutineScope()
+    val shortcutChanges = remember(repository) {
+        ShortcutChanges(shortcutScope, repository::setNavigationShortcuts) {
+            android.widget.Toast.makeText(context, "Couldn't update shortcuts. Try again.", android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
+    val savedShortcuts by remember(repository) { repository.navigationShortcuts.map(::navigationShortcutRoutes) }.collectAsState(initial = null)
+    val shortcuts = shortcutChanges.pending ?: savedShortcuts
     var navigationHeight by remember { mutableStateOf(0.dp) }
     val density = LocalDensity.current
     var shortcutSlide by remember { mutableStateOf<ShortcutSlide?>(null) }
@@ -588,7 +601,7 @@ fun TimeboxApp(
                         }
                     }
                 }).bounded()
-            AssistantPage.battle_plan -> battlePlanState.assistantContext()
+            AssistantPage.battle_plan -> board.value.assistantContext()
             AssistantPage.chronicle -> chronicleState.calendarContext()
             AssistantPage.trends -> chronicleState.trendsContext()
             AssistantPage.goals -> goalsState.assistantContext()
@@ -626,9 +639,14 @@ fun TimeboxApp(
         AssistantPage.day -> dayState.accessibilityPlanningTaskId
         AssistantPage.recurring -> recurringState.selectedStatus
         AssistantPage.task_types -> typesState.input
-        AssistantPage.battle_plan -> listOf(battlePlanState.collection, battlePlanState.selectedScope,
-            battlePlanState.selectedStatus, battlePlanState.sort, battlePlanState.urgencyFilter, battlePlanState.importanceFilter,
-            battlePlanState.taskTypeFilter, battlePlanState.hideCompleted)
+        AssistantPage.battle_plan -> remember(board) {
+            derivedStateOf {
+                with(board.value) {
+                    listOf(collection, selectedScope, selectedStatus, sort, urgencyFilter, importanceFilter,
+                        taskTypeFilter, hideCompleted)
+                }
+            }
+        }.value
         else -> null
     }
     LaunchedEffect(ambientDate, selection, appResumed) { navigationVersion++ }
@@ -658,8 +676,10 @@ fun TimeboxApp(
     val trackingResult = latestAmbient?.trackingResult
     val trackingStatus = trackingResult?.get("status")?.jsonPrimitive?.contentOrNull
     LaunchedEffect(latestAmbient?.runId, trackingStatus) {
-        if (trackingStatus == "recorded") activityRepository.refresh()
-        if (trackingStatus == "recorded" || trackingStatus == "undone") refreshVisibleReport()
+        if (latestAmbient?.isDayChange != true && (trackingStatus == "recorded" || trackingStatus == "undone")) {
+            activityRepository.refresh()
+            refreshVisibleReport()
+        }
     }
     var offeredAmbientUndo by rememberSaveable { mutableStateOf<String?>(null) }
     LaunchedEffect(latestAmbient?.runId, trackingResult, undoContext, appResumed) {
@@ -668,7 +688,8 @@ fun TimeboxApp(
             exchange.runId != ambientOriginRun || exchange.runId == offeredAmbientUndo ||
             trackingResult?.get("undo_available")?.jsonPrimitive?.booleanOrNull != true) return@LaunchedEffect
         val message = exchange.trackingFeedback() ?: "Activity updated"
-        val notice = undoLifecycle.offer(undoContext, "activity change", message, undo = {
+        val label = if (exchange.isDayChange) "Day change" else "activity change"
+        val notice = undoLifecycle.offer(undoContext, label, message, undo = {
             ambient.undoTracking(exchange).onSuccess {
                 activityRepository.refresh()
                 dayViewModel.load(showSpinner = false)
@@ -705,7 +726,7 @@ fun TimeboxApp(
             launch {
                 var previous = controller.state.value
                 controller.state.collect { state ->
-                    val planningApplied = state.planningAppliedSince(previous)
+                    val planningApplied = state.planningAppliedSince(previous) || state.dayChangedSince(previous)
                     val trackingApplied = state.proposals !== previous.proposals && state.proposals.any { (id, proposal) ->
                         proposal.status == ProposalStatus.Applied && previous.proposals[id]?.status == ProposalStatus.Pending
                     }
@@ -729,7 +750,7 @@ fun TimeboxApp(
 
     CompositionLocalProvider(LocalReadyToPlanRetry provides readinessCoordinator::retry, LocalNavigationBlockers provides navigationBlockers) {
     Box(modifier = Modifier.fillMaxSize().background(colors.bg)) {
-        val editing = navigationBlockers.value > 0 || battlePlanEditing(route, battlePlanState) ||
+        val editing = navigationBlockers.value > 0 || remember(board, route) { derivedStateOf { battlePlanEditing(route, board.value) } }.value ||
             (route == AppRoutes.Types && (typesState.renaming != null || typesState.pendingCascade != null)) ||
             (route == AppRoutes.Recurring && recurringState.pendingDelete != null) ||
             (route == AppRoutes.DayPattern && (dayState.sheetOpen || dayState.isPlanningMode))
@@ -854,7 +875,10 @@ fun TimeboxApp(
                 onEditShortcuts = { shelfOpen = false; shortcutEditorOpen = true },
                 reducedMotion = reducedMotion,
             ) {
-                Box(Modifier.fillMaxSize().imePadding().then(behindEditor)) {
+                // Task Detail owns a separate dialog window and applies its own
+                // IME insets. Keep the covered planner at its original height.
+                val pageInsets = if (route == AppRoutes.TaskDetailPattern) Modifier else Modifier.imePadding()
+                Box(Modifier.fillMaxSize().then(pageInsets).then(behindEditor)) {
                     CompositionLocalProvider(
                         LocalDayPlanningAssistant provides assistantAction.takeIf { showPlanningAssistant },
                         LocalOpenNavigationShelf provides if (showNavigation) ({ shelfOpen = true }) else null,
@@ -892,7 +916,6 @@ fun TimeboxApp(
                 }, onStop = if (exchange != null && exchange.status.isEmpty() && ambientState.busy)
                     ambient::stop else null)
                 if (showDock) NavigationDock(dockShortcuts, route, { selectDestination(it, fromShortcut = true) },
-                    minShortcutWidth = if (assistantAction != null) 76.dp else 0.dp,
                     resetScroll = shortcutEditorOpen, trailingAction = assistantAction)
             }
         }
@@ -948,14 +971,18 @@ fun TimeboxApp(
 
         if (focused) FocusMode(onTaskChanged = { dayViewModel.refreshAfterTaskCompletion(); battlePlanViewModel.refreshAfterTaskCompletion() })
         if (shortcutEditorOpen && !focused) shortcuts?.let { pins ->
-            NavigationShortcutEditor(pins, onCancel = { shortcutEditorOpen = false }, onSave = { updated ->
-                repository.setNavigationShortcuts(updated)
-                shortcutEditorOpen = false
-            })
+            NavigationShortcutEditor(pins, onBack = { shortcutEditorOpen = false },
+                onChange = shortcutChanges::update, reducedMotion = reducedMotion)
         }
 
     }
     }
+}
+
+internal fun AssistantState.dayChangedSince(previous: AssistantState): Boolean {
+    if (exchanges === previous.exchanges) return false
+    val receipts = previous.exchanges.associate { it.runId to it.trackingResult }
+    return exchanges.any { it.isDayChange && receipts[it.runId] != it.trackingResult }
 }
 
 internal fun AssistantState.planningAppliedSince(previous: AssistantState): Boolean =

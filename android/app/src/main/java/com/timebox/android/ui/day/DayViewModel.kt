@@ -9,6 +9,7 @@ import com.timebox.android.data.projectDay
 import kotlinx.coroutines.flow.combine
 import com.timebox.android.data.ActualBlock
 import com.timebox.android.data.Day
+import com.timebox.android.data.remote.DayDto
 import com.timebox.android.data.BattleTask
 import com.timebox.android.data.Lane
 import com.timebox.android.data.SLOT_MINUTES
@@ -160,6 +161,24 @@ class DayViewModel(
     private val pendingActualMoves = mutableMapOf<Pair<LocalDate, Int>, Pair<Int, Int>>()
 
     init {
+        repository.battlePlanSync?.let { sync ->
+            bridgeScope.launch {
+                var previousDays = emptyMap<String, DayDto>()
+                sync.view.collect { snapshot ->
+                    if (snapshot.tasks == null) return@collect
+                    typesLoaded = true
+                    if (_state.value.date.toString() in snapshot.days) refreshReadyToPlan()
+                    _state.update { ui ->
+                        ui.copy(taskTypes = snapshot.taskTypes, pages = ui.pages.mapValues { (date,page) ->
+                            val key = date.toString()
+                            if (page.day == null || key !in snapshot.days || snapshot.days[key] == previousDays[key]) page
+                            else page.copy(day=repository.cachedDay(date))
+                        })
+                    }
+                    previousDays = snapshot.days
+                }
+            }
+        }
         if (activityRepository != null) bridgeScope.launch {
             val activityClock = MutableStateFlow(activityRepository.now())
             launch { while (true) { kotlinx.coroutines.delay(60_000); activityClock.value = activityRepository.now() } }
@@ -229,7 +248,7 @@ class DayViewModel(
             return
         }
         launchScope.launch {
-            runCatching { repository.getActivity() }
+            if (repository.cachedDay(_state.value.date) == null) runCatching { repository.getActivity() }
             val today = repository.reportingToday(_state.value.date).getOrNull()
             todayResolved = today != null
             if (today != null) _state.update { it.copy(today = today) }

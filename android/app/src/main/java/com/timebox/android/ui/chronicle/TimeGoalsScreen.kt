@@ -14,6 +14,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.timebox.android.ui.components.ErrorState
+import com.timebox.android.ui.components.ConnectionProgress
 import com.timebox.android.ui.components.LoadingState
 import com.timebox.android.ui.theme.TimeboxDimens
 import com.timebox.android.ui.theme.TimeboxTheme
@@ -59,7 +60,9 @@ private fun TimeGoalsWeekContent(viewModel: TimeGoalsViewModel, state: TimeGoals
                 Icon(Icons.Outlined.ChevronRight, "Next week")
             }
         }
-        (state.error ?: if (state.offline) "Offline" else null)?.let { message ->
+        if (state.loading) {
+            if (!state.backgroundRefresh) ConnectionProgress()
+        } else (state.error ?: if (state.offline) "Offline" else null)?.let { message ->
             Row(Modifier.fillMaxWidth().padding(horizontal = TimeboxDimens.screenPadding), verticalAlignment = Alignment.CenterVertically) {
                 val updated = report.capturedAt.atZone(report.timezone).format(DateTimeFormatter.ofPattern("d MMM, HH:mm"))
                 Text(if (state.offline) "Offline · last updated $updated\nUnsynced tracked time is not included." else message,
@@ -71,7 +74,6 @@ private fun TimeGoalsWeekContent(viewModel: TimeGoalsViewModel, state: TimeGoals
             .padding(horizontal = TimeboxDimens.screenPadding)
             .padding(top = 12.dp, bottom = TimeboxDimens.bottomInset + LocalNavigationDockInset.current).testTag("time-goals-week")) {
             TimeGoalsContent(state, viewModel)
-            if (state.loading) CircularProgressIndicator(Modifier.size(18.dp).align(Alignment.CenterHorizontally), strokeWidth = 2.dp)
         }
     }
 }

@@ -147,7 +147,7 @@ fun ActivityTracking(
     val enabled = !state.busy && state.snapshot != null
     val statusFlags = StatusFlags(
         offline = state.offline, pending = state.pending, busy = state.busy,
-        hasSnapshot = state.snapshot != null, error = state.error,
+        hasSnapshot = state.snapshot != null, error = state.error, refreshing = state.refreshing,
     )
     val availableTypes = ((state.snapshot?.taskTypes?.takeIf { it.isNotEmpty() }?.map { TaskType(it.id, it.name, 0) } ?: taskTypes)).distinctBy { it.id }
     // ID zero is local to the sheet. Only the path goes on the wire.
@@ -229,7 +229,7 @@ fun ActivityTracking(
                 onRetry = { scope.launch(Dispatchers.IO) { if (state.pending) repository.retry() else repository.refresh() } },
                 modifier = Modifier.padding(top = if (focus) 12.dp else 4.dp, bottom = 4.dp),
             )
-            state.error?.let { Text(it, color = colors.onVariant, style = TimeboxTheme.type.bodySmall) }
+            if (!state.refreshing) state.error?.let { Text(it, color = colors.onVariant, style = TimeboxTheme.type.bodySmall) }
             if (question != null && !checkInOpen) TextButton(onClick = { checkInOpen = true }) { Text("Check-in waiting") }
             if (focus && current != null && plan != null && current.plannedBlockId != plan.id) {
                 val counts = current.matchesPlan(plan)

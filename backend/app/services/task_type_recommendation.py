@@ -1,4 +1,4 @@
-"""Read-only Task Type matching with at most one bounded Jev Choice."""
+"""Read-only Task Type matching with at most one bounded SubQ choice."""
 from __future__ import annotations
 
 import json
@@ -11,7 +11,7 @@ import httpx
 from opentelemetry import trace
 from pydantic import BaseModel
 
-from app.core.config import Settings
+from app.core.config import SUBQ_CHOICE_MODEL, SUBQ_CHOICE_URL, Settings
 from app.services.task_type_paths import canonicalize_task_type_path
 
 MIN_CONFIDENCE = 0.83
@@ -75,14 +75,14 @@ def recommend(name: str, candidates: list[tuple[int, str]], settings: Settings, 
                 span.set_attribute("recommendation.method", "lexical")
                 span.set_attribute("recommendation.selected_path", dict(candidates)[match[0]])
                 return finish("recommended", *match)
-        if not settings.jev_api_key:
+        if not settings.subq_api_key:
             return finish("unavailable")
-        span.set_attributes({"recommendation.method": "jev", "openinference.span.kind": "LLM",
-                             "llm.provider": "typesafe", "llm.model_name": settings.typesafe_model})
+        span.set_attributes({"recommendation.method": "subq", "openinference.span.kind": "LLM",
+                             "llm.provider": "subq", "llm.model_name": SUBQ_CHOICE_MODEL})
         choices = {f"type_{id}": path for id, path in candidates}
         ids = {f"type_{id}": id for id, _ in candidates}
         choices["none"] = "None of these Task Types suitably classifies the entered name."
-        payload = {"model": settings.typesafe_model, "state": context, "questions": {
+        payload = {"model": SUBQ_CHOICE_MODEL, "state": context, "questions": {
             "task_type": {"type": "choice", "instructions":
                 "Recommend an existing Task Type path using all supplied context together. "
                 "name is the current task, recurring series, or Block Name. picker_query is text "
@@ -96,8 +96,8 @@ def recommend(name: str, candidates: list[tuple[int, str]], settings: Settings, 
                 "Choose none if several interpretations remain plausible or only related paths exist.", "criteria": choices}}}
         try:
             with httpx.Client(timeout=httpx.Timeout(4.0, connect=1.0)) as client:
-                response = client.post("https://api.typesafe.ai/v1/systemone", json=payload,
-                                       headers={"Authorization": f"Bearer {settings.jev_api_key}"})
+                response = client.post(SUBQ_CHOICE_URL, json=payload,
+                                       headers={"Authorization": f"Bearer {settings.subq_api_key}"})
                 response.raise_for_status()
                 data = response.json()
             answer = data["answers"]["task_type"]
@@ -122,5 +122,5 @@ def recommend(name: str, candidates: list[tuple[int, str]], settings: Settings, 
             return finish("recommended", ids[choice], confidence)
         except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):
             # Do not attach provider errors: they can contain credentials or full response bodies.
-            span.set_status(trace.Status(trace.StatusCode.ERROR, "Jev recommendation unavailable"))
+            span.set_status(trace.Status(trace.StatusCode.ERROR, "SubQ recommendation unavailable"))
             return finish("unavailable")

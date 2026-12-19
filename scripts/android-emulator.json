@@ -4,6 +4,7 @@
   "lease_seconds": 1800,
   "min_free_space_gib": 20,
   "image": "system-images/android-36/google_apis_playstore/x86_64",
+  "apple_silicon_image": "system-images/android-36.1/google_apis_playstore/arm64-v8a",
   "width": 1080,
   "height": 2424,
   "density": 420,
