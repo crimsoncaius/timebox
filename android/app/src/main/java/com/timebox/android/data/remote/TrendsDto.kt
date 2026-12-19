@@ -23,4 +23,5 @@ data class TrendsDto(
     @SerialName("captured_at") val capturedAt: String,
     @SerialName("duration_seconds") val durationSeconds: Double,
     val types: List<TrendNodeDto>,
+    @SerialName("has_recorded_time") val hasRecordedTime: Boolean? = null,
 )

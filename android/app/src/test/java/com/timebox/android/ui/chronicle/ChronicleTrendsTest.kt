@@ -15,6 +15,19 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ChronicleTrendsTest {
+    @Test fun `empty headings use calendar periods across a year boundary`() {
+        val today = LocalDate.parse("2027-01-01")
+        fun heading(period: String, start: String) = emptyTrendHeading(period, LocalDate.parse(start), today)
+        assertEquals("No time recorded today", heading("day", "2027-01-01"))
+        assertEquals("No time recorded yesterday", heading("day", "2026-12-31"))
+        assertEquals("No time recorded this week", heading("week", "2026-12-28"))
+        assertEquals("No time recorded last week", heading("week", "2026-12-21"))
+        assertEquals("No time recorded in the selected week", heading("week", "2026-12-14"))
+        assertEquals("No time recorded this month", heading("month", "2027-01-01"))
+        assertEquals("No time recorded last month", heading("month", "2026-12-01"))
+        assertEquals("No time recorded in this range", heading("custom", "2026-12-21"))
+    }
+
     private val dispatcher = StandardTestDispatcher()
     @Before fun before() = Dispatchers.setMain(dispatcher)
     @After fun after() = Dispatchers.resetMain()

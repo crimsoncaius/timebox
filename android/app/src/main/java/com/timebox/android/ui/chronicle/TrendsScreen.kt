@@ -8,6 +8,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ShowChart
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.ExpandMore
@@ -24,6 +25,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import com.timebox.android.ui.components.CenteredEmptyState
+import com.timebox.android.ui.components.PrimaryButton
 import com.timebox.android.ui.components.CurrentRangeState
 import com.timebox.android.ui.components.CurrentRangeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -50,7 +53,7 @@ internal fun trendDuration(seconds: Double): String {
 }
 
 @Composable
-fun TrendsScreen(state: ChronicleUiState, viewModel: ChronicleViewModel, onOpenCalendar: () -> Unit = {}) {
+fun TrendsScreen(state: ChronicleUiState, viewModel: ChronicleViewModel, onOpenDay: () -> Unit, onOpenCalendar: () -> Unit) {
     val colors = TimeboxTheme.colors
     val report = state.trends
     var choosingDays by rememberSaveable { mutableStateOf(false) }
@@ -131,26 +134,58 @@ fun TrendsScreen(state: ChronicleUiState, viewModel: ChronicleViewModel, onOpenC
             Text(it, color = colors.error)
             TextButton(onClick = viewModel::loadTrends) { Text("Retry") }
         }
-        if (report != null) {
+        if (report != null && report.types.isEmpty()) {
+            if (state.trendsError == null) {
+                val firstTime = report.hasRecordedTime == false
+                CenteredEmptyState(
+                    icon = Icons.Outlined.ShowChart,
+                    title = if (firstTime) "See where your time goes"
+                        else emptyTrendHeading(state.period, LocalDate.parse(report.start), state.today),
+                    description = if (firstTime) "Track time in Day to see your breakdown by task type."
+                        else "Try another date range to explore your recorded time.",
+                ) {
+                    if (firstTime) PrimaryButton("Go to Day", onOpenDay)
+                }
+            }
+        } else if (report != null) {
             Column {
                 Text(trendDuration(report.durationSeconds), color = colors.on, fontSize = 38.sp, fontWeight = FontWeight.Light)
                 Text("Recorded time · ${report.timezone}", color = colors.onVariant, fontSize = 12.sp)
             }
-            if (report.types.isEmpty()) Text("No recorded time in this range.", color = colors.onVariant)
-            else {
-                Column {
-                    TrendTableHeader()
-                    report.types.forEach { node -> key(node.path) {
-                        TrendDivider()
-                        // A Day range always has exactly one contributing day, so it offers no drill-through.
-                        TrendNode(node, report.durationSeconds, 0, if (state.period == "day") null else { path, days -> viewModel.showContributingDays(path, days); onOpenCalendar() })
-                    } }
+            Column {
+                TrendTableHeader()
+                report.types.forEach { node -> key(node.path) {
                     TrendDivider()
-                }
+                    // A Day range always has exactly one contributing day, so it offers no drill-through.
+                    TrendNode(node, report.durationSeconds, 0, if (state.period == "day") null else { path, days -> viewModel.showContributingDays(path, days); onOpenCalendar() })
+                } }
+                TrendDivider()
             }
         }
         Spacer(Modifier.height(24.dp))
     }
+}
+
+internal fun emptyTrendHeading(period: String, start: LocalDate, today: LocalDate): String {
+    val range = when (period) {
+        "day" -> when (start) {
+            today -> "today"
+            today.minusDays(1) -> "yesterday"
+            else -> "on the selected day"
+        }
+        "week" -> when (start) {
+            today.with(DayOfWeek.MONDAY) -> "this week"
+            today.with(DayOfWeek.MONDAY).minusWeeks(1) -> "last week"
+            else -> "in the selected week"
+        }
+        "month" -> when (start) {
+            today.withDayOfMonth(1) -> "this month"
+            today.withDayOfMonth(1).minusMonths(1) -> "last month"
+            else -> "in the selected month"
+        }
+        else -> "in this range"
+    }
+    return "No time recorded $range"
 }
 
 private val shareColumn = 56.dp
