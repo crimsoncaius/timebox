@@ -256,6 +256,12 @@ class AssistantController(
                             updateLast { it.copy(answer = it.answer + event.data.getValue("text").jsonPrimitive.content,
                                 askUser = event.data["ask_user"]?.jsonObject?.let(AssistantQuestion::parse) ?: it.askUser) }
                         }
+                        "answer_reset" -> {
+                            // The streamed attempt became a tool call or was rejected: drop its text and cards.
+                            // Proposals are never retracted (docs/assistant.md, issue #287).
+                            skippedRetiredCard = false
+                            updateLast { it.copy(answer = "", cards = emptyList(), taskCards = emptyList(), cardOrder = emptyList()) }
+                        }
                         "tool_started" -> mutableState.value = state.value.copy(readingPlan = true)
                         "tool_completed" -> mutableState.value = state.value.copy(readingPlan = false)
                         "navigation" -> {

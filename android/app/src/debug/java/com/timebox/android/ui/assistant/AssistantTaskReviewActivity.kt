@@ -50,7 +50,7 @@ class AssistantTaskReviewActivity : ComponentActivity() {
             setContent { TimeboxTheme { Surface(Modifier.fillMaxSize()) {
                 Column(Modifier.fillMaxSize().safeDrawingPadding()) {
                     Text("Illustrative review · local fixture", Modifier.padding(horizontal = 20.dp), style = TimeboxTheme.type.bodySmall)
-                    com.timebox.android.ui.components.TimeboxTopBar("Assistant", "Review")
+                    com.timebox.android.ui.components.TimeboxTopBar("Review")
                     AssistantReviewScreen(controller, {})
                 }
             } } }

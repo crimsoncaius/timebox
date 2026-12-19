@@ -26,6 +26,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.dismiss
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
@@ -94,6 +95,14 @@ internal class TimeboxScreenModels(
     val goalsViewModel: TimeGoalsViewModel,
 )
 
+// Entry IDs distinguish a single automatic push from Back, a later visit, or a new date on Day.
+internal data class AgentTransition(val from: String, val to: String) {
+    fun matches(source: String, target: String) = from == source && to == target
+}
+
+internal fun agentTransitionFor(automatic: Boolean, from: String?, to: String?): AgentTransition? =
+    if (automatic && from != null && to != null && from != to) AgentTransition(from, to) else null
+
 internal data class TimeboxNavigationOptions(
     val isDark: Boolean,
     val onToggleDark: () -> Unit,
@@ -105,6 +114,7 @@ internal data class TimeboxNavigationOptions(
     val reducedMotion: Boolean,
     val shortcutSlide: ShortcutSlide? = null,
     val onSignOut: (() -> Unit)? = null,
+    val agentTransition: AgentTransition? = null,
 )
 
 /** Mutable collaborators, deliberately without an Immutable/Stable promise.
@@ -124,6 +134,8 @@ internal class TimeboxNavigationDependencies(
 
 @Composable
 internal fun TimeboxNavHost(dependencies: TimeboxNavigationDependencies, startDestination: String) {
+    val agentLift = with(LocalDensity.current) { 14.dp.roundToPx() }
+    val agentDuration = 240
     NavHost(dependencies.navController, startDestination = startDestination,
         modifier = Modifier.clipToBounds(),
         enterTransition = {
@@ -131,6 +143,8 @@ internal fun TimeboxNavHost(dependencies: TimeboxNavigationDependencies, startDe
             val slide = options.shortcutSlide?.takeIf { it.from == initialState.destination.route && it.to == targetState.destination.route }
             when {
                 options.reducedMotion -> EnterTransition.None
+                options.agentTransition?.matches(initialState.id, targetState.id) == true ->
+                    fadeIn(tween(agentDuration)) + slideInVertically(tween(agentDuration)) { agentLift }
                 slide != null -> slideInHorizontally(tween(250, easing = FastOutSlowInEasing)) { slide.direction * it }
                 else -> fadeIn(tween(220))
             }
@@ -140,6 +154,7 @@ internal fun TimeboxNavHost(dependencies: TimeboxNavigationDependencies, startDe
             val slide = options.shortcutSlide?.takeIf { it.from == initialState.destination.route && it.to == targetState.destination.route }
             when {
                 options.reducedMotion -> ExitTransition.None
+                options.agentTransition?.matches(initialState.id, targetState.id) == true -> fadeOut(tween(agentDuration))
                 slide != null -> slideOutHorizontally(tween(250, easing = FastOutSlowInEasing)) { -slide.direction * it }
                 else -> fadeOut(tween(220))
             }
@@ -633,6 +648,7 @@ private fun NavGraphBuilder.settingsRoute(dependencies: TimeboxNavigationDepende
                         settingsViewModel.saveConnection { dayViewModel.load(showSpinner = true) }
                     },
                     onTestConnection = settingsViewModel::testConnection,
+                    onChatGPTModel = settingsViewModel::selectChatGPTModel,
                     notificationsAllowed = notificationsAllowed,
                     onRequestNotificationPermission = onRequestNotificationPermission,
                     onOpenNotificationSettings = onOpenNotificationSettings,
@@ -667,7 +683,7 @@ private fun NavGraphBuilder.screen(
             if (route !in listOf(AppRoutes.DayPattern, AppRoutes.Assistant, AppRoutes.RecurringNew,
                     AppRoutes.RecurringEditPattern, AppRoutes.RecurringDetailPattern)) {
                 val chronicle by dependencies.models.chronicleViewModel.state.collectAsState()
-                TimeboxTopBar(routeKicker(route), routeTitle(route, "", formatMonthTitle(chronicle.monthStart)))
+                TimeboxTopBar(routeTitle(route, "", formatMonthTitle(chronicle.monthStart)))
                 if (route in listOf(AppRoutes.BattlePlan, AppRoutes.Recurring, AppRoutes.TimeGoals)) {
                     com.timebox.android.ui.components.Hairline()
                 }

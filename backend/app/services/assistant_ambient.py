@@ -14,10 +14,11 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.tools import tool
 from opentelemetry import trace
 
-from app.core.config import SUBQ_CHOICE_MODEL, SUBQ_CHOICE_URL, get_settings
+from app.core.config import SUBQ_CHOICE_MODEL, SUBQ_CHOICE_URL
 from app.services import assistant_agent, assistant_change_tools, assistant_changes, assistant_commands
 from app.services.assistant_proposal_policy import DAY_ACTIONS
 from app.services.assistant_specialists import PAGES, SPECIALISTS, DayActions
+from app.services.device_inference import assistant_settings as get_settings
 
 PAGE_NAMES = {
     **{page.replace("_", " "): page for page in SPECIALISTS},
@@ -280,7 +281,7 @@ async def events(*, message, screen, context, snapshots, tracking, live, run_id,
             return
         destination = route.page
     page = destination
-    if not (get_settings().openai_api_key or get_settings().openrouter_api_key):
+    if not (get_settings().local_chatgpt or get_settings().openai_api_key or get_settings().openrouter_api_key):
         raise MissingChatProvider()
     if page in SPECIALISTS:
         attempt = Attempt(page)

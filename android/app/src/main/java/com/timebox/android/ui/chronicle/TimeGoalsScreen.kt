@@ -1,9 +1,6 @@
 package com.timebox.android.ui.chronicle
 
-import com.timebox.android.ui.components.LocalNavigationDockInset
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ChevronLeft
 import androidx.compose.material.icons.outlined.ChevronRight
@@ -11,7 +8,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.timebox.android.ui.components.ErrorState
 import com.timebox.android.ui.components.ConnectionProgress
@@ -70,10 +66,6 @@ private fun TimeGoalsWeekContent(viewModel: TimeGoalsViewModel, state: TimeGoals
                 TextButton(viewModel::refresh) { Text("Retry") }
             }
         }
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState())
-            .padding(horizontal = TimeboxDimens.screenPadding)
-            .padding(top = 12.dp, bottom = TimeboxDimens.bottomInset + LocalNavigationDockInset.current).testTag("time-goals-week")) {
-            TimeGoalsContent(state, viewModel)
-        }
+        TimeGoalsContent(state, viewModel, Modifier.weight(1f))
     }
 }

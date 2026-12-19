@@ -403,7 +403,7 @@ private fun LaneColumn(
         val nowMinute = rememberNowMinute(day)
         if (lane == Lane.Actual && onLogGap != null && drag == null) {
             untrackedGaps(day, nowMinute).forEach { gap ->
-                UntrackedGapRegion(gap, day.visibleStart, slotHeight) { onLogGap(gap.startMinute, gap.endMinute) }
+                UntrackedGapRegion(gap, day.visibleStart, slotHeight, onLogGap)
             }
         }
         day.lane(lane).forEach { block ->

@@ -98,6 +98,34 @@ app.include_router(actual_blocks.planned_router, dependencies=_protected)
 app.include_router(activity.router, dependencies=_protected)
 # Assistant lifecycle/confirmation routes admit their own short transactions.
 # Never hold admission/database dependencies over SSE (Stop must run concurrently).
+if _settings.local_chatgpt:
+    from urllib.parse import urlsplit
+
+    from fastapi import Request
+
+    from app.api.routes import chatgpt
+
+    if _settings.openai_api_key or _settings.openrouter_api_key or _settings.subq_api_key:
+        raise RuntimeError("Unset OPENAI_API_KEY, OPENROUTER_API_KEY and SUBQ_API_KEY for LOCAL_CHATGPT")
+    local_hosts = {"127.0.0.1", "localhost", "::1"}
+
+    # Android emulator maps this host alias to the computer’s loopback interface.
+    local_targets = local_hosts | {"10.0.2.2"}
+
+    @app.middleware("http")
+    async def local_only(request: Request, call_next):
+        origin = request.headers.get("origin")
+        if (not request.client or request.client.host not in local_hosts or request.url.hostname not in local_targets
+                or (origin and urlsplit(origin).hostname not in local_hosts)):
+            return JSONResponse({"detail": "Local requests only"}, status_code=403)
+        return await call_next(request)
+
+    app.include_router(chatgpt.router, dependencies=[Depends(require_api_key)])
+else:
+    @app.get("/settings/chatgpt", dependencies=[Depends(require_api_key)])
+    def chatgpt_disabled():
+        return {"enabled": False}
+
 app.include_router(assistant.router, dependencies=[Depends(require_api_key)])
 app.include_router(assistant_domain.router, dependencies=[Depends(require_api_key)])
 app.include_router(trends.router, dependencies=_protected)

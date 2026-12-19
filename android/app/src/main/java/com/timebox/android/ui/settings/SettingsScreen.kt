@@ -97,6 +97,7 @@ fun SettingsScreen(
     onSaveReportingZone: () -> Unit = {},
     onTestConnection: () -> Unit = {},
     onSignOut: (() -> Unit)? = null,
+    onChatGPTModel: (String) -> Unit = {},
 ) {
     Column(
         modifier = Modifier
@@ -120,6 +121,34 @@ fun SettingsScreen(
                     onSaveReportingZone()
                 },
             )
+        }
+
+        if (onSignOut == null) state.plan?.let { plan ->
+            SettingsGroup(title = "ChatGPT plan", scope = "All devices",
+                description = "Assistant and Quick Tracking use the plan connected on your computer.") {
+                if (plan.model == null) {
+                    Text("Connect ChatGPT in Timebox on your computer under Settings → Connection.",
+                        style = TimeboxTheme.type.bodySmall)
+                } else {
+                    SettingRow(title = "Model", description = plan.models.find { it.slug == plan.model }?.name ?: plan.model) {
+                        var expanded by remember { mutableStateOf(false) }
+                        Box {
+                            TextButton(enabled = !state.modelBusy && !state.connectionDirty, onClick = { expanded = true }) {
+                                Text(if (state.modelBusy) "Saving…" else "Change")
+                            }
+                            DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                                plan.models.forEach { model ->
+                                    DropdownMenuItem(text = { Text(model.name) }, onClick = {
+                                        expanded = false
+                                        onChatGPTModel(model.slug)
+                                    })
+                                }
+                            }
+                        }
+                    }
+                    state.modelError?.let { Text(it, color = TimeboxTheme.colors.error, style = TimeboxTheme.type.bodySmall) }
+                }
+            }
         }
 
         SettingsGroup(title = "Google Calendar", scope = "All devices", help = "Calendar access is separate from Google sign-in. Bring commitments into your plan without changing Google events.") {

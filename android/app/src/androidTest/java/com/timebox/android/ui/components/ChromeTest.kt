@@ -19,9 +19,11 @@ class ChromeTest {
         var returned = false
         compose.setContent { TimeboxTheme {
             androidx.compose.runtime.CompositionLocalProvider(LocalScreenBack provides { returned = true }) {
-                TimeboxTopBar("Daily work", "Battle Plan")
+                TimeboxTopBar("Battle Plan")
             }
         } }
+        compose.onNodeWithText("Battle Plan").assertIsDisplayed()
+        compose.onNodeWithText("Daily work", ignoreCase = true).assertDoesNotExist()
         compose.onNodeWithContentDescription("Back").assertIsDisplayed().performClick()
         compose.runOnIdle { assertEquals(true, returned) }
     }

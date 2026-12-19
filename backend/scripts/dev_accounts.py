@@ -9,16 +9,17 @@ from uuid import uuid4
 
 import sqlalchemy as sa
 import uvicorn
-from fastapi import Body, Depends, FastAPI, HTTPException, Request, Response
+from fastapi import Body, Depends, FastAPI, HTTPException, Response
 from fastapi.responses import JSONResponse
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from fastapi.security import HTTPAuthorizationCredentials
 from sqlalchemy.orm import Session
+from starlette.requests import HTTPConnection
 
 from app.core.config import get_settings
 from app.core.time import today_in_tz, utc_now
 from app.db.session import get_engine
 from app.models.account import Account, Invitation
-from app.multi_user import create_app, google_identity
+from app.multi_user import account_bearer, create_app, google_identity
 from app.schemas.battle_plan import TaskCreate
 from app.schemas.time_block import PlannedBlockCreate
 from app.services.accounts import GoogleIdentity, planner_session, sign_in
@@ -42,7 +43,7 @@ TASKS = {
     "new": (),
 }
 
-Bearer = Annotated[HTTPAuthorizationCredentials | None, Depends(HTTPBearer(auto_error=False))]
+Bearer = Annotated[HTTPAuthorizationCredentials | None, Depends(account_bearer)]
 
 
 @dataclass(frozen=True)
@@ -69,7 +70,7 @@ def install_dev_auth(app: FastAPI, profiles: dict[str, GoogleIdentity]) -> None:
             raise unauthorized()
         return pair
 
-    async def identity(request: Request, credentials: Bearer):
+    async def identity(request: HTTPConnection, credentials: Bearer):
         if credentials and credentials.credentials.startswith("tbm_"):
             return google_identity(request, credentials)
         pair = await session(credentials)
@@ -192,7 +193,6 @@ def main() -> None:
             port=API_PORT,
             workers=1,
             access_log=False,
-            headers=[("Connection", "close")],
         )
 
 

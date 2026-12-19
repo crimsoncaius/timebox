@@ -14,6 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
+from starlette.requests import HTTPConnection
 
 from app.api.activity_gate import guard_legacy_actual_writes
 from app.api.routes import (
@@ -55,8 +56,12 @@ class SignIn(BaseModel):
     timezone: str = Field(min_length=1, max_length=128)
 
 
+async def account_bearer(request: HTTPConnection):
+    return await HTTPBearer(auto_error=False)(request)
+
+
 def google_identity(
-    request: Request, credentials: HTTPAuthorizationCredentials | None = Depends(HTTPBearer(auto_error=False))
+    request: HTTPConnection, credentials: HTTPAuthorizationCredentials | None = Depends(account_bearer)
 ):
     settings = get_settings()
     if credentials and credentials.credentials.startswith("tbm_"):
@@ -81,7 +86,7 @@ def interactive_identity(identity=Depends(google_identity)) -> GoogleIdentity:
     return identity
 
 
-def planner_owner(request: Request, identity=Depends(google_identity)) -> UUID:
+def planner_owner(request: HTTPConnection, identity=Depends(google_identity)) -> UUID:
     if isinstance(identity, UUID):
         owner = identity
     else:
@@ -179,6 +184,8 @@ def isolated_database() -> bool:
 def create_app(*, review: bool = False) -> FastAPI:
     logging.getLogger("httpx").setLevel(logging.WARNING)
     settings = get_settings()
+    if settings.local_chatgpt:
+        raise RuntimeError("LOCAL_CHATGPT is only available on the local single-user server")
     if not settings.supabase_url or not settings.supabase_publishable_key:
         raise RuntimeError("Supabase authentication is required")
     if not isolated_database():
@@ -288,6 +295,8 @@ def create_app(*, review: bool = False) -> FastAPI:
     include_account_controls(app, interactive_owner, interactive_identity)
     include_mcp_auth(app, interactive_owner, recent_owner, interactive_identity)
     google_calendar.include_account_calendar(app, planner_owner)
+    from app.api.routes.device_inference import run
+    app.add_api_websocket_route("/assistant/device-turn", run, dependencies=[Depends(assistant_scope)])
     for router in (assistant.router, assistant_domain.router):
         app.include_router(router, dependencies=[Depends(assistant_scope)])
     return app

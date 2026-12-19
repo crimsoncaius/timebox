@@ -26,6 +26,7 @@ dependencies = [
   "arize-phoenix-otel>=0.17.1",
   "openinference-instrumentation-langchain>=0.1.76",
   "dspy==3.4.0",
+  "pyjwt[crypto]>=2.10",
 ]
 
 [project.optional-dependencies]

@@ -13,3 +13,6 @@
 -keep,allowobfuscation,allowshrinking interface retrofit2.Call
 -keep,allowobfuscation,allowshrinking class retrofit2.Response
 -keep,allowobfuscation,allowshrinking class kotlin.coroutines.Continuation
+
+# Optional compile-time annotation referenced by Nimbus.
+-dontwarn com.google.errorprone.annotations.CanIgnoreReturnValue

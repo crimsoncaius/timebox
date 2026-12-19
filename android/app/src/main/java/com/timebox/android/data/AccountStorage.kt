@@ -48,6 +48,7 @@ internal class AccountStorage(
     val activity: ActivityStorage = encryptedFile("activity")
     val composerDraft: DraftStorage = encryptedFile("task-composer")
     val taskDetailDraft: DraftStorage = encryptedFile("task-detail")
+    val chatGPT: DraftStorage = encryptedFile("chatgpt-plan")
     val quickFailures: ActivityStorage = encryptedFile("quick-failures")
     val assistantTasks: TaskJournalStorage = encryptedFile("assistant-tasks")
     internal val legacyBattlePlan: DraftStorage = encryptedFile("battle-plan-sync-v1")

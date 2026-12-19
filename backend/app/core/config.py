@@ -32,6 +32,7 @@ class Settings(BaseSettings):
     # Opt in only on an isolated development database. Never a production cutover.
     activity_tracking_dev: bool = False
     openai_api_key: str | None = Field(default=None, repr=False)
+    local_chatgpt: bool = False
     ambient_local_router: bool = False
     subq_api_key: str | None = Field(default=None, repr=False)
     openai_assistant_model: str = "gpt-6.1-terra"

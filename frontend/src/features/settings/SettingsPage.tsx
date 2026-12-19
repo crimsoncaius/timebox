@@ -1,3 +1,4 @@
+import { ChatGPTSettings } from './ChatGPTSettings'
 import { useEffect, type ComponentProps } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import { BrowserNotificationSettings, CheckInSettings } from '../activity/CheckInSettings'
@@ -24,7 +25,7 @@ export function SettingsPage() {
       description: 'Keep Timebox open. Daily reminders only appear during the scheduled minute, so a sleeping device can miss them. Allow browser notifications for background tabs.',
       children: <LocalReminderSettings />,
     },
-    ...multiUser ? [] : [{ id: 'settings-connection', title: 'Connection', scope: 'device' as const, children: <ApiKeySetting /> }],
+    ...multiUser ? [] : [{ id: 'settings-connection', title: 'Connection', scope: 'device' as const, children: <><ApiKeySetting /><ChatGPTSettings /></> }],
   ]
 
   useEffect(() => {

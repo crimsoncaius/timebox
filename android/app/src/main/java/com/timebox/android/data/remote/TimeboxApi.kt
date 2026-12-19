@@ -29,7 +29,19 @@ data class AssistantGrant(
     @SerialName("write_paused") val writePaused: Boolean = false,
 )
 
+@Serializable
+data class ChatGPTModel(val slug: String, val name: String)
+
+@Serializable
+data class ChatGPTPlan(val enabled: Boolean, val model: String? = null, val models: List<ChatGPTModel> = emptyList())
+
 interface TimeboxApi {
+    @GET("settings/chatgpt")
+    suspend fun chatGPTPlan(): ChatGPTPlan
+
+    @retrofit2.http.PUT("settings/chatgpt")
+    suspend fun selectChatGPTModel(@Body selection: Map<String, String>): ChatGPTPlan
+
     @GET("sync/battle-plan/changes")
     suspend fun battlePlanChanges(@Query("revision") revision: Long): Boolean
 

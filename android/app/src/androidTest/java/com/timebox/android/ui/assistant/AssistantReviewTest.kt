@@ -114,7 +114,7 @@ class AssistantReviewTest {
                         com.timebox.android.ui.components.LocalScreenBack provides if (blockers.value == 0) ({}) else null,
                     ) {
                         Column {
-                            com.timebox.android.ui.components.TimeboxTopBar("Assistant", "Review")
+                            com.timebox.android.ui.components.TimeboxTopBar("Review")
                             AssistantReviewScreen(controller, {}, Modifier.fillMaxSize(), emptyHistory, activity, onQueueOpened = {})
                         }
                     }
