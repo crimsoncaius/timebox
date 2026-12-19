@@ -266,7 +266,13 @@ private fun NavGraphBuilder.chronicleRoute(dependencies: TimeboxNavigationDepend
                             }
                         },
                         onClearHighlights = chronicleViewModel::clearHighlights,
-                        trendsContent = { TrendsScreen(chronicleState, chronicleViewModel, onOpenCalendar = { navController.navigate(AppRoutes.Chronicle) }) },
+                        trendsContent = {
+                            TrendsScreen(
+                                chronicleState, chronicleViewModel,
+                                onOpenDay = { navController.navigate(AppRoutes.day(chronicleState.today)) },
+                                onOpenCalendar = { navController.navigate(AppRoutes.Chronicle) },
+                            )
+                        },
                         timeGoalsContent = {
                             val goalsState by goalsViewModel.state.collectAsState()
                             TimeGoalsScreen(goalsViewModel, goalsState)

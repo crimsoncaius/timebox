@@ -74,6 +74,10 @@ def report(db: Session, start: dt.date, end: dt.date, timezone: str, now: dt.dat
         for node in children:
             sort(node.children)
     sort(roots)
-    return TrendsRead(start=start, end=end, today=today, timezone=timezone, captured_at=now,
+    has_recorded_time = bool(roots) or db.scalar(select(TimeBlock.id).where(
+        TimeBlock.lane == BlockLane.actual, TimeBlock.start_at < now,
+        or_(TimeBlock.end_at.is_(None), TimeBlock.end_at > TimeBlock.start_at),
+    ).limit(1)) is not None
+    return TrendsRead(has_recorded_time=has_recorded_time, start=start, end=end, today=today, timezone=timezone, captured_at=now,
                       duration_seconds=sum(n.duration_seconds for n in roots), types=roots,
                       planned_minutes=planned_minutes)
