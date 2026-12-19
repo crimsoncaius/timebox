@@ -113,7 +113,8 @@ def set_interval(db, row, start, end, timezone):
     if end <= start:
         raise ValueError("Planned Block end must be after its start")
     zone = get_zone(timezone)
-    first, last = start.astimezone(zone).date(), (end - dt.timedelta(microseconds=1)).astimezone(zone).date()
+    covered = local_dates(start, end, timezone)
+    first = covered[0]
     day = db.scalar(select(Day).where(Day.date == first))
     if day is None:
         day = Day(date=first)
@@ -127,12 +128,21 @@ def set_interval(db, row, start, end, timezone):
     row.end_minute = 1440 if local_end.date() != first else local_end.hour * 60 + local_end.minute
     db.add(row)
     # Ensure Chronicle can discover every date occupied by this one plan.
-    date = first
-    while date <= last:
+    for date in covered:
         if db.scalar(select(Day.id).where(Day.date == date)) is None:
             db.add(Day(date=date))
-        date += dt.timedelta(days=1)
     db.flush()
+
+
+def local_dates(start, end, timezone):
+    """Each Reporting Time Zone date that an interval ending at ``end`` (exclusive) touches."""
+    zone = get_zone(timezone)
+    date, last = start.astimezone(zone).date(), (end - dt.timedelta(microseconds=1)).astimezone(zone).date()
+    dates = []
+    while date <= last:
+        dates.append(date)
+        date += dt.timedelta(days=1)
+    return dates
 
 
 def first_overlap(db, start, end, timezone, exclude_ids=()):

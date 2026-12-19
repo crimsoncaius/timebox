@@ -258,7 +258,8 @@ def prepare(db, command, now, *, apply=False):
             raise ValueError(f"Requested time overlaps {block_title(other)} ({span(start, end, zone)})")
 
     if block:
-        body = TimeBlockPatch(date=date, **data) if "date" in command and not exact else TimeBlockPatch(**data)
+        timing = dict(start_at=a, end_at=b) if exact and timing_changed else {}
+        body = TimeBlockPatch(date=date, **data) if "date" in command and not exact else TimeBlockPatch(**data, **timing)
         type_changed = False
         if "task_type_id" in data:
             task_type = (task_type_service.get_task_type(db, body.task_type_id) if body.task_type_id
@@ -282,7 +283,7 @@ def prepare(db, command, now, *, apply=False):
         if actuals and (type_changed or (task_changed and block.task_id != body.task_id)):
             details.append(f"This detaches {len(actuals)} linked Actual Blocks and keeps their recorded time.")
         if apply:
-            day.patch_time_block(db, block.day, block.id, body, exact_interval=(a, b) if exact and timing_changed else None)
+            day.patch_time_block(db, block.day, block.id, body)
     else:
         body = PlannedBlockCreate(**data)
         type_id = data.get("task_type_id", task.task_type_id if task else None)

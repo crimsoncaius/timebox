@@ -198,6 +198,8 @@ class TimeBlockPatch(BaseModel):
     note: str | None = None
     start_minute: int | None = Field(None, ge=0, le=1440)
     end_minute: int | None = Field(None, ge=0, le=1440)
+    start_at: AwareDatetime | None = None
+    end_at: AwareDatetime | None = None
 
     @field_validator("name", mode="before")
     @classmethod
@@ -206,3 +208,16 @@ class TimeBlockPatch(BaseModel):
             return value
         return value.strip() or None
 
+    @model_validator(mode="after")
+    def one_timing_form(self):
+        if not {"start_at", "end_at"} & self.model_fields_set:
+            return self
+        if self.start_at is None or self.end_at is None:
+            raise ValueError("Send start_at and end_at together")
+        if {"date", "start_minute", "end_minute"} & self.model_fields_set:
+            raise ValueError("Send either start_at and end_at or date, start_minute and end_minute")
+        if self.end_at <= self.start_at:
+            raise ValueError("Planned Block end must be after its start")
+        if self.end_at - self.start_at > dt.timedelta(hours=24):
+            raise ValueError("A Planned Block can last at most 24 hours")
+        return self

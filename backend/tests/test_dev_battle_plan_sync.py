@@ -4,6 +4,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 from uuid import UUID, uuid4
+from zoneinfo import ZoneInfo
 
 import pytest
 import sqlalchemy as sa
@@ -504,6 +505,41 @@ def test_planner_window_dependencies_conflict_and_undo(api):
     attempt = dict(operation_id=str(uuid4()),kind="edit",target=task,
                    values={"description":"foreign"},expected={"description":"New text"})
     assert api.post(COMMANDS,headers=other_headers,json=attempt).status_code == 409
+
+
+def test_block_edit_saves_a_grid_plan_across_midnight_as_one_exact_plan(api):
+    headers, _ = account(api, "alice")
+
+    def view():
+        return api.post(SNAPSHOT, headers=headers, json=dict(revision=None, operations=[], window=True)).raise_for_status().json()
+
+    initial = view()
+    zone = initial["tasks"]["timezone"]
+    date, next_date = (dt.date.fromisoformat(initial["days"][i]["date"]) for i in (3, 4))
+
+    def send(kind, target=None, values=None, expected=None, status=200):
+        body = dict(operation_id=str(uuid4()), kind=kind, target=target, values=values or {},
+                    expected=expected or {}, timezone=zone, date=str(date))
+        response = api.post(COMMANDS, headers=headers, json=body)
+        assert response.status_code == status, response.text
+        return response.json()
+
+    block = send("block_create", values=dict(start_minute=1350, end_minute=1410))["task_id"]
+    old = next(b for b in view()["days"][3]["time_blocks"] if b["id"] == block)
+    base = {k: old[k] for k in ("start_minute", "end_minute", "name", "note", "task_type_id", "task_id")}
+    start = dt.datetime.combine(date, dt.time(22, 30), ZoneInfo(zone))
+    end = dt.datetime.combine(next_date, dt.time(0, 45), ZoneInfo(zone))
+    assert "Send start_at and end_at together" in send("block_edit", block, {"start_at": start.isoformat()}, base, 422)["detail"]
+    send("block_edit", block, {"start_at": start.isoformat(), "end_at": end.isoformat()}, base)
+
+    saved = view()
+    shown = [next(b for b in saved["days"][i]["time_blocks"] if b["id"] == block) for i in (3, 4)]
+    assert all((dt.datetime.fromisoformat(b["start_at"]), dt.datetime.fromisoformat(b["end_at"])) == (start, end) for b in shown)
+    assert [(b["start_minute"], b["end_minute"], b["minutes_in_day"]) for b in shown] == [(1350, 1440, 90), (0, 45, 45)]
+    assert [saved["days"][i]["planned_minutes"] for i in (3, 4)] == [90, 45]
+    # Exact plans are edited online, so the grid-based queue now refuses this block.
+    assert block in saved["online_blocks"]
+    send("block_edit", block, {"name": "Late"}, base | {"end_minute": 1440}, 409)
 
 
 def test_window_upgrade_keeps_prior_receipts_and_invalidates_checkpoints(api, sync_app):

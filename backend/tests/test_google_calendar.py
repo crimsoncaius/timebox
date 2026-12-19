@@ -244,6 +244,19 @@ def test_source_ownership_and_delete_exclusion_on_existing_routes(db, client):
     assert row.data["status"] == "excluded" and row.block_id is None
 
 
+def test_exact_interval_patch_cannot_move_a_google_meeting(db, client):
+    sync(db, [event()])
+    block = db.get(TimeBlock, calendar.occurrences(db)[0].block_id)
+    db.commit()
+    before = plans.interval(block, "UTC")
+    response = client.patch(f"/days/2030-01-02/blocks/{block.id}",
+                            json={"start_at": "2030-01-02T23:30:00Z", "end_at": "2030-01-03T00:30:00Z"})
+    assert response.status_code == 422
+    assert response.json()["detail"] == "Change Google meeting names and times in Google Calendar."
+    db.expire_all()
+    assert plans.interval(db.get(TimeBlock, block.id), "UTC") == before
+
+
 def test_oauth_state_is_single_use_and_tokens_are_encrypted(client, monkeypatch):
     from urllib.parse import parse_qs, urlparse
 
