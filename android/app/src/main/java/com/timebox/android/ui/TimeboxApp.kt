@@ -264,7 +264,14 @@ fun TimeboxApp(
             entry.savedStateHandle[AmbientTrends] = chronicleViewModel.state.value.trendSelection
         }
     }
-    fun openAssistantPage(destination: AssistantNavigation) {
+    var agentTransition by remember { mutableStateOf<AgentTransition?>(null) }
+    fun navigateFromAssistant(target: String, automatic: Boolean, singleTop: Boolean = false) {
+        val from = navController.currentBackStackEntry?.id
+        navController.navigate(target) { launchSingleTop = singleTop }
+        val to = navController.currentBackStackEntry?.id
+        agentTransition = agentTransitionFor(automatic, from, to)
+    }
+    fun openAssistantPage(destination: AssistantNavigation, automatic: Boolean = false) {
         val page = destination.page
         if (page == AssistantPage.quick) {
             context.startActivity(Intent(context, QuickTrackingActivity::class.java).putExtra("source", "app"))
@@ -274,15 +281,16 @@ fun TimeboxApp(
         if (navController.currentDestination?.route == page.route && (date == null || date == displayedDate(page.route))) return
         saveAssistantPosition()
         val target = if (page == AssistantPage.day) AppRoutes.day(date ?: dayViewModel.state.value.date) else page.route
-        navController.navigate(target)
+        navigateFromAssistant(target, automatic)
         if (date != null) navController.currentBackStackEntry?.savedStateHandle?.set(AmbientBackDate, date.toString())
     }
     LaunchedEffect(assistant, appResumed, backStackEntry != null) {
         if (!appResumed || backStackEntry == null) return@LaunchedEffect
         assistant.navigation.collect { destination ->
             if (focusController.state.value.active) focusController.exit()
-            openAssistantPage(if (destination.page == AssistantPage.day && destination.date == null)
-                destination.copy(date = dayViewModel.state.value.today) else destination)
+            val target = if (destination.page == AssistantPage.day && destination.date == null)
+                destination.copy(date = dayViewModel.state.value.today) else destination
+            openAssistantPage(target, automatic = true)
         }
     }
     val snackbarHostState = remember { SnackbarHostState() }
@@ -566,6 +574,7 @@ fun TimeboxApp(
     val navigationOptions = rememberUpdatedState(TimeboxNavigationOptions(
         isDark, onToggleDark, notificationsAllowed, onRequestNotificationPermission,
         onOpenNotificationSettings, exactAlarmsAllowed, onRequestExactAlarms, reducedMotion, shortcutSlide, onSignOut,
+        agentTransition = agentTransition,
     ))
     val navigation = remember(
         screenModels, navController, snackbarHostState, trackingScope,
@@ -765,10 +774,10 @@ fun TimeboxApp(
         val mayAutoNavigate = appResumed && canLeavePage && !editingSettings && latestAmbient?.runId == ambientOriginRun &&
             ambientOrigin?.let { it == origin() } == true
         val latestMayAutoNavigate by rememberUpdatedState(mayAutoNavigate)
-        fun openAmbientDestination(exchange: AssistantExchange, destination: AssistantNavigation) {
+        fun openAmbientDestination(exchange: AssistantExchange, destination: AssistantNavigation, automatic: Boolean = false) {
             if (exchange.expectedServer != (accountPlanner?.voiceSettings ?: application.voiceSettings).assistantIdentity()) return
             ambientPanelOpen = false
-            openAssistantPage(destination)
+            openAssistantPage(destination, automatic)
             appliedAmbientNavigation = exchange.runId
         }
         fun openInternalHandoff(exchange: AssistantExchange, automatic: Boolean) {
@@ -780,7 +789,7 @@ fun TimeboxApp(
                 saveAssistantPosition()
                 ambientPanelOpen = false
                 dismissedVoiceRun = exchange.runId
-                navController.navigate(AppRoutes.Assistant) { launchSingleTop = true }
+                navigateFromAssistant(AppRoutes.Assistant, automatic, singleTop = true)
             }
             if (restoredAmbientHandoff == id && automatic) return
             assistant.restoreHandoff(id, exchange.expectedServer, resume = !automatic,
@@ -796,7 +805,7 @@ fun TimeboxApp(
             val exchange = latestAmbient ?: return@LaunchedEffect
             val destination = exchange.navigation ?: return@LaunchedEffect
             if (mayAutoNavigate && ambientOrigin == origin() && exchange.runId != appliedAmbientNavigation)
-                openAmbientDestination(exchange, destination)
+                openAmbientDestination(exchange, destination, automatic = true)
         }
         LaunchedEffect(latestAmbient?.internalConversationId, latestAmbient?.status, appResumed, route,
             assistantState.busy, assistantState.historyLoading) {

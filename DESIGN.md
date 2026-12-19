@@ -523,7 +523,7 @@ There is no separate visible Close button. Swipe, Back, scrim, and Cancel follow
 
 ### Motion
 
-Ordered shortcut navigation slides the full page at 250ms using `FastOutSlowInEasing`; direction follows saved shortcut order and the dock stays fixed. Selecting the current shortcut does nothing. Other destination transitions currently fade at 220ms. Android Remove animations skips these transitions. These are tap-triggered transitions, not swipe navigation. The former Navigate overlay's rise/reveal animation is historical and must not be reintroduced as Home behavior. See [TimeboxNavHost](android/app/src/main/java/com/timebox/android/ui/TimeboxNavHost.kt).
+Ordered shortcut navigation slides the full page at 250ms using `FastOutSlowInEasing`; direction follows saved shortcut order and the dock stays fixed. Selecting the current shortcut does nothing. When Assistant automatically opens a destination or hands off to a conversation, the incoming page fades in and rises 14dp over 240ms as the outgoing page fades out. Other destination transitions, including tapped Assistant links, fade at 220ms. Android Remove animations skips these transitions. These are tap-triggered transitions, not swipe navigation. The former Navigate overlay's rise/reveal animation is historical and must not be reintroduced as Home behavior. See [TimeboxNavHost](android/app/src/main/java/com/timebox/android/ui/TimeboxNavHost.kt).
 
 ## Component contracts
 
