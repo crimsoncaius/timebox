@@ -17,13 +17,5 @@
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
-        <!-- PROTOTYPE (#142), throwaway: midnight concepts with fixture data. Dev flavor only. -->
-        <activity android:name="com.timebox.android.prototype.midnight.MidnightPrototypeActivity"
-            android:exported="true" android:label="Timebox #142" android:theme="@android:style/Theme.Material.Light.NoActionBar">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity>
     </application>
 </manifest>
