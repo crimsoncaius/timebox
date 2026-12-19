@@ -114,6 +114,8 @@ class HttpAssistantTransport(
         add("activity_cards_v1"); add("tracking_proposal_v1"); add("tracking_proposal_v2")
         add("tracking_boundary_v1"); add("questions_v1")
         add("planning_proposal_v1"); add("domain_proposals_v1")
+        // Lets the server stream every model call; answer_reset retracts an attempt that turns into a tool call.
+        add("answer_reset_v1")
     }
 
     override suspend fun interpretQuick(body: JsonObject): com.timebox.android.data.QuickInterpretation = kotlinx.coroutines.withContext(Dispatchers.IO) {
