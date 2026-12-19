@@ -43,6 +43,8 @@ def execute(db, body, timezone):
     state = activity_service._lock(db)
     timezone = state.reporting_timezone or timezone
     request = body.model_dump(mode="json")
+    if body.task_type_path is None:
+        request.pop("task_type_path", None)  # Keep older idempotency receipts replayable.
     receipt = db.get(PlanNowOperation, str(body.operation_id))
     if receipt:
         if receipt.request != request:
@@ -57,7 +59,12 @@ def execute(db, body, timezone):
     if body.current_id != (current.id if current else None):
         raise ValueError("Current Activity changed. Reopen the editor.")
     name = (body.name or "").strip() or None
-    type_id = task_type_service.resolve_task_type_id(db, body.task_type_id)
+    from app.services.task_type_inference import preview_id
+    type_id = task_type_service.resolve_task_type_id(db, preview_id(db, body))
+    if type_id is None:
+        if not name:
+            raise ValueError("Enter an activity name or choose a Task Type")
+        type_id = task_type_service.get_or_create_unspecified(db).id
     activity_service.actuals.validate_item(db, type_id, body.task_id)
     selected = (type_id, body.task_id, name)
     same = current is not None and (current.task_type_id, current.task_id, current.name) == selected

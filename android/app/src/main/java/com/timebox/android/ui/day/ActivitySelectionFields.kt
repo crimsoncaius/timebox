@@ -36,7 +36,8 @@ internal fun ActivitySelectionFields(
     SheetField("Task type") {
         TaskTypePicker(
             initiallyCollapsed = selectedType != null,
-            recommendationName = name, recommendationEnabled = !busy,
+            pendingPath = selectedType?.takeIf { it.id == 0 }?.name,
+            automatic = true, recommendationName = name, recommendationEnabled = !busy,
             taskTypes = taskTypes,
             query = typeQuery,
             onQueryChange = { typeQuery = it; onTypeQueryChange() },

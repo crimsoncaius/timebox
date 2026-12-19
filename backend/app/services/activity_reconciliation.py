@@ -258,6 +258,8 @@ def prepare(db, state, body, operations, timezone="UTC"):
             data.update(selected)
             type_id, task_id = data["task_type_id"], data["task_id"]
         elif body.kind == "add":
+            from app.services.task_type_inference import preview_id
+            type_id = preview_id(db, body)
             type_id, task_id, planned_name = actuals.resolve_origin_item(
                 db, task_type_id=type_id, task_id=body.task_id,
                 planned_block_id=body.planned_block_id, retrospective_end=end)

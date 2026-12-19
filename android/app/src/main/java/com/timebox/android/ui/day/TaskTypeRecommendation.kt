@@ -62,3 +62,63 @@ fun TaskTypeRecommendation(recommendation: TaskType?, onAccept: (TaskType) -> Un
         }
     }
 }
+
+@Composable
+internal fun DraftTaskType(name: String, types: List<TaskType>, selectedId: Int?, pendingPath: String?,
+                           cleared: Boolean, choose: (TaskType) -> Unit, clear: () -> Unit, change: () -> Unit) {
+    val selected = pendingPath ?: types.find { it.id == selectedId }?.name
+    Column(Modifier.fillMaxWidth()) {
+        Text("Task Type", style = TimeboxTheme.type.bodySmall, color = TimeboxTheme.colors.onVariant)
+        if (selectedId == null && pendingPath == null && !cleared && name.isNotBlank()) {
+            AutomaticTaskType(name, types, choose, clear, change)
+        } else {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(selected ?: "Unset", Modifier.weight(1f).clickable(onClick = change), style = TimeboxTheme.type.body)
+                TextButton(onClick = change) { Text("Change") }
+                if (selected != null) TextButton(onClick = clear) { Text("Clear") }
+            }
+        }
+    }
+}
+
+/** The draft stays untouched until the user overrides or clears this preview. */
+@Composable
+fun AutomaticTaskType(name: String, types: List<TaskType>, choose: (TaskType) -> Unit,
+                      clear: () -> Unit, change: () -> Unit = {}) {
+    if (name.isBlank()) return
+    val repository = LocalAccountPlanner.current?.repository
+        ?: (LocalContext.current.applicationContext as? TimeboxApplication)?.repository
+    val normalized = name.trim().replace(Regex("\\s+"), " ")
+    val catalog = types.associate { it.id to it.name }
+    key(repository, normalized, catalog) {
+        var loading by remember { mutableStateOf(false) }
+        var result by remember { mutableStateOf<com.timebox.android.data.remote.TaskTypeRecommendationDto?>(null) }
+        LaunchedEffect(Unit) {
+            if (repository == null) return@LaunchedEffect
+            delay(450)
+            loading = true
+            try {
+                result = repository.recommendTaskType(normalized, automatic = true)
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { /* Saving and manual selection remain available. */ }
+            finally { loading = false }
+        }
+        val path = result?.taskTypeId?.let(catalog::get) ?: result?.newPath
+        Column {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(when {
+                    loading -> "Identifying…"
+                    path != null -> "✦ Inferred · $path"
+                    else -> "Unset"
+                }, Modifier.weight(1f).clickable(onClick = change), style = TimeboxTheme.type.body)
+                if (result?.newPath != null) Surface(shape = TimeboxShapes.card, color = TimeboxTheme.colors.low) {
+                    Text("New", Modifier.padding(6.dp), style = TimeboxTheme.type.bodySmall)
+                }
+                TextButton(onClick = change) { Text("Change") }
+                TextButton(onClick = clear) { Text("Clear") }
+            }
+            types.filter { it.id in result?.alternatives.orEmpty() && it.id != result?.taskTypeId }
+                .forEach { option -> TextButton({ choose(option) }) { Text(option.name) } }
+        }
+    }
+}

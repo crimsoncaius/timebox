@@ -1,5 +1,8 @@
 """Best-effort classification of a single authorized agent capture."""
 
+from collections import OrderedDict
+from threading import Lock
+from time import monotonic
 import json
 import logging
 from concurrent.futures import ThreadPoolExecutor
@@ -184,6 +187,64 @@ def classify(name, paths):
         return category, options if personal else []
 
 
+# A preview can be reused by a create on the same worker. Never hold a database
+# transaction while waiting for the provider, or wait for an in-flight preview.
+_previews = OrderedDict()
+_lock = Lock()
+
+
+def preview_key(db, name, paths):
+    return (db.get_bind().engine, db.info.get("planner_owner"), key(name), tuple(sorted(paths.items())))
+
+
+def remember_preview(identity, choice):
+    with _lock:
+        _previews[identity] = (monotonic(), choice)
+        _previews.move_to_end(identity)
+        while len(_previews) > 256:
+            _previews.popitem(last=False)
+
+
+def preview_id(db, body):
+    if agent(db) or db.info.get("inference_commit") is not None:
+        return body.task_type_id
+    if path := getattr(body, "task_type_path", None):
+        if "task_type_id" in body.model_fields_set:
+            raise ValueError("Choose either a Task Type or a new path")
+        from app.schemas.task_type import TaskTypeCreate
+        from app.services.task_type_paths import canonicalize_task_type_path
+        from app.services.task_type_service import create_task_type
+        path = canonicalize_task_type_path(path)
+        if path == UNSPECIFIED_TASK_TYPE:
+            from app.services.task_type_service import get_or_create_unspecified
+            return get_or_create_unspecified(db).id
+        existing = next((i for i, value in catalog(db).items() if value == path), None)
+        return existing or create_task_type(db, TaskTypeCreate(name=path), commit=False).id
+    name = getattr(body, "name", None) or getattr(body, "title", None)
+    if not name or "task_type_id" in body.model_fields_set or getattr(body, "task_id", None) or getattr(body, "planned_block_id", None):
+        return body.task_type_id
+    paths = catalog(db)
+    answer = preference(db.get(ActivityState, 1), name)
+    if answer.get("skip"):
+        return None
+    if "id" in answer:
+        return answer["id"] if paths.get(answer["id"]) == answer.get("path") else None
+    identity = preview_key(db, name, paths)
+    with _lock:
+        result = _previews.get(identity)
+    if result and monotonic() - result[0] < 300:
+        choice = result[1]
+        if isinstance(choice, str):
+            from app.schemas.task_type import TaskTypeCreate
+            from app.services.task_type_service import create_task_type
+            return create_task_type(db, TaskTypeCreate(name=choice), commit=False).id
+        return choice
+    # Exact/near spelling is local and bounded. Never call a provider on Save.
+    from app.services.task_type_recommendation import lexical_match
+    match = lexical_match(name, list(paths.items())) if len(paths) <= 254 else None
+    return match[0] if match else None
+
+
 def agent(db):
     return db.info.get("mcp_write", False) or getattr(db.info.get("change_history"), "source", None) in {
         "assistant",
@@ -220,14 +281,24 @@ def enqueue_activity(db, body, operation):
 
 def enqueue(db, row, body, *, delegated=False):
     if (
-        not agent(db)
-        or db.in_nested_transaction()
+        db.in_nested_transaction()
         or ("task_type_id" in body.model_fields_set and not delegated)
     ):
         return
     name = row.name if isinstance(row, TimeBlock) else row.title
     if not name or not name.strip() or len(name) > 500:
         return
+    if not agent(db):
+        if "inference_commit" in db.info:
+            return
+        if not isinstance(row, TimeBlock):
+            row.task_type_id = preview_id(db, body)
+        if getattr(body, "task_type_path", None):
+            return
+        if row.task_type_id and (not isinstance(row, TimeBlock) or row.task_type_id in catalog(db)):
+            return
+        if not get_settings().openai_api_key:
+            return
     token = str(uuid4())
     if isinstance(row, TimeBlock) and row.lane == BlockLane.actual:
         token = "actual:" + row.activity_source

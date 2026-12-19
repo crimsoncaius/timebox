@@ -21,6 +21,8 @@ class Recommendation(BaseModel):
     task_type_id: int | None = None
     confidence: float | None = None
     reason: str
+    new_path: str | None = None
+    alternatives: list[int] = []
 
 
 def lexical_match(text: str, candidates: list[tuple[int, str]]) -> tuple[int, float] | None:

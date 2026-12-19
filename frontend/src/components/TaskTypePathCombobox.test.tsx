@@ -290,3 +290,27 @@ describe('TaskTypePathCombobox', () => {
     expect(screen.queryByRole('option', { name: /create/i })).not.toBeInTheDocument()
   })
 })
+
+it('shows an automatic proposal in the editable field and clears it without creating a type', async () => {
+  vi.useFakeTimers()
+  const request = vi.spyOn(api, 'recommendTaskType').mockResolvedValue({
+    reason: 'recommended', task_type_id: null, confidence: null, new_path: 'exercise', alternatives: [1],
+  })
+  try {
+    const select = vi.fn(), create = vi.fn()
+    render(<TaskTypePathCombobox automatic allowUnset label="Task Type" recommendationName="Run"
+      taskTypes={taskTypes} valueTaskTypeId={null} onSelectTaskTypeId={select} onCreateTaskTypePath={create} />)
+    await act(() => vi.advanceTimersByTimeAsync(500))
+    expect(screen.getByRole('combobox')).toHaveValue('exercise')
+    expect(screen.getByRole('img', { name: 'Inferred' })).toBeVisible()
+    expect(screen.getByText('New')).toBeVisible()
+    expect(screen.getByRole('button', { name: 'coding' })).toBeVisible()
+    expect(select).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Clear' }))
+    expect(select).toHaveBeenCalledWith(null)
+    expect(create).not.toHaveBeenCalled()
+  } finally {
+    request.mockRestore()
+    vi.useRealTimers()
+  }
+})

@@ -30,7 +30,7 @@ import type {
 } from './types'
 
 export const api = {
-  recommendTaskType: (context: { name?: string; picker_query?: string; linked_task_name?: string }, signal?: AbortSignal) => fetchJson<{ task_type_id: number | null; confidence: number | null; reason: string }>('/task-types/recommendation', { method: 'POST', body: JSON.stringify(context), signal }),
+  recommendTaskType: (context: { automatic?: boolean; name?: string; picker_query?: string; linked_task_name?: string }, signal?: AbortSignal) => fetchJson<{ task_type_id: number | null; confidence: number | null; reason: string; new_path?: string | null; alternatives?: number[] }>('/task-types/recommendation', { method: 'POST', body: JSON.stringify(context), signal }),
   trends: (query: URLSearchParams, signal?: AbortSignal) => fetchJson<import('./trends').TrendsReport>(`/trends?${query}`, { signal }),
   health: () => fetchJson<HealthResponse>(multiUser ? '/planner/health' : '/health'),
 
@@ -92,6 +92,7 @@ export const api = {
     body: {
       lane: 'planned'
       task_type_id?: number
+      task_type_path?: string
       task_id?: number | null
       name?: string | null
       note?: string | null

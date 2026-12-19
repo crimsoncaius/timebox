@@ -185,6 +185,7 @@ def patch_task(db: Session, task_id: int, body: TaskPatch, settings: Settings, *
             child.project_id = body.project_id
     if "task_type_id" in fields:
         _validate_refs(db, None, body.task_type_id)
+        row.inference_token = None
         row.task_type_id = body.task_type_id
     if "urgency" in fields:
         row.urgency = body.urgency

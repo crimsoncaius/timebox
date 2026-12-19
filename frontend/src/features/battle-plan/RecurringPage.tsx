@@ -506,7 +506,8 @@ function TemplateForm({ initialMode, template, applicationToday, taskTypes, onCl
   const [mode, setMode] = useState<RecurrenceMode>(initialMode)
   const [title, setTitle] = useState(template?.title ?? '')
   const [description, setDescription] = useState(template?.description ?? '')
-  const [taskTypeId, setTaskTypeId] = useState(template?.task_type_id ? String(template.task_type_id) : '')
+  const [pendingPath, setPendingPath] = useState<string>()
+  const [taskTypeId, setTaskTypeId] = useState(template ? template.task_type_id?.toString() ?? '' : undefined)
   const [urgency, setUrgency] = useState<PriorityLevel | null>(template?.urgency ?? null)
   const [importance, setImportance] = useState<PriorityLevel | null>(template?.importance ?? null)
   const [frequency, setFrequency] = useState<RecurrenceFrequency>(template?.frequency ?? 'daily')
@@ -541,7 +542,7 @@ function TemplateForm({ initialMode, template, applicationToday, taskTypes, onCl
     mode !== initialMode
     || title !== (template?.title ?? '')
     || description !== (template?.description ?? '')
-    || taskTypeId !== (template?.task_type_id ? String(template.task_type_id) : '')
+    || (taskTypeId ?? '') !== (template?.task_type_id ? String(template.task_type_id) : '')
     || urgency !== (template?.urgency ?? null)
     || importance !== (template?.importance ?? null)
     || frequency !== (template?.frequency ?? 'daily')
@@ -665,7 +666,7 @@ function TemplateForm({ initialMode, template, applicationToday, taskTypes, onCl
       }
       const body: RecurringTemplateWrite = {
         ...rule, title: title.trim(), description,
-        task_type_id: taskTypeId ? Number(taskTypeId) : null,
+        ...(pendingPath ? { task_type_path: pendingPath } : taskTypeId === undefined ? {} : { task_type_id: taskTypeId ? Number(taskTypeId) : null }),
         urgency, importance,
         checklist_titles: mode === 'scheduled' ? checklist.split('\n').map((value) => value.trim()).filter(Boolean) : [],
         ...(!template || trackAsHabit !== (template.track_as_habit ?? false) ? { track_as_habit: trackAsHabit } : {}),
@@ -677,6 +678,7 @@ function TemplateForm({ initialMode, template, applicationToday, taskTypes, onCl
         } : {}),
       }
       const patchBody: Partial<RecurringTemplateWrite> = { ...body }
+      if (template && (template.task_type_id ?? null) === body.task_type_id) delete patchBody.task_type_id
       delete patchBody.mode
       const saved = template
         ? await api.patchRecurringTemplate(template.id, patchBody)
@@ -725,7 +727,7 @@ function TemplateForm({ initialMode, template, applicationToday, taskTypes, onCl
           <textarea rows={2} aria-label="Description" placeholder="Notes and context" value={description} onChange={(event) => setDescription(event.target.value)} className="mt-3.5 w-full resize-y border-0 border-l-2 border-l-[var(--color-outline-variant)] bg-transparent py-0.5 pr-0 pl-3.5 text-sm leading-[1.7] text-[var(--task-detail-primary)] outline-none placeholder:text-[var(--task-detail-muted)]" />
           <div className="mt-[18px] grid gap-3.5 sm:grid-cols-2">
             <TaskTypePathCombobox
-        key={template?.id ?? "new"} recommendationName={title} recommendationEnabled={!saving}
+              key={template?.id ?? "new"} pendingPath={pendingPath} onPendingPath={template ? undefined : setPendingPath} automatic={taskTypeId === undefined} recommendationName={title} recommendationEnabled={!saving}
               label="Task type"
               allowUnset
               taskTypes={taskTypes}

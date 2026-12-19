@@ -455,12 +455,12 @@ def create_time_block(db: Session, day: Day, body: PlannedBlockCreate) -> TimeBl
     ).scalar_one()
     _assert_no_overlap(day, body.lane, body.start_minute, body.end_minute)
     _validate_recurrence_schedule(task, day)
-    from app.services.task_type_inference import agent
+    from app.services.task_type_inference import agent, preview_id
     clear = agent(db) and "task_type_id" in body.model_fields_set and body.task_type_id is None
     task_type = _resolve_planned_block_task_type(
         db,
         task=None if clear else task,
-        requested_task_type_id=body.task_type_id,
+        requested_task_type_id=preview_id(db, body),
     )
     note_val = (body.note or "").strip() or None
     block = TimeBlock(
@@ -664,11 +664,11 @@ def patch_time_block(
         _assert_no_overlap(target_day, block.lane, start, end, exclude_id=block.id)
     if "task_type_id" in data:
         tid = task_type_service.resolve_task_type_id(db, data["task_type_id"])
-        from app.services.task_type_inference import agent
-        if tid is None and agent(db):
+        if tid is None:
             tid = task_type_service.get_or_create_unspecified(db).id
         if task_type_service.get_task_type(db, tid) is None:
             raise ValueError("Task type not found")
+        block.inference_token = None
         block.task_type_id = tid
     if target_date != day.date or "task_id" in data:
         _validate_recurrence_schedule(

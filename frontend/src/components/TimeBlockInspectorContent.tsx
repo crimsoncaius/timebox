@@ -61,8 +61,9 @@ function PlannedBlockInspector({
   onBusyChange?: (busy: boolean) => void
   onCalendarChanged?: (message?: string) => void
 }) {
+  const [pendingPath, setPendingPath] = useState<string>()
   const [taskTypeEdit, setTaskTypeEdit] = useState<number | null>(null)
-  const taskTypeId = taskTypeEdit ?? block?.task_type_id ?? draft?.task_type_id ?? 0
+  const taskTypeId = pendingPath ? 0 : taskTypeEdit ?? block?.task_type_id ?? draft?.task_type_id ?? 0
   const [nameEdit, setNameEdit] = useState<string | null>(null)
   const name = nameEdit ?? block?.name ?? ''
   const [linkedTask, setLinkedTask] = useState<{ id: number; title: string } | null>(null)
@@ -330,7 +331,7 @@ function PlannedBlockInspector({
           const nameValue = name.trim() || null
           if (isCreateMode) {
             draftCreateAttemptedRef.current = true
-            await mutate(async () => onCreateFromDraft?.({ ...(taskTypeId ? { task_type_id: taskTypeId } : {}), name: nameValue, note: noteValue }))
+            await mutate(async () => onCreateFromDraft?.({ task_type_path: pendingPath, ...(taskTypeId ? { task_type_id: taskTypeId } : {}), name: nameValue, note: noteValue }))
           } else {
             const patch = {
               ...(taskTypeId !== block?.task_type_id ? { task_type_id: taskTypeId } : {}),
@@ -406,7 +407,7 @@ function PlannedBlockInspector({
 
       {/* Task type */}
       <TaskTypePathCombobox
-        recommendationName={name} recommendationLinkedTaskName={block?.task?.title ?? linkedTaskName}
+        pendingPath={pendingPath} onPendingPath={isCreateMode ? setPendingPath : undefined} automatic={isCreateMode && !draft?.task_id} recommendationName={name} recommendationLinkedTaskName={block?.task?.title ?? linkedTaskName}
         label="Task type"
         taskTypes={taskTypes}
         valueTaskTypeId={taskTypeId}
@@ -477,7 +478,7 @@ function PlannedBlockInspector({
             onClick={() => {
               if (!onCreateFromDraft || pendingMutation.current || draftCreateAttemptedRef.current) return
               draftCreateAttemptedRef.current = true
-              void mutate(() => onCreateFromDraft({ name: name.trim() || null, note: note.trim() || null }))
+              void mutate(() => onCreateFromDraft({ task_type_path: pendingPath, name: name.trim() || null, note: note.trim() || null }))
                 .catch((cause) => { draftCreateAttemptedRef.current = false; setSaveError(errorMessage(cause, 'Could not create the block.')) })
             }}
           >
