@@ -95,6 +95,7 @@ def transaction():
                 # SELECT or SAVEPOINT. The outer transaction must own both.
                 connection.exec_driver_sql("BEGIN")
             with Session(connection, join_transaction_mode="rollback_only", autoflush=False, expire_on_commit=False) as db:
+                db.info["inference_commit"] = outer
                 yield db
                 db.flush()
 

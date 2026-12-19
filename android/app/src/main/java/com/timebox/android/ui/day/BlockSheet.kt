@@ -142,7 +142,7 @@ fun BlockSheet(
         )
         SheetField("Task type") {
             TaskTypePicker(
-                recommendationName = state.nameInput, recommendationLinkedTaskName = block?.task?.title ?: state.readyTasks.find { it.id == state.draft?.taskId }?.title, recommendationEnabled = !state.saving,
+                pendingPath = state.draft?.pendingTypePath, automatic = block == null && state.draft?.taskId == null, recommendationName = state.nameInput, recommendationLinkedTaskName = block?.task?.title ?: state.readyTasks.find { it.id == state.draft?.taskId }?.title, recommendationEnabled = !state.saving,
                 taskTypes = state.taskTypes,
                 query = state.typeQuery,
                 onQueryChange = onTypeQueryChange,

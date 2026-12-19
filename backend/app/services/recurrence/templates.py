@@ -99,6 +99,8 @@ def create_template(
         position=_next_position(db),
     )
     db.add(row)
+    from app.services.task_type_inference import enqueue
+    enqueue(db, row, body)
     db.flush()
     _replace_checklist(
         db, row, body.checklist_titles if body.mode == RecurrenceMode.scheduled else []
@@ -198,6 +200,8 @@ def patch_template(
     settings = reporting_settings(db, settings)
     row = _load_template(db, template_id)
     fields = body.model_fields_set - {"confirm_backfill"}
+    if "task_type_id" in fields:
+        row.inference_token = None
     _validate_refs(
         db, body.task_type_id if "task_type_id" in fields else row.task_type_id
     )

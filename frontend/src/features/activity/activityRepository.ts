@@ -11,7 +11,7 @@ export interface ActivityPlan {
 // A Current Activity that already matches its Planned Block can count toward it without switching.
 export const matchesPlan = (current: Pick<ActualBlock, 'task_type_id' | 'task_id'>, plan: ActivityPlan) =>
   current.task_type_id === plan.task_type_id && (current.task_id ?? null) === (plan.task_id ?? null)
-export interface ActivitySelection { task_id?: number | null; planned_block_id?: number | null; note?: string | null }
+export interface ActivitySelection { task_type_path?: string; task_id?: number | null; planned_block_id?: number | null; note?: string | null }
 export interface CheckInState {
   enabled: boolean; threshold_minutes: number; generation: string; rearm: number; armed_at: string | null; active_at?: string | null
   question: { id: string; created_at: string; candidate_device?: string; candidate_operation_id?: string; delivery: { device_id: string; operation_id: string; at: string; dismissed: boolean } | null } | null
@@ -39,9 +39,9 @@ export interface ActivitySnapshot {
 }
 export interface PlanNowRequest {
   operation_id: string; revision: string; current_id: number | null; effective_at: string
-  minutes: number; task_type_id: number; task_id: number | null; name: string | null; replace_plan_ids: number[]
+  minutes: number; task_type_path?: string; task_type_id?: number; task_id: number | null; name: string | null; replace_plan_ids: number[]
 }
-export type ActivityCorrection = Partial<Pick<ActualBlock, 'start_at' | 'task_type_id' | 'task_id' | 'name' | 'note'>> & { end_at?: string; planned_block_id?: number | null }
+export type ActivityCorrection = Partial<Pick<ActualBlock, 'start_at' | 'task_type_id' | 'task_id' | 'name' | 'note'>> & { task_type_path?: string; end_at?: string; planned_block_id?: number | null }
 type ActivityGuard = (snapshot: ActivitySnapshot) => boolean
 interface Command {
   operation_id: string; device_id: string; sequence: number; action_at: string
@@ -51,7 +51,7 @@ interface Command {
   undo_operation_id?: string
   quick_tracking_id?: string
   assistant_proposal_id?: string
-  predecessor_id?: string; kind: 'start' | 'switch' | 'stop' | 'add' | 'edit' | 'delete' | 'check_in' | 'undo_switch'; check_in?: CheckInEvent; target_source?: string; target_start_at?: string; task_type_id?: number; name?: string | null
+  predecessor_id?: string; kind: 'start' | 'switch' | 'stop' | 'add' | 'edit' | 'delete' | 'check_in' | 'undo_switch'; check_in?: CheckInEvent; target_source?: string; target_start_at?: string; task_type_path?: string; task_type_id?: number; name?: string | null
 }
 interface SwitchRestore { start: string; end?: string; records: ActualBlock[]; provenance: Record<string, string> }
 export interface ActivitySwitchUndo { operationId: string; name: string; at: string; planChange?: boolean; quickLabel?: string }
@@ -420,7 +420,7 @@ export class ActivityRepository {
         const projected = this.project()!
         if (options?.guard && !options.guard(projected)) throw new Error('The reviewed activity or Planned Block changed.')
         if ((kind === 'start') === !!projected.current) throw new Error('Activity changed. Review the current activity.')
-        if (kind === 'switch' && !taskTypeId && !selection?.task_id) throw new Error('Task Type is required')
+        if (kind === 'switch' && !taskTypeId && !name?.trim() && !selection?.task_type_path && !selection?.task_id) throw new Error('Task Type is required')
         const latest = projected.records.reduce((value, row) => Math.max(value, Date.parse(row.end_at ?? row.start_at)), 0)
         const action = Math.max(this.journal.lastAction + 1, latest + 1, requestedAt)
         const at = new Date(action).toISOString()
@@ -568,7 +568,7 @@ export class ActivityRepository {
           kind, effective: { mode: 'range', at: start, end: end ?? undefined }, target_id: targetId,
           assistant_proposal_id: options?.assistantProposalId,
           ...(target ? { target_source: priorEdit?.target_source ?? localOrigin?.operation_id ?? snapshot.provenance?.[target.id] ?? `baseline:${target.id}`, target_start_at: target.start_at } : {}),
-          task_type_id: data.task_type_id, task_id: data.task_id, name: data.name, note: data.note,
+          task_type_path: data.task_type_path, task_type_id: data.task_type_id, task_id: data.task_id, name: data.name, note: data.note,
           ...(kind === 'add' && patch.planned_block_id != null ? { planned_block_id: patch.planned_block_id } : {}) }
         this.save({ ...this.journal, sequence: command.sequence, lastAction: action, outbox: [...this.journal.outbox, command] })
         options?.onOperation?.(command.operation_id)

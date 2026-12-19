@@ -27,7 +27,9 @@ export function ActivityTracking({ taskTypes, onChanged, repository = getActivit
   const [targetId, setTargetId] = useState<number | null>(null)
   const [timing, setTiming] = useState<ActivityTimeValue | null>(null)
   const [timingError, setTimingError] = useState<string | null>(null)
-  const [typeId, setTypeId] = useState('')
+  const [typeId, setSelectedId] = useState('')
+  const [pendingPath, setPendingPath] = useState<string>()
+  const setTypeId = (value: string) => { setPendingPath(undefined); setSelectedId(value) }
   const [name, setName] = useState('')
   const [now, setNow] = useState(() => repository.now())
   const changed = useRef(onChanged)
@@ -76,7 +78,7 @@ export function ActivityTracking({ taskTypes, onChanged, repository = getActivit
     if (plan) void (then === 'focus' ? focusController.enter(repository) : repository.command('start'))
     else { setTypeId(''); setName(''); setStartError(null); setStarting(then) }
   }
-  const selectionFields = <ActivitySelectionFields repository={repository} taskTypes={availableTypes} typeId={typeId} onTypeId={setTypeId} name={name} onName={setName} />
+  const selectionFields = <ActivitySelectionFields repository={repository} taskTypes={availableTypes} pendingPath={pendingPath} onPath={path => { setSelectedId(''); setPendingPath(path) }} typeId={typeId} onTypeId={setTypeId} name={name} onName={setName} />
   const retryStatus = () => { void (state.pending ? repository.retry() : repository.refresh()) }
   const statusMark = <ActivityTrackingStatus flags={statusFlags} retryDisabled={statusFlags.busy} onRetry={retryStatus} />
   const controls = <>
@@ -115,28 +117,28 @@ export function ActivityTracking({ taskTypes, onChanged, repository = getActivit
     {planNowAvailable && (starting || switching) && !stopping && state.snapshot && <PlanNowEditor
       key={starting ? 'start' : editingCurrent ? 'adjust' : 'switch'} repository={repository} snapshot={state.snapshot} now={now}
       title={starting ? 'Start tracking' : editingCurrent ? 'Adjust current plan' : 'Switch activity'}
-      typeId={typeId ? Number(typeId) : null} name={name} taskId={keepCurrent ? current?.task_id ?? null : null}
+      pendingPath={pendingPath} typeId={typeId ? Number(typeId) : null} name={name} taskId={keepCurrent ? current?.task_id ?? null : null}
       keepCurrent={keepCurrent} selectionFields={selectionFields}
       onClose={() => { setStarting(null); setSwitching(false); setEditingCurrent(false) }}
       onSaved={() => { const enterFocus = starting === 'focus'; setStarting(null); setSwitching(false); setEditingCurrent(false); setTypeId(''); setName(''); if (enterFocus && repository.state.snapshot?.current) void focusController.enter(repository) }}
     />}
     {starting && !current && !planNowAvailable ? <form aria-label="Start tracking" className="ml-auto mt-2 max-w-md space-y-3 rounded-xl bg-surface-container-low p-4 dark:bg-dark-surface-container" onSubmit={async (event) => {
       event.preventDefault()
-      const choice = { taskTypeId: Number(typeId), name: name.trim() || undefined }
-      const started = starting === 'focus' ? await focusController.enter(repository, choice) : await repository.command('start', choice.taskTypeId, choice.name)
+      const choice = { pendingPath, taskTypeId: typeId ? Number(typeId) : undefined, name: name.trim() || undefined }
+      const started = starting === 'focus' ? await focusController.enter(repository, choice) : await repository.command('start', choice.taskTypeId, choice.name, false, pendingPath ? { task_type_path: pendingPath } : undefined)
       if (started) { setStarting(null); setTypeId(''); setName('') }
       else setStartError('Could not start tracking.')
     }}>
       {selectionFields}
       {starting === 'focus' ? <p>Focus opens once tracking starts.</p> : null}
       {startError ? <p role="alert">{startError}</p> : null}
-      <div className="flex justify-end gap-4"><button type="button" onClick={() => setStarting(null)}>Cancel</button><button className="rounded-lg bg-done px-4 py-2 text-on-done disabled:opacity-40 dark:bg-done-dark dark:text-on-done-dark" disabled={disabled || !typeId}>Start</button></div>
+      <div className="flex justify-end gap-4"><button type="button" onClick={() => setStarting(null)}>Cancel</button><button className="rounded-lg bg-done px-4 py-2 text-on-done disabled:opacity-40 dark:bg-done-dark dark:text-on-done-dark" disabled={disabled || (!typeId && !pendingPath && !name.trim())}>Start</button></div>
     </form> : null}
     {(switching && !planNowAvailable) || stopping ? <ActivitySwitchDialog open={switching} onClose={() => setSwitching(false)}><form aria-label={stopping ? "Stop tracking" : "Switch activity"} className={switching ? "space-y-3" : "ml-auto mt-2 max-w-md space-y-3 rounded-xl bg-surface-container-low p-4 dark:bg-dark-surface-container"} onSubmit={async (event) => {
       event.preventDefault()
       try {
         const at = timing ? resolveActivityTime(timing, state.snapshot?.reporting_timezone ?? 'UTC') : undefined
-        if (await repository.command(stopping ? 'stop' : 'switch', stopping ? undefined : Number(typeId), stopping ? undefined : name.trim(), false, undefined, { at, targetId: targetId! })) { setSwitching(false); setStopping(false); setTypeId(''); setName('') }
+        if (await repository.command(stopping ? 'stop' : 'switch', stopping || !typeId ? undefined : Number(typeId), stopping ? undefined : name.trim(), false, !stopping && pendingPath ? { task_type_path: pendingPath } : undefined, { at, targetId: targetId! })) { setSwitching(false); setStopping(false); setTypeId(''); setName('') }
         else setTimingError(repository.state.error)
       } catch (error) { setTimingError(String(error)) }
     }}>
@@ -148,19 +150,20 @@ export function ActivityTracking({ taskTypes, onChanged, repository = getActivit
       {!stopping && state.snapshot?.switch_history_ready && current ? <SwitchActivityTimeline key={targetId} records={state.snapshot.records} plans={state.snapshot.plans ?? []} selected={selectedAt} now={now} zone={zone} nextActivity={blockIdentityText(nextIdentity)} currentStart={Date.parse(current.start_at)} enabled={!disabled && current.id === targetId} onSelect={at => { setTiming(at == null || at >= now ? null : activityTimeValue(new Date(at).toISOString(), zone)); setTimingError(null) }} /> :
         <section aria-label="After this change"><h3>After this change</h3><p>{current ? blockIdentityText(current) : "Unnamed activity"} ends {timing?.local.replace("T", " ") ?? "now"}.</p><p>{stopping ? "Time after this is unrecorded." : `${blockIdentityText(nextIdentity)} starts at the same time and continues.`}</p></section>}
       {timingError ? <p role="alert">{timingError}</p> : null}
-      <div className="flex justify-end gap-4"><button type="button" onClick={() => { setSwitching(false); setStopping(false) }}>Cancel</button><button className="rounded-lg bg-done px-4 py-2 text-on-done disabled:opacity-40 dark:bg-done-dark dark:text-on-done-dark" disabled={disabled || (!stopping && !typeId)}>{stopping ? "Stop tracking" : "Switch activity"}</button></div>
+      <div className="flex justify-end gap-4"><button type="button" onClick={() => { setSwitching(false); setStopping(false) }}>Cancel</button><button className="rounded-lg bg-done px-4 py-2 text-on-done disabled:opacity-40 dark:bg-done-dark dark:text-on-done-dark" disabled={disabled || (!stopping && !typeId && !pendingPath && !name.trim())}>{stopping ? "Stop tracking" : "Switch activity"}</button></div>
     </form></ActivitySwitchDialog> : null}
   </div>
 }
 
-/** The choice shared by starting and switching: a required Task Type and an optional Block Name. */
-function ActivitySelectionFields({ repository, taskTypes, typeId, onTypeId, name, onName }: {
-  repository: ActivityRepository; taskTypes: TaskType[]; typeId: string; onTypeId: (id: string) => void; name: string; onName: (name: string) => void
+/** The choice shared by starting and switching: a Task Type or Block Name. */
+function ActivitySelectionFields({ pendingPath, onPath, repository, taskTypes, typeId, onTypeId, name, onName }: {
+  pendingPath?: string; onPath: (path?: string) => void; repository: ActivityRepository; taskTypes: TaskType[]; typeId: string; onTypeId: (id: string) => void; name: string; onName: (name: string) => void
 }) {
   const [changing, setChanging] = useState(false)
   return <>
+    <label className="block">Block Name (optional)<input className="mt-1 block w-full rounded border p-2 dark:bg-dark-surface" maxLength={500} value={name} onChange={(e) => onName(e.target.value)} /></label>
     {typeId && !changing ? <div><span className="mb-1 block">Task Type</span><div className="flex min-h-12 items-center justify-between gap-3 rounded-lg border border-outline-variant p-3 dark:border-dark-outline-variant"><span>{taskTypes.find(t => t.id === Number(typeId))?.name}</span><button type="button" className="min-h-11 px-2" onClick={() => setChanging(true)}>Change</button></div></div> : <TaskTypePathCombobox
-        recommendationName={name}
+      pendingPath={pendingPath} onPendingPath={onPath} automatic recommendationName={name}
       label="Task Type"
       taskTypes={taskTypes}
       valueTaskTypeId={typeId ? Number(typeId) : null}
@@ -171,6 +174,5 @@ function ActivitySelectionFields({ repository, taskTypes, typeId, onTypeId, name
         return created
       }}
     />}
-    <label className="block">Block Name (optional)<input className="mt-1 block w-full rounded border p-2 dark:bg-dark-surface" maxLength={500} value={name} onChange={(e) => onName(e.target.value)} /></label>
   </>
 }

@@ -1,7 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { ContextualHelp } from './ContextualHelp'
 import type { TaskType } from '../lib/api'
-import { useTaskTypeRecommendation } from './useTaskTypeRecommendation'
+import { useAutomaticType, useTaskTypeRecommendation } from './useTaskTypeRecommendation'
 import {
   buildTaskTypeSuggestions,
   createAncestorHint,
@@ -21,6 +21,8 @@ export function TaskTypePathCombobox({
   recommendationName,
   recommendationLinkedTaskName,
   recommendationEnabled = true,
+  automatic = false,
+  pendingPath, onPendingPath,
 }: {
   label: string
   taskTypes: TaskType[]
@@ -31,7 +33,12 @@ export function TaskTypePathCombobox({
   recommendationName?: string
   recommendationLinkedTaskName?: string
   recommendationEnabled?: boolean
+  automatic?: boolean
+  pendingPath?: string
+  onPendingPath?: (path?: string) => void
 }) {
+  const infer = automatic && !pendingPath && recommendationEnabled && !valueTaskTypeId && !recommendationLinkedTaskName
+  const preview = useAutomaticType(recommendationName, taskTypes, infer)
   const listId = useId()
   const inputId = useId()
   const rootRef = useRef<HTMLDivElement>(null)
@@ -44,7 +51,7 @@ export function TaskTypePathCombobox({
   const [query, setQuery] = useState(selected?.name ?? '')
   const [open, setOpen] = useState(false)
   const [predictionQuery, setPredictionQuery] = useState('')
-  const { recommendation: prediction, dismiss } = useTaskTypeRecommendation(recommendationName, taskTypes, valueTaskTypeId, recommendationEnabled && open, predictionQuery, recommendationLinkedTaskName)
+  const { recommendation: prediction, dismiss } = useTaskTypeRecommendation(recommendationName, taskTypes, valueTaskTypeId, recommendationEnabled && open && (!automatic || !!predictionQuery), predictionQuery, recommendationLinkedTaskName)
   // Typing the suggested path exactly makes the card a duplicate of the matching row.
   const recommendation = prediction && !isSameTaskTypePath(query, prediction.name) ? prediction : undefined
   const [activeIndex, setActiveIndex] = useState(-1)
@@ -67,6 +74,7 @@ export function TaskTypePathCombobox({
 
   const choose = (taskTypeId: number | null, name: string) => {
     setCreateError(null)
+    onPendingPath?.(undefined)
     onSelectTaskTypeId(taskTypeId)
     setQuery(name)
     setPredictionQuery('')
@@ -90,6 +98,11 @@ export function TaskTypePathCombobox({
   const create = async () => {
     if (busy || !suggestions.createPath) return
     setCreateError(null)
+    if (onPendingPath) {
+      onPendingPath(suggestions.createPath)
+      setOpen(false)
+      return
+    }
     setBusy(true)
     try {
       const created = await onCreateTaskTypePath(suggestions.createPath)
@@ -127,7 +140,24 @@ export function TaskTypePathCombobox({
         <ContextualHelp title="Task Type Paths">
           <p>Use / to nest a Task Type Path, such as coding/ai. Creating a nested path also creates any missing parent Task Types.</p>
         </ContextualHelp>
+        <span role="status" className="text-xs text-on-surface-variant">
+          {preview.busy ? 'Identifying…' : preview.name && <><span aria-label="Inferred" role="img">✦</span>
+            {preview.proposed && <span className="ml-1 rounded bg-secondary-container px-1.5 py-0.5">New</span>}</>}
+        </span>
+        {pendingPath && pendingPath !== UNSPECIFIED && <span className="text-xs">New</span>}
+        {((pendingPath && pendingPath !== UNSPECIFIED) || (infer && recommendationName?.trim())) && <button type="button" className="ml-auto px-2 py-1 text-xs" onClick={() => {
+          const neutral = allowUnset ? undefined : taskTypes.find(t => t.name === UNSPECIFIED)
+          if (!allowUnset && !neutral && onPendingPath) {
+            onPendingPath(UNSPECIFIED)
+            setOpen(false)
+            return
+          }
+          choose(neutral?.id ?? null, neutral?.name ?? '')
+        }}>Clear</button>}
       </div>
+      {preview.alternatives.length > 0 && <div className="flex flex-wrap gap-2 text-xs">
+        {preview.alternatives.map(t => <button key={t.id} type="button" className="rounded-lg bg-surface-container-high px-2 py-1" onClick={() => choose(t.id, t.name)}>{t.name}</button>)}
+      </div>}
       <input
         id={inputId}
         name="timebox-task-type-search"
@@ -139,8 +169,8 @@ export function TaskTypePathCombobox({
         aria-activedescendant={activeOptionId}
         aria-autocomplete="list"
         className="w-full rounded-xl border border-outline-variant/15 bg-surface px-3 py-2.5 font-body text-sm text-on-surface outline-none focus:border-primary/40 focus:ring-1 focus:ring-primary/20 dark:border-dark-outline-variant dark:bg-dark-surface-container-lowest dark:text-dark-on-surface"
-        value={query}
-        placeholder={selected?.name ?? (allowUnset ? 'Unset' : 'Search Task Types')}
+        value={open ? query : pendingPath ?? preview.name ?? query}
+        placeholder={pendingPath ?? preview.name ?? selected?.name ?? (allowUnset ? 'Unset' : 'Search Task Types')}
         onFocus={() => { if (!open) { setQuery(''); setPredictionQuery('') }; setOpen(true); setActiveIndex(-1) }}
         onClick={() => { if (!open) { setQuery(''); setPredictionQuery(''); setOpen(true); setActiveIndex(-1) } }}
         onChange={(e) => {

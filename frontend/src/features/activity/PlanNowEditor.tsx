@@ -7,9 +7,9 @@ import { SwitchActivityTimeline } from './SwitchActivityTimeline'
 import { activityTimeValue, resolveActivityTime, type ActivityTimeValue } from './activityTime'
 
 /** The same confirmed duration and plan preview for Start, Switch and Adjust. */
-export function PlanNowEditor({ repository, snapshot, now, title, typeId, name, taskId, keepCurrent, selectionFields, onClose, onSaved }: {
+export function PlanNowEditor({ repository, snapshot, now, title, typeId, pendingPath, name, taskId, keepCurrent, selectionFields, onClose, onSaved }: {
   repository: ActivityRepository; snapshot: ActivitySnapshot; now: number; title: string
-  typeId: number | null; name: string; taskId: number | null; keepCurrent: boolean
+  typeId: number | null; pendingPath?: string; name: string; taskId: number | null; keepCurrent: boolean
   selectionFields: ReactNode; onClose: () => void; onSaved: () => void
 }) {
   const [duration, setDuration] = useState('')
@@ -40,15 +40,15 @@ export function PlanNowEditor({ repository, snapshot, now, title, typeId, name, 
     return p ? blockIdentityText({ name: p.name, task: p.task_title ? { title: p.task_title } : null, task_type: snapshot.task_types?.find(t => t.id === p.task_type_id) }) : 'Changed plan'
   }
   async function save(ids: number[]) {
-    if (busy || !typeId || !valid) return
+    if (busy || (!typeId && !pendingPath && !name.trim()) || !valid) return
     setBusy(true); setError('')
     try {
       const saved = minutes !== null
         ? await repository.planNow({ operation_id: crypto.randomUUID(), revision, current_id: targetId,
-          effective_at: new Date(repository.now()).toISOString(), minutes, task_type_id: typeId, task_id: taskId,
+          effective_at: new Date(repository.now()).toISOString(), minutes, task_type_path: pendingPath, task_type_id: typeId ?? undefined, task_id: taskId,
           name: name.trim() || null, replace_plan_ids: ids })
-        : keepCurrent || await repository.command(targetId == null ? 'start' : 'switch', typeId, name.trim(), false,
-          { task_id: taskId }, targetId == null ? undefined : { targetId, at: timing ? resolveActivityTime(timing, zone) : undefined })
+        : keepCurrent || await repository.command(targetId == null ? 'start' : 'switch', typeId ?? undefined, name.trim(), false,
+          { task_type_path: pendingPath, task_id: taskId }, targetId == null ? undefined : { targetId, at: timing ? resolveActivityTime(timing, zone) : undefined })
       if (saved) onSaved()
       else { setError(repository.state.error || 'Could not save. Review the preview and try again.'); setRevision(repository.state.snapshot?.plan_now_revision ?? revision) }
     } catch (error) { setError(String(error)) } finally { setBusy(false) }
@@ -88,7 +88,7 @@ export function PlanNowEditor({ repository, snapshot, now, title, typeId, name, 
       {(changed || error) && <p role="alert">{changed ? 'The Current Activity changed. Close this editor and review it.' : error}</p>}
       <div className="flex justify-end gap-3 border-t border-outline-variant pt-4 dark:border-dark-outline-variant">
         <button type="button" disabled={busy} onClick={onClose} className="min-h-11 px-4">Cancel</button>
-        <button disabled={busy || changed || !typeId || !valid || (minutes === null && !keepCurrent && !timingValid) || (minutes !== null && !online)} className="min-h-11 rounded-full bg-primary px-6 py-3 text-on-primary disabled:opacity-40">
+        <button disabled={busy || changed || (!typeId && !pendingPath && !name.trim()) || !valid || (minutes === null && !keepCurrent && !timingValid) || (minutes !== null && !online)} className="min-h-11 rounded-full bg-primary px-6 py-3 text-on-primary disabled:opacity-40">
           {busy ? 'Saving…' : targetId == null ? 'Start' : keepCurrent ? minutes === null ? 'Done' : 'Save plan' : 'Switch activity'}
         </button>
       </div>

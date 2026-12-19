@@ -139,7 +139,7 @@ def execute(db: Session, body: ActivityCommand, timezone: str, *, commit: bool =
         else:
             db.flush()
         return result
-    if body.kind == "undo_switch" or body.effective.mode != "server_now" or state.reconciliation is not None or body.selection_snapshot or body.task_id is not None or body.planned_block_id is not None:
+    if (body.kind in {"start", "switch"} and (body.name or body.task_type_path)) or body.kind == "undo_switch" or body.effective.mode != "server_now" or state.reconciliation is not None or body.selection_snapshot or body.task_id is not None or body.planned_block_id is not None:
         reconciliation.initialize(db, state)
         operations = list(db.scalars(select(ActivityOperation)))
         intent, effective_at = reconciliation.prepare(db, state, body, operations, timezone)
@@ -150,6 +150,12 @@ def execute(db: Session, body: ActivityCommand, timezone: str, *, commit: bool =
         db.add(operation)
         operations.append(operation)
         reconciliation.materialize(db, state, operations)
+        if body.kind in {"start", "switch", "add"} and body.name and operation.outcome == "applied":
+            from app.services.task_type_inference import enqueue
+            db.flush()
+            row = db.scalar(select(TimeBlock).where(TimeBlock.activity_source == operation.operation_id))
+            if row and not row.task_id and not row.planned_block_id:
+                enqueue(db, row, body)
         if body.kind == "move_boundary" and operation.outcome != "applied":
             raise ValueError("Activity changed. Refresh before moving the boundary.")
         db.flush()

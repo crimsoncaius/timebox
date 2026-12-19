@@ -170,6 +170,7 @@ export type BattleTaskWrite = {
   project_id?: number | null
   parent_id?: number | null
   task_type_id?: number | null
+  task_type_path?: string
   urgency?: PriorityLevel | null
   importance?: PriorityLevel | null
   deadline_date?: string | null
@@ -364,6 +365,7 @@ export type RecurringTemplateWrite = RecurrenceRuleWrite & {
   title: string
   description?: string
   task_type_id?: number | null
+  task_type_path?: string
   urgency?: PriorityLevel | null
   importance?: PriorityLevel | null
   checklist_titles?: string[]

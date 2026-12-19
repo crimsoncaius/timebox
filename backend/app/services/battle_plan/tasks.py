@@ -121,6 +121,9 @@ def create_task(db: Session, body: TaskCreate, settings: Settings, *,
         row.created_at = created_at
     _validate_reminder(row, settings)
     db.add(row)
+    if parent is None:
+        from app.services.task_type_inference import enqueue
+        enqueue(db, row, body)
     if parent is not None:
         protect_task_occurrence(db, parent)
     db.commit() if commit else db.flush()
@@ -180,6 +183,7 @@ def patch_task(db: Session, task_id: int, body: TaskPatch, settings: Settings, *
             child.project_id = body.project_id
     if "task_type_id" in fields:
         _validate_refs(db, None, body.task_type_id)
+        row.inference_token = None
         row.task_type_id = body.task_type_id
     if "urgency" in fields:
         row.urgency = body.urgency

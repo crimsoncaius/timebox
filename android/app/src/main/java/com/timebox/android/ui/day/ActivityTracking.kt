@@ -101,7 +101,6 @@ fun ActivityTracking(
     val checkIns = if (BuildConfig.MULTI_USER) null else (LocalContext.current.applicationContext as? TimeboxApplication)?.checkIns
     val detectionAccess = checkIns?.access?.collectAsState()?.value
     val context = LocalContext.current
-    var createdTypes by remember { mutableStateOf(emptyList<TaskType>()) }
     var typeQuery by remember { mutableStateOf("") }
     val requestedQuestion = checkIns?.openQuestion?.collectAsState()?.value
     LaunchedEffect(requestedQuestion, question?.id) {
@@ -150,22 +149,14 @@ fun ActivityTracking(
         offline = state.offline, pending = state.pending, busy = state.busy,
         hasSnapshot = state.snapshot != null, error = state.error,
     )
-    val availableTypes = ((state.snapshot?.taskTypes?.takeIf { it.isNotEmpty() }?.map { TaskType(it.id, it.name, 0) } ?: taskTypes) + createdTypes).distinctBy { it.id }
+    val availableTypes = ((state.snapshot?.taskTypes?.takeIf { it.isNotEmpty() }?.map { TaskType(it.id, it.name, 0) } ?: taskTypes)).distinctBy { it.id }
+    // ID zero is local to the sheet. Only the path goes on the wire.
+    val pendingPath = selectedType?.takeIf { it.id == 0 }?.name
+    val selectedId = selectedType?.id?.takeIf { it > 0 }
     val createType: (String) -> Unit = { path ->
         typeError = null
-        scope.launch {
-            try {
-                val created = createTaskType(path).getOrThrow()
-                createdTypes = createdTypes + created
-                selectedType = created
-                typeQuery = created.name
-                withContext(Dispatchers.IO) { repository.refresh() }
-            } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                throw cancelled
-            } catch (cause: Exception) {
-                typeError = cause.message ?: "Could not create Task Type."
-            }
-        }
+        selectedType = TaskType(0, path, 0)
+        typeQuery = path
     }
     val colors = TimeboxTheme.colors
     val planNowAvailable = state.snapshot?.planNowRevision != null
@@ -352,13 +343,13 @@ fun ActivityTracking(
         onConfirm = {
             if (!startSaving) {
                 startSaving = true
-                val typeId = selectedType!!.id
+                val typeId = selectedId
                 val at = timing?.resolve(zone)?.takeIf { it < now }
                 val assistantProposalId = proposalId
                 scope.launch {
                     try {
                         var operation: String? = null
-                        if (withContext(Dispatchers.IO) { repository.command(ActivityKind.Start, typeId, name.trim().ifBlank { null }, effectiveAt = at,
+                        if (withContext(Dispatchers.IO) { repository.command(ActivityKind.Start, typeId, name.trim().ifBlank { null }, taskTypePath = pendingPath, effectiveAt = at,
                             assistantProposalId = assistantProposalId, onOperation = { operation = it }) }) {
                             reportApplied(operation, at)
                             starting = false; selectedType = null; name = ""; typeQuery = ""; timing = null
@@ -389,11 +380,11 @@ fun ActivityTracking(
                                     operationId = java.util.UUID.randomUUID().toString(),
                                     revision = checkNotNull(planRevision) { "Refresh the plan before saving." },
                                     currentId = expectedCurrent, effectiveAt = savedAt.toString(), minutes = planMinutes!!,
-                                    taskTypeId = selectedType!!.id, taskId = if (keepCurrent) current?.taskId else null,
+                                    taskTypeId = selectedId, taskTypePath = pendingPath, taskId = if (keepCurrent) current?.taskId else null,
                                     name = name.trim().ifBlank { null }, replacePlanIds = replacedPlans,
                                 ))
                             } else if (planNowAvailable && keepCurrent) true
-                            else repository.command(kind, selectedType!!.id, name, effectiveAt = at, observedTargetId = expectedCurrent,
+                            else repository.command(kind, selectedId, name, taskTypePath = pendingPath, effectiveAt = at, observedTargetId = expectedCurrent,
                                 assistantProposalId = assistantProposalId, onOperation = { operation = it })
                         }) {
                             changed()

@@ -1,6 +1,6 @@
 # Share one read-only Task Type resolver across pickers and reviewed proposals
 
-Accepted 2026-12-14.
+Accepted 2026-12-14. [ADR 0034](0034-editable-task-type-inference.md) revises the acceptance boundary for Web and Android creation.
 
 A Block Name can describe an activity without naming its Task Type. For example, “Lift weights” can suggest Workout, but “Write an article about workouts” describes Writing. Use the [same backend resolver](../../backend/app/services/task_type_recommendation.py) for Task Type Recommendations rather than teaching each client or Assistant specialist its own classification rules.
 

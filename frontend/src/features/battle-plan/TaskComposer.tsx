@@ -53,7 +53,8 @@ export function TaskComposer({
   const [title, setTitle] = useState('')
   const [description, setDescription] = useState('')
   const [projectId, setProjectId] = useState(() => fixedProjectId == null ? '' : String(fixedProjectId))
-  const [taskTypeId, setTaskTypeId] = useState('')
+  const [pendingPath, setPendingPath] = useState<string>()
+  const [taskTypeId, setTaskTypeId] = useState<string>()
   const [urgency, setUrgency] = useState<PriorityLevel | ''>('')
   const [importance, setImportance] = useState<PriorityLevel | ''>('')
   const [deadlineDate, setDeadlineDate] = useState('')
@@ -85,7 +86,8 @@ export function TaskComposer({
     setTitle('')
     setDescription('')
     setProjectId(fixedProjectId == null ? '' : String(fixedProjectId))
-    setTaskTypeId('')
+    setTaskTypeId(undefined)
+    setPendingPath(undefined)
     setUrgency('')
     setImportance('')
     setDeadlineDate('')
@@ -168,7 +170,7 @@ export function TaskComposer({
             project_id: fixedProjectId === undefined
               ? (projectId ? Number(projectId) : null)
               : fixedProjectId,
-            task_type_id: taskTypeId ? Number(taskTypeId) : null,
+            ...(pendingPath ? { task_type_path: pendingPath } : taskTypeId === undefined ? {} : { task_type_id: taskTypeId ? Number(taskTypeId) : null }),
             urgency: urgency || null,
             importance: importance || null,
             deadline_date: deadlineDate || null,
@@ -252,7 +254,7 @@ export function TaskComposer({
       </div>
       <div className="mt-3">
         <TaskTypePathCombobox
-        recommendationName={title} recommendationEnabled={!busy}
+          pendingPath={pendingPath} onPendingPath={setPendingPath} automatic={taskTypeId === undefined} recommendationName={title} recommendationEnabled={!busy}
           label="Task type"
           allowUnset
           taskTypes={taskTypes}

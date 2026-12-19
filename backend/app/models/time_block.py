@@ -28,6 +28,7 @@ class BlockLane(str, enum.Enum):
 
 class TimeBlock(Base):
     __tablename__ = "time_blocks"
+    inference_token: Mapped[str | None] = mapped_column(Text)
     __table_args__ = (
         Index("uq_time_blocks_legacy_correspondence", "planned_block_id", unique=True,
               postgresql_where=text("activity_source IS NULL"), sqlite_where=text("activity_source IS NULL")),

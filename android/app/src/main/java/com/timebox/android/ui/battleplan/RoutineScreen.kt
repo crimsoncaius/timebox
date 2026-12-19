@@ -135,7 +135,15 @@ fun RoutineScreen(
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     TaskFieldChip(Icons.Outlined.Flag, "Importance: ${state.importance?.label ?: "Not set"}", editable) { open("Importance") }
                     TaskFieldChip(Icons.Outlined.Schedule, "Urgency: ${state.urgency?.label ?: "Not set"}", editable) { open("Urgency") }
-                    TaskFieldChip(Icons.AutoMirrored.Outlined.Label, "Task: ${state.taskTypes.find { it.id == state.taskTypeId }?.name ?: "Unset"}", editable) { open("Task Type") }
+                    if (!creating) TaskFieldChip(Icons.AutoMirrored.Outlined.Label, "Task: ${state.pendingTypePath ?: state.taskTypes.find { it.id == state.taskTypeId }?.name ?: "Unset"}", editable) { open("Task Type") }
+                }
+                if (creating && editable) {
+                    com.timebox.android.ui.day.DraftTaskType(
+                        recommendationName, state.taskTypes, state.taskTypeId, state.pendingTypePath, state.typeCleared,
+                        choose = { commit(state.copy(title = recommendationName, taskTypeId = it.id)) },
+                        clear = { commit(state.copy(title = recommendationName, taskTypeId = null, pendingTypePath = null, typeCleared = true)) },
+                        change = { open("Task Type") },
+                    )
                 }
                 val names = state.checklistText.lineSequence().filter { it.isNotBlank() }.toList()
                 TaskSubtasks(emptyList(), editable, busy, state.saveError, {}, {}, { commit(state.copy(checklistText = (names + it).joinToString("\n"))) },
@@ -193,8 +201,8 @@ fun RoutineScreen(
                     }
                     "Task Type" -> {
                         var query by remember { mutableStateOf("") }
-                        TaskTypePicker(recommendationName = recommendationName, recommendationEnabled = !busy, taskTypes = state.taskTypes, query = query, onQueryChange = { query = it }, selectedTypeId = draft.taskTypeId,
-                            onChoose = { draft = draft.copy(taskTypeId = it.id) }, onCreate = { path -> viewModel.createRoutineTaskType(path) { id -> draft = draft.copy(taskTypeId = id) } }, allowUnset = true, onUnset = { draft = draft.copy(taskTypeId = null) })
+                        TaskTypePicker(recommendationName = if (creating) null else recommendationName, recommendationEnabled = !busy, taskTypes = state.taskTypes, query = query, onQueryChange = { query = it }, selectedTypeId = draft.taskTypeId,
+                            onChoose = { draft = draft.copy(taskTypeId = it.id, pendingTypePath = null) }, onCreate = { path -> if (creating) draft = draft.copy(taskTypeId = null, typeCleared = false, pendingTypePath = path) else viewModel.createRoutineTaskType(path) { id -> draft = draft.copy(taskTypeId = id) } }, allowUnset = true, onUnset = { draft = draft.copy(taskTypeId = null, typeCleared = creating, pendingTypePath = null) })
                     }
                     "Pre-planning" -> RoutinePreplanningFields(draft) { draft = it }
                 }

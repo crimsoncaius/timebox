@@ -73,7 +73,7 @@ internal fun StartTrackingSheet(
         busy = busy,
         primary = when {
             busy -> SheetPrimary.Disabled("Starting…")
-            selectedType == null -> SheetPrimary.Disabled("Choose a type to start")
+            selectedType == null && name.isBlank() -> SheetPrimary.Disabled("Choose a type to start")
             !enabled -> SheetPrimary.Disabled("Tracking unavailable")
             earlier != null -> SheetPrimary.Action("Start at ${switchTimeLabel(earlier, history!!.zone)}", onConfirm)
             else -> SheetPrimary.Action("Start now", onConfirm)

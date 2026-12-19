@@ -106,15 +106,26 @@ fun TaskTypePicker(
     recommendationEnabled: Boolean = true,
     recommendationLinkedTaskName: String? = null,
     initiallyCollapsed: Boolean = false,
+    automatic: Boolean = false,
+    pendingPath: String? = null,
 ) {
-    var pickerOpen by remember { mutableStateOf(!initiallyCollapsed) }
+    var pickerOpen by remember { mutableStateOf(!initiallyCollapsed && !automatic) }
     var typed by remember { mutableStateOf(false) }
-    val currentName = taskTypes.find { it.id == selectedTypeId }?.name
+    val currentName = pendingPath ?: taskTypes.find { it.id == selectedTypeId }?.name
     val searchQuery = if (!typed && query == currentName) "" else query
+    val previewVisible = automatic && pendingPath == null && selectedTypeId == null &&
+        recommendationEnabled && recommendationLinkedTaskName == null && !recommendationName.isNullOrBlank()
+    if (previewVisible) {
+        AutomaticTaskType(recommendationName.orEmpty(), taskTypes, onChoose, {
+            if (allowUnset) onUnset()
+            else taskTypes.find { it.name == UnspecifiedName }?.let(onChoose) ?: onCreate(UnspecifiedName)
+        }) { pickerOpen = !pickerOpen }
+    }
     val (localRecommendationState, prediction) = rememberTaskTypeRecommendation(
-        recommendationName, taskTypes, selectedTypeId, recommendationEnabled && pickerOpen, searchQuery, recommendationLinkedTaskName)
+        recommendationName, taskTypes, selectedTypeId, recommendationEnabled && pickerOpen && (!automatic || searchQuery.isNotBlank()), searchQuery, recommendationLinkedTaskName)
     // Typing the suggested path exactly makes the card a duplicate of the matching row.
     val recommendation = prediction?.takeUnless { isSameTaskTypePath(searchQuery, it.name) }
+    if (!pickerOpen && previewVisible) return
     if (!pickerOpen) {
         val colors = TimeboxTheme.colors
         Surface(

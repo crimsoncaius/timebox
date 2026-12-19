@@ -79,7 +79,7 @@ internal fun mergeTaskField(field: TaskSheetField, current: TaskDetailDraft, edi
     // The text panel edits the title and description together.
     TaskSheetField.Title, TaskSheetField.Description -> current.copy(title = edited.title, description = edited.description)
     TaskSheetField.Project -> current.copy(projectId = edited.projectId)
-    TaskSheetField.TaskType -> current.copy(taskTypeId = edited.taskTypeId)
+    TaskSheetField.TaskType -> current.copy(taskTypeId = edited.taskTypeId, typeCleared = edited.typeCleared, pendingTypePath = edited.pendingTypePath)
     TaskSheetField.Importance -> current.copy(importance = edited.importance)
     TaskSheetField.Urgency -> current.copy(urgency = edited.urgency)
     TaskSheetField.Status -> current.copy(status = edited.status)
@@ -220,8 +220,16 @@ internal fun TaskFieldsSheet(
                     if (!BuildConfig.MULTI_USER) {
                         TaskFieldChip(Icons.Outlined.NotificationsNone, if (draft.reminderEnabled) "Reminder: ${draft.reminderDate} ${draft.reminderTime}" else "Reminder", editable) { open(TaskSheetField.Reminder) }
                     }
-                    TaskFieldChip(Icons.AutoMirrored.Outlined.Label, taskTypes.firstOrNull { it.id == draft.taskTypeId }?.takeUnless { it.name == "unspecified" }?.name ?: "Unset", editable) { open(TaskSheetField.TaskType) }
+                    if (!creating) TaskFieldChip(Icons.AutoMirrored.Outlined.Label, draft.pendingTypePath ?: taskTypes.firstOrNull { it.id == draft.taskTypeId }?.takeUnless { it.name == "unspecified" }?.name ?: "Unset", editable) { open(TaskSheetField.TaskType) }
                     TaskFieldChip(Icons.Outlined.Circle, draft.status.label, editable && completable) { open(TaskSheetField.Status) }
+                }
+                if (creating && editable) {
+                    com.timebox.android.ui.day.DraftTaskType(
+                        createTitle, taskTypes, draft.taskTypeId, draft.pendingTypePath, draft.typeCleared,
+                        choose = { onChange(draft.copy(title = createTitle, taskTypeId = it.id)) },
+                        clear = { onChange(draft.copy(title = createTitle, taskTypeId = null, pendingTypePath = null, typeCleared = true)) },
+                        change = { open(TaskSheetField.TaskType) },
+                    )
                 }
                 content()
                 Spacer(Modifier.height(16.dp))
@@ -312,15 +320,15 @@ internal fun TaskFieldsSheet(
                     }
                     TaskSheetField.TaskType -> {
                         com.timebox.android.ui.day.TaskTypePicker(
-                            recommendationName = if (creating) createTitle else draft.title, recommendationEnabled = !saving && !fieldsLocked && !completed,
+                            recommendationName = if (creating) null else draft.title, recommendationEnabled = !saving && !fieldsLocked && !completed,
                             taskTypes = taskTypes,
                             query = search,
                             onQueryChange = { search = it },
                             selectedTypeId = draft.taskTypeId.takeUnless { id -> taskTypes.find { it.id == id }?.name == "unspecified" },
-                            onChoose = { commit(edited.copy(taskTypeId = it.id)) },
-                            onCreate = onCreateTaskType,
+                            onChoose = { commit(edited.copy(taskTypeId = it.id, pendingTypePath = null)) },
+                            onCreate = { if (creating) commit(edited.copy(taskTypeId = null, typeCleared = false, pendingTypePath = it)) else onCreateTaskType(it) },
                             allowUnset = true,
-                            onUnset = { commit(edited.copy(taskTypeId = null)) },
+                            onUnset = { commit(edited.copy(taskTypeId = null, typeCleared = creating, pendingTypePath = null)) },
                         )
                     }
                     TaskSheetField.Status -> listOf(TaskStatus.Open, TaskStatus.InProgress).forEach { status ->

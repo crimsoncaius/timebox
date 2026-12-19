@@ -148,6 +148,7 @@ class TaskCreate(BaseModel):
     project_id: int | None = None
     parent_id: int | None = None
     task_type_id: int | None = None
+    task_type_path: str | None = None
     urgency: PriorityLevel | None = None
     importance: PriorityLevel | None = None
     deadline_date: date | None = None
@@ -365,6 +366,7 @@ class RecurringTemplateCreate(RecurrenceRuleFields):
     title: str = Field(..., min_length=1, max_length=500)
     description: str = ""
     task_type_id: int | None = None
+    task_type_path: str | None = None
     urgency: PriorityLevel | None = None
     importance: PriorityLevel | None = None
     checklist_titles: list[str] = Field(default_factory=list)

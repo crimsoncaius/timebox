@@ -1,7 +1,7 @@
 import { act, renderHook } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { api } from '../lib/api'
-import { useTaskTypeRecommendation } from './useTaskTypeRecommendation'
+import { useAutomaticType, useTaskTypeRecommendation } from './useTaskTypeRecommendation'
 
 const types = [{ id: 1, name: 'learning/music', created_at: '', updated_at: '' }, { id: 2, name: 'work', created_at: '', updated_at: '' }]
 const reply = { task_type_id: 1, confidence: .9, reason: 'recommended' }
@@ -60,5 +60,42 @@ describe('picker Task Type recommendation', () => {
     rerender({ query: 'reading', id: 2 })
     await act(() => vi.advanceTimersByTimeAsync(500))
     expect(result.current.recommendation).toBeUndefined()
+  })
+})
+
+describe('automatic Task Type', () => {
+  it('discards a late prediction after a rename and explicit clear', async () => {
+    vi.useFakeTimers()
+    let finish!: (value: typeof reply) => void
+    const request = vi.spyOn(api, 'recommendTaskType').mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+      .mockResolvedValue({ ...reply, task_type_id: null, new_path: 'exercise', alternatives: [2] })
+    const { result, rerender } = renderHook(({ name, enabled }) => useAutomaticType(name, types, enabled),
+      { initialProps: { name: 'Piano', enabled: true } })
+    expect(request).not.toHaveBeenCalled()
+    await act(() => vi.advanceTimersByTimeAsync(500))
+    expect(result.current.busy).toBe(true)
+    rerender({ name: 'Running', enabled: true })
+    await act(() => vi.advanceTimersByTimeAsync(500))
+    expect(result.current.name).toBe('exercise')
+    expect(result.current.proposed).toBe(true)
+    expect(result.current.alternatives.map(t => t.name)).toEqual(['work'])
+    await act(async () => finish(reply))
+    expect(result.current.name).toBe('exercise')
+    rerender({ name: 'Running', enabled: false })
+    rerender({ name: 'Work', enabled: false })
+    await act(() => vi.advanceTimersByTimeAsync(500))
+    expect(request).toHaveBeenCalledTimes(2)
+    expect(result.current.name).toBeUndefined()
+  })
+
+  it('abstains on failure and retries for a new name', async () => {
+    vi.useFakeTimers()
+    vi.spyOn(api, 'recommendTaskType').mockRejectedValueOnce(new Error()).mockResolvedValue(reply)
+    const { result, rerender } = renderHook(name => useAutomaticType(name, types, true), { initialProps: 'Gym' })
+    await act(() => vi.advanceTimersByTimeAsync(500))
+    expect(result.current.busy).toBeFalsy()
+    rerender('Scales')
+    await act(() => vi.advanceTimersByTimeAsync(500))
+    expect(result.current.name).toBe('learning/music')
   })
 })

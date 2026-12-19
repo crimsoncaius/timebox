@@ -40,6 +40,9 @@ _Avoid_: Task, tag, Block Name
 The absence of a Task Type on a Battle Plan Task or Recurring Task Series. It is not the `unspecified` Task Type.
 _Avoid_: unspecified, empty type
 
+**Inferred Task Type**:
+An editable default based on a new activity's name. It can be an existing Task Type or a proposed new path. Saving applies the default unless the user chose another type or explicitly cleared the field. Previewing a path never creates it.
+
 **Task Type Recommendation**:
 An optional proposed existing Task Type based on a Battle Plan Task, Session Task, or Recurring Task Series name, a Block Name, or text entered into a Task Type picker. It requires explicit acceptance and is distinct from a match against a Task Type Path.
 _Avoid_: Automatic classification, new category
