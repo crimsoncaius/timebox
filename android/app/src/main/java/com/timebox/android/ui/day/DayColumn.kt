@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -52,9 +51,12 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.timebox.android.data.DAY_END_MINUTES
+import com.timebox.android.data.Day
 import com.timebox.android.data.Lane
 import com.timebox.android.data.SLOT_MINUTES
 import com.timebox.android.data.TimeBlock
@@ -322,6 +324,7 @@ internal fun DayColumn(
                 val date = dayColumnDate(index)
                 val interactive = !settling
                 DayColumnItem(
+                    list = list,
                     date = date,
                     state = state,
                     isShown = date == state.date,
@@ -368,6 +371,7 @@ internal fun DayColumn(
 
 @Composable
 private fun DayColumnItem(
+    list: LazyListState,
     date: LocalDate,
     state: DayUiState,
     isShown: Boolean,
@@ -398,12 +402,9 @@ private fun DayColumnItem(
             .padding(horizontal = TimeboxDimens.screenPadding)
             .then(if (isShown && day != null) Modifier.testTag("loaded-day-$date") else Modifier),
     ) {
-        DateDivider(
-            title = dateDividerTitle(date, state.today),
-            isToday = date == state.today,
-            chip = endedDateChip(date.minusDays(1), state.pages[date.minusDays(1)]?.day?.laneTotals()),
-            carried = timelineDay?.let { d -> d.blocks.filter { it.id != heldBlockId && midnightContinuation(it, d)?.fromPrevious == true } }.orEmpty(),
-            selectedId = selectedId,
+        Box(
+            Modifier.fillMaxWidth().height(1.5.dp).background(TimeboxTheme.colors.gridStrong)
+                .testTag("day-midnight").semantics { contentDescription = dateDividerTitle(date, state.today) },
         )
         when {
             day == null -> Box(Modifier.fillMaxWidth().height(timelineSlotHeight() * GRID_SLOTS)) {
@@ -417,6 +418,8 @@ private fun DayColumnItem(
                 if (timelineDay !== day) ReportingDayActuals(day, onSelectBlock)
                 DayTimeline(
                     day = timelineDay ?: day,
+                    continuous = true,
+                    labelsAbove = visibleOvernightLabels(list, state.page(date.minusDays(1)).day),
                     selectedBlockId = selectedId,
                     draft = state.draft?.takeIf { it.date == date },
                     onTapSlot = onTapSlot,
@@ -429,6 +432,26 @@ private fun DayColumnItem(
             }
         }
     }
+}
+
+/** Repeat the label only once the first segment's title has scrolled away, or if it never fit. */
+@Composable
+private fun visibleOvernightLabels(list: LazyListState, previous: Day?): Set<Int> {
+    if (previous == null) return emptySet()
+    val slot = timelineSlotHeight()
+    val density = LocalDensity.current
+    val labels by remember(list, previous, slot, density) {
+        val heights = previous.blocks.filter { midnightContinuation(it, previous)?.intoNext == true }
+            .filterNot { it.lane == Lane.Actual && previous.actualBlocks.any { a -> a.dayLengthMinutes != DAY_END_MINUTES } }
+            .associate { it.id to slot * ((DAY_END_MINUTES - (it.startPosition?.toFloat() ?: it.startMinute.toFloat())) / SLOT_MINUTES) }
+        derivedStateOf {
+            val item = list.layoutInfo.visibleItemsInfo.firstOrNull { it.index == dayColumnIndex(previous.date) }
+                ?: return@derivedStateOf emptySet()
+            val visible = with(density) { (item.offset + item.size).toDp() }
+            heights.filterValues { height -> height >= 22.dp && height - 22.dp < visible }.keys
+        }
+    }
+    return labels
 }
 
 /** A saved block a drag holds: [grab] is the column minute first under the finger, and [original] its whole interval then. */
@@ -495,45 +518,4 @@ private fun HeldBlockGhost(hold: HeldBlock, drag: ColumnDrag, list: LazyListStat
             )
         }
     }
-}
-
-/**
- * The top of a date: its name, a quieter chip for the date that just ended, and a strong rule at
- * midnight. Blocks carried over from the previous date run through it, so both cards read as one.
- */
-@Composable
-private fun DateDivider(title: String, isToday: Boolean, chip: String?, carried: List<TimeBlock>, selectedId: Int?) {
-    val colors = TimeboxTheme.colors
-    Box(Modifier.fillMaxWidth()) {
-        Row(Modifier.matchParentSize(), horizontalArrangement = Arrangement.spacedBy(TimeboxDimens.laneGap)) {
-            Spacer(Modifier.width(TimeboxDimens.gutterWidth))
-            for (lane in listOf(Lane.Planned, Lane.Actual)) {
-                val block = carried.firstOrNull { it.lane == lane }
-                Box(Modifier.weight(1f).fillMaxHeight().padding(horizontal = 3.dp)) {
-                    if (block != null) {
-                        Box(Modifier.fillMaxSize().background(blockFill(colors, lane, raised = block.id == selectedId, sliver = false)))
-                        Box(Modifier.width(3.dp).fillMaxHeight().background(if (lane == Lane.Planned) colors.planned else colors.actual))
-                    }
-                }
-            }
-        }
-        Column(Modifier.padding(top = 16.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            // The title sits on a page-coloured pill so it stays legible over a carried block's strip.
-            Text(
-                title,
-                style = TimeboxTheme.type.label,
-                color = if (isToday) colors.planned else colors.on,
-                modifier = Modifier.background(colors.bg, TimeboxShapes.chip).padding(horizontal = 8.dp, vertical = 2.dp),
-            )
-            chip?.let {
-                Text(
-                    it,
-                    style = TimeboxTheme.type.bodySmall,
-                    color = colors.onVariant,
-                    modifier = Modifier.background(colors.low, TimeboxShapes.chip).padding(horizontal = 8.dp, vertical = 2.dp),
-                )
-            }
-        }
-    }
-    Box(Modifier.fillMaxWidth().height(2.dp).background(colors.gridStrong).testTag("day-midnight"))
 }

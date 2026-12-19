@@ -4,10 +4,13 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
@@ -24,6 +27,27 @@ import java.time.LocalDate
 
 class DayTimelineGestureTest {
     @get:Rule val compose = createComposeRule()
+
+    @Test
+    fun overnightBlockShowsOneTitleAcrossMidnight() {
+        val date = LocalDate.of(2026, 8, 20)
+        val next = date.plusDays(1)
+        val base = stateWithBlock(date, startMinute = 1380, endMinute = 1440, serverNowMinute = 1410)
+        val day = base.day!!
+        val start = date.atTime(23, 0).atZone(java.time.ZoneId.of(day.timezone)).toInstant()
+        val block = day.blocks.single().copy(planStartAt = start, planEndAt = start.plusSeconds(150 * 60L))
+        val first = day.copy(blocks = listOf(block))
+        val second = day.copy(date = next, blocks = listOf(block.copy(startMinute = 0, endMinute = 90)))
+        val state = base.copy(pages = mapOf(
+            date to base.page(date).copy(day = first),
+            next to base.page(date).copy(day = second),
+        ))
+        setDayContent(state, RecordingHaptics())
+
+        compose.onNodeWithContentDescription("Friday 21 August").assertIsDisplayed()
+        compose.onNodeWithText("23:00 – Fri 01:30").assertIsDisplayed()
+        compose.onAllNodesWithText("Focused work", useUnmergedTree = true).assertCountEquals(1)
+    }
 
     @Test
     fun droppingBlockCannotJumpViewportDuringBackgroundRefresh() {

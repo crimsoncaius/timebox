@@ -37,6 +37,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerInputScope
@@ -144,6 +145,8 @@ fun DayTimeline(
     /** The block a drag holds. Its cards hide while the Day column draws it. */
     heldBlockId: Int? = null,
     showActual: Boolean = true,
+    continuous: Boolean = false,
+    labelsAbove: Set<Int> = emptySet(),
     planningPreview: PlanningDropPreview? = null,
     placementSelected: Boolean = false,
     onPlacementError: (String) -> Unit = {},
@@ -171,6 +174,7 @@ fun DayTimeline(
             horizontalArrangement = Arrangement.spacedBy(TimeboxDimens.laneGap),
         ) {
             HourGutter(
+                continuous = continuous,
                 day = day,
                 slotHeight = slotHeight,
                 modifier = Modifier
@@ -179,6 +183,8 @@ fun DayTimeline(
             )
             LaneColumn(
                 day = day,
+                continuous = continuous,
+                labelsAbove = labelsAbove,
                 lane = Lane.Planned,
                 slotHeight = slotHeight,
                 selectedBlockId = selectedBlockId,
@@ -205,6 +211,8 @@ fun DayTimeline(
             if (showActual) {
                 LaneColumn(
                     day = day,
+                    continuous = continuous,
+                    labelsAbove = labelsAbove,
                     lane = Lane.Actual,
                     onPlacementError = onPlacementError,
                     slotHeight = slotHeight,
@@ -278,7 +286,7 @@ private fun rememberNowMinute(day: Day): Int? {
 }
 
 @Composable
-private fun HourGutter(day: Day, slotHeight: Dp, modifier: Modifier = Modifier) {
+private fun HourGutter(continuous: Boolean, day: Day, slotHeight: Dp, modifier: Modifier = Modifier) {
     val colors = TimeboxTheme.colors
     // The rule is drawn against the gutter's full width so the hour ticks meet it.
     // Only the labels are inset, which is what keeps them clear of the rule.
@@ -296,7 +304,11 @@ private fun HourGutter(day: Day, slotHeight: Dp, modifier: Modifier = Modifier) 
                     Modifier
                         .fillMaxWidth()
                         .height(1.dp)
-                        .background(if (onHour) colors.gridStrong else colors.gridSoft),
+                        .background(when {
+                            continuous && index == 0 -> Color.Transparent
+                            onHour -> colors.gridStrong
+                            else -> colors.gridSoft
+                        }),
                 )
                 if (onHour || index == 0) {
                     Text(
@@ -327,6 +339,8 @@ private fun Modifier.drawRightHairline(color: Color): Modifier = drawBehind {
 
 @Composable
 private fun LaneColumn(
+    continuous: Boolean,
+    labelsAbove: Set<Int>,
     day: Day,
     lane: Lane,
     slotHeight: Dp,
@@ -358,11 +372,19 @@ private fun LaneColumn(
     val density = LocalDensity.current
     val slotPx = with(density) { slotHeight.toPx() }
 
+    // In the scrolling column, midnight owns the only horizontal rule between dates.
+    val frame = if (continuous) {
+        Modifier.clipInPlace(RectangleShape).background(surface).drawBehind {
+            val width = 1.dp.roundToPx().toFloat()
+            drawRect(borderColor, size = Size(width, size.height))
+            drawRect(borderColor, Offset(size.width - width, 0f), Size(width, size.height))
+        }
+    } else {
+        val shape = RoundedCornerShape(3.dp)
+        Modifier.clipInPlace(shape).background(surface).border(1.dp, borderColor, shape)
+    }
     Box(
-        modifier = modifier
-            .clipInPlace(RoundedCornerShape(3.dp))
-            .background(surface)
-            .border(1.dp, borderColor, RoundedCornerShape(3.dp))
+        modifier = modifier.then(frame)
             .testTag("day-lane-${lane.name.lowercase()}")
             .then(
                 if (onBoundsChanged != null) {
@@ -384,7 +406,7 @@ private fun LaneColumn(
             },
     ) {
         // Slot rules, matching the gutter's hour/half-hour weighting.
-        repeat(day.slotCount) { index ->
+        for (index in (if (continuous) 1 else 0) until day.slotCount) {
             val minute = day.visibleStart + index * SLOT_MINUTES
             Box(
                 modifier = Modifier
@@ -414,6 +436,7 @@ private fun LaneColumn(
                 }
             }?.takeIf { it.explanation != null }
             BlockCard(
+                showDetails = block.id !in labelsAbove,
                 clockLabel = clockLabel,
                 block = block,
                 startMinute = block.startMinute,
@@ -700,6 +723,7 @@ private fun BlockCard(
     slotHeight: Dp,
     selected: Boolean,
     continuation: MidnightContinuation?,
+    showDetails: Boolean,
     clockLabel: DayClockLabel?,
     held: Boolean,
     durationMinutes: Int,
@@ -795,6 +819,7 @@ private fun BlockCard(
             durationMinutes = durationMinutes,
             secondary = clockLabel?.range ?: continuation?.range ?: block.secondaryIdentity(),
             clockChange = clockLabel?.change,
+            showDetails = showDetails,
         )
     }
 }
@@ -810,6 +835,7 @@ internal fun BlockFace(
     durationMinutes: Int?,
     clockChange: String?,
     secondary: String?,
+    showDetails: Boolean = true,
 ) {
     val colors = TimeboxTheme.colors
     val innerHeight = height - TimeboxDimens.grooveHeight * ((if (startGroove) 1 else 0) + (if (endGroove) 1 else 0))
@@ -824,7 +850,8 @@ internal fun BlockFace(
                 .fillMaxWidth()
                 .padding(start = 9.dp, end = 6.dp, top = if (startGroove) 0.dp else 3.dp),
             verticalArrangement = if (innerHeight < 30.dp) Arrangement.Center else Arrangement.Top,
-        ) {
+        ) details@{
+            if (!showDetails) return@details
             if (innerHeight >= 22.dp) Row(verticalAlignment = Alignment.Top) {
                 Text(
                     text = buildString {

@@ -297,13 +297,9 @@ class DayColumnLogicTest {
     }
 
     @Test
-    fun dividerNamesTheDateAndTheChipNamesTheDateThatEnded() {
+    fun midnightRuleAnnouncesTheNewDateForScreenReaders() {
         assertEquals("Saturday 19 December \u00B7 Today", dateDividerTitle(saturday, today = saturday))
         assertEquals("Saturday 19 December", dateDividerTitle(saturday, today = friday))
-        assertEquals("Fri \u00B7 Planned 6h \u00B7 Actual 4h 35m", endedDateChip(friday, LaneTotals(360, 275)))
-        assertEquals("Fri \u00B7 Actual 4h 35m", endedDateChip(friday, LaneTotals(0, 275)))
-        assertNull(endedDateChip(friday, null))
-        assertNull(endedDateChip(friday, LaneTotals(0, 0)))
     }
 
     @Test

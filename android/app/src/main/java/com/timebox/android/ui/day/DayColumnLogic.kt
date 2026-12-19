@@ -6,7 +6,6 @@ import com.timebox.android.data.Lane
 import com.timebox.android.data.MIN_ACTUAL_BLOCK_MINUTES
 import com.timebox.android.data.MIN_PLANNED_BLOCK_MINUTES
 import com.timebox.android.data.TimeBlock
-import com.timebox.android.ui.durationShort
 import com.timebox.android.ui.hhmm
 import java.time.Duration
 import java.time.Instant
@@ -318,15 +317,6 @@ private val sheetDateFormatter = DateTimeFormatter.ofPattern("EEE d MMM", Locale
 /** A sheet's kicker names its date ("Planned block · Sun 20 Dec") when it differs from the date at the reading line. */
 internal fun sheetKicker(base: String, sheetDate: LocalDate, shownDate: LocalDate): String =
     if (sheetDate == shownDate) base else "$base \u00B7 ${sheetDate.format(sheetDateFormatter)}"
-
-/**
- * The chip naming the date that just ended and its nonzero totals: "Fri · Planned 6h · Actual 4h 35m".
- * Null when that date has no totals to report, so the divider shows only the new date's title.
- */
-internal fun endedDateChip(ended: LocalDate, totals: LaneTotals?): String? = listOfNotNull(
-    totals?.planned?.takeIf { it > 0 }?.let { "Planned ${durationShort(it)}" },
-    totals?.actual?.takeIf { it > 0 }?.let { "Actual ${durationShort(it)}" },
-).takeIf { it.isNotEmpty() }?.let { (listOf(ended.format(weekdayShortFormatter)) + it).joinToString(" \u00B7 ") }
 
 /**
  * A block that crosses one of its date's midnights. Its card draws flat corners on the crossing
