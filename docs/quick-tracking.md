@@ -10,6 +10,14 @@ Use **Undo** while the confirmation is visible. If another edit changed the
 affected time, inspect it in **Day**. Undo preserves the original receipt in
 **Assistant → Review**.
 
+## Android account with ChatGPT
+
+[Connect on the phone](assistant.md#use-a-chatgpt-plan-on-an-android-account). Timebox sends the activity context to this phone for interpretation, validates the result and saves confirmed entries through the normal journal. The ChatGPT connection does not transcribe audio.
+
+## Local ChatGPT plan
+
+With [local ChatGPT mode](assistant.md#use-a-chatgpt-plan-locally), both clients use the selected model to interpret the activity and timing in one structured tool call. Activity Tracking must already be enabled. For an isolated development database only, use `ACTIVITY_TRACKING_DEV=true` when launching the API. The plan does not transcribe audio. On Android use **Type activity** or Android speech recognition.
+
 ## Android capture
 
 The Quick Settings tile and default digital assistant open the same voice capture.

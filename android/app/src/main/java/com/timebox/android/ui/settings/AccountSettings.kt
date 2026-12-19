@@ -104,6 +104,7 @@ internal fun AccountSettings(onSignOut: () -> Unit) {
         }
     }
 
+    PhonePlan(planner.chatGPT)
     SettingsGroup(title = "Account", scope = "Google") {
         val identity = account
         SettingRow(identity?.email ?: "Timebox account", identity?.let {

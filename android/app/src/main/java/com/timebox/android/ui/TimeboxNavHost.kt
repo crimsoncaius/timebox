@@ -648,6 +648,7 @@ private fun NavGraphBuilder.settingsRoute(dependencies: TimeboxNavigationDepende
                         settingsViewModel.saveConnection { dayViewModel.load(showSpinner = true) }
                     },
                     onTestConnection = settingsViewModel::testConnection,
+                    onChatGPTModel = settingsViewModel::selectChatGPTModel,
                     notificationsAllowed = notificationsAllowed,
                     onRequestNotificationPermission = onRequestNotificationPermission,
                     onOpenNotificationSettings = onOpenNotificationSettings,

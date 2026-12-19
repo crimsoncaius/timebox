@@ -10,7 +10,6 @@ from opentelemetry import trace
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
-from app.core.config import get_settings
 from app.db.session import get_engine
 from app.models.activity import ActivityOperation, ActivityState
 from app.models.assistant import AssistantAttempt, AssistantConversation, AssistantTrackingReview
@@ -21,6 +20,7 @@ from app.services import quick_tracking_interpretation as language
 from app.services.activity_reconciliation import instant
 from app.services.assistant_db import assistant_session
 from app.services.assistant_specialists import HANDOFF_DESTINATIONS
+from app.services.device_inference import assistant_settings as get_settings
 from app.services.quick_tracking_selection import block_name, linked_task, task_title
 
 tracer = trace.get_tracer(__name__)
@@ -113,9 +113,17 @@ async def _interpret(body: QuickRequest):
     state = {"timezone": timezone, "task_types": list(types.values()),
              "recent_types": list(recent), "blocks": [current] if current else [],
              "allow_assistant": body.allow_assistant}
-    workflow = _interpret_ambient if body.ambient_v1 else language.interpret_workflow
+    settings = get_settings()
+    workflow = language.interpret_workflow
+    if body.ambient_v1:
+        workflow = _interpret_ambient
+    elif settings.local_chatgpt:
+        # One validated tool call replaces the separate provider-specific decision endpoints.
+        workflow = language.interpret_specialist
     decision, usage, validation = await workflow(state, body.message, reference)
     choice = validation.get("choice")
+    if not body.ambient_v1 and settings.local_chatgpt and choice == "internal":
+        choice = validation["choice"] = "assistant"
     assistant = (body.ambient_v1 and choice in HANDOFF_DESTINATIONS) or (body.allow_assistant and choice == "assistant")
     task_type_id = next((i for i, name in types.items() if name == decision.task_type), None)
     end = validation.get("effective_end")
@@ -150,10 +158,13 @@ async def _interpret(body: QuickRequest):
         conversation = str(uuid4())
         db.add(AssistantConversation(id=conversation, capabilities=["quick_tracking_v1"], closed_at=received))
         db.flush()
-        settings = get_settings()
-        model = settings.openai_assistant_model if settings.openai_api_key else (
-            settings.assistant_chat_model if body.ambient_v1 else settings.quick_tracking_decision_model
-        )
+        if settings.local_chatgpt:
+            from app.services.assistant_model import chat_model_ids
+            model = chat_model_ids()[0]
+        elif settings.openai_api_key:
+            model = settings.openai_assistant_model
+        else:
+            model = settings.assistant_chat_model if body.ambient_v1 else settings.quick_tracking_decision_model
         db.add(AssistantAttempt(run_id=str(body.request_id), conversation_id=conversation, question=body.message,
             model=model, status="completed", tracking_mode="quick",
             context_inputs={"request": request, "result": result, "validation": validation}))

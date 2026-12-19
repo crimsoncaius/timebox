@@ -127,6 +127,13 @@ class TimeboxRepository private constructor(
 
     suspend fun setNavigationShortcuts(routes: List<String>) = checkNotNull(preferences).setNavigationShortcuts(routes)
 
+    suspend fun chatGPTPlan() = if (accountConnection) null else api().chatGPTPlan().takeIf { it.enabled }
+
+    suspend fun selectChatGPTModel(slug: String): com.timebox.android.data.remote.ChatGPTPlan {
+        check(!accountConnection)
+        return api().selectChatGPTModel(mapOf("model" to slug))
+    }
+
     suspend fun getActivity(): com.timebox.android.data.remote.ActivitySnapshotDto {
         val response = api().getActivity()
         return if (!accountConnection && response.reportingTimezoneInitialized == false) api().initializeReportingTimezone(

@@ -12,6 +12,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.core.config import get_settings
+from app.services.chatgpt_plan import PlanError
 from app.services.quick_tracking_provider import (
     CHAT,
     ProviderFailure,
@@ -275,6 +276,8 @@ async def interpret_specialist(state, message, now):
         decision = Decision(action=output.outcome if active else None, task_type=output.task_type)
         if not active and output.effective_time is not None:
             raise ValueError("Only a tracking change can have an effective time.")
+    except PlanError as error:
+        raise HTTPException(503, error.public_message) from None
     except Exception as error:
         raise HTTPException(502, "Activity or timing interpretation failed. Nothing changed; retry the request.") from error
 

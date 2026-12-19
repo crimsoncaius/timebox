@@ -91,6 +91,10 @@ the browser attempt and refresh credential. Encrypted drafts, pending operations
 and Quick Tracking failures are partitioned by deployment and account. The theme
 and Day visibility stay on the device; the reporting time zone belongs to the planner.
 
+## ChatGPT on this phone
+
+With the updated account backend, use **Settings → ChatGPT plan** to connect directly from this installation. [Setup, server requirements and verification](../docs/assistant.md#use-a-chatgpt-plan-on-an-android-account). The single-user debug build instead uses the computer’s connection.
+
 ## Local accounts without Google (#353)
 
 Dev and configured account builds use [local planner sync](../docs/agents/battle-plan-sync.md) by default. Use `-PbattlePlanWrites=false` for drain-only review. For an online baseline with no pending work use `-PbattlePlanSync=false` on Dev or `-PaccountBattlePlanSync=false` on account builds. Single-user builds are unchanged.

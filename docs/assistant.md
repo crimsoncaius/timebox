@@ -11,6 +11,35 @@ one at a time on SQLite); results keep request order (ADR 0024). No reads can
 follow a proposal; tool validation failures also consume their allowance. Each
 call is checked against the remaining tools on the server.
 
+## Use a ChatGPT plan on an Android account
+
+The account build can run Assistant and Quick Tracking with the phone’s own ChatGPT connection. The phone needs internet access to OpenAI and an updated Timebox account server. The computer can be off. Leave `LOCAL_CHATGPT` off on that server. Deploy the server before installing the updated app. The HTTPS proxy must support WebSocket upgrades on `/assistant/device-turn`, forward the Authorization header and allow a 135-second turn.
+
+1. Sign in to your Timebox account. Open **Settings → ChatGPT plan → Continue with ChatGPT**. The system browser opens OpenAI’s consent page. Approve plan usage within five minutes. The browser tries to open Timebox automatically. If it stays on the return page, tap **Open Timebox** or switch back manually within two minutes. Check that **Using ChatGPT plan** shows a model. If Android closes the app during sign-in, start again.
+2. Choose a model on this phone. Sign-in and the model choice are separate for each Timebox account and installation. Encrypted credentials live in the app's no-backup storage protected by Android Keystore. Signing out of Timebox closes access to that account's local storage. To remove the connection use **Disconnect and use Timebox AI** before signing out. Review the grant in ChatGPT if revocation fails.
+3. Ask Assistant to read a saved Task. Check a typed Quick Tracking entry, then confirm it and verify the activity appears once. A plan error interrupts the request. Disconnecting explicitly restores the server’s ordinary AI provider for future requests.
+
+Timebox still processes and saves conversations, planner data and change history. Each user request opens one authenticated socket. The server prepares prompts, permissions and tools, and Android sends the necessary context directly to OpenAI using the selected model. Only text and tool calls return over the socket. The server checks tool arguments and owns planner reads, confirmations, writes and undo. The Android connection does not pay for transcription or unrelated server features.
+
+Use the [local ChatGPT plan protocol](https://developers.openai.com/siwc/token-sharing-open-source) for personal use. Confirm eligibility with OpenAI before distributing a paid or hosted integration.
+
+## Use a ChatGPT plan locally
+
+For a personal installation on one computer, run the [local web and API servers](../README.md#run-locally) on loopback with one API worker. Set `LOCAL_CHATGPT=true` in `backend/.env` and clear `OPENAI_API_KEY`, `OPENROUTER_API_KEY` and `SUBQ_API_KEY` before starting. Keep both servers private. Do not expose them through a tunnel or remote proxy. The account server rejects this mode.
+
+1. Open **Settings → Connection → Continue with ChatGPT** on the same computer. Allow the sign-in tab and approve plan usage. Timebox listens temporarily on a random loopback port.
+2. Return to Settings and choose a model. The first model in the account's visible catalog is selected initially. **Manage usage** opens ChatGPT's usage settings.
+3. In Assistant, ask for a schedule suggestion. Each turn can use multiple calls. Messages, planner tool results and conversation summaries go to OpenAI and count against the connected plan. Timebox requests no response storage (`store: false`) and keeps its own conversation history. Usage limits interrupt the request without switching to an API key.
+4. Use **Disconnect** to remove local credentials and request revocation. Reconnect to refresh the model list or change accounts. Disable `LOCAL_CHATGPT` and restart with your previous keys to return to API billing.
+
+The connection is shared by local Timebox sessions under the same OS user. The file `~/.config/timebox/chatgpt/connection.json` contains credentials in plain text with owner-only permissions on Unix. Protect it like a password. Disconnecting keeps the installation identifier. Don't run multiple backends against one connection because refresh tokens rotate.
+
+The separate Android single-user build shares the computer’s connection. In the emulator use the host alias `http://10.0.2.2:8001/` (adjust the port to match your API). For a USB-connected Android device with debugging enabled, forward the port with `adb -s SERIAL reverse tcp:8001 tcp:8001` and use `http://127.0.0.1:8001/` in Settings → Advanced. Keep the computer running. Only use a trusted device. Sign in and disconnect on the computer. In Android Settings → ChatGPT plan, select the model for both clients. Android never receives the ChatGPT credentials.
+
+[Quick Tracking](quick-tracking.md) uses the selected model for typed or already transcribed commands. Voice transcription and automatic classification do not use the subscription. See [OpenAI's local integration guide](https://developers.openai.com/siwc/token-sharing-open-source).
+
+## API key providers
+
 With `OPENAI_API_KEY`, Assistant and Quick Tracking use direct OpenAI chat
 completions. `OPENAI_ASSISTANT_MODEL` defaults to `gpt-6.1-terra`. Quick Tracking
 uses structured choices. With only `OPENROUTER_API_KEY`, LangChain's OpenRouter adapter uses `ASSISTANT_CHAT_MODEL` (default

@@ -213,7 +213,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun receiveAccountCallback(intent: Intent?) {
-        if (intent?.action == Intent.ACTION_VIEW) {
+        if (intent?.action == Intent.ACTION_VIEW && intent.data?.scheme != BuildConfig.APPLICATION_ID) {
             (application as TimeboxApplication).accountAuth.receiveCallback(intent.dataString)
         }
     }
