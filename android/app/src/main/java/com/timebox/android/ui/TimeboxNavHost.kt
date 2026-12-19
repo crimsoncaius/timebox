@@ -667,7 +667,7 @@ private fun NavGraphBuilder.screen(
             if (route !in listOf(AppRoutes.DayPattern, AppRoutes.Assistant, AppRoutes.RecurringNew,
                     AppRoutes.RecurringEditPattern, AppRoutes.RecurringDetailPattern)) {
                 val chronicle by dependencies.models.chronicleViewModel.state.collectAsState()
-                TimeboxTopBar(routeKicker(route), routeTitle(route, "", formatMonthTitle(chronicle.monthStart)))
+                TimeboxTopBar(routeTitle(route, "", formatMonthTitle(chronicle.monthStart)))
                 if (route in listOf(AppRoutes.BattlePlan, AppRoutes.Recurring, AppRoutes.TimeGoals)) {
                     com.timebox.android.ui.components.Hairline()
                 }

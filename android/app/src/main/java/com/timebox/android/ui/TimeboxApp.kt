@@ -1018,22 +1018,6 @@ internal fun isBattlePlanRoute(route: String): Boolean = route in setOf(
     AppRoutes.RecurringEditPattern,
 )
 
-internal fun routeKicker(route: String): String = when (route) {
-    AppRoutes.DayPattern -> "Day"
-    AppRoutes.Chronicle -> "Calendar"
-    AppRoutes.Trends -> "Chronicle"
-    AppRoutes.Habits, AppRoutes.TimeGoals -> "Routines and goals"
-    AppRoutes.Types -> "Organization"
-    AppRoutes.BattlePlan, AppRoutes.TaskDetailPattern -> "Daily work"
-    AppRoutes.Recurring, AppRoutes.RecurringNew,
-    AppRoutes.RecurringDetailPattern, AppRoutes.RecurringEditPattern -> "Routines and goals"
-    AppRoutes.Assistant -> "Assistant"
-    AppRoutes.Review -> "Assistant"
-    AppRoutes.TaskChangeHistoryPattern -> "Battle Plan"
-    AppRoutes.Settings, AppRoutes.ThemePreview -> "Settings"
-    else -> "Timebox"
-}
-
 internal fun routeTitle(route: String, day: String, chronicle: String): String =
     when (route) {
         AppRoutes.DayPattern -> day

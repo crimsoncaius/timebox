@@ -36,8 +36,9 @@ class RoutineScreenTest {
         if (draft != null) compose.runOnIdle { editor.applyDraft(draft) }
         compose.setContent {
             TimeboxTheme(darkTheme = false) {
-                RoutineScreen(editor.state.collectAsState().value, editor, {}, onOpenTask,
-                    if (creating) null else lifecycle.state.collectAsState().value, lifecycle)
+                RoutineScreen(editor.state.collectAsState().value, editor, {}, onOpenTask = onOpenTask,
+                    lifecycle = if (creating) null else lifecycle.state.collectAsState().value,
+                    lifecycleViewModel = lifecycle)
             }
         }
     }
