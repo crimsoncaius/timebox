@@ -266,7 +266,13 @@ private fun NavGraphBuilder.chronicleRoute(dependencies: TimeboxNavigationDepend
                             }
                         },
                         onClearHighlights = chronicleViewModel::clearHighlights,
-                        trendsContent = { TrendsScreen(chronicleState, chronicleViewModel, onOpenCalendar = { navController.navigate(AppRoutes.Chronicle) }) },
+                        trendsContent = {
+                            TrendsScreen(
+                                chronicleState, chronicleViewModel,
+                                onOpenDay = { navController.navigate(AppRoutes.day(chronicleState.today)) },
+                                onOpenCalendar = { navController.navigate(AppRoutes.Chronicle) },
+                            )
+                        },
                         timeGoalsContent = {
                             val goalsState by goalsViewModel.state.collectAsState()
                             TimeGoalsScreen(goalsViewModel, goalsState)
@@ -503,7 +509,13 @@ private fun NavGraphBuilder.newRecurringRoute(dependencies: TimeboxNavigationDep
         with(models) {
             screen(dependencies, AppRoutes.RecurringNew) {
                 val recurringEditorState by recurringEditorViewModel.state.collectAsState()
-                RoutineScreen(recurringEditorState, recurringEditorViewModel, { navController.popBackStack() })
+                RoutineScreen(recurringEditorState, recurringEditorViewModel, { navController.popBackStack() },
+                    fromHabits = navController.previousBackStackEntry?.destination?.route == AppRoutes.Habits,
+                    onTrackExisting = {
+                        navController.popBackStack()
+                        habitsViewModel.loadCandidates()
+                    },
+                )
             }
         }
     }
@@ -521,6 +533,7 @@ private fun NavGraphBuilder.recurringDetailRoute(dependencies: TimeboxNavigation
                 val templateId = entry.arguments?.getInt(AppRoutes.TemplateIdArg) ?: return@screen
                 RoutineScreen(
                     recurringEditorState, recurringEditorViewModel, { navController.popBackStack() },
+                    fromHabits = navController.previousBackStackEntry?.destination?.route == AppRoutes.Habits,
                     onOpenTask = { navController.navigate(AppRoutes.taskDetail(it)) },
                     lifecycle = recurringState, lifecycleViewModel = recurringViewModel,
                     onOpenDay = { navController.navigate(AppRoutes.day(it)) },

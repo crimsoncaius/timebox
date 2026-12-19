@@ -23,6 +23,37 @@ class RoutineSaveTest {
     @Before fun setup() = Dispatchers.setMain(dispatcher)
     @After fun cleanup() = Dispatchers.resetMain()
 
+    @Test fun `new habit is tracked in the create request without changing routine defaults`() = runTest(dispatcher) {
+        val creates = mutableListOf<RecurringTemplateCreateDto>()
+        val api = Proxy.newProxyInstance(TimeboxApi::class.java.classLoader, arrayOf(TimeboxApi::class.java)) { _, method, args ->
+            when (method.name) {
+                "listTaskTypes" -> emptyList<TaskTypeDto>()
+                "previewRecurrence" -> RecurrencePreviewDto(emptyList(), 0, 0)
+                "createRecurringTemplate" -> {
+                    val body = args!![0] as RecurringTemplateCreateDto
+                    creates += body
+                    val stamp = "2026-09-19T00:00:00Z"
+                    RecurringTemplateDto(id = 1, title = body.title, description = body.description, mode = body.mode, status = "active",
+                        frequency = body.frequency, interval = 1, startDate = body.startDate, createdAt = stamp,
+                        updatedAt = stamp, cadence = "Daily", trackAsHabit = body.trackAsHabit)
+                }
+                else -> error("Unexpected API call ${method.name}")
+            }
+        } as TimeboxApi
+        val model = RecurringEditorViewModel(TimeboxRepository(api))
+        try {
+            model.open(null, newHabit = true)
+            model.state.first { !it.loading }
+            model.setTitle("Meditate")
+            model.save()
+            model.state.first { !it.saving }
+            assertTrue(creates.single().trackAsHabit)
+            assertEquals(1, model.state.value.savedTemplateId)
+            model.open(null)
+            assertFalse(model.state.first { !it.loading }.trackAsHabit)
+        } finally { model.viewModelScope.cancel() }
+    }
+
     @Test fun `failed edit survives retry and response becomes next baseline`() = runTest(dispatcher) {
         val stamp = "2026-09-19T00:00:00Z"
         var saved = RecurringTemplateDto(id = 1, title = "Review", description = "Original", mode = "scheduled", status = "active", frequency = "weekly", interval = 1, weekdays = listOf(0), startDate = "2026-09-21", createdAt = stamp, updatedAt = stamp, cadence = "Weekly")

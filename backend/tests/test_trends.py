@@ -39,6 +39,14 @@ def record(path, start, end):
         db.commit()
 
 
+def test_empty_range_distinguishes_no_history_from_time_elsewhere(reporting):
+    assert reporting.get('/trends').json()['has_recorded_time'] is False
+    record('work', '2026-09-01T01:00:00Z', '2026-09-01T02:00:00Z')
+    result = reporting.get('/trends').json()
+    assert result['types'] == []
+    assert result['has_recorded_time'] is True
+
+
 def test_hierarchy_uses_block_types_and_never_double_counts(reporting):
     record('work/coding/python', '2026-09-18T01:00:00Z', '2026-09-18T03:00:00Z')
     record('work/coding', '2026-09-18T03:00:00Z', '2026-09-18T03:30:00Z')

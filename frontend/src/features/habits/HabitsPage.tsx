@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
+import { TemplateForm } from '../battle-plan/RecurringPage'
 import { Layout } from '../../components/Layout'
 import { useModalFocus } from '../../components/useModalFocus'
 import { api, type RecurringTemplate } from '../../lib/api'
@@ -71,6 +72,19 @@ export function HabitsPage() {
   const [saving, setSaving] = useState(false)
   const [quotaDay, setQuotaDay] = useState<QuotaDay | null>(null)
   const [adding, setAdding] = useState(false)
+  const [editor, setEditor] = useState<RecurringTemplate | null | undefined>(undefined)
+
+  async function editHabit(id: number) {
+    setSaving(true)
+    setSaveError(null)
+    try {
+      setEditor(await api.getRecurringTemplate(id))
+    } catch (cause) {
+      setSaveError(errorMessage(cause, 'Could not load this habit.'))
+    } finally {
+      setSaving(false)
+    }
+  }
   const [collapsed, setCollapsed] = useState(readCollapsedGroups)
   const latestLoad = useRef(0)
   const savingRef = useRef(false)
@@ -139,7 +153,10 @@ export function HabitsPage() {
     <Layout mainClassName="w-full max-w-7xl px-4 py-6 sm:px-8 lg:px-10">
       <header className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="font-headline text-2xl font-medium tracking-tight">Habits</h1>
-        <button type="button" className={primaryControl} disabled={busy} onClick={() => setAdding(true)}><Icon name="add" />Add habit</button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button type="button" className={control} disabled={busy} onClick={() => setAdding(true)}>Track an existing task or checklist item</button>
+          <button type="button" className={primaryControl} disabled={busy || !week} onClick={() => setEditor(null)}><Icon name="add" />Add habit</button>
+        </div>
       </header>
 
       <section className="mt-3" aria-label="Habit week" aria-busy={busy}>
@@ -194,7 +211,7 @@ export function HabitsPage() {
                     </tr>
                   </thead>
                   {rows.map(({ habit, checklist }) => (
-                    <HabitRows key={habit.template_id} habit={habit} checklist={checklist} dates={dates} today={week.today} busy={busy} expanded={!collapsed.has(habit.template_id)}
+                    <HabitRows key={habit.template_id} habit={habit} onEdit={() => void editHabit(habit.template_id)} checklist={checklist} dates={dates} today={week.today} busy={busy} expanded={!collapsed.has(habit.template_id)}
                       onToggle={() => setCollapsed((previous) => {
                         const next = new Set(previous)
                         if (next.has(habit.template_id)) next.delete(habit.template_id)
@@ -227,7 +244,7 @@ export function HabitsPage() {
               </div>
             ) : (
               <div className={`rounded-xl bg-surface-container-lowest p-6 dark:bg-dark-surface-container-low ${muted}`}>
-                <p>{viewedWeek === currentWeek ? 'No habits this week. Add a recurring task or checklist item to start tracking it.' : 'No habits were active this week.'}</p>
+                <p>{viewedWeek === currentWeek ? 'No habits this week. Add a habit to start tracking your progress.' : 'No habits were active this week.'}</p>
               </div>
             )}
           </>
@@ -257,6 +274,15 @@ export function HabitsPage() {
         </HabitDialog>
       )}
 
+      {editor !== undefined && week && (
+        <TemplateForm habit template={editor} initialMode={editor?.mode ?? 'scheduled'} applicationToday={week.today}
+          onClose={() => setEditor(undefined)}
+          onSaved={async () => {
+            setEditor(undefined)
+            showWeek(editor ? requestedWeek : undefined)
+          }}
+        />
+      )}
       {adding && (
         <AddHabitDialog onClose={() => setAdding(false)} onSaved={() => {
           setAdding(false)
@@ -269,8 +295,9 @@ export function HabitsPage() {
 
 const rowRule = 'border-t border-outline-variant/25 dark:border-dark-outline-variant/50'
 
-function HabitRows({ habit, checklist, dates, today, busy, expanded, onToggle, onRecord, onQuota }: {
+function HabitRows({ habit, onEdit, checklist, dates, today, busy, expanded, onToggle, onRecord, onQuota }: {
   habit: Habit
+  onEdit: () => void
   checklist: ReturnType<typeof checklistProgress>[]
   dates: string[]
   today: string
@@ -306,6 +333,9 @@ function HabitRows({ habit, checklist, dates, today, busy, expanded, onToggle, o
           <Link data-habit-label to={`${recurringPath}&recurring=${habit.template_id}&status=${habit.status}`} className="block wrap-anywhere font-semibold hover:underline focus-visible:outline-2 focus-visible:outline-accent">{habit.title}</Link>
           <div className={`mt-0.5 flex flex-wrap items-center gap-x-2 text-xs ${muted}`}>
             <span>{cadence(habit)}</span>
+            {habit.tracked && habit.status !== 'ended' && (
+              <button type="button" disabled={busy} aria-label={`Edit ${habit.title}`} onClick={onEdit} className="min-h-7 hover:underline">Edit</button>
+            )}
             {habit.items.length > 0 && (
               <button type="button" className="inline-flex min-h-6 items-center gap-0.5 rounded hover:underline focus-visible:outline-2 focus-visible:outline-accent" aria-expanded={expanded} onClick={onToggle}>
                 <Icon name={expanded ? 'expand_less' : 'expand_more'} />
@@ -469,7 +499,7 @@ function AddHabitDialog({ onClose, onSaved }: { onClose: () => void; onSaved: ()
               </li>
             ))}
           </ul>
-        ) : <p className={`mt-4 text-sm ${muted}`}>{templates?.length ? 'All active recurring tasks and checklist items are tracked.' : 'Create a recurring task to get started.'}</p>
+        ) : <p className={`mt-4 text-sm ${muted}`}>{templates?.length ? 'All active recurring tasks and checklist items are tracked.' : 'No active recurring tasks to track.'}</p>
       )}
       <Link to={recurringPath} className={`${neutralControl} mt-4`}>Recurring tasks</Link>
     </HabitDialog>

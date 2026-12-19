@@ -97,6 +97,9 @@ class HabitsViewModelTest {
         advanceUntilIdle()
         assertEquals(emptyList<RecurringTemplate>(), vm.state.value.candidates)
         assertFalse(vm.state.value.hasActiveRoutines)
+        assertTrue(vm.state.value.choosingExisting)
+        vm.dismissCandidates()
+        assertFalse(vm.state.value.choosingExisting)
         routines = listOf(RecurringTemplateDto(
             id = 1, title = "Walk", description = "", mode = "scheduled", status = "active",
             frequency = "daily", interval = 1, startDate = "2026-09-21", trackAsHabit = true,
@@ -106,6 +109,7 @@ class HabitsViewModelTest {
         advanceUntilIdle()
         assertEquals(emptyList<RecurringTemplate>(), vm.state.value.candidates)
         assertTrue(vm.state.value.hasActiveRoutines)
+        assertTrue(vm.state.value.choosingExisting)
     }
 
     @Test fun `tick shows at once and the server's week replaces it`() = runTest(dispatcher) {
