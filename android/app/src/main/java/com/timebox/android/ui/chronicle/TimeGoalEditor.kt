@@ -15,10 +15,14 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
+import com.timebox.android.useDarkSystemBarIcons
 import com.timebox.android.data.TimeGoal
 import com.timebox.android.data.remote.TimeGoalWriteDto
 import com.timebox.android.ui.battleplan.CreationCount
@@ -124,6 +128,7 @@ internal fun TimeGoalEditor(original: TimeGoal?, today: LocalDate, timezone: Str
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true, confirmValueChange = {
             if (it == SheetValue.Hidden && (touched || state.goalSaving)) { if (!state.goalSaving) discard = true; false } else true
         }), containerColor = colors.sheet.copy(alpha = 1f), shape = TimeboxShapes.sheet) {
+        GoalSheetStatusBar()
         TaskSheetBackHandler(state.goalSaving) { if (entryField != null) closeField() else if (chooseType) chooseType = false else dismiss() }
         Column(Modifier.fillMaxWidth().fillMaxHeight(0.94f).imePadding()) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -205,6 +210,7 @@ internal fun TimeGoalEditor(original: TimeGoal?, today: LocalDate, timezone: Str
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true,
             confirmValueChange = { it != SheetValue.Hidden || !state.goalSaving }),
         containerColor = colors.sheet.copy(alpha = 1f), shape = TimeboxShapes.sheet) {
+        GoalSheetStatusBar()
         TaskSheetBackHandler(state.goalSaving, ::closeField)
         Column(Modifier.fillMaxWidth().heightIn(max = 540.dp).imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -247,5 +253,15 @@ private fun GoalSentenceValue(value: String, tag: String, action: String, enable
             Icon(Icons.Outlined.ExpandMore, action, tint = colors.onVariant)
         }
         HorizontalDivider(color = colors.outlineVariant)
+    }
+}
+
+// Each modal sheet owns a window separate from the themed activity.
+@Composable
+private fun GoalSheetStatusBar() {
+    val window = (LocalView.current.parent as? DialogWindowProvider)?.window ?: return
+    val darkIcons = useDarkSystemBarIcons(TimeboxTheme.colors.isDark)
+    LaunchedEffect(window, darkIcons) {
+        WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightStatusBars = darkIcons
     }
 }

@@ -49,6 +49,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -289,12 +290,17 @@ private fun TypeRow(
             }
             Text(
                 text = buildAnnotatedString {
-                    if (showPath) withStyle(SpanStyle(color = colors.onVariant)) { append(parts.ancestors) }
+                    if (showPath && parts.ancestors.isNotEmpty()) {
+                        withStyle(SpanStyle(color = colors.onVariant, fontSize = 12.5.sp)) {
+                            appendLine(parts.ancestors.trimEnd())
+                        }
+                    }
                     append(parts.leaf)
                 },
                 style = TimeboxTheme.type.label,
                 color = colors.on,
-                maxLines = 2,
+                fontWeight = if (onToggle != null) FontWeight.SemiBold else null,
+                maxLines = if (showPath) Int.MAX_VALUE else 2,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(vertical = 8.dp),
             )
@@ -302,6 +308,7 @@ private fun TypeRow(
         Text(
             text = if (type.totalUsageCount > 0) "${type.totalUsageCount}×" else "—",
             style = TimeboxTheme.type.mono,
+            fontSize = 11.5.sp,
             color = colors.onVariant,
             modifier = Modifier.padding(horizontal = 8.dp),
         )
