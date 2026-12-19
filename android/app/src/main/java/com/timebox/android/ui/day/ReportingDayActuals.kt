@@ -27,7 +27,12 @@ fun ReportingDayActuals(day: Day, onSelectBlock: (Int) -> Unit) {
     val colors = TimeboxTheme.colors
     Column(Modifier.padding(bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         HelperText("Actual time · ${day.timezone}. This day includes a clock change; elapsed daily shares are shown below.")
-        val format = DateTimeFormatter.ofPattern("d MMM, HH:mm O").withZone(ZoneId.of(day.timezone))
+        val zone = ZoneId.of(day.timezone)
+        val format = DateTimeFormatter.ofPattern("d MMM, HH:mm")
+        val offset = DateTimeFormatter.ofPattern("O")
+        fun stamp(instant: java.time.Instant) = instant.atZone(zone).let {
+            format.format(it) + it.occurrenceMark() + " " + offset.format(it)
+        }
         day.actualBlocks.forEach { projection ->
             val actual = projection.actualBlock
             Column(
@@ -40,8 +45,9 @@ fun ReportingDayActuals(day: Day, onSelectBlock: (Int) -> Unit) {
             ) {
                 Text("${activityIdentityText(actual.name, actual.task?.title, actual.taskTypeName)} · ${elapsedDuration(projection.durationMinutes.toLong())} on this day",
                     color = colors.on, style = TimeboxTheme.type.label)
-                Text("${format.format(actual.startAt)} – ${actual.endAt?.let(format::format) ?: "Running"}",
+                Text("${stamp(actual.startAt)} – ${actual.endAt?.let(::stamp) ?: "Running"}",
                     color = colors.onVariant, style = TimeboxTheme.type.bodySmall)
+                actual.endAt?.let { ExactInterval(actual.startAt, it).label(zone).explanation }?.let { HelperText(it) }
             }
         }
     }

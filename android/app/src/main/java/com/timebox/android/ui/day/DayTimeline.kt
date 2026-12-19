@@ -407,7 +407,14 @@ private fun LaneColumn(
         day.lane(lane).forEach { block ->
             val running = isLiveActualBlock(block, day)
             val end = if (running) displayedBlockEndMinute(block, day, nowMinute) else block.endMinute
+            val clockLabel = remember(day, block) {
+                if (block.lane == Lane.Planned) plannedLabel(day, block, block.startMinute, block.endMinute)
+                else day.actualBlocks.firstOrNull { it.actualBlock.id == block.actualBlockId }?.actualBlock?.let { record ->
+                    record.endAt?.let { ExactInterval(record.startAt, it).label(java.time.ZoneId.of(day.timezone), day.date) }
+                }
+            }?.takeIf { it.explanation != null }
             BlockCard(
+                clockLabel = clockLabel,
                 block = block,
                 startMinute = block.startMinute,
                 endMinute = end,
@@ -416,7 +423,7 @@ private fun LaneColumn(
                 selected = selectedBlockId == block.id,
                 continuation = midnightContinuation(block, day),
                 held = heldBlockId == block.id,
-                durationMinutes = blockDurationMinutes(block, day, block.startMinute, end),
+                durationMinutes = clockLabel?.minutes ?: blockDurationMinutes(block, day, block.startMinute, end),
                 onTap = { onSelectBlock(block.id) },
                 onDrag = onBlockDrag?.takeIf { !running && block.googleCalendar == null },
             )
@@ -693,6 +700,7 @@ private fun BlockCard(
     slotHeight: Dp,
     selected: Boolean,
     continuation: MidnightContinuation?,
+    clockLabel: DayClockLabel?,
     held: Boolean,
     durationMinutes: Int,
     onTap: () -> Unit,
@@ -729,7 +737,7 @@ private fun BlockCard(
             .clipInPlace(shape)
             .background(blockFill(colors, block.lane, raised = selected, sliver = height < 22.dp))
             .semantics {
-                contentDescription = "${block.primaryIdentity()}, ${continuation?.range ?: "${hhmm(startMinute)} to ${hhmm(endMinute)}"}, ${durationShort(durationMinutes)}"
+                contentDescription = "${block.primaryIdentity()}, ${clockLabel?.range ?: continuation?.range ?: "${hhmm(startMinute)} to ${hhmm(endMinute)}"}, ${durationShort(durationMinutes)}" + clockLabel?.explanation?.let { ", $it" }.orEmpty()
                 customActions = onDrag?.let { drag ->
                     listOf(
                         CustomAccessibilityAction("Move 5 minutes earlier") {
@@ -785,7 +793,8 @@ private fun BlockCard(
             endGroove = endEdge,
             selected = selected,
             durationMinutes = durationMinutes,
-            secondary = continuation?.range ?: block.secondaryIdentity(),
+            secondary = clockLabel?.range ?: continuation?.range ?: block.secondaryIdentity(),
+            clockChange = clockLabel?.change,
         )
     }
 }
@@ -798,7 +807,8 @@ internal fun BlockFace(
     startGroove: Boolean,
     endGroove: Boolean,
     selected: Boolean,
-    durationMinutes: Int,
+    durationMinutes: Int?,
+    clockChange: String?,
     secondary: String?,
 ) {
     val colors = TimeboxTheme.colors
@@ -827,7 +837,7 @@ internal fun BlockFace(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f).padding(end = 6.dp),
                 )
-                Text(
+                if (durationMinutes != null) Text(
                     durationShort(durationMinutes),
                     style = TimeboxTheme.type.bodySmall.copy(fontSize = 11.sp, lineHeight = 15.sp),
                     color = laneColor,
@@ -835,7 +845,10 @@ internal fun BlockFace(
                     modifier = Modifier.clearAndSetSemantics {},
                 )
             }
-            if (secondary != null && innerHeight >= 36.dp) {
+            if (clockChange != null && innerHeight >= 36.dp) {
+                Text(clockChange, style = TimeboxTheme.type.bodySmall.copy(fontSize = 11.sp, lineHeight = 15.sp), color = laneColor)
+            }
+            if (secondary != null && innerHeight >= (if (clockChange == null) 36.dp else 52.dp)) {
                 Text(
                     text = secondary,
                     style = TimeboxTheme.type.bodySmall.copy(fontSize = 11.sp, lineHeight = 15.sp),

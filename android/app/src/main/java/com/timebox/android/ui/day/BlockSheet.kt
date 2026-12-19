@@ -86,7 +86,9 @@ fun BlockSheet(
     val colors = TimeboxTheme.colors
     val isDraft = state.draft != null
     val block = state.selectedBlock
-    val range = "${hhmm(state.sheetStart)} – ${hhmm(state.sheetEnd)}"
+    val label = state.sheetDay?.let { plannedLabel(it, block, state.sheetStart, state.sheetEnd) }
+        ?.takeIf { it.explanation != null }
+    val range = label?.range ?: "${hhmm(state.sheetStart)} – ${hhmm(state.sheetEnd)}"
     val timesError = block?.let { plannedTimesError(it, state.sheetDay, state.sheetStart, state.sheetEnd) }
     var deleting by remember(state.selected) { mutableStateOf(false) }
 
@@ -94,7 +96,7 @@ fun BlockSheet(
         lane = Lane.Planned,
         kicker = sheetKicker(if (isDraft) "Planned block · New" else "Planned block", state.sheetDate, state.date),
         title = range,
-        meta = elapsedDuration((state.sheetEnd - state.sheetStart).toLong().coerceAtLeast(0)),
+        meta = elapsedDuration((label?.minutes ?: (state.sheetEnd - state.sheetStart)).toLong().coerceAtLeast(0)),
         onDismiss = onDismiss,
         busy = state.saving && isDraft,
         primary = when {
@@ -105,8 +107,9 @@ fun BlockSheet(
             else -> SheetPrimary.Action("Save changes", onSave)
         },
     ) {
+        label?.explanation?.let { SheetHelp(it) }
         if (block != null) {
-            PlannedTimeFields(state.sheetStart, state.sheetEnd, enabled = !state.saving && block.googleCalendar == null) { start, end -> onChangeTimes(block.id, start, end) }
+            PlannedTimeFields(state.sheetStart, state.sheetEnd, label, enabled = !state.saving && block.googleCalendar == null) { start, end -> onChangeTimes(block.id, start, end) }
             timesError?.let { SheetHelp(it, color = colors.error) }
             if (block.googleCalendar == null) ContextualHelp("Adjust block time", "Drag the block on the timeline to move it, or pull its grooves to resize.")
             else {
@@ -203,15 +206,15 @@ internal fun plannedTimesError(block: TimeBlock, day: Day?, start: Int, end: Int
 }
 
 @Composable
-private fun PlannedTimeFields(start: Int, end: Int, enabled: Boolean, onChange: (Int, Int) -> Unit) {
+private fun PlannedTimeFields(start: Int, end: Int, label: DayClockLabel?, enabled: Boolean, onChange: (Int, Int) -> Unit) {
     val context = LocalContext.current
     fun pick(minute: Int, onPicked: (Int) -> Unit) {
         val at = minute.coerceIn(0, 1439)
         TimePickerDialog(context, { _, hour, next -> onPicked(hour * 60 + next) }, at / 60, at % 60, true).show()
     }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        SheetValueField("Start", hhmm(start), { pick(start) { onChange(it, end) } }, Modifier.weight(1f), enabled, contentDescription = "Start time")
-        SheetValueField("End", hhmm(end), { pick(end) { onChange(start, if (it == 0) 1440 else it) } }, Modifier.weight(1f), enabled, contentDescription = "End time")
+        SheetValueField("Start", hhmm(start) + label?.startMark.orEmpty(), { pick(start) { onChange(it, end) } }, Modifier.weight(1f), enabled, contentDescription = "Start time")
+        SheetValueField("End", hhmm(end) + label?.endMark.orEmpty(), { pick(end) { onChange(start, if (it == 0) 1440 else it) } }, Modifier.weight(1f), enabled, contentDescription = "End time")
     }
 }
 
@@ -229,16 +232,26 @@ private fun PlannedRecordingCards(
 ) {
     val zone = ZoneId.of(day?.timezone ?: "UTC")
     val recording = plannedRecordingState(block, day, now)
-    val requestedRange = "${hhmm(recording.requestedStartMinute)} – ${hhmm(recording.requestedEndMinute)}"
+    fun clockLabel(start: Instant?, end: Instant?): DayClockLabel? {
+        if (start == null || end == null || end <= start) return null
+        return ExactInterval(start, end).label(zone, day?.date).takeIf { it.explanation != null }
+    }
+    fun linkedLabel(id: Int): DayClockLabel? {
+        val actual = day?.actualBlocks?.find { it.actualBlock.id == id }?.actualBlock ?: return null
+        return clockLabel(actual.startAt, actual.endAt ?: now)
+    }
+    val requestedRange = clockLabel(block.planStartAt, block.planEndAt?.let { minOf(it, now) })?.range
+        ?: "${hhmm(recording.requestedStartMinute)} – ${hhmm(recording.requestedEndMinute)}"
     val requestedDuration = elapsedDuration(recording.requestedDurationMinutes ?: (recording.requestedEndMinute - recording.requestedStartMinute).toLong().coerceAtLeast(0))
     when (recording.kind) {
         PlannedRecordingKind.AlreadyRecorded -> {
             val linked = recording.matching!!
+            val label = linkedLabel(linked.id)
             RelatedCard(
                 lane = Lane.Actual,
                 caption = "Already recorded · no update needed",
-                trailing = elapsedDuration((linked.endMinute - linked.startMinute).toLong()),
-                title = "${hhmm(linked.startMinute)} – ${hhmm(linked.endMinute)}",
+                trailing = elapsedDuration((label?.minutes ?: (linked.endMinute - linked.startMinute)).toLong()),
+                title = label?.range ?: "${hhmm(linked.startMinute)} – ${hhmm(linked.endMinute)}",
             ) {
                 CardLink("Open actual", Lane.Actual, { onOpenActual(linked.id) })
                 ContextualHelp("Plan notes", "Plan notes stay on the plan.")
@@ -246,11 +259,12 @@ private fun PlannedRecordingCards(
         }
         PlannedRecordingKind.Override -> {
             val linked = recording.override!!
+            val label = linkedLabel(linked.id)
             RelatedCard(
                 lane = Lane.Actual,
                 caption = "Recorded during this plan · times differ",
-                trailing = elapsedDuration((linked.endMinute - linked.startMinute).toLong()),
-                title = "${hhmm(linked.startMinute)} – ${hhmm(linked.endMinute)}",
+                trailing = elapsedDuration((label?.minutes ?: (linked.endMinute - linked.startMinute)).toLong()),
+                title = label?.range ?: "${hhmm(linked.startMinute)} – ${hhmm(linked.endMinute)}",
                 text = if (recording.available) "Plan times: $requestedRange ($requestedDuration)." else "Available after this block starts.",
             ) {
                 CardLink("Open actual", Lane.Actual, { onOpenActual(linked.id) })
@@ -291,5 +305,5 @@ private fun formatActualRange(actual: ActualBlock, zone: ZoneId): String {
     val clock = DateTimeFormatter.ofPattern("HH:mm")
     val dateTime = DateTimeFormatter.ofPattern("d MMM HH:mm")
     val format = if (end != null && start.toLocalDate() == end.toLocalDate()) clock else dateTime
-    return "${format.format(start)} – ${end?.let(format::format) ?: "Now"}"
+    return "${format.format(start)}${start.occurrenceMark()} – ${end?.let { format.format(it) + it.occurrenceMark() } ?: "Now"}"
 }

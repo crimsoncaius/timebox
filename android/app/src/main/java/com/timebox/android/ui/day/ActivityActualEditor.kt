@@ -140,7 +140,7 @@ fun ActivityActualEditor(state: DayUiState, onDismiss: () -> Unit,
     val clock = DateTimeFormatter.ofPattern("HH:mm")
     val dateTime = DateTimeFormatter.ofPattern("d MMM HH:mm")
     val format = if (localStart.toLocalDate() == localEnd.toLocalDate()) clock else dateTime
-    val range = "${format.format(localStart)} – ${format.format(localEnd)}"
+    val range = "${format.format(localStart)}${localStart.occurrenceMark()} – ${format.format(localEnd)}${localEnd.occurrenceMark()}"
     val changed = runCatching { start.resolve(zone) != startAt || end.resolve(zone) != endAt }.getOrDefault(true) ||
         name.trim() != actual.name.orEmpty() || note != actual.note.orEmpty() || type != actual.taskTypeId
     TimeboxSheet(
@@ -156,6 +156,7 @@ fun ActivityActualEditor(state: DayUiState, onDismiss: () -> Unit,
             else -> SheetPrimary.Action("Save changes", save)
         },
     ) {
+        ExactInterval(startAt, endAt).label(zone).explanation?.let { HelperText(it) }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Box(Modifier.weight(1f)) { ActivityTimeField("Start", start, zone, compact = true, enabled = !saving, onChange = { start = it }) }
             Box(Modifier.weight(1f)) { ActivityTimeField("End", end, zone, compact = true, enabled = !saving, onChange = { end = it }) }

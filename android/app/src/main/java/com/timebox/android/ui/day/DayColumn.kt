@@ -58,6 +58,7 @@ import com.timebox.android.data.DAY_END_MINUTES
 import com.timebox.android.data.Lane
 import com.timebox.android.data.SLOT_MINUTES
 import com.timebox.android.data.TimeBlock
+import com.timebox.android.ui.durationShort
 import com.timebox.android.ui.components.Kicker
 import com.timebox.android.ui.components.LoadingState
 import com.timebox.android.ui.components.TransientFeedback
@@ -69,6 +70,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
+import java.time.ZoneId
 import java.time.LocalDate
 import kotlin.math.roundToInt
 
@@ -201,6 +203,10 @@ internal fun DayColumn(
     var swipePx by remember { mutableFloatStateOf(0f) }
     var settling by remember { mutableStateOf(false) }
     var viewportBounds by remember { mutableStateOf(Rect.Zero) }
+    var swipeHint by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(swipeHint) {
+        if (swipeHint != null) { delay(3_000); swipeHint = null }
+    }
     var placementFailure by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(placementFailure) {
         if (placementFailure != null) { delay(4_000); placementFailure = null }
@@ -266,12 +272,20 @@ internal fun DayColumn(
         val widthPx = constraints.maxWidth.toFloat()
         val thresholdPx = with(density) { DAY_SWIPE_THRESHOLD.toPx() }
 
+        fun clockHint(delta: Long): SwipeClock? {
+            val zone = latestState.day?.timezone ?: return null
+            val anchor = clockAnchor(list.columnItems(), list.readingLineY(), grid()) ?: return null
+            return swipeClock(dayColumnDate(anchor.index).plusDays(delta), anchor.minute.toInt(), ZoneId.of(zone))
+        }
+
         fun settle(dayDelta: Long?) {
             if (settling) return
             settling = true
             scope.launch {
                 val distance = dayDelta?.let {
-                    sameClockScrollDistance(list.columnItems(), list.readingLineY(), gridPx(zoom?.scale ?: 1f), it.toInt())
+                    val target = clockHint(it)
+                    swipeHint = target?.hint
+                    sameClockScrollDistance(list.columnItems(), list.readingLineY(), grid(), it.toInt(), target?.shift ?: 0)
                 }
                 coroutineScope {
                     launch { animate(swipePx, 0f, animationSpec = tween(DAY_SWIPE_SETTLE_MILLIS)) { value, _ -> swipePx = value } }
@@ -322,7 +336,30 @@ internal fun DayColumn(
                 )
             }
         }
-        held?.let { hold -> drag?.let { carried -> HeldBlockGhost(hold, carried, list, grid()) } }
+        val hint = if (!settling && swipePx != 0f) clockHint(if (swipePx < 0) 1 else -1)?.hint else swipeHint
+        hint?.let { TransientFeedback(it, Modifier.align(Alignment.BottomCenter).padding(8.dp)) }
+        held?.let { hold ->
+            val carried = drag ?: return@let
+            val day = state.page(hold.ref.date).day ?: return@let
+            val label = remember(hold, carried.landing, state.pages) {
+                carried.landing?.let { landingLabel(hold.block, day, state.loadedDays().values, hold.original, it) }
+            }
+            HeldBlockGhost(hold, carried, list, grid(), label)
+            val finger = with(density) { (pointerY - viewportBounds.top).toDp() }
+            val readout = when {
+                carried.landing == null -> NO_NEARBY_BLOCK_SPACE
+                label == null -> "Choose a valid, unambiguous time"
+                else -> listOfNotNull(label.range, durationShort(label.minutes), label.change).joinToString(" · ")
+            }
+            Text(
+                readout, style = TimeboxTheme.type.bodySmall, color = TimeboxTheme.colors.on,
+                modifier = Modifier.align(Alignment.TopCenter)
+                    .offset(y = if (finger < 96.dp) finger + 36.dp else finger - 88.dp)
+                    .padding(horizontal = 12.dp).shadow(6.dp, TimeboxShapes.cell)
+                    .background(TimeboxTheme.colors.actualSurface, TimeboxShapes.cell)
+                    .padding(horizontal = 12.dp, vertical = 8.dp).testTag("block-drag-clock"),
+            )
+        }
         placementFailure?.let { message ->
             TransientFeedback(message, Modifier.align(Alignment.BottomCenter).padding(8.dp), isError = true)
         }
@@ -402,7 +439,7 @@ private class HeldBlock(val ref: BlockRef, val block: TimeBlock, val mode: DragM
  * across a divider. An outline marks where a drop saves it when that differs from under the finger.
  */
 @Composable
-private fun HeldBlockGhost(hold: HeldBlock, drag: ColumnDrag, list: LazyListState, gridPx: Float) {
+private fun HeldBlockGhost(hold: HeldBlock, drag: ColumnDrag, list: LazyListState, gridPx: Float, label: DayClockLabel?) {
     val colors = TimeboxTheme.colors
     val density = LocalDensity.current
     val items = list.columnItems()
@@ -452,8 +489,9 @@ private fun HeldBlockGhost(hold: HeldBlock, drag: ColumnDrag, list: LazyListStat
                 startGroove = grooves,
                 endGroove = grooves,
                 selected = false,
-                durationMinutes = drag.card.minutes,
-                secondary = drag.landing?.let { columnRangeLabel(it, hold.ref.date) } ?: NO_NEARBY_BLOCK_SPACE,
+                durationMinutes = label?.minutes,
+                clockChange = label?.change,
+                secondary = label?.range,
             )
         }
     }

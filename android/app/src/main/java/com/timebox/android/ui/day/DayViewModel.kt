@@ -866,11 +866,7 @@ class DayViewModel(
                             saving = false,
                             message = e.apiError.message,
                         ).withPage(date) { page ->
-                            page.copy(day = page.day?.withBlockTimes(
-                                blockId,
-                                block.startMinute,
-                                block.endMinute,
-                            ))
+                            page.copy(day = page.day?.withCardOf(blockId, day))
                         }
                     }
                     refreshDay(date)
@@ -886,18 +882,12 @@ class DayViewModel(
      */
     private fun moveActual(block: TimeBlock, day: Day, original: ColumnSpan, span: ColumnSpan, touched: List<LocalDate>) {
         val actualBlockId = block.actualBlockId ?: return
-        val zone = runCatching { ZoneId.of(day.timezone) }.getOrDefault(ZoneId.of("UTC"))
-        val record = day.actualBlocks.firstOrNull { it.actualBlock.id == actualBlockId }?.actualBlock ?: return
-        val others = _state.value.loadedDays().values.flatMap { it.actualBlocks }.map { it.actualBlock }.filter { it.id != actualBlockId }
-        fun at(minute: Int) = runCatching { com.timebox.android.data.ReportingTime.resolve(columnDateTime(minute), zone) }.getOrNull()
-        val startAt = if (span.start == original.start) record.startAt else
-            others.mapNotNull { it.endAt }.filter { columnMinute(it, zone) == span.start }.maxOrNull() ?: at(span.start)
-        val endAt = if (span.end == original.end) record.endAt else
-            others.map { it.startAt }.filter { columnMinute(it, zone) == span.end }.minOrNull() ?: at(span.end)
-        if (startAt == null || endAt == null) {
+        val interval = actualLanding(block, day, _state.value.loadedDays().values, original, span)
+        if (interval == null) {
             _state.update { it.copy(message = "That local time does not exist or occurs twice in ${day.timezone}. Choose an unambiguous time.") }
             return
         }
+        val (startAt, endAt) = interval
         val before = touched.associateWith { _state.value.page(it).day }
         pendingActualMoves[block.id] = block to span
         _state.update { it.copy(saving = true, startInput = null, endInput = null).repaint(touched) { page, _ -> page.withCardSpan(block, span) } }
@@ -1119,7 +1109,8 @@ class DayViewModel(
     private fun Day.withBlockTimes(blockId: Int, startMinute: Int, endMinute: Int): Day = copy(
         blocks = blocks.map {
             if (it.id == blockId) {
-                it.copy(startMinute = startMinute, endMinute = endMinute)
+                it.copy(startMinute = startMinute, endMinute = endMinute, startPosition = null, endPosition = null,
+                    planStartAt = null, planEndAt = null, preciseDurationMinutes = null)
             } else {
                 it
             }

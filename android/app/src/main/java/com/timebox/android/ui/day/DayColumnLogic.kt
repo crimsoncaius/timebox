@@ -58,12 +58,12 @@ internal fun clockScrollOffset(minute: Float, headerPx: Float, gridPx: Float, an
  * How far to scroll so the reading line shows the same clock time [delta] dates away.
  * An item that is not laid out is assumed to have the current item's header.
  */
-internal fun sameClockScrollDistance(items: List<ColumnItem>, lineY: Int, gridPx: Float, delta: Int): Float? {
+internal fun sameClockScrollDistance(items: List<ColumnItem>, lineY: Int, gridPx: Float, delta: Int, shift: Int = 0): Float? {
     val current = itemAtReadingLine(items, lineY) ?: return null
     val minute = minuteAt(current, lineY.toFloat(), gridPx)
     val target = items.firstOrNull { it.index == current.index + delta }
         ?: ColumnItem(current.index + delta, current.top + delta * current.size, current.size)
-    return (target.top + clockScrollOffset(minute, target.size - gridPx, gridPx, lineY)).toFloat()
+    return (target.top + clockScrollOffset(minute + shift, target.size - gridPx, gridPx, lineY)).toFloat()
 }
 
 /** The clock time under the reading line, held while a pinch changes the grid's height. */
@@ -293,10 +293,18 @@ internal fun Day.withCardOf(id: Int, previous: Day?): Day =
 /** Minutes on a date's Planned and Actual lanes. */
 internal data class LaneTotals(val planned: Int, val actual: Int)
 
-internal fun Day.laneTotals() = LaneTotals(
-    planned = lane(Lane.Planned).sumOf { it.endMinute - it.startMinute },
-    actual = actualBlocks.sumOf { it.durationMinutes },
-)
+internal fun Day.laneTotals(): LaneTotals {
+    val zone = ZoneId.of(timezone)
+    val midnight = date.atStartOfDay(zone).toInstant()
+    val next = date.plusDays(1).atStartOfDay(zone).toInstant()
+    val planned = lane(Lane.Planned).sumOf { block ->
+        val interval = if (block.planStartAt != null && block.planEndAt != null) {
+            ExactInterval(block.planStartAt, block.planEndAt)
+        } else realSpan(block, this).gridInterval(zone)
+        Duration.between(maxOf(midnight, interval.startAt), minOf(next, interval.endAt)).toMillis().coerceAtLeast(0)
+    }
+    return LaneTotals((planned / 60_000).toInt(), actualBlocks.sumOf { it.durationMinutes })
+}
 
 private val dividerFormatter = DateTimeFormatter.ofPattern("EEEE d MMMM", Locale.ENGLISH)
 private val weekdayShortFormatter = DateTimeFormatter.ofPattern("EEE", Locale.ENGLISH)
@@ -342,7 +350,7 @@ internal fun midnightContinuation(block: TimeBlock, day: Day): MidnightContinuat
     fun label(instant: Instant?): String {
         instant ?: return "now"
         val local = instant.atZone(zone)
-        val clock = "%02d:%02d".format(local.hour, local.minute)
+        val clock = "%02d:%02d".format(local.hour, local.minute) + local.occurrenceMark()
         return if (local.toLocalDate() == day.date) clock else "${local.format(weekdayShortFormatter)} $clock"
     }
     return MidnightContinuation(fromPrevious, intoNext, "${label(start)} \u2013 ${label(end)}")
