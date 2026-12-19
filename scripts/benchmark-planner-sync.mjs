@@ -196,19 +196,18 @@ try {
   phase = 'drain'
   mode = 'healthy'
   await page.evaluate(() => window.dispatchEvent(new Event('online')))
-  if (build === 'candidate')
-    await expect
-      .poll(
-        () =>
-          page.evaluate(async () => {
-            const { plannerSync } = await import(
-              performance.getEntriesByType('resource').find((r) => r.name.includes('/battle-plan/plannerSync.ts')).name
-            )
-            return plannerSync.current().edits.length
-          }),
-        { timeout: 90000 },
-      )
-      .toBe(0)
+  await expect
+    .poll(
+      () =>
+        page.evaluate(async () => {
+          const { plannerSync } = await import(
+            performance.getEntriesByType('resource').find((r) => r.name.includes('/battle-plan/plannerSync.ts')).name
+          )
+          return plannerSync.current().edits.length
+        }),
+      { timeout: 90000 },
+    )
+    .toBe(0)
   expect((await tasks()).find((t) => t.id === id).title).toBe(title)
   if (result.interval) {
     const day = await (await context.request.get('/api/days/' + result.interval.date, { headers })).json()

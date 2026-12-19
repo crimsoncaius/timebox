@@ -1,5 +1,6 @@
 package com.timebox.android.data
 
+import android.database.DatabaseUtils
 import android.database.sqlite.SQLiteDatabase
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -22,9 +23,17 @@ internal class BattlePlanDatabase(
         val db = SQLiteDatabase.openDatabase(path.path, null, SQLiteDatabase.CREATE_IF_NECESSARY,
             { throw IllegalStateException("Battle Plan storage is damaged.") })
         try {
+            // WAL appends each commit and syncs one file instead of a rollback
+            // journal and the database. FULL still syncs the WAL on every commit,
+            // so an acknowledged local save survives power loss. Enabling WAL
+            // reconfigures the writer connection, so assert FULL afterwards.
+            db.enableWriteAheadLogging()
             db.execSQL("PRAGMA synchronous=FULL")
             db.beginTransaction()
             try {
+                // A transaction pins the writer connection, which executes every commit.
+                check(DatabaseUtils.stringForQuery(db, "PRAGMA journal_mode", null).equals("wal", ignoreCase = true) &&
+                    DatabaseUtils.longForQuery(db, "PRAGMA synchronous", null) == 2L) { "Battle Plan storage is not durable." }
                 if (db.version == 0) {
                     db.execSQL("CREATE TABLE records(name TEXT PRIMARY KEY, value BLOB NOT NULL)")
                     legacy.load()?.let {
@@ -93,11 +102,28 @@ internal class BattlePlanDatabase(
         return snapshot to queue
     }
 
-    @Synchronized fun commit(snapshot: String?, queue: String) {
+    /** Encrypts a confirmed window without holding the database or the store lock. */
+    fun prepareSnapshot(snapshot: String): PreparedSnapshot {
+        var ciphertext: ByteArray? = null
+        encrypted(object : AccountFile {
+            override fun read(): ByteArray? = error("Write only")
+            override fun write(value: ByteArray) { ciphertext = value }
+            override fun clear() = error("Write only")
+        }, "snapshot").save(snapshot)
+        return PreparedSnapshot(checkNotNull(ciphertext))
+    }
+
+    class PreparedSnapshot internal constructor(internal val ciphertext: ByteArray)
+
+    @Synchronized fun commit(snapshot: String?, queue: String) = commit(snapshot, null, queue)
+
+    @Synchronized fun commit(snapshot: String?, prepared: PreparedSnapshot?, queue: String) {
         val db = open()
         db.beginTransaction()
         try {
-            if (snapshot != null) record(db, "snapshot").save(snapshot)
+            if (prepared != null) {
+                db.execSQL("INSERT OR REPLACE INTO records VALUES (?,?)", arrayOf("snapshot", prepared.ciphertext))
+            } else if (snapshot != null) record(db, "snapshot").save(snapshot)
             record(db, "queue").save(queue)
             db.setTransactionSuccessful()
         } finally {

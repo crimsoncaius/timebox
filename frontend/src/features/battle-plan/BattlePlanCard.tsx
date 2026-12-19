@@ -1,5 +1,5 @@
 import { SubtaskTitle } from './SubtaskTitle'
-import { useCallback, useRef, useState } from 'react'
+import { memo, useCallback, useRef, useState } from 'react'
 import { OptimisticSortingPlugin } from '@dnd-kit/dom/sortable'
 import { KeyboardSensor, PointerSensor } from '@dnd-kit/react'
 import { useSortable } from '@dnd-kit/react/sortable'
@@ -34,7 +34,7 @@ type CardProps = {
   column: TaskStatus
   timezone: string
   serverNowIso: string
-  onOpen: (id?: number) => void
+  onOpen: (id: number) => void
   onRenameSubtask: (id: number, title: string) => Promise<void>
   onAddSubtask: (parentId: number, title: string) => Promise<void>
   onSetSubtaskChecked: (id: number, checked: boolean) => Promise<void>
@@ -46,7 +46,9 @@ type CardProps = {
 const pendingCards = new WeakMap<Element, () => void>()
 let cardObserver: IntersectionObserver | undefined
 
-export function BattlePlanCard(props: CardProps) {
+// Memoized so a local edit re-renders only the changed rows. Props must stay
+// referentially stable: the page passes stable callbacks and a day-stable clock.
+export const BattlePlanCard = memo(function BattlePlanCard(props: CardProps) {
   const { task, index, readinessPending, view, onOpen } = props
   const [loaded, setLoaded] = useState(() => index < 24 || typeof IntersectionObserver === 'undefined')
   const transferFocus = useRef(false)
@@ -78,13 +80,13 @@ export function BattlePlanCard(props: CardProps) {
         transferFocus.current = true
         setLoaded(true)
       }}
-      onClick={() => onOpen()}
+      onClick={() => onOpen(task.id)}
       className={view === 'list' ? 'min-h-10 px-2' : 'min-h-[82px] px-2.5 pt-2'}
     >
       <h3 className="line-clamp-2 text-sm font-medium">{task.title}</h3>
     </article>
   )
-}
+})
 
 function SortableCard({
   transferFocus,
@@ -176,11 +178,11 @@ function SortableCard({
       data-dragging={isDragging ? 'true' : undefined}
       tabIndex={0}
       aria-label={cardLabel(task)}
-      onClick={() => onOpen()}
+      onClick={() => onOpen(task.id)}
       onKeyDown={(event) => {
         if (event.currentTarget !== event.target || event.key !== 'Enter') return
         event.preventDefault()
-        onOpen()
+        onOpen(task.id)
       }}
       className={[
         `group min-w-0 transition-opacity focus-visible:outline-2 focus-visible:outline-accent ${isCompleted ? 'cursor-pointer' : 'cursor-grab active:cursor-grabbing'}`,
