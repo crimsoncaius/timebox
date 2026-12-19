@@ -18,7 +18,10 @@ installed API level. Compare the number after `API_` in the name. For example,
 
 ## Steps
 
-1. Choose the [Android build](../../android/README.md#local-accounts-without-google-353).
+1. For an explicitly assigned daily phone update, use the
+   [production release and in-place update checks](apk-distribution.md)
+   instead of the development build and install commands below.
+   Choose the [Android build](../../android/README.md#local-accounts-without-google-353).
    Default to Timebox Dev with synthetic data. Check server ownership before a
    restart, which discards all Dev sessions and data. Use Timebox Review for
    OAuth and callbacks, or ordinary debug for single-user behavior.

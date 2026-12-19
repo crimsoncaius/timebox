@@ -49,6 +49,10 @@ On macOS or Linux, set `JAVA_HOME` to JDK 17+ and run `./gradlew assembleDebug` 
 
 ## Configured account builds (#343, #350, #353, #354, #358)
 
+For the daily app, follow [APK distribution](../docs/agents/apk-distribution.md)
+to build and sign the production account release. The debug examples below
+cannot update an installed production release.
+
 To build against an isolated HTTPS deployment, supply all four `account` properties.
 From `android/` with JDK 17, replace these non-working example values with the
 staging API origin (including the final slash), 20-character Supabase project ref,
