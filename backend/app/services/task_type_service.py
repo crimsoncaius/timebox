@@ -100,9 +100,10 @@ def create_task_type(db: Session, body: TaskTypeCreate, *, commit: bool = True) 
         db.add(row)
         db.flush()
         existing_by_name[prefix] = row
-    db.commit() if commit else db.flush()
     leaf = existing_by_name[path]
-    db.refresh(leaf)
+    if commit:
+        db.commit()
+        db.refresh(leaf)
     return leaf
 
 

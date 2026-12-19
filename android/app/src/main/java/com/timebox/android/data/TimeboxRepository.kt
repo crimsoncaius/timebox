@@ -220,8 +220,8 @@ class TimeboxRepository private constructor(
 
     internal suspend fun taskTypeUsage(): Result<List<TaskType>> = call { api().listTaskTypes().map { it.toModel() } }
 
-    suspend fun recommendTaskType(name: String, pickerQuery: String = "", linkedTaskName: String = ""): com.timebox.android.data.remote.TaskTypeRecommendationDto =
-        withContext(ioDispatcher) { api().recommendTaskType(com.timebox.android.data.remote.TaskTypeRecommendationRequest(name, pickerQuery, linkedTaskName)) }
+    suspend fun recommendTaskType(name: String, pickerQuery: String = "", linkedTaskName: String = "", automatic: Boolean = false): com.timebox.android.data.remote.TaskTypeRecommendationDto =
+        withContext(ioDispatcher) { api().recommendTaskType(com.timebox.android.data.remote.TaskTypeRecommendationRequest(automatic, name, pickerQuery, linkedTaskName)) }
 
     suspend fun createTaskType(name: String): Result<TaskType> =
         battlePlanSync?.changeType(name) ?: call { api().createTaskType(TaskTypeCreateDto(name)).toModel() }
@@ -255,8 +255,10 @@ class TimeboxRepository private constructor(
         note: String?,
         taskId: Int? = null,
         name: String? = null,
+        taskTypePath: String? = null,
     ): Result<Day> = call {
         val body = TimeBlockCreateDto(
+            taskTypePath = taskTypePath,
             lane = lane.wire,
             taskTypeId = taskTypeId,
             taskId = taskId,
@@ -506,7 +508,8 @@ class TimeboxRepository private constructor(
             RecurringTemplateCreateDto(
                 title = request.title,
                 description = request.description,
-                taskTypeId = request.taskTypeId,
+                taskTypeId = taskTypeSelection(request.taskTypeId, request.typeCleared),
+                taskTypePath = request.pendingTypePath,
                 urgency = request.urgency?.wire,
                 importance = request.importance?.wire,
                 mode = rule.mode.wire,
@@ -832,6 +835,12 @@ private fun RecurrenceRule.toDto() = RecurrenceRuleDto(
     cycleLimit = cycleLimit,
 )
 
+internal fun taskTypeSelection(id: Int?, cleared: Boolean) = when {
+    id != null -> kotlinx.serialization.json.JsonPrimitive(id)
+    cleared -> kotlinx.serialization.json.JsonNull
+    else -> null
+}
+
 internal fun BattleTaskCreate.toDto() = BattleTaskCreateDto(
     title = title,
     description = description,
@@ -839,7 +848,8 @@ internal fun BattleTaskCreate.toDto() = BattleTaskCreateDto(
     status = status.wire,
     projectId = projectId,
     parentId = parentId,
-    taskTypeId = taskTypeId,
+    taskTypeId = taskTypeSelection(taskTypeId, typeCleared),
+    taskTypePath = pendingTypePath,
     urgency = urgency?.wire,
     importance = importance?.wire,
     deadlineDate = deadlineDate?.toString(),

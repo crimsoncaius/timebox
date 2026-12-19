@@ -77,6 +77,7 @@ class Project(Base):
     )
 class RecurringTemplate(Base):
     __tablename__ = "recurring_templates"
+    inference_token: Mapped[str | None] = mapped_column(Text)
 
     preplanning_mode: Mapped[str] = mapped_column(Text, nullable=False, default="none", server_default="none")
 
@@ -273,6 +274,7 @@ class RecurringPlannedBlockRealization(Base):
 
 class Task(Base):
     __tablename__ = "tasks"
+    inference_token: Mapped[str | None] = mapped_column(Text)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     parent_id: Mapped[int | None] = mapped_column(

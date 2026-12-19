@@ -202,6 +202,7 @@ def start_actual_block(
 ) -> ActualBlockRead:
     """Atomically create the sole active Actual Block."""
 
+    from app.services.task_type_inference import preview_id
     authoritative_now = as_utc(captured_at)
     started_at = as_utc(body.start_at) if body.start_at is not None else authoritative_now
     if started_at > authoritative_now:
@@ -209,7 +210,7 @@ def start_actual_block(
 
     task_type_id, task_id, planned_name = resolve_origin_item(
         db,
-        task_type_id=body.task_type_id,
+        task_type_id=preview_id(db, body),
         task_id=body.task_id,
         planned_block_id=body.planned_block_id,
         retrospective_end=None,
@@ -319,11 +320,12 @@ def create_actual_block(
 ) -> ActualBlockRead:
     """Create a finished retrospective Actual Block in one transaction."""
 
+    from app.services.task_type_inference import preview_id
     _validate_retrospective_time(body.start_at, body.end_at, captured_at)
 
     task_type_id, task_id, planned_name = resolve_origin_item(
         db,
-        task_type_id=body.task_type_id,
+        task_type_id=preview_id(db, body),
         task_id=body.task_id,
         planned_block_id=body.planned_block_id,
         retrospective_end=body.end_at,

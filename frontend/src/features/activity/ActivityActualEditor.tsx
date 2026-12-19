@@ -32,7 +32,8 @@ export function ActivityActualEditor({ actual, draft, day, taskTypes, onSave, on
   const [end, setEnd] = useState(() => initialTime(actual?.end_at ?? draft?.end_at, draft?.end_minute))
   const [name, setName] = useState(actual?.name ?? draft?.name ?? '')
   const [note, setNote] = useState(actual?.note ?? draft?.note ?? '')
-  const [type, setType] = useState(actual?.task_type_id ?? draft?.task_type_id ?? taskTypes.find(t => t.name === 'unspecified')?.id ?? 0)
+  const [pendingPath, setPendingPath] = useState<string>()
+  const [type, setType] = useState(actual?.task_type_id ?? draft?.task_type_id ?? 0)
   const [dirty, setDirty] = useState(false), [saving, setSaving] = useState(false), [error, setError] = useState<string | null>(null)
   useEffect(() => onDirtyChange?.(dirty), [dirty, onDirtyChange])
   useEffect(() => { onBusyChange?.(saving) }, [saving, onBusyChange])
@@ -47,7 +48,7 @@ export function ActivityActualEditor({ actual, draft, day, taskTypes, onSave, on
     try {
       const patch = {
         start_at: resolveActivityTime(start, zone),
-        task_type_id: type || undefined,
+        task_type_id: pendingPath ? undefined : type || undefined, task_type_path: pendingPath,
         name: name.trim() || null,
         note: running && note.trim() ? note : note.trim() || null,
       }
@@ -73,15 +74,15 @@ export function ActivityActualEditor({ actual, draft, day, taskTypes, onSave, on
     <fieldset disabled={saving || readOnly} className="space-y-4">
       <ActivityTimeField label="Start" value={start} onChange={value => { setStart(value); setDirty(true) }} timezone={zone} />
       {!running && <ActivityTimeField label="End" value={end} onChange={value => { setEnd(value); setDirty(true) }} timezone={zone} />}
+      <label className="block">Block Name (optional)<input className="mt-1 block w-full rounded-lg border border-outline-variant bg-surface-container-lowest p-2 dark:border-dark-outline-variant dark:bg-dark-surface" maxLength={500} value={name} onChange={e => { setName(e.target.value); setDirty(true) }} /></label>
       <TaskTypePathCombobox
-        key={actual?.id ?? "new"} recommendationName={name} recommendationLinkedTaskName={actual?.task?.title} recommendationEnabled={!saving && !actual?.planned_block_id}
+        key={actual?.id ?? "new"} pendingPath={pendingPath} onPendingPath={actual ? undefined : setPendingPath} automatic={!actual && !draft?.task_id} recommendationName={name} recommendationLinkedTaskName={actual?.task?.title} recommendationEnabled={!saving && !actual?.planned_block_id}
         label="Task Type"
         taskTypes={taskTypes}
         valueTaskTypeId={type || null}
         onSelectTaskTypeId={(id) => { setType(id ?? 0); setDirty(true) }}
         onCreateTaskTypePath={onCreateTaskTypePath}
       />
-      <label className="block">Block Name (optional)<input className="mt-1 block w-full rounded-lg border border-outline-variant bg-surface-container-lowest p-2 dark:border-dark-outline-variant dark:bg-dark-surface" maxLength={500} value={name} onChange={e => { setName(e.target.value); setDirty(true) }} /></label>
       <label className="block">{running ? 'Supporting Note' : 'Note'}<textarea className="mt-1 block w-full rounded-lg border border-outline-variant bg-surface-container-lowest p-2 dark:border-dark-outline-variant dark:bg-dark-surface" value={note} onChange={e => { setNote(e.target.value); setDirty(true) }} /></label>
       {actual?.task ? <p>Task: {actual.task.title}</p> : null}
     </fieldset>

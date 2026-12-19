@@ -51,6 +51,7 @@ data class Draft(
     val endMinute: Int,
     val taskId: Int? = null,
     val taskTypeId: Int? = null,
+    val pendingTypePath: String? = null,
 )
 
 data class DayPageState(
@@ -602,7 +603,7 @@ class DayViewModel(
         val draft = current.draft
         if (draft != null) {
             // A new block waits for Create block, like every other sheet's Save.
-            _state.update { it.copy(draft = draft.copy(taskTypeId = taskType.id)) }
+            _state.update { it.copy(draft = draft.copy(taskTypeId = taskType.id, pendingTypePath = null)) }
             return
         }
         val selected = current.selectedBlock ?: return
@@ -629,6 +630,10 @@ class DayViewModel(
      * list is re-read rather than having the new leaf appended to it on its own.
      */
     fun createTaskTypeAndChoose(path: String) {
+        if (_state.value.draft?.lane == Lane.Planned) {
+            _state.update { it.copy(draft = it.draft?.copy(taskTypeId = null, pendingTypePath = path)) }
+            return
+        }
         _state.update { it.copy(saving = true) }
         launchScope.launch {
             repository.createTaskType(path).fold(
@@ -654,6 +659,7 @@ class DayViewModel(
         taskId: Int?,
     ) {
         val date = _state.value.date
+        val pendingPath = _state.value.draft?.pendingTypePath
         val timezone = _state.value.day?.timezone ?: "UTC"
         _state.update { it.copy(saving = true) }
         launchScope.launch {
@@ -679,7 +685,7 @@ class DayViewModel(
                 }
             } else {
                 repository.createBlock(
-                    date, lane, taskTypeId, start, end, note.ifBlank { null }, taskId,
+                    date, lane, taskTypeId, start, end, note.ifBlank { null }, taskId, taskTypePath = pendingPath,
                     name = name.trim().ifBlank { null },
                 )
             }

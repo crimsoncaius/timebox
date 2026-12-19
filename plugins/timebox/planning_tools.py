@@ -48,7 +48,7 @@ def register(server, request, day_details, resolve_days):
         if "day" in body:
             del body["day"]
             body["date"] = new_day.isoformat() if new_day is not None else None
-        for key in ("start_minute", "end_minute", "task_type_id"):
+        for key in ("start_minute", "end_minute"):
             if key in body and body[key] is None:
                 raise ValueError(f"Supply a value for {key} or omit it.")
         await check_planned(original_day, block_id)

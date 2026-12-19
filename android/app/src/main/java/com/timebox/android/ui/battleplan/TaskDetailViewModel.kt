@@ -61,6 +61,8 @@ data class TaskDetailDraft(
     val reminderDate: String,
     val reminderTime: String,
     val readyToPlan: Boolean,
+    val typeCleared: Boolean = false,
+    val pendingTypePath: String? = null,
 ) : java.io.Serializable
 
 data class TaskDetailRecoveryConflict(

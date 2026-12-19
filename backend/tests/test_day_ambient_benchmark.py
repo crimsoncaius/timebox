@@ -6,7 +6,7 @@ from uuid import uuid4
 import httpx
 import pytest
 
-from app.services import assistant_change_tools, history_tracking, task_type_recommendation
+from app.services import history_tracking, task_type_recommendation
 from app.services.assistant_plan_changes import CreatePlannedBlock
 from scripts import day_ambient
 from scripts.assistant_baseline import requests
@@ -165,30 +165,18 @@ def test_dp8_never_confirms_a_guessed_or_wrong_occurrence(monkeypatch, wrong_rea
 
 
 @pytest.mark.parametrize("override", [{"task_type_id": None}, {"task_type_id": 3}, {"task_id": 1}])
-def test_day_preserves_explicit_or_linked_type(override, monkeypatch):
+def test_day_preserves_explicit_or_linked_type(override):
     fields = dict(CASES["DP12"][1].args["change"], name="Reading")
     del fields["task_type_id"]
     change = CreatePlannedBlock.model_validate(fields | override)
-    monkeypatch.setattr(assistant_change_tools, "get_engine", lambda: pytest.fail("unexpected lookup"))
-    assert assistant_change_tools.resolve_block_type(change) == (change, False)
+    assert override.items() <= change.model_dump(exclude_unset=True).items()
 
 
-def test_day_resolves_omitted_type_before_confirmation(monkeypatch):
-    initial, turn = CASES["DP12"]
-    change = dict(turn.args["change"], name="Reading")
-    monkeypatch.setitem(CASES, "DP12", (initial, replace(turn, args={"change": change})))
-
-    def name_only(steps):
-        fields = change.copy()
-        del fields["task_type_id"]
-        steps[1] = dict(tool=turn.tool, args={"change": fields})
-        return FixtureModel(steps=steps)
-
-    monkeypatch.setattr(day_ambient, "FixtureModel", name_only)
-    report = day_ambient.run("DP12")
-    result = report["turns"][0]
-    assert report["status"] == "pass", result
-    assert result["confirmed"] and result["before"] == result["before_confirmation"]
+def test_day_preserves_omission_for_after_confirmation():
+    fields = dict(CASES["DP12"][1].args["change"], name="Reading")
+    del fields["task_type_id"]
+    change = CreatePlannedBlock.model_validate(fields)
+    assert "task_type_id" not in change.model_dump(exclude_unset=True)
 
 
 def test_wrong_slot_never_confirmed(monkeypatch):

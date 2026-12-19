@@ -1,0 +1,126 @@
+{
+  "version": 1,
+  "reviews": [
+    4,
+    8,
+    12
+  ],
+  "histories": [
+    {
+      "id": "engineering",
+      "initial": [],
+      "split_week": 4,
+      "series": [
+        {"task":"Implement API endpoints","root":"development","first":1,"last":6,"minutes":75,"child":"coding"},
+        {"task":"Review pull requests","root":"development","first":1,"last":6,"minutes":45,"child":"review"},
+        {"task":"Team standup meeting","root":"meetings","first":7,"last":7,"minutes":15,"aliases":["meeting","work meetings"]},
+        {"task":"Write release notes","root":"writing","first":8,"last":8,"minutes":45},
+        {"task":"Answer client emails","root":"communication","first":9,"last":9,"minutes":25,"aliases":["email","correspondence","email management","communications"]},
+        {"task":"Implement a new API endpoint","root":"development","first":10,"last":10,"minutes":60,"child":"coding"},
+        {"task":"Review a teammate's patch","root":"development","first":11,"last":11,"minutes":45,"child":"review"},
+        {"task":"Team standup meeting","root":"meetings","first":12,"last":12,"minutes":15,"aliases":["meeting","work meetings"]}
+      ]
+    },
+    {
+      "id": "multilingual",
+      "initial": [],
+      "split_week": null,
+      "series": [
+        {"task":"Nadar en la piscina","root":"exercise","first":1,"last":1,"minutes":45},
+        {"task":"晚餐","root":"meals","first":2,"last":2,"minutes":45},
+        {"task":"Préparer le déjeuner","root":"cooking","first":3,"last":3,"minutes":45},
+        {"task":"Leer una novela","root":"reading","first":4,"last":4,"minutes":45},
+        {"task":"洗衣服","root":"chores","first":5,"last":5,"minutes":45},
+        {"task":"Mit dem Zug zur Arbeit fahren","root":"travel","first":6,"last":6,"minutes":45,"aliases":["commuting","transportation"]},
+        {"task":"買菜","root":"groceries","first":7,"last":7,"minutes":45},
+        {"task":"午睡","root":"sleep","first":8,"last":8,"minutes":45},
+        {"task":"Écrire un article sur le sport","root":"writing","first":9,"last":9,"minutes":45},
+        {"task":"Salir a correr","root":"exercise","first":10,"last":10,"minutes":45},
+        {"task":"Faire la vaisselle","root":"chores","first":11,"last":11,"minutes":45},
+        {"task":"Cenar con amigos","root":"meals","first":12,"last":12,"minutes":45}
+      ]
+    },
+    {
+      "id": "boundaries",
+      "initial": [],
+      "split_week": null,
+      "series": [
+        {"task":"Cycle to the office","root":"travel","first":1,"last":1,"minutes":45,"aliases":["commuting","transportation"]},
+        {"task":"Watch a basketball game on TV","root":"entertainment","first":2,"last":2,"minutes":45,"aliases":["leisure"]},
+        {"task":"Play basketball","root":"exercise","first":3,"last":3,"minutes":45},
+        {"task":"Attend a cooking class","root":"study","first":4,"last":4,"minutes":45},
+        {"task":"Read a cookbook","root":"reading","first":5,"last":5,"minutes":45},
+        {"task":"Make dinner for friends","root":"cooking","first":6,"last":6,"minutes":45},
+        {"task":"Have dinner with friends","root":"meals","first":7,"last":7,"minutes":45},
+        {"task":"Clean up after dinner","root":"chores","first":8,"last":8,"minutes":45},
+        {"task":"Write about weightlifting","root":"writing","first":9,"last":9,"minutes":45},
+        {"task":"Follow up with Alex","root":null,"first":10,"last":10,"minutes":45},
+        {"task":"Friday afternoon","root":null,"first":11,"last":11,"minutes":45},
+        {"task":"","root":null,"first":12,"last":12,"minutes":45}
+      ]
+    },
+    {
+      "id": "vocabulary",
+      "initial": [
+        "fitness",
+        "meals",
+        "deep work"
+      ],
+      "split_week": null,
+      "series": [
+        {"task":"Go swimming","root":"fitness","first":1,"last":1,"minutes":45},
+        {"task":"Dinner at home","root":"meals","first":2,"last":2,"minutes":45},
+        {"task":"Draft research paper","root":"deep work","first":3,"last":3,"minutes":45,"lock":"deep work"},
+        {"task":"Lunch","root":"meals","first":4,"last":4,"minutes":45},
+        {"task":"Lift weights","root":"fitness","first":5,"last":5,"minutes":45},
+        {"task":"Draft research paper","root":"deep work","first":6,"last":6,"minutes":45},
+        {"task":"Catch up","root":null,"first":7,"last":7,"minutes":45,"lock":null},
+        {"task":"Morning jog","root":"fitness","first":8,"last":8,"minutes":45},
+        {"task":"Breakfast","root":"meals","first":9,"last":9,"minutes":45},
+        {"task":"Catch up","root":null,"first":10,"last":10,"minutes":45},
+        {"task":"Draft research paper","root":"deep work","first":11,"last":11,"minutes":45},
+        {"task":"Gym workout","root":"fitness","first":12,"last":12,"minutes":45}
+      ]
+    },
+    {
+      "id": "paraphrases",
+      "initial": [
+        "exercise"
+      ],
+      "split_week": 8,
+      "series": [
+        {"task":"Run 3 km","root":"exercise","first":1,"last":1,"minutes":45,"child":"running"},
+        {"task":"Swim 11 laps","root":"exercise","first":2,"last":2,"minutes":45,"child":"swimming"},
+        {"task":"Run 5 km","root":"exercise","first":3,"last":3,"minutes":45,"child":"running"},
+        {"task":"Swim 13 laps","root":"exercise","first":4,"last":4,"minutes":45,"child":"swimming"},
+        {"task":"Run 7 km","root":"exercise","first":5,"last":5,"minutes":45,"child":"running"},
+        {"task":"Swim 15 laps","root":"exercise","first":6,"last":6,"minutes":45,"child":"swimming"},
+        {"task":"Run 9 km","root":"exercise","first":7,"last":7,"minutes":45,"child":"running"},
+        {"task":"Swim 17 laps","root":"exercise","first":8,"last":8,"minutes":45,"child":"swimming"},
+        {"task":"Run 11 km","root":"exercise","first":9,"last":9,"minutes":45,"child":"running"},
+        {"task":"Swim 19 laps","root":"exercise","first":10,"last":10,"minutes":45,"child":"swimming"},
+        {"task":"Run 13 km","root":"exercise","first":11,"last":11,"minutes":45,"child":"running"},
+        {"task":"Swim 21 laps","root":"exercise","first":12,"last":12,"minutes":45,"child":"swimming"}
+      ]
+    },
+    {
+      "id": "mixed",
+      "initial": [],
+      "split_week": null,
+      "series": [
+        {"task":"Design a brand logo","root":"design","first":1,"last":1,"minutes":45,"aliases":["graphic design","visual design"]},
+        {"task":"Invoice a client","root":"administration","first":2,"last":2,"minutes":45,"aliases":["admin","finance","business administration"]},
+        {"task":"Take the dog to the vet","root":"caregiving","first":3,"last":3,"minutes":45,"aliases":["pet care"]},
+        {"task":"Book a dentist appointment","root":"planning","first":4,"last":4,"minutes":45,"aliases":["scheduling","administration"]},
+        {"task":"Dentist checkup","root":"healthcare","first":5,"last":5,"minutes":45,"aliases":["health care","medical care"]},
+        {"task":"Call my sister","root":"socialising","first":6,"last":6,"minutes":45,"aliases":["socializing","social"]},
+        {"task":"Meditate for ten minutes","root":"rest","first":7,"last":7,"minutes":45,"aliases":["meditation","mindfulness"]},
+        {"task":"Design packaging for client","root":"design","first":8,"last":8,"minutes":45,"aliases":["graphic design","visual design"]},
+        {"task":"Prepare breakfast","root":"cooking","first":9,"last":9,"minutes":45},
+        {"task":"Eat breakfast","root":"meals","first":10,"last":10,"minutes":45},
+        {"task":"Check in","root":null,"first":11,"last":11,"minutes":45},
+        {"task":"Pay rent","root":"administration","first":12,"last":12,"minutes":45,"aliases":["admin","finance","personal finance"]}
+      ]
+    }
+  ]
+}

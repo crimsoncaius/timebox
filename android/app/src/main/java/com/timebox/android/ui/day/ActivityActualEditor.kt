@@ -60,7 +60,8 @@ fun ActivityActualEditor(state: DayUiState, onDismiss: () -> Unit,
         ?: ActivityTimeValue(state.date.atStartOfDay().plusMinutes(state.sheetEnd.toLong()).toString())
     var start by remember { mutableStateOf(initialStart) }; var end by remember { mutableStateOf(initialEnd) }
     var name by remember { mutableStateOf(actual?.name.orEmpty()) }; var note by remember { mutableStateOf(actual?.note.orEmpty()) }
-    var type by remember { mutableStateOf(actual?.taskTypeId ?: state.draft?.taskTypeId ?: snapshot.snapshot?.taskTypes?.find { it.name == "unspecified" }?.id) }
+    var pendingPath by remember { mutableStateOf<String?>(null) }
+    var type by remember { mutableStateOf(actual?.taskTypeId ?: state.draft?.taskTypeId) }
     var saving by remember { mutableStateOf(false) }; var error by remember { mutableStateOf<String?>(null) }
     var deleting by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -100,7 +101,7 @@ fun ActivityActualEditor(state: DayUiState, onDismiss: () -> Unit,
                     repository.correct(if (actual == null) ActivityKind.Add else ActivityKind.Edit,
                         actual?.id, a.toString(), b.toString(), type, name.trim().ifBlank { null },
                         note.ifBlank { null }, taskId = actual?.taskId ?: state.draft?.taskId,
-                        clearName = name.isBlank(), clearNote = note.isBlank())
+                        clearName = name.isBlank(), clearNote = note.isBlank(), taskTypePath = pendingPath)
                 }
                 if (saved) onDismiss() else error = repository.state.value.error
             } catch (cause: kotlinx.coroutines.CancellationException) {
@@ -118,8 +119,8 @@ fun ActivityActualEditor(state: DayUiState, onDismiss: () -> Unit,
             query = typeQuery, name = name, note = note, saving = saving, error = error,
             onStart = { start = it }, onEnd = { end = it },
             onQuery = { if (!saving) typeQuery = it },
-            onChooseType = { if (!saving) { type = it.id; typeQuery = it.name } },
-            onCreateType = createType, onName = { name = it.take(500) }, onNote = { note = it },
+            onChooseType = { if (!saving) { pendingPath = null; type = it.id; typeQuery = it.name } },
+            pendingPath = pendingPath, onCreateType = { pendingPath = it; type = null; typeQuery = it }, onName = { name = it.take(500) }, onNote = { note = it },
             onSave = save, onDismiss = onDismiss,
         )
         return

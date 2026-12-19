@@ -14,9 +14,24 @@ from app.schemas.task_type import (
     TaskTypePatch,
     TaskTypeRead,
 )
-from app.services import battle_plan_service, task_type_merge, task_type_service
+from app.services import battle_plan_service, task_type_inference, task_type_merge, task_type_service
 
 router = APIRouter(prefix="/task-types", tags=["task-types"])
+
+
+@router.get("/clarifications")
+def clarifications(db: Session = Depends(get_db)):
+    return {"questions": task_type_inference.questions(db)}
+
+
+@router.put("/clarifications")
+def answer_clarification(body: task_type_inference.Answer, db: Session = Depends(get_db)):
+    try:
+        title, _ = task_type_inference.answer_question(db, body, apply=True)
+        db.commit()
+        return {"saved": title}
+    except ValueError as error:
+        raise HTTPException(409, str(error)) from error
 
 
 @router.get("", response_model=list[TaskTypeListItem])

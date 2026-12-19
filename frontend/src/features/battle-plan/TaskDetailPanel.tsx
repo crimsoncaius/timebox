@@ -202,7 +202,7 @@ export function TaskDetailPanel({
         description: draft.description,
         ...(draft.status !== taskColumn(task) && draft.status !== 'completed' ? taskColumnChange(draft.status) : {}),
         project_id: draft.locationId ? Number(draft.locationId) : null,
-        task_type_id: draft.taskTypeId ? Number(draft.taskTypeId) : null,
+        ...(draft.taskTypeId === initialDraft.taskTypeId ? {} : { task_type_id: draft.taskTypeId ? Number(draft.taskTypeId) : null }),
         urgency: draft.urgency,
         importance: draft.importance,
         ...(draft.deadline === initialDraft.deadline ? { deadline_date: task.deadline_date, deadline_at: task.deadline_at }
@@ -212,7 +212,7 @@ export function TaskDetailPanel({
       }
       if (onRename) {
         for (const key of Object.keys(changes) as (keyof BattleTaskWrite)[])
-          if (changes[key] === original[key]) delete changes[key]
+          if (key !== 'task_type_path' && changes[key] === original[key]) delete changes[key]
         if (draft.status === initialDraft.status) { delete changes.status; delete changes.is_blocked }
       }
       await onPatch(task.id,changes)

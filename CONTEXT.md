@@ -40,6 +40,9 @@ _Avoid_: Task, tag, Block Name
 The absence of a Task Type on a Battle Plan Task or Recurring Task Series. It is not the `unspecified` Task Type.
 _Avoid_: unspecified, empty type
 
+**Inferred Task Type**:
+An editable default based on a new activity's name. It can be an existing Task Type or a proposed new path. Saving applies the default unless the user chose another type or explicitly cleared the field. Previewing a path never creates it.
+
 **Task Type Recommendation**:
 An optional proposed existing Task Type based on a Battle Plan Task, Session Task, or Recurring Task Series name, a Block Name, or text entered into a Task Type picker. It requires explicit acceptance and is distinct from a match against a Task Type Path.
 _Avoid_: Automatic classification, new category
@@ -77,7 +80,7 @@ The legacy execution surface that combines plan-following time recording with an
 _Avoid_: Task detail, Task status, timer mode
 
 **Activity Tracking**:
-Continuous recording of time in Actual Blocks while enabled, independently of Focus Mode or a Planned Block. Starting takes its Task Type from the Planned Block covering the current instant, or otherwise from an explicit choice; it never defaults to `unspecified`. Starting or switching may take effect from an earlier instant, replacing recorded time from that instant onward. Switching activities continues the record; stopping tracking leaves subsequent time unrecorded. A Current Activity that already has the covering Planned Block's Task Type and Task can count toward that Planned Block without switching, remaining one continuous Actual Block.
+Continuous recording of time in Actual Blocks while enabled, independently of Focus Mode or a Planned Block. Starting can adopt a covering Planned Block or use an explicit selection. Named standalone agent captures can start under `unspecified` while Timebox classifies them after saving. Starting or switching may take effect from an earlier instant, replacing recorded time from that instant onward. Switching activities continues the record; stopping tracking leaves subsequent time unrecorded. A Current Activity that already has the covering Planned Block's Task Type and Task can count toward that Planned Block without switching, remaining one continuous Actual Block.
 _Avoid_: Work Mode, Focus session
 
 **Offline**:

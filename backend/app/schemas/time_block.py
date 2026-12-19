@@ -95,6 +95,7 @@ class ActualBlockRead(BaseModel):
 
 class ActualBlockStart(BaseModel):
     task_type_id: int | None = None
+    task_type_path: str | None = None
     task_id: int | None = None
     name: str | None = Field(None, max_length=500)
     note: str | None = None
@@ -174,6 +175,7 @@ class ActualBlockDayRead(BaseModel):
 class PlannedBlockCreate(BaseModel):
     lane: Literal[BlockLane.planned] = BlockLane.planned
     task_type_id: int | None = None
+    task_type_path: str | None = None
     task_id: int | None = None
     name: str | None = Field(None, max_length=500)
     note: str | None = None

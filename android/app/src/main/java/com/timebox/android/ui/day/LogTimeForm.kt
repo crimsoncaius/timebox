@@ -30,6 +30,7 @@ internal fun LogTimeForm(
     onStart: (ActivityTimeValue) -> Unit, onEnd: (ActivityTimeValue) -> Unit,
     onQuery: (String) -> Unit, onChooseType: (TaskType) -> Unit, onCreateType: (String) -> Unit,
     onName: (String) -> Unit, onNote: (String) -> Unit, onSave: () -> Unit, onDismiss: () -> Unit,
+    pendingPath: String? = null,
 ) {
     val colors = TimeboxTheme.colors
     val range = runCatching {
@@ -60,7 +61,7 @@ internal fun LogTimeForm(
         range.exceptionOrNull()?.let { SheetHelp(it.message ?: "Choose a valid time range.", color = colors.error) }
         SheetTextField(name, onName, "Name", optional = true, placeholder = "Add a name", enabled = !saving, fieldModifier = Modifier.testTag("log-name-input"))
         SheetField("Task type") {
-            TaskTypePicker(taskTypes, query, onQuery, selectedTypeId, onChooseType, onCreateType, recommendationName = name, recommendationEnabled = !saving)
+            TaskTypePicker(taskTypes, query, onQuery, selectedTypeId, onChooseType, onCreateType, pendingPath = pendingPath, automatic = true, recommendationName = name, recommendationEnabled = !saving)
         }
         SheetTextField(note, onNote, "Note", optional = true, placeholder = "Add a note", enabled = !saving, singleLine = false, minLines = 2)
         ContextualHelp("Recording time", "Records past time. Recording time does not change Task Completion.")

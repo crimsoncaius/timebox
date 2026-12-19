@@ -50,6 +50,8 @@ data class RecurringEditorUiState(
     val title: String = "",
     val description: String = "",
     val taskTypeId: Int? = null,
+    val typeCleared: Boolean = false,
+    val pendingTypePath: String? = null,
     val urgency: PriorityLevel? = null,
     val importance: PriorityLevel? = null,
     val mode: RecurrenceMode = RecurrenceMode.Scheduled,
@@ -276,7 +278,7 @@ class RecurringEditorViewModel(private val repository: TimeboxRepository, privat
                     RecurringTemplateCreate(
                         title = current.title.trim(),
                         description = current.description.trim(),
-                        taskTypeId = current.taskTypeId,
+                        taskTypeId = current.taskTypeId, typeCleared = current.typeCleared, pendingTypePath = current.pendingTypePath,
                         urgency = current.urgency,
                         importance = current.importance,
                         rule = rule,

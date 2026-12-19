@@ -1,0 +1,144 @@
+﻿[
+  {
+    "id": "music",
+    "parent": "Leisure",
+    "labels": [
+      "Practice violin",
+      "Play piano scales",
+      "Listen to piano music",
+      "Practise the fiddle",
+      "Attend a concert"
+    ],
+    "expected": [
+      0,
+      0,
+      2,
+      0,
+      2
+    ]
+  },
+  {
+    "id": "instruments",
+    "parent": "Leisure/Music practice",
+    "labels": [
+      "Practice violin",
+      "Play piano scales",
+      "Practise the fiddle",
+      "Piano drills"
+    ],
+    "expected": [
+      0,
+      1,
+      0,
+      1
+    ]
+  },
+  {
+    "id": "garden",
+    "parent": "Household",
+    "labels": [
+      "Weed flower beds",
+      "Water tomato plants",
+      "Paint the fence",
+      "Tend the vegetable garden",
+      "Repaint garden gate"
+    ],
+    "expected": [
+      0,
+      0,
+      2,
+      0,
+      2
+    ]
+  },
+  {
+    "id": "transport",
+    "parent": "Travel",
+    "labels": [
+      "Bus to work",
+      "Take train to office",
+      "Fly to holiday destination",
+      "Commute by subway",
+      "Fly home from vacation"
+    ],
+    "expected": [
+      0,
+      0,
+      2,
+      0,
+      2
+    ]
+  },
+  {
+    "id": "language",
+    "parent": "Learning",
+    "labels": [
+      "Practice Spanish vocabulary",
+      "Repasar vocabulario de español",
+      "Practice Spanish pronunciation",
+      "Spanish speaking drills",
+      "Read about Spain"
+    ],
+    "expected": [
+      0,
+      0,
+      0,
+      0,
+      4
+    ]
+  },
+  {
+    "id": "sports",
+    "parent": "Exercise",
+    "labels": [
+      "Easy jog",
+      "Sprint intervals",
+      "Swim freestyle",
+      "Long run",
+      "Swim breaststroke"
+    ],
+    "expected": [
+      0,
+      0,
+      2,
+      0,
+      2
+    ]
+  },
+  {
+    "id": "writing",
+    "parent": "Writing",
+    "labels": [
+      "Draft a short story",
+      "Edit my short story",
+      "Write new chapter",
+      "Proofread chapter 4",
+      "Draft chapter 7"
+    ],
+    "expected": [
+      0,
+      1,
+      0,
+      1,
+      0
+    ]
+  },
+  {
+    "id": "admin",
+    "parent": "Finance",
+    "labels": [
+      "Pay electricity bill",
+      "Prepare tax return",
+      "Pay water bill",
+      "File annual taxes",
+      "Read about taxes"
+    ],
+    "expected": [
+      0,
+      1,
+      0,
+      1,
+      4
+    ]
+  }
+]

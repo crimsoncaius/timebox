@@ -59,6 +59,7 @@ class ActivityCommand(BaseModel):
     check_in: CheckInEvent | None = None
     selection_snapshot: bool = False
     task_type_id: int | None = None
+    task_type_path: str | None = None
     name: str | None = Field(default=None, max_length=500)
     note: str | None = None
     task_id: int | None = None
@@ -103,7 +104,8 @@ class PlanNowRequest(BaseModel):
     current_id: int | None = None
     effective_at: AwareDatetime
     minutes: int = Field(ge=1, le=90)
-    task_type_id: int
+    task_type_id: int | None = None
+    task_type_path: str | None = None
     task_id: int | None = None
     name: str | None = Field(default=None, max_length=500)
     replace_plan_ids: list[int] = Field(default_factory=list, max_length=1000)

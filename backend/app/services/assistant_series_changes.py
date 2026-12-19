@@ -65,7 +65,7 @@ PLANNING_ACTIONS = {"create_series", "patch_series", "resume_series"}
 PROMPT = """
 Use read_recurrence_preview for upcoming dates and past cycle/task counts for a proposed Recurring Task Series rule.
 Use propose_planning_change with create_series, patch_series or resume_series for an explicit series change.
-Read matching series with read_tasks mode=series before patching or resuming. Resolve Task Types through read_task_choices.
+Read matching series with read_tasks mode=series before patching or resuming. Omit task_type_id by default. Resolve only explicit category requests through read_task_choices.
 Supply DateIntent for start_date and end_date. Recurrence weekdays use Monday=0 through Sunday=6.
 Preview a backdated rule first and explain the past cycles and tasks. Confirming the creation card approves the stated backfill.
 Preserve omitted series fields. Checklist titles and habit_checklist_item_ids replace their entire lists.
@@ -515,6 +515,8 @@ def prepare(db, command, now, *, apply=False):
     finally:
         savepoint.rollback()
     configuration = _configuration_details(before, after, fields)
+    if action == "create_series" and "task_type_id" not in fields:
+        configuration.append("After saving, Timebox may reuse a Task Type or create a broad category.")
     if backfill and backfill.past_cycles:
         configuration.append(f"Backfill {backfill.past_cycles} past periods and {backfill.past_tasks} past Tasks")
     guard = [today, saved, before, after, effects]

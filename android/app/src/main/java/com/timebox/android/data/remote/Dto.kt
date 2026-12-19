@@ -155,6 +155,7 @@ data class DaySummaryDto(
 
 @Serializable
 data class TimeBlockCreateDto(
+    @SerialName("task_type_path") val taskTypePath: String? = null,
     val lane: String = "planned",
     @SerialName("task_type_id") val taskTypeId: Int? = null,
     @SerialName("task_id") val taskId: Int? = null,

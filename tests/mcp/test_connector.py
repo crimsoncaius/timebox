@@ -123,8 +123,8 @@ class HostedConnectorTests(unittest.TestCase):
         self.assertFalse(result["isError"])
         self.assertEqual(result["structuredContent"], {"projects": [{"id": 4, "name": "Launch"}]})
 
-    def call(self, name, **arguments):
-        return self.rpc("tools/call", {"name": name, "arguments": arguments}).json()["result"]
+    def call(self, tool_name, **arguments):
+        return self.rpc("tools/call", {"name": tool_name, "arguments": arguments}).json()["result"]
 
     def test_sparse_series_patch_and_week_defaults(self):
         self.backend_response = httpx.Response(200, json={"id": 7, "description": "private"})
@@ -241,6 +241,20 @@ class HostedConnectorTests(unittest.TestCase):
         return {"id": id, "name": name, "task_type": {"name": task_type}, "task_type_id": 3, "task": None,
                 "task_id": None, "start_at": start, "end_at": end}
 
+    def test_capture_preserves_omission_null_and_id(self):
+        self.backend_response = httpx.Response(200, json={
+            "date": "2026-12-02", "meta": {"timezone": "UTC"}, "planned_minutes": 60,
+            "actual_minutes": 0, "time_blocks": [], "actual_blocks": [],
+        })
+        for fields in ({}, {"task_type_id": None}, {"task_type_id": 7}):
+            result = self.call("create_planned_block", day="2026-12-02", name="Run",
+                               start_minute=60, end_minute=120, **fields)
+            self.assertFalse(result["isError"], result)
+            data = json.loads(self.backend_calls[-1].content)
+            self.assertEqual({k: v for k, v in data.items() if k == "task_type_id"}, fields)
+            self.call("create_task", title="Run", fields=fields)
+            self.assertEqual(json.loads(self.backend_calls[-1].content), {"title": "Run", **fields})
+
     def test_day_blocks_carry_local_times_in_the_reporting_time_zone(self):
         block = {"name": "Design review", "task_type": {"name": "work"}, "task_type_id": 3, "task": None,
                  "task_id": None, "start_at": "2026-12-02T08:00:00Z", "end_at": "2026-12-02T09:00:00Z"}
@@ -311,7 +325,7 @@ class HostedConnectorTests(unittest.TestCase):
         result = self.call("record_actual_block", start_at="2026-12-01T07:00:00+08:00",
                            end_at="2026-12-01T07:45:00+08:00", selection={"name": "Run"})["structuredContent"]
         self.assertEqual((result["recorded"]["id"], result["recorded"]["start_local"]), (12, "07:00"))
-        self.assertIn("list_task_types", result["note"])
+        self.assertIn("after saving", result["note"])
         recorded["task_type"] = {"name": "health/exercise"}
         result = self.call("record_actual_block", start_at="2026-12-01T07:00:00+08:00",
                            end_at="2026-12-01T07:45:00+08:00", selection={"task_type_id": 7})["structuredContent"]

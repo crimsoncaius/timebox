@@ -49,7 +49,7 @@ from app.services.assistant_presentation import PresentationParser, snapshot, wa
 from app.services.assistant_reads import ReadOrder, run_round
 from app.services.assistant_task_intents import ProposeTaskChangesArgs
 from app.services.assistant_tasks import ReadTaskChoicesArgs, ReadTasksArgs, read_tasks
-from app.services.assistant_tracking import ProposeTrackingArgs, arguments_schema, model_result, propose
+from app.services.assistant_tracking import arguments_schema, model_result, propose
 
 task_read_context = ContextVar("task_read_context", default=None)
 
@@ -101,7 +101,7 @@ and authoritative receipts alone establish applied/undone results. Pending, canc
 unverified are distinct; not_seen does not prove a delayed confirmation cannot execute. Never invent success.
 Propose only requested fields, except organization/classification the user explicitly asked you to suggest.
 For new Tasks, omit unrequested defaults. Include explicitly requested values even when null, false or empty.
-Defaults are open, not blocked, not ready to plan, empty description, and no Project, Task Type, urgency,
+Defaults are open, not blocked, not ready to plan, empty description, and no Project, urgency,
 importance, deadline or reminder. A nonempty blocking_reason implies blocked; do not redundantly emit blocked.
 When revising an unsaved creation draft, propose its complete intended set, preserving unchanged fields and
 other pending tasks. Additive requests extend that set; remove only when requested. Ask about ambiguous corrections.
@@ -160,17 +160,14 @@ TRACKING_INTRO = """
 You can also propose Activity Tracking changes with propose_tracking. The user confirms them in the app, so never
 say a change has been made; you cannot change tracking yourself. """
 TRACKING_RULES = """Whenever the user says what they are doing, are
-switching to, or have stopped, you MUST call propose_tracking in this response, unless the time is in the future or no
-Task Type Path fits. Never say you proposed anything unless you called propose_tracking in this response. Use action "track" when the user says what they are
+switching to, or have stopped, you MUST call propose_tracking in this response, unless the time is in the future. Never say you proposed anything unless you called propose_tracking in this response. Use action "track" when the user says what they are
 doing or switching to, optionally since when, and action "stop" when they stopped. Never decide or mention whether a
-track starts or switches; the app decides. Choose task_type_paths only from the provided Task Type Paths: exactly
-one when clear, two to four candidates when genuinely ambiguous. Never invent a path; if none fits, do not call the
-tool; say none of their Task Types fits and ask which existing one to use. Set block_name only when the user names something more specific.
+track starts or switches; the app decides. Give a descriptive block_name. Omit task_type_id and task_type_paths unless the user specifies a category.
 Times: omit them for now; use minutes_ago for relative times ("10 minutes ago", "for 10 min"); use hour and minute
 for clock times, adding meridiem only when the user said am or pm. Stop takes no task_type_paths. Never propose a future time: say tracking can only
 start or stop now or earlier, and do not call the tool. At most one Tracking Proposal per response.
-Examples: "switch to work" -> action track, the work path, no time. "I've been eating for 10 min" -> track, meals path,
-minutes_ago 10. "reading since 3" -> track, reading path, hour 3. "stop" -> action stop. "I stopped working 5 minutes
+Examples: "switch to work" -> action track, block_name Work, no time. "I've been eating for 10 min" -> track, block_name Eating,
+minutes_ago 10. "reading since 3" -> track, block_name Reading, hour 3. "stop" -> action stop. "I stopped working 5 minutes
 ago" -> stop, minutes_ago 5. "done for today at 5:30pm" -> stop, hour 5, minute 30, meridiem pm.
 Read first when needed to identify the planned activity. After proposing, choose any useful read cards
 with the presentation header and reply in one short sentence, e.g. what the user can confirm."""
@@ -215,8 +212,14 @@ async def read_tasks_tool(**arguments) -> dict:
 
 @tool("read_task_choices", args_schema=ReadTaskChoicesArgs)
 async def read_task_choices_tool(**arguments) -> dict:
-    """Read existing Project IDs/names or Task Type IDs/paths, without creating anything."""
-    return await task_read(arguments, True)
+    """Read existing Project IDs/names or Task Type IDs/paths and optional classification questions."""
+    result = await task_read(arguments, True)
+    if arguments.get("kind") == "task_types" and "error" not in result:
+        from app.services.task_type_inference import assistant_questions
+        pending = await asyncio.to_thread(assistant_questions)
+        if pending:
+            result = {**result, "classification_questions": pending}
+    return result
 
 
 async def task_read(arguments, choices):
@@ -289,16 +292,17 @@ async def call_model(model, messages):
 def propose_tracking_tool(sent_at, context):
     """Bound per message: stated times resolve against the instant the message was sent."""
 
-    @tool("propose_tracking", args_schema=arguments_schema(context), response_format="content_and_artifact")
+    @tool("propose_tracking", args_schema=arguments_schema(context).model_json_schema(), response_format="content_and_artifact")
     async def propose_tracking(**arguments) -> tuple[str, dict]:
         """Propose tracking an activity (optionally from an earlier time) or stopping. The user must confirm it."""
-        result = propose(ProposeTrackingArgs.model_validate(arguments), sent_at, context)
+        try:
+            args = arguments_schema(context).model_validate(arguments)
+        except ValueError:
+            return json.dumps({"error": "Invalid propose_tracking arguments."}), {}
+        result = propose(args, sent_at, context)
         # The model reads local times; the card keeps the UTC instants.
         return json.dumps(model_result(result)), result
 
-    # Malformed arguments reach the model as an explanation instead of ending the response.
-    propose_tracking.handle_validation_error = lambda error: json.dumps(
-        {"error": "Invalid propose_tracking arguments: " + "; ".join(e["msg"] for e in error.errors())})
     return propose_tracking
 
 
@@ -365,6 +369,11 @@ def build_agent(model=None, tracking=None, *, presentation_prompt=None, fallback
             prompt += assistant_tracking_v2.PROMPT
     if specialist:
         prompt += specialist.instructions()
+    prompt += """
+Give new tasks, series, blocks and activities descriptive names. Omit task_type_id for Timebox to
+inherit or infer after saving. Timebox can automatically create a broad category when none fits. Never list or create types just to classify. Use an existing ID only
+for explicit choices, null to leave unclassified. Omit on edits to preserve. Explain automatic
+classification when offering confirmation. Never promise a classification."""
     prompt += (f"\nMake at most {MAX_READ_ROUNDS} read rounds, then at most one proposal of each kind "
                f"({MAX_PROPOSALS} in all), "
                f"then a tool-free answer. Select at most {MAX_CARDS} cards, at most one per read. "

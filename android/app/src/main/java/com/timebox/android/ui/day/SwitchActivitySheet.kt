@@ -102,7 +102,7 @@ internal fun SwitchActivitySheet(
     }
     val primary = when {
         busy -> SheetPrimary.Disabled("Saving…")
-        selectedType == null -> SheetPrimary.Disabled(if (startTracking) "Choose a type to start" else "Choose a type to switch")
+        selectedType == null && name.isBlank() -> SheetPrimary.Disabled(if (startTracking) "Choose a type to start" else "Choose a type to switch")
         !durationValid -> SheetPrimary.Disabled("Enter 1–90 minutes")
         planMinutes != null && !planEnabled -> SheetPrimary.Disabled("Connect to change your plan")
         !valid -> SheetPrimary.Disabled("Choose a time up to now")

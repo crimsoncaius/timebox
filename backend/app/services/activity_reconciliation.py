@@ -240,12 +240,26 @@ def prepare(db, state, body, operations, timezone="UTC"):
         data = dict(target["data"]) if target and body.kind == "edit" else {}
         from app.services.task_type_service import resolve_task_type_id
         type_id = resolve_task_type_id(db, body.task_type_id or data.get("task_type_id"))
+        from app.services.task_type_inference import agent
+        if historical and agent(db) and not body.planned_block_id:
+            if "task_type_id" in body.model_fields_set and body.task_type_id is None:
+                from app.services.task_type_service import get_or_create_unspecified
+                type_id = get_or_create_unspecified(db).id
+            elif body.kind == "add" and body.task_id and type_id is None:
+                from app.models.battle_plan import Task
+                from app.services.task_type_service import get_or_create_unspecified
+                task = db.get(Task, body.task_id)
+                if task is None:
+                    raise ValueError("Task not found")
+                type_id = task.task_type_id or get_or_create_unspecified(db).id
         if not historical:
             from app.services.activity_selection import resolve
             selected = resolve(db, body, start, timezone)
             data.update(selected)
             type_id, task_id = data["task_type_id"], data["task_id"]
         elif body.kind == "add":
+            from app.services.task_type_inference import preview_id
+            type_id = preview_id(db, body)
             type_id, task_id, planned_name = actuals.resolve_origin_item(
                 db, task_type_id=type_id, task_id=body.task_id,
                 planned_block_id=body.planned_block_id, retrospective_end=end)

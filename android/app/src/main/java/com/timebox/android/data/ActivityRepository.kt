@@ -512,10 +512,10 @@ class ActivityRepository(private val transport: ActivityTransport, private val s
             snapshot.operationOutcomes[id]?.outcome != ActivityOutcome.Superseded &&
             switchScope(snapshot, opportunity.restore.start, opportunity.restore.end) == opportunity.fingerprint
     }
-    suspend fun command(kind: ActivityKind, taskTypeId: Int? = null, name: String? = null, retryOnly: Boolean = false, taskId: Int? = null, plan: ActivityPlanDto? = null, effectiveAt: Instant? = null, observedTargetId: Int? = null, assistantProposalId: String? = null, onPersisted: () -> Unit = {}, onOperation: (String) -> Unit = {}): Boolean {
+    suspend fun command(kind: ActivityKind, taskTypeId: Int? = null, name: String? = null, retryOnly: Boolean = false, taskId: Int? = null, plan: ActivityPlanDto? = null, effectiveAt: Instant? = null, observedTargetId: Int? = null, assistantProposalId: String? = null, onPersisted: () -> Unit = {}, onOperation: (String) -> Unit = {}, taskTypePath: String? = null): Boolean {
         if (retryOnly) { refresh(); return !state.value.pending && state.value.error == null }
         val requestedAt = now().toEpochMilli()
-        val selectedPlan = plan ?: if (kind == ActivityKind.Start && taskId == null && taskTypeId == null && name == null) currentPlan() else null
+        val selectedPlan = plan ?: if (kind == ActivityKind.Start && taskId == null && taskTypeId == null && taskTypePath == null && name == null) currentPlan() else null
         val selectedType = selectedPlan?.taskTypeId ?: taskTypeId
         val selectedName = selectedPlan?.name ?: name
         val observed = journal
@@ -531,7 +531,7 @@ class ActivityRepository(private val transport: ActivityTransport, private val s
                 check(journal.outbox.none { it.effective.mode == "server_now" }) { "Reconnect to confirm the previous online change first." }
                 val current = project()?.current
                 check((kind == ActivityKind.Start) != (current != null)) { "Activity changed. Review the current activity." }
-                check(kind != ActivityKind.Switch || selectedType != null || taskId != null) { "Task Type is required" }
+                check(kind != ActivityKind.Switch || selectedType != null || taskTypePath != null || taskId != null || !name.isNullOrBlank()) { "Task Type is required" }
                 val latest = project()?.records?.maxOfOrNull { parseActivityInstant(it.endAt ?: it.startAt).toEpochMilli() } ?: 0L
                 val action = maxOf(journal.lastAction + 1, latest + 1, requestedAt)
                 val at = Instant.ofEpochMilli(action).toString()
@@ -547,7 +547,7 @@ class ActivityRepository(private val transport: ActivityTransport, private val s
                     kind, selectedType, selectedName?.trim()?.ifEmpty { null },
                     taskId = selectedPlan?.taskId ?: taskId, plannedBlockId = selectedPlan?.id,
                     note = selectedPlan?.note, selectionSnapshot = true, predecessorId = predecessor?.operationId,
-                    assistantProposalId = assistantProposalId)
+                    assistantProposalId = assistantProposalId, taskTypePath = taskTypePath)
                 val before = checkNotNull(project())
                 save(journal.copy(sequence = command.sequence, lastAction = action, outbox = journal.outbox + command))
                 switchOpportunity = null
@@ -611,7 +611,7 @@ class ActivityRepository(private val transport: ActivityTransport, private val s
                         clearName: Boolean = false, clearNote: Boolean = false, runningOnly: Boolean = false,
                         countToward: ActivityPlanDto? = null,
                         /** Add only: the Planned Block the new Actual Block records, as a linked planned/actual pair. */
-                        plannedBlockId: Int? = null, assistantProposalId: String? = null): Boolean {
+                        plannedBlockId: Int? = null, assistantProposalId: String? = null, taskTypePath: String? = null): Boolean {
         val saved = mutex.withLock {
             try {
                 checkEndpoint()
@@ -641,7 +641,7 @@ class ActivityRepository(private val transport: ActivityTransport, private val s
                     note = if (clearNote) null else note ?: target?.note, targetSource = if (target != null) source else null,
                     targetStartAt = target?.startAt, plannedBlockId = countToward?.id ?: plannedBlockId,
                     clear_fields = listOfNotNull(if (clearName) "name" else null, if (clearNote) "note" else null),
-                    assistantProposalId = assistantProposalId)
+                    assistantProposalId = assistantProposalId, taskTypePath = taskTypePath)
                 save(journal.copy(sequence = command.sequence, lastAction = action, outbox = journal.outbox + command)); publish(); true
             } catch (error: Exception) { publish(errorDetail(error) ?: "Could not save correction"); false }
         }

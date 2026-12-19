@@ -80,6 +80,8 @@ data class TaskComposerDraft(
     val status: TaskStatus = TaskStatus.Open,
     val projectId: Int? = null,
     val taskTypeId: Int? = null,
+    val typeCleared: Boolean = false,
+    val pendingTypePath: String? = null,
     val urgency: PriorityLevel? = null,
     val importance: PriorityLevel? = null,
     val deadlineMode: TaskDeadlineMode = TaskDeadlineMode.None,
@@ -903,6 +905,8 @@ class BattlePlanViewModel internal constructor(
         savedStateHandle[COMPOSER_STATUS] = draft.status.name
         savedStateHandle[COMPOSER_PROJECT_ID] = draft.projectId
         savedStateHandle[COMPOSER_TASK_TYPE_ID] = draft.taskTypeId
+        savedStateHandle["battlePlan.composer.cleared"] = draft.typeCleared
+        savedStateHandle["battlePlan.composer.path"] = draft.pendingTypePath
         savedStateHandle[COMPOSER_URGENCY] = draft.urgency?.name
         savedStateHandle[COMPOSER_IMPORTANCE] = draft.importance?.name
         savedStateHandle[COMPOSER_DEADLINE_MODE] = draft.deadlineMode.name
@@ -991,7 +995,7 @@ internal fun validateTaskComposer(draft: TaskComposerDraft, timezone: String): T
             readyToPlan = draft.readyToPlan,
             status = draft.status.takeIf { it == TaskStatus.Open || it == TaskStatus.InProgress } ?: TaskStatus.Open,
             projectId = draft.projectId,
-            taskTypeId = draft.taskTypeId,
+            taskTypeId = draft.taskTypeId, typeCleared = draft.typeCleared, pendingTypePath = draft.pendingTypePath,
             urgency = draft.urgency,
             importance = draft.importance,
             deadlineDate = taskValidation.deadlineDate,
@@ -1015,6 +1019,8 @@ internal fun restoreComposerDraft(handle: SavedStateHandle): TaskComposerDraft =
         ?.takeIf { it == TaskStatus.Open || it == TaskStatus.InProgress } ?: TaskStatus.Open,
     projectId = handle["battlePlan.composer.projectId"],
     taskTypeId = handle["battlePlan.composer.taskTypeId"],
+    typeCleared = handle["battlePlan.composer.cleared"] ?: false,
+    pendingTypePath = handle["battlePlan.composer.path"],
     urgency = handle.get<String>("battlePlan.composer.urgency")?.let { runCatching { PriorityLevel.valueOf(it) }.getOrNull() },
     importance = handle.get<String>("battlePlan.composer.importance")?.let { runCatching { PriorityLevel.valueOf(it) }.getOrNull() },
     deadlineMode = handle.get<String>("battlePlan.composer.deadlineMode")?.let { runCatching { TaskDeadlineMode.valueOf(it) }.getOrNull() }

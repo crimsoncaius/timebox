@@ -22,3 +22,7 @@ Preconditions: neither `verification` nor `verification/planning` exists. Use a 
 ## Gotchas
 
 - Path names are lowercase on save. Confirm the full path with the row's accessible name or API because the visible child label can omit the ancestor.
+
+## Automatic selection
+
+Create a type named reading. Enter Reading in a new Task, recurring series, unlinked plan or tracking form and pause. Verify the editable field shows reading with the inferred indicator. Change the name, choose a different type, then rename again. The choice should persist without the indicator. Repeat with Clear. Save immediately after typing and verify the stored type through the API. Stage a new path, cancel, and check that neither the path nor its parents appear in the catalog. Repeat and save to verify the hierarchy. Use mocked provider responses for ambiguous and proposed paths in the field tests.

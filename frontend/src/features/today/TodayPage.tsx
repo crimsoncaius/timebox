@@ -500,7 +500,7 @@ export function TodayPage() {
           setDraft(null); setInspectorDirty(false); return
         }
         const next = await createPlanned(date, {
-          lane: 'planned', task_type_id: payload.task_type_id, task_id: draft.task_id ?? null,
+          lane: 'planned', task_type_path: payload.task_type_path, task_type_id: payload.task_type_id, task_id: draft.task_id ?? null,
           name: payload.name, note: payload.note ?? undefined, start_minute: draft.start_minute, end_minute: draft.end_minute,
         })
         setDay(next)

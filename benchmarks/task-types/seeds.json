@@ -1,0 +1,20 @@
+[
+  {"name":"Exercise","definition":"Physical activity for fitness or sport","includes":["running","swimming","strength training"],"excludes":["commuting","watching sports"]},
+  {"name":"Eating","definition":"Consuming food","includes":["meals","snacks","dinner"],"excludes":["meal preparation","shopping"]},
+  {"name":"Cooking","definition":"Preparing food","includes":["baking","meal prep"],"excludes":["eating","washing dishes"]},
+  {"name":"Sleep","definition":"Time asleep","includes":["overnight sleep","naps"],"excludes":["awake breaks"]},
+  {"name":"Personal Care","definition":"Daily hygiene and grooming","includes":["showering","dressing"],"excludes":["medical treatment"]},
+  {"name":"Household Chores","definition":"Maintaining a home","includes":["cleaning","laundry","washing dishes"],"excludes":["cooking","shopping"]},
+  {"name":"Shopping","definition":"Acquiring goods","includes":["groceries","buying clothes"],"excludes":["paying bills"]},
+  {"name":"Travel","definition":"Getting between places","includes":["commuting","driving","public transport"],"excludes":["fitness training"]},
+  {"name":"Learning","definition":"Developing knowledge and skills","includes":["studying","classes","practice"],"excludes":["reading a book","doing professional work"]},
+  {"name":"Reading","definition":"Reading written material","includes":["novels","articles","textbooks"],"excludes":["writing","attending classes"]},
+  {"name":"Writing","definition":"Composing prose","includes":["journaling","drafting articles"],"excludes":["coding","reading"]},
+  {"name":"Entertainment","definition":"Recreational media and games","includes":["movies","gaming","watching sports"],"excludes":["playing sports","studying"]},
+  {"name":"Socialising","definition":"Connecting with other people","includes":["meeting friends","social calls"],"excludes":["work meetings","caregiving"]},
+  {"name":"Caregiving","definition":"Looking after dependants","includes":["childcare","pet care"],"excludes":["personal care"]},
+  {"name":"Administration","definition":"Managing personal obligations","includes":["paperwork","paying bills"],"excludes":["shopping","scheduling"]},
+  {"name":"Planning","definition":"Organising future activities","includes":["scheduling","reviewing goals"],"excludes":["executing planned work"]},
+  {"name":"Rest","definition":"Awake recovery","includes":["breaks","meditation"],"excludes":["sleep","gaming"]},
+  {"name":"Healthcare","definition":"Receiving medical care","includes":["appointments","treatment"],"excludes":["daily grooming","caring for others"]}
+]

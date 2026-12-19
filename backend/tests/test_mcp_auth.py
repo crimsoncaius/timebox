@@ -183,6 +183,10 @@ def test_registration_consent_and_pkce_are_bound(api):
 def test_grant_scope_and_immediate_independent_revocation(api):
     read, tokens, client_id = issue(api)
     write, _, _ = issue(api, write=True)
+    assert api.get("/task-types/clarifications", headers=read).status_code == 200
+    answer = {"name": "Tennis", "task_type_id": None}
+    assert api.put("/task-types/clarifications", headers=read, json=answer).status_code == 403
+    assert api.put("/task-types/clarifications", headers=write, json=answer).status_code == 409
     assert api.get("/projects", headers=read).status_code == 200
     assert api.post("/projects", headers=read, json={"name": "No"}).status_code == 403
     assert api.post("/projects", headers=write, json={"name": "Yes"}).status_code == 201
@@ -382,6 +386,25 @@ def test_postgres_grants_follow_planner_rls_and_never_revive(monkeypatch):
             assert (
                 client.post("/projects", headers=alice, json={"name": "Alice's project"}).status_code == 201
             )
+            from concurrent.futures import Future
+
+            from app.services import task_type_inference as inference
+
+            pending = []
+
+            def submit(fn, *args):
+                pending.append(lambda: fn(*args))
+                done = Future()
+                done.set_result(None)
+                return done
+
+            monkeypatch.setattr(inference._pool, "submit", submit)
+            category = client.post("/task-types", headers=alice, json={"name": "Exercise"}).raise_for_status().json()
+            monkeypatch.setattr(inference, "classify", lambda *_: (category["id"], []))
+            task = client.post("/tasks", headers=alice, json={"title": "Run"}).raise_for_status().json()
+            pending.pop()()
+            task_path = f"/tasks/{task['id']}"
+            assert client.get(task_path, headers=alice).json()["task_type_id"] == category["id"]
             with admin.connect() as connection:
                 bob = connection.scalar(
                     select(Account.id).where(Account.google_subject == profiles["bob"].subject)
@@ -391,6 +414,7 @@ def test_postgres_grants_follow_planner_rls_and_never_revive(monkeypatch):
                 assert (
                     "Alice's project" not in client.get("/projects", headers=reader).raise_for_status().text
                 )
+                assert client.get(task_path, headers=reader).status_code == 404
                 verifier, params = registration(client)
                 path = review(client, params, BOB)
                 code = approve(client, review(client, params, BOB), verifier, params, BOB)

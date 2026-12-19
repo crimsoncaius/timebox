@@ -505,10 +505,12 @@ def create_time_block(db: Session, day: Day, body: PlannedBlockCreate, *, commit
     day = _lock_schedule(db, day.date)[day.date]
     _assert_no_overlap(day, body.lane, body.start_minute, body.end_minute)
     _validate_recurrence_schedule(task, day)
+    from app.services.task_type_inference import agent, preview_id
+    clear = agent(db) and "task_type_id" in body.model_fields_set and body.task_type_id is None
     task_type = _resolve_planned_block_task_type(
         db,
-        task=task,
-        requested_task_type_id=body.task_type_id,
+        task=None if clear else task,
+        requested_task_type_id=preview_id(db, body),
     )
     note_val = (body.note or "").strip() or None
     block = TimeBlock(
@@ -522,6 +524,9 @@ def create_time_block(db: Session, day: Day, body: PlannedBlockCreate, *, commit
         end_minute=body.end_minute,
     )
     db.add(block)
+    if task is None and body.lane == BlockLane.planned:
+        from app.services.task_type_inference import enqueue
+        enqueue(db, block, body)
     if task is not None and body.lane == BlockLane.planned:
         task.ready_to_plan = False
         record_task_overrides(task, {"ready_to_plan"})
@@ -557,7 +562,9 @@ def _validate_planning_session(db, placements, tasks):
         if task.is_blocked:
             raise ValueError(f"Task {task.id} is blocked")
         _validate_recurrence_schedule(task, Day(date=placement.date))
-        task_type = _requested_planned_type(db, task, placement.task_type_id)
+        from app.services.task_type_inference import agent
+        clear = (agent(db) or "inference_commit" in db.info) and "task_type_id" in placement.model_fields_set and placement.task_type_id is None
+        task_type = _requested_planned_type(db, None if clear else task, placement.task_type_id)
         midnight = dt.datetime.combine(placement.date, dt.time(), get_zone(zone))
         planned_intervals.assert_no_overlap(
             db, (midnight + dt.timedelta(minutes=placement.start_minute)).astimezone(dt.UTC),
@@ -649,6 +656,8 @@ def patch_time_block(
         check_locked(block)
     if block is None:
         raise ValueError("Block not found")
+    if {"name", "task_id", "task_type_id"} & data.keys():
+        block.inference_token = None
     if target_date != day.date and block.lane != BlockLane.planned:
         raise ValueError("Only Planned Blocks can move to another Day")
     from app.services.google_calendar import linked
@@ -700,8 +709,11 @@ def patch_time_block(
         _assert_no_overlap(target_day, block.lane, start, end, exclude_id=block.id)
     if "task_type_id" in data:
         tid = task_type_service.resolve_task_type_id(db, data["task_type_id"])
+        if tid is None:
+            tid = task_type_service.get_or_create_unspecified(db).id
         if task_type_service.get_task_type(db, tid) is None:
             raise ValueError("Task type not found")
+        block.inference_token = None
         block.task_type_id = tid
     if target_date != day.date or "task_id" in data:
         _validate_recurrence_schedule(

@@ -10,7 +10,7 @@ Change History labels MCP changes **External agent** and puts them in **Needs re
 | --- | --- | --- |
 | Battle Plan Tasks | `list_tasks`, `get_task` | `create_task`, `update_task`, `create_subtask`, `set_subtask_checked`, `complete_task`, `undo_task_completion`, `reopen_task`, `trash_task`, `restore_task`, `archive_completed_tasks`, `unarchive_task` |
 | Projects | `list_projects` | `create_project`, `rename_project`, `delete_project` |
-| Task Types | `list_task_types`, `preview_task_type_merge` | `create_task_type`, `rename_task_type` |
+| Task Types | `list_task_types`, `preview_task_type_merge`, `get_classification_questions` | `create_task_type`, `rename_task_type`, `answer_classification_question` |
 | Day Planning | `get_day`, `get_day_summary` | `create_planned_block`, `update_planned_block`, `delete_planned_block`, `commit_plan` |
 | Reports | `get_chronicle`, `get_trends` | — |
 | Recurring Tasks | `list_recurring_series`, `get_recurring_series`, `get_routine_calendar`, `preview_recurrence` | `create_recurring_series`, `update_recurring_series`, `change_recurring_status` |
@@ -128,3 +128,9 @@ uv run --isolated --frozen --project plugins/timebox python -m unittest discover
 ```
 
 Redacted integration checks (2026-12-12): a synthetic read grant listed projects (200) but could not create one (403); a separately approved writer created one (201). A retired key and an MCP access token sent directly to the planner both failed (401). A revoked planner credential failed on its next call (401), while the other grant survived interactive sign-out. Disposable PostgreSQL isolated two planners and prevented reactivation from restoring grants, pending approvals or unredeemed codes. Connector checks use simulated upstream responses and a real loopback callback, not production identities or live third-party clients.
+
+## Classifying new entries
+
+Give tasks and recurring series descriptive titles. Use `name` for a standalone plan and `selection.name` for starts, switches and backfills. Omit `task_type_id` to inherit a link or let Timebox classify after saving. The immediate result may still show null or `unspecified`. Timebox can create one broad root when no saved path fits, including on the first capture. Never list or create categories just to classify. Pass an existing ID for an explicit choice, or null to leave unclassified. Omission on an edit preserves the current value. An adopted plan keeps its category.
+
+Use `get_classification_questions` on request. Only with the user's explicit permission, call `answer_classification_question` with the offered name and ID to remember it for future matching names. To create an offered root, pass its exact path as `new_root` with a null ID. Leave both null to skip. Answers do not edit previous entries. See [ADR 0034](../../docs/adr/0035-agent-task-type-inference.md).

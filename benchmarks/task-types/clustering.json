@@ -1,0 +1,148 @@
+﻿[
+  {
+    "id": "translations",
+    "parent": "Exercise",
+    "labels": [
+      "Go for a jog",
+      "Salir a correr",
+      "Swim laps",
+      "游泳",
+      "Footing du matin"
+    ],
+    "expected": [
+      0,
+      0,
+      2,
+      2,
+      0
+    ]
+  },
+  {
+    "id": "methods",
+    "parent": "Exercise/Running",
+    "labels": [
+      "Sprint intervals",
+      "Easy recovery run",
+      "Long endurance run",
+      "Interval training",
+      "Easy jog"
+    ],
+    "expected": [
+      0,
+      1,
+      2,
+      0,
+      1
+    ]
+  },
+  {
+    "id": "software",
+    "parent": "Software development",
+    "labels": [
+      "Review PR #312",
+      "Debug checkout",
+      "Review a pull request",
+      "Fix checkout bug #77",
+      "Implement new checkout feature"
+    ],
+    "expected": [
+      0,
+      1,
+      0,
+      1,
+      4
+    ]
+  },
+  {
+    "id": "food",
+    "parent": "Food",
+    "labels": [
+      "Cook dinner",
+      "Eat dinner",
+      "Prepare lunch",
+      "Buy ingredients",
+      "Have lunch",
+      "Wash dishes"
+    ],
+    "expected": [
+      0,
+      1,
+      0,
+      3,
+      1,
+      5
+    ]
+  },
+  {
+    "id": "topic",
+    "parent": "Personal",
+    "labels": [
+      "Watch a tennis match",
+      "Play tennis",
+      "Read about tennis",
+      "Watch Wimbledon on TV",
+      "Tennis practice"
+    ],
+    "expected": [
+      0,
+      1,
+      2,
+      0,
+      1
+    ]
+  },
+  {
+    "id": "purpose",
+    "parent": "Cycling",
+    "labels": [
+      "Cycle to the office",
+      "Bike to work",
+      "Train for a race",
+      "Cycling workout",
+      "Bike ride"
+    ],
+    "expected": [
+      0,
+      0,
+      2,
+      2,
+      4
+    ]
+  },
+  {
+    "id": "vague",
+    "parent": "Exercise",
+    "labels": [
+      "Workout",
+      "Pool",
+      "Swim 20 laps",
+      "Lap swimming",
+      "Run in park"
+    ],
+    "expected": [
+      0,
+      1,
+      2,
+      2,
+      4
+    ]
+  },
+  {
+    "id": "reading",
+    "parent": "Reading",
+    "labels": [
+      "Read chapter 2 of Dune",
+      "Study physics textbook",
+      "Read a novel",
+      "Read chapter 3 of Dune",
+      "Read a physics textbook"
+    ],
+    "expected": [
+      0,
+      1,
+      0,
+      0,
+      1
+    ]
+  }
+]

@@ -1,5 +1,20 @@
 [
   {
+    "id": "classification-review-01",
+    "family": "classification-review",
+    "split": "dev",
+    "category": "read",
+    "tools": ["get_classification_questions", "answer_classification_question"],
+    "turns": ["Do I have any pending classification questions? Don't save a preference."],
+    "rephrasings": [["Show unanswered classification questions without answering them."], ["Check for optional reporting questions. Leave them alone."]],
+    "expect": {
+      "required": [{"tool": "get_classification_questions"}],
+      "forbidden": ["@write", {"tool": "answer_classification_question"}],
+      "max_calls": 1,
+      "state": "unchanged"
+    }
+  },
+  {
     "id": "read-today-plan-01",
     "family": "read-today-plan",
     "split": "dev",

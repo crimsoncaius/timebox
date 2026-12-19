@@ -48,9 +48,10 @@ class ProposeTrackingArgs(BaseModel):
 
     model_config = ConfigDict(extra="ignore")
     action: Literal["track", "stop"]
+    task_type_id: int | None = Field(None, gt=0, description="Omit to inherit or infer. Null leaves unclassified. Use an existing ID for an explicit choice.")
     task_type_paths: list[str] = Field(default_factory=list, max_length=4,
-                                       description="For track only: one existing Task Type Path, or 2-4 when ambiguous.")
-    block_name: str | None = Field(default=None, max_length=500, description="For track only, when the user names something specific.")
+                                       description="Optional explicit existing paths instead of task_type_id. Omit for automatic classification.")
+    block_name: str | None = Field(default=None, max_length=500, description="Give a clear descriptive activity name.")
     minutes_ago: int | None = Field(default=None, ge=0, le=1440, description="Relative time, e.g. 10 for '10 minutes ago'.")
     hour: int | None = Field(default=None, ge=0, le=23, description="Clock time hour, e.g. 3 for 'since 3'.")
     minute: int = Field(default=0, ge=0, le=59)
@@ -90,6 +91,7 @@ class TrackingProposal(BaseModel):
     schema_version: int = Field(default=1, ge=1, le=1)
     proposal_id: str
     action: Literal["track", "stop"]
+    infer_task_type: bool = False
     task_types: list[ProposalTaskType] = Field(max_length=4)
     block_name: str | None
     at: str | None
@@ -111,6 +113,7 @@ def tracking_context() -> dict:
         zone = reporting_settings(db, get_settings()).app_timezone
         rows = db.execute(select(TaskType.id, TaskType.name).where(TaskType.is_merged.is_(False)).order_by(TaskType.name)).all()
     return {"reporting_timezone": zone,
+            "neutral_id": next((id for id, name in rows if name == "unspecified"), None),
             "task_types": [{"id": id, "path": name} for id, name in rows if name.lower() != "unspecified"]}
 
 
@@ -155,8 +158,11 @@ def stamp(value: dt.datetime) -> str:
 
 def propose(args: ProposeTrackingArgs, sent_at: dt.datetime, context: dict) -> dict:
     """Return {"proposal": ...} or {"error": ...} for the model; never persists."""
-    if args.action == "track" and not args.task_type_paths:
-        return {"error": "Choose one to four task_type_paths from the Task Type Paths, or ask the user which to use."}
+    explicit = "task_type_id" in args.model_fields_set
+    if explicit and (args.task_type_paths or args.action == "stop"):
+        return {"error": "Use one category selector for tracking only."}
+    if args.action == "track" and not args.task_type_paths and not (args.block_name or "").strip() and not args.task_type_id:
+        return {"error": "Give the activity a descriptive block_name or select an existing Task Type."}
     if args.action == "stop":
         # Stop ends whatever is running; a named activity adds nothing.
         args = args.model_copy(update={"task_type_paths": [], "block_name": None})
@@ -172,6 +178,13 @@ def propose(args: ProposeTrackingArgs, sent_at: dt.datetime, context: dict) -> d
             missing.append(path)
         elif match not in chosen:
             chosen.append(match)
+    infer = False
+    if args.action == "track" and not args.task_type_paths:
+        if args.task_type_id:
+            chosen = [t for t in context["task_types"] if t["id"] == args.task_type_id]
+        elif context.get("neutral_id"):
+            chosen = [{"id": context["neutral_id"], "path": "unspecified"}]
+            infer = not explicit
     if args.action == "track" and not chosen:
         return {"error": f"No existing Task Type matches {', '.join(missing)}. Ask the user which existing Task Type "
                          "to use; you cannot create Task Types."}
@@ -179,7 +192,7 @@ def propose(args: ProposeTrackingArgs, sent_at: dt.datetime, context: dict) -> d
     if at is not None and at > sent_at:
         return {"error": "That time is in the future. Tracking can only start or stop now or earlier."}
     proposal = TrackingProposal(
-        proposal_id=str(uuid4()), action=args.action, task_types=[ProposalTaskType(**t) for t in chosen],
+        proposal_id=str(uuid4()), action=args.action, infer_task_type=infer, task_types=[ProposalTaskType(**t) for t in chosen],
         block_name=(args.block_name or "").strip() or None, at=stamp(at) if at else None,
         proposed_at=stamp(sent_at), expires_at=stamp(sent_at + EXPIRY), reporting_timezone=context["reporting_timezone"],
     ).model_dump()
@@ -197,6 +210,8 @@ def model_result(result: dict) -> dict:
     shown = {"action": proposal["action"], "task_types": [t["path"] for t in proposal["task_types"]],
              "block_name": proposal["block_name"],
              "at": local_time(proposal["at"], proposal["reporting_timezone"]) if proposal["at"] else "the moment of confirmation"}
+    if proposal.get("infer_task_type"):
+        shown["classification"] = "After saving, Timebox may reuse a Task Type or create a broad category."
     return {**result, "proposal": shown}
 
 
@@ -210,8 +225,11 @@ def replay_proposal(proposal: dict, call_id: str) -> tuple[AIMessage, ToolMessag
 
         return assistant_tracking_v2.replay_proposal(proposal, call_id)
     args = {"action": proposal["action"]}
-    if proposal["task_types"]:
-        args["task_type_paths"] = [t["path"] for t in proposal["task_types"]]
+    if proposal["task_types"] and not proposal.get("infer_task_type"):
+        if proposal["task_types"][0]["path"] == "unspecified":
+            args["task_type_id"] = None
+        else:
+            args["task_type_paths"] = [t["path"] for t in proposal["task_types"]]
     if proposal["block_name"]:
         args["block_name"] = proposal["block_name"]
     if proposal["at"]:

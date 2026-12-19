@@ -183,8 +183,8 @@ def test_backfill_task_links_respect_completion_and_task_type(world):
     after = propose(ProposeTrackingV2Args(action="backfill", task_id=ids["done"], hour=11, end_hour=11, end_minute=30),
                     sgt(25, 16), context)
     assert "reopen" in after["error"]
-    assert "Choose one to four" in propose(ProposeTrackingV2Args(action="backfill", task_id=ids["untyped"], hour=11, end_hour=12),
-                                           sgt(25, 16), context)["error"]
+    assert "unspecified" == propose(ProposeTrackingV2Args(action="backfill", task_id=ids["untyped"], hour=11, end_hour=12),
+                                           sgt(25, 16), context)["proposal"]["task_types"][0]["path"]
     assert "Only active tasks" in propose(ProposeTrackingV2Args(action="backfill", task_id=ids["gone"], hour=11, end_hour=12),
                                           sgt(25, 16), context)["error"]
     assert "No Battle Plan Task" in propose(ProposeTrackingV2Args(action="backfill", task_id=999, hour=11, end_hour=12),
@@ -261,7 +261,7 @@ def test_edit_fields_notes_and_task_links(world):
     assert (p["task_types"][0]["path"], p["block_name"], p["note"], p["note_mode"], p["start"], p["end"]) == (
         "Reading", "Novel", "Good chapter", "append", None, None)
     linked = change(context, action="edit", actual_block_id=ids["lunch"], task_id=ids["report"])["proposal"]
-    assert linked["task"]["id"] == ids["report"] and linked["task_types"][0]["path"] == "Work"
+    assert linked["task"]["id"] == ids["report"] and linked["task_types"] == []
     cleared = change(context, action="edit", actual_block_id=ids["morning"], clear_note=True, clear_block_name=True)["proposal"]
     assert cleared["clear"] == ["block_name", "note"] and cleared["note"] is None
     assert "not both" in change(context, action="edit", actual_block_id=ids["morning"], note="x", clear_note=True)["error"]

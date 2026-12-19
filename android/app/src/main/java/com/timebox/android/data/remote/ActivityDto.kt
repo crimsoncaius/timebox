@@ -49,6 +49,7 @@ import kotlinx.serialization.Serializable
     @SerialName("undo_operation_id") val undoOperationId: String? = null,
     @SerialName("quick_tracking_id") val quickTrackingId: String? = null,
     @SerialName("assistant_proposal_id") val assistantProposalId: String? = null,
+    @SerialName("task_type_path") val taskTypePath: String? = null,
 )
 @Serializable data class ActivityAcknowledgementDto(
     @SerialName("operation_id") val operationId: String,
@@ -83,10 +84,11 @@ import kotlinx.serialization.Serializable
     @SerialName("current_id") val currentId: Int?,
     @SerialName("effective_at") val effectiveAt: String,
     val minutes: Int,
-    @SerialName("task_type_id") val taskTypeId: Int,
+    @SerialName("task_type_id") val taskTypeId: Int? = null,
     @SerialName("task_id") val taskId: Int? = null,
     val name: String? = null,
     @SerialName("replace_plan_ids") val replacePlanIds: List<Int> = emptyList(),
+    @SerialName("task_type_path") val taskTypePath: String? = null,
 )
 @Serializable data class ActivityCoverageDto(
     val start: String, val end: String?,

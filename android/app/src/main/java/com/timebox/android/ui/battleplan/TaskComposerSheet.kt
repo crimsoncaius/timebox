@@ -35,12 +35,12 @@ internal fun TaskComposerOverlay(
 
 internal fun TaskComposerDraft.toDetailDraft() = TaskDetailDraft(
     title, description, status, projectId, taskTypeId, urgency, importance,
-    deadlineMode, deadlineDate, deadlineTime, reminderEnabled, reminderDate, reminderTime, readyToPlan,
+    deadlineMode, deadlineDate, deadlineTime, reminderEnabled, reminderDate, reminderTime, readyToPlan, typeCleared, pendingTypePath,
 )
 
 internal fun TaskComposerDraft.withDetailDraft(draft: TaskDetailDraft) = copy(
     title = draft.title, description = draft.description, status = draft.status,
-    projectId = draft.projectId, taskTypeId = draft.taskTypeId, urgency = draft.urgency, importance = draft.importance,
+    projectId = draft.projectId, taskTypeId = draft.taskTypeId, typeCleared = draft.typeCleared, pendingTypePath = draft.pendingTypePath, urgency = draft.urgency, importance = draft.importance,
     deadlineMode = draft.deadlineMode, deadlineDate = draft.deadlineDate, deadlineTime = draft.deadlineTime,
     reminderEnabled = draft.reminderEnabled, reminderDate = draft.reminderDate, reminderTime = draft.reminderTime,
     readyToPlan = draft.readyToPlan,

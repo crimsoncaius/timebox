@@ -1,13 +1,13 @@
 from datetime import date
 from typing import Any, Literal
 
-from pydantic import AwareDatetime
+from pydantic import AwareDatetime, Field
 from tool_inputs import ADD, CHANGE, READ, Fields, Id, Name, Priority, Title
 
 
 class TaskFields(Fields):
     project_id: Id | None = None
-    task_type_id: Id | None = None
+    task_type_id: Id | None = Field(None, description="Omit to infer from title on create or preserve on edit. Null clears. An existing ID overrides inference.")
     deadline_date: date | None = None
     deadline_at: AwareDatetime | None = None
     reminder_at: AwareDatetime | None = None
@@ -25,6 +25,22 @@ class TaskPatch(TaskFields):
 
 
 def register(server, request, task_details):
+    @server.tool(annotations=READ)
+    async def get_classification_questions() -> dict[str, Any]:
+        """Read optional reporting questions on request. Never delay a capture to ask."""
+        return await request("GET", "/task-types/clarifications")
+
+    @server.tool(annotations=CHANGE)
+    async def answer_classification_question(
+        name: Title, task_type_id: Id | None, new_root: Name | None = None
+    ) -> dict[str, Any]:
+        """Only with explicit permission, remember an offered ID for future exact names.
+        For an offered path without an ID, pass its exact new_root and null task_type_id to create and remember it.
+        Null alone skips. Prior records stay unchanged.
+        """
+        return await request("PUT", "/task-types/clarifications",
+                             json={"name": name, "task_type_id": task_type_id, "new_root": new_root})
+
     @server.tool(annotations=READ)
     async def get_task(task_id: Id, include_description: bool = False) -> dict[str, Any]:
         """Read one task by ID. Include its Task Description only when the user specifically asks for it."""

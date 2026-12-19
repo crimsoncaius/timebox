@@ -34,6 +34,15 @@ class BattlePlanContractTest {
     private val json = ApiFactory.json
 
     @Test
+    fun `automatic manual and explicitly cleared type choices serialize differently`() {
+        fun body(id: Int?, cleared: Boolean) = json.encodeToString(
+            BattleTaskCreateDto(title = "Read", taskTypeId = taskTypeSelection(id, cleared)))
+        assertTrue("task_type_id" !in body(null, false))
+        assertTrue("\"task_type_id\":null" in body(null, true))
+        assertTrue("\"task_type_id\":7" in body(7, false))
+    }
+
+    @Test
     fun `routine calendar preserves completion identities and server date bounds`() {
         val calendar = json.decodeFromString(
             com.timebox.android.data.remote.RoutineCalendarDto.serializer(),

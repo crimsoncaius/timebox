@@ -8,11 +8,10 @@ from tool_inputs import ADD, CHANGE, READ, DayOffset, Fields, Id, Title
 
 
 class Selection(Fields):
-    task_type_id: Id | None = Field(default=None, description="ID of the existing category for this activity. "
-                                    "Look it up with list_task_types unless a past record or routine already shows it.")
+    task_type_id: Id | None = Field(default=None, description="Omit to inherit or infer on create, preserve on edit. "
+                                    "Null leaves unclassified. An existing ID overrides inference.")
     task_id: Id | None = Field(default=None, description="Link an identified Battle Plan Task by its ID.")
-    name: Title | None = Field(default=None, description="Optional block name. A name alone records the time under "
-                               "'unspecified'; unless the user wants no category, also pass task_type_id or task_id.")
+    name: Title | None = Field(default=None, description="Give the activity a clear descriptive name.")
 
 
 class ActualChanges(Selection):
@@ -114,7 +113,7 @@ def register(server, request, block_details):
         planned_block_id: Id | None = None,
     ) -> dict[str, Any]:
         """Start, switch or stop ordinary Activity Tracking. For switch/stop pass the observed Current Activity ID.
-        Supply a Task, Task Type, or Planned Block for start/switch. Start can also adopt the covering plan.
+        Supply a descriptive selection.name, Task, explicit Task Type or Planned Block. Start can also adopt the covering plan.
         Defaults to now. An earlier effective_at can replace recorded history from that instant onward.
         """
         snap = await request("GET", "/activity")
@@ -125,7 +124,7 @@ def register(server, request, block_details):
             raise ValueError("Stop takes no activity selection.")
         fields = selection.body() if selection else {}
         if action == "start" and not (
-            fields.get("task_type_id") or fields.get("task_id") or planned_block_id
+            "task_type_id" in fields or fields.get("name") or fields.get("task_id") or planned_block_id
         ):
             instant = effective_at or datetime.fromisoformat(snap["server_at"])
             plan = next(
@@ -137,7 +136,7 @@ def register(server, request, block_details):
                 None,
             )
             if not plan:
-                raise ValueError("Choose a Task Type or Task when there is no covering Planned Block.")
+                raise ValueError("Name the activity or choose a Task when there is no covering Planned Block.")
             planned_block_id = plan["id"]
         return await command(
             snap,
@@ -169,7 +168,7 @@ def register(server, request, block_details):
     ) -> dict[str, Any]:
         """Record time spent in an unoccupied interval. For yesterday at 07:00, pass
         {"day_offset": -1, "local_time": "07:00"}. Explicit timestamps include UTC offsets.
-        Link the identified Task, or pass a Task Type from list_task_types, for accurate reports.
+        Link the identified Task or give selection.name and omit task_type_id for automatic classification.
         An interval that overlaps an existing Actual Block is refused with that block named; tell the
         user which block it is and ask before changing it. check_only lists conflicts without writing.
         When the user gives a time range or a duration and start time, record the interval directly.
@@ -212,9 +211,9 @@ def register(server, request, block_details):
         ), None)
         if recorded:
             response["recorded"] = block_details(recorded, timezone)
-            if response["recorded"]["task_type"] == "unspecified":
-                response["note"] = ("Recorded without a Task Type. If one fits, set it with update_actual_block "
-                                    "using a task_type_id from list_task_types.")
+            if (response["recorded"]["task_type"] == "unspecified" and selection.name
+                    and not selection.task_id and "task_type_id" not in selection.model_fields_set):
+                response["note"] = "Saved. Timebox may classify this activity after saving."
         return response
 
     async def correct(actual_block_id, kind, fields):
