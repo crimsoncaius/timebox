@@ -39,7 +39,7 @@ CONTEXT.md defines Navigation Shelf; [design notes](../design/navigation-shelf-d
 
 ## Quick access revision (2026-10-25; Navigate removed 2026-10-26)
 
-The Shortcut Bar uses icons above labels and a full selected-item background, grouped in one rounded tonal surface. It floats over the app with transparent space around and below it. Scrolling content continues behind it and includes enough trailing clearance to bring the last item above it; fixed actions stay above it. Navigate and Add shortcut were removed on 2026-10-26; empty bars are hidden.
+The Shortcut Bar uses equally spaced icons with accessible names and a tonal selection background. The separate Assistant control matches the bar height and shortcut width. The editor retains visible labels. It floats over the app with transparent space around and below it. Scrolling content continues behind it and includes enough trailing clearance to bring the last item above it; fixed actions stay above it. Navigate and Add shortcut were removed on 2026-10-26; empty bars are hidden.
 
 - Day and Battle Plan are the initial shortcuts. Any directory destination can be selected, including Settings; users can remove all shortcuts.
 - Edit shortcuts is accessible through the Navigation Shelf's Preferences group. It supports all directory destinations without a three-item limit, removing and reordering them, and an editable shortcut bar with long-press drag reordering, edge scrolling, visible remove buttons, and accessible move/remove actions. The Shortcuts title collapses on scroll. The Back arrow and system Back return to the surface that opened the editor.

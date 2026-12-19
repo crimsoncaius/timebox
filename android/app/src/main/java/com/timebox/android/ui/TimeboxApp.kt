@@ -916,7 +916,6 @@ fun TimeboxApp(
                 }, onStop = if (exchange != null && exchange.status.isEmpty() && ambientState.busy)
                     ambient::stop else null)
                 if (showDock) NavigationDock(dockShortcuts, route, { selectDestination(it, fromShortcut = true) },
-                    minShortcutWidth = if (assistantAction != null) 76.dp else 0.dp,
                     resetScroll = shortcutEditorOpen, trailingAction = assistantAction)
             }
         }

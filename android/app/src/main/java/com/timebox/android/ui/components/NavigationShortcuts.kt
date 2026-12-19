@@ -22,6 +22,7 @@ import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -40,7 +41,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
@@ -59,12 +59,20 @@ internal fun navigationShortcutRoutes(saved: List<String>?): List<String> =
 // Clearance belongs inside scrolling content so it can move behind the floating dock.
 internal val LocalNavigationDockInset = compositionLocalOf { 0.dp }
 
+internal val dockSlotSize = 60.dp
+internal val dockIconSize = 24.dp
+private val dockPadding = 6.dp
+
+@Composable
+internal fun Modifier.dockSurface(): Modifier = shadow(6.dp, CircleShape)
+    .background(TimeboxTheme.colors.low)
+    .border(1.dp, TimeboxTheme.colors.hairline, CircleShape)
+
 @Composable
 internal fun NavigationDock(
     shortcuts: List<String>, currentRoute: String, onSelect: (String) -> Unit,
     modifier: Modifier = Modifier,
     resetScroll: Boolean = false,
-    minShortcutWidth: Dp = 0.dp,
     trailingAction: (@Composable () -> Unit)? = null,
 ) {
     if (shortcuts.isEmpty() && trailingAction == null) return
@@ -75,7 +83,7 @@ internal fun NavigationDock(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (shortcuts.isNotEmpty()) {
-            ShortcutDockItems(shortcuts, currentRoute, onSelect, resetScroll, minShortcutWidth, Modifier.weight(1f, fill = false))
+            ShortcutDockItems(shortcuts, currentRoute, onSelect, resetScroll, Modifier.weight(1f, fill = false))
         }
         trailingAction?.invoke()
     }
@@ -100,29 +108,30 @@ private fun rememberShortcutFlingBehavior(scroll: ScrollState, itemWidth: Float)
 @Composable
 private fun ShortcutDockItems(
     shortcuts: List<String>, currentRoute: String, onSelect: (String) -> Unit, resetScroll: Boolean,
-    minShortcutWidth: Dp, modifier: Modifier,
+    modifier: Modifier,
 ) {
-    val colors = TimeboxTheme.colors
     val entries = navigationShortcutRoutes(shortcuts).map { route -> navigationDestinations.first { it.route == route } }
+    if (entries.isEmpty()) return
+    val scroll = rememberScrollState()
     val density = LocalDensity.current
-    BoxWithConstraints(modifier.padding(vertical = 6.dp)) {
-        if (entries.isEmpty()) return@BoxWithConstraints
-        val scroll = rememberScrollState()
-        val availableWidth = (maxWidth - 12.dp).coerceAtLeast(1.dp)
-        // Four destinations fit before the strip scrolls; small selections stay compact.
-        val visibleItems = 4
-        val itemWidthDp = (availableWidth / visibleItems).coerceIn(minShortcutWidth, 88.dp)
-        val itemWidth = with(density) { itemWidthDp.toPx() }
+    BoxWithConstraints(modifier.padding(vertical = dockPadding)) {
+        val visibleItems = minOf(entries.size, 4)
+        // Make room for the recording controls without clipping the fourth shortcut.
+        val itemWidth = with(density) {
+            ((constraints.maxWidth - 2 * dockPadding.roundToPx()) / visibleItems)
+                .coerceIn(48.dp.roundToPx(), dockSlotSize.roundToPx()).toFloat()
+        }
+        val slotWidth = with(density) { itemWidth.toDp() }
         val flingBehavior = rememberShortcutFlingBehavior(scroll, itemWidth)
         LaunchedEffect(currentRoute, resetScroll) { scroll.scrollTo(0) }
-        Row(Modifier.width(itemWidthDp * minOf(entries.size, visibleItems) + 12.dp)
-            .shadow(6.dp, RoundedCornerShape(20.dp)).clip(RoundedCornerShape(20.dp))
-            .background(colors.low).border(1.dp, colors.hairline, RoundedCornerShape(20.dp)).padding(6.dp)
+        val stripWidth = with(density) { (itemWidth * visibleItems).toDp() }
+        Row(Modifier.dockSurface().padding(dockPadding)
+            .widthIn(max = stripWidth)
             .horizontalScroll(scroll, flingBehavior = flingBehavior).testTag("shortcut-strip")
             .semantics { isTraversalGroup = true },
             verticalAlignment = Alignment.CenterVertically) {
             entries.forEach { destination ->
-                ShortcutDockItem(destination, currentRoute == destination.route, Modifier.width(itemWidthDp)) {
+                ShortcutDockItem(destination, currentRoute == destination.route, Modifier.width(slotWidth)) {
                     if (currentRoute != destination.route) onSelect(destination.route)
                 }
             }
@@ -133,15 +142,13 @@ private fun ShortcutDockItems(
 @Composable
 private fun ShortcutDockItem(destination: NavigationDestination, current: Boolean, modifier: Modifier, onClick: () -> Unit) {
     val colors = TimeboxTheme.colors
-    val tint = if (current) colors.onSelected else colors.onVariant
-    Column(modifier.padding(horizontal = 2.dp).clip(RoundedCornerShape(14.dp))
+    Box(modifier.height(dockSlotSize - dockPadding * 2).clip(CircleShape)
         .background(if (current) colors.selected else Color.Transparent)
         .semantics { selected = current }
-        .clickable(role = Role.Button, onClickLabel = "Open ${destination.label}", onClick = onClick)
-        .heightIn(min = 64.dp).padding(horizontal = 2.dp, vertical = 6.dp),
-        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-        Icon(destination.icon, null, Modifier.padding(vertical = 3.dp).size(22.dp), tint = tint)
-        Text(destination.label, color = tint, style = TimeboxTheme.type.bodySmall.copy(fontSize = 11.sp), textAlign = TextAlign.Center)
+        .clickable(role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center) {
+        Icon(destination.icon, destination.label, Modifier.size(dockIconSize),
+            tint = if (current) colors.onSelected else colors.on)
     }
 }
 

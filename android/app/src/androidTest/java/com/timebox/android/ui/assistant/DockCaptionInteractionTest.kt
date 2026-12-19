@@ -2,6 +2,9 @@ package com.timebox.android.ui.assistant
 
 import android.speech.RecognizerIntent
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -21,6 +24,28 @@ class DockCaptionInteractionTest {
         assertTrue(voiceIntent(partialResults = true).getBooleanExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false))
     }
 
+    @Test fun recordingKeepsFourShortcutsVisibleAndBothActionsReachable() {
+        val confirmed = mutableStateOf(false)
+        var cancelled = false
+        compose.setContent { TimeboxTheme {
+            NavigationDock(listOf(AppRoutes.DayPattern, AppRoutes.BattlePlan, AppRoutes.Habits, AppRoutes.Trends),
+                AppRoutes.DayPattern, {}, modifier = Modifier.width(360.dp), trailingAction = {
+                    RecordingPill(confirmed.value, "Listening", .5f, inHeader = false,
+                        onCancel = { cancelled = true }, onSend = { confirmed.value = true })
+                })
+        } }
+        val strip = compose.onNodeWithTag("shortcut-strip").getUnclippedBoundsInRoot()
+        val fourth = compose.onNodeWithContentDescription("Trends").getUnclippedBoundsInRoot()
+        assertTrue(fourth.right <= strip.right)
+        val cancel = compose.onNodeWithContentDescription("Cancel recording")
+        val send = compose.onNodeWithContentDescription("Send recording")
+        cancel.assertWidthIsEqualTo(48.dp)
+        send.assertWidthIsEqualTo(48.dp).performClick()
+        send.assertDoesNotExist()
+        cancel.performClick()
+        compose.runOnIdle { assertTrue(cancelled) }
+    }
+
     @Test fun shortcutsStayUsableWhileSpeakingAndReading() {
         val route = mutableStateOf(AppRoutes.DayPattern)
         val caption = mutableStateOf<DockCaption?>(DockCaption("When am I", "Listening…", capturing = true))
@@ -35,14 +60,14 @@ class DockCaptionInteractionTest {
         }
         compose.onNodeWithText("When am I").assertIsDisplayed()
         compose.onNodeWithContentDescription("Cancel voice input").assertIsDisplayed()
-        compose.onNodeWithText("Battle Plan").performClick()
+        compose.onNodeWithContentDescription("Battle Plan").performClick()
         compose.runOnIdle {
             assertEquals(AppRoutes.BattlePlan, route.value)
             caption.value = AssistantExchange("When am I free?", "4–5 PM is free.", "Complete").dockCaption()
         }
         compose.onNodeWithText("When am I free?").assertIsDisplayed()
         compose.onNodeWithText("4–5 PM is free.").assertIsDisplayed()
-        compose.onNodeWithText("Day").performClick()
+        compose.onNodeWithContentDescription("Day").performClick()
         compose.onNodeWithText("Open").performClick()
         compose.runOnIdle {
             assertEquals(AppRoutes.DayPattern, route.value)

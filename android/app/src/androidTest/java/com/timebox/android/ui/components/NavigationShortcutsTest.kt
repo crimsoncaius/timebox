@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.width
+import androidx.compose.ui.unit.height
 import androidx.test.core.app.ApplicationProvider
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -57,16 +59,16 @@ class NavigationShortcutsTest {
         compose.runOnIdle { pins.value = navigationDestinations.take(4).map { it.route } }
         compose.waitForIdle()
         val four = strip.getUnclippedBoundsInRoot()
-        val fourth = compose.onNodeWithText("Trends").getUnclippedBoundsInRoot()
+        val fourth = compose.onNodeWithContentDescription("Trends").getUnclippedBoundsInRoot()
         assertTrue("Fourth shortcut must fit completely", fourth.right <= four.right)
-        compose.onNodeWithText("Trends").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Trends").assertIsDisplayed()
         compose.runOnIdle { pins.value = navigationDestinations.take(7).map { it.route } }
         compose.waitForIdle()
         val full = strip.getUnclippedBoundsInRoot()
         assertTrue((full.right - full.left) > (single.right - single.left))
         assertEquals(((host.left + host.right) / 2).value, ((full.left + full.right) / 2).value, 1f)
         assertTrue(strip.fetchSemanticsNode().config[SemanticsProperties.HorizontalScrollAxisRange].maxValue() > 0)
-        compose.onNodeWithText(navigationDestinations[6].label).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithContentDescription(navigationDestinations[6].label).performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Add shortcut").assertDoesNotExist()
         compose.runOnIdle { pins.value = emptyList() }
         compose.waitForIdle()
@@ -81,8 +83,8 @@ class NavigationShortcutsTest {
         } }
         val strip = compose.onNodeWithTag("shortcut-strip")
         val itemWidth = with(compose.density) {
-            (compose.onNodeWithText("Battle Plan").getUnclippedBoundsInRoot().left -
-                compose.onNodeWithText("Day").getUnclippedBoundsInRoot().left).toPx()
+            (compose.onNodeWithContentDescription("Battle Plan").getUnclippedBoundsInRoot().left -
+                compose.onNodeWithContentDescription("Day").getUnclippedBoundsInRoot().left).toPx()
         }
         for ((distance, duration) in listOf(1.4f to 1000L, 2.4f to 200L, -1.4f to 1000L, 10f to 1000L)) {
             strip.performTouchInput {
@@ -289,13 +291,29 @@ class NavigationShortcutsTest {
             NavigationDock(listOf(AppRoutes.DayPattern, AppRoutes.BattlePlan, AppRoutes.Habits, AppRoutes.Trends, AppRoutes.Settings),
                 route.value, { route.value = it }, resetScroll = editing.value)
         } }
-        compose.onNodeWithText("Settings").performScrollTo().performClick()
-        compose.onNodeWithText("Day").assertIsDisplayed()
-        compose.onNodeWithText("Settings").performScrollTo()
+        compose.onNodeWithContentDescription("Settings").performScrollTo().performClick()
+        compose.onNodeWithContentDescription("Day").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Settings").performScrollTo()
         compose.runOnIdle { editing.value = true }
         compose.runOnIdle { editing.value = false }
-        compose.onNodeWithText("Day").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Day").assertIsDisplayed()
         compose.onNodeWithText("Navigate").assertDoesNotExist()
+    }
+
+    @Test fun assistantMatchesShortcutWidthAndBarHeight() {
+        compose.setContent { TimeboxTheme {
+            NavigationDock(navigationDestinations.take(4).map { it.route }, AppRoutes.DayPattern, {},
+                trailingAction = {
+                    com.timebox.android.ui.assistant.AssistantButton(false, false, true, {}, {})
+                })
+        } }
+        compose.onNodeWithText("Day").assertDoesNotExist()
+        val day = compose.onNodeWithContentDescription("Day").getUnclippedBoundsInRoot()
+        val agent = compose.onNodeWithContentDescription("Start voice assistant").getUnclippedBoundsInRoot()
+        assertEquals(day.width.value, agent.width.value, 1f)
+        assertEquals(60f, agent.height.value, 1f)
+        assertEquals(((day.top + day.bottom) / 2).value, ((agent.top + agent.bottom) / 2).value, 1f)
+        compose.onNodeWithContentDescription("Trends").assertIsDisplayed()
     }
 
     @Test fun dockReselectDoesNothingAndOtherShortcutsNavigate() {
@@ -303,9 +321,9 @@ class NavigationShortcutsTest {
         compose.setContent { TimeboxTheme {
             NavigationDock(navigationShortcutRoutes(null), AppRoutes.DayPattern, { selected = it })
         } }
-        compose.onNodeWithText("Day").assertIsSelected().performClick()
+        compose.onNodeWithContentDescription("Day").assertIsSelected().performClick()
         compose.runOnIdle { assertNull(selected) }
-        compose.onNodeWithText("Battle Plan").performClick()
+        compose.onNodeWithContentDescription("Battle Plan").performClick()
         compose.runOnIdle { assertEquals(AppRoutes.BattlePlan, selected) }
     }
 }
