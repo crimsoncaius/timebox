@@ -1,7 +1,9 @@
 package com.timebox.android.ui.assistant
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -54,7 +56,6 @@ internal fun displayReviewTime(value: String?, zone: ZoneId): String = value?.le
 // Destination-scoped data survives navigation, including loaded review pages.
 internal class AssistantReviewState : androidx.lifecycle.ViewModel() {
     val pendingReceipts = ReviewTabState()
-    val reviewedReceipts = ReviewTabState()
     val pendingChanges = ChangeHistoryFeed()
     val allChanges = ChangeHistoryFeed()
 }
@@ -64,7 +65,7 @@ internal class ReviewTabState {
     val rows = mutableStateOf<List<JsonObject>>(emptyList())
 }
 
-private enum class ReviewSection { NeedsReview, AllChanges, ReviewedActivity }
+private enum class ReviewSection { NeedsReview, AllChanges }
 
 internal data class ReviewSelection(val row: JsonObject, val zone: ZoneId, val taskTypes: JsonArray) {
     companion object {
@@ -132,15 +133,16 @@ private fun ReviewContent(
             it()
         }
     }
+    var commandCount by remember { mutableStateOf<Int?>(null) }
+    var moreCommands by remember { mutableStateOf(false) }
     val needsReview = section == ReviewSection.NeedsReview
-    val reviewed = section == ReviewSection.ReviewedActivity
-    val tab = if (reviewed) retained.reviewedReceipts else retained.pendingReceipts
+    val tab = retained.pendingReceipts
+    var commandHistory by rememberSaveable { mutableStateOf(false) }
     val feed = if (needsReview) retained.pendingChanges else retained.allChanges
     val pendingScroll = rememberLazyListState()
     val allChangesScroll = rememberLazyListState()
-    val reviewedScroll = rememberLazyListState()
-    val listState = if (needsReview) pendingScroll else if (reviewed) reviewedScroll else allChangesScroll
-    val showReceipts = controller != null && section != ReviewSection.AllChanges
+    val listState = if (needsReview) pendingScroll else allChangesScroll
+    val showReceipts = controller != null && needsReview
     var page by tab.page
     var rows by tab.rows
     var busy by remember(section) { mutableStateOf(false) }
@@ -155,11 +157,13 @@ private fun ReviewContent(
     val zone = ZoneId.of(page?.reviewText("timezone") ?: localZone.id)
     val colors = TimeboxTheme.colors
     val type = TimeboxTheme.type
-    BackHandler(enabled = reviewed && details == null && edit == null) { section = ReviewSection.AllChanges }
+    LaunchedEffect(retained.allChanges.filter) {
+        allChangesScroll.scrollToItem(0)
+    }
 
     suspend fun fetchReceipts(more: Boolean = false) {
         val before = if (more) page?.reviewText("next_before") else null
-        val data = checkNotNull(controller).reviewRequest("reviews?reviewed=$reviewed" + (before?.let { "&before=$it" } ?: ""))
+        val data = checkNotNull(controller).reviewRequest("reviews?reviewed=false" + (before?.let { "&before=$it" } ?: ""))
         val loaded = data.getValue("items").jsonArray.map { it.jsonObject }
         rows = if (more) (rows + loaded).distinctBy { it.getValue("id") } else loaded
         page = data
@@ -175,7 +179,10 @@ private fun ReviewContent(
         finally { busy = false }
     }
     LaunchedEffect(section, refresh, local.snapshot?.cursor, local.offline, feed.filter) {
-        if (!reviewed) feed.load(repository, taskId, needsReview)
+        if (!needsReview) feed.load(repository, taskId, false)
+    }
+    LaunchedEffect(needsReview, refresh, local.snapshot?.cursor, local.offline) {
+        if (taskId == null) retained.pendingChanges.load(repository, null, true)
     }
     fun acknowledge(row: JsonObject, onSuccess: () -> Unit = {}) {
         busy = true
@@ -203,27 +210,59 @@ private fun ReviewContent(
         }
     }
     Column(modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (taskId == null) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(section == ReviewSection.AllChanges, { section = ReviewSection.AllChanges }, label = { Text("All changes") })
-            FilterChip(needsReview, { section = ReviewSection.NeedsReview }, label = { Text("Needs review") })
+        var filters by rememberSaveable(section) { mutableStateOf(false) }
+        if (taskId == null) {
+            val pending = retained.pendingChanges.page
+            val history = retained.allChanges.unfilteredPage
+            val receipts = retained.pendingReceipts
+            val recordings = if (receipts.page.value != null) receipts.rows.value.size
+                else history?.items.orEmpty().count { it.needsReview && it.reviewId != null }
+            val commands = commandCount ?: history?.items.orEmpty().count { it.needsReview && it.attemptStatus != null }
+            val count = pending?.items.orEmpty().size +
+                if (controller == null) 0 else local.quickReviews.size + recordings + commands
+            val more = pending?.nextBefore != null || receipts.page.value?.reviewText("next_before") != null || moreCommands ||
+                (controller != null && (receipts.page.value == null || commandCount == null) && history?.nextBefore != null)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                for (target in listOf(ReviewSection.AllChanges, ReviewSection.NeedsReview)) {
+                    val active = section == target
+                    Column(Modifier.padding(end = 16.dp).width(IntrinsicSize.Max)
+                        .selectable(active, role = Role.Tab, onClick = { section = target })) {
+                        Row(Modifier.heightIn(min = 46.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(if (target == ReviewSection.AllChanges) "All changes" else "Needs review",
+                                style = type.label, color = if (active) colors.on else colors.onVariant)
+                            if (target == ReviewSection.NeedsReview && count > 0) {
+                                Text(if (more) "$count+" else "$count", Modifier.padding(start = 6.dp), style = type.label, color = colors.accent)
+                            }
+                        }
+                        HorizontalDivider(thickness = 2.dp, color = if (active) colors.on else colors.bg)
+                    }
+                }
+                Spacer(Modifier.weight(1f))
+                if (!needsReview) IconButton(onClick = { filters = !filters }) {
+                    Icon(Icons.Outlined.Tune, "History filters", tint = if (filters || feed.filter != HistoryFilter()) colors.accent else colors.onVariant)
+                }
+            }
+            HorizontalDivider(color = colors.hairline)
         }
-        if (section == ReviewSection.AllChanges && taskId == null && controller != null) {
-            TextButton(onClick = { section = ReviewSection.ReviewedActivity }) { Text("Reviewed receipts") }
-        }
-        if (reviewed) {
-            TextButton(onClick = { section = ReviewSection.AllChanges }) { Text("Back to all changes") }
+        if (section == ReviewSection.AllChanges && (filters || taskId != null)) {
+            LedgerTools(feed)
         }
         if (local.offline) Text("Offline · Reconnect to review changes.", style = type.bodySmall)
         if (local.pending) Text("Syncing activity. Corrections are available after sync.", style = type.bodySmall)
-        listOfNotNull(error, historyActionError, feed.error.takeUnless { reviewed }).distinct().forEach {
+        listOfNotNull(error, historyActionError, feed.error).distinct().forEach {
             Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = colors.error, style = type.bodySmall)
         }
-        if (local.offline || error != null || (!reviewed && feed.error != null)) TextButton(enabled = !busy && !feed.loading, onClick = {
+        if (local.offline || error != null || feed.error != null) TextButton(enabled = !busy && !feed.loading, onClick = {
             refresh++
             scope.launch { activityRepository.refresh() }
         }) { Text("Retry") }
-        LazyColumn(Modifier.weight(1f), state = listState, contentPadding = PaddingValues(bottom = 24.dp + LocalNavigationDockInset.current)) {
-            if (showReceipts) item { com.timebox.android.quicktracking.QuickFailureReview(controller, reviewed, onOpenDay) }
+        LazyColumn(Modifier.weight(1f).padding(bottom = LocalNavigationDockInset.current), state = listState, contentPadding = PaddingValues(bottom = 24.dp)) {
+            if (showReceipts) item {
+                com.timebox.android.quicktracking.QuickFailureReview(controller, false, onOpenDay) { count, more ->
+                    commandCount = count
+                    moreCommands = more
+                }
+            }
             if (needsReview && controller != null) items(local.quickReviews, key = { it.interpretation.requestId }) { pending ->
                 val result = pending.interpretation
                 Column(Modifier.fillMaxWidth().padding(vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -238,32 +277,27 @@ private fun ReviewContent(
                 }
                 HorizontalDivider(color = colors.hairline)
             }
-            if (!reviewed) {
-                changeHistoryEntries(
-                    feed, localZone, pendingOnly = needsReview,
-                    actionsEnabled = !local.offline && !local.pending && !feed.loading && !historyActionBusy,
-                    canOpenReceipt = controller != null,
-                    onOpenReceipt = { entry ->
-                        val sourceSection = section
-                        runHistoryAction("Could not open the recording review.") {
-                            val selection = checkNotNull(controller?.findReview(entry, localZone)) { "This recording review is unavailable." }
-                            if (section == sourceSection) details = selection
-                        }
-                    },
-                    onAcknowledge = { id -> runHistoryAction("Could not mark reviewed. Try again.") {
+            changeHistoryEntries(
+                feed, localZone, pendingOnly = needsReview,
+                actionsEnabled = !local.offline && !local.pending && !feed.loading && !historyActionBusy,
+                canOpenReceipt = controller != null,
+                onOpenReceipt = { entry ->
+                    val sourceSection = section
+                    runHistoryAction("Could not open the recording review.") {
+                        val selection = checkNotNull(controller?.findReview(entry, localZone)) { "This recording review is unavailable." }
+                        if (section == sourceSection) details = selection
+                    }
+                },
+                onAcknowledge = { ids -> runHistoryAction("Could not mark reviewed. Try again.") {
+                    for (id in ids) {
                         repository.acknowledgeChange(id).getOrThrow()
                         retained.pendingChanges.markReviewed(id, pendingOnly = true)
                         retained.allChanges.markReviewed(id, pendingOnly = false)
-                    } },
-                    onReviewCommands = { section = ReviewSection.NeedsReview },
-                    onMore = { scope.launch { feed.load(repository, taskId, needsReview, more = true) } },
-                )
-            }
-            if (reviewed && page != null && rows.isEmpty() && error == null) item {
-                Column(Modifier.padding(vertical = 32.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("No activities reviewed yet", style = type.sectionTitle)
-                }
-            }
+                    }
+                } },
+                onReviewCommands = { section = ReviewSection.NeedsReview },
+                onMore = { scope.launch { feed.load(repository, taskId, needsReview, more = true) } },
+            )
             if (showReceipts) items(rows, key = { "review-${it.getValue("id").jsonPrimitive.content}" }) { row ->
                 val receipt = row.getValue("receipt").jsonObject
                 val shown = row.reviewRecord() ?: receipt.getValue("record").jsonObject
@@ -287,7 +321,7 @@ private fun ReviewContent(
                         TextButton(enabled = row.canCorrect() && !busy && !local.offline && !local.pending, onClick = {
                             edit = ReviewSelection.fromPage(row, checkNotNull(page), localZone)
                         }) { Text("Adjust") }
-                        if (!reviewed) FilledTonalButton(enabled = !busy && !local.offline && !local.pending, onClick = { acknowledge(row) }) { Text("Looks right") }
+                        FilledTonalButton(enabled = !busy && !local.offline && !local.pending, onClick = { acknowledge(row) }) { Text("Looks right") }
                     }
                 }
                 HorizontalDivider(color = colors.hairline)
@@ -303,19 +337,26 @@ private fun ReviewContent(
                     }
                 }) { Text("Earlier activity") }
             }
-            if (!reviewed) {
-                if (feed.page == null && feed.error == null) item {
-                    Text("Loading changes…", Modifier.padding(vertical = 16.dp), style = type.bodySmall, color = colors.onVariant)
+            if (feed.page == null && feed.error == null) item {
+                Text("Loading changes…", Modifier.padding(vertical = 16.dp), style = type.bodySmall, color = colors.onVariant)
+            }
+            if (feed.page?.items?.isEmpty() == true && feed.page?.nextBefore == null &&
+                (!needsReview || (controller == null || page != null && rows.isEmpty() && local.quickReviews.isEmpty() && commandCount == 0)) &&
+                error == null && feed.error == null) item {
+                Text(when {
+                    needsReview -> "No saved changes to review"
+                    feed.filter.status != HistoryStatus.Any -> "No changes match these filters"
+                    feed.filter.source != null -> "No changes from this source"
+                    taskId != null -> "No changes recorded for this task"
+                    else -> "No changes recorded yet"
+                }, Modifier.padding(vertical = 32.dp), style = type.sectionTitle)
+            }
+            if (showReceipts) item {
+                TextButton(onClick = { commandHistory = !commandHistory }) {
+                    Text(if (commandHistory) "Hide command history" else "Show command history")
                 }
-                if (feed.page?.items?.isEmpty() == true && feed.page?.nextBefore == null &&
-                    (!needsReview || (controller == null || page != null && rows.isEmpty() && local.quickReviews.isEmpty())) &&
-                    error == null && feed.error == null) item {
-                    Text(when {
-                        needsReview -> "No saved changes to review"
-                        feed.filter.source != null -> "No changes from this source"
-                        taskId != null -> "No changes recorded for this task"
-                        else -> "No changes recorded yet"
-                    }, Modifier.padding(vertical = 32.dp), style = type.sectionTitle)
+                if (commandHistory) {
+                    com.timebox.android.quicktracking.QuickFailureReview(controller, true, onOpenDay)
                 }
             }
         }

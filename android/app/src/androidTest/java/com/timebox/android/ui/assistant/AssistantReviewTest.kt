@@ -134,22 +134,25 @@ class AssistantReviewTest {
 
     @Test fun acknowledgingRemovesRowWithoutSuccessMessage() {
         val transport = ReviewTransport()
-        show(transport) {
+        val recording = ChangeHistoryEntry(2, "2026-10-23T01:00:00Z", ChangeSource.Assistant, "Started tracking", emptyList(), false, 1)
+        show(transport, HistoryTransport(listOf(recording)).repository) {
             compose.onNodeWithText("Looks right").performClick()
             compose.waitUntil(5000) { compose.onAllNodesWithText("No saved changes to review").fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithText("Marked reviewed").assertDoesNotExist()
             compose.onNodeWithText("Project work").assertDoesNotExist()
             openReviewedActivity()
+            compose.onNodeWithText("Started tracking").performClick()
+            compose.onNodeWithText("Open recording review").performClick()
             compose.waitUntil(5000) { compose.onAllNodesWithText("Project work").fetchSemanticsNodes().isNotEmpty() }
-            compose.onNodeWithText("Project work").assertIsDisplayed()
+            compose.onNodeWithText("Adjust").assertIsDisplayed()
         }
     }
 
-    private fun show(transport: ReviewTransport, action: () -> Unit) {
+    private fun show(transport: ReviewTransport, history: TimeboxRepository = emptyHistory, action: () -> Unit) {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
         try {
             val controller = AssistantController(scope) { transport }
-            compose.setContent { TimeboxTheme { AssistantReviewScreen(controller, {}, Modifier.fillMaxSize(), emptyHistory, activity, onQueueOpened = {}) } }
+            compose.setContent { TimeboxTheme { AssistantReviewScreen(controller, {}, Modifier.fillMaxSize(), history, activity, onQueueOpened = {}) } }
             compose.waitUntil(5000) { compose.onAllNodesWithText("Adjust").fetchSemanticsNodes().isNotEmpty() }
             action()
         } finally { scope.cancel() }
@@ -157,21 +160,26 @@ class AssistantReviewTest {
 
     private fun openReviewedActivity() {
         compose.onNodeWithText("All changes").performClick()
-        compose.onNodeWithText("Reviewed receipts").performClick()
+        compose.onNodeWithContentDescription("History filters").performClick()
+        if (compose.onAllNodesWithText("Any status").fetchSemanticsNodes().isNotEmpty()) {
+            compose.onNodeWithText("Any status").performClick()
+            compose.onNode(hasText("Reviewed") and hasAnyAncestor(isPopup())).performClick()
+        }
+        compose.onNodeWithText("All changes").assertIsSelected()
     }
 
     @Test fun switchingTabsRetainsContentWithoutProgressBarDuringRefresh() {
         val transport = ReviewTransport()
         show(transport) {
             openReviewedActivity()
-            compose.waitUntil(5000) { compose.onAllNodesWithText("No activities reviewed yet").fetchSemanticsNodes().isNotEmpty() }
+            compose.waitUntil(5000) { compose.onAllNodesWithText("No changes match these filters").fetchSemanticsNodes().isNotEmpty() }
             compose.runOnIdle { transport.loadGate = CompletableDeferred() }
             compose.onNodeWithText("Needs review").performClick()
             compose.onNodeWithText("Project work").assertIsDisplayed()
             compose.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.ProgressBarRangeInfo)).assertCountEquals(0)
             // Navigation remains available even while the previous tab is refreshing.
             openReviewedActivity()
-            compose.onNodeWithText("No activities reviewed yet").assertIsDisplayed()
+            compose.onNodeWithText("No changes match these filters").assertIsDisplayed()
             compose.onNodeWithText("Project work").assertDoesNotExist()
             compose.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.ProgressBarRangeInfo)).assertCountEquals(0)
             compose.runOnIdle { transport.loadGate?.complete(Unit) }

@@ -87,6 +87,7 @@ interface TimeboxApi {
         @Query("needs_review") needsReview: Boolean?,
         @Query("source") source: String?,
         @Query("order") order: String?,
+        @Query("status") status: String?,
     ): ChangeHistoryPage
 
     @POST("change-history/{id}/acknowledge")

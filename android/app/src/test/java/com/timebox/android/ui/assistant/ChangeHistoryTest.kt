@@ -114,6 +114,37 @@ class ChangeHistoryTest {
         assertNull(feed.page?.nextBefore)
     }
 
+    @Test fun `status is sent with each cursor and hides unmatched rows from older servers`() = runTest {
+        val repository = repository { request ->
+            assertEquals("reviewed", request.url.queryParameter("status"))
+            if (request.url.queryParameter("before") == null) {
+                request.reply(page(entry(8, "manual", "Task") + "," + entry(7, "mcp", "Reviewed block"), "7"))
+            } else {
+                assertEquals("7", request.url.queryParameter("before"))
+                request.reply(page(entry(6, "assistant", "Recording", reviewId = "5")))
+            }
+        }
+        val feed = ChangeHistoryFeed()
+        feed.select(HistoryFilter(status = HistoryStatus.Reviewed))
+        feed.load(repository, null, false)
+        feed.load(repository, null, false, more = true)
+        assertEquals(listOf(7L, 6L), feed.page?.items?.map { it.id })
+    }
+
+    @Test fun `acknowledging a filtered change removes it from pending results`() = runTest {
+        val repository = repository { request ->
+            assertEquals("needs_review", request.url.queryParameter("status"))
+            assertNull(request.url.queryParameter("needs_review"))
+            request.reply(page(entry(2, "mcp", "Pending block", needsReview = true)))
+        }
+        val feed = ChangeHistoryFeed()
+        feed.select(HistoryFilter(status = HistoryStatus.Pending))
+        feed.load(repository, null, false)
+        assertEquals(1, feed.page?.items?.size)
+        feed.markReviewed(2L, pendingOnly = false)
+        assertTrue(feed.page!!.items.isEmpty())
+    }
+
     @Test fun `earlier pages remain visible if loading later changes fails`() = runTest {
         var unavailable = false
         val repository = repository { request ->
