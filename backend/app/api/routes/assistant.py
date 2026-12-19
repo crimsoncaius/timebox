@@ -34,6 +34,7 @@ from app.services.account_context import current_owner
 from app.services.accounts import AccessDenied
 from app.services.assistant_agent import MODEL, agent_events, task_read_context
 from app.services.assistant_domain_reads import DeviceSettings
+from app.services.assistant_questions import DraftRange
 from app.services.assistant_limits import (
     MAX_CARDS,
     RESPONSE_TIMEOUT,
@@ -114,6 +115,8 @@ class Screen(BaseModel):
 
 class MessageRequest(BaseModel):
     reply_to: UUID | None = None
+    selected_range: DraftRange | None = None
+    continue_day_scheduling: bool = Field(default=False, strict=True)
     ts150_dense_v1: float | None = Field(default=None, strict=True, allow_inf_nan=False)
     direct_internal: bool = False
     quick_request_id: UUID | None = None
@@ -296,7 +299,8 @@ async def send(conversation_id: str, body: MessageRequest, request: Request = No
     day_client = ambient and screen.get("page") == "day" and "day_actions_v1" in body.capabilities
     protocol = request.headers.get("X-Timebox-Protocol") if request else None
     cursor = None
-    if modern and body.tracking_mode == "review_later" and not quick:
+    continue_schedule = bool(body.reply_to and body.continue_day_scheduling and day_client and not body.cancels_question)
+    if modern and (body.tracking_mode == "review_later" or continue_schedule) and not quick:
         cursor = await asyncio.to_thread(assistant_reviews.activity_cursor)
     from app.services.assistant_model import chat_model_ids
     run_model = chat_model_ids()[0] if get_settings().local_chatgpt else MODEL
@@ -313,7 +317,10 @@ async def send(conversation_id: str, body: MessageRequest, request: Request = No
                         reply_to=str(body.reply_to) if body.reply_to else None)
             if reply and ambient and reply["page"] in assistant_ambient.SPECIALISTS:
                 destination = reply["page"]
-            await write(assistant_reviews.configure, run_id, body.tracking_mode)
+            # A reply can retain the original Day permission, never grant it retroactively.
+            eligible = reply and reply.pop("day_scheduling", False) and destination == "day"
+            mode = "review_later" if continue_schedule and eligible else body.tracking_mode
+            await write(assistant_reviews.configure, run_id, mode)
         except asyncio.CancelledError:
             await write(assistant_storage.capture, run_id, "", {}, None, "stopped", terminal=True)
             raise
@@ -346,7 +353,7 @@ async def send(conversation_id: str, body: MessageRequest, request: Request = No
         task_proposal = None
         planning_proposal = False
         domain_proposal = None
-        review_later = body.tracking_mode == "review_later"
+        review_later = mode == "review_later"
         day_actions = False
         pending_day = []
 
@@ -367,6 +374,8 @@ async def send(conversation_id: str, body: MessageRequest, request: Request = No
                                  "input.mime_type": "application/json"})
             trace_id = format(span.get_span_context().trace_id, "032x")
             queue.put_nowait(("started", {"trace_id": trace_id}))
+            if continue_schedule and not review_later:
+                queue.put_nowait(("confirmation_required", {}))
             outcome = "interrupted"
             try:
                 if conversation.stop_requested:
@@ -378,6 +387,7 @@ async def send(conversation_id: str, body: MessageRequest, request: Request = No
                     read_context["questions_v1"] = "questions_v1" in (body.capabilities or [])
                     read_context[assistant_changes.CAPABILITY] = assistant_changes.CAPABILITY in capabilities
                     read_context["day_actions"] = day_client
+                    read_context["day_ranges"] = day_client and "day_ranges_v1" in body.capabilities
                     task_read_context.set(read_context)
                     try:
                         async with asyncio.timeout(TASK_READ_TIMEOUT):
@@ -523,6 +533,7 @@ async def send(conversation_id: str, body: MessageRequest, request: Request = No
                                 {"request": reply["request"], "screen": reply["screen"], "asked_at": reply["asked_at"]}
                                 if reply else {"request": body.message, "screen": screen, "asked_at": sent_at.isoformat()}
                             )
+                            captured_inputs["question_origin"]["day_scheduling"] = day_actions
                             await write(assistant_storage.capture_inputs, run_id, captured_inputs)
                         if kind == "answer_reset":
                             # The streamed answer and its cards were retracted; proposals remain.
@@ -535,6 +546,13 @@ async def send(conversation_id: str, body: MessageRequest, request: Request = No
                             captured_inputs["read_errors"].append(data)
                             await write(assistant_storage.capture_inputs, run_id, captured_inputs)
                             continue
+                        # Resolving a scheduling question only authorizes a new Planned Block.
+                        if continue_schedule and review_later and kind in (
+                            assistant_changes.EVENT, "tracking_proposal", "task_proposal", "domain_proposal"
+                        ) and not (kind == assistant_changes.EVENT and data.get("action") == "create_planned_block"):
+                            review_later = day_actions = False
+                            await write(assistant_reviews.configure, run_id, "confirm")
+                            queue.put_nowait(("confirmation_required", {}))
                         if kind == assistant_changes.EVENT:
                             if not read_context[assistant_changes.CAPABILITY] or proposal is not None or task_proposal is not None or planning_proposal or domain_proposal is not None or answer_started or cards:
                                 raise RuntimeError("Invalid planning proposal order")
@@ -610,7 +628,7 @@ async def send(conversation_id: str, body: MessageRequest, request: Request = No
                         if not live_day:
                             result = None
                             if single and not (task_proposal and read_context.get("pending_creations")):
-                                result = await write(assistant_day.finish, run_id, reads, proposal, protocol, cursor, terminal=True)
+                                result = await write(assistant_day.finish, run_id, reads, proposal, protocol, cursor, body.selected_range, terminal=True)
                             if result:
                                 output = result["message"]
                                 queue.put_nowait(("tracking_result", result))

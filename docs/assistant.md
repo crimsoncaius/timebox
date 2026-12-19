@@ -95,13 +95,37 @@ choices. The composer stays available for a custom answer.
 Apply migrations through `053_day_action_undo` before updating Android. Downgrade
 past 053 is blocked while private Day inverses exist. Downgrade past 052 is
 blocked while Ambient conversations exist so they cannot appear in Internal history.
-The Android assistant button opens one **Ambient Agent** conversation for voice and text
+Android keeps one **Ambient Agent** conversation in the background for voice and text
 across Day, Battle Plan, Habits, Calendar (Chronicle), Trends, Time Goals,
 Recurring, Task Types, Settings and Change History. Each starts a full model
 with its own instructions and allowed tools. Calendar, Trends and Change History
 are read-only. Battle Plan can propose Task and Project edits or schedule saved
 Tasks; Recurring manages series rather than individual Tasks. Settings separates
 device preferences from the shared Reporting Time Zone.
+
+In text mode the dock opens a single-line field. Send replaces the shortcuts
+with progress and Stop. A follow-up question appears above the shortcuts
+without taking focus. Suggested answers appear immediately. Short choices share
+a row and long choices wrap. A single choice sends immediately. Multiple choices
+and rankings keep their send button. Duration questions without suggestions offer
+15 minutes, 30 minutes and an hour. Use **Type reply** for a custom answer or
+dismiss the notification and continue planning. Details and Review expand
+only the current response in place. The Ambient dock has no transcript view.
+
+For reversible Day saves, the server includes the surviving Planned and Actual
+blocks in `block_targets`, with dates and minutes in the reporting time zone.
+Android sends a sparkle from the dock to a saved block, the appropriate edge
+of the timeline, or the date strip or month header. Tap an offscreen cue to
+visit the block. The timeline otherwise stays in place.
+
+After the 900 ms flight, the highlight lasts two seconds for a visible block,
+four seconds for an earlier or later block on the same day, and five seconds
+for another date. Undo lasts six seconds. The final 500 ms of each interval
+is a fade. Holding the cue or confirmation pauses both timers. Android
+accessibility settings can extend the intervals. Reduced motion skips the
+flight and fade. Older receipts can still offer Undo and use
+`planned_block_ids` for local highlights.
+
 Android requests it with `POST /assistant/conversations` using `surface: "ambient"`
 and `ambient_v1` in `capabilities`. It is separate from Assistant history and
 the selected **Internal Agent** chat. The Assistant composer sends `internal_v1`
@@ -134,9 +158,8 @@ See the [routing diagram and eligibility rules](design/ambient-and-internal-agen
 [Android setup](experiments/ambient-routing.md#android-opt-in) and
 [routing benchmark](../benchmarks/routing/README.md).
 
-An Internal handoff moves the same run to a new conversation, leaves a link in
-Ambient and preserves the prior chat. If you moved or are editing, use **Open**
-instead of switching automatically. See the [design](design/ambient-and-internal-agents.md)
+An Internal handoff moves the same run to a new conversation and preserves
+the prior chat. Use **Open** on the notification to switch to Internal. See the [design](design/ambient-and-internal-agents.md)
 for each specialist's responsibilities and handoff rules.
 
 Only Day and Battle Plan can replace a pending Ambient Task creation draft.
@@ -149,6 +172,33 @@ available again. This does not reopen a previously suspended draft.
 **Settings → Assistant changes** controls immediate saves for Ambient (on by
 default) and live tracking for Internal (off by default). **Always confirm
 changes** overrides both. An Internal handoff always requires confirmation.
+
+Android advertises `day_ranges_v1` on Day messages. When a new Planned Block
+needs a time or duration, Day can return `ask_user` with kind `time_range` and
+a `draft` containing its name, reporting date and start and end minutes. A range
+fits within one day, with 1440 representing midnight at the end. Older clients
+and other specialists keep the ordinary question schema.
+
+The draft lives in the question and does not count toward planned totals.
+Drag its center to move it or either edge to resize in five-minute increments.
+Tap Start or End to expand the hour and minute wheels inside the question.
+Swipe or tap an adjacent number to adjust by an hour or five minutes.
+Start moves the range while preserving its duration. End resizes it.
+Tap the active field or use Android Back to collapse the picker.
+The time fields and duration menu also work from another date. A persistent
+cue above or below the visible timeline, on the week strip or beside the date
+jumps to the proposed interval. Conflicts use the target day's plan. **Find next
+slot** changes the preview only. **Schedule** sends the chosen `selected_range`
+as part of the reply. An immediate save must match the selected name, date and
+interval or the transaction rolls back to review. Dismissal writes no block.
+
+When answering a Day question, Android keeps the `confirm` wire mode and sends
+`continue_day_scheduling: true` only if immediate saves remain enabled.
+The server checks the stored permission from the previous question at every
+turn. Only a single new Planned Block can save this way. Choosing a free
+slot leaves the original block in place. Cancelling, switching to Always
+confirm, or replying without the flag ends this permission. Older clients
+and servers keep the review flow.
 
 Android sends `day_actions_v1` on Ambient messages from Day. When Day owns
 the response and `tracking_mode` is `review_later`, the server can save
@@ -206,8 +256,9 @@ with **Undo** while available. **Show steps** expands the action history and
 keeps the panel open while you inspect it. Steps stay in memory for the current
 conversation and are not restored from the server.
 
-The reply appears beneath the transcript as it arrives. **Open** shows the full
-conversation. **Review** opens proposed changes for confirmation without applying
+The dock streams the current reply. **Details** expands that reply in place.
+**Open** follows a destination or an explicit handoff to the Internal Agent.
+**Review** opens proposed changes for confirmation without applying
 them. Dismissing captions after sending does not cancel the request. Use Stop
 to cancel. An Ambient redirect can navigate while the response is still streaming.
 A correction can replace a single pending Habit review. Undo can propose an

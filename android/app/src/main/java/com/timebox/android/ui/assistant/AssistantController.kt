@@ -19,6 +19,7 @@ data class AssistantExchange(val question: String, val answer: String = "", val 
                              val screen: AssistantScreenContext? = null, val voice: Boolean = false,
                              val expectedServer: String? = null, val navigation: AssistantNavigation? = null,
                              val internalConversationId: String? = null, val askUser: AssistantQuestion? = null,
+                             val selectedRange: AssistantRange? = null,
                              val steps: List<AssistantStep> = emptyList()) {
     internal val isDayChange: Boolean
         get() = trackingResult?.get("action")?.jsonPrimitive?.content == "day"
@@ -81,7 +82,7 @@ class AssistantController(
 
     fun send(message: String, reviewLater: Boolean = false, expectedServer: String? = null,
              screen: AssistantScreenContext? = null, voice: Boolean = false,
-             quick: AssistantQuickHandoff? = null): String? {
+             quick: AssistantQuickHandoff? = null, selectedRange: AssistantRange? = null): String? {
         if (!state.value.canSendMessage || message.isBlank() || message.length > 4000) return null
         if (ambient && screen?.page?.supportsAmbient != true) return null
         if (quick != null && (!ambient || screen?.page != AssistantPage.quick)) return null
@@ -89,10 +90,15 @@ class AssistantController(
         if (state.value.exchanges.any { it.runId == runId }) return null
         val epoch = generation
         val recovering = ambient && state.value.needsAmbientRefresh
+        val pending = if (quick == null) state.value.pendingQuestion else null
+        if (selectedRange != null && (pending?.askUser?.draft?.date != selectedRange.date ||
+                pending.askUser.draft.name != selectedRange.name || screen?.page != AssistantPage.day)) return null
         run = runId
-        val replyTo = if (quick == null) state.value.pendingQuestion?.runId else null
-        val exchange = AssistantExchange(message, reviewLater = reviewLater && replyTo == null, runId = runId, screen = screen,
-            voice = voice, expectedServer = expectedServer)
+        val replyTo = pending?.runId
+        val continueDayScheduling = ambient && screen?.page == AssistantPage.day && pending?.reviewLater == true &&
+            reviewLater && message != "Cancel request"
+        val exchange = AssistantExchange(message, reviewLater = if (replyTo == null) reviewLater else continueDayScheduling, runId = runId, screen = screen,
+            voice = voice, expectedServer = expectedServer, selectedRange = selectedRange)
         var pausedDrafts = emptySet<String>()
         fun begin(previous: AssistantState) {
             val drafts = previous.exchanges.mapNotNull { it.taskProposal } + previous.refreshedTaskProposals
@@ -183,7 +189,7 @@ class AssistantController(
                 var sequence = 0
                 var owner = id
                 val events = if (replyTo != null) api.streamReply(id, runId, message,
-                    screen ?: AssistantScreenContext(AssistantPage.assistant), voice, replyTo)
+                    screen ?: AssistantScreenContext(AssistantPage.assistant), voice, replyTo, continueDayScheduling, selectedRange)
                     else if (ambient) api.streamAmbient(id, runId, message, reviewLater, checkNotNull(screen), voice, quick)
                     else if (screen == null && !voice) api.stream(id, runId, message, reviewLater)
                     else api.stream(id, runId, message, reviewLater, screen, voice)

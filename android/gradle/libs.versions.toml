@@ -13,7 +13,7 @@ serializationJson = "1.7.3"
 retrofitSerialization = "1.0.0"
 junit = "4.13.2"
 androidxJunit = "1.2.1"
-espresso = "3.6.1"
+espresso = "3.7.0"
 work = "2.9.1"
 coroutines = "1.9.0"
 

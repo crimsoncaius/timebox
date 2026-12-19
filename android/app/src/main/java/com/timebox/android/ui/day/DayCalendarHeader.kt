@@ -41,6 +41,8 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
@@ -90,6 +92,13 @@ internal fun DayCalendarHeader(
     onNavigateToday: (LocalDate) -> Unit,
 ) {
     val colors = TimeboxTheme.colors
+    val arrival = LocalArrivalLayout.current
+    androidx.compose.runtime.DisposableEffect(arrival, selectedDate, showCalendar) {
+        onDispose {
+            arrival?.dates?.clear()
+            arrival?.month = androidx.compose.ui.geometry.Rect.Zero
+        }
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -138,6 +147,7 @@ internal fun DayCalendarHeader(
                 Column(
                     modifier = Modifier
                         .padding(end = 8.dp, top = 2.dp, bottom = 2.dp)
+                        .onGloballyPositioned { arrival?.month = it.boundsInRoot() }
                         .semantics(mergeDescendants = true) {
                             contentDescription = "Selected date, ${selectedDate.format(fullCalendarDateFormatter)}"
                         },
@@ -321,6 +331,7 @@ private fun WeekDateCell(
     modifier: Modifier,
 ) {
     val colors = TimeboxTheme.colors
+    val arrival = LocalArrivalLayout.current
     val shape = RoundedCornerShape(12.dp)
     // Today is the filled date; another selected date is outlined so the two never look alike.
     val background = if (today) colors.planned else Color.Transparent
@@ -332,6 +343,7 @@ private fun WeekDateCell(
     Column(
         modifier = modifier
             .height(44.dp)
+            .onGloballyPositioned { if (enabled) arrival?.dates?.set(date, it.boundsInRoot()) }
             .clip(shape)
             .background(background)
             .then(if (selected && !today) Modifier.border(1.5.dp, colors.on, shape) else Modifier)

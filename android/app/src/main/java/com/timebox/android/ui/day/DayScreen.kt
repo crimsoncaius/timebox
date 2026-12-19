@@ -136,6 +136,14 @@ fun DayScreen(
         val start = com.timebox.android.data.parseActivityInstant(record.startAt).atZone(zone)
         LandingTarget(landing!!.id, start.toLocalDate(), start.hour * 60 + start.minute)
     }
+    val arrival = LocalArrivalLayout.current
+    androidx.compose.runtime.LaunchedEffect(state.scrollToNowRequest) {
+        if (state.scrollToNowRequest > 0 && arrival?.landing?.date == state.today) arrival?.landing = null
+    }
+    val arrivalLanding = arrival?.landing?.takeIf { it.date == state.date }
+    androidx.compose.runtime.LaunchedEffect(state.date) {
+        if (arrival?.landing?.date != state.date) arrival?.landing = null
+    }
     val zoom = rememberSaveable(saver = TimelineZoom.Saver) { TimelineZoom() }
     if (viewOpen) DayViewOptionsDialog(
         calendar = calendarVisible, tracking = trackingVisible, untrackedGaps = visibility.untrackedGaps,
@@ -217,7 +225,7 @@ fun DayScreen(
                         onSelectBlock = onSelectBlock,
                         onCommitMove = onCommitMove,
                         onLogGap = if (visibility.untrackedGaps) onLogGap else null,
-                        landingTarget = landingTarget,
+                        landingTarget = arrivalLanding ?: landingTarget,
                     )
                 }
             }
@@ -506,7 +514,9 @@ private fun DayPage(
                 val elapsedDay = day.actualBlocks.any { it.dayLengthMinutes != 1440 }
                 Column {
                 if (elapsedDay) ReportingDayActuals(day, onSelectBlock)
+                val layout = LocalArrivalLayout.current
                 DayTimeline(
+                    modifier = if (active && layout != null) Modifier.onGloballyPositioned(layout::measure) else Modifier,
                     day = if (elapsedDay) day.copy(blocks = day.blocks.filter { it.lane != com.timebox.android.data.Lane.Actual }) else day,
                     selectedBlockId = selectedBlockId,
                     draft = draft,
@@ -563,7 +573,7 @@ private fun SavedPlannedBlockDragEdgeScroll(
 }
 
 /** A finished block Day was opened on, placed where the Now Line would be. */
-internal data class LandingTarget(val key: String, val date: LocalDate, val minute: Int)
+internal data class LandingTarget(val key: String, val date: LocalDate, val minute: Int, val draft: Boolean = false)
 
 /** Where a Day opens, and whether that minute sits one-third down the viewport or just below its top. */
 internal data class InitialScroll(val minute: Int, val oneThirdDown: Boolean)
@@ -616,7 +626,9 @@ internal fun AutoScrollTimelineToNowOnce(
         // demonstrably below the viewport; maxValue changing will restart this effect.
         if (maxScroll == 0 && lineOffsetPx > viewportHeightPx) return@LaunchedEffect
         scrollState.scrollTo(
-            if (target.oneThirdDown) initialNowScrollOffset(lineOffsetPx, viewportHeightPx, maxScroll)
+            if (landing?.draft == true) (lineOffsetPx - minOf(viewportHeightPx / 6f, slotHeightPx * 1.5f))
+                .roundToInt().coerceIn(0, maxScroll)
+            else if (target.oneThirdDown) initialNowScrollOffset(lineOffsetPx, viewportHeightPx, maxScroll)
             else (lineOffsetPx - headroomPx).roundToInt().coerceIn(0, maxScroll),
         )
         completed = true

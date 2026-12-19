@@ -896,7 +896,7 @@ private fun BlockCard(
             .onGloballyPositioned { cardTopInRoot.floatValue = it.positionInRoot().y }
             .testTag("day-block-${block.id}")
             .then(if (dragging) Modifier.graphicsLayer { rotationZ = -1f }.shadow(16.dp, TimeboxShapes.block, clip = false) else Modifier)
-            .blockEmphasis(block.id, spaceAbove = top)
+            .blockEmphasis(block.id, spaceAbove = top, planned = block.lane == Lane.Planned)
             .clipInPlace(TimeboxShapes.block)
             .background(blockFill(colors, block.lane, raised = dragging || selected, sliver = height < 22.dp))
             .semantics {

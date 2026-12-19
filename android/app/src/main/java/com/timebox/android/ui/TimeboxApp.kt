@@ -69,7 +69,8 @@ import com.timebox.android.data.TimeboxRepository
 import com.timebox.android.data.assistantIdentity
 import com.timebox.android.quicktracking.QuickTrackingActivity
 import com.timebox.android.ui.assistant.AmbientAssistantControl
-import com.timebox.android.ui.assistant.AmbientConversation
+import com.timebox.android.ui.assistant.AmbientNotification
+import com.timebox.android.ui.assistant.awaitingAnswer
 import com.timebox.android.ui.assistant.AssistantExchange
 import com.timebox.android.ui.assistant.AssistantNavigation
 import com.timebox.android.ui.assistant.AssistantPage
@@ -77,6 +78,22 @@ import com.timebox.android.ui.assistant.AssistantQuickHandoff
 import com.timebox.android.ui.assistant.AssistantScreenContext
 import com.timebox.android.ui.assistant.AssistantState
 import com.timebox.android.ui.assistant.AssistantDockCaptions
+import com.timebox.android.ui.assistant.AssistantTextDock
+import com.timebox.android.ui.assistant.AssistantReplyDock
+import com.timebox.android.ui.assistant.savedPlanIds
+import com.timebox.android.ui.day.LocalScheduledBlocks
+import com.timebox.android.ui.day.LocalArrivalLayout
+import com.timebox.android.ui.day.ArrivalLayout
+import com.timebox.android.ui.day.AssistantDraft
+import com.timebox.android.ui.assistant.AssistantRange
+import com.timebox.android.ui.assistant.RangeQuestion
+import com.timebox.android.ui.assistant.rememberAssistantRange
+import com.timebox.android.ui.day.AssistantArrival
+import com.timebox.android.ui.day.arrivalTargets
+import com.timebox.android.ui.day.holdArrival
+import com.timebox.android.ui.day.ASSISTANT_FLIGHT_MS
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.boundsInRoot
 import com.timebox.android.ui.assistant.DockCaption
 import com.timebox.android.ui.assistant.DomainProposalStatus
 import com.timebox.android.ui.assistant.ProposalStatus
@@ -523,18 +540,19 @@ fun TimeboxApp(
     val colors = TimeboxTheme.colors
     val isImeVisible = imeVisibleOverride ?: WindowInsets.isImeVisible
     val accessibilityManager = LocalAccessibilityManager.current
+    val assistantNotice = undoNotice?.takeIf { it.assistantRunId != null }
+    val arrivalLayout = remember(undoLifecycle) { ArrivalLayout() }
+    val reducedMotion = Settings.Global.getFloat(
+        context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f,
+    ) == 0f
+    val undoDuration = if (assistantNotice != null) 6_000L else 3_000L
     val recommendedUndoTimeoutMillis = accessibilityManager?.calculateRecommendedTimeoutMillis(
-        originalTimeoutMillis = 3_000L,
+        originalTimeoutMillis = undoDuration,
         containsIcons = false,
         containsText = true,
         containsControls = true,
-    ) ?: 3_000L
+    ) ?: undoDuration
     val trackingScope = rememberCoroutineScope()
-    val reducedMotion = Settings.Global.getFloat(
-        context.contentResolver,
-        Settings.Global.ANIMATOR_DURATION_SCALE,
-        1f,
-    ) == 0f
     val withinBattlePlan = isBattlePlanRoute(route)
     val undoContext = when {
         focused -> "focus"
@@ -544,9 +562,7 @@ fun TimeboxApp(
         route == AppRoutes.Assistant -> "assistant"
         else -> null
     }
-    LaunchedEffect(undoContext, appResumed, recommendedUndoTimeoutMillis) {
-        undoLifecycle.setExposure(undoContext, appResumed, recommendedUndoTimeoutMillis)
-    }
+
     LaunchedEffect(activityRepository, undoContext) {
         activityRepository.switchUndoOffers.collect { offer ->
             undoContext?.let { context ->
@@ -627,10 +643,7 @@ fun TimeboxApp(
     }
     val latestAmbient = ambientState.exchanges?.lastOrNull()
     var dismissedVoiceRun by rememberSaveable { mutableStateOf<String?>(null) }
-    var ambientPanelOpen by rememberSaveable { mutableStateOf(false) }
-    var focusAmbientComposer by rememberSaveable { mutableStateOf(false) }
     var appliedAmbientNavigation by rememberSaveable { mutableStateOf<String?>(null) }
-    var restoredAmbientHandoff by rememberSaveable { mutableStateOf<String?>(null) }
     var failedAmbientHandoff by rememberSaveable { mutableStateOf<String?>(null) }
     var navigationVersion by remember { mutableStateOf(0) }
     DisposableEffect(navController) {
@@ -668,10 +681,10 @@ fun TimeboxApp(
     fun origin(date: String? = ambientDate, server: String = (accountPlanner?.voiceSettings ?: application.voiceSettings).assistantIdentity()) =
         AmbientOrigin(navigationVersion, date, server)
     fun sendAmbient(text: String, screen: AssistantScreenContext, voice: Boolean, origin: AmbientOrigin,
-                    quick: AssistantQuickHandoff? = null): String? {
+                    quick: AssistantQuickHandoff? = null, selectedRange: AssistantRange? = null): String? {
         val settings = (accountPlanner?.voiceSettings ?: application.voiceSettings)
         val run = ambient.send(text.take(4000), reviewLater = settings.allowAmbientTracking,
-            expectedServer = origin.server, screen = screen, voice = voice, quick = quick) ?: return null
+            expectedServer = origin.server, screen = screen, voice = voice, quick = quick, selectedRange = selectedRange) ?: return null
         ambientOrigin = origin
         ambientOriginRun = run
         dismissedVoiceRun = null
@@ -689,6 +702,15 @@ fun TimeboxApp(
         voiceRequests.update { if (it.firstOrNull() == voiceRequest) it.drop(1) else it }
     }
     val trackingResult = latestAmbient?.trackingResult
+    val targets = remember(assistantNotice?.assistantRunId, latestAmbient?.runId, trackingResult) {
+        if (assistantNotice != null && assistantNotice.assistantRunId == latestAmbient?.runId)
+            trackingResult?.arrivalTargets().orEmpty() else emptyList()
+    }
+    val flight = if (targets.isEmpty() || reducedMotion) 0L else ASSISTANT_FLIGHT_MS
+    val exposure = recommendedUndoTimeoutMillis + flight
+    LaunchedEffect(undoContext, appResumed, exposure) {
+        undoLifecycle.setExposure(undoContext, appResumed, exposure)
+    }
     val trackingStatus = trackingResult?.get("status")?.jsonPrimitive?.contentOrNull
     LaunchedEffect(latestAmbient?.runId, trackingStatus) {
         if (latestAmbient?.isDayChange != true && (trackingStatus == "recorded" || trackingStatus == "undone")) {
@@ -696,16 +718,16 @@ fun TimeboxApp(
             refreshVisibleReport()
         }
     }
-    var ambientNoticeId by remember { mutableStateOf<Long?>(null) }
     var offeredAmbientUndo by rememberSaveable { mutableStateOf<String?>(null) }
     LaunchedEffect(latestAmbient?.runId, trackingResult, undoContext, appResumed) {
         val exchange = latestAmbient ?: return@LaunchedEffect
         if (!appResumed || route != AppRoutes.DayPattern || undoContext == null ||
             exchange.runId != ambientOriginRun || exchange.runId == offeredAmbientUndo ||
             trackingResult?.get("undo_available")?.jsonPrimitive?.booleanOrNull != true) return@LaunchedEffect
-        val message = exchange.trackingFeedback() ?: "Activity updated"
+        val message = exchange.dockCaption().reschedule?.let { "${it.title} · ${it.previous} → ${it.current}" }
+            ?: exchange.trackingFeedback() ?: "Activity updated"
         val label = if (exchange.isDayChange) "Day change" else "activity change"
-        val notice = undoLifecycle.offer(undoContext, label, message, undo = {
+        val notice = undoLifecycle.offer(undoContext, label, message, assistantRunId = exchange.runId, undo = {
             ambient.undoTracking(exchange).onSuccess {
                 activityRepository.refresh()
                 dayViewModel.load(showSpinner = false)
@@ -713,7 +735,7 @@ fun TimeboxApp(
         })
         if (notice >= 0) {
             offeredAmbientUndo = exchange.runId
-            ambientNoticeId = notice
+            dismissedVoiceRun = exchange.runId
         }
     }
     LaunchedEffect(ambient, assistant) {
@@ -768,7 +790,8 @@ fun TimeboxApp(
         containsText = true, containsControls = true) ?: 7_000L
 
     CompositionLocalProvider(LocalReadyToPlanRetry provides readinessCoordinator::retry, LocalNavigationBlockers provides navigationBlockers) {
-    Box(modifier = Modifier.fillMaxSize().background(colors.bg)) {
+    Box(modifier = Modifier.fillMaxSize().background(colors.bg)
+        .holdArrival(arrivalLayout, undoLifecycle, assistantNotice?.id)) {
         val editing = navigationBlockers.value > 0 || remember(board, route) { derivedStateOf { battlePlanEditing(route, board.value) } }.value ||
             (route == AppRoutes.Types && (typesState.renaming != null || typesState.pendingCascade != null)) ||
             (route == AppRoutes.Recurring && recurringState.pendingDelete != null) ||
@@ -778,32 +801,22 @@ fun TimeboxApp(
             settingsState.saving || (settingsState.timezone != null && settingsState.reportingZoneInput != settingsState.timezone))
         val mayAutoNavigate = appResumed && canLeavePage && !editingSettings && latestAmbient?.runId == ambientOriginRun &&
             ambientOrigin?.let { it == origin() } == true
-        val latestMayAutoNavigate by rememberUpdatedState(mayAutoNavigate)
         fun openAmbientDestination(exchange: AssistantExchange, destination: AssistantNavigation, automatic: Boolean = false) {
             if (exchange.expectedServer != (accountPlanner?.voiceSettings ?: application.voiceSettings).assistantIdentity()) return
-            ambientPanelOpen = false
             openAssistantPage(destination, automatic)
             appliedAmbientNavigation = exchange.runId
         }
-        fun openInternalHandoff(exchange: AssistantExchange, automatic: Boolean) {
+        fun openInternalHandoff(exchange: AssistantExchange) {
             val id = exchange.internalConversationId ?: return
             if (exchange.expectedServer != (accountPlanner?.voiceSettings ?: application.voiceSettings).assistantIdentity()) return
             val startingEntry = navController.currentBackStackEntry?.id
-            fun showInternal() {
-                if (navController.currentBackStackEntry?.id != startingEntry || (automatic && !latestMayAutoNavigate)) return
-                saveAssistantPosition()
-                ambientPanelOpen = false
-                dismissedVoiceRun = exchange.runId
-                navigateFromAssistant(AppRoutes.Assistant, automatic, singleTop = true)
-            }
-            if (restoredAmbientHandoff == id && automatic) return
-            assistant.restoreHandoff(id, exchange.expectedServer, resume = !automatic,
-                canSelect = { !automatic || (latestMayAutoNavigate && navController.currentDestination?.route != AppRoutes.Assistant) }) { opened ->
-                if (opened) {
-                    restoredAmbientHandoff = id
-                    failedAmbientHandoff = null
-                    showInternal()
-                } else failedAmbientHandoff = id
+            assistant.restoreHandoff(id, exchange.expectedServer, resume = true) { opened ->
+                if (!opened) failedAmbientHandoff = id
+                else if (navController.currentBackStackEntry?.id == startingEntry) {
+                    saveAssistantPosition()
+                    dismissedVoiceRun = exchange.runId
+                    navigateFromAssistant(AppRoutes.Assistant, automatic = false, singleTop = true)
+                }
             }
         }
         LaunchedEffect(latestAmbient?.navigation, latestAmbient?.runId, appResumed) {
@@ -812,46 +825,47 @@ fun TimeboxApp(
             if (mayAutoNavigate && ambientOrigin == origin() && exchange.runId != appliedAmbientNavigation)
                 openAmbientDestination(exchange, destination, automatic = true)
         }
-        LaunchedEffect(latestAmbient?.internalConversationId, latestAmbient?.status, appResumed, route,
-            assistantState.busy, assistantState.historyLoading) {
-            val exchange = latestAmbient ?: return@LaunchedEffect
-            val destination = exchange.internalConversationId ?: return@LaunchedEffect
-            if (exchange.status == "Complete" && mayAutoNavigate && route != AppRoutes.Assistant && !assistantState.busy &&
-                !assistantState.historyLoading && destination != failedAmbientHandoff && destination != restoredAmbientHandoff) {
-                openInternalHandoff(exchange, automatic = true)
-            }
-        }
         val showNavigation = !focused && navigationDestinations.any { it.route == route } &&
             shouldShowBottomNavigation(editing, isImeVisible, route == AppRoutes.TaskDetailPattern)
         val showPlanningAssistant = route == AppRoutes.DayPattern && dayState.isPlanningMode &&
             dayState.planningDrafts.isEmpty() && !dayState.sheetOpen && !focused && !shortcutEditorOpen &&
             navigationBlockers.value == 0 && !isImeVisible
         val useText = textMode
+        var composing by rememberSaveable(route, ambientDate) { mutableStateOf(false) }
+        var expanded by rememberSaveable(latestAmbient?.runId) { mutableStateOf(false) }
+        fun sendText(text: String) {
+            if (page?.supportsAmbient != true) return
+            val screen = captureScreen(page)
+            if (sendAmbient(text, screen, false, origin(screen.date)) != null) composing = false
+        }
         val assistantAction: (@Composable () -> Unit)? = if (page?.supportsAmbient == true && useText != null) {
             {
                 key(backStackEntry?.id, ambientDate) {
-                    AmbientAssistantControl(speech, useText, inHeader = showPlanningAssistant,
-                        canRecord = ambientState.canSendMessage && !ambientPanelOpen && !shortcutEditorOpen,
-                        onRecord = {
-                            dismissedVoiceRun = latestAmbient?.runId
-                            val screen = captureScreen(page)
-                            val capturedOrigin = origin(screen.date)
-                            speech.listen(screen) { sendAmbient(it, screen, true, capturedOrigin) }
-                        },
-                        onOpen = {
-                            dismissedVoiceRun = latestAmbient?.runId
-                            focusAmbientComposer = true
-                            ambientPanelOpen = true
-                        },
-                        onModeChange = { enabled -> trackingScope.launch { preferences.setAmbientTextMode(enabled) } },
-                    )
+                    Box(Modifier.onGloballyPositioned { arrivalLayout.source = it.boundsInRoot().center }) {
+                        AmbientAssistantControl(speech, useText, inHeader = showPlanningAssistant,
+                            canRecord = ambientState.canSendMessage && !shortcutEditorOpen,
+                            onRecord = {
+                                dismissedVoiceRun = latestAmbient?.runId
+                                val screen = captureScreen(page)
+                                val capturedOrigin = origin(screen.date)
+                                speech.listen(screen) { sendAmbient(it, screen, true, capturedOrigin) }
+                            },
+                            onOpen = {
+                                if (!ambientState.busy) {
+                                    ambient.restoreAmbientConversation()
+                                    composing = true
+                                }
+                            },
+                            onModeChange = { enabled -> trackingScope.launch { preferences.setAmbientTextMode(enabled) } },
+                        )
+                    }
                 }
             }
         } else null
         val dockShortcuts = if (route == AppRoutes.Settings) emptyList() else shortcuts.orEmpty()
         val dockAvailable = showNavigation && (dockShortcuts.isNotEmpty() || assistantAction != null)
         val showDock = dockAvailable && !shelfOpen
-        val canCapture = (showDock || showPlanningAssistant) && assistantAction != null && !shortcutEditorOpen && !ambientPanelOpen
+        val canCapture = (showDock || showPlanningAssistant) && assistantAction != null && !shortcutEditorOpen
         LaunchedEffect(canCapture) { if (!canCapture) speech.cancel() }
         val capture = speech.status?.takeIf { canCapture }?.let { status ->
             val active = speech.command != null
@@ -860,37 +874,51 @@ fun TimeboxApp(
         }
         val exchange = latestAmbient?.takeIf {
             it.runId == ambientOriginRun && (canLeavePage || showPlanningAssistant) && !shelfOpen && !shortcutEditorOpen &&
-                speech.status == null && !ambientPanelOpen && it.runId != dismissedVoiceRun &&
+                speech.status == null && it.runId != dismissedVoiceRun &&
                 !(it.runId == appliedAmbientNavigation && it.answer.isBlank() && !it.hasProposal &&
                     it.cards.isEmpty() && it.taskCards.isEmpty() && it.trackingResult == null &&
                     it.status == "Complete")
         }
+        val rangeState = rememberAssistantRange(latestAmbient?.runId, latestAmbient?.askUser?.draft)
+        val draft = rangeState?.value?.takeIf {
+            page == AssistantPage.day && exchange?.awaitingAnswer == true && ambientState.canSendMessage && !composing
+        }
+        val draftDay = if (draft == null) null else dayState.day?.takeIf { it.date == draft.date }
+            ?: produceState<com.timebox.android.data.Day?>(null, repository, draft.date, exchange?.runId) {
+                value = repository.getDayPreview(draft.date).getOrNull()
+            }.value
+        val planStatus = exchange?.planningProposal?.let { ambientState.planningChanges[it.id]?.status }
+        val resolved = planStatus in setOf("applied", "dismissed", "cancelled")
         var inspectingSteps by remember(exchange?.runId) { mutableStateOf(false) }
-        LaunchedEffect(exchange?.runId, exchange?.status, voiceFeedbackTimeout, appResumed, appliedAmbientNavigation, inspectingSteps) {
-            if (inspectingSteps) return@LaunchedEffect
-            if (appResumed && exchange?.status == "Complete" && !exchange.hasProposal &&
+        LaunchedEffect(exchange?.runId, exchange?.status, voiceFeedbackTimeout, appResumed, appliedAmbientNavigation, expanded, resolved, inspectingSteps) {
+            if (inspectingSteps || (expanded && !resolved)) return@LaunchedEffect
+            if (appResumed && exchange?.status == "Complete" && (!exchange.hasProposal || resolved) && !exchange.awaitingAnswer &&
                 exchange.internalConversationId == null && (exchange.navigation == null || exchange.runId == appliedAmbientNavigation)) {
                 delay(voiceFeedbackTimeout)
                 dismissedVoiceRun = exchange.runId
             }
         }
-        val caption = capture ?: exchange?.dockCaption()?.let {
+        val caption = exchange?.dockCaption()?.let {
             when {
+                resolved -> it.copy(reply = if (planStatus == "applied") "Change applied." else "Proposal dismissed.", action = null)
                 exchange.internalConversationId != null && exchange.status == "Complete" ->
-                    it.copy(reply = if (exchange.internalConversationId == failedAmbientHandoff) "Could not open the conversation." else "Continued in Assistant.", action = "Open")
+                    it.copy(reply = if (exchange.internalConversationId == failedAmbientHandoff) "Could not open Assistant." else "Ready in Assistant.", action = "Open")
                 exchange.navigation != null && exchange.runId != appliedAmbientNavigation -> it.copy(action = "Open")
                 exchange.trackingResult != null -> it.copy(reply = exchange.trackingFeedback() ?: it.reply)
                 else -> it
             }
         }
-        val inlineUndo = undoNotice?.takeIf {
-            caption?.saved == true && exchange?.runId == offeredAmbientUndo && it.id == ambientNoticeId &&
-                it.phase == UndoPhase.Ready
+        val dockUndo = assistantNotice?.takeIf {
+            showDock && !composing && caption == null && capture == null &&
+                it.phase in setOf(UndoPhase.Ready, UndoPhase.Expiring, UndoPhase.Running)
         }
-        val feedbackBottom = if (showDock || caption != null) navigationHeight + 12.dp else 24.dp
+        val scheduled = remember(dockUndo?.id, latestAmbient?.runId, latestAmbient?.trackingResult) {
+            latestAmbient?.takeIf { targets.isEmpty() && it.runId == dockUndo?.assistantRunId }?.savedPlanIds().orEmpty()
+        }
+        val feedbackBottom = if (showDock || caption != null || capture != null) navigationHeight + 12.dp else 24.dp
         LaunchedEffect(showNavigation) { if (!showNavigation) shelfOpen = false }
         val behindEditor = if (shortcutEditorOpen) Modifier.clearAndSetSemantics {} else Modifier
-        val dockInset = if (dockAvailable || caption != null) navigationHeight else 0.dp
+        val dockInset = if (dockAvailable || caption != null || capture != null) navigationHeight else 0.dp
         if (!focused) CompositionLocalProvider(LocalNavigationDockInset provides dockInset) {
             NavigationShelf(
                 open = shelfOpen && !shortcutEditorOpen,
@@ -905,6 +933,8 @@ fun TimeboxApp(
                 val pageInsets = if (route == AppRoutes.TaskDetailPattern) Modifier else Modifier.imePadding()
                 Box(Modifier.fillMaxSize().then(pageInsets).then(behindEditor)) {
                     CompositionLocalProvider(
+                        LocalScheduledBlocks provides scheduled,
+                        LocalArrivalLayout provides arrivalLayout,
                         LocalDayPlanningAssistant provides assistantAction.takeIf { showPlanningAssistant },
                         LocalOpenNavigationShelf provides if (showNavigation) ({ shelfOpen = true }) else null,
                         com.timebox.android.ui.components.LocalScreenBack provides if ((showNavigation || route == AppRoutes.TaskChangeHistoryPattern) && navController.previousBackStackEntry != null) ({
@@ -917,63 +947,96 @@ fun TimeboxApp(
                 }
             }
         }
-        if (showDock || caption != null) {
+        val displayedDraft = draft ?: exchange?.selectedRange?.takeIf {
+            page == AssistantPage.day && ambientState.busy && !composing
+        }
+        if (displayedDraft != null && !dayState.isPlanningMode) {
+            key(exchange?.runId) {
+                AssistantDraft(arrivalLayout, dayState.date, displayedDraft, displayedDraft.conflict(draftDay) != null,
+                    reducedMotion, saving = draft == null, onChange = { rangeState?.value = it },
+                    onDate = { dayViewModel.goToDate(it) })
+            }
+        }
+        if (composing && page?.supportsAmbient == true && (!editing || (route == AppRoutes.DayPattern && dayState.isPlanningMode && !dayState.sheetOpen)) && !focused && !shelfOpen) {
+            Box(Modifier.align(Alignment.BottomCenter)) {
+                AssistantTextDock(ambientState.canSendMessage, onClose = { composing = false },
+                    replying = latestAmbient?.awaitingAnswer == true, onSend = ::sendText)
+            }
+        } else if (dockUndo == null && (showDock || caption != null || capture != null)) {
             Column(Modifier.align(Alignment.BottomCenter).then(behindEditor)
                 .onSizeChanged { navigationHeight = with(density) { it.height.toDp() } }
                 .then(if (showDock) Modifier else Modifier.navigationBarsPadding()),
                 horizontalAlignment = Alignment.CenterHorizontally) {
-                if (caption != null) key(exchange?.runId) {
-                    AssistantDockCaptions(caption,
-                        onExpand = { inspectingSteps = it },
-                        onUndo = inlineUndo?.let { notice -> { undoLifecycle.undo(notice.id) } },
-                        onOpen = {
-                            if (exchange != null) {
-                                if (canLeavePage && exchange.internalConversationId != null && exchange.status == "Complete") {
-                                    openInternalHandoff(exchange, automatic = false)
-                                } else {
-                                    val destination = exchange.navigation
-                                    if (canLeavePage && destination != null && exchange.runId != appliedAmbientNavigation)
-                                        openAmbientDestination(exchange, destination)
-                                    else {
-                                        focusAmbientComposer = false
-                                        ambientPanelOpen = true
-                                    }
-                                }
-                            }
-                        }, onDismiss = {
-                            if (capture != null) speech.cancel() else dismissedVoiceRun = exchange?.runId
-                        }, onStop = if (exchange != null && exchange.status.isEmpty() && ambientState.busy)
-                            ambient::stop else null)
-                }
-                if (showDock) NavigationDock(dockShortcuts, route, { selectDestination(it, fromShortcut = true) },
-                    resetScroll = shortcutEditorOpen, trailingAction = assistantAction)
-            }
-        }
-        if (ambientPanelOpen) AmbientConversation(
-            ambient, onDismiss = { ambientPanelOpen = false }, focusComposer = focusAmbientComposer,
-            onSend = if (page?.supportsAmbient == true) { text ->
-                val screen = captureScreen(page)
-                sendAmbient(text, screen, false, origin(screen.date))?.also {
-                    if (focusAmbientComposer) {
-                        focusAmbientComposer = false
-                        ambientPanelOpen = false
+                val openReply: () -> Unit = {
+                    if (exchange != null) {
+                        val destination = exchange.navigation
+                        when {
+                            canLeavePage && exchange.internalConversationId != null -> openInternalHandoff(exchange)
+                            canLeavePage && destination != null && exchange.runId != appliedAmbientNavigation ->
+                                openAmbientDestination(exchange, destination)
+                            else -> expanded = true
+                        }
                     }
                 }
-            } else null,
-            onOpenInternal = if (canLeavePage) ({ openInternalHandoff(it, automatic = false) }) else null,
-            onOpenDestination = if (canLeavePage) ({ exchange, destination ->
-                ambientPanelOpen = false
-                openAmbientDestination(exchange, destination)
-            }) else null,
-            onOpenTask = { ambientPanelOpen = false; saveAssistantPosition(); navController.navigate(AppRoutes.taskDetail(it)) },
-            onOpenDay = { ambientPanelOpen = false; openAssistantPage(AssistantNavigation(AssistantPage.day, it)) },
-            onOpenTrends = { start, end ->
-                ambientPanelOpen = false
-                saveAssistantPosition()
-                chronicleViewModel.openRange(start, end)
-                navController.navigate(AppRoutes.Trends)
-            },
-        )
+                val dismiss: () -> Unit = {
+                    if (capture != null) speech.cancel() else dismissedVoiceRun = exchange?.runId
+                }
+                val stop = if (exchange != null && exchange.status.isEmpty() && ambientState.busy) ambient::stop else null
+                val notification = exchange != null && !resolved && (exchange.awaitingAnswer || expanded)
+                if (notification && draft != null) {
+                    RangeQuestion(draft, draftDay, dayState.today, onChange = { rangeState.value = it },
+                        onSchedule = {
+                            val screen = captureScreen(AssistantPage.day)
+                            sendAmbient(draft.reply(), screen, false, origin(screen.date), selectedRange = draft)
+                        }, onDismiss = dismiss, reducedMotion = reducedMotion, modifier = Modifier.onGloballyPositioned {
+                            arrivalLayout.draftTop = it.boundsInRoot().top
+                        })
+                } else if (notification) {
+                    key(exchange.runId) {
+                        AmbientNotification(
+                            ambient, ambientState, exchange,
+                            onCollapse = { expanded = false }, onDismiss = dismiss,
+                            onReply = { composing = true }, onSend = ::sendText,
+                            onOpenTask = { dismiss(); saveAssistantPosition(); navController.navigate(AppRoutes.taskDetail(it)) },
+                            onOpenDay = { dismiss(); openAssistantPage(AssistantNavigation(AssistantPage.day, it)) },
+                            onOpenTrends = { start, end ->
+                                dismiss()
+                                saveAssistantPosition()
+                                chronicleViewModel.openRange(start, end)
+                                navController.navigate(AppRoutes.Trends)
+                            },
+                        )
+                    }
+                } else if (exchange != null && caption != null) {
+                    key(exchange.runId, caption.streaming, resolved) {
+                        if (caption.steps.isNotEmpty() && !resolved && exchange.selectedRange == null) {
+                            AssistantDockCaptions(caption.copy(action = if (exchange.hasProposal) "Review" else "Details"),
+                                onOpen = openReply, onDismiss = dismiss, onStop = stop,
+                                onExpand = { inspectingSteps = it })
+                        } else AssistantReplyDock(
+                            message = when {
+                                caption.streaming && (exchange.hasProposal || exchange.selectedRange != null) -> "Working…"
+                                !resolved && exchange.planningProposal != null -> exchange.planningProposal.title
+                                else -> caption.reply
+                            },
+                            reducedMotion = reducedMotion,
+                            action = when {
+                                caption.streaming || resolved -> null
+                                exchange.hasProposal -> "Review"
+                                exchange.internalConversationId != null || exchange.navigation != null -> "Open"
+                                else -> "Details"
+                            },
+                            onAction = openReply,
+                            onDismiss = if (stop == null) dismiss else null,
+                            onStop = stop,
+                        )
+                    }
+                } else if (capture != null) AssistantDockCaptions(capture, {}, dismiss)
+                if (showDock && (exchange == null || notification || exchange.hasProposal && !resolved))
+                    NavigationDock(dockShortcuts, route, { selectDestination(it, fromShortcut = true) },
+                        resetScroll = shortcutEditorOpen, trailingAction = assistantAction)
+            }
+        }
 
         if (route != AppRoutes.TaskDetailPattern) {
             SnackbarHost(snackbarHostState, Modifier.align(Alignment.BottomCenter).padding(horizontal = 16.dp)
@@ -992,14 +1055,22 @@ fun TimeboxApp(
         }
 
         if (route != AppRoutes.TaskDetailPattern) {
-            if (inlineUndo == null) undoNotice?.let { notice ->
-                UndoNoticeHost(
+            undoNotice?.let { notice ->
+                if (dockUndo != null && notice.phase == UndoPhase.Ready) {
+                    AssistantArrival(notice, undoLifecycle, arrivalLayout, dayState.date, targets, flight, exposure,
+                        reducedMotion, onDate = { dayViewModel.goToDate(it) })
+                } else if (assistantNotice != null && notice.phase == UndoPhase.Expiring) {
+                    LaunchedEffect(notice.id) { undoLifecycle.finishExpiry(notice.id) }
+                } else UndoNoticeHost(
                     notice = notice,
                     onUndo = { undoLifecycle.undo(notice.id) },
                     onDismiss = { undoLifecycle.dismiss(notice.id) },
                     onExpiryFinished = { undoLifecycle.finishExpiry(notice.id) },
                     reducedMotion = reducedMotion,
-                    modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 16.dp, vertical = feedbackBottom),
+                    modifier = Modifier.align(Alignment.BottomCenter).then(
+                        if (dockUndo != null) Modifier else Modifier.padding(horizontal = 16.dp, vertical = feedbackBottom)
+                    ),
+                    compact = dockUndo != null,
                 )
             }
         }

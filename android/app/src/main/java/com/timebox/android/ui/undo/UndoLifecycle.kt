@@ -23,6 +23,7 @@ data class UndoNotice(
     val targetId: Int? = null,
     val phase: UndoPhase = UndoPhase.Ready,
     val error: String? = null,
+    val assistantRunId: String? = null,
 )
 
 /** Single in-memory Undo slot for Trash, Task Completion, and Recording. */
@@ -39,6 +40,16 @@ class UndoLifecycle(
     private var visible = false
     private var timeoutMillis = 3_000L
     private var exposedMillis = 0L
+    private var held = false
+
+    fun exposureMillis() = exposedMillis + (startedAt?.let { (elapsedRealtime() - it).coerceAtLeast(0L) } ?: 0L)
+
+    fun hold(id: Long, pressed: Boolean) {
+        if (_notice.value?.id != id || held == pressed) return
+        held = pressed
+        if (pressed) pause() else schedule()
+    }
+
     private var startedAt: Long? = null
     private var expiry: Job? = null
     private var operation: (suspend () -> Result<Unit>)? = null
@@ -50,6 +61,7 @@ class UndoLifecycle(
         message: String,
         detail: String? = null,
         targetId: Int? = null,
+        assistantRunId: String? = null,
         undo: suspend () -> Result<Unit>,
         release: suspend () -> Unit = {},
     ): Long {
@@ -58,14 +70,20 @@ class UndoLifecycle(
         val id = nextId++
         operation = undo
         onRelease = release
-        _notice.value = UndoNotice(id, context, title, message, detail, targetId)
+        _notice.value = UndoNotice(id, context, title, message, detail, targetId, assistantRunId = assistantRunId)
         schedule()
         return id
     }
 
     fun setExposure(context: String?, resumed: Boolean, recommendedTimeoutMillis: Long) {
         pause()
-        if (_notice.value?.context != context) clear()
+        val notice = _notice.value
+        if (notice?.context != context) {
+            // Following a saved block to another Day must not forfeit its Undo.
+            if (notice?.assistantRunId != null && context?.startsWith("day:") == true && notice.context.startsWith("day:"))
+                _notice.value = notice.copy(context = context)
+            else clear()
+        }
         activeContext = context
         visible = resumed
         timeoutMillis = maxOf(3_000L, recommendedTimeoutMillis)
@@ -113,7 +131,7 @@ class UndoLifecycle(
 
     private fun schedule() {
         val current = _notice.value ?: return
-        if (!visible || current.context != activeContext || current.phase != UndoPhase.Ready) return
+        if (held || !visible || current.context != activeContext || current.phase != UndoPhase.Ready) return
         val remaining = (timeoutMillis - exposedMillis).coerceAtLeast(0L)
         startedAt = elapsedRealtime()
         expiry = scope.launch {
@@ -133,6 +151,7 @@ class UndoLifecycle(
         if (released != null) scope.launch { released() }
         operation = null
         exposedMillis = 0L
+        held = false
         _notice.value = null
     }
 }
