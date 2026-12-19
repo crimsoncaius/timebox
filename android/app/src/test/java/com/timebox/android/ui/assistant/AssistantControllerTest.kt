@@ -78,6 +78,8 @@ class AssistantControllerTest {
             assertEquals("Complete", controller.state.value.exchanges.last().status)
             val message = messages.single()
             assertEquals("voice", message.getValue("input_mode").jsonPrimitive.content)
+            assertTrue("Android streams ordinary replies (issue #287)",
+                JsonPrimitive("answer_reset_v1") in message.getValue("capabilities").jsonArray)
             val screen = message.getValue("screen").jsonObject
             assertEquals("habits", screen.getValue("page").jsonPrimitive.content)
             assertEquals("2026-12-12", screen.getValue("date").jsonPrimitive.content)
@@ -500,6 +502,79 @@ class AssistantControllerTest {
             put("block_name", JsonNull); put("at", JsonNull); put("reporting_timezone", "UTC")
             put("proposed_at", "2026-09-25T12:50:00Z"); put("expires_at", "2026-09-25T13:05:00Z")
         }))
+    }
+
+    @Test fun `ordinary reply streams each delta as it arrives`() = runTest {
+        val api = Fake()
+        val controller = AssistantController(backgroundScope) { api }
+        controller.send("Hi"); runCurrent()
+        api.emit("started"); api.emit("text_delta", "Hello"); runCurrent()
+        assertEquals("Hello", controller.state.value.exchanges.single().answer)
+        assertTrue(controller.state.value.busy)
+        api.emit("text_delta", ", Alice."); runCurrent()
+        assertEquals("Hello, Alice.", controller.state.value.exchanges.single().answer)
+        api.emit("completed"); api.emit("eof"); runCurrent()
+        assertEquals("Complete", controller.state.value.exchanges.single().status)
+        assertEquals("Hello, Alice.", controller.state.value.exchanges.single().answer)
+    }
+
+    @Test fun `answer reset discards streamed text and cards before a tool call and keeps the final answer`() = runTest {
+        val api = Fake()
+        val controller = AssistantController(backgroundScope) { api }
+        controller.send("What is on my plan?"); runCurrent()
+        api.emit("started"); api.card("early"); api.emit("text_delta", "Let me check"); runCurrent()
+        assertEquals("Let me check", controller.state.value.exchanges.single().answer)
+        api.emit("answer_reset"); runCurrent()
+        controller.state.value.exchanges.single().let {
+            assertEquals("", it.answer)
+            assertTrue(it.cards.isEmpty() && it.taskCards.isEmpty() && it.cardOrder.isEmpty())
+            assertEquals("", it.status)
+        }
+        api.emit("tool_started"); api.emit("tool_completed")
+        // Cards after a reset are valid in their usual order, even one with a retracted ID.
+        api.card("early"); api.emit("text_delta", "You have "); api.emit("text_delta", "two blocks."); runCurrent()
+        assertEquals("You have two blocks.", controller.state.value.exchanges.single().answer)
+        api.emit("completed"); api.emit("eof"); runCurrent()
+        controller.state.value.exchanges.single().let {
+            assertEquals("Complete", it.status)
+            assertEquals("You have two blocks.", it.answer)
+            assertEquals(listOf("early"), it.cards.map { card -> card.id })
+        }
+        controller.send("Next"); runCurrent()
+        assertEquals(1, api.acks)
+    }
+
+    @Test fun `rejected answer is reset while proposals survive and a later proposal is accepted`() = runTest {
+        val api = Fake()
+        val controller = AssistantController(backgroundScope) { api }
+        controller.send("switch to exercise"); runCurrent()
+        api.emit("started"); api.emit("text_delta", "Done, you are now tracking exercise."); runCurrent()
+        api.emit("answer_reset"); runCurrent()
+        assertEquals("", controller.state.value.exchanges.single().answer)
+        api.proposal(); api.emit("text_delta", "Which kind?"); runCurrent()
+        api.emit("answer_reset"); runCurrent()
+        controller.state.value.exchanges.single().let {
+            assertEquals("", it.answer)
+            assertEquals("p1", it.proposal?.id)
+        }
+        api.emit("text_delta", "Pick gym or running."); api.emit("completed"); api.emit("eof"); runCurrent()
+        controller.state.value.exchanges.single().let {
+            assertEquals("Complete", it.status)
+            assertEquals("Pick gym or running.", it.answer)
+            assertEquals("p1", it.proposal?.id)
+        }
+        assertEquals(ProposalStatus.Pending, controller.state.value.proposals.getValue("p1").status)
+    }
+
+    @Test fun `reset with nothing after it fails as an empty response`() = runTest {
+        val api = Fake()
+        val controller = AssistantController(backgroundScope) { api }
+        controller.send("Hi"); runCurrent()
+        api.emit("text_delta", "Retracted"); api.emit("answer_reset"); api.emit("completed"); runCurrent()
+        controller.state.value.exchanges.single().let {
+            assertEquals("Interrupted", it.status)
+            assertEquals("", it.answer)
+        }
     }
 
     @Test fun `negotiated cards retain order after proposal and reject a fourth card`() = runTest {

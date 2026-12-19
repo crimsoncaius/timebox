@@ -452,6 +452,10 @@ way. Without the capability, the server keeps the earlier behaviour: each
 tool-capable call is held until its terminal confirms a tool-free answer, and only
 the forced final call streams (unless a proposal attempt failed, when it is held
 too). A rejected answer that already streamed to such a client fails the attempt.
+Web and Android request `answer_reset_v1` for every conversation and message,
+including Ambient, voice and question replies, so both stream ordinary replies.
+Android clears the attempt's answer and Block/Task Cards on reset and keeps its
+Tracking, Task, planning and domain proposals.
 Snapshot IDs,
 read times, dates, time zones and rows come from the server. Reading a plan does
 not force a card. Completed reads, including undisplayed reads, join temporary
@@ -815,8 +819,8 @@ cd backend
 uv run python -m pytest
 ```
 
-Android unit tests cover interrupted streams, Stop/Retry, reset isolation and
-completed response acknowledgement. Run with `scripts/android-gradle.ps1
+Android unit tests cover interrupted streams, Stop/Retry, reset isolation,
+streamed replies and `answer_reset` handling, and completed response acknowledgement. Run with `scripts/android-gradle.ps1
 :app:testDebugUnitTest` from the root. Follow `docs/agents/android-emulators.md`
 before device work. A live model check requires the backend provider credential
 and sends message/tool content to OpenRouter.
