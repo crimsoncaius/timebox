@@ -344,7 +344,9 @@ fun TimeboxApp(
                 }
             }
             AppRoutes.Recurring -> recurringViewModel.load(showSpinner = recurringState.templates.isEmpty())
-            AppRoutes.RecurringNew -> recurringEditorViewModel.open(null)
+            AppRoutes.RecurringNew -> recurringEditorViewModel.open(
+                null, newHabit = navController.previousBackStackEntry?.destination?.route == AppRoutes.Habits,
+            )
             AppRoutes.RecurringDetailPattern -> routeTemplateId?.let { recurringViewModel.openDetail(it); recurringEditorViewModel.open(it) }
             AppRoutes.RecurringEditPattern -> recurringEditorViewModel.open(routeTemplateId)
         }
@@ -459,7 +461,10 @@ fun TimeboxApp(
             val created = route == AppRoutes.RecurringNew
             recurringEditorViewModel.consumeSaved()
             recurringViewModel.load(showSpinner = false)
-            if (created) {
+            if (created && navController.previousBackStackEntry?.destination?.route == AppRoutes.Habits) {
+                habitsViewModel.thisWeek()
+                navController.popBackStack()
+            } else if (created) {
                 navController.popBackStack(AppRoutes.Recurring, inclusive = false)
             } else if (route == AppRoutes.RecurringDetailPattern) {
                 recurringViewModel.openDetail(templateId)

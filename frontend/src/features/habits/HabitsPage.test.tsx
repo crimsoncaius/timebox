@@ -189,6 +189,37 @@ describe('HabitsPage', () => {
     expect(await screen.findByText('3/3')).toBeInTheDocument()
   })
 
+  it('creates a tracked quota directly and stops tracking without replacing task fields', async () => {
+    const writes: unknown[] = []
+    const template = {
+      id: 31, title: 'Run', mode: 'quota', frequency: 'weekly', quota_count: 3, interval: 1,
+      start_date: today, checklist_items: [], track_as_habit: true, description: 'Keep this',
+    }
+    mockApi((path, method, body) => {
+      if (path === '/habits') return week(monday, writes.length === 1 ? [{ ...routine, title: 'Run' }] : [])
+      if (path === '/recurring-templates/preview') return { past_cycles: 0, past_tasks: 0 }
+      if (path === '/recurring-templates' || path === '/recurring-templates/31') {
+        if (method !== 'GET') writes.push(body)
+        return template
+      }
+      throw new Error(`Unexpected ${method} ${path}`)
+    })
+    const user = showPage()
+    await user.click(await screen.findByRole('button', { name: 'Add habit' }))
+    await user.type(screen.getByLabelText('Habit name'), 'Run')
+    await user.click(screen.getByRole('radio', { name: 'Times per period' }))
+    await user.click(screen.getByRole('button', { name: 'Create habit' }))
+    await user.click(await screen.findByRole('button', { name: 'Edit Run' }))
+    await user.click(await screen.findByRole('checkbox', { name: /Track as habit/ }))
+    await user.click(screen.getByRole('button', { name: 'Save changes' }))
+    await screen.findByText(/No habits this week/)
+    expect(writes).toHaveLength(2)
+    expect(writes[0]).toMatchObject({ title: 'Run', track_as_habit: true, mode: 'quota', frequency: 'weekly', quota_count: 3, start_date: today })
+    expect(writes[1]).toMatchObject({ track_as_habit: false })
+    expect(writes[1]).not.toHaveProperty('description')
+    expect(writes[1]).not.toHaveProperty('checklist_titles')
+  })
+
   it('opts in a single checklist item while keeping existing tracked items', async () => {
     const selected: unknown[] = []
     mockApi((path, method, body) => {
@@ -210,7 +241,7 @@ describe('HabitsPage', () => {
     })
 
     const user = showPage()
-    await user.click(await screen.findByRole('button', { name: 'Add habit' }))
+    await user.click(await screen.findByRole('button', { name: 'Track an existing task or checklist item' }))
     const dialog = within(screen.getByRole('dialog', { name: 'Add habit' }))
     expect(await dialog.findByRole('button', { name: 'Track Morning routine as a habit' })).toBeInTheDocument()
     expect(dialog.queryByRole('button', { name: /Track Coffee/ })).not.toBeInTheDocument()
