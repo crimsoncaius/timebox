@@ -1086,6 +1086,15 @@ fun TimeboxApp(
         }
 
         if (focused) FocusMode(onTaskChanged = { dayViewModel.refreshAfterTaskCompletion(); battlePlanViewModel.refreshAfterTaskCompletion() })
+        if (appResumed && (focused || route == AppRoutes.DayPattern) && !menuOpen &&
+            !dayState.sheetOpen && undoNotice == null && snackbarHostState.currentSnackbarData == null) {
+            currentActivity.syncNoticeId?.let { id ->
+                com.timebox.android.ui.day.ActivitySyncNotice(
+                    activityRepository, id, Modifier.align(Alignment.BottomCenter)
+                        .padding(horizontal = 16.dp).padding(bottom = feedbackBottom)
+                )
+            }
+        }
         if (menuOpen && showNavigation) {
             NavigationMenu(route, menuName ?: "Timebox", shortcuts ?: NavigationLayout.decode(null),
                 onClose = { menuOpen = false }, onSelect = { selectDestination(it) },

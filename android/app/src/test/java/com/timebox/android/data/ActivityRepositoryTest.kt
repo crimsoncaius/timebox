@@ -494,15 +494,48 @@ class ActivityRepositoryTest {
         assertTrue(restored.state.value.pending)
         assertEquals("Reading", restored.state.value.snapshot?.current?.name)
         assertEquals("2026-09-11T12:05:00Z", restored.state.value.snapshot?.records?.find { it.name == "Lunch" }?.endAt)
-        assertEquals("A newer change on another device updated this time.", restored.state.value.feedback)
+        assertNotNull(restored.state.value.syncNoticeId)
         allowStop = true
         restored.refresh()
         assertFalse(restored.state.value.pending)
         assertNull(restored.state.value.error)
         assertEquals("Reading", restored.state.value.snapshot?.current?.name)
         assertEquals(sent.filter { it.kind == ActivityKind.Stop }.first(), sent.last())
-        restored.dismissFeedback()
-        assertNull(restored.state.value.feedback)
+        restored.dismissSyncNotice(checkNotNull(restored.state.value.syncNoticeId))
+        assertNull(restored.state.value.syncNoticeId)
+    }
+
+    @Test fun accountRestartOnlyReportsNewLocalConflictsWithoutCachingTimeline() = runTest {
+        var durable = """{"device":"phone"}"""
+        val storage = object : ActivityStorage {
+            override fun load() = durable
+            override fun save(value: String) { durable = value }
+        }
+        val conflict = ActivityOperationOutcomeDto("phone", ActivityOutcome.Superseded)
+        var snapshot = ActivitySnapshotDto(offlineReady = true, cursor = 1, serverAt = "2026-09-11T10:00:00Z",
+            reportingTimezone = "UTC", current = null, records = emptyList(),
+            operationOutcomes = mapOf("first" to conflict, "remote" to conflict.copy(deviceId = "web")))
+        val transport = object : ActivityTransport {
+            override suspend fun read() = snapshot
+            override suspend fun execute(command: ActivityCommandDto): ActivitySnapshotDto = error("Unexpected command")
+        }
+        fun restart() = ActivityRepository(transport, storage, retainSnapshot = false)
+        val phone = restart()
+        phone.refresh()
+        assertEquals("first", phone.state.value.syncNoticeId)
+        phone.dismissSyncNotice("first")
+        phone.refresh()
+        assertNull(phone.state.value.syncNoticeId)
+        val reopened = restart()
+        assertNull(reopened.state.value.snapshot)
+        reopened.refresh()
+        assertNull(reopened.state.value.syncNoticeId)
+        snapshot = snapshot.copy(cursor = 2, operationOutcomes = snapshot.operationOutcomes + ("second" to conflict))
+        val later = restart()
+        later.refresh()
+        assertEquals("second", later.state.value.syncNoticeId)
+        later.dismissSyncNotice("first")
+        assertEquals("second", later.state.value.syncNoticeId)
     }
 
     @Test fun backwardWallClockAndRestartNeverRestampQueuedActions() = runTest {

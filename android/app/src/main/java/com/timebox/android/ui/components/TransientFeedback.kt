@@ -36,6 +36,7 @@ fun TransientFeedback(
     onDismiss: (() -> Unit)? = null,
     actionsEnabled: Boolean = true,
     isError: Boolean = false,
+    leadingIcon: (@Composable () -> Unit)? = null,
 ) {
     val colors = TimeboxTheme.colors
     Surface(
@@ -53,6 +54,7 @@ fun TransientFeedback(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
+            leadingIcon?.invoke()
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(message, style = TimeboxTheme.type.bodySmall, color = if (isError) colors.error else colors.on)
                 detail?.let { Text(it, style = TimeboxTheme.type.bodySmall, color = colors.onVariant) }
