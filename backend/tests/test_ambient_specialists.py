@@ -64,6 +64,11 @@ def test_each_specialist_binds_only_its_tools_and_reads_live_data(client, monkey
     events = decode(submit(client, ambient(client), "Summarize this view", run_id=run, screen=screen,
                            capabilities=CAPABILITIES, input_mode="voice"))
     assert [kind for kind, data in events] == ["started", "tool_started", "tool_completed", "text_delta", "completed"], events
+    started, finished = events[1][1], events[2][1]
+    assert started["tool"] == name
+    assert started["step_id"] and started["step_id"] == finished["step_id"]
+    assert finished["ok"] is True
+    assert set(started) == {"run_id", "sequence", "step_id", "tool"}
     assert bound[0] == {*spec.tools, "handoff_to_internal"}
     assert events[-1][1].get("preserve_task_drafts", False) == (page not in {"day", "battle_plan"})
     assert spec.prompt in calls[0][0].content and "Visible row" in str(calls[0])

@@ -247,6 +247,7 @@ internal fun AmbientConversation(
                 itemsIndexed(state.exchanges, key = { _, exchange -> exchange.runId }) { index, exchange ->
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (exchange.question.isNotBlank()) Text(exchange.question, style = TimeboxTheme.type.sectionTitle)
+                        AssistantSteps(exchange.steps, exchange.status.isEmpty() && state.busy)
                         if (exchange.internalConversationId != null) {
                             if (onOpenInternal != null && exchange.status.isNotEmpty() && exchange.status != "Response in progress") TextButton(onClick = { onOpenInternal(exchange) }) {
                                 Text("Open in Assistant")
@@ -260,7 +261,7 @@ internal fun AmbientConversation(
                         }
                         val status = exchange.error ?: when {
                             exchange.status == "Stopped" -> "Stopped"
-                            index == state.exchanges.lastIndex && state.busy && exchange.answer.isEmpty() -> "Working…"
+                            index == state.exchanges.lastIndex && state.busy && exchange.answer.isEmpty() && exchange.steps.none { it.ok == null } -> "Working…"
                             else -> null
                         }
                         status?.let { Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = TimeboxTheme.type.bodySmall) }

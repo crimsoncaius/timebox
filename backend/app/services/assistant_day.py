@@ -121,6 +121,7 @@ def apply_plan(db, row, now, seen_blocks, seen_tasks):
         tasks=[[key, ready[key], task.version] for key, task in linked.items()],
     )
     row.receipt = assistant_changes.result(row, "applied", "Saved from Day.", now.isoformat())
+    reschedule = None
     if len(commands) > 1:
         message = f"Saved {len(commands)} plan changes."
     elif row.command["action"] == "commit_plan":
@@ -136,7 +137,18 @@ def apply_plan(db, row, now, seen_blocks, seen_tasks):
             f"Saved {assistant_plan_changes.block_title(block)} · "
             f"{start.astimezone(zone):%a %d %b, %H:%M}–{end.astimezone(zone):%H:%M}."
         )
-    return undo, message
+        if block.id in before:
+            original = seen_blocks[block.id]
+            previous = instant(original["start_at"]), instant(original["end_at"])
+            if previous != (start, end):
+                def interval_label(left, right):
+                    left, right = left.astimezone(zone), right.astimezone(zone)
+                    finish = "%H:%M" if left.date() == right.date() else "%a %d %b, %H:%M"
+                    return f"{left:%a %d %b, %H:%M}–{right.strftime(finish)}"
+
+                reschedule = dict(title=assistant_plan_changes.block_title(block),
+                                  previous=interval_label(*previous), current=interval_label(start, end))
+    return undo, message, reschedule
 
 
 def undo_plan(db, saved):
@@ -318,7 +330,7 @@ def finish(run_id, reads, proposal, protocol, cursor):
             db.flush()
             with assistant_group(db):
                 if plan:
-                    undo, message = apply_plan(db, plan, now, seen_blocks, seen_tasks)
+                    undo, message, reschedule = apply_plan(db, plan, now, seen_blocks, seen_tasks)
                 elif task:
                     undo, message = apply_tasks(db, task, now, seen_tasks)
                 else:
@@ -329,6 +341,8 @@ def finish(run_id, reads, proposal, protocol, cursor):
                 run.tracking_result = dict(
                     status="recorded", action="day", message=message, undo_available=True
                 )
+                if plan and reschedule:
+                    run.tracking_result = {**run.tracking_result, "reschedule": reschedule}
                 return run.tracking_result
     except (NeedsReview, ValueError):
         return None

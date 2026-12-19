@@ -222,6 +222,32 @@ class AssistantControllerTest {
         assertNotNull(applied.record)
     }
 
+    @Test fun `parallel actions keep their own outcome and old servers never invent completion`() = runTest {
+        val api = Fake()
+        val controller = AssistantController(backgroundScope, ambient = true) { api }
+        controller.send("Check my day", screen = AssistantScreenContext(AssistantPage.day, "2026-12-12"))
+        runCurrent()
+        api.emit("started")
+        api.emitData("tool_started") { put("step_id", "a"); put("tool", "read_activity") }
+        api.emitData("tool_started") { put("step_id", "b"); put("tool", "read_tasks") }
+        api.emitData("tool_completed") { put("step_id", "b"); put("ok", false) }
+        runCurrent()
+        fun steps() = controller.state.value.exchanges.single().dockCaption().steps
+        assertTrue(controller.state.value.readingPlan)
+        assertEquals(listOf(null, false), steps().map { it.ok })
+        assertEquals(listOf("Checking schedule and activity…", "Couldn’t check tasks"), steps().map { it.label })
+        api.emitData("tool_completed") { put("step_id", "a"); put("ok", true) }
+        api.emit("tool_started")
+        api.emit("tool_completed")
+        api.emit("text_delta", "Could not read tasks.")
+        api.emit("completed")
+        api.emit("eof")
+        runCurrent()
+        assertFalse(controller.state.value.readingPlan)
+        assertEquals(listOf(true, false), steps().map { it.ok })
+        assertEquals("Complete", controller.state.value.exchanges.single().status)
+    }
+
     @Test fun `Day saves without a proposal and refreshes on receipt and Undo`() = runTest {
         val api = Fake()
         val controller = AssistantController(backgroundScope, ambient = true) { api }

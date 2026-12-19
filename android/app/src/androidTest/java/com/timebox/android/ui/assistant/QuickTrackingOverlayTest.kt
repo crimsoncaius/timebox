@@ -15,6 +15,41 @@ import org.junit.Test
 class QuickTrackingOverlayTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
+    @Test fun listeningAndLiveStepsKeepTheHeaderAndFooterInPlace() {
+        val capture = mutableStateOf(QuickCaptureState())
+        val finishing = mutableStateOf(false)
+        var cancelled = false
+        var typed = false
+        compose.setContent { TimeboxTheme {
+            QuickTrackingOverlay(capture.value, !capture.value.busy,
+                if (finishing.value) "Finishing transcription…" else "Listening…", false,
+                onClose = { cancelled = true }, onRetry = {}, onSettings = {}, onType = { typed = true },
+                level = .8f, finishing = finishing.value)
+        } }
+        compose.onNodeWithText("Listening…").assertIsDisplayed()
+        val header = compose.onNodeWithText("Assistant").getUnclippedBoundsInRoot()
+        val cancel = compose.onNodeWithText("Cancel")
+        val footer = cancel.getUnclippedBoundsInRoot()
+        cancel.performClick()
+        compose.onNodeWithText("Type activity").performClick()
+        compose.runOnIdle {
+            assertEquals(true, cancelled)
+            assertEquals(true, typed)
+            finishing.value = true
+        }
+        compose.onNodeWithText("Finishing transcription…").assertIsDisplayed()
+        compose.onNodeWithText("Listening…").assertDoesNotExist()
+        compose.runOnIdle {
+            capture.value = QuickCaptureState(busy = true, canStop = true, steps = listOf(
+                AssistantStep("context", "Checked current activity", true),
+                AssistantStep("interpret", "Interpreting request…"),
+            ))
+        }
+        compose.onNodeWithText("Interpreting request…").assertIsDisplayed()
+        assertEquals(header, compose.onNodeWithText("Assistant").getUnclippedBoundsInRoot())
+        assertEquals(footer.top, compose.onNodeWithText("Stop").getUnclippedBoundsInRoot().top)
+    }
+
     @Test fun captureNeverShowsTranscriptionAndFailureOffersRecovery() {
         val capture = mutableStateOf(QuickCaptureState(text = "private spoken activity", busy = true))
         var retries = 0
@@ -32,21 +67,42 @@ class QuickTrackingOverlayTest {
         compose.onNodeWithText("private spoken activity").assertDoesNotExist()
         compose.onAllNodes(hasSetTextAction()).assertCountEquals(0)
         compose.onNodeWithText("Retry").assertDoesNotExist()
-        compose.runOnIdle { capture.value = capture.value.copy(busy = false, message = "Microphone unavailable") }
+        compose.runOnIdle { capture.value = QuickCaptureState(message = "Microphone unavailable", failureId = "voice") }
         compose.onNodeWithText("Microphone unavailable").assertIsDisplayed()
         compose.onNodeWithText("Retry").performClick()
         compose.onNodeWithText("Settings").performClick()
-        compose.runOnIdle { hasSettings.value = false }
+        compose.runOnIdle {
+            hasSettings.value = false
+            capture.value = QuickCaptureState(text = "private spoken activity", message = "Could not save",
+                failureId = "submission")
+        }
+        compose.onNodeWithText("private spoken activity").assertDoesNotExist()
         compose.onNodeWithText("Speak again").performClick()
         compose.onNodeWithContentDescription("Close voice tracking").performClick()
         compose.runOnIdle {
             assertEquals(1, retries); assertEquals(1, settings); assertEquals(1, closes)
             assertEquals(1, speaks)
-            capture.value = capture.value.copy(saved = true, message = null)
+            capture.value = QuickCaptureState(saved = true)
         }
         compose.onNodeWithContentDescription("Activity recorded").assertIsDisplayed()
         compose.onNodeWithText("Microphone unavailable").assertDoesNotExist()
         compose.onNodeWithText("private spoken activity").assertDoesNotExist()
+    }
+
+    @Test fun progressIsVisibleWithoutThePrivateCommand() {
+        var stopped = false
+        val capture = QuickCaptureState(text = "private command", busy = true, canStop = true, steps = listOf(
+            AssistantStep("context", "Checked current activity", true),
+            AssistantStep("interpret", "Interpreting request…"),
+        ))
+        compose.setContent { TimeboxTheme {
+            QuickTrackingOverlay(capture, false, null, false, {}, {}, {}, onStop = { stopped = true })
+        } }
+        compose.onNodeWithText("private command").assertDoesNotExist()
+        compose.onNodeWithText("Checked current activity").assertIsDisplayed()
+        compose.onNodeWithText("Interpreting request…").assertIsDisplayed()
+        compose.onNodeWithText("Stop").performClick()
+        compose.runOnIdle { assertEquals(true, stopped) }
     }
 
     @Test fun assistantHandoffOffersToOpenConversationWithoutShowingTheUtterance() {
