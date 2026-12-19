@@ -153,7 +153,7 @@ class DayCalendarHeaderTest {
         compose.onNodeWithText("28 August").assertIsDisplayed()
         compose.onNodeWithContentDescription("Selected date, Friday, August 28, 2026").assertHasNoClickAction()
         compose.onNodeWithText("Go to today").assertIsDisplayed()
-        compose.onNodeWithContentDescription("Day view options").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Display settings").assertIsDisplayed()
         compose.onNodeWithText("Month").assertDoesNotExist()
         compose.onNodeWithTag("planning-mode-action").assertIsDisplayed()
         compose.onNodeWithText("Plan").performClick()
