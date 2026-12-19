@@ -461,21 +461,21 @@ class BattlePlanBenchmark : BattlePlanHarness() {
             val released = SystemClock.elapsedRealtimeNanos()
             touch(MotionEvent.ACTION_UP, 1f)
             // The date heading changes on release before the spring settles.
-            measure("swipe", released) { loaded(target) && button("Day view options") != null }
+            measure("swipe", released) { loaded(target) && button("Display settings") != null }
         }
     }
 
     @Test
     fun daySwitch() = planner { _, _ ->
         action("Day")
-        await { button("Day view options") != null }
+        await { button("Display settings") != null }
         val formatter = java.time.format.DateTimeFormatter.ofPattern("EEEE, MMMM d, uuuu", java.util.Locale.ENGLISH)
         val today = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Singapore"))
         val next = if (today.dayOfWeek == java.time.DayOfWeek.SUNDAY) today.minusDays(1) else today.plusDays(1)
         repeat(samples) {
             val label = (if (it % 2 == 0) next else today).format(formatter)
             measure("daySwitch", action(label)) {
-                any { it.matches("Selected date, $label") } && button("Day view options") != null
+                any { it.matches("Selected date, $label") } && button("Display settings") != null
             }
         }
     }
@@ -587,7 +587,7 @@ class BattlePlanBenchmark : BattlePlanHarness() {
         await { button(original) != null }
         repeat(samples) { index ->
             action("Day")
-            await { button("Day view options") != null && button("Filter tasks") == null }
+            await { button("Display settings") != null && button("Filter tasks") == null }
             measure("return", action("Battle Plan")) { button(original) != null }
             measure("detail", action(original)) { button("Close task") != null && count { it.matches(original) } >= 2 }
             for (title in listOf(changed, original)) {

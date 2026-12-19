@@ -138,9 +138,10 @@ fun DayScreen(
     }
     val zoom = rememberSaveable(saver = TimelineZoom.Saver) { TimelineZoom() }
     if (viewOpen) DayViewOptionsDialog(
-        calendar = calendarVisible, tracking = trackingVisible,
+        calendar = calendarVisible, tracking = trackingVisible, untrackedGaps = visibility.untrackedGaps,
         zoomScale = zoom.scale, onResetZoom = { zoom.reset() },
         onCalendar = { setVisible(com.timebox.android.data.DayViewSection.Calendar, it) }, onTracking = { setVisible(com.timebox.android.data.DayViewSection.Tracking, it) },
+        onUntrackedGaps = { setVisible(com.timebox.android.data.DayViewSection.UntrackedGaps, it) },
         onDismiss = { viewOpen = false },
     )
     var displayedDate by remember(state.date) { mutableStateOf(state.date) }
@@ -165,7 +166,7 @@ fun DayScreen(
                 viewAction = {
                     com.timebox.android.ui.LocalDayPlanningAssistant.current?.invoke()
                     androidx.compose.material3.IconButton(onClick = { viewOpen = true }) {
-                        androidx.compose.material3.Icon(androidx.compose.material.icons.Icons.Outlined.Tune, contentDescription = "Day view options", tint = TimeboxTheme.colors.onVariant)
+                        androidx.compose.material3.Icon(androidx.compose.material.icons.Icons.Outlined.Tune, contentDescription = "Display settings", tint = TimeboxTheme.colors.onVariant)
                     }
                 },
                 hiddenTrackingAction = {
@@ -215,7 +216,7 @@ fun DayScreen(
                         onTapSlot = onTapSlot,
                         onSelectBlock = onSelectBlock,
                         onCommitMove = onCommitMove,
-                        onLogGap = onLogGap,
+                        onLogGap = if (visibility.untrackedGaps) onLogGap else null,
                         landingTarget = landingTarget,
                     )
                 }
@@ -327,7 +328,7 @@ private fun InteractiveDayPager(
     onTapSlot: (Lane, Int) -> Unit,
     onSelectBlock: (Int) -> Unit,
     onCommitMove: (Int, Int, Int) -> Unit,
-    onLogGap: (Int, Int) -> Unit = { _, _ -> },
+    onLogGap: ((Int, Int) -> Unit)?,
     landingTarget: LandingTarget? = null,
 ) {
     var dragOffsetPx by remember { mutableFloatStateOf(0f) }

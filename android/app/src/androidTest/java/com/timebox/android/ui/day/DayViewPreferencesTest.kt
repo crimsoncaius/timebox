@@ -17,16 +17,18 @@ class DayViewPreferencesTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val preferences = AppPreferences(context)
         val before = preferences.dayViewPreferences.first()
-        assertEquals(DayViewPreferences(true, false), DayViewPreferences())
+        assertEquals(DayViewPreferences(true, true, true), DayViewPreferences())
         try {
             listOf(
                 async { preferences.setDaySectionVisible(DayViewSection.Calendar, false) },
                 async { preferences.setDaySectionVisible(DayViewSection.Tracking, true) },
+                async { preferences.setDaySectionVisible(DayViewSection.UntrackedGaps, false) },
             ).awaitAll()
-            assertEquals(DayViewPreferences(false, true), AppPreferences(context).dayViewPreferences.first())
+            assertEquals(DayViewPreferences(false, true, false), AppPreferences(context).dayViewPreferences.first())
             preferences.setDaySectionVisible(DayViewSection.Tracking, false)
-            assertEquals(DayViewPreferences(false, false), AppPreferences(context).dayViewPreferences.first())
+            assertEquals(DayViewPreferences(false, false, false), AppPreferences(context).dayViewPreferences.first())
         } finally {
+            preferences.setDaySectionVisible(DayViewSection.UntrackedGaps, before.untrackedGaps)
             preferences.setDaySectionVisible(DayViewSection.Calendar, before.calendar)
             preferences.setDaySectionVisible(DayViewSection.Tracking, before.tracking)
         }

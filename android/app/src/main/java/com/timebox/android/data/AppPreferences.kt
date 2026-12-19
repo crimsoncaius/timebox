@@ -68,8 +68,8 @@ enum class BattlePlanSort(val wire: String) {
     }
 }
 
-data class DayViewPreferences(val calendar: Boolean = true, val tracking: Boolean = true)
-enum class DayViewSection { Calendar, Tracking }
+data class DayViewPreferences(val calendar: Boolean = true, val tracking: Boolean = true, val untrackedGaps: Boolean = true)
+enum class DayViewSection { Calendar, Tracking, UntrackedGaps }
 
 class AppPreferences(context: Context, private val store: DataStore<Preferences> = context.dataStore,
                      internal val accountPartition: String? = null) {
@@ -89,6 +89,7 @@ class AppPreferences(context: Context, private val store: DataStore<Preferences>
         DayViewPreferences(
             calendar = prefs[dayVisibilityKey(DayViewSection.Calendar)] ?: true,
             tracking = prefs[dayVisibilityKey(DayViewSection.Tracking)] ?: true,
+            untrackedGaps = prefs[dayVisibilityKey(DayViewSection.UntrackedGaps)] ?: true,
         )
     }
 

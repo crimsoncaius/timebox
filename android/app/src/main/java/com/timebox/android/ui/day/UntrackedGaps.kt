@@ -1,7 +1,6 @@
 package com.timebox.android.ui.day
 
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -9,15 +8,15 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.graphics.PathEffect
-import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -62,49 +61,47 @@ internal fun untrackedGaps(day: Day, nowMinute: Int?): List<UntrackedGap> {
     return gaps
 }
 
-/** A dashed region in the Actual lane that opens a new Actual Block prefilled with the gap. */
+/** Keep short gaps intact and cap longer drafts at the next block or now. */
+internal fun UntrackedGap.draftAt(offsetMinutes: Float): Draft {
+    val offset = if (minutes <= SLOT_MINUTES) 0 else {
+        snapToBlockInteractionStep(offsetMinutes).coerceIn(0, minutes - BLOCK_INTERACTION_STEP_MINUTES)
+    }
+    val start = startMinute + offset
+    return Draft(Lane.Actual, start, minOf(start + SLOT_MINUTES, endMinute))
+}
+
 @Composable
 internal fun UntrackedGapRegion(
     gap: UntrackedGap,
     visibleStart: Int,
     slotHeight: Dp,
-    onLog: () -> Unit,
+    onLog: (Int, Int) -> Unit,
 ) {
     val colors = TimeboxTheme.colors
     val top = slotHeight * ((gap.startMinute - visibleStart).toFloat() / SLOT_MINUTES)
     val height = slotHeight * (gap.minutes.toFloat() / SLOT_MINUTES)
-    val dash = PathEffect.dashPathEffect(floatArrayOf(10f, 8f))
+    val callback = rememberUpdatedState(onLog)
+    fun open(offset: Float) {
+        val draft = gap.draftAt(offset)
+        callback.value(draft.startMinute, draft.endMinute)
+    }
+    val short = gap.minutes <= SLOT_MINUTES
     Row(
-        modifier = Modifier
-            .offset(y = top)
-            .padding(horizontal = 3.dp, vertical = 2.dp)
-            .fillMaxWidth()
-            .height((height - 4.dp).coerceAtLeast(16.dp))
-            .drawBehind {
-                drawRoundRect(
-                    color = colors.actual.copy(alpha = 0.55f),
-                    cornerRadius = CornerRadius(6.dp.toPx()),
-                    style = Stroke(width = 1.dp.toPx(), pathEffect = dash),
-                )
+        Modifier.offset(y = top).fillMaxWidth().height(height)
+            .pointerInput(gap) {
+                detectTapGestures { open(it.y / size.height * gap.minutes) }
             }
-            .clickable(role = Role.Button, onClickLabel = "Log time", onClick = onLog)
             .semantics(mergeDescendants = true) {
-                contentDescription = "Untracked, ${hhmm(gap.startMinute)} to ${hhmm(gap.endMinute)}, ${durationShort(gap.minutes)}"
+                role = Role.Button
+                contentDescription = "Untracked, ${hhmm(gap.startMinute)} to ${hhmm(gap.endMinute)}"
+                onClick("Log time") { open(0f); true }
             }
             .testTag("untracked-gap-${gap.startMinute}")
-            .padding(horizontal = 8.dp),
-        verticalAlignment = if (height >= 40.dp) Alignment.Top else Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+            .padding(horizontal = 8.dp, vertical = if (short) 0.dp else 5.dp),
+        verticalAlignment = if (short) Alignment.CenterVertically else Alignment.Top,
     ) {
-        Text(
-            "Untracked · ${durationShort(gap.minutes)}",
-            color = colors.onVariant, fontSize = 11.sp, lineHeight = 15.sp,
-            maxLines = 1, overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f).padding(top = if (height >= 40.dp) 5.dp else 0.dp),
-        )
-        Text(
-            "+ Log", color = colors.actual, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.padding(top = if (height >= 40.dp) 4.dp else 0.dp),
-        )
+        Text("${durationShort(gap.minutes)} untracked", color = colors.onVariant,
+            fontSize = 11.sp, lineHeight = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        if (short) Text("Log", color = colors.actual, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
     }
 }

@@ -10,6 +10,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CalendarToday
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.RestartAlt
+import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -25,10 +26,12 @@ import com.timebox.android.ui.theme.TimeboxTheme
 internal fun DayViewOptionsDialog(
     calendar: Boolean,
     tracking: Boolean,
+    untrackedGaps: Boolean,
     zoomScale: Float,
     onResetZoom: () -> Unit,
     onCalendar: (Boolean) -> Unit,
     onTracking: (Boolean) -> Unit,
+    onUntrackedGaps: (Boolean) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val colors = TimeboxTheme.colors
@@ -39,13 +42,15 @@ internal fun DayViewOptionsDialog(
             contentColor = colors.on,
         ) {
             Column(Modifier.fillMaxWidth().padding(24.dp)) {
-                Text("Day view", style = TimeboxTheme.type.screenTitle)
+                Text("Display settings", style = TimeboxTheme.type.screenTitle)
                 Spacer(Modifier.height(8.dp))
                 Spacer(Modifier.height(20.dp))
                 Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
                     VisibilityRow("Week strip", Icons.Outlined.CalendarToday, calendar, onCalendar)
                     HorizontalDivider(color = colors.hairline)
                     VisibilityRow("Activity Tracking", Icons.Outlined.PlayArrow, tracking, onTracking)
+                    HorizontalDivider(color = colors.hairline)
+                    VisibilityRow("Untracked time", Icons.Outlined.Schedule, untrackedGaps, onUntrackedGaps)
                     HorizontalDivider(color = colors.hairline)
                     ResetZoomRow(zoomScale, onResetZoom)
                     Spacer(Modifier.height(16.dp))

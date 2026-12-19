@@ -39,6 +39,16 @@ class DayRedesignLogicTest {
     }
 
     @Test
+    fun shortGapsUseTheEntireRangeAndLongGapsStartNearTheTap() {
+        assertEquals(Draft(Lane.Actual, 500, 520), UntrackedGap(500, 520).draftAt(15f))
+        assertEquals(Draft(Lane.Actual, 540, 570), UntrackedGap(540, 570).draftAt(28f))
+        assertEquals(Draft(Lane.Actual, 610, 631), UntrackedGap(600, 631).draftAt(10f))
+        val gap = UntrackedGap(600, 860)
+        assertEquals(Draft(Lane.Actual, 720, 750), gap.draftAt(121f))
+        assertEquals(Draft(Lane.Actual, 855, 860), gap.draftAt(259f))
+    }
+
+    @Test
     fun untrackedGapsLieBetweenActualBlocksAndUpToNowOnToday() {
         val d = day(today, 17 * 60, block(1, Lane.Actual, 8 * 60, 9 * 60), block(2, Lane.Actual, 9 * 60 + 10, 10 * 60),
             block(3, Lane.Actual, 11 * 60, 12 * 60), block(4, Lane.Planned, 13 * 60, 14 * 60))
