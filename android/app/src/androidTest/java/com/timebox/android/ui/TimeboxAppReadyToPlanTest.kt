@@ -60,48 +60,48 @@ class TimeboxAppReadyToPlanTest {
     private val readinessScopes = mutableListOf<CoroutineScope>()
 
     @Test
-    fun launchesOnDayAndSidebarButtonOpensShelf() {
+    fun launchesOnDayAndMoreOpensMenu() {
         setAppContent(ControllableTimeboxApi())
         compose.onNodeWithTag("day-column").assertIsDisplayed()
-        compose.onNodeWithText("Navigation").assertDoesNotExist()
-        compose.onNodeWithContentDescription("Open navigation shelf").performClick()
-        compose.onNodeWithText("Navigation").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Customize").assertDoesNotExist()
+        compose.onNodeWithContentDescription("More").performClick()
+        compose.onNodeWithContentDescription("Customize").assertIsDisplayed()
         compose.onNodeWithTag("shortcut-strip").assertDoesNotExist()
-        compose.onNodeWithContentDescription("Close navigation shelf").performClick()
+        compose.onNodeWithContentDescription("Close navigation").performClick()
         compose.onNodeWithTag("day-column").assertIsDisplayed()
     }
 
     @Test
-    fun shelfSwipeAndSystemBackPreserveSelectedDay() {
+    fun menuDismissalAndSystemBackPreserveSelectedDay() {
         setAppContent(ControllableTimeboxApi())
         compose.onNodeWithContentDescription("Monday, September 7, 2026").performClick()
-        compose.onNodeWithContentDescription("Open navigation shelf").performClick()
-        compose.onNodeWithTag("navigation-shelf").performTouchInput { swipeLeft() }
+        compose.onNodeWithContentDescription("More").performClick()
+        compose.onNodeWithContentDescription("Close navigation").performClick()
         compose.onNodeWithContentDescription("Selected date, Monday, September 7, 2026").assertIsDisplayed()
-        compose.onNodeWithContentDescription("Open navigation shelf").performClick()
+        compose.onNodeWithContentDescription("More").performClick()
         androidx.test.espresso.Espresso.pressBack()
         compose.onNodeWithContentDescription("Selected date, Monday, September 7, 2026").assertIsDisplayed()
     }
 
     @Test
-    fun shelfPreservesCalendarMonthAndContextualReturn() {
+    fun menuPreservesCalendarMonthAndContextualReturn() {
         setAppContent(ControllableTimeboxApi())
         navigate("Calendar")
         compose.onNodeWithContentDescription("Previous month").performClick()
         compose.onNodeWithContentDescription("2026-08-21, no time recorded").performClick()
         androidx.test.espresso.Espresso.pressBack()
         compose.onNodeWithText("August 2026").assertIsDisplayed()
-        compose.onNodeWithContentDescription("Open navigation shelf").performClick()
+        compose.onNodeWithContentDescription("More").performClick()
         navigate("Calendar")
         compose.onNodeWithText("August 2026").assertIsDisplayed()
     }
 
     @Test
-    fun shelfShortcutEditorBackReturnsToDay() {
+    fun menuShortcutEditorBackReturnsToDay() {
         setAppContent(ControllableTimeboxApi())
-        compose.onNodeWithContentDescription("Open navigation shelf").performClick()
-        compose.onNodeWithText("Edit shortcuts").performScrollTo().performClick()
-        compose.onNodeWithContentDescription("Back").performClick()
+        compose.onNodeWithContentDescription("More").performClick()
+        compose.onNodeWithContentDescription("Customize").performClick()
+        androidx.test.espresso.Espresso.pressBack()
         compose.onNodeWithTag("day-column").assertIsDisplayed()
         compose.onNodeWithTag("shortcut-strip").assertIsDisplayed()
     }
@@ -219,39 +219,39 @@ class TimeboxAppReadyToPlanTest {
             resumePlanning = true
             androidx.test.espresso.Espresso.pressBack()
         }
-        if (compose.onAllNodesWithText("Navigation").fetchSemanticsNodes().isEmpty()) {
-            compose.waitUntil(15_000) { compose.onAllNodesWithContentDescription("Open navigation shelf").fetchSemanticsNodes().isNotEmpty() }
-            compose.onNodeWithContentDescription("Open navigation shelf").performClick()
+        if (compose.onAllNodesWithContentDescription("Customize").fetchSemanticsNodes().isEmpty()) {
+            compose.waitUntil(15_000) { compose.onAllNodesWithContentDescription("More").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithContentDescription("More").performClick()
         }
         compose.onAllNodesWithText(label).onFirst().performScrollTo().performClick()
         if (label == "Day" && resumePlanning) compose.onNodeWithTag("planning-mode-action").performClick()
     }
 
     @Test
-    fun shelfRestoresConversationDraft() {
+    fun menuRestoresConversationDraft() {
         setAppContent(ControllableTimeboxApi())
         navigate("Conversation")
         compose.onNodeWithContentDescription("Message Assistant").performTextReplacement("Keep this draft")
-        compose.onNodeWithContentDescription("Open navigation shelf").performClick()
+        compose.onNodeWithContentDescription("More").performClick()
         navigate("Conversation")
         compose.onNodeWithText("Keep this draft").assertIsDisplayed()
         navigate("Battle Plan")
         navigate("Conversation")
         compose.onNodeWithText("Keep this draft").assertIsDisplayed()
         compose.onNodeWithText("Review").assertDoesNotExist()
-        compose.onNodeWithContentDescription("Open navigation shelf").performClick()
+        compose.onNodeWithContentDescription("More").performClick()
         androidx.test.espresso.Espresso.pressBack()
         navigate("Conversation")
         compose.onNodeWithText("Keep this draft").assertIsDisplayed()
     }
 
     @Test
-    fun systemBackClosesShelfAndKeepsDestination() {
+    fun systemBackClosesMenuAndKeepsDestination() {
         setAppContent(ControllableTimeboxApi())
         navigate("Battle Plan")
-        compose.onNodeWithContentDescription("Open navigation shelf").performClick()
+        compose.onNodeWithContentDescription("More").performClick()
         androidx.test.espresso.Espresso.pressBack()
-        compose.onNodeWithText("Navigation").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Customize").assertDoesNotExist()
         navigate("Battle Plan")
         compose.onAllNodesWithText("Battle Plan").onFirst().assertIsDisplayed()
     }

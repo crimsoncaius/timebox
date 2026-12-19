@@ -46,18 +46,18 @@ class DockCaptionInteractionTest {
         assertTrue(voiceIntent(partialResults = true).getBooleanExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false))
     }
 
-    @Test fun recordingKeepsFourShortcutsVisibleAndBothActionsReachable() {
+    @Test fun recordingKeepsMoreVisibleAndBothActionsReachable() {
         val confirmed = mutableStateOf(false)
         var cancelled = false
         compose.setContent { TimeboxTheme {
-            NavigationDock(listOf(AppRoutes.DayPattern, AppRoutes.BattlePlan, AppRoutes.Habits, AppRoutes.Trends),
+            NavigationDock(listOf(AppRoutes.DayPattern, AppRoutes.BattlePlan, AppRoutes.Habits),
                 AppRoutes.DayPattern, {}, modifier = Modifier.width(360.dp), trailingAction = {
                     RecordingPill(confirmed.value, "Listening", .5f, inHeader = false,
                         onCancel = { cancelled = true }, onSend = { confirmed.value = true })
                 })
         } }
         val strip = compose.onNodeWithTag("shortcut-strip").getUnclippedBoundsInRoot()
-        val fourth = compose.onNodeWithContentDescription("Trends").getUnclippedBoundsInRoot()
+        val fourth = compose.onNodeWithContentDescription("More").getUnclippedBoundsInRoot()
         assertTrue(fourth.right <= strip.right)
         val cancel = compose.onNodeWithContentDescription("Cancel recording")
         val send = compose.onNodeWithContentDescription("Send recording")

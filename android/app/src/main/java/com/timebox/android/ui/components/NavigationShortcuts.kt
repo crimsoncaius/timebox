@@ -1,27 +1,18 @@
 package com.timebox.android.ui.components
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateDp
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.updateTransition
-import androidx.compose.animation.expandHorizontally
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkHorizontally
-import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.zIndex
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
-import androidx.compose.foundation.gestures.scrollBy
-import androidx.compose.foundation.gestures.snapping.SnapLayoutInfoProvider
-import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -29,32 +20,20 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.*
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.compose.ui.zIndex
 import com.timebox.android.ui.AppRoutes
 import com.timebox.android.ui.theme.TimeboxTheme
 import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
-import kotlin.math.roundToInt
-import kotlin.math.abs
-
-internal fun navigationShortcutRoutes(saved: List<String>?): List<String> =
-    (saved ?: listOf(AppRoutes.DayPattern, AppRoutes.BattlePlan))
-        .filter { route -> navigationDestinations.any { it.route == route } }.distinct()
 
 // Clearance belongs inside scrolling content so it can move behind the floating dock.
 internal val LocalNavigationDockInset = compositionLocalOf { 0.dp }
@@ -65,79 +44,43 @@ private val dockPadding = 6.dp
 
 @Composable
 internal fun Modifier.dockSurface(): Modifier = shadow(6.dp, CircleShape)
-    .background(TimeboxTheme.colors.low)
+    .navigationGlass()
     .border(1.dp, TimeboxTheme.colors.hairline, CircleShape)
 
 @Composable
 internal fun NavigationDock(
     shortcuts: List<String>, currentRoute: String, onSelect: (String) -> Unit,
     modifier: Modifier = Modifier,
-    resetScroll: Boolean = false,
+    onOpenMenu: () -> Unit = {},
     trailingAction: (@Composable () -> Unit)? = null,
 ) {
-    if (shortcuts.isEmpty() && trailingAction == null) return
-    Row(
-        modifier.fillMaxWidth().navigationBarsPadding().padding(start = 12.dp, end = 12.dp, bottom = 8.dp),
-        horizontalArrangement = if (shortcuts.isEmpty()) Arrangement.End
-            else Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (shortcuts.isNotEmpty()) {
-            ShortcutDockItems(shortcuts, currentRoute, onSelect, resetScroll, Modifier.weight(1f, fill = false))
+    val entries = shortcuts.take(3).map { route -> navigationDestinations.first { it.route == route } }
+    val other = navigationDestinations.find { it.route == currentRoute && currentRoute !in shortcuts }
+    val colors = TimeboxTheme.colors
+    Row(modifier.fillMaxWidth().navigationBarsPadding().padding(start = 12.dp, end = 12.dp, bottom = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.weight(1f, fill = false).widthIn(max = dockSlotSize * (entries.size + 1) + dockPadding * 2)
+            .dockSurface().padding(dockPadding).testTag("shortcut-strip").semantics { isTraversalGroup = true }) {
+            entries.forEach { destination ->
+                ShortcutDockItem(destination, currentRoute == destination.route, Modifier.weight(1f)) {
+                    if (currentRoute != destination.route) onSelect(destination.route)
+                }
+            }
+            Row(Modifier.weight(1f).height(48.dp).clip(CircleShape)
+                .background(if (other != null) colors.selected else Color.Transparent)
+                .clickable(role = Role.Button, onClick = onOpenMenu)
+                .semantics { contentDescription = "More"; other?.let { stateDescription = it.label } },
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
+                val tint = if (other != null) colors.onSelected else colors.on
+                Icon(other?.icon ?: Icons.Outlined.MoreHoriz, null, Modifier.size(dockIconSize), tint)
+                Icon(Icons.Outlined.UnfoldMore, null, Modifier.size(16.dp), tint.copy(alpha = .65f))
+            }
         }
         trailingAction?.invoke()
     }
 }
 
-private fun ScrollState.shortcutTarget(itemWidth: Float): Int {
-    val boundary = ((value / itemWidth).roundToInt() * itemWidth).roundToInt().coerceIn(0, maxValue)
-    return if (maxValue - value < abs(boundary - value)) maxValue else boundary
-}
-
-@Composable
-private fun rememberShortcutFlingBehavior(scroll: ScrollState, itemWidth: Float) =
-    rememberSnapFlingBehavior(remember(scroll, itemWidth) {
-        object : SnapLayoutInfoProvider {
-            override fun calculateApproachOffset(velocity: Float, decayOffset: Float) = decayOffset
-
-            override fun calculateSnapOffset(velocity: Float) =
-                (scroll.shortcutTarget(itemWidth) - scroll.value).toFloat()
-        }
-    })
-
-@Composable
-private fun ShortcutDockItems(
-    shortcuts: List<String>, currentRoute: String, onSelect: (String) -> Unit, resetScroll: Boolean,
-    modifier: Modifier,
-) {
-    val entries = navigationShortcutRoutes(shortcuts).map { route -> navigationDestinations.first { it.route == route } }
-    if (entries.isEmpty()) return
-    val scroll = rememberScrollState()
-    val density = LocalDensity.current
-    BoxWithConstraints(modifier.padding(vertical = dockPadding)) {
-        val visibleItems = minOf(entries.size, 4)
-        // Make room for the recording controls without clipping the fourth shortcut.
-        val itemWidth = with(density) {
-            ((constraints.maxWidth - 2 * dockPadding.roundToPx()) / visibleItems)
-                .coerceIn(48.dp.roundToPx(), dockSlotSize.roundToPx()).toFloat()
-        }
-        val slotWidth = with(density) { itemWidth.toDp() }
-        val flingBehavior = rememberShortcutFlingBehavior(scroll, itemWidth)
-        LaunchedEffect(currentRoute, resetScroll) { scroll.scrollTo(0) }
-        val stripWidth = with(density) { (itemWidth * visibleItems).toDp() }
-        Row(Modifier.dockSurface().padding(dockPadding)
-            .widthIn(max = stripWidth)
-            .horizontalScroll(scroll, flingBehavior = flingBehavior).testTag("shortcut-strip")
-            .semantics { isTraversalGroup = true },
-            verticalAlignment = Alignment.CenterVertically) {
-            entries.forEach { destination ->
-                ShortcutDockItem(destination, currentRoute == destination.route, Modifier.width(slotWidth)) {
-                    if (currentRoute != destination.route) onSelect(destination.route)
-                }
-            }
-        }
-    }
-}
 
 @Composable
 private fun ShortcutDockItem(destination: NavigationDestination, current: Boolean, modifier: Modifier, onClick: () -> Unit) {
@@ -149,153 +92,6 @@ private fun ShortcutDockItem(destination: NavigationDestination, current: Boolea
         contentAlignment = Alignment.Center) {
         Icon(destination.icon, destination.label, Modifier.size(dockIconSize),
             tint = if (current) colors.onSelected else colors.on)
-    }
-}
-
-@Composable
-private fun EditableShortcutBar(shortcuts: List<String>, onChange: (List<String>) -> Unit) {
-    val colors = TimeboxTheme.colors
-    val scroll = rememberScrollState()
-    val latestShortcuts by rememberUpdatedState(shortcuts)
-    val change by rememberUpdatedState(onChange)
-    var dragged by remember { mutableStateOf<String?>(null) }
-    var pointerX by remember { mutableFloatStateOf(0f) }
-    var grabOffset by remember { mutableFloatStateOf(0f) }
-    val density = LocalDensity.current
-    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
-        contentAlignment = Alignment.Center) {
-        val itemWidthDp = 88.dp.coerceAtMost((maxWidth - 12.dp) / 4)
-        val itemWidth = with(density) { itemWidthDp.toPx() }
-        val flingBehavior = rememberShortcutFlingBehavior(scroll, itemWidth)
-        val scope = rememberCoroutineScope()
-        fun finishDrag() {
-            dragged = null
-            // Edge scrolling during a reorder bypasses the normal fling.
-            scope.launch { scroll.animateScrollTo(scroll.shortcutTarget(itemWidth)) }
-        }
-        val viewportWidth = itemWidth * minOf(shortcuts.size, 4)
-        fun move(route: String, target: Int) {
-            val items = latestShortcuts
-            val from = items.indexOf(route)
-            if (from >= 0 && target in items.indices && from != target) {
-                change(items.toMutableList().apply { add(target, removeAt(from)) })
-            }
-        }
-        fun reorder() {
-            dragged?.let { route ->
-                val center = pointerX + scroll.value - grabOffset + itemWidth / 2
-                if (route in latestShortcuts) {
-                    move(route, (center / itemWidth).toInt().coerceIn(0, latestShortcuts.lastIndex))
-                } else dragged = null
-            }
-        }
-        // Keep scrolling even while the finger is held still at either edge.
-        LaunchedEffect(dragged) {
-            if (dragged != null) {
-                var previousFrame = withFrameNanos { it }
-                while (dragged != null) {
-                    val frame = withFrameNanos { it }
-                    val seconds = ((frame - previousFrame) / 1_000_000_000f).coerceAtMost(0.05f)
-                    previousFrame = frame
-                    val edge = itemWidth / 2
-                    val direction = when {
-                        pointerX < edge -> -((edge - pointerX) / edge).coerceAtMost(1f)
-                        pointerX > viewportWidth - edge -> ((pointerX - viewportWidth + edge) / edge).coerceAtMost(1f)
-                        else -> 0f
-                    }
-                    scroll.scrollBy(direction * itemWidth * 4 * seconds)
-                    reorder()
-                }
-            }
-        }
-        val selection = updateTransition(shortcuts, label = "Edit shortcuts")
-        // Keep removed items in their old slots only until their exit finishes.
-        val routes = shortcuts.toMutableList()
-        selection.currentState.forEachIndexed { index, route ->
-            if (route !in shortcuts) routes.add(index.coerceAtMost(routes.size), route)
-        }
-        val barWidth by selection.animateDp(transitionSpec = { tween(180) }, label = "Bar width") {
-            itemWidthDp * (if (it.isEmpty()) 4 else minOf(it.size, 4)) + 12.dp
-        }
-        // Follow an appended shortcut as its slot opens beyond the visible four.
-        if (shortcuts.size > 4 && shortcuts.size > selection.currentState.size) {
-            LaunchedEffect(scroll.maxValue) { scroll.scrollTo(scroll.maxValue) }
-        }
-        Box(Modifier.width(barWidth)
-            .clip(RoundedCornerShape(20.dp)).background(colors.low)
-            .border(1.dp, colors.hairline, RoundedCornerShape(20.dp)).padding(6.dp),
-            contentAlignment = Alignment.Center) {
-            selection.AnimatedVisibility({ it.isEmpty() }, enter = fadeIn(tween(160)), exit = fadeOut(tween(100))) {
-                Text("No shortcuts selected", Modifier.requiredWidth(itemWidthDp * 4).padding(vertical = 28.dp),
-                    textAlign = TextAlign.Center, style = TimeboxTheme.type.bodySmall, color = colors.onVariant)
-            }
-            if (routes.isNotEmpty()) {
-                Box(Modifier.pointerInput(itemWidth) {
-                    detectDragGesturesAfterLongPress(
-                        onDragStart = { position ->
-                            val index = ((position.x + scroll.value) / itemWidth).toInt()
-                            latestShortcuts.getOrNull(index)?.let {
-                                pointerX = position.x
-                                grabOffset = position.x + scroll.value - index * itemWidth
-                                dragged = it
-                            }
-                        },
-                        onDragEnd = ::finishDrag,
-                        onDragCancel = ::finishDrag,
-                        onDrag = { event, amount ->
-                            event.consume()
-                            pointerX += amount.x
-                            reorder()
-                        },
-                    )
-                }) {
-                    Row(Modifier.horizontalScroll(scroll, enabled = dragged == null, flingBehavior = flingBehavior)
-                        .testTag("editable-shortcut-strip").semantics { isTraversalGroup = true }) {
-                        routes.forEach { route ->
-                            key(route) {
-                                selection.AnimatedVisibility(
-                                    visible = { route in it },
-                                    enter = fadeIn(tween(180)) + expandHorizontally(tween(180), Alignment.CenterHorizontally),
-                                    exit = fadeOut(tween(120)) + shrinkHorizontally(tween(160), Alignment.CenterHorizontally),
-                                    modifier = if (route in shortcuts) Modifier else Modifier.clearAndSetSemantics {},
-                                ) {
-                                    val index = shortcuts.indexOf(route)
-                                    val destination = navigationDestinations.first { it.route == route }
-                                    val active = dragged == route
-                                    Column(Modifier.width(itemWidthDp).zIndex(if (active) 1f else 0f)
-                                        .graphicsLayer {
-                                            translationX = if (active) pointerX + scroll.value - grabOffset - index * itemWidth else 0f
-                                            scaleX = if (active) 1.05f else 1f
-                                            scaleY = if (active) 1.05f else 1f
-                                        }
-                                        .clip(RoundedCornerShape(14.dp)).background(if (active) colors.high else Color.Transparent)
-                                        .testTag("edit-shortcut-$route")
-                                        .semantics(mergeDescendants = true) {
-                                            contentDescription = destination.label
-                                            stateDescription = "${index + 1} of ${shortcuts.size}"
-                                            customActions = buildList {
-                                                if (index > 0) add(CustomAccessibilityAction("Move left") { move(route, index - 1); true })
-                                                if (index < shortcuts.lastIndex) add(CustomAccessibilityAction("Move right") { move(route, index + 1); true })
-                                                add(CustomAccessibilityAction("Remove") { change(latestShortcuts - route); true })
-                                            }
-                                        }, horizontalAlignment = Alignment.CenterHorizontally) {
-                                        IconButton(enabled = index >= 0, onClick = { change(latestShortcuts - route) },
-                                            modifier = Modifier.size(48.dp)) {
-                                            Icon(Icons.Outlined.RemoveCircleOutline, "Remove ${destination.label}",
-                                                Modifier.size(20.dp), tint = colors.onVariant)
-                                        }
-                                        Icon(destination.icon, null, Modifier.size(22.dp), tint = colors.onVariant)
-                                        Text(destination.label, Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
-                                            style = TimeboxTheme.type.bodySmall.copy(fontSize = 11.sp),
-                                            color = colors.onVariant, textAlign = TextAlign.Center)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
     }
 }
 
@@ -328,72 +124,107 @@ internal class ShortcutChanges(
 
 @Composable
 internal fun NavigationShortcutEditor(
-    shortcuts: List<String>,
-    onBack: () -> Unit,
-    onChange: (List<String>) -> Unit,
-    reducedMotion: Boolean = false,
+    shortcuts: NavigationLayout, onBack: () -> Unit, onChange: (NavigationLayout) -> Unit,
 ) {
-    val colors = TimeboxTheme.colors
-    val scroll = rememberScrollState()
-    val collapseDistance = with(LocalDensity.current) { 56.dp.toPx() }
-    val collapsed by remember(scroll, collapseDistance) {
-        derivedStateOf { scroll.value >= collapseDistance * .45f }
-    }
     BackHandler(onBack = onBack)
-    Column(Modifier.fillMaxSize().background(colors.bg).pointerInput(Unit) { detectTapGestures { } }.statusBarsPadding().navigationBarsPadding()
-        .semantics { paneTitle = "Shortcuts" }) {
-        Box(Modifier.fillMaxWidth().padding(horizontal = 8.dp), contentAlignment = Alignment.CenterStart) {
-            IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back", tint = colors.on) }
-            if (collapsed) {
-                Text("Shortcuts", Modifier.align(Alignment.Center).graphicsLayer {
-                    if (!reducedMotion) {
-                        val progress = (scroll.value / collapseDistance).coerceAtMost(1f)
-                        alpha = (progress - .45f) / .55f
-                        translationY = (1f - progress) * 18.dp.toPx()
-                    }
-                }.semantics { heading() }, style = TimeboxTheme.type.sectionTitle, color = colors.on)
+    val colors = TimeboxTheme.colors
+    var draft by remember { mutableStateOf(shortcuts) }
+    val bounds = remember { mutableMapOf<String, Rect>() }
+    var dragging by remember { mutableStateOf<String?>(null) }
+    var offset by remember { mutableFloatStateOf(0f) }
+    var target by remember { mutableStateOf<String?>(null) }
+    fun reset() {
+        dragging = null
+        target = null
+        offset = 0f
+    }
+    Column(Modifier.fillMaxSize().background(colors.bg).pointerInput(Unit) { detectTapGestures {} }
+        .statusBarsPadding().navigationBarsPadding().padding(horizontal = 16.dp)
+        .semantics { paneTitle = "Customize" }) {
+        Box(Modifier.fillMaxWidth().padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
+            TextButton(onClick = onBack, modifier = Modifier.align(Alignment.CenterStart)) {
+                Text("Cancel", color = colors.on)
+            }
+            Text("Customize", style = TimeboxTheme.type.sectionTitle, color = colors.on)
+            IconButton(onClick = { onChange(draft) }, modifier = Modifier.align(Alignment.CenterEnd)
+                .background(colors.on, CircleShape)) {
+                Icon(Icons.Outlined.Check, "Save", tint = colors.bg)
             }
         }
-        Column(Modifier.weight(1f).verticalScroll(scroll).padding(horizontal = 20.dp)) {
-            Text("Shortcuts", style = TimeboxTheme.type.display, color = colors.on,
-                modifier = Modifier.padding(top = 16.dp).graphicsLayer {
-                    val progress = (scroll.value / collapseDistance).coerceAtMost(.5f)
-                    alpha = if (reducedMotion) { if (collapsed) 0f else 1f } else 1f - progress * 2
-                    scaleX = if (reducedMotion) 1f else 1f - .4f * progress
-                    scaleY = scaleX
-                }.then(if (collapsed) Modifier.clearAndSetSemantics {} else Modifier.semantics { heading() }))
-            Text("This device",
-                style = TimeboxTheme.type.body, color = colors.onVariant, modifier = Modifier.padding(top = 8.dp, bottom = 20.dp))
-            Text("Choose screens", style = TimeboxTheme.type.sectionTitle, color = colors.on,
-                modifier = Modifier.padding(bottom = 4.dp).semantics { heading() })
-            navigationDestinations.groupBy { it.group }.forEach { (group, destinations) ->
-                Text(group, style = TimeboxTheme.type.bodySmall, color = colors.onVariant,
-                    modifier = Modifier.padding(top = 16.dp, bottom = 4.dp).semantics { heading() })
-                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(colors.low).padding(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    destinations.forEach { destination ->
-                        val chosen = destination.route in shortcuts
-                        Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).clip(RoundedCornerShape(12.dp))
-                            .background(if (chosen) colors.high else Color.Transparent)
-                            .toggleable(value = chosen, role = Role.Checkbox) {
-                                onChange(if (chosen) shortcuts - destination.route else shortcuts + destination.route)
-                            }.padding(start = 12.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(destination.icon, null, Modifier.size(20.dp), tint = colors.onVariant)
-                            Text(destination.label, Modifier.weight(1f).padding(start = 12.dp), style = TimeboxTheme.type.body,
-                                color = colors.on)
-                            Checkbox(checked = chosen, onCheckedChange = null)
+        Column(Modifier.verticalScroll(rememberScrollState())) {
+            draft.sections.forEachIndexed { section, routes ->
+                val label = listOf("Pinned · ${routes.size} of 3", "More", "Hidden")[section]
+                Text(label, Modifier.padding(start = 6.dp, top = 16.dp, bottom = 8.dp).semantics { heading() },
+                    style = TimeboxTheme.type.bodySmall, color = colors.onVariant)
+                Column(Modifier.fillMaxWidth().zIndex(if (dragging in routes) 1f else 0f)
+                    .background(colors.low, RoundedCornerShape(22.dp))) {
+                    if (routes.isEmpty()) {
+                        Box(Modifier.fillMaxWidth().height(56.dp).onGloballyPositioned { bounds["empty$section"] = it.boundsInRoot() }
+                            .background(if (target == "empty$section") colors.high else Color.Transparent, CircleShape),
+                            contentAlignment = Alignment.Center) {
+                            Text("Drop here", style = TimeboxTheme.type.bodySmall, color = colors.onVariant)
+                        }
+                    }
+                    routes.forEachIndexed { index, route ->
+                        val entry = navigationDestinations.first { it.route == route }
+                        val moving = dragging == route
+                        Row(Modifier.fillMaxWidth().heightIn(min = 52.dp)
+                            .onGloballyPositioned { bounds[route] = it.boundsInRoot() }
+                            .zIndex(if (moving) 1f else 0f)
+                            .graphicsLayer { translationY = if (moving) offset else 0f }
+                            .background(when { moving -> colors.highest; target == route -> colors.high; else -> Color.Transparent }, CircleShape)
+                            .padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(entry.icon, null, Modifier.size(21.dp), tint = colors.onVariant)
+                            Text(entry.label, Modifier.weight(1f).padding(start = 12.dp), style = TimeboxTheme.type.body, color = colors.on)
+                            IconButton(onClick = { draft = draft.move(route, if (section == 1) 0 else 1) }) {
+                                Icon(when (section) {
+                                    0 -> Icons.Outlined.Remove
+                                    1 -> Icons.Outlined.Add
+                                    else -> Icons.Outlined.Visibility
+                                }, "${listOf("Unpin", "Pin", "Show")[section]} ${entry.label}", tint = colors.onVariant)
+                            }
+                            if (section == 1) IconButton(onClick = { draft = draft.move(route, 2) }) {
+                                Icon(Icons.Outlined.Close, "Hide ${entry.label}", tint = colors.onVariant)
+                            }
+                            Box(Modifier.size(48.dp).semantics {
+                                contentDescription = "Reorder ${entry.label}"
+                                customActions = buildList {
+                                    if (index > 0) add(CustomAccessibilityAction("Move up") {
+                                        draft = draft.move(route, section, index - 1); true
+                                    })
+                                    if (index < routes.lastIndex) add(CustomAccessibilityAction("Move down") {
+                                        draft = draft.move(route, section, index + 1); true
+                                    })
+                                }
+                            }.pointerInput(route, draft) {
+                                detectDragGestures(
+                                    onDragStart = { dragging = route },
+                                    onDragCancel = { reset() },
+                                    onDragEnd = {
+                                        draft.sections.forEachIndexed { group, items ->
+                                            val slot = items.indexOf(target)
+                                            if (slot >= 0 || target == "empty$group") draft = draft.move(route, group, slot)
+                                        }
+                                        reset()
+                                    },
+                                ) { change, delta ->
+                                    change.consume()
+                                    offset += delta.y
+                                    val y = bounds.getValue(route).center.y + offset
+                                    target = draft.sections.flatMapIndexed { group, items ->
+                                        items.ifEmpty { listOf("empty$group") }
+                                    }.minByOrNull { kotlin.math.abs((bounds[it]?.center?.y ?: Float.MAX_VALUE) - y) }
+                                }
+                            }, contentAlignment = Alignment.Center) {
+                                Icon(Icons.Outlined.DragIndicator, null, tint = colors.onVariant)
+                            }
                         }
                     }
                 }
             }
-            Spacer(Modifier.height(24.dp))
+            TextButton(onClick = { draft = NavigationLayout.decode(null) }, modifier = Modifier.padding(vertical = 12.dp)) {
+                Text("Restore defaults", color = colors.on)
+            }
         }
-        Hairline()
-        Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp)) {
-            Text("Your shortcut bar", Modifier.weight(1f), style = TimeboxTheme.type.bodySmall, color = colors.onVariant)
-            Text("${shortcuts.size} selected", style = TimeboxTheme.type.bodySmall, color = colors.onVariant,
-                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-        }
-        EditableShortcutBar(shortcuts, onChange)
     }
 }

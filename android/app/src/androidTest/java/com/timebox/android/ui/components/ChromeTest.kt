@@ -42,7 +42,7 @@ class ChromeTest {
             compose.runOnIdle { assertEquals(destination.route, selected) }
         }
         compose.onNodeWithText("Pinned").assertDoesNotExist()
-        compose.onNodeWithText("Navigation").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Customize").assertIsDisplayed()
         compose.onNodeWithContentDescription("Close navigation").assertDoesNotExist()
     }
 }

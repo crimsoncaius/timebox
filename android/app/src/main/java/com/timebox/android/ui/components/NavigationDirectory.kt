@@ -5,7 +5,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.Icon
@@ -26,8 +25,9 @@ import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import java.util.Locale
+import androidx.compose.material3.IconButton
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.text.style.TextOverflow
 import com.timebox.android.ui.AppRoutes
 import com.timebox.android.ui.theme.TimeboxTheme
 
@@ -43,60 +43,56 @@ internal fun HideNavigate() {
     }
 }
 
-internal data class NavigationDestination(val group: String, val label: String, val route: String, val icon: ImageVector)
+internal data class NavigationDestination(val label: String, val route: String, val icon: ImageVector)
 
 internal val navigationDestinations = listOf(
-    NavigationDestination("Daily work", "Day", AppRoutes.DayPattern, Icons.Outlined.CalendarToday),
-    NavigationDestination("Daily work", "Battle Plan", AppRoutes.BattlePlan, Icons.Outlined.Checklist),
-    NavigationDestination("Chronicle", "Calendar", AppRoutes.Chronicle, Icons.Outlined.CalendarMonth),
-    NavigationDestination("Chronicle", "Trends", AppRoutes.Trends, Icons.Outlined.ShowChart),
-    NavigationDestination("Routines and goals", "Habits", AppRoutes.Habits, Icons.Outlined.DoneAll),
-    NavigationDestination("Routines and goals", "Recurring Tasks", AppRoutes.Recurring, Icons.Outlined.Repeat),
-    NavigationDestination("Routines and goals", "Time Goals", AppRoutes.TimeGoals, Icons.Outlined.Flag),
-    NavigationDestination("Assistant", "Conversation", AppRoutes.Assistant, Icons.Outlined.ChatBubbleOutline),
-    NavigationDestination("Assistant", "Change History", AppRoutes.Review, Icons.Outlined.FactCheck),
-    NavigationDestination("Organization", "Task Types", AppRoutes.Types, Icons.Outlined.Category),
-    NavigationDestination("Preferences", "Settings", AppRoutes.Settings, Icons.Outlined.Settings),
+    NavigationDestination("Day", AppRoutes.DayPattern, Icons.Outlined.CalendarToday),
+    NavigationDestination("Battle Plan", AppRoutes.BattlePlan, Icons.Outlined.Checklist),
+    NavigationDestination("Calendar", AppRoutes.Chronicle, Icons.Outlined.CalendarMonth),
+    NavigationDestination("Trends", AppRoutes.Trends, Icons.Outlined.ShowChart),
+    NavigationDestination("Habits", AppRoutes.Habits, Icons.Outlined.DoneAll),
+    NavigationDestination("Recurring Tasks", AppRoutes.Recurring, Icons.Outlined.Repeat),
+    NavigationDestination("Time Goals", AppRoutes.TimeGoals, Icons.Outlined.Flag),
+    NavigationDestination("Conversation", AppRoutes.Assistant, Icons.Outlined.ChatBubbleOutline),
+    NavigationDestination("Change History", AppRoutes.Review, Icons.Outlined.FactCheck),
+    NavigationDestination("Task Types", AppRoutes.Types, Icons.Outlined.Category),
+    NavigationDestination("Settings", AppRoutes.Settings, Icons.Outlined.Settings),
 )
 
 @Composable
-internal fun NavigationDirectory(currentRoute: String, onSelect: (String) -> Unit, onEditShortcuts: (() -> Unit)? = null) {
+internal fun NavigationDirectory(
+    currentRoute: String,
+    onSelect: (String) -> Unit,
+    onEditShortcuts: () -> Unit = {},
+    layout: NavigationLayout = NavigationLayout.decode(null),
+    name: String = "Timebox",
+) {
     val colors = TimeboxTheme.colors
-    val shelfBackground = if (colors.isDark) colors.low else colors.surf
-    val selectedBackground = if (colors.isDark) colors.high else colors.highest
-    Column(Modifier.fillMaxSize().background(shelfBackground).pointerInput(Unit) { detectTapGestures { } }.semantics { paneTitle = "Navigation shelf" }
-        .statusBarsPadding().navigationBarsPadding()) {
-        Text("Navigation", Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp).semantics { heading() },
-            style = TimeboxTheme.type.screenTitle, color = colors.on)
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)
-            .padding(top = 12.dp, bottom = LocalNavigationDockInset.current + 20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            navigationDestinations.groupBy { it.group }.forEach { (group, destinations) ->
-                Column(Modifier.fillMaxWidth()) {
-                    Text(group.uppercase(Locale.ROOT), Modifier.padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 8.dp)
-                        .semantics { heading() }, style = TimeboxTheme.type.laneLabel.copy(fontSize = 11.sp), color = colors.onVariant)
-                    if (group == "Preferences" && onEditShortcuts != null) {
-                        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
-                            .clickable(onClick = onEditShortcuts).heightIn(min = 56.dp).padding(horizontal = 12.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Outlined.Tune, null, Modifier.size(24.dp), tint = colors.onVariant)
-                            Text("Edit shortcuts", Modifier.weight(1f).padding(horizontal = 16.dp),
-                                style = TimeboxTheme.type.body, color = colors.on)
-                            Icon(Icons.Outlined.ChevronRight, null, Modifier.size(20.dp), tint = colors.onVariant)
-                        }
-                    }
-                    destinations.forEach { destination ->
-                        val current = currentRoute == destination.route
-                        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
-                            .background(if (current) selectedBackground else Color.Transparent)
-                            .semantics { selected = current }
-                            .clickable(onClickLabel = "Open ${destination.label}") { onSelect(destination.route) }
-                            .heightIn(min = 52.dp).padding(horizontal = 12.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(destination.icon, null, Modifier.size(24.dp), tint = colors.onVariant)
-                            Text(destination.label, Modifier.weight(1f).padding(start = 16.dp, end = 8.dp),
-                                style = TimeboxTheme.type.body, color = colors.on)
-                            Icon(Icons.Outlined.ChevronRight, null, Modifier.size(20.dp), tint = colors.onVariant)
-                        }
-                    }
+    Column(Modifier.fillMaxWidth().pointerInput(Unit) { detectTapGestures {} }
+        .semantics { paneTitle = "Navigation" }.padding(10.dp)) {
+        Row(Modifier.fillMaxWidth().padding(start = 12.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(26.dp).background(colors.planned, CircleShape), contentAlignment = Alignment.Center) {
+                Text(name.take(1).uppercase(), color = colors.bg, style = TimeboxTheme.type.label)
+            }
+            Text(name, Modifier.weight(1f).padding(horizontal = 10.dp).semantics { heading() },
+                maxLines = 1, overflow = TextOverflow.Ellipsis, style = TimeboxTheme.type.body, color = colors.on)
+            IconButton(onClick = onEditShortcuts, modifier = Modifier.background(colors.high, CircleShape)) {
+                Icon(Icons.Outlined.SwapVert, "Customize", tint = colors.on)
+            }
+        }
+        Hairline()
+        Column(Modifier.padding(top = 6.dp).verticalScroll(rememberScrollState())) {
+            (layout.pinned + layout.more + AppRoutes.Settings).forEach { route ->
+                val destination = navigationDestinations.first { it.route == route }
+                val current = currentRoute == route
+                Row(Modifier.fillMaxWidth().clip(CircleShape)
+                    .background(if (current) colors.on.copy(alpha = .10f) else Color.Transparent)
+                    .semantics { selected = current }
+                    .clickable { onSelect(route) }.heightIn(min = 48.dp).padding(horizontal = 13.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Icon(destination.icon, null, Modifier.size(22.dp), tint = colors.on)
+                    Text(destination.label, Modifier.padding(start = 14.dp), style = TimeboxTheme.type.body, color = colors.on)
                 }
             }
         }

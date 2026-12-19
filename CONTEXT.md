@@ -301,8 +301,8 @@ _Avoid_: Live task list, task proposal, task receipt
 
 ### Surfaces
 
-**Navigation Shelf**:
-The Android application's menu for opening its main screens, accessible beside the current screen.
+**Navigation Menu**:
+The Android application's menu for opening its main screens, opened from More in the Shortcut Bar.
 _Avoid_: Home, Navigate, Day
 
 **Shortcut**:
@@ -310,7 +310,7 @@ A user-selected entry that opens a screen from the Shortcut Bar. Removing a Shor
 _Avoid_: Bookmark, pinned screen
 
 **Shortcut Bar**:
-The ordered collection of a user's Shortcuts for quick access to screens.
+Up to three ordered Shortcuts and a More button for opening the Navigation Menu.
 _Avoid_: Bar preview
 
 **Day**:
@@ -318,7 +318,7 @@ The surface for one calendar date's Planned Blocks and Actual Blocks. Day Planni
 _Avoid_: Today view, timeline page
 
 **Chronicle**:
-The retrospective surface for dates through Today with Planned Blocks, Actual Blocks, or Task Completion. On Android it groups Calendar (one month at a time) and Trends in the navigation directory; Habits and Time Goals are independent destinations under Routines and goals. On web it contains Calendar and Trends.
+The retrospective surface for dates through Today with Planned Blocks, Actual Blocks, or Task Completion. On Android, Calendar (one month at a time) and Trends are separate destinations in the Navigation Menu. On web it contains Calendar and Trends.
 _Avoid_: History, Analytics tab
 
 **Trends**:

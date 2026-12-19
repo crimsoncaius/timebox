@@ -6,10 +6,13 @@ import android.content.Intent
 import androidx.compose.runtime.saveable.rememberSaveable
 import com.timebox.android.ui.components.LocalNavigationBlockers
 import com.timebox.android.ui.components.LocalNavigationDockInset
+import com.timebox.android.ui.components.LocalNavigationBackdrop
+import com.timebox.android.ui.components.navigationSource
+import com.timebox.android.ui.components.rememberNavigationBackdrop
 import com.timebox.android.ui.components.NavigationDock
 import com.timebox.android.ui.components.NavigationShortcutEditor
 import com.timebox.android.ui.components.ShortcutChanges
-import com.timebox.android.ui.components.navigationShortcutRoutes
+import com.timebox.android.ui.components.NavigationLayout
 import com.timebox.android.ui.components.navigationDestinations
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -58,8 +61,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
-import com.timebox.android.ui.components.NavigationShelf
-import com.timebox.android.ui.components.LocalOpenNavigationShelf
+import com.timebox.android.ui.components.NavigationMenu
 import kotlinx.coroutines.flow.first
 import androidx.compose.runtime.produceState
 import androidx.navigation.compose.currentBackStackEntryAsState
@@ -503,7 +505,20 @@ fun TimeboxApp(
     }
 
     val navigationBlockers = remember { mutableStateOf(0) }
-    var shelfOpen by remember { mutableStateOf(false) }
+    var menuOpen by remember { mutableStateOf(false) }
+    var menuName by remember(accountPlanner) { mutableStateOf<String?>(null) }
+    LaunchedEffect(menuOpen, accountPlanner) {
+        if (menuOpen && accountPlanner != null && menuName == null) {
+            try {
+                menuName = accountPlanner.repository.accountApi.account().email
+                    .substringBefore('@').replaceFirstChar { it.uppercase() }
+            } catch (_: java.io.IOException) {
+                // Keep the local title offline.
+            } catch (_: retrofit2.HttpException) {
+                // Account details are optional for navigation.
+            }
+        }
+    }
     var shortcutEditorOpen by rememberSaveable { mutableStateOf(false) }
     val shortcutScope = rememberCoroutineScope()
     val shortcutChanges = remember(repository) {
@@ -511,8 +526,8 @@ fun TimeboxApp(
             android.widget.Toast.makeText(context, "Couldn't update shortcuts. Try again.", android.widget.Toast.LENGTH_SHORT).show()
         }
     }
-    val savedShortcuts by remember(repository) { repository.navigationShortcuts.map(::navigationShortcutRoutes) }.collectAsState(initial = null)
-    val shortcuts = shortcutChanges.pending ?: savedShortcuts
+    val savedShortcuts by remember(repository) { repository.navigationShortcuts.map(NavigationLayout::decode) }.collectAsState(initial = null)
+    val shortcuts = shortcutChanges.pending?.let(NavigationLayout::decode) ?: savedShortcuts
     var navigationHeight by remember { mutableStateOf(0.dp) }
     val density = LocalDensity.current
     var shortcutSlide by remember { mutableStateOf<ShortcutSlide?>(null) }
@@ -520,8 +535,8 @@ fun TimeboxApp(
         if (shortcutSlide?.to != route) shortcutSlide = null
     }
     fun selectDestination(target: String, fromShortcut: Boolean = false) {
-        shelfOpen = false
-        shortcutSlide = if (fromShortcut) shortcutSlide(shortcuts.orEmpty(), route, target) else null
+        menuOpen = false
+        shortcutSlide = if (fromShortcut) shortcutSlide(shortcuts?.pinned.orEmpty(), route, target) else null
         if (target == route) return
         // Discard contextual drill-ins before saving a directory destination. Otherwise
         // restoring its stack would reopen a different destination above it.
@@ -789,14 +804,15 @@ fun TimeboxApp(
     val voiceFeedbackTimeout = accessibilityManager?.calculateRecommendedTimeoutMillis(7_000L,
         containsText = true, containsControls = true) ?: 7_000L
 
-    CompositionLocalProvider(LocalReadyToPlanRetry provides readinessCoordinator::retry, LocalNavigationBlockers provides navigationBlockers) {
+    val backdrop = rememberNavigationBackdrop()
+    CompositionLocalProvider(LocalNavigationBackdrop provides backdrop, LocalReadyToPlanRetry provides readinessCoordinator::retry, LocalNavigationBlockers provides navigationBlockers) {
     Box(modifier = Modifier.fillMaxSize().background(colors.bg)
         .holdArrival(arrivalLayout, undoLifecycle, assistantNotice?.id)) {
         val editing = navigationBlockers.value > 0 || remember(board, route) { derivedStateOf { battlePlanEditing(route, board.value) } }.value ||
             (route == AppRoutes.Types && (typesState.renaming != null || typesState.pendingCascade != null)) ||
             (route == AppRoutes.Recurring && recurringState.pendingDelete != null) ||
             (route == AppRoutes.DayPattern && (dayState.sheetOpen || dayState.isPlanningMode))
-        val canLeavePage = !editing && !isImeVisible && !focused && !shelfOpen && !shortcutEditorOpen
+        val canLeavePage = !editing && !isImeVisible && !focused && !menuOpen && !shortcutEditorOpen
         val editingSettings = route == AppRoutes.Settings && (settingsState.connectionDirty || settingsState.connectionBusy ||
             settingsState.saving || (settingsState.timezone != null && settingsState.reportingZoneInput != settingsState.timezone))
         val mayAutoNavigate = appResumed && canLeavePage && !editingSettings && latestAmbient?.runId == ambientOriginRun &&
@@ -845,6 +861,7 @@ fun TimeboxApp(
                         AmbientAssistantControl(speech, useText, inHeader = showPlanningAssistant,
                             canRecord = ambientState.canSendMessage && !shortcutEditorOpen,
                             onRecord = {
+                                menuOpen = false
                                 dismissedVoiceRun = latestAmbient?.runId
                                 val screen = captureScreen(page)
                                 val capturedOrigin = origin(screen.date)
@@ -853,6 +870,7 @@ fun TimeboxApp(
                             onOpen = {
                                 if (!ambientState.busy) {
                                     ambient.restoreAmbientConversation()
+                                    menuOpen = false
                                     composing = true
                                 }
                             },
@@ -862,9 +880,9 @@ fun TimeboxApp(
                 }
             }
         } else null
-        val dockShortcuts = if (route == AppRoutes.Settings) emptyList() else shortcuts.orEmpty()
-        val dockAvailable = showNavigation && (dockShortcuts.isNotEmpty() || assistantAction != null)
-        val showDock = dockAvailable && !shelfOpen
+        val dockShortcuts = shortcuts?.pinned.orEmpty()
+        val dockAvailable = showNavigation
+        val showDock = dockAvailable && !menuOpen
         val canCapture = (showDock || showPlanningAssistant) && assistantAction != null && !shortcutEditorOpen
         LaunchedEffect(canCapture) { if (!canCapture) speech.cancel() }
         val capture = speech.status?.takeIf { canCapture }?.let { status ->
@@ -873,7 +891,7 @@ fun TimeboxApp(
             else DockCaption(speech.transcript, status, capturing = active, error = !active)
         }
         val exchange = latestAmbient?.takeIf {
-            it.runId == ambientOriginRun && (canLeavePage || showPlanningAssistant) && !shelfOpen && !shortcutEditorOpen &&
+            it.runId == ambientOriginRun && (canLeavePage || showPlanningAssistant) && !menuOpen && !shortcutEditorOpen &&
                 speech.status == null && it.runId != dismissedVoiceRun &&
                 !(it.runId == appliedAmbientNavigation && it.answer.isBlank() && !it.hasProposal &&
                     it.cards.isEmpty() && it.taskCards.isEmpty() && it.trackingResult == null &&
@@ -916,18 +934,11 @@ fun TimeboxApp(
             latestAmbient?.takeIf { targets.isEmpty() && it.runId == dockUndo?.assistantRunId }?.savedPlanIds().orEmpty()
         }
         val feedbackBottom = if (showDock || caption != null || capture != null) navigationHeight + 12.dp else 24.dp
-        LaunchedEffect(showNavigation) { if (!showNavigation) shelfOpen = false }
+        LaunchedEffect(showNavigation) { if (!showNavigation) menuOpen = false }
         val behindEditor = if (shortcutEditorOpen) Modifier.clearAndSetSemantics {} else Modifier
         val dockInset = if (dockAvailable || caption != null || capture != null) navigationHeight else 0.dp
         if (!focused) CompositionLocalProvider(LocalNavigationDockInset provides dockInset) {
-            NavigationShelf(
-                open = shelfOpen && !shortcutEditorOpen,
-                onClose = { shelfOpen = false },
-                currentRoute = route,
-                onSelect = { selectDestination(it) },
-                onEditShortcuts = { shelfOpen = false; shortcutEditorOpen = true },
-                reducedMotion = reducedMotion,
-            ) {
+            Box(Modifier.fillMaxSize().navigationSource(backdrop).background(colors.bg).then(if (menuOpen) Modifier.clearAndSetSemantics {} else Modifier)) {
                 // Task Detail owns a separate dialog window and applies its own
                 // IME insets. Keep the covered planner at its original height.
                 val pageInsets = if (route == AppRoutes.TaskDetailPattern) Modifier else Modifier.imePadding()
@@ -936,7 +947,6 @@ fun TimeboxApp(
                         LocalScheduledBlocks provides scheduled,
                         LocalArrivalLayout provides arrivalLayout,
                         LocalDayPlanningAssistant provides assistantAction.takeIf { showPlanningAssistant },
-                        LocalOpenNavigationShelf provides if (showNavigation) ({ shelfOpen = true }) else null,
                         com.timebox.android.ui.components.LocalScreenBack provides if ((showNavigation || route == AppRoutes.TaskChangeHistoryPattern) && navController.previousBackStackEntry != null) ({
                             navController.popBackStack()
                             Unit
@@ -957,7 +967,7 @@ fun TimeboxApp(
                     onDate = { dayViewModel.goToDate(it) })
             }
         }
-        if (composing && page?.supportsAmbient == true && (!editing || (route == AppRoutes.DayPattern && dayState.isPlanningMode && !dayState.sheetOpen)) && !focused && !shelfOpen) {
+        if (composing && page?.supportsAmbient == true && (!editing || (route == AppRoutes.DayPattern && dayState.isPlanningMode && !dayState.sheetOpen)) && !focused && !menuOpen) {
             Box(Modifier.align(Alignment.BottomCenter)) {
                 AssistantTextDock(ambientState.canSendMessage, onClose = { composing = false },
                     replying = latestAmbient?.awaitingAnswer == true, onSend = ::sendText)
@@ -1034,7 +1044,7 @@ fun TimeboxApp(
                 } else if (capture != null) AssistantDockCaptions(capture, {}, dismiss)
                 if (showDock && (exchange == null || notification || exchange.hasProposal && !resolved))
                     NavigationDock(dockShortcuts, route, { selectDestination(it, fromShortcut = true) },
-                        resetScroll = shortcutEditorOpen, trailingAction = assistantAction)
+                        onOpenMenu = { menuOpen = true }, trailingAction = assistantAction)
             }
         }
 
@@ -1076,9 +1086,15 @@ fun TimeboxApp(
         }
 
         if (focused) FocusMode(onTaskChanged = { dayViewModel.refreshAfterTaskCompletion(); battlePlanViewModel.refreshAfterTaskCompletion() })
+        if (menuOpen && showNavigation) {
+            NavigationMenu(route, menuName ?: "Timebox", shortcuts ?: NavigationLayout.decode(null),
+                onClose = { menuOpen = false }, onSelect = { selectDestination(it) },
+                onEdit = { menuOpen = false; shortcutEditorOpen = true },
+                reducedMotion = reducedMotion, assistant = assistantAction)
+        }
         if (shortcutEditorOpen && !focused) shortcuts?.let { pins ->
             NavigationShortcutEditor(pins, onBack = { shortcutEditorOpen = false },
-                onChange = shortcutChanges::update, reducedMotion = reducedMotion)
+                onChange = { shortcutChanges.update(it.encode()); shortcutEditorOpen = false })
         }
 
     }

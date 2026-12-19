@@ -2,7 +2,15 @@
 status: accepted
 ---
 
-# Mobile navigation shelf
+# Mobile navigation
+
+## Floating menu revision (2026-12-19)
+
+The Android Shortcut Bar now opens a floating directory from More. This supersedes the shelf, grouped headings, header trigger and unlimited scrolling bar described below. Keep the previous session restoration, contextual Back and editing rules. The current [Android design](../../DESIGN.md#floating-navigation-menu-and-shortcut-bar) specifies the controls.
+
+On first use pin Day, Battle Plan and Calendar. Preserve up to three existing pins in order, including an explicitly empty selection. Place overflow at the start of More and keep Settings at the end of the directory. Store Pinned, More and Hidden together on Save. A hidden destination remains available through contextual links.
+
+## Previous shelf decision
 
 The Android navigation directory is a Navigation Shelf beside the current screen. This revision (2026-10-29) replaces full-page Home and launch-on-Home: users can consult navigation without leaving their current work. Timebox retains its visual style and existing destination groups.
 
