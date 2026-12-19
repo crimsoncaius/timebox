@@ -49,7 +49,7 @@ class ActualResizeTest {
         @Suppress("UNCHECKED_CAST")
         val state = DayViewModel::class.java.getDeclaredField("_state").apply { isAccessible = true }.get(model) as MutableStateFlow<DayUiState>
         state.value = DayUiState(date = date, pages = mapOf(date to DayPageState(day = day)))
-        model.moveBlock(target.actualBlock.id, start, end)
+        model.moveBlock(BlockRef(date, target.actualBlock.id), start, end)
         runCurrent()
         assertNotNull("Correction must reach persistence", patch)
         assertEquals(Instant.parse(expectedStart), Instant.parse(patch!!.startAt))

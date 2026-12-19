@@ -217,8 +217,9 @@ private fun NavGraphBuilder.dayRoute(dependencies: TimeboxNavigationDependencies
                     onDateSettled = { date ->
                         dayViewModel.goToDate(date, scrollToNow = date == dayState.today)
                     },
+                    onReadingDateChange = dayViewModel::showDate,
                     onRetry = dayViewModel::retryPage,
-                    onTapSlot = { lane: Lane, minute: Int -> dayViewModel.startDraft(lane, minute) },
+                    onTapSlot = dayViewModel::startDraft,
                     onLogGap = dayViewModel::startActualDraft,
                     onSelectBlock = dayViewModel::selectBlock,
                     onCommitMove = dayViewModel::moveBlock,

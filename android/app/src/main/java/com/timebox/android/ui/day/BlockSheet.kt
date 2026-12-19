@@ -87,12 +87,12 @@ fun BlockSheet(
     val isDraft = state.draft != null
     val block = state.selectedBlock
     val range = "${hhmm(state.sheetStart)} – ${hhmm(state.sheetEnd)}"
-    val timesError = block?.let { plannedTimesError(it, state.day, state.sheetStart, state.sheetEnd) }
-    var deleting by remember(state.selectedBlockId) { mutableStateOf(false) }
+    val timesError = block?.let { plannedTimesError(it, state.sheetDay, state.sheetStart, state.sheetEnd) }
+    var deleting by remember(state.selected) { mutableStateOf(false) }
 
     TimeboxSheet(
         lane = Lane.Planned,
-        kicker = if (isDraft) "Planned block · New" else "Planned block",
+        kicker = sheetKicker(if (isDraft) "Planned block · New" else "Planned block", state.sheetDate, state.date),
         title = range,
         meta = elapsedDuration((state.sheetEnd - state.sheetStart).toLong().coerceAtLeast(0)),
         onDismiss = onDismiss,
@@ -113,7 +113,7 @@ fun BlockSheet(
                 SheetHelp("Name and time follow Google Calendar. Local classification and notes save here.")
                 val context = LocalContext.current
                 block.googleCalendar.url?.let { url -> androidx.compose.material3.TextButton(onClick = { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))) }) { Text("Open source event") } }
-                GoogleEventMove(block, ZoneId.of(state.day?.timezone ?: "UTC"), !state.saving && allowComplete,
+                GoogleEventMove(block, ZoneId.of(state.sheetDay?.timezone ?: "UTC"), !state.saving && allowComplete,
                     onOpenGoogleSettings, onGoogleMoveChanged)
             }
             val now = produceState(Instant.now()) {
@@ -121,10 +121,10 @@ fun BlockSheet(
             }.value
             PlannedRecordingCards(
                 block = block,
-                day = state.day,
+                day = state.sheetDay,
                 now = now,
                 saving = state.saving,
-                notice = state.recordingNotice?.takeIf { it.first == state.selectedBlockId }?.second,
+                notice = state.recordingNotice?.takeIf { it.first == state.selected?.id }?.second,
                 error = state.recordingError,
                 onRecord = onRecordPlanned,
                 onOpenActual = onOpenActual,

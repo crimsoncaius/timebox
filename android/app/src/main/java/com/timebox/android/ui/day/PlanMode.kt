@@ -278,7 +278,7 @@ internal fun PlanningWorkspace(
             ) {
                 DayTimeline(
                     day = day,
-                    selectedBlockId = state.selectedBlockId,
+                    selectedBlockId = state.selected?.id,
                     draft = null,
                     onTapSlot = { lane, minute ->
                         val accessibleTask = state.accessibilityPlanningTaskId

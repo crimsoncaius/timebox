@@ -424,6 +424,7 @@ private fun LaneColumn(
                 visibleStart = day.visibleStart,
                 slotHeight = slotHeight,
                 selected = selectedBlockId == block.id,
+                continuation = midnightContinuation(block, day),
                 dragging = live != null,
                 invalid = live?.valid == false,
                 durationMinutes = blockDurationMinutes(block, day, previewStart, previewEnd, dragging = live != null),
@@ -861,6 +862,7 @@ private fun BlockCard(
     visibleStart: Int,
     slotHeight: Dp,
     selected: Boolean,
+    continuation: MidnightContinuation?,
     dragging: Boolean,
     invalid: Boolean = false,
     durationMinutes: Int,
@@ -886,6 +888,7 @@ private fun BlockCard(
     var resolvedDrag by remember(block.id) { mutableStateOf<DragState?>(null) }
     val currentDrag by rememberUpdatedState(onDrag)
     val currentTap by rememberUpdatedState(onTap)
+    val shape = continuation?.let { blockShape(it) } ?: TimeboxShapes.block
 
     Box(
         modifier = Modifier
@@ -895,12 +898,12 @@ private fun BlockCard(
             .height(height)
             .onGloballyPositioned { cardTopInRoot.floatValue = it.positionInRoot().y }
             .testTag("day-block-${block.id}")
-            .then(if (dragging) Modifier.graphicsLayer { rotationZ = -1f }.shadow(16.dp, TimeboxShapes.block, clip = false) else Modifier)
+            .then(if (dragging) Modifier.graphicsLayer { rotationZ = -1f }.shadow(16.dp, shape, clip = false) else Modifier)
             .blockEmphasis(block.id, spaceAbove = top)
-            .clipInPlace(TimeboxShapes.block)
+            .clipInPlace(shape)
             .background(blockFill(colors, block.lane, raised = dragging || selected, sliver = height < 22.dp))
             .semantics {
-                contentDescription = "${block.primaryIdentity()}, ${hhmm(startMinute)} to ${hhmm(endMinute)}, ${durationShort(durationMinutes)}"
+                contentDescription = "${block.primaryIdentity()}, ${continuation?.range ?: "${hhmm(startMinute)} to ${hhmm(endMinute)}"}, ${durationShort(durationMinutes)}"
                 customActions = onAccessibleMove?.let { move ->
                     listOf(
                         CustomAccessibilityAction("Move 5 minutes earlier") {
@@ -997,6 +1000,7 @@ private fun BlockCard(
                 val secondary = when {
                     invalid -> NO_NEARBY_BLOCK_SPACE
                     dragging -> "${hhmm(previewStartMinute)} – ${hhmm(previewEndMinute)}"
+                    continuation != null -> continuation.range
                     else -> block.secondaryIdentity()
                 }
                 if (secondary != null && innerHeight >= 36.dp) {
@@ -1022,6 +1026,17 @@ private fun BlockCard(
             if (grooves) Groove()
         }
     }
+}
+
+/** A card that meets midnight is square where it meets it, so the two dates' cards read as one block. */
+private fun blockShape(continuation: MidnightContinuation): androidx.compose.ui.graphics.Shape = with(TimeboxShapes.block) {
+    val flat = androidx.compose.foundation.shape.CornerSize(0)
+    copy(
+        topStart = if (continuation.fromPrevious) flat else topStart,
+        topEnd = if (continuation.fromPrevious) flat else topEnd,
+        bottomEnd = if (continuation.intoNext) flat else bottomEnd,
+        bottomStart = if (continuation.intoNext) flat else bottomStart,
+    )
 }
 
 /** A block's fill: its lane's tint, stronger while selected or dragged, and solid when too short for text. */

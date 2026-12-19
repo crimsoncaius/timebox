@@ -46,6 +46,8 @@ import java.time.format.ResolverStyle
 
 /** A pending block the user sketched by tapping an empty slot. */
 data class Draft(
+    /** The date whose timeline the user tapped; the block is created there. */
+    val date: LocalDate,
     val lane: Lane,
     val startMinute: Int,
     val endMinute: Int,
@@ -80,7 +82,7 @@ data class DayUiState(
     val recordingPreview: Pair<Int, com.timebox.android.data.remote.PlannedRecordingDto>? = null,
     val recordingError: String? = null,
     val recordingNotice: Pair<Int, String>? = null,
-    val selectedBlockId: Int? = null,
+    val selected: BlockRef? = null,
     val draft: Draft? = null,
     val nameInput: String = "",
     val noteInput: String = "",
@@ -104,7 +106,15 @@ data class DayUiState(
     val error: String? get() = currentPage.error
 
     val selectedBlock: TimeBlock?
-        get() = day?.blocks?.firstOrNull { it.id == selectedBlockId }
+        get() = selected?.let { ref -> page(ref.date).day?.blocks?.firstOrNull { it.id == ref.id } }
+
+    /** The date the open sheet edits: the selection's or the draft's, not necessarily the shown date. */
+    val sheetDate: LocalDate get() = selected?.date ?: draft?.date ?: date
+    val sheetDay: Day? get() = page(sheetDate).day
+
+    /** Pages kept loaded: the shown date, its neighbours, and wherever the selection or draft lives. */
+    val activeDates: Set<LocalDate>
+        get() = setOf(date.minusDays(1), date, date.plusDays(1)) + listOfNotNull(selected?.date, draft?.date)
 
     val sheetOpen: Boolean get() = selectedBlock != null || draft != null
 
@@ -273,20 +283,20 @@ class DayViewModel(
         }
         planningSession.begin()
         syncPlanningState()
-        _state.update { it.copy(draft = null, selectedBlockId = null) }
+        _state.update { it.copy(draft = null, selected = null) }
     }
 
     fun cancelPlanningSession() {
         planningSession.cancel()
         syncPlanningState()
-        _state.update { it.copy(draft = null, selectedBlockId = null) }
+        _state.update { it.copy(draft = null, selected = null) }
     }
 
     fun armAccessiblePlanningTask(taskId: Int?) {
         if (_state.value.saving) return
         planningSession.toggleSelection(taskId)
         syncPlanningState()
-        _state.update { it.copy(draft = null, selectedBlockId = null) }
+        _state.update { it.copy(draft = null, selected = null) }
     }
 
     fun googleMoveChanged(message: String?) {
@@ -332,6 +342,15 @@ class DayViewModel(
         }
     }
 
+    /**
+     * The Day column's reading line entered [date]. Unlike [goToDate], the selection and draft
+     * stay: they carry their own dates.
+     */
+    fun showDate(date: LocalDate) {
+        if (date == _state.value.date) return
+        load(date)
+    }
+
     /** Retry whichever kind of read a page currently needs. */
     fun retryPage(date: LocalDate) {
         if (date == _state.value.date) load(date) else loadPreview(date)
@@ -339,7 +358,7 @@ class DayViewModel(
 
     private fun prefetchAdjacent(center: LocalDate) {
         _state.update { state ->
-            val keep = setOf(center.minusDays(1), center, center.plusDays(1))
+            val keep = state.activeDates
             state.copy(pages = state.pages.filterKeys { it in keep })
         }
         loadPreview(center.minusDays(1))
@@ -386,10 +405,7 @@ class DayViewModel(
     private fun isLatest(date: LocalDate, version: Int): Boolean =
         pageRequestVersions[date] == version
 
-    private fun isInActiveWindow(date: LocalDate): Boolean {
-        val selected = _state.value.date
-        return date >= selected.minusDays(1) && date <= selected.plusDays(1)
-    }
+    private fun isInActiveWindow(date: LocalDate): Boolean = date in _state.value.activeDates
 
     /** Re-read types after the Types screen may have changed them. */
     fun refreshTaskTypes() {
@@ -420,7 +436,7 @@ class DayViewModel(
         _state.update {
             it.copy(
                 date = date,
-                selectedBlockId = null,
+                selected = null,
                 draft = null,
                 nameInput = "",
                 noteInput = "",
@@ -446,12 +462,12 @@ class DayViewModel(
 
     fun shiftDay(days: Long) = goToDate(_state.value.date.plusDays(days))
 
-    fun selectBlock(blockId: Int) {
-        val block = _state.value.day?.blocks?.firstOrNull { it.id == blockId }
+    fun selectBlock(ref: BlockRef) {
+        val block = _state.value.page(ref.date).day?.blocks?.firstOrNull { it.id == ref.id }
         if (block?.lane == Lane.Actual) {
             if (_state.value.isPlanningMode || _state.value.saving) return
             if (activityRepository != null) {
-                _state.update { it.copy(selectedBlockId = blockId, draft = null, nameInput = block.name.orEmpty(), noteInput = block.note.orEmpty(), typeInput = null, startInput = null, endInput = null, typeQuery = "") }
+                _state.update { it.copy(selected = ref, draft = null, nameInput = block.name.orEmpty(), noteInput = block.note.orEmpty(), typeInput = null, startInput = null, endInput = null, typeQuery = "") }
                 return
             }
             _state.update { it.copy(saving = true) }
@@ -460,7 +476,7 @@ class DayViewModel(
                 if (_state.value.isPlanningMode) return@launch
                 if (actual != null && actual.endAt == null && activityRepository == null) {
                 } else {
-                    _state.update { it.copy(selectedBlockId = blockId, draft = null, nameInput = block.name.orEmpty(), noteInput = block.note.orEmpty(), typeInput = null, startInput = null, endInput = null, typeQuery = "") }
+                    _state.update { it.copy(selected = ref, draft = null, nameInput = block.name.orEmpty(), noteInput = block.note.orEmpty(), typeInput = null, startInput = null, endInput = null, typeQuery = "") }
                 }
                 _state.update { it.copy(saving = false) }
             }
@@ -468,7 +484,7 @@ class DayViewModel(
         }
         _state.update {
             it.copy(
-                selectedBlockId = blockId,
+                selected = ref,
                 draft = null,
                 nameInput = block?.name.orEmpty(),
                 noteInput = block?.note.orEmpty(),
@@ -480,9 +496,9 @@ class DayViewModel(
         }
     }
 
-    fun startDraft(lane: Lane, startMinute: Int) {
+    fun startDraft(date: LocalDate, lane: Lane, startMinute: Int) {
         if (_state.value.saving) return
-        val day = _state.value.day ?: return
+        val day = _state.value.page(date).day ?: return
         val start = if (lane == Lane.Planned) {
             nearestPlanningDragStart(day, _state.value.planningDrafts(day.date), null,
                 startMinute, SLOT_MINUTES) ?: run {
@@ -497,11 +513,12 @@ class DayViewModel(
         _state.update { state ->
             state.copy(
                 draft = Draft(
+                    date = date,
                     lane = lane,
                     startMinute = start,
                     endMinute = start + SLOT_MINUTES,
                 ),
-                selectedBlockId = null,
+                selected = null,
                 nameInput = "",
                 noteInput = "",
                 typeInput = null,
@@ -513,12 +530,12 @@ class DayViewModel(
     }
 
     /** Opens a new Actual Block prefilled with an Untracked Gap's times. */
-    fun startActualDraft(startMinute: Int, endMinute: Int) {
-        if (_state.value.saving || _state.value.day == null || endMinute <= startMinute) return
+    fun startActualDraft(date: LocalDate, startMinute: Int, endMinute: Int) {
+        if (_state.value.saving || _state.value.page(date).day == null || endMinute <= startMinute) return
         _state.update { state ->
             state.copy(
-                draft = Draft(lane = Lane.Actual, startMinute = startMinute, endMinute = endMinute),
-                selectedBlockId = null,
+                draft = Draft(date = date, lane = Lane.Actual, startMinute = startMinute, endMinute = endMinute),
+                selected = null,
                 nameInput = "",
                 noteInput = "",
                 typeInput = null,
@@ -533,7 +550,7 @@ class DayViewModel(
     fun closeSheet() {
         _state.update {
             it.copy(
-                selectedBlockId = null,
+                selected = null,
                 draft = null,
                 nameInput = "",
                 noteInput = "",
@@ -564,11 +581,12 @@ class DayViewModel(
     fun saveSelected() {
         val current = _state.value
         val selected = current.selectedBlock?.takeIf { it.lane == Lane.Planned } ?: return
+        val date = current.selected?.date ?: return
         if (current.saving || !current.plannedSheetChanged) return
         _state.update { it.copy(saving = true) }
         launchScope.launch {
             repository.patchBlock(
-                current.date, selected.id,
+                date, selected.id,
                 taskTypeId = current.typeInput,
                 name = current.nameInput.takeIf { it != selected.name.orEmpty() },
                 note = current.noteInput.takeIf { it != selected.note.orEmpty() },
@@ -577,18 +595,18 @@ class DayViewModel(
             ).fold(
                 onSuccess = { day ->
                     _state.update { state ->
-                        val stillOpen = state.selectedBlockId == selected.id
+                        val stillOpen = state.selected == current.selected
                         state.copy(
                             saving = false,
                             message = "Saved",
-                            selectedBlockId = if (stillOpen) null else state.selectedBlockId,
+                            selected = if (stillOpen) null else state.selected,
                             nameInput = if (stillOpen) "" else state.nameInput,
                             noteInput = if (stillOpen) "" else state.noteInput,
                             typeInput = if (stillOpen) null else state.typeInput,
                             startInput = if (stillOpen) null else state.startInput,
                             endInput = if (stillOpen) null else state.endInput,
                             typeQuery = if (stillOpen) "" else state.typeQuery,
-                        ).withPage(current.date) { DayPageState(day = day, loading = false, materialized = true) }
+                        ).withPage(date) { DayPageState(day = day, loading = false, materialized = true) }
                     }
                 },
                 onFailure = { e -> _state.update { it.copy(saving = false, message = e.apiError.message) } },
@@ -615,7 +633,7 @@ class DayViewModel(
         if (selected.lane == Lane.Actual) {
             launchScope.launch {
                 repository.patchActualBlock(selected.actualBlockId ?: selected.id, taskTypeId = taskType.id).fold(
-                    onSuccess = { refreshCurrentDay() },
+                    onSuccess = { refreshDay(current.sheetDate) },
                     onFailure = { error -> _state.update { it.copy(message = error.apiError.message) } },
                 )
             }
@@ -658,9 +676,10 @@ class DayViewModel(
         note: String,
         taskId: Int?,
     ) {
-        val date = _state.value.date
-        val pendingPath = _state.value.draft?.pendingTypePath
-        val timezone = _state.value.day?.timezone ?: "UTC"
+        val draft = _state.value.draft ?: return
+        val date = draft.date
+        val pendingPath = draft.pendingTypePath
+        val timezone = _state.value.page(date).day?.timezone ?: "UTC"
         _state.update { it.copy(saving = true) }
         launchScope.launch {
             val operation = if (lane == Lane.Actual) {
@@ -694,13 +713,13 @@ class DayViewModel(
                     // Picking the type is the whole draft flow, so the sheet is done: leaving
                     // it open on the fresh block would just hide the timeline it landed on.
                     _state.update { state ->
+                        val stillOpen = state.draft == draft
                         state.copy(
                             saving = false,
-                            draft = if (state.date == date) null else state.draft,
-                            selectedBlockId = if (state.date == date) null else state.selectedBlockId,
-                            nameInput = if (state.date == date) "" else state.nameInput,
-                            noteInput = if (state.date == date) "" else state.noteInput,
-                            typeQuery = if (state.date == date) "" else state.typeQuery,
+                            draft = if (stillOpen) null else state.draft,
+                            nameInput = if (stillOpen) "" else state.nameInput,
+                            noteInput = if (stillOpen) "" else state.noteInput,
+                            typeQuery = if (stillOpen) "" else state.typeQuery,
                             message = if (lane == Lane.Actual) null else "Block created",
                         ).withPage(date) {
                             DayPageState(day = day, loading = false, materialized = true)
@@ -805,9 +824,10 @@ class DayViewModel(
      * forward when the PATCH returned — a visible flicker on every drag. If the server
      * refuses the new slot the block's times are put back and the reason is surfaced.
      */
-    fun moveBlock(blockId: Int, startMinute: Int, endMinute: Int) {
-        val current = _state.value
-        val day = current.day ?: return
+    fun moveBlock(ref: BlockRef, startMinute: Int, endMinute: Int) {
+        val blockId = ref.id
+        val date = ref.date
+        val day = _state.value.page(date).day ?: return
         val block = day.blocks.firstOrNull { it.id == blockId } ?: return
         if (block.startMinute == startMinute && block.endMinute == endMinute) return
         if (!savedBlockRangeAvailable(
@@ -815,7 +835,7 @@ class DayViewModel(
             )
         ) {
             _state.update { it.copy(message = "That time is no longer available") }
-            launchScope.launch { refreshCurrentDay() }
+            launchScope.launch { refreshDay(date) }
             return
         }
 
@@ -828,10 +848,10 @@ class DayViewModel(
             // and recover exact timestamps when a dragged edge meets a neighbor.
             val startAt = if (startMinute == block.startMinute) original.startAt else
                 neighbors.filter { it.endMinute == startMinute }.mapNotNull { it.actualBlock.endAt }.maxOrNull()
-                    ?: resolveActualMinute(current.date, startMinute, zone)
+                    ?: resolveActualMinute(date, startMinute, zone)
             val endAt = if (endMinute == block.endMinute) original.endAt else
                 neighbors.filter { it.startMinute == endMinute }.minOfOrNull { it.actualBlock.startAt }
-                    ?: resolveActualMinute(current.date, endMinute, zone)
+                    ?: resolveActualMinute(date, endMinute, zone)
             if (startAt == null || endAt == null) {
                 _state.update { it.copy(message = "That local time does not exist or occurs twice in ${day.timezone}. Choose an unambiguous time.") }
                 return
@@ -841,9 +861,9 @@ class DayViewModel(
             null
         }
 
-        if (actualPatch != null) pendingActualMoves[current.date to blockId] = startMinute to endMinute
+        if (actualPatch != null) pendingActualMoves[date to blockId] = startMinute to endMinute
         _state.update { state ->
-            state.copy(saving = true, startInput = null, endInput = null).withPage(current.date) { page ->
+            state.copy(saving = true, startInput = null, endInput = null).withPage(date) { page ->
                 page.copy(day = page.day?.withBlockTimes(blockId, startMinute, endMinute))
             }
         }
@@ -858,16 +878,16 @@ class DayViewModel(
                     endAt = actualPatch.third,
                 )).fold(
                     onSuccess = {
-                        pendingActualMoves.remove(current.date to blockId)
+                        pendingActualMoves.remove(date to blockId)
                         _state.update { state -> state.copy(saving = false) }
                     },
                     onFailure = { e ->
-                        pendingActualMoves.remove(current.date to blockId)
+                        pendingActualMoves.remove(date to blockId)
                         _state.update { state ->
                             state.copy(
                                 saving = false,
                                 message = e.apiError.message,
-                            ).withPage(current.date) { page ->
+                            ).withPage(date) { page ->
                                 page.copy(day = page.day?.withBlockTimes(
                                     blockId,
                                     block.startMinute,
@@ -880,14 +900,14 @@ class DayViewModel(
                 return@launch
             }
             repository.patchBlock(
-                current.date,
+                date,
                 blockId,
                 startMinute = startMinute,
                 endMinute = endMinute,
             ).fold(
                 onSuccess = { day ->
                     _state.update { state ->
-                        state.copy(saving = false).withPage(current.date) {
+                        state.copy(saving = false).withPage(date) {
                             DayPageState(day = day, loading = false, materialized = true)
                         }
                     }
@@ -899,7 +919,7 @@ class DayViewModel(
                         state.copy(
                             saving = false,
                             message = e.apiError.message,
-                        ).withPage(current.date) { page ->
+                        ).withPage(date) { page ->
                             page.copy(day = page.day?.withBlockTimes(
                                 blockId,
                                 block.startMinute,
@@ -907,7 +927,7 @@ class DayViewModel(
                             ))
                         }
                     }
-                    refreshCurrentDay()
+                    refreshDay(date)
                 },
             )
         }
@@ -916,35 +936,37 @@ class DayViewModel(
     fun deleteSelected() {
         val current = _state.value
         val selected = current.selectedBlock ?: return
-        _state.update { it.copy(selectedBlockId = null) }
+        val date = current.selected?.date ?: return
+        _state.update { it.copy(selected = null) }
         if (selected.lane == Lane.Actual) {
             launchScope.launch {
                 repository.deleteActualBlock(selected.actualBlockId ?: selected.id).fold(
-                    onSuccess = { _state.update { it.copy(message = "Actual Block deleted") }; refreshCurrentDay() },
+                    onSuccess = { _state.update { it.copy(message = "Actual Block deleted") }; refreshDay(date) },
                     onFailure = { error -> _state.update { it.copy(message = error.apiError.message) } },
                 )
             }
             return
         }
-        mutate(current.date, "Block deleted") {
-            repository.deleteBlock(current.date, selected.id)
+        mutate(date, "Block deleted") {
+            repository.deleteBlock(date, selected.id)
         }
     }
 
     fun completeSelectedTask() {
         val current = _state.value
         val task = current.selectedBlock?.task ?: return
+        val date = current.selected?.date ?: return
         if (task.isReadOnly) return
         _state.update { it.copy(saving = true, message = null) }
         launchScope.launch {
             taskCompletion.transition(task.id, task.status, TaskStatus.Completed).fold(
                 onSuccess = {
-                    repository.getDay(current.date).fold(
+                    repository.getDay(date).fold(
                         onSuccess = { day ->
                             _state.update { state ->
                                 state.copy(
                                     saving = false,
-                                ).withPage(current.date) {
+                                ).withPage(date) {
                                     DayPageState(day = day, loading = false, materialized = true)
                                 }
                             }
@@ -966,17 +988,18 @@ class DayViewModel(
     fun reopenSelectedTask() {
         val current = _state.value
         val task = current.selectedBlock?.task ?: return
+        val date = current.selected?.date ?: return
         if (task.isReadOnly) return
         _state.update { it.copy(saving = true, message = null) }
         launchScope.launch {
             taskCompletion.transition(task.id, task.status, TaskStatus.Open).fold(
                 onSuccess = {
-                    repository.getDay(current.date).fold(
+                    repository.getDay(date).fold(
                         onSuccess = { day ->
                             _state.update { state ->
                                 state.copy(
                                     saving = false,
-                                ).withPage(current.date) {
+                                ).withPage(date) {
                                     DayPageState(day = day, loading = false, materialized = true)
                                 }
                             }
@@ -1017,15 +1040,16 @@ class DayViewModel(
     fun recordPlanned() {
         val input = _state.value
         val preview = _state.value.recordingPreview
-        val id = preview?.first ?: _state.value.selectedBlockId ?: return
+        val id = preview?.first ?: _state.value.selected?.id ?: return
+        val date = input.sheetDate
         if (_state.value.saving) return
         _state.update { it.copy(saving = true, recordingError = null, recordingNotice = null) }
         launchScope.launch {
             try {
                 if (preview == null && input.selectedBlock != null &&
                     (input.nameInput != input.selectedBlock!!.name.orEmpty() || input.noteInput != input.selectedBlock!!.note.orEmpty())) {
-                    repository.patchBlock(input.date, id, name = input.nameInput, note = input.noteInput).getOrThrow()
-                    refreshCurrentDay()
+                    repository.patchBlock(date, id, name = input.nameInput, note = input.noteInput).getOrThrow()
+                    refreshDay(date)
                 }
                 activityRepository?.refresh()
                 check(activityRepository?.state?.value?.pending != true && activityRepository?.state?.value?.error == null) {
@@ -1037,11 +1061,11 @@ class DayViewModel(
                 } else {
                     if (result.undoToken != null) {
                         val token = result.undoToken
-                        val title = input.day?.blocks?.firstOrNull { it.id == id }?.let { block ->
+                        val title = input.page(date).day?.blocks?.firstOrNull { it.id == id }?.let { block ->
                             block.name?.takeIf(String::isNotBlank) ?: block.task?.title
                                 ?: block.taskTypeName.takeUnless { it.equals("unspecified", ignoreCase = true) }
                         } ?: "Planned Block"
-                        undoLifecycle.offer("day:${input.date}", title, "$title recorded as Actual", targetId = id, undo = {
+                        undoLifecycle.offer("day:$date", title, "$title recorded as Actual", targetId = id, undo = {
                             try {
                                 activityRepository?.refresh()
                                 check(activityRepository?.state?.value?.pending != true && activityRepository?.state?.value?.error == null) {
@@ -1050,7 +1074,7 @@ class DayViewModel(
                                 repository.undoRecordPlanned(id, token).onSuccess {
                                     _state.update { state -> state.copy(recordingNotice = id to "Recording undone") }
                                     activityRepository?.refresh()
-                                    refreshCurrentDay()
+                                    refreshDay(date)
                                 }
                             } catch (error: Exception) { Result.failure(error) }
                         })
@@ -1059,7 +1083,7 @@ class DayViewModel(
                         recordingNotice = id to if (result.status == "already_recorded") "Already recorded" else "Actual recorded",
                         message = if (result.status == "already_recorded") "Already recorded" else "Actual recorded") }
                     activityRepository?.refresh()
-                    refreshCurrentDay()
+                    refreshDay(date)
                 }
             } catch (error: Exception) { _state.update { it.copy(recordingError = error.message ?: "Could not record Actual", message = error.message ?: "Could not record Actual") } }
             finally { _state.update { it.copy(saving = false) } }
@@ -1067,11 +1091,11 @@ class DayViewModel(
     }
 
     fun undoRecording() {
-        undoLifecycle.notice.value?.takeIf { it.context == "day:${_state.value.date}" }?.let { undoLifecycle.undo(it.id) }
+        val state = _state.value
+        undoLifecycle.notice.value?.takeIf { it.context == "day:${state.sheetDate}" }?.let { undoLifecycle.undo(it.id) }
     }
 
-    private suspend fun refreshCurrentDay() {
-        val date = _state.value.date
+    private suspend fun refreshDay(date: LocalDate) {
         repository.getDay(date).onSuccess { day ->
             _state.update { state ->
                 state.withPage(date) { DayPageState(day = day, loading = false, materialized = true) }

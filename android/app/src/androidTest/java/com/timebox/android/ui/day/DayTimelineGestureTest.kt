@@ -491,7 +491,7 @@ class DayTimelineGestureTest {
         setDayContent(
             state = stateWithBlock(date),
             haptics = haptics,
-            onDateSettled = { settledDate = it },
+            onShownDateChange = { settledDate = it },
             onSelectBlock = { selected = true },
             onCommitMove = { _, _, _ -> moved = true },
         )
@@ -514,12 +514,12 @@ class DayTimelineGestureTest {
         setDayContent(
             state = stateWithBlock(thursday),
             haptics = RecordingHaptics(),
-            onDateSettled = navigated::add,
+            onShownDateChange = navigated::add,
         )
         compose.waitForIdle()
         compose.mainClock.autoAdvance = false
 
-        compose.onNodeWithTag("day-pager").performTouchInput {
+        compose.onNodeWithTag("day-column").performTouchInput {
             down(center)
             moveTo(center + Offset(-500f, 0f))
             cancel()
@@ -587,7 +587,7 @@ class DayTimelineGestureTest {
     private fun setDayContent(
         state: DayUiState,
         haptics: RecordingHaptics,
-        onDateSettled: (LocalDate) -> Unit = {},
+        onShownDateChange: (LocalDate) -> Unit = {},
         onTapSlot: (Lane, Int) -> Unit = { _, _ -> },
         onSelectBlock: (Int) -> Unit = {},
         onCommitMove: (Int, Int, Int) -> Unit = { _, _, _ -> },
@@ -598,8 +598,12 @@ class DayTimelineGestureTest {
                 CompositionLocalProvider(LocalHapticFeedback provides haptics) {
                     DayScreen(
                         state = stateProvider(),
-                        onDateSettled = onDateSettled, onRetry = {}, onTapSlot = onTapSlot,
-                        onSelectBlock = onSelectBlock, onCommitMove = onCommitMove,
+                        onDateSettled = {},
+                        // The view model ignores a report of the date it already shows.
+                        onReadingDateChange = { if (it != state.date) onShownDateChange(it) },
+                        onRetry = {}, onTapSlot = { _, lane, minute -> onTapSlot(lane, minute) },
+                        onSelectBlock = { onSelectBlock(it.id) },
+                        onCommitMove = { ref, start, end -> onCommitMove(ref.id, start, end) },
                         onDismissSheet = {}, onChooseType = {}, onTypeQueryChange = {},
                         onCreateType = {}, onNoteChange = {}, onDeleteSelected = {},
                         onConfirmSelectedTaskCompletion = {}, onReopenSelectedTask = {},

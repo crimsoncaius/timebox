@@ -232,7 +232,7 @@ class PlanModeScreenTest {
             TimeboxTheme(darkTheme = false) {
                 DayScreen(
                     state = state,
-                    onDateSettled = {}, onRetry = {}, onTapSlot = { _, _ -> },
+                    onDateSettled = {}, onRetry = {}, onTapSlot = { _, _, _ -> },
                     onSelectBlock = {}, onCommitMove = { _, _, _ -> }, onDismissSheet = {},
                     onChooseType = {}, onTypeQueryChange = {}, onCreateType = {},
                     onNoteChange = {}, onDeleteSelected = {},
@@ -266,7 +266,7 @@ class PlanModeScreenTest {
             TimeboxTheme(darkTheme = false) {
                 DayScreen(
                     state = state,
-                    onDateSettled = {}, onRetry = {}, onTapSlot = { _, _ -> },
+                    onDateSettled = {}, onRetry = {}, onTapSlot = { _, _, _ -> },
                     onSelectBlock = {}, onCommitMove = { _, _, _ -> }, onDismissSheet = {},
                     onChooseType = {}, onTypeQueryChange = {}, onCreateType = {},
                     onNoteChange = {}, onDeleteSelected = {},
@@ -306,7 +306,7 @@ class PlanModeScreenTest {
             TimeboxTheme(darkTheme = false) {
                 DayScreen(
                     state = state,
-                    onDateSettled = {}, onRetry = {}, onTapSlot = { _, _ -> },
+                    onDateSettled = {}, onRetry = {}, onTapSlot = { _, _, _ -> },
                     onSelectBlock = {}, onCommitMove = { _, _, _ -> }, onDismissSheet = {},
                     onChooseType = {}, onTypeQueryChange = {}, onCreateType = {},
                     onNoteChange = {}, onDeleteSelected = {},
@@ -345,7 +345,7 @@ class PlanModeScreenTest {
                 CompositionLocalProvider(LocalHapticFeedback provides haptics) {
                     DayScreen(
                         state = state,
-                        onDateSettled = {}, onRetry = {}, onTapSlot = { _, _ -> },
+                        onDateSettled = {}, onRetry = {}, onTapSlot = { _, _, _ -> },
                         onSelectBlock = {}, onCommitMove = { _, _, _ -> }, onDismissSheet = {},
                         onChooseType = {}, onTypeQueryChange = {}, onCreateType = {},
                         onNoteChange = {}, onDeleteSelected = {},
@@ -470,7 +470,7 @@ class PlanModeScreenTest {
             TimeboxTheme(darkTheme = false) {
                 DayScreen(
                     state = state,
-                    onDateSettled = {}, onRetry = {}, onTapSlot = { _, _ -> },
+                    onDateSettled = {}, onRetry = {}, onTapSlot = { _, _, _ -> },
                     onSelectBlock = {}, onCommitMove = { _, _, _ -> }, onDismissSheet = {},
                     onChooseType = {}, onTypeQueryChange = {}, onCreateType = {},
                     onNoteChange = {}, onDeleteSelected = {},
@@ -678,7 +678,7 @@ class PlanModeScreenTest {
                 CompositionLocalProvider(LocalHapticFeedback provides haptics) {
                     DayScreen(
                         state = state,
-                        onDateSettled = {}, onRetry = {}, onTapSlot = { _, _ -> },
+                        onDateSettled = {}, onRetry = {}, onTapSlot = { _, _, _ -> },
                         onSelectBlock = {}, onCommitMove = { _, _, _ -> moved = true }, onDismissSheet = {},
                         onChooseType = {}, onTypeQueryChange = {}, onCreateType = {},
                         onNoteChange = {}, onDeleteSelected = {},
@@ -844,7 +844,7 @@ class PlanModeScreenTest {
                 CompositionLocalProvider(LocalHapticFeedback provides haptics) {
                     DayScreen(
                         state = state,
-                        onDateSettled = {}, onRetry = {}, onTapSlot = { _, _ -> },
+                        onDateSettled = {}, onRetry = {}, onTapSlot = { _, _, _ -> },
                         onSelectBlock = {}, onCommitMove = { _, _, _ -> }, onDismissSheet = {},
                         onChooseType = {}, onTypeQueryChange = {}, onCreateType = {},
                         onNoteChange = {}, onDeleteSelected = {},
@@ -924,7 +924,7 @@ class PlanModeScreenTest {
                 CompositionLocalProvider(LocalHapticFeedback provides haptics) {
                     DayScreen(
                         state = state,
-                        onDateSettled = {}, onRetry = {}, onTapSlot = { _, _ -> },
+                        onDateSettled = {}, onRetry = {}, onTapSlot = { _, _, _ -> },
                         onSelectBlock = {}, onCommitMove = { _, _, _ -> }, onDismissSheet = {},
                         onChooseType = {}, onTypeQueryChange = {}, onCreateType = {},
                         onNoteChange = {}, onDeleteSelected = {},

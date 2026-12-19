@@ -435,17 +435,17 @@ class BattlePlanBenchmark : BattlePlanHarness() {
             any { it.config.getOrNull(SemanticsProperties.TestTag) == "loaded-day-$date" }
         await { loaded(today) }
         SystemClock.sleep(500)
-        lateinit var pager: androidx.compose.ui.geometry.Rect
+        lateinit var column: androidx.compose.ui.geometry.Rect
         runner.runOnMainSync {
-            pager = nodes().first { it.config.getOrNull(SemanticsProperties.TestTag) == "day-pager" }.boundsInWindow
+            column = nodes().first { it.config.getOrNull(SemanticsProperties.TestTag) == "day-column" }.boundsInWindow
         }
         repeat(samples) { index ->
             val forward = index % 2 == 0
             val target = if (forward) today.plusDays(1) else today
             val down = SystemClock.uptimeMillis()
             fun touch(action: Int, fraction: Float) {
-                val x = pager.left + pager.width * if (forward) 0.85f - fraction * 0.7f else 0.15f + fraction * 0.7f
-                val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x, pager.center.y, 0)
+                val x = column.left + column.width * if (forward) 0.85f - fraction * 0.7f else 0.15f + fraction * 0.7f
+                val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x, column.center.y, 0)
                 event.source = android.view.InputDevice.SOURCE_TOUCHSCREEN
                 try {
                     runner.sendPointerSync(event)

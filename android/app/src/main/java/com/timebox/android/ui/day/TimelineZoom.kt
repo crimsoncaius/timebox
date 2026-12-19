@@ -1,6 +1,7 @@
 package com.timebox.android.ui.day
 
 import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateCentroid
@@ -73,6 +74,41 @@ internal fun Modifier.timelinePinch(scroll: ScrollState, active: Boolean = true)
                         withFrameNanos { }
                         scroll.scrollTo(target)
                     }
+                    event.changes.forEach { it.consume() }
+                }
+            } while (event.changes.any { it.pressed })
+        }
+    }
+}
+
+/**
+ * The Day column's pinch. Two fingers zoom about the reading line, which keeps its clock time;
+ * [gridPx] is a date's grid height at a given scale.
+ */
+internal fun Modifier.dayColumnPinch(list: LazyListState, gridPx: (Float) -> Float): Modifier = composed {
+    val zoom = LocalTimelineZoom.current
+    val scope = rememberCoroutineScope()
+    fun hold(scale: Float) = clockAnchor(list.columnItems(), list.readingLineY(), gridPx(scale))
+    fun restore(anchor: ClockAnchor?, scale: Float) {
+        val target = anchor?.target(gridPx(scale), list.readingLineY()) ?: return
+        scope.launch { list.scrollToItem(target.index, target.offset) }
+    }
+    DisposableEffect(zoom, list) {
+        val reset: () -> Unit = { zoom?.let { restore(hold(it.scale), 1f) } }
+        zoom?.resetPosition = reset
+        onDispose { if (zoom?.resetPosition === reset) zoom.resetPosition = null }
+    }
+    if (zoom == null) this else pointerInput(zoom, list) {
+        awaitEachGesture {
+            awaitFirstDown(requireUnconsumed = false)
+            // Held from the gesture's first pinch frame, since layout lags each scale change.
+            var anchor: ClockAnchor? = null
+            do {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                if (event.changes.count { it.pressed } >= 2) {
+                    if (anchor == null) anchor = hold(zoom.scale)
+                    zoom.set(zoom.scale * event.calculateZoom())
+                    restore(anchor, zoom.scale)
                     event.changes.forEach { it.consume() }
                 }
             } while (event.changes.any { it.pressed })
