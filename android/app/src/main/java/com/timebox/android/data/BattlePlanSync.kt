@@ -207,6 +207,21 @@ private fun BattlePlanDiskState.withWindow(reply: BattlePlanSnapshotDto, capture
         recurring = reply.recurring, onlineBlocks = reply.onlineBlocks, capturedAt = captured.toString())
 }
 
+/** The persisted confirmed record. The queue is stored separately. */
+internal fun BattlePlanDiskState.confirmedRecord(projects: List<ProjectDto>, taskTypes: List<TaskTypeDto>) =
+    BattlePlanDiskState(revision, tasks, projects, taskTypes, capturedAt, days = days, recurring = recurring, onlineBlocks = onlineBlocks)
+
+internal class PreparedWindow(
+    val window: BattlePlanDiskState,
+    private val projects: List<ProjectDto>,
+    private val taskTypes: List<TaskTypeDto>,
+    val record: BattlePlanDatabase.PreparedSnapshot,
+) {
+    fun matches(next: BattlePlanDiskState) = next.revision == window.revision && next.tasks === window.tasks &&
+        next.days === window.days && next.recurring === window.recurring && next.onlineBlocks === window.onlineBlocks &&
+        next.capturedAt == window.capturedAt && next.projects === projects && next.taskTypes === taskTypes
+}
+
 /** Only confirmed state can be a delta base. The server supplies complete
  * membership and order, including rows that left the active window. */
 internal fun BattlePlanSnapshotDto.expand(
@@ -630,11 +645,19 @@ internal class BattlePlanSync(
             api.battlePlanSnapshot(battlePlanSnapshotRequest(null, ids))
         }
         currentCoroutineContext().ensureActive()
+        // Encode and encrypt a changed window before taking the store lock, so
+        // local saves never wait for it. Only the atomic write happens under the lock.
+        val prepared = if (reply.tasks != null && reply.delta == null && storage is BattlePlanDatabase) {
+            val changed = current.withWindow(reply, now())
+            PreparedWindow(changed, reply.projects, reply.taskTypes, storage.prepareSnapshot(
+                Json.encodeToString(changed.confirmedRecord(reply.projects, reply.taskTypes))))
+        } else null
+        currentCoroutineContext().ensureActive()
         val retry = transaction {
             val before = checkNotNull(disk)
             if (before.revision != null && reply.revision < before.revision) return@transaction null
             check(reply.delta == null)
-            val window = current.withWindow(reply, now())
+            val window = prepared?.window ?: current.withWindow(reply, now())
             if ((reply.tasks != null || staged != null) && before.operations.any {
                     it.pending && it.expectedTitle == null && it.receipt == null && it.operationId !in ids
                 }) {
@@ -646,7 +669,7 @@ internal class BattlePlanSync(
                 revision = window.revision, tasks = window.tasks, days = window.days,
                 recurring = window.recurring, onlineBlocks = window.onlineBlocks, capturedAt = window.capturedAt,
                 admissions = reply.writesEnabled, projects = reply.projects, taskTypes = reply.taskTypes,
-            ).mergeReceipts(reply.receipts))
+            ).mergeReceipts(reply.receipts), prepared = prepared)
             if (reply.tasks != null) snapshotToken = reply.token
             else if (staged != null) snapshotToken = staged.token
             null
@@ -761,7 +784,7 @@ internal class BattlePlanSync(
         saved
     }
 
-    private fun commit(next: BattlePlanDiskState, reproject: Boolean = true, rename: BattlePlanRecord? = null) {
+    private fun commit(next: BattlePlanDiskState, reproject: Boolean = true, rename: BattlePlanRecord? = null, prepared: PreparedWindow? = null) {
         if (next == disk) return
         val previous = _view.value
         val projection = when {
@@ -771,11 +794,12 @@ internal class BattlePlanSync(
         }
         accessStorage {
             if (storage is BattlePlanDatabase) {
-                val confirmed = if (disk?.tasks !== next.tasks || disk?.projects != next.projects ||
-                    disk?.taskTypes != next.taskTypes || disk?.capturedAt != next.capturedAt) {
-                    Json.encodeToString(BattlePlanDiskState(next.revision, next.tasks, next.projects, next.taskTypes, next.capturedAt, days=next.days, recurring=next.recurring, onlineBlocks=next.onlineBlocks))
-                } else null
-                storage.commit(confirmed, Json.encodeToString(next.copy(
+                val changed = disk?.tasks !== next.tasks || disk?.projects != next.projects ||
+                    disk?.taskTypes != next.taskTypes || disk?.capturedAt != next.capturedAt
+                // Use the window encrypted outside the lock only if it is exactly the confirmed state committed here.
+                val ready = prepared?.takeIf { changed && it.matches(next) }?.record
+                val confirmed = if (changed && ready == null) Json.encodeToString(next.confirmedRecord(next.projects, next.taskTypes)) else null
+                storage.commit(confirmed, ready, Json.encodeToString(next.copy(
                     tasks = null, projects = emptyList(), taskTypes = emptyList(), capturedAt = null, days=emptyList(), recurring=emptyMap(), onlineBlocks=emptyList())))
             } else storage.save(Json.encodeToString(next))
         }
