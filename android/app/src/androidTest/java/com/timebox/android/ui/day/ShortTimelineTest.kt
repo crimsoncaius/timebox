@@ -37,7 +37,7 @@ class ShortTimelineTest {
                 CompositionLocalProvider(LocalTimelineZoom provides zoom) {
                     Box(Modifier.fillMaxSize().testTag("zoom-surface").timelinePinch(scroll).verticalScroll(scroll)) {
                         DayTimeline(day, null, null, onTapSlot = { _, _ -> }, onSelectBlock = {},
-                            onCommitMove = { _, _, _ -> writes++ })
+                            onBlockDrag = { writes++ })
                     }
                 }
             }

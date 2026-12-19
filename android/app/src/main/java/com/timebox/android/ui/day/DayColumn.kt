@@ -4,6 +4,7 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.scrollBy
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -24,6 +26,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -40,13 +43,16 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LocalPinnableContainer
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.timebox.android.data.DAY_END_MINUTES
 import com.timebox.android.data.Lane
@@ -128,7 +134,7 @@ internal fun DayColumn(
     onRetry: (LocalDate) -> Unit,
     onTapSlot: (LocalDate, Lane, Int) -> Unit,
     onSelectBlock: (BlockRef) -> Unit,
-    onCommitMove: (BlockRef, Int, Int) -> Unit,
+    onCommitMove: (BlockRef, ColumnSpan) -> Unit,
     onLogGap: ((LocalDate, Int, Int) -> Unit)?,
 ) {
     val density = LocalDensity.current
@@ -195,17 +201,62 @@ internal fun DayColumn(
     var swipePx by remember { mutableFloatStateOf(0f) }
     var settling by remember { mutableStateOf(false) }
     var viewportBounds by remember { mutableStateOf(Rect.Zero) }
-    var dragPointer by remember { mutableStateOf<Pair<LocalDate, Float>?>(null) }
     var placementFailure by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(placementFailure) {
         if (placementFailure != null) { delay(4_000); placementFailure = null }
     }
+
+    // A saved block's move or resize, owned here so it can carry the block across dates.
+    var held by remember { mutableStateOf<HeldBlock?>(null) }
+    var pointerY by remember { mutableFloatStateOf(0f) }
+    fun grid() = gridPx(zoom?.scale ?: 1f)
+    fun viewportMinute(rootY: Float) = columnMinuteAt(list.columnItems(), rootY - viewportBounds.top, grid())
+    val room by remember { derivedStateOf { held?.let { laneRoom(latestState.loadedDays(), it.ref.date, it.block) } } }
+    // Read on every scroll frame too, so a block carried by auto-scroll follows the still finger.
+    val drag by remember {
+        derivedStateOf {
+            val hold = held ?: return@derivedStateOf null
+            val at = viewportMinute(pointerY) ?: return@derivedStateOf null
+            resolveColumnDrag(hold.mode, hold.original, snapToBlockInteractionStep((at - hold.grab).toFloat()), room ?: return@derivedStateOf null)
+        }
+    }
+    fun onBlockDrag(date: LocalDate, event: BlockDragEvent) {
+        val day = latestState.page(date).day
+        when (event) {
+            is BlockDragEvent.Start -> {
+                val block = day?.blocks?.firstOrNull { it.id == event.blockId } ?: return
+                val at = viewportMinute(event.pointerY) ?: return
+                pointerY = event.pointerY
+                held = HeldBlock(BlockRef(date, block.id), block, event.mode, realSpan(block, day), at)
+            }
+            is BlockDragEvent.Move -> pointerY = event.pointerY
+            BlockDragEvent.End -> {
+                val hold = held ?: return
+                val landing = drag?.landing
+                held = null
+                if (landing == null) placementFailure = NO_NEARBY_BLOCK_SPACE
+                else if (landing != hold.original) onCommitMove(hold.ref, landing)
+            }
+            BlockDragEvent.Cancel -> held = null
+            is BlockDragEvent.Nudge -> {
+                val block = day?.blocks?.firstOrNull { it.id == event.blockId } ?: return
+                val original = realSpan(block, day)
+                resolveColumnDrag(DragMode.Move, original, event.minutes, laneRoom(latestState.loadedDays(), date, block)).landing
+                    ?.let { onCommitMove(BlockRef(date, block.id), it) }
+                    ?: run { placementFailure = NO_NEARBY_BLOCK_SPACE }
+            }
+        }
+    }
     val edgeZonePx = with(density) { SAVED_BLOCK_DRAG_EDGE_ZONE.toPx() }
-    LaunchedEffect(dragPointer != null) {
-        while (true) {
-            val (date, pointerY) = dragPointer ?: break
-            val item = list.columnItems().firstOrNull { it.index == dayColumnIndex(date) }
-            val step = edgeScrollStep(pointerY, viewportBounds.top, viewportBounds.bottom, edgeZonePx, SAVED_BLOCK_DRAG_SCROLL_STEP_PX, item)
+    LaunchedEffect(held != null) {
+        while (held != null) {
+            val bounds = room?.bounds ?: break
+            val items = list.columnItems()
+            val step = edgeScrollStep(
+                pointerY - viewportBounds.top, viewportBounds.height, edgeZonePx, SAVED_BLOCK_DRAG_SCROLL_STEP_PX,
+                roomTop = columnEdgeY(items, bounds.start, grid(), isEnd = false) ?: 0f,
+                roomBottom = columnEdgeY(items, bounds.end, grid(), isEnd = true) ?: 0f,
+            )
             if (step != 0f) list.scrollBy(step)
             delay(SAVED_BLOCK_DRAG_SCROLL_FRAME_MILLIS)
         }
@@ -263,13 +314,15 @@ internal fun DayColumn(
                     onRetry = { onRetry(date) },
                     onTapSlot = { lane, minute -> if (interactive) onTapSlot(date, lane, minute) },
                     onSelectBlock = { id -> if (interactive) onSelectBlock(BlockRef(date, id)) },
-                    onCommitMove = { id, start, end -> onCommitMove(BlockRef(date, id), start, end) },
+                    onBlockDrag = { event -> if (interactive || event !is BlockDragEvent.Start) onBlockDrag(date, event) },
+                    heldBlockId = held?.block?.id,
+                    holdsDrag = held?.ref?.date == date,
                     onLogGap = onLogGap?.let { log -> { start: Int, end: Int -> if (interactive) log(date, start, end) } },
-                    onDragPointer = { y -> dragPointer = y?.let { date to it } },
                     onPlacementError = { placementFailure = it },
                 )
             }
         }
+        held?.let { hold -> drag?.let { carried -> HeldBlockGhost(hold, carried, list, grid()) } }
         placementFailure?.let { message ->
             TransientFeedback(message, Modifier.align(Alignment.BottomCenter).padding(8.dp), isError = true)
         }
@@ -284,11 +337,18 @@ private fun DayColumnItem(
     onRetry: () -> Unit,
     onTapSlot: (Lane, Int) -> Unit,
     onSelectBlock: (Int) -> Unit,
-    onCommitMove: (Int, Int, Int) -> Unit,
+    onBlockDrag: (BlockDragEvent) -> Unit,
+    heldBlockId: Int?,
+    holdsDrag: Boolean,
     onLogGap: ((Int, Int) -> Unit)?,
-    onDragPointer: (Float?) -> Unit,
     onPlacementError: (String) -> Unit,
 ) {
+    // The drag's gesture lives in this date's card, so the date stays composed while the drag carries the block away.
+    val pinnable = LocalPinnableContainer.current
+    DisposableEffect(holdsDrag, pinnable) {
+        val handle = if (holdsDrag) pinnable?.pin() else null
+        onDispose { handle?.release() }
+    }
     val page = state.page(date)
     val day = page.day
     // A Reporting Day of 23 or 25 hours lists its Actual Blocks above the grid instead.
@@ -305,7 +365,7 @@ private fun DayColumnItem(
             title = dateDividerTitle(date, state.today),
             isToday = date == state.today,
             chip = endedDateChip(date.minusDays(1), state.pages[date.minusDays(1)]?.day?.laneTotals()),
-            carried = timelineDay?.let { d -> d.blocks.filter { midnightContinuation(it, d)?.fromPrevious == true } }.orEmpty(),
+            carried = timelineDay?.let { d -> d.blocks.filter { it.id != heldBlockId && midnightContinuation(it, d)?.fromPrevious == true } }.orEmpty(),
             selectedId = selectedId,
         )
         when {
@@ -324,12 +384,77 @@ private fun DayColumnItem(
                     draft = state.draft?.takeIf { it.date == date },
                     onTapSlot = onTapSlot,
                     onSelectBlock = onSelectBlock,
-                    onCommitMove = onCommitMove,
-                    onSavedPlannedBlockDragPointer = onDragPointer,
+                    onBlockDrag = onBlockDrag,
+                    heldBlockId = heldBlockId,
                     onPlacementError = onPlacementError,
                     onLogGap = onLogGap,
                 )
             }
+        }
+    }
+}
+
+/** A saved block a drag holds: [grab] is the column minute first under the finger, and [original] its whole interval then. */
+private class HeldBlock(val ref: BlockRef, val block: TimeBlock, val mode: DragMode, val original: ColumnSpan, val grab: Double)
+
+/**
+ * The held block, drawn over the column so it reads as one block wherever the drag carries it, even
+ * across a divider. An outline marks where a drop saves it when that differs from under the finger.
+ */
+@Composable
+private fun HeldBlockGhost(hold: HeldBlock, drag: ColumnDrag, list: LazyListState, gridPx: Float) {
+    val colors = TimeboxTheme.colors
+    val density = LocalDensity.current
+    val items = list.columnItems()
+    val lane = hold.block.lane
+    fun place(span: ColumnSpan): Pair<Dp, Dp>? {
+        val top = columnEdgeY(items, span.start, gridPx, isEnd = false) ?: return null
+        val bottom = columnEdgeY(items, span.end, gridPx, isEnd = true) ?: return null
+        return with(density) { top.toDp() to maxOf(bottom - top, 1f).toDp() }
+    }
+    @Composable
+    fun inLane(span: ColumnSpan, content: @Composable (Dp) -> Unit) {
+        val (top, height) = place(span) ?: return
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = TimeboxDimens.screenPadding).offset(y = top),
+            horizontalArrangement = Arrangement.spacedBy(TimeboxDimens.laneGap),
+        ) {
+            Spacer(Modifier.width(TimeboxDimens.gutterWidth))
+            for (each in listOf(Lane.Planned, Lane.Actual)) {
+                Box(Modifier.weight(1f).height(height).padding(horizontal = 3.dp)) {
+                    if (each == lane) content(height)
+                }
+            }
+        }
+    }
+    drag.landing?.let { landing ->
+        inLane(landing) {
+            Box(
+                Modifier.fillMaxSize()
+                    .border(1.dp, (if (lane == Lane.Planned) colors.planned else colors.actual).copy(alpha = 0.65f), TimeboxShapes.block)
+                    .testTag("saved-${lane.wire}-move-preview"),
+            )
+        }
+    }
+    inLane(drag.card) { height ->
+        val grooves = height >= TimeboxDimens.resizeHandleMinHeight
+        Box(
+            Modifier.fillMaxSize()
+                .graphicsLayer { rotationZ = -1f }
+                .shadow(16.dp, TimeboxShapes.block, clip = false)
+                .clipInPlace(TimeboxShapes.block)
+                .background(blockFill(colors, lane, raised = true, sliver = height < 22.dp))
+                .testTag("held-block-${hold.block.id}"),
+        ) {
+            BlockFace(
+                block = hold.block,
+                height = height,
+                startGroove = grooves,
+                endGroove = grooves,
+                selected = false,
+                durationMinutes = drag.card.minutes,
+                secondary = drag.landing?.let { columnRangeLabel(it, hold.ref.date) } ?: NO_NEARBY_BLOCK_SPACE,
+            )
         }
     }
 }

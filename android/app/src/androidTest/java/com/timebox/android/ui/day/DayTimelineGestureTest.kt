@@ -535,13 +535,15 @@ class DayTimelineGestureTest {
         val date = LocalDate.of(2026, 8, 20)
         var committedMove: Triple<Int, Int, Int>? = null
 
-        val day = stateWithBlock(date, Lane.Actual, startMinute = 540, endMinute = 550, serverNowMinute = 720).day!!
+        // Now at 09:30 opens the column with the block in view.
+        val state = stateWithBlock(date, Lane.Actual, startMinute = 540, endMinute = 550, serverNowMinute = 9 * 60 + 30)
         compose.setContent {
             TimeboxTheme {
                 // A ten-minute block needs zoom before it exposes resize handles.
                 CompositionLocalProvider(LocalTimelineZoom provides TimelineZoom(3f)) {
-                    DayTimeline(day, null, null, onTapSlot = { _, _ -> }, onSelectBlock = {},
-                        onCommitMove = { id, start, end -> committedMove = Triple(id, start, end) })
+                    DayColumn(state, landing = null, onReadingDateChange = {}, onRetry = {}, onTapSlot = { _, _, _ -> },
+                        onSelectBlock = {}, onLogGap = null,
+                        onCommitMove = { ref, span -> committedMove = Triple(ref.id, span.start - columnMinute(ref.date, 0), span.end - columnMinute(ref.date, 0)) })
                 }
             }
         }
@@ -603,7 +605,10 @@ class DayTimelineGestureTest {
                         onReadingDateChange = { if (it != state.date) onShownDateChange(it) },
                         onRetry = {}, onTapSlot = { _, lane, minute -> onTapSlot(lane, minute) },
                         onSelectBlock = { onSelectBlock(it.id) },
-                        onCommitMove = { ref, start, end -> onCommitMove(ref.id, start, end) },
+                        onCommitMove = { ref, span ->
+                            val midnight = columnMinute(ref.date, 0)
+                            onCommitMove(ref.id, span.start - midnight, span.end - midnight)
+                        },
                         onDismissSheet = {}, onChooseType = {}, onTypeQueryChange = {},
                         onCreateType = {}, onNoteChange = {}, onDeleteSelected = {},
                         onConfirmSelectedTaskCompletion = {}, onReopenSelectedTask = {},

@@ -18,11 +18,10 @@ import java.time.ZoneId
  * Block Duration in whole minutes for a card showing [startMinute]–[endMinute].
  *
  * An Actual Block's duration covers its whole record, including any part on another Day;
- * a running one counts up with its displayed end. A drag shows the previewed span.
+ * a running one counts up with its displayed end.
  */
-internal fun blockDurationMinutes(block: TimeBlock, day: Day, startMinute: Int, endMinute: Int, dragging: Boolean): Int {
+internal fun blockDurationMinutes(block: TimeBlock, day: Day, startMinute: Int, endMinute: Int): Int {
     val span = (endMinute - startMinute).coerceAtLeast(0)
-    if (dragging) return span
     if (block.lane != Lane.Actual) return block.preciseDurationMinutes?.toInt() ?: span
     val record = day.actualBlocks.firstOrNull { it.actualBlock.id == block.actualBlockId }?.actualBlock ?: return span
     record.endAt?.let { return Duration.between(record.startAt, it).toMinutes().toInt().coerceAtLeast(0) }

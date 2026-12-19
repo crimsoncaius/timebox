@@ -31,22 +31,17 @@ class BlockDurationTest {
 
     @Test fun `planned block duration is its span`() {
         val (day, _) = dayWith(0, 30, "2026-09-16T00:00:00Z", "2026-09-16T00:30:00Z")
-        assertEquals(90, blockDurationMinutes(planned, day, planned.startMinute, planned.endMinute, dragging = false))
+        assertEquals(90, blockDurationMinutes(planned, day, planned.startMinute, planned.endMinute))
     }
 
     @Test fun `actual block that began the previous day shows its whole duration`() {
         val (day, card) = dayWith(0, 90, "2026-09-15T23:00:00Z", "2026-09-16T01:30:00Z")
-        assertEquals(150, blockDurationMinutes(card, day, 0, 90, dragging = false))
+        assertEquals(150, blockDurationMinutes(card, day, 0, 90))
     }
 
     @Test fun `running actual block counts up with its displayed end, including the previous day`() {
         val (day, card) = dayWith(0, 60, "2026-09-15T23:30:00Z", null)
-        assertEquals(30 + 12 * 60, blockDurationMinutes(card, day, 0, 12 * 60, dragging = false))
-    }
-
-    @Test fun `a drag shows the previewed span`() {
-        val (day, card) = dayWith(0, 90, "2026-09-15T23:00:00Z", "2026-09-16T01:30:00Z")
-        assertEquals(45, blockDurationMinutes(card, day, 60, 105, dragging = true))
+        assertEquals(30 + 12 * 60, blockDurationMinutes(card, day, 0, 12 * 60))
     }
 
     @Test fun `short duration labels`() {

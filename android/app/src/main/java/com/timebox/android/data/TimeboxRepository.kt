@@ -301,6 +301,14 @@ class TimeboxRepository private constructor(
         confirmedChange { api().patchBlock(date.toString(), blockId, patch) }.toModel(dayElapsedRealtime)
     }
 
+    /**
+     * Saves a Planned Block as one exact interval, which may cross midnight. Planner sync queues
+     * only grid edits, so this needs the server; the snapshot that follows lists the block as online.
+     */
+    suspend fun patchBlockInterval(date: LocalDate, blockId: Int, startAt: Instant, endAt: Instant): Result<Day> = call {
+        confirmedChange { api().patchBlock(date.toString(), blockId, timeBlockIntervalBody(startAt, endAt)) }.toModel(dayElapsedRealtime)
+    }
+
     suspend fun commitPlan(placements: List<PlanningCommitPlacement>): Result<List<Day>> = call {
         val body = PlanningCommitDto(
             placements.map {

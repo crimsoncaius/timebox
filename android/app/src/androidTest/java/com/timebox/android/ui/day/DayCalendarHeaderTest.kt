@@ -198,7 +198,7 @@ class DayCalendarHeaderTest {
                     onNavigateToday = onNavigateToday,
                     onDateSettled = onDateSettled,
                     onRetry = {}, onTapSlot = { _, _, _ -> }, onSelectBlock = {},
-                    onCommitMove = { _, _, _ -> }, onDismissSheet = {}, onChooseType = {},
+                    onCommitMove = { _, _ -> }, onDismissSheet = {}, onChooseType = {},
                     onTypeQueryChange = {}, onCreateType = {}, onNoteChange = {},
                     onDeleteSelected = {},
                     onConfirmSelectedTaskCompletion = {},

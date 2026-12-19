@@ -167,8 +167,8 @@ class DayViewModel(
     private var typesLoaded = false
     private var todayResolved = false
     private val pageRequestVersions = mutableMapOf<LocalDate, Int>()
-    // Keep pending manual moves visible while the activity journal catches up.
-    private val pendingActualMoves = mutableMapOf<Pair<LocalDate, Int>, Pair<Int, Int>>()
+    // Keep pending manual moves visible while the activity journal catches up: each card and its whole new span.
+    private val pendingActualMoves = mutableMapOf<Int, Pair<TimeBlock, ColumnSpan>>()
 
     init {
         repository.battlePlanSync?.let { sync ->
@@ -202,9 +202,7 @@ class DayViewModel(
                         // Tracking overlays a loaded Day; it never stands in for one that has not loaded.
                         val loaded = old.day ?: return@associateWith old
                         var projected = snapshot.projectDay(date, loaded)
-                        pendingActualMoves.filterKeys { it.first == date }.forEach { (key, range) ->
-                            projected = projected.withBlockTimes(key.second, range.first, range.second)
-                        }
+                        pendingActualMoves.values.forEach { (card, span) -> projected = projected.withCardSpan(card, span) }
                         old.copy(day = projected)
                     }
                     if (pages != ui.pages) _state.update {
@@ -505,8 +503,7 @@ class DayViewModel(
                 _state.update { it.copy(message = NO_NEARBY_BLOCK_SPACE) }
                 return
             }
-        } else nearestSavedBlockDragStart(day, Int.MIN_VALUE, startMinute,
-            SLOT_MINUTES, lane = Lane.Actual) ?: run {
+        } else nearestActualStart(day, startMinute, SLOT_MINUTES) ?: run {
             _state.update { it.copy(message = NO_NEARBY_BLOCK_SPACE) }
             return
         }
@@ -817,88 +814,37 @@ class DayViewModel(
     }
 
     /**
-     * Move or resize a block, painting the new times before the server confirms them.
+     * Move or resize a block to [span], its whole interval on the column, painting it before the
+     * server confirms it.
      *
      * The timeline drops its local drag state the instant the finger lifts, so without
      * the optimistic write the block would snap back to where it started and only jump
      * forward when the PATCH returned — a visible flicker on every drag. If the server
      * refuses the new slot the block's times are put back and the reason is surfaced.
      */
-    fun moveBlock(ref: BlockRef, startMinute: Int, endMinute: Int) {
+    fun moveBlock(ref: BlockRef, span: ColumnSpan) {
         val blockId = ref.id
         val date = ref.date
         val day = _state.value.page(date).day ?: return
         val block = day.blocks.firstOrNull { it.id == blockId } ?: return
-        if (block.startMinute == startMinute && block.endMinute == endMinute) return
-        if (!savedBlockRangeAvailable(
-                day, block.id, startMinute, endMinute, lane = block.lane,
-            )
-        ) {
+        val original = realSpan(block, day)
+        if (span == original) return
+        if (!laneRoom(_state.value.loadedDays(), date, block).fits(original, span)) {
             _state.update { it.copy(message = "That time is no longer available") }
             launchScope.launch { refreshDay(date) }
             return
         }
-
-        val actualPatch = if (block.lane == Lane.Actual) {
-            val actualBlockId = block.actualBlockId ?: return
-            val zone = runCatching { ZoneId.of(day.timezone) }.getOrDefault(ZoneId.of("UTC"))
-            val original = day.actualBlocks.firstOrNull { it.actualBlock.id == actualBlockId }?.actualBlock ?: return
-            val neighbors = day.actualBlocks.filter { it.actualBlock.id != actualBlockId }
-            // Minute values are only a timeline projection. Keep untouched instants,
-            // and recover exact timestamps when a dragged edge meets a neighbor.
-            val startAt = if (startMinute == block.startMinute) original.startAt else
-                neighbors.filter { it.endMinute == startMinute }.mapNotNull { it.actualBlock.endAt }.maxOrNull()
-                    ?: resolveActualMinute(date, startMinute, zone)
-            val endAt = if (endMinute == block.endMinute) original.endAt else
-                neighbors.filter { it.startMinute == endMinute }.minOfOrNull { it.actualBlock.startAt }
-                    ?: resolveActualMinute(date, endMinute, zone)
-            if (startAt == null || endAt == null) {
-                _state.update { it.copy(message = "That local time does not exist or occurs twice in ${day.timezone}. Choose an unambiguous time.") }
-                return
-            }
-            Triple(actualBlockId, startAt, endAt)
-        } else {
-            null
-        }
-
-        if (actualPatch != null) pendingActualMoves[date to blockId] = startMinute to endMinute
+        val touched = (original.dates + span.dates).distinct()
+        if (block.lane == Lane.Actual) return moveActual(block, day, original, span, touched)
+        exactSave(block, day, span)?.let { return moveExact(ref, block, touched, it) }
+        val startMinute = span.start - columnMinute(date, 0)
+        val endMinute = span.end - columnMinute(date, 0)
         _state.update { state ->
             state.copy(saving = true, startInput = null, endInput = null).withPage(date) { page ->
                 page.copy(day = page.day?.withBlockTimes(blockId, startMinute, endMinute))
             }
         }
         launchScope.launch {
-            if (actualPatch != null) {
-                (if (activityRepository != null) runCatching {
-                    check(activityRepository.correct(com.timebox.android.data.remote.ActivityKind.Edit, actualPatch.first,
-                        startAt = actualPatch.second.toString(), endAt = actualPatch.third.toString())) { activityRepository.state.value.error ?: "Could not save correction" }
-                } else repository.patchActualBlock(
-                    actualPatch.first,
-                    startAt = actualPatch.second,
-                    endAt = actualPatch.third,
-                )).fold(
-                    onSuccess = {
-                        pendingActualMoves.remove(date to blockId)
-                        _state.update { state -> state.copy(saving = false) }
-                    },
-                    onFailure = { e ->
-                        pendingActualMoves.remove(date to blockId)
-                        _state.update { state ->
-                            state.copy(
-                                saving = false,
-                                message = e.apiError.message,
-                            ).withPage(date) { page ->
-                                page.copy(day = page.day?.withBlockTimes(
-                                    blockId,
-                                    block.startMinute,
-                                    block.endMinute,
-                                ))
-                            }
-                        }
-                    },
-                )
-                return@launch
-            }
             repository.patchBlock(
                 date,
                 blockId,
@@ -928,6 +874,72 @@ class DayViewModel(
                         }
                     }
                     refreshDay(date)
+                },
+            )
+        }
+    }
+
+    /**
+     * Corrects an Actual Block to [span], which may cross midnight, through Activity Tracking.
+     * Minutes are only a timeline projection, so an untouched edge keeps its instant and an edge
+     * that meets another record takes that record's exact instant.
+     */
+    private fun moveActual(block: TimeBlock, day: Day, original: ColumnSpan, span: ColumnSpan, touched: List<LocalDate>) {
+        val actualBlockId = block.actualBlockId ?: return
+        val zone = runCatching { ZoneId.of(day.timezone) }.getOrDefault(ZoneId.of("UTC"))
+        val record = day.actualBlocks.firstOrNull { it.actualBlock.id == actualBlockId }?.actualBlock ?: return
+        val others = _state.value.loadedDays().values.flatMap { it.actualBlocks }.map { it.actualBlock }.filter { it.id != actualBlockId }
+        fun at(minute: Int) = runCatching { com.timebox.android.data.ReportingTime.resolve(columnDateTime(minute), zone) }.getOrNull()
+        val startAt = if (span.start == original.start) record.startAt else
+            others.mapNotNull { it.endAt }.filter { columnMinute(it, zone) == span.start }.maxOrNull() ?: at(span.start)
+        val endAt = if (span.end == original.end) record.endAt else
+            others.map { it.startAt }.filter { columnMinute(it, zone) == span.end }.minOrNull() ?: at(span.end)
+        if (startAt == null || endAt == null) {
+            _state.update { it.copy(message = "That local time does not exist or occurs twice in ${day.timezone}. Choose an unambiguous time.") }
+            return
+        }
+        val before = touched.associateWith { _state.value.page(it).day }
+        pendingActualMoves[block.id] = block to span
+        _state.update { it.copy(saving = true, startInput = null, endInput = null).repaint(touched) { page, _ -> page.withCardSpan(block, span) } }
+        launchScope.launch {
+            (if (activityRepository != null) runCatching {
+                check(activityRepository.correct(com.timebox.android.data.remote.ActivityKind.Edit, actualBlockId,
+                    startAt = startAt.toString(), endAt = endAt.toString())) { activityRepository.state.value.error ?: "Could not save correction" }
+            } else repository.patchActualBlock(actualBlockId, startAt = startAt, endAt = endAt)).fold(
+                onSuccess = {
+                    pendingActualMoves.remove(block.id)
+                    _state.update { state -> state.copy(saving = false) }
+                },
+                onFailure = { e ->
+                    pendingActualMoves.remove(block.id)
+                    _state.update { state ->
+                        state.copy(saving = false, message = e.apiError.message).repaint(touched) { page, date -> page.withCardOf(block.id, before[date]) }
+                    }
+                },
+            )
+        }
+    }
+
+    /**
+     * Saves [interval] from the card on [ref]'s date and repaints every date in [touched].
+     * Dates the planner store holds catch up when the snapshot that follows the save lands, which also
+     * lists the block as online, so later edits skip the queue that cannot carry an exact plan.
+     */
+    private fun moveExact(ref: BlockRef, block: TimeBlock, touched: List<LocalDate>, interval: ExactInterval) {
+        val before = touched.associateWith { _state.value.page(it).day }
+        _state.update { it.copy(saving = true, startInput = null, endInput = null).repaint(touched) { day, _ -> day.withPlannedInterval(block, interval.startAt, interval.endAt) } }
+        launchScope.launch {
+            repository.patchBlockInterval(ref.date, ref.id, interval.startAt, interval.endAt).fold(
+                onSuccess = { day ->
+                    _state.update { state ->
+                        state.copy(saving = false).withPage(ref.date) { DayPageState(day = day, loading = false, materialized = true) }
+                    }
+                    // Reading a store date now would return its copy from before the save.
+                    touched.filter { it != ref.date && repository.cachedDay(it) == null }.forEach { refreshDay(it) }
+                },
+                onFailure = { e ->
+                    _state.update { it.copy(saving = false, message = e.apiError.message).repaint(touched) { day, date -> day.withCardOf(ref.id, before[date]) } }
+                    touched.forEach { refreshDay(it) }
                 },
             )
         }
@@ -1155,6 +1167,10 @@ private fun minuteOfDay(instant: Instant, timezone: String): Int {
     return local.hour * 60 + local.minute
 }
 
+
+/** This state with each loaded page among [dates] edited. */
+private inline fun DayUiState.repaint(dates: List<LocalDate>, edit: (Day, LocalDate) -> Day): DayUiState =
+    dates.fold(this) { state, date -> state.withPage(date) { page -> page.copy(day = page.day?.let { edit(it, date) }) } }
 
 private inline fun DayUiState.withPage(
     date: LocalDate,
