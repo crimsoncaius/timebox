@@ -249,8 +249,16 @@ Timebox remembers this choice for this planner on this device. Repeat the gestur
 on the keyboard button and release over **Voice** to restore the idle microphone
 without starting a recording. Releasing elsewhere leaves the mode unchanged.
 
-The reply appears beneath the transcript as it arrives. **Open** shows the full
-conversation. **Review** opens proposed changes for confirmation without applying
+After sending from the shortcut, the compact panel shows the request and live
+steps. Each checkmark means that operation completed. Preparing a change does
+not mean it was saved. A saved Day move shows the previous and new times,
+with **Undo** while available. **Show steps** expands the action history and
+keeps the panel open while you inspect it. Steps stay in memory for the current
+conversation and are not restored from the server.
+
+The dock streams the current reply. **Details** expands that reply in place.
+**Open** follows a destination or an explicit handoff to the Internal Agent.
+**Review** opens proposed changes for confirmation without applying
 them. Dismissing captions after sending does not cancel the request. Use Stop
 to cancel. An Ambient redirect can navigate while the response is still streaming.
 A correction can replace a single pending Habit review. Undo can propose an

@@ -112,6 +112,7 @@ class QuickTrackingActivity : ComponentActivity() {
         setContent {
             val settings by deviceSettings.collectAsState(AppSettings("", "", null))
             val capture by tracking.state.collectAsState()
+            var inspectingSteps by remember(capture.saved) { mutableStateOf(false) }
             val preview by tracking.preview.collectAsState()
             val lifecycleState by lifecycle.currentStateFlow.collectAsState()
             LaunchedEffect(capture.assistantRequest, lifecycleState, setup) {
@@ -124,7 +125,8 @@ class QuickTrackingActivity : ComponentActivity() {
                 if (!setup) {
                     val confirmation = preview?.takeUnless { it.retry }
                     QuickTrackingOverlay(capture, speech.listening, speech.status, speech.settings != null,
-                        onClose = { speech.finish(); finish() },
+                        level = speech.level, finishing = speech.finishing,
+                        onClose = { speech.cancel(); finish() },
                         onRetry = {
                             if (speech.status == null && capture.text.isNotBlank()) {
                                 (graph?.reviewRequested ?: app.reviewRequested).value = true
@@ -151,6 +153,7 @@ class QuickTrackingActivity : ComponentActivity() {
                         onUndo = tracking::undo,
                         onAssistant = { capture.assistantRequest?.let(::unlockAssistant) },
                         onStop = tracking::stop,
+                        onExpand = { inspectingSteps = it },
                         onReview = if (confirmation != null && deviceLocked) ({ unlockDevice { deviceLocked = false } }) else null)
                     if (confirmation != null && !deviceLocked && lifecycleState == Lifecycle.State.RESUMED) {
                         QuickConfirmationDialog(confirmation, capture.busy,
@@ -189,9 +192,9 @@ class QuickTrackingActivity : ComponentActivity() {
                     }
                 }
             }
-            LaunchedEffect(capture.saved, capture.undoId, capture.busy, setup) {
-                if (capture.saved && !capture.busy && !setup) {
-                    delay(if (capture.undoId == null) 900 else tracking.undoTimeoutMillis)
+            LaunchedEffect(capture.saved, capture.undoId, capture.busy, setup, inspectingSteps) {
+                if (capture.saved && !capture.busy && !setup && !inspectingSteps) {
+                    delay(if (capture.undoId == null && capture.steps.isEmpty()) 900 else tracking.undoTimeoutMillis)
                     finish()
                 }
             }

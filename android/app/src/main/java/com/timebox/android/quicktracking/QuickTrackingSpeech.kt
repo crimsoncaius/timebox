@@ -16,6 +16,7 @@ import com.timebox.android.nativeVoice
 import com.timebox.android.resolveVoice
 import com.timebox.android.voiceIntent
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 
@@ -30,7 +31,10 @@ class QuickTrackingSpeech internal constructor(private val context: Context, pri
     private val input = VoiceInput(context, planner)
     private var generation = 0
     private var source = "assistant"
-    private var finishing = false
+    var finishing by mutableStateOf(false)
+        private set
+    var level by mutableFloatStateOf(0f)
+        private set
     private val handler = Handler(Looper.getMainLooper())
     private val timeout = Runnable {
         release()
@@ -47,7 +51,10 @@ class QuickTrackingSpeech internal constructor(private val context: Context, pri
         listening = true
         val current = ++generation
         try {
-            if (input.startCloud(null, ::awaitResult, {}, ::complete)) return
+            fun updateLevel(value: Float) {
+                if (current == generation && !finishing) level = value.coerceIn(0f, 1f)
+            }
+            if (input.startCloud(null, ::awaitResult, {}, ::complete, ::updateLevel)) return
             recognizer = input.nativeRecognizer() ?: run {
                 release()
                 status = "Speech recognition is unavailable. Check your voice input settings."
@@ -59,7 +66,7 @@ class QuickTrackingSpeech internal constructor(private val context: Context, pri
                 it.setRecognitionListener(object : RecognitionListener {
                     override fun onReadyForSpeech(params: Bundle?) { if (current == generation) this@QuickTrackingSpeech.onReadyForSpeech(params) }
                     override fun onBeginningOfSpeech() {}
-                    override fun onRmsChanged(rmsdB: Float) {}
+                    override fun onRmsChanged(rmsdB: Float) = updateLevel(rmsdB / 10f)
                     override fun onBufferReceived(buffer: ByteArray?) {}
                     override fun onEndOfSpeech() { if (current == generation) this@QuickTrackingSpeech.onEndOfSpeech() }
                     override fun onError(error: Int) { if (current == generation) this@QuickTrackingSpeech.onError(error) }
@@ -103,6 +110,7 @@ class QuickTrackingSpeech internal constructor(private val context: Context, pri
     private fun release() {
         generation++
         listening = false
+        level = 0f
         finishing = false
         handler.removeCallbacks(timeout)
         input.cancel()

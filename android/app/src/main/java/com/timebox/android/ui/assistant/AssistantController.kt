@@ -19,7 +19,8 @@ data class AssistantExchange(val question: String, val answer: String = "", val 
                              val screen: AssistantScreenContext? = null, val voice: Boolean = false,
                              val expectedServer: String? = null, val navigation: AssistantNavigation? = null,
                              val internalConversationId: String? = null, val askUser: AssistantQuestion? = null,
-                             val selectedRange: AssistantRange? = null) {
+                             val selectedRange: AssistantRange? = null,
+                             val steps: List<AssistantStep> = emptyList()) {
     internal val isDayChange: Boolean
         get() = trackingResult?.get("action")?.jsonPrimitive?.content == "day"
 
@@ -262,8 +263,11 @@ class AssistantController(
                             skippedRetiredCard = false
                             updateLast { it.copy(answer = "", cards = emptyList(), taskCards = emptyList(), cardOrder = emptyList()) }
                         }
-                        "tool_started" -> mutableState.value = state.value.copy(readingPlan = true)
-                        "tool_completed" -> mutableState.value = state.value.copy(readingPlan = false)
+                        "tool_started", "tool_completed" -> {
+                            val steps = state.value.exchanges.last().steps.progress(event)
+                            updateLast { it.copy(steps = steps) }
+                            mutableState.value = state.value.copy(readingPlan = steps.any { it.ok == null })
+                        }
                         "navigation" -> {
                             destination = AssistantNavigation.parse(event.data)
                             if (ambient && destination != null) updateLast { it.copy(navigation = destination) }

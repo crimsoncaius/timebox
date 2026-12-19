@@ -687,17 +687,21 @@ async def translate_events(events, snapshots=None, *, live=False, card_request=F
                 else:
                     pending_text += chunk.text
         elif kind == "on_tool_start":
-            yield "tool_started", {}
+            # Only identify the registered tool and its invocation. Inputs and outputs
+            # can contain private data and must never become progress captions.
+            yield "tool_started", {"step_id": str(event.get("run_id", "")), "tool": event.get("name")}
         elif kind == "on_tool_error":
-            yield "tool_completed", {}
+            yield "tool_completed", {"step_id": str(event.get("run_id", "")), "ok": False}
         elif kind == "on_tool_end":
             call_id = getattr(event["data"]["output"], "tool_call_id", None)
             items = tool_events(event)
-            if assistant_proposal_policy.is_proposal(event.get("name")) and not items:
+            missing_proposal = assistant_proposal_policy.is_proposal(event.get("name")) and not items
+            if missing_proposal:
                 flags["proposal_failed"] = True
             for item in release(order.add(call_id, items)):
                 yield item
-            yield "tool_completed", {}
+            ok = not missing_proposal and all(key != "read_error" for key, _ in items)
+            yield "tool_completed", {"step_id": str(event.get("run_id", "")), "ok": ok}
         elif kind == "on_chat_model_end":
             for item in release(order.flush()):
                 yield item

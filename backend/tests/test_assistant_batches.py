@@ -156,6 +156,7 @@ def test_failed_read_keeps_other_results_and_does_not_retry(monkeypatch, failure
     assert len([v for k, v in events if k == "snapshot_read"]) == 1
     assert len(executed) == (1 if failure == "validation" else 2)
     assert len([k for k, _ in events if k == "tool_started"]) == len([k for k, _ in events if k == "tool_completed"])
+    assert sorted(v["ok"] for k, v in events if k == "tool_completed") == [False, True]
     assert "private database detail" not in str(events)
 
 

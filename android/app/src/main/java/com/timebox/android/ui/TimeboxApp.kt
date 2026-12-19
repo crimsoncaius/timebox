@@ -94,7 +94,6 @@ import com.timebox.android.ui.day.holdArrival
 import com.timebox.android.ui.day.ASSISTANT_FLIGHT_MS
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.boundsInRoot
-import com.timebox.android.ui.undo.UndoPhase
 import com.timebox.android.ui.assistant.DockCaption
 import com.timebox.android.ui.assistant.DomainProposalStatus
 import com.timebox.android.ui.assistant.ProposalStatus
@@ -107,6 +106,7 @@ import com.timebox.android.ui.assistant.trackingFeedback
 import com.timebox.android.ui.assistant.trendStart
 import com.timebox.android.ui.assistant.trendsContext
 import com.timebox.android.ui.undo.UndoNoticeHost
+import com.timebox.android.ui.undo.UndoPhase
 import com.timebox.android.ui.battleplan.BattlePlanUiState
 import com.timebox.android.ui.battleplan.BattlePlanViewModel
 import com.timebox.android.ui.battleplan.RecurringEditorViewModel
@@ -724,7 +724,8 @@ fun TimeboxApp(
         if (!appResumed || route != AppRoutes.DayPattern || undoContext == null ||
             exchange.runId != ambientOriginRun || exchange.runId == offeredAmbientUndo ||
             trackingResult?.get("undo_available")?.jsonPrimitive?.booleanOrNull != true) return@LaunchedEffect
-        val message = exchange.trackingFeedback() ?: "Activity updated"
+        val message = exchange.dockCaption().reschedule?.let { "${it.title} · ${it.previous} → ${it.current}" }
+            ?: exchange.trackingFeedback() ?: "Activity updated"
         val label = if (exchange.isDayChange) "Day change" else "activity change"
         val notice = undoLifecycle.offer(undoContext, label, message, assistantRunId = exchange.runId, undo = {
             ambient.undoTracking(exchange).onSuccess {
@@ -888,8 +889,9 @@ fun TimeboxApp(
             }.value
         val planStatus = exchange?.planningProposal?.let { ambientState.planningChanges[it.id]?.status }
         val resolved = planStatus in setOf("applied", "dismissed", "cancelled")
-        LaunchedEffect(exchange?.runId, exchange?.status, voiceFeedbackTimeout, appResumed, appliedAmbientNavigation, expanded, resolved) {
-            if (expanded && !resolved) return@LaunchedEffect
+        var inspectingSteps by remember(exchange?.runId) { mutableStateOf(false) }
+        LaunchedEffect(exchange?.runId, exchange?.status, voiceFeedbackTimeout, appResumed, appliedAmbientNavigation, expanded, resolved, inspectingSteps) {
+            if (inspectingSteps || (expanded && !resolved)) return@LaunchedEffect
             if (appResumed && exchange?.status == "Complete" && (!exchange.hasProposal || resolved) && !exchange.awaitingAnswer &&
                 exchange.internalConversationId == null && (exchange.navigation == null || exchange.runId == appliedAmbientNavigation)) {
                 delay(voiceFeedbackTimeout)
@@ -1007,7 +1009,11 @@ fun TimeboxApp(
                     }
                 } else if (exchange != null && caption != null) {
                     key(exchange.runId, caption.streaming, resolved) {
-                        AssistantReplyDock(
+                        if (caption.steps.isNotEmpty() && !resolved && exchange.selectedRange == null) {
+                            AssistantDockCaptions(caption.copy(action = if (exchange.hasProposal) "Review" else "Details"),
+                                onOpen = openReply, onDismiss = dismiss, onStop = stop,
+                                onExpand = { inspectingSteps = it })
+                        } else AssistantReplyDock(
                             message = when {
                                 caption.streaming && (exchange.hasProposal || exchange.selectedRange != null) -> "Working…"
                                 !resolved && exchange.planningProposal != null -> exchange.planningProposal.title
