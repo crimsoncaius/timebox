@@ -165,14 +165,14 @@ fun DayScreen(
                 onNavigateToday = onNavigateToday,
             )
 
-            com.timebox.android.ui.calendar.GoogleCalendarPanel(date = state.date.toString(), onChanged = { onRetry(state.date) })
+            com.timebox.android.ui.calendar.GoogleCalendarPanel(
+                date = state.date.toString(),
+                dayLoading = state.loading || (trackingVisible && statusConnecting(activityState.statusFlags())),
+                onChanged = { onRetry(state.date) },
+            )
             if (trackingVisible) Spacer(Modifier.height(8.dp))
             ActivityTracking(controlsVisible = trackingVisible, taskTypes = state.taskTypes, onChanged = { onRetry(state.date) }, onEnterFocus = onEnterFocus, planning = state.focusPlanningBlocked)
-            // The same rule as under the week strip separates tracking from the lanes.
-            if (trackingVisible) {
-                Spacer(Modifier.height(8.dp))
-                com.timebox.android.ui.components.Hairline()
-            }
+            if (trackingVisible) Spacer(Modifier.height(9.dp))
             if (!state.isPlanningMode) DayLaneHeader(state, onRetry)
             Box(Modifier.weight(1f)) {
                 if (state.isPlanningMode) {

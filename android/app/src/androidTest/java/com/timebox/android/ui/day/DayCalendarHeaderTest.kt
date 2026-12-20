@@ -2,6 +2,8 @@ package com.timebox.android.ui.day
 
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -47,18 +49,27 @@ class DayCalendarHeaderTest {
 
         val shortDateTitleHeight = compose.onNodeWithText("31 August")
             .fetchSemanticsNode().boundsInRoot.height
-        val shortDateDividerTop = compose.onNodeWithTag("day-header-divider")
-            .fetchSemanticsNode().boundsInRoot.top
+        val shortDateHeaderBottom = compose.onNodeWithTag("day-header")
+            .fetchSemanticsNode().boundsInRoot.bottom
 
         compose.onNodeWithContentDescription("Wednesday, September 2, 2026").performClick()
         compose.waitForIdle()
 
         val longDateTitleHeight = compose.onNodeWithText("2 September")
             .fetchSemanticsNode().boundsInRoot.height
-        val longDateDividerTop = compose.onNodeWithTag("day-header-divider")
-            .fetchSemanticsNode().boundsInRoot.top
+        val longDateHeaderBottom = compose.onNodeWithTag("day-header")
+            .fetchSemanticsNode().boundsInRoot.bottom
         assertEquals(shortDateTitleHeight, longDateTitleHeight, 0.5f)
-        assertEquals(shortDateDividerTop, longDateDividerTop, 0.5f)
+        assertEquals(shortDateHeaderBottom, longDateHeaderBottom, 0.5f)
+    }
+
+    @Test
+    fun loadingDayShowsOneFullWidthIndicatorAtCalendarEdge() {
+        showDay(DayUiState(date = LocalDate.of(2026, 8, 28)))
+        val header = compose.onNodeWithTag("day-header").fetchSemanticsNode().boundsInRoot
+        val progress = compose.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.ProgressBarRangeInfo))
+            .fetchSemanticsNodes().map { it.boundsInRoot }.single { it.width == header.width }
+        assertEquals(header.bottom, progress.center.y, 1f)
     }
 
     @Test
