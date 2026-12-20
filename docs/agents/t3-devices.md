@@ -52,6 +52,21 @@ Follow T3's device error instructions. Quote the error, follow its advice once,
 then report a repeat failure and stop device work. Switch interactive routes
 only at the user's explicit request.
 
+## Windows Device panel
+
+For a Windows review, use the linked Windows T3 environment's Device panel.
+Run `device_list` there and use an available user-assigned emulator such as
+`Pixel_9a`. Confirm the assignment before substituting a different model.
+Follow the same [steps](#steps) and [shutdown checks](#lifecycle) in that
+environment. Identify devices by host, AVD and serial since serials can
+repeat across machines. Verify the build matches the work under review and
+that the emulator can reach its intended backend.
+
+The Mac thread can show a screenshot copied from Windows. Link the owning
+Windows thread for live interaction. The SSH alias alone does not add a
+Windows device to the Mac panel. Use SSH for builds and file transfer,
+and T3 device tools for interactive control.
+
 ## Mac emulator admission
 
 Reuse this chat's matching open emulator directly. Existing running guests count

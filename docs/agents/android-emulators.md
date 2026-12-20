@@ -32,6 +32,36 @@ task when filtering. On macOS, headless runs disable UWB, Bluetooth and the
 Wi-Fi packet streamer to avoid startup hangs when the shared network simulator
 is unavailable. Use a separately assigned device for tests requiring those radios.
 
+## Windows offload
+
+Choose the host before reserving a device. Prefer the external Windows
+desktop for compatible instrumentation when reachable and idle enough.
+From the Mac, check the SSH alias and the desktop's pool without starting a
+second agent or booting a device:
+
+```sh
+ssh -o BatchMode=yes -o ConnectTimeout=5 timebox-desktop hostname
+ssh timebox-desktop 'cd /d "%USERPROFILE%\Desktop\timebox" && git rev-parse HEAD && python scripts/android-emulator.py status --summary'
+```
+
+Check host load, free disk, active builds, reservations and required SDK
+image. Windows has its own pool and no Mac queue or hard concurrency cap.
+Never assume a stopped review device is free. Preserve reviews and pending
+cleanup owned by others. If the host is unavailable, busy or incompatible,
+use the local workflow unless the user explicitly required Windows.
+
+Use an isolated Windows checkout matching the exact revision and local
+changes under test. Verify the commit and relevant file contents, including
+new files. SSH does not sync source. Never reset the desktop's shared checkout
+or copy secrets. From that verified checkout, run the [test command](#acquire-and-use)
+with `python` and a unique owner. Set `ANDROID_SDK_ROOT` for that process if
+needed. Keep the SSH session alive and collect the exit code and test reports.
+Afterward check pool status, including after a disconnect. Release or recover
+only your own reservation. Report the host, revision and results.
+
+Do not race a Windows launch against a pending Mac request. For interactive
+work follow the [Windows Device panel workflow](t3-devices.md#windows-device-panel).
+
 ## Mac admission
 
 On macOS, `test`, `acquire` (including `--extra`) and
