@@ -430,7 +430,7 @@ struct DayEditor: View {
         .disabled(model.saving)
         .interactiveDismissDisabled(model.saving || edited)
         .alert("Discard your changes?", isPresented: $confirmDiscard) {
-            Button("Discard changes", role: .destructive) { dismiss() }
+            Button("Discard changes") { dismiss() }
             Button("Keep editing", role: .cancel) {}
         }
         .navigationDestination(isPresented: $choosingTask) {

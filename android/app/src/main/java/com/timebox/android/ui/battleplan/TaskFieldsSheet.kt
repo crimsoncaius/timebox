@@ -1,5 +1,8 @@
 package com.timebox.android.ui.battleplan
 
+import com.timebox.android.ui.components.TimeboxDialog
+import com.timebox.android.ui.components.DialogTone
+import com.timebox.android.ui.components.SheetPrimary
 import com.timebox.android.ui.components.EditorFooter
 import com.timebox.android.ui.components.SheetRowLink
 import com.timebox.android.ui.components.SheetTextField
@@ -375,13 +378,21 @@ internal fun TaskFieldsSheet(
         }
     }
     if (activeField != null) FieldEditor(activeField)
-    if (confirmFieldDiscard) AlertDialog(onDismissRequest = { confirmFieldDiscard = false }, title = { Text("Discard this field edit?") },
-        text = { Text("Other saved changes are kept.") }, confirmButton = { TextButton(onClick = { confirmFieldDiscard = false; submitted = false; field = null; focus.clearFocus(); if (!creating && dirty) onDiscard() }) { Text("Discard field edit") } },
-        dismissButton = { TextButton(onClick = { confirmFieldDiscard = false }) { Text("Keep editing") } })
-    if (confirmDiscard) AlertDialog(onDismissRequest = { confirmDiscard = false }, title = { Text(if (creating && fieldsLocked) "Discard remaining subtasks?" else if (creating) "Discard new task?" else "Discard this field edit?") },
-        text = { Text(if (creating && fieldsLocked) "The task and saved subtasks are kept. Remaining subtasks will be discarded." else if (creating) "This task has not been created." else "Other saved changes are kept.") },
-        confirmButton = { TextButton(onClick = { confirmDiscard = false; onDiscard(); onDismiss() }) { Text("Discard") } },
-        dismissButton = { TextButton(onClick = { confirmDiscard = false }) { Text("Keep editing") } })
+    if (confirmFieldDiscard) TimeboxDialog(title = "Discard this field edit?", body = "Other saved changes are kept.", onDismiss = { confirmFieldDiscard = false },
+        kicker = if (creating) "New task" else "Task", tone = DialogTone.Neutral, dismissLabel = "Keep editing",
+        primary = SheetPrimary.Action("Discard field edit") { confirmFieldDiscard = false; submitted = false; field = null; focus.clearFocus(); if (!creating && dirty) onDiscard() })
+    if (confirmDiscard) TimeboxDialog(
+        title = if (creating && fieldsLocked) "Discard remaining subtasks?" else if (creating) "Discard new task?" else "Discard this field edit?",
+        body = if (creating && fieldsLocked) "Remaining subtasks will be discarded." else if (creating) "This task has not been created." else "Other saved changes are kept.",
+        onDismiss = { confirmDiscard = false },
+        kicker = if (creating) "New task" else "Task",
+        tone = DialogTone.Neutral,
+        dismissLabel = "Keep editing",
+        note = if (creating && fieldsLocked) "The task and saved subtasks are kept." else null,
+        primary = SheetPrimary.Action(if (creating && fieldsLocked) "Discard subtasks" else if (creating) "Discard task" else "Discard field edit") {
+            confirmDiscard = false; onDiscard(); onDismiss()
+        },
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

@@ -495,7 +495,9 @@ struct RecurringEditor: View {
         }
         .confirmationDialog(confirmText, isPresented: Binding(get: { confirming != nil },
             set: { if !$0 { confirming = nil } }), titleVisibility: .visible, presenting: confirming) { action in
-            Button(action == "delete" ? "Delete permanently" : action == "existing" ? "Discard" : action.capitalized, role: .destructive) {
+            let discarding = action == "discard" || action == "existing"
+            Button(action == "delete" ? "Delete permanently" : discarding ? "Discard changes" : "\(action.capitalized) series",
+                   role: discarding ? nil : .destructive) {
                 if action == "discard" { dismiss() }
                 else if action == "existing" { trackExisting?() }
                 else { Task { await lifecycle(action) } }

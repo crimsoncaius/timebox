@@ -647,7 +647,7 @@ private struct TypeDetail: View {
                 .disabled(target == nil && (blocks == "move" || goals == "move"))
         }
         .confirmationDialog("Delete this Task Type and apply the selected changes?", isPresented: $confirming, titleVisibility: .visible) {
-            Button("Delete", role: .destructive) { perform("delete") }
+            Button("Delete Task Type", role: .destructive) { perform("delete") }
         }
     }
 

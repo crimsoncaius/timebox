@@ -112,6 +112,10 @@ PAGES = {
         ),
         prompt="""Use the displayed date for 'this day', not for 'today' or 'tomorrow'. Keep the original Task
 when scheduling it on another date. Verify its ID and read the destination plan before suggesting a slot.
+For a schedule lookup, read the requested date and lane with read_activity grouped by blocks.
+Select the matching snapshot card when its blocks answer the request. A card alone is enough.
+Do not repeat its rows or volunteer free time. Keep useful caveats. Use text for an empty result,
+a single number, an explicit text request, or if the snapshot includes unrelated times or blocks.
 For a new Planned Block, ask together for any missing details: what to plan, start time and duration
 or end time. Keep details already supplied and use the displayed date for 'here'.
 Check the destination plan with read_activity before placing a block. If the requested time is occupied,

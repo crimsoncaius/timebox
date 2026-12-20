@@ -1,5 +1,11 @@
 package com.timebox.android.quicktracking
 
+import com.timebox.android.ui.components.TimeboxDialog
+import com.timebox.android.ui.components.DialogTone
+import com.timebox.android.ui.components.SheetPrimary
+import com.timebox.android.ui.theme.TimeboxShapes
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.background
 import android.content.Intent
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
@@ -141,19 +147,27 @@ internal fun QuickConfirmationDialog(
     onCancel: () -> Unit,
     onReviewLater: (() -> Unit)? = null,
 ) {
-    AlertDialog(onDismissRequest = { if (!busy) onCancel() },
-        title = { Text(if (proposed.retry) "Confirm retry" else "Confirm activity change") },
-        text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(proposed.result.question)
-            Text(proposed.title)
-            Text(quickTrackingTime(proposed.result))
-            Text(if (proposed.result.effectiveEnd == null)
-                "This uses the original command time and may replace recorded activity from that time onward."
-            else "This records the original interval if it still has no recorded activity.")
-            if (onReviewLater != null) TextButton(enabled = !busy, onClick = onReviewLater) { Text("Review later") }
-        } },
-        confirmButton = { TextButton(enabled = !busy, onClick = onConfirm) { Text(if (proposed.retry) "Record activity" else "Confirm") } },
-        dismissButton = { TextButton(enabled = !busy, onClick = onCancel) { Text("Cancel") } })
+    val replaces = proposed.result.effectiveEnd == null
+    val colors = TimeboxTheme.colors
+    TimeboxDialog(
+        title = if (proposed.retry) "Confirm retry" else "Confirm activity change",
+        body = proposed.result.question,
+        onDismiss = onCancel,
+        kicker = "Quick tracking",
+        // Replacing recorded activity earns amber; filling an empty interval records something real.
+        tone = if (replaces) DialogTone.Warn else DialogTone.Done,
+        busy = busy,
+        primary = SheetPrimary.Action(if (proposed.retry) "Record activity" else "Confirm", onConfirm),
+    ) {
+        Column(Modifier.fillMaxWidth().clip(TimeboxShapes.field).background(colors.card).padding(horizontal = 12.dp, vertical = 10.dp)) {
+            Text(proposed.title, style = TimeboxTheme.type.body, color = colors.on)
+            Text(quickTrackingTime(proposed.result), style = TimeboxTheme.type.bodySmall, color = colors.onVariant)
+        }
+        Text(if (replaces) "This uses the original command time and may replace recorded activity from that time onward."
+            else "This records the original interval if it still has no recorded activity.",
+            style = TimeboxTheme.type.bodySmall, color = colors.onVariant)
+        if (onReviewLater != null) TextButton(enabled = !busy, onClick = onReviewLater) { Text("Review later") }
+    }
 }
 
 private val retryDate = DateTimeFormatter.ofPattern("d MMM")
