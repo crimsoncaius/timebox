@@ -35,6 +35,9 @@ data class TypesUiState(
     val mergeRevision: Long = 0,
     val collapsedIds: Set<Int> = emptySet(),
 ) {
+    val renamePath: String
+        get() = renameInput.split('/').joinToString("/") { it.trim().lowercase(java.util.Locale.ROOT) }
+
     fun toggleBranch(id: Int): TypesUiState = copy(
         collapsedIds = if (id in collapsedIds) collapsedIds - id else collapsedIds + id,
     )
@@ -117,7 +120,8 @@ class TypesViewModel(private val repository: TimeboxRepository) : ViewModel() {
         val state = _state.value
         val type = state.renaming ?: return
         if (state.saving) return
-        val name = state.renameInput.split('/').joinToString("/") { it.trim().lowercase(java.util.Locale.ROOT) }
+        val name = state.renamePath
+        if (name == type.name) return
         if (name.split('/').any { it.isEmpty() }) {
             _state.update { it.copy(renameError = "Enter a path with no empty segments.") }
             return
