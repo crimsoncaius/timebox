@@ -25,6 +25,7 @@ Before running a benchmark, check the [catalog](benchmarks/README.md) for paid p
 
 ## Android devices and builds
 
+- On macOS, join the [shared queue](docs/agents/android-emulators.md#mac-admission) before opening a new emulator. Use `reserve-t3` for T3. Instrumentation queues automatically. Keep one waiting command alive while doing independent work. Never bypass a wait with another device or worktree. Defer standalone Android builds below 25 GiB free.
 - Follow the [T3 device workflow](docs/agents/t3-devices.md). For interactive work, default to the Pixel 9 emulator with the highest installed Android API level. Other emulators and physical devices require explicit user assignment.
 - Follow [T3 device error handling](docs/agents/t3-devices.md#steps). Use the [isolated emulator helper](docs/agents/android-emulators.md) for instrumentation tests and for recovery or release of its own reservations.
 - Default to [Timebox Dev](android/README.md#local-accounts-without-google-353) with synthetic data. Use Alice for routine checks, Bob for account isolation and New User for an empty planner. Check who owns a running Dev server before restarting it. Restarting discards its database and sessions.

@@ -32,10 +32,64 @@ task when filtering. On macOS, headless runs disable UWB, Bluetooth and the
 Wi-Fi packet streamer to avoid startup hangs when the shared network simulator
 is unavailable. Use a separately assigned device for tests requiring those radios.
 
+## Mac admission
+
+On macOS, `test`, `acquire` (including `--extra`) and
+[T3 reservations](t3-devices.md#mac-emulator-admission) share a **two emulator**
+limit per local user across worktrees. Each grant requires 20 GiB plus 5 GiB
+per projected guest on the pool volume (25 GiB for one, 30 for two). Recheck
+free space before standalone builds and defer below 25 GiB. The helper checks
+the 20 GiB floor again before boot and Gradle. Leave space for other work.
+There is no reservation of physical bytes or interruption of running builds.
+
+Run one request per need in a persistent command session. Continue independent
+work and collect that session's result. SQLite serializes grants in enqueue
+order among eligible requests. A busy assigned device can be skipped. Waiters
+retry every two seconds, including when disk space recovers. Inspect
+`status --summary` for ticket, owner, worktree, candidates and granted T3 device.
+Ctrl-C or `python3 scripts/android-emulator.py cancel TICKET` cancels a wait.
+If grant won the race, inspect status and use the matching release procedure.
+
+After a crash or restart, another request prunes waits without a heartbeat for
+60 seconds. Requeue interrupted work. A T3 hold is pruned only when its AVD
+is absent and 30 minutes have passed since grant or last observed running.
+Running reviews continue to count. Managed slots, including expired leases,
+reviews and failed cleanup, count until safely released. For your own expired
+slot follow [recovery](#inspect-and-recover). Never recover another chat's
+device to make room. A blocked queue may require the owning chat to act.
+
+The Mac process scan counts QEMU guests even from older worktrees, matching
+by AVD name to avoid counting a reservation twice. Unknown names consume
+capacity. T3 and older helpers cannot be intercepted. Concurrent uncoordinated
+starts, other users, remote hosts and standalone builds remain outside the
+atomic gate. Use updated checkouts on the same host and account.
+
+### Sizing evidence
+
+On 2026-12-20 this 14-core, 48 GiB Mac already had three Pixel reviews or
+interactive guests and two managed guests. At 11:03 free disk was 22.3 GiB,
+CPU idle 6.1%, one-minute load 41.7, compressor 20 GiB, normal memory pressure
+and zero swap. Five Gradle wrappers were visible together. Two Dev test/build
+wrappers were still present after 4m16s and 3m43s elapsed (including waiting).
+At 11:05:30 free disk was 23.1 GiB and CPU idle 0.3%. By 11:05:53 four guests
+were visible, disk was 19.0 GiB, idle 0%, load 34, compressor 12 GiB, pressure
+normal and swap still zero. These are mixed host samples. They cannot identify
+individual build costs or successful build durations.
+
+No extra load was safe. Two is a provisional ceiling using the existing
+baseline, below the observed saturated four to five guests. The 5 GiB allowance
+rounds up the observed 4.1 GiB host swing. Neither is a verified worst case.
+For a future local trial start with a timed Dev build alone, then one focused
+test below, then two in separate worktrees if eligible. Sample `df -k .`,
+`top -l 1 -n 0`, `sysctl kern.memorystatus_vm_pressure_level vm.swapusage`
+and elapsed build times. Stop escalation below 26 GiB free or the admission
+threshold, at one-minute load >=14, elevated pressure, swap growth or doubled
+build time. Release only owned disposable resources. No paid providers.
+
 ## Explicitly requested interactive helper sessions
 
 `acquire --extra --owner "task-id: additional emulator"` reserves a separate
-managed slot beyond the configured baseline without changing shared
+managed slot number beyond the baseline within the Mac limit, without changing shared
 configuration or existing reservations. The extra device uses the same token,
 command, release, and review lifecycle.
 
@@ -121,7 +175,8 @@ directory as local operational state, not version-controlled project content.
 
 `scripts/android-emulator.json` defines the baseline slot count, port range,
 lease duration, installed system-image path, and display configuration. Ordinary
-`acquire` reuses free baseline slots first, then grows past that baseline.
+`acquire` reuses free baseline slots first. Outside macOS the pool can grow
+past that baseline.
 Change the JSON only when all slots are free and all participating worktrees
 can use the same configuration.
 Allocation checks `min_free_space_gib` on the pool's drive inside the transaction.
@@ -134,7 +189,7 @@ Managed AVDs have separate storage and names `timebox-agent-01`, etc. Each new
 reservation wipes only its managed AVD and cold boots it; release stops it and
 deletes its individual files. Small registry and kernel-lock files remain reusable.
 Existing personal emulators are not adopted, reset, or stopped. A port occupied
-by an unrelated emulator fails safely. Personal emulators are outside this pool.
+by an unrelated emulator fails safely. Personal emulators remain unmanaged.
 
 The pool isolates devices, not backend data. Debug apps default to port 8001;
 before a flow that writes data, configure an isolated test backend/database or

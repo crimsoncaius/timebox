@@ -15,6 +15,11 @@ spec.loader.exec_module(module)
 
 class PoolTests(unittest.TestCase):
     def setUp(self):
+        # Preserve coverage for the non-Mac elastic pool independently of host load.
+        for mock in (patch.object(module, "MAC", False),
+                     patch.object(module, "free_space", return_value=50 * 1024**3)):
+            mock.start()
+            self.addCleanup(mock.stop)
         self.temp = tempfile.TemporaryDirectory()
         self.pool = module.Pool(self.temp.name)
         self.pool.stop = lambda row: None
