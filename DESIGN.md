@@ -519,6 +519,10 @@ Day sheets and their confirmation dialogs share one frame. A lane-colored kicker
 
 There is no separate visible Close button. Swipe, Back, scrim, and Cancel follow the sheet's dismissal/discard contract; busy work prevents dismissal. View-only sheets retain an accessible Close action. Keyboard insets shrink the available body instead of covering the footer. Related time uses the other lane's tint, or amber when replacing recorded time. Red is reserved for a destructive primary. This frame is specific to Day; do not automatically impose lane kickers on unrelated task or settings sheets. See [TimeboxSheet](android/app/src/main/java/com/timebox/android/ui/components/TimeboxSheet.kt).
 
+### Date sheet
+
+Calendar dates use one bottom sheet on Android and iPhone: a neutral kicker naming the field, the chosen date as a light Manrope title with its year and distance from today, quick-pick chips, then a Monday-first month grid. Weeks always start on Monday, whatever the device locale. The chosen day takes the `accent` fill; today takes a 1.5dp `accent` ring, kept inside the fill when both apply. Days outside the allowed range are muted and struck through. Tap the month name to choose a month and year; page with the arrows or a horizontal swipe. Cancel sits left and the primary names the result ("Set 23 Dec"). Nothing saves until it is pressed. See [TimeboxDatePicker](android/app/src/main/java/com/timebox/android/ui/components/TimeboxDatePicker.kt) and its [iPhone counterpart](ios/Timebox/TimeboxDatePicker.swift).
+
 ### Confirmation dialogs
 
 Every Android confirmation uses [TimeboxDialog](android/app/src/main/java/com/timebox/android/ui/components/TimeboxSheet.kt) rather than the stock Material `AlertDialog`: opaque `raised` paper with 18dp corners (a faint outline in dark mode), an optional kicker, a light Manrope title, Inter body, then Cancel on the left and a filled primary on the right that names its result ("Discard task", "Delete goal", never a bare "Discard"). Day dialogs pass their lane for the colored kicker and dot. Other dialogs use a neutral uppercase kicker naming the subject ("New task", "Time goal") or none.
