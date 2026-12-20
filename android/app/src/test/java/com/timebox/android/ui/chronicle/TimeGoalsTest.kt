@@ -1,10 +1,14 @@
 package com.timebox.android.ui.chronicle
 
+import com.timebox.android.data.GoalBlock
+import com.timebox.android.data.toModel
 import com.timebox.android.data.TimeboxRepository
 import com.timebox.android.data.remote.*
 import java.io.IOException
 import java.lang.reflect.Proxy
+import java.time.Instant
 import java.time.LocalDate
+import java.time.ZoneId
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.*
@@ -139,12 +143,59 @@ class TimeGoalsTest {
         assertEquals(LocalDate.parse("2026-09-29"), firstGoalPeriodEnd(LocalDate.parse("2026-09-27"), "day", 3))
     }
 
+    @Test fun `only the visible calendar week omits its dates`() {
+        val monday = LocalDate.parse("2026-09-21")
+        assertEquals("Every week", goal().toModel().periodLabel(monday))
+        assertEquals("23 Sep 2026 – 27 Sep 2026 · Every week", goal("2026-09-23").toModel().periodLabel(monday))
+        assertEquals("14 Sep 2026 – 27 Sep 2026 · Every 2 weeks",
+            goal("2026-09-14").copy(interval = 2).toModel().periodLabel(monday))
+    }
+
+    @Test fun `overnight and running blocks use the reporting day and snapshot`() {
+        val zone = ZoneId.of("Asia/Singapore")
+        val day = LocalDate.parse("2026-09-21")
+        val now = Instant.parse("2026-09-21T16:45:00Z")
+        val block = GoalBlock(1, "reading", "Book", Instant.parse("2026-09-21T15:30:00Z"), null, 4500.0)
+        val first = block.onDay(day, zone, now)!!
+        assertEquals(1800.0, first.creditedSeconds, 0.0)
+        assertEquals(Instant.parse("2026-09-21T16:00:00Z"), first.endAt)
+        val second = block.onDay(day.plusDays(1), zone, now)!!
+        assertNull(second.endAt)
+        assertEquals(2700.0, second.creditedSeconds, 0.0)
+        assertNull(block.copy(endAt = first.endAt).onDay(day.plusDays(1), zone, now))
+        assertNull(block.onDay(day.minusDays(1), zone, now))
+    }
+
+    @Test fun `day clipping follows daylight saving boundaries`() {
+        val zone = ZoneId.of("America/New_York")
+        val end = Instant.parse("2026-03-10T00:00:00Z")
+        val block = GoalBlock(1, "reading", "", Instant.parse("2026-03-07T00:00:00Z"), end, 0.0)
+        assertEquals(23 * 3600.0, block.onDay(LocalDate.parse("2026-03-08"), zone, end)!!.creditedSeconds, 0.0)
+    }
+
+    @Test fun `weekly day taps reuse loaded blocks and survive refresh until the week changes`() = runTest(dispatcher) {
+        val api = Proxy.newProxyInstance(TimeboxApi::class.java.classLoader, arrayOf(TimeboxApi::class.java)) { _, method, args ->
+            check(method.name == "timeGoals")
+            week(args?.get(0) as String? ?: "2026-09-21")
+        } as TimeboxApi
+        val vm = TimeGoalsViewModel(TimeboxRepository(api, dispatcher))
+        vm.refresh(); advanceUntilIdle()
+        val date = LocalDate.parse("2026-09-23")
+        vm.selectGoalDay(1, date)
+        assertEquals(date, vm.state.value.selectedDays[1])
+        vm.refresh(); advanceUntilIdle()
+        assertEquals(date, vm.state.value.selectedDays[1])
+        vm.shiftWeek(-1); advanceUntilIdle()
+        assertTrue(vm.state.value.selectedDays.isEmpty())
+    }
+
     @Test fun `refresh does not discard selected period if its request fails`() = runTest(dispatcher) {
+        fun daily(date: String) = goal(date).copy(unit = "day", period = goal(date).period.copy(end = date))
         var failPeriod = false
         val api = Proxy.newProxyInstance(TimeboxApi::class.java.classLoader, arrayOf(TimeboxApi::class.java)) { _, method, args ->
             when (method.name) {
-                "timeGoals" -> week("2026-09-21")
-                "timeGoalPeriod" -> if (failPeriod) offline(args) else goal("2026-09-23")
+                "timeGoals" -> week("2026-09-21").copy(goals = listOf(daily("2026-09-27")))
+                "timeGoalPeriod" -> if (failPeriod) offline(args) else daily("2026-09-23")
                 else -> error(method.name)
             }
         } as TimeboxApi
@@ -152,6 +203,7 @@ class TimeGoalsTest {
         vm.refresh(); advanceUntilIdle()
         vm.selectGoalDay(1, LocalDate.parse("2026-09-23")); advanceUntilIdle()
         val selected = vm.state.value.goals
+        assertEquals(LocalDate.parse("2026-09-23"), selected!!.goals.single().period.start)
         failPeriod = true
         vm.refresh(); advanceUntilIdle()
         assertEquals(selected, vm.state.value.goals)

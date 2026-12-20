@@ -1,85 +1,167 @@
 package com.timebox.android.ui.chronicle
 
-import com.timebox.android.ui.components.ContextualHelp
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import com.timebox.android.data.GoalBlock
 import com.timebox.android.data.TimeGoal
+import com.timebox.android.data.TimeGoalsWeek
 import com.timebox.android.ui.theme.TimeboxShapes
 import com.timebox.android.ui.theme.TimeboxTheme
+import java.time.Duration
+import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.util.Locale
 
-@OptIn(ExperimentalMaterial3Api::class)
+private val dayTitle = DateTimeFormatter.ofPattern("EEEE, d MMM", Locale.ENGLISH)
+private val clock = DateTimeFormatter.ofPattern("HH:mm", Locale.ENGLISH)
+
+// The API credits a block once for the whole period. Split it at local day boundaries,
+// using the report snapshot for running blocks so their rows agree with the chart.
+internal fun GoalBlock.onDay(day: LocalDate, zone: ZoneId, capturedAt: Instant): GoalBlock? {
+    val start = maxOf(startAt, day.atStartOfDay(zone).toInstant())
+    val midnight = day.plusDays(1).atStartOfDay(zone).toInstant()
+    val end = minOf(endAt ?: capturedAt, capturedAt, midnight)
+    if (end <= start) return null
+    return copy(
+        startAt = start,
+        endAt = if (endAt == null && capturedAt < midnight) null else end,
+        creditedSeconds = Duration.between(start, end).toMillis() / 1000.0,
+    )
+}
+
 @Composable
-internal fun TimeGoalDetails(
-    goal: TimeGoal, today: LocalDate, timezone: ZoneId, state: TimeGoalsUiState, viewModel: TimeGoalsViewModel,
-    onDismiss: () -> Unit, onEdit: (() -> Unit)? = null,
+internal fun GoalWeek(
+    goal: TimeGoal,
+    report: TimeGoalsWeek,
+    selectedDay: LocalDate?,
+    canManage: Boolean,
+    onSelectDay: (LocalDate) -> Unit,
 ) {
     val colors = TimeboxTheme.colors
     val type = TimeboxTheme.type
-    var deleting by rememberSaveable(goal.id) { mutableStateOf(false) }
-    val canManage = !state.offline && !state.goalSaving && !state.loading
-    ModalBottomSheet(onDismissRequest = { if (!state.goalSaving) onDismiss() },
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = colors.sheet.copy(alpha = 1f), shape = TimeboxShapes.sheet) {
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).navigationBarsPadding()) {
-            Text(goal.taskType, style = type.sectionTitle, color = colors.on)
-            Text("${goalRange(goal.period.start, goal.period.end)} · ${goalCadence(goal.unit, goal.interval)}",
-                style = type.bodySmall, color = colors.onVariant, modifier = Modifier.padding(top = 8.dp))
-            Text("${goalDuration((goal.period.durationSeconds / 60).toInt())} / ${goalDuration(goal.period.targetMinutes)}",
-                style = type.display, color = colors.on, modifier = Modifier.padding(vertical = 12.dp))
-            Text(goal.outcomeLabel(), style = type.label, color = colors.on)
-            goal.endDate?.let {
-                Text("Ended ${it.format(goalDateFormat)} · history retained", style = type.bodySmall,
-                    color = colors.onVariant, modifier = Modifier.padding(top = 8.dp))
-            }
-            ContextualHelp("Goal progress", "Includes this Task Type and its descendants.")
-            Text("Reporting time zone · ${timezone.id}",
-                style = type.bodySmall, color = colors.onVariant, modifier = Modifier.padding(top = 8.dp))
-            if (goal.endDate == null) goal.nextTargetMinutes?.let {
-                Text("Target changes to ${goalDuration(it)} on ${goal.nextTargetDate.format(goalDateFormat)}.",
-                    style = type.bodySmall, color = colors.onVariant, modifier = Modifier.padding(top = 12.dp))
-            }
-            Text("Actual Blocks", style = type.sectionTitle, color = colors.on, modifier = Modifier.padding(top = 24.dp, bottom = 8.dp))
-            if (goal.period.blocks.isEmpty()) Text("No recorded time in this period.", style = type.bodySmall, color = colors.onVariant)
-            goal.period.blocks.asReversed().forEach { block ->
-                val start = block.startAt.atZone(timezone).format(DateTimeFormatter.ofPattern("d MMM, HH:mm"))
-                val end = block.endAt?.atZone(timezone)?.format(DateTimeFormatter.ofPattern("d MMM, HH:mm")) ?: "Running"
-                Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Column(Modifier.weight(1f)) {
-                        Text(block.name.ifBlank { block.taskType }, style = type.body, color = colors.on)
-                        Text("$start – $end\n${block.taskType}", style = type.bodySmall, color = colors.onVariant)
+    val dates = List(7) { report.weekStart.plusDays(it.toLong()) }
+    val period = goal.period
+    val eligible = dates.filter { it in period.start..period.end && it <= report.today }
+    val day = selectedDay?.takeIf { it in eligible }
+        ?: eligible.lastOrNull { (goal.days[it] ?: 0.0) > 0 }
+        ?: eligible.lastOrNull()
+    val peak = goal.days.values.maxOrNull() ?: 0.0
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 10.dp)) {
+        val labelWidth = with(LocalDensity.current) { type.bodySmall.fontSize.toDp() * 2.4f }
+        val compact = maxWidth < labelWidth * 7 + 12.dp
+        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            dates.forEach { date ->
+                val active = date >= goal.startDate && (goal.endDate == null || date <= goal.endDate) && date <= report.today
+                val selected = date == day
+                val seconds = goal.days[date] ?: 0.0
+                val value = if (active) goalDuration((seconds / 60).toInt()) else "Unavailable"
+                val label = date.dayOfWeek.getDisplayName(java.time.format.TextStyle.SHORT, Locale.ENGLISH)
+                val background by animateColorAsState(
+                    if (selected) colors.actualBlockRaised else colors.card,
+                    animationSpec = tween(140), label = "Goal day background",
+                )
+                Column(
+                    Modifier.weight(1f).clip(TimeboxShapes.cell)
+                        .background(background)
+                        .goalFocusOutline(TimeboxShapes.cell)
+                        .selectable(
+                            selected = selected,
+                            enabled = active && (canManage || date in eligible),
+                            interactionSource = null,
+                            indication = null,
+                            onClick = { onSelectDay(date) },
+                        )
+                        .semantics { contentDescription = "${date.format(goalDateFormat)}, $value" }
+                        .padding(vertical = 7.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Box(Modifier.fillMaxWidth().height(80.dp), contentAlignment = Alignment.BottomCenter) {
+                        val height = if (seconds > 0) (80.dp * (seconds / peak).toFloat()).coerceAtLeast(3.dp) else 2.dp
+                        val color by animateColorAsState(
+                            when {
+                                !active -> colors.goalTrack
+                                seconds == 0.0 -> colors.outline
+                                selected -> colors.actual
+                                else -> colors.goalProgress
+                            },
+                            animationSpec = tween(140), label = "Goal day bar",
+                        )
+                        Box(Modifier.fillMaxWidth(.46f).widthIn(max = 22.dp).height(height)
+                            .background(color, RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp)))
                     }
-                    Text(goalDuration((block.creditedSeconds / 60).toInt()), style = type.label, color = colors.on)
+                    Text(if (compact) label.take(1) else label, style = type.bodySmall,
+                        color = when {
+                            !active -> colors.disabledContent
+                            selected -> colors.actual
+                            else -> colors.onVariant
+                        })
                 }
-                HorizontalDivider(color = colors.hairline)
             }
-            Text("Durations show time credited within this period.", style = type.bodySmall, color = colors.onVariant,
-                modifier = Modifier.padding(top = 12.dp))
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (goal.endDate == null) {
-                    if (onEdit != null) TextButton(onEdit, enabled = canManage) { Text("Edit goal") }
-                }
-                TextButton({ deleting = true }, enabled = canManage) { Text("Delete goal", color = colors.error) }
-            }
-            if (goal.startDate > today) Text("This goal has not started. You can delete it before its start date.", style = type.bodySmall, color = colors.onVariant)
-            state.goalError?.let { Text(it, color = colors.error, style = type.bodySmall) }
-            if (state.offline) Text("Connect to manage this goal.", style = type.bodySmall, color = colors.onVariant)
-            TextButton(onDismiss, Modifier.align(Alignment.End), enabled = !state.goalSaving) { Text("Done") }
         }
     }
-    if (deleting) {
-        TimeGoalDeleteDialog(goal.id, state, viewModel, onCancel = { deleting = false },
-            onSaved = { deleting = false; onDismiss() })
+    Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 8.dp)) {
+        if (day == null) {
+            Text("This goal has not started.", style = type.bodySmall, color = colors.onVariant,
+                modifier = Modifier.padding(top = 16.dp, bottom = 8.dp))
+            return@Column
+        }
+        val blocks = remember(period.blocks, report.timezone, report.capturedAt, day) {
+            period.blocks.asReversed().mapNotNull { it.onDay(day, report.timezone, report.capturedAt) }
+        }
+        val seconds = goal.days[day] ?: 0.0
+        Row(Modifier.padding(top = 14.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(day.format(dayTitle), Modifier.weight(1f),
+                style = type.label, color = colors.on)
+            Text(goalDuration((seconds / 60).toInt()), style = type.label, color = colors.actual)
+        }
+        if (blocks.isEmpty()) {
+            Text("No time recorded on this day.", style = type.bodySmall, color = colors.onVariant,
+                modifier = Modifier.padding(vertical = 8.dp))
+        }
+        blocks.forEach { block ->
+            GoalBlockRow(block, report.timezone, day, goal.taskType)
+        }
+    }
+}
+
+@Composable
+private fun GoalBlockRow(block: GoalBlock, zone: ZoneId, day: LocalDate, goalType: String) {
+    val colors = TimeboxTheme.colors
+    val type = TimeboxTheme.type
+    val start = block.startAt.atZone(zone).format(clock)
+    val end = block.endAt?.atZone(zone)?.let {
+        if (it.toLocalDate() > day) "24:00" else it.format(clock)
+    } ?: "Running"
+    Row(Modifier.fillMaxWidth().padding(vertical = 8.dp).height(IntrinsicSize.Min),
+        horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.width(3.dp).fillMaxHeight().background(colors.goalProgress, RoundedCornerShape(2.dp)))
+        Column(Modifier.weight(1f)) {
+            Text(block.name.ifBlank { block.taskType }, style = type.body, color = colors.on)
+            Text("$start – $end", style = type.bodySmall, color = colors.onVariant)
+            if (block.name.isNotBlank() && block.taskType != goalType) {
+                Text(block.taskType, style = type.bodySmall, color = colors.onVariant)
+            }
+        }
+        Text(goalDuration((block.creditedSeconds / 60).toInt()), style = type.label, color = colors.on)
     }
 }
 

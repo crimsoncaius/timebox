@@ -1,15 +1,23 @@
 package com.timebox.android.ui.chronicle
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material3.*
@@ -17,20 +25,26 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.timebox.android.data.TimeGoal
+import com.timebox.android.data.TimeGoalsWeek
 import com.timebox.android.ui.components.CenteredEmptyState
 import com.timebox.android.ui.components.LocalNavigationDockInset
 import com.timebox.android.ui.components.PrimaryButton
 import com.timebox.android.ui.theme.TimeboxDimens
 import com.timebox.android.ui.theme.TimeboxShapes
 import com.timebox.android.ui.theme.TimeboxTheme
+import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -48,6 +62,12 @@ internal fun goalDuration(minutes: Int): String = when {
 internal fun goalCadence(unit: String, interval: Int): String =
     if (interval == 1) "Every $unit" else "Every $interval ${unit}s"
 
+internal fun TimeGoal.periodLabel(weekStart: LocalDate): String {
+    val cadence = goalCadence(unit, interval)
+    return if (period.start == weekStart && period.end == weekStart.plusDays(6)) cadence
+    else "${goalRange(period.start, period.end)} · $cadence"
+}
+
 internal fun TimeGoal.outcomeLabel() = when (period.outcome) {
     "met" -> "Met"
     "missed" -> "Missed"
@@ -56,25 +76,28 @@ internal fun TimeGoal.outcomeLabel() = when (period.outcome) {
     else -> "${goalDuration(kotlin.math.ceil((period.targetMinutes * 60 - period.durationSeconds) / 60).toInt())} to go"
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun TimeGoalsContent(state: TimeGoalsUiState, viewModel: TimeGoalsViewModel, modifier: Modifier = Modifier) {
     val report = state.goals ?: return
     val colors = TimeboxTheme.colors
     val type = TimeboxTheme.type
-    var expanded by rememberSaveable { mutableStateOf<Int?>(null) }
-    var detailId by rememberSaveable { mutableStateOf<Int?>(null) }
+    var deleteId by rememberSaveable { mutableStateOf<Int?>(null) }
     var editorId by rememberSaveable { mutableStateOf<Int?>(null) }
-    if (detailId != null || editorId != null) com.timebox.android.ui.components.HideNavigate()
+    if (deleteId != null || editorId != null) com.timebox.android.ui.components.HideNavigate()
     val canManage = !state.offline && !state.goalSaving && !state.loading
     val dockInset = LocalNavigationDockInset.current
     val actionMargin = 18.dp
     val actionHeight = 48.dp
-    Box(modifier.fillMaxWidth()) {
+    val bottomClearance = dockInset + actionHeight + actionMargin * 2
+    val scroll = rememberScrollState()
+    val scope = rememberCoroutineScope()
+    val clearance = with(LocalDensity.current) { bottomClearance.toPx() }
+    var listTop by remember { mutableFloatStateOf(0f) }
+    Box(modifier.fillMaxWidth().onGloballyPositioned { listTop = it.positionInRoot().y }) {
         Column(
-            Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+            Modifier.fillMaxSize().verticalScroll(scroll)
                 .padding(horizontal = TimeboxDimens.screenPadding)
-                .padding(top = 12.dp, bottom = dockInset + actionHeight + actionMargin * 2)
+                .padding(top = 12.dp, bottom = bottomClearance)
                 .testTag("time-goals-week"),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -92,17 +115,25 @@ internal fun TimeGoalsContent(state: TimeGoalsUiState, viewModel: TimeGoalsViewM
                 )
             }
             report.goals.forEach { goal ->
-                TimeGoalCard(
-                    goal = goal,
-                    weekStart = report.weekStart,
-                    today = report.today,
-                    open = expanded == goal.id,
-                    selecting = state.selectingGoal == goal.id,
-                    canManage = canManage,
-                    onToggle = { expanded = if (expanded == goal.id) null else goal.id },
-                    onSelectDay = { viewModel.selectGoalDay(goal.id, it) },
-                    onDetails = { detailId = goal.id; viewModel.clearGoalError() },
-                )
+                key(goal.id) {
+                    TimeGoalCard(
+                        goal = goal,
+                        report = report,
+                        selectedDay = state.selectedDays[goal.id],
+                        onReveal = { details ->
+                            // Keep the chart visible even when a long block list exceeds the viewport.
+                            val top = details.positionInRoot().y - listTop
+                            val overflow = top + details.size.height + clearance - scroll.viewportSize
+                            val distance = minOf(overflow, top)
+                            if (distance > 0) scope.launch { scroll.animateScrollBy(distance, tween(240)) }
+                        },
+                        selecting = state.selectingGoal == goal.id,
+                        canManage = canManage,
+                        onSelectDay = { viewModel.selectGoalDay(goal.id, it) },
+                        onEdit = { editorId = goal.id; viewModel.clearGoalError() },
+                        onDelete = { deleteId = goal.id; viewModel.clearGoalError() },
+                    )
+                }
             }
         }
         PrimaryButton(
@@ -118,10 +149,10 @@ internal fun TimeGoalsContent(state: TimeGoalsUiState, viewModel: TimeGoalsViewM
         )
     }
 
-    report.goals.find { it.id == detailId }?.let { goal ->
-        TimeGoalDetails(goal, report.today, report.timezone, state, viewModel,
-            onDismiss = { detailId = null },
-            onEdit = { editorId = goal.id; detailId = null })
+    report.goals.find { it.id == deleteId }?.let { goal ->
+        TimeGoalDeleteDialog(goal.id, state, viewModel,
+            onCancel = { deleteId = null },
+            onSaved = { deleteId = null })
     }
     editorId?.let { id ->
         TimeGoalEditor(report.goals.find { it.id == id }, report.today, report.timezone.id, state, viewModel) {
@@ -130,35 +161,77 @@ internal fun TimeGoalsContent(state: TimeGoalsUiState, viewModel: TimeGoalsViewM
     }
 }
 
+// The header and chart have their own tap feedback. Keep keyboard focus visible without a ripple.
+@Composable
+internal fun Modifier.goalFocusOutline(shape: Shape): Modifier {
+    var focused by remember { mutableStateOf(false) }
+    return onFocusChanged { focused = it.isFocused }
+        .then(if (focused) Modifier.border(2.dp, TimeboxTheme.colors.accent, shape) else Modifier)
+}
+
 @Composable
 private fun TimeGoalCard(
     goal: TimeGoal,
-    weekStart: LocalDate,
-    today: LocalDate,
-    open: Boolean,
+    report: TimeGoalsWeek,
+    selectedDay: LocalDate?,
+    onReveal: (LayoutCoordinates) -> Unit,
     selecting: Boolean,
     canManage: Boolean,
-    onToggle: () -> Unit,
     onSelectDay: (LocalDate) -> Unit,
-    onDetails: () -> Unit,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit,
 ) {
     val colors = TimeboxTheme.colors
     val type = TimeboxTheme.type
+    var open by rememberSaveable { mutableStateOf(false) }
+    var revealOnOpen by remember { mutableStateOf(false) }
+    val duration = if (open) 240 else 180
+    val angle by animateFloatAsState(
+        targetValue = if (open) 180f else 0f,
+        animationSpec = tween(duration),
+        label = "Goal chevron",
+    )
     Surface(
         shape = TimeboxShapes.card,
         color = colors.card,
         border = BorderStroke(1.dp, colors.hairline),
     ) {
         Column(Modifier.fillMaxWidth()) {
-            Column(Modifier.fillMaxWidth().clickable(onClick = onToggle).padding(16.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(
+                Modifier.fillMaxWidth().goalFocusOutline(TimeboxShapes.card)
+                    .clickable(interactionSource = null, indication = null) {
+                        open = !open
+                        revealOnOpen = open
+                    }
+                    .padding(16.dp),
+            ) {
+                Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(goal.taskType, style = type.body.copy(fontWeight = FontWeight.Medium, fontSize = 16.sp), color = colors.on)
-                        Text("${goalRange(goal.period.start, goal.period.end)} · ${goalCadence(goal.unit, goal.interval)}",
+                        Text(goal.periodLabel(report.weekStart),
                             style = type.bodySmall, color = colors.onVariant, modifier = Modifier.padding(top = 4.dp))
                     }
-                    Icon(if (open) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                        if (open) "Collapse goal" else "Expand goal", tint = colors.onVariant)
+                    AnimatedVisibility(visible = open, enter = fadeIn(tween(160)), exit = fadeOut(tween(110))) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (goal.endDate == null) {
+                                IconButton(onClick = onEdit, enabled = canManage) {
+                                    Icon(Icons.Outlined.Edit, "Edit goal", Modifier.size(20.dp),
+                                        tint = if (canManage) colors.onVariant else colors.disabledContent)
+                                }
+                            }
+                            IconButton(onClick = onDelete, enabled = canManage) {
+                                Icon(Icons.Outlined.DeleteOutline, "Delete goal", Modifier.size(20.dp),
+                                    tint = if (canManage) colors.onVariant else colors.disabledContent)
+                            }
+                            VerticalDivider(Modifier.height(22.dp).padding(end = 12.dp), color = colors.hairline)
+                        }
+                    }
+                    Icon(
+                        Icons.Outlined.ExpandMore,
+                        if (open) "Collapse goal" else "Expand goal",
+                        modifier = Modifier.graphicsLayer { rotationZ = angle },
+                        tint = colors.onVariant,
+                    )
                 }
                 Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("${goalDuration((goal.period.durationSeconds / 60).toInt())} / ${goalDuration(goal.period.targetMinutes)}",
@@ -179,32 +252,23 @@ private fun TimeGoalCard(
                         color = colors.onVariant, modifier = Modifier.padding(top = 8.dp))
                 }
             }
-            if (open) {
-                HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = colors.hairline)
-                Spacer(Modifier.height(12.dp))
-                Row(
-                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
-                ) {
-                    repeat(7) { index ->
-                        val date = weekStart.plusDays(index.toLong())
-                        val active = date >= goal.startDate && (goal.endDate == null || date <= goal.endDate) && date <= today
-                        val selected = date >= goal.period.start && date <= goal.period.end
-                        val minutes = ((goal.days[date] ?: 0.0) / 60).toInt()
-                        val foreground = if (selected) colors.onSelected else colors.onVariant
-                        Column(Modifier.widthIn(min = 48.dp).clip(TimeboxShapes.cell)
-                            .background(if (selected) colors.selected else colors.low)
-                            .clickable(enabled = active && canManage) { onSelectDay(date) }
-                            .semantics { contentDescription = "${date.format(goalDateFormat)}, ${goalDuration(minutes)}, select period" }
-                            .padding(horizontal = 5.dp, vertical = 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")[index], style = type.bodySmall, color = foreground)
-                            Text(if (active) goalDuration(minutes) else "–", style = type.label, color = foreground,
-                                modifier = Modifier.padding(top = 8.dp))
-                        }
+            AnimatedVisibility(
+                visible = open,
+                enter = expandVertically(tween(duration), expandFrom = Alignment.Top) + fadeIn(tween(160)),
+                exit = shrinkVertically(tween(duration), shrinkTowards = Alignment.Top) + fadeOut(tween(120)),
+            ) {
+                // Measure the full content once per tap, before the reveal finishes.
+                Column(Modifier.onGloballyPositioned { details ->
+                    if (revealOnOpen) {
+                        revealOnOpen = false
+                        onReveal(details)
                     }
+                }) {
+                    HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = colors.hairline)
+                    Spacer(Modifier.height(12.dp))
+                    GoalWeek(goal, report, selectedDay, canManage, onSelectDay)
+                    if (selecting) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp))
                 }
-                if (selecting) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp))
-                TextButton(onClick = onDetails, modifier = Modifier.padding(start = 4.dp)) { Text("View period & blocks") }
             }
         }
     }
