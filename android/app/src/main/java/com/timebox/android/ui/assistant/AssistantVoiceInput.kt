@@ -25,6 +25,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.compositionLocalOf
+import com.timebox.android.ui.components.dockIconSize
+import com.timebox.android.ui.components.dockSlotSize
+import com.timebox.android.ui.components.dockSurface
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -246,19 +251,40 @@ internal fun rememberVoiceStart(speech: AssistantSpeech, enabled: Boolean, onSta
     }
 }
 
+// The composer owns permission requests and the transcript even when the dock renders the button.
+internal data class DictationAction(val listening: Boolean, val enabled: Boolean, val onClick: () -> Unit)
+internal val LocalDictationDock = compositionLocalOf<MutableState<DictationAction?>?> { null }
+
 @Composable
 internal fun AssistantMic(speech: AssistantSpeech, enabled: Boolean, onDictation: (String) -> Unit) {
     val currentOnDictation by rememberUpdatedState(onDictation)
     val start = rememberVoiceStart(speech, enabled) {
         speech.listen(null) { currentOnDictation(it) }
     }
+    val dock = LocalDictationDock.current
+    val toggle by rememberUpdatedState(if (speech.listening) speech::stop else start)
+    val action = remember(speech, speech.listening, enabled, speech.finishing) {
+        DictationAction(speech.listening, enabled && !speech.finishing) { toggle() }
+    }
+    if (dock == null) DictationButton(action, inDock = false)
+    else DisposableEffect(dock, action) {
+        dock.value = action
+        onDispose { if (dock.value === action) dock.value = null }
+    }
+}
+
+@Composable
+internal fun DictationButton(action: DictationAction?, inDock: Boolean) {
     val colors = TimeboxTheme.colors
-    IconButton(onClick = if (speech.listening) speech::stop else start, Modifier.size(48.dp),
-        enabled = enabled && !speech.finishing,
-        colors = IconButtonDefaults.iconButtonColors(contentColor = colors.onVariant, disabledContentColor = colors.disabledContent)) {
-        Icon(if (speech.listening) Icons.Outlined.Stop else Icons.Outlined.Mic,
-            contentDescription = if (speech.listening) "Finish voice input" else "Dictate message",
-            modifier = Modifier.size(20.dp))
+    val listening = action?.listening == true
+    val modifier = if (inDock) Modifier.size(dockSlotSize).dockSurface() else Modifier.size(48.dp)
+    IconButton(onClick = { action?.onClick?.invoke() }, modifier = modifier,
+        enabled = action?.enabled == true,
+        colors = IconButtonDefaults.iconButtonColors(contentColor = if (inDock) colors.on else colors.onVariant,
+            disabledContentColor = colors.disabledContent)) {
+        Icon(if (listening) Icons.Outlined.Stop else Icons.Outlined.Mic,
+            contentDescription = if (listening) "Finish voice input" else "Dictate message",
+            modifier = Modifier.size(if (inDock) dockIconSize else 20.dp))
     }
 }
 

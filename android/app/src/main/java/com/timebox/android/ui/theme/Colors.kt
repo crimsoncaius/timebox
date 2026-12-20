@@ -77,6 +77,7 @@ data class TimeboxColors(
     val onWarn: Color,
     val warnSurface: Color,
     val gridStrong: Color,
+    val midnightDivider: Color,
     val gridSoft: Color,
     val timelineLabel: Color,
     /** The red current-time line: an explicit exception to the error/destructive color rule. */
@@ -160,6 +161,7 @@ val LightTimeboxColors = TimeboxColors(
     onWarn = Color(0xFFF7F7FA),
     warnSurface = Color(0xFFFBEFD9),
     gridStrong = Color(0xFFDADCE0),
+    midnightDivider = Color(0xFF969DA6),
     gridSoft = Color(0xFFE8EAED),
     timelineLabel = Color(0xFF5F6368),
     now = Color(0xFF9F403D),
@@ -242,6 +244,7 @@ val DarkTimeboxColors = TimeboxColors(
     onWarn = Color(0xFF2B1A00),
     warnSurface = Color(0xFF33240F),
     gridStrong = Color(0xFF44403C),
+    midnightDivider = Color(0xFF827970),
     gridSoft = Color(0xFF292524),
     timelineLabel = Color(0xFFA8A29E),
     now = Color(0xFFF2A09A),

@@ -1,6 +1,12 @@
 package com.timebox.android.ui.components
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -72,14 +78,26 @@ internal fun ShortcutStrip(
     val entries = shortcuts.take(3).map { route -> navigationDestinations.first { it.route == route } }
     val other = navigationDestinations.find { it.route == currentRoute && currentRoute !in shortcuts }
     val colors = TimeboxTheme.colors
-    Row(modifier.padding(dockPadding).testTag("shortcut-strip").semantics { isTraversalGroup = true }) {
+    val selectedIndex = entries.indexOfFirst { it.route == currentRoute }
+    val selection = animateFloatAsState(
+        selectedIndex.takeIf { it >= 0 }?.toFloat() ?: entries.size.toFloat(),
+        tween(220), label = "Shortcut selection",
+    )
+    Row(modifier.padding(dockPadding)
+            .drawBehind {
+                if (selectedIndex < 0 && other == null) return@drawBehind
+                val width = size.width / (entries.size + 1)
+                val index = if (layoutDirection == androidx.compose.ui.unit.LayoutDirection.Rtl)
+                    entries.size - selection.value else selection.value
+                drawRoundRect(colors.selected, Offset(width * index, 0f), Size(width, size.height),
+                    CornerRadius(size.height / 2))
+            }.testTag("shortcut-strip").semantics { isTraversalGroup = true }) {
         entries.forEach { destination ->
             ShortcutDockItem(destination, currentRoute == destination.route, Modifier.weight(1f)) {
                 if (currentRoute != destination.route) onSelect(destination.route)
             }
         }
         Row(Modifier.weight(1f).height(48.dp).clip(CircleShape)
-            .background(if (other != null) colors.selected else Color.Transparent)
             .clickable(role = Role.Button, onClick = onOpenMenu)
             .semantics { contentDescription = "More"; other?.let { stateDescription = it.label } },
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
@@ -94,7 +112,6 @@ internal fun ShortcutStrip(
 private fun ShortcutDockItem(destination: NavigationDestination, current: Boolean, modifier: Modifier, onClick: () -> Unit) {
     val colors = TimeboxTheme.colors
     Box(modifier.height(dockSlotSize - dockPadding * 2).clip(CircleShape)
-        .background(if (current) colors.selected else Color.Transparent)
         .semantics { selected = current }
         .clickable(role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center) {

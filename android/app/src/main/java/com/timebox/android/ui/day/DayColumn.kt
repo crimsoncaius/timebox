@@ -407,7 +407,7 @@ private fun DayColumnItem(
             .then(if (isShown && day != null) Modifier.testTag("loaded-day-$date") else Modifier),
     ) {
         Box(
-            Modifier.fillMaxWidth().height(1.5.dp).background(TimeboxTheme.colors.gridStrong)
+            Modifier.fillMaxWidth().height(2.dp).background(TimeboxTheme.colors.midnightDivider)
                 .testTag("day-midnight").semantics { contentDescription = dateDividerTitle(date, state.today) },
         )
         when {

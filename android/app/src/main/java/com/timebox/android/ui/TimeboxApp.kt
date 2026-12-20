@@ -75,6 +75,9 @@ import com.timebox.android.data.TimeboxRepository
 import com.timebox.android.data.assistantIdentity
 import com.timebox.android.quicktracking.QuickTrackingActivity
 import com.timebox.android.ui.assistant.AmbientAssistantControl
+import com.timebox.android.ui.assistant.DictationAction
+import com.timebox.android.ui.assistant.DictationButton
+import com.timebox.android.ui.assistant.LocalDictationDock
 import com.timebox.android.ui.assistant.AmbientNotification
 import com.timebox.android.ui.assistant.awaitingAnswer
 import com.timebox.android.ui.assistant.AssistantExchange
@@ -942,6 +945,11 @@ fun TimeboxApp(
         val scheduled = remember(dockUndo?.id, latestAmbient?.runId, latestAmbient?.trackingResult) {
             latestAmbient?.takeIf { targets.isEmpty() && it.runId == dockUndo?.assistantRunId }?.savedPlanIds().orEmpty()
         }
+        val dictation = remember(backStackEntry) { mutableStateOf<DictationAction?>(null) }
+        val conversationDock = route == AppRoutes.Assistant && dockAvailable && dockUndo == null
+        val dockAction: (@Composable () -> Unit)? = if (conversationDock) {
+            { DictationButton(dictation.value, inDock = true) }
+        } else assistantAction
         val feedbackBottom = if (showDock || caption != null || capture != null) navigationHeight + 12.dp else 24.dp
         LaunchedEffect(showNavigation) { if (!showNavigation) menuOpen = false }
         val behindEditor = if (shortcutEditorOpen) Modifier.clearAndSetSemantics {} else Modifier
@@ -953,6 +961,7 @@ fun TimeboxApp(
                 val pageInsets = if (route == AppRoutes.TaskDetailPattern) Modifier else Modifier.imePadding()
                 Box(Modifier.fillMaxSize().then(pageInsets).then(behindEditor)) {
                     CompositionLocalProvider(
+                        LocalDictationDock provides dictation.takeIf { conversationDock },
                         LocalScheduledBlocks provides scheduled,
                         LocalArrivalLayout provides arrivalLayout,
                         LocalDayPlanningAssistant provides assistantAction.takeIf { showPlanningAssistant },
@@ -1053,7 +1062,8 @@ fun TimeboxApp(
                 } else if (capture != null) AssistantDockCaptions(capture, {}, dismiss)
                 if (showDock && (exchange == null || notification || exchange.hasProposal && !resolved))
                     NavigationDock(dockShortcuts, route, { selectDestination(it, fromShortcut = true) },
-                        onOpenMenu = { menuOpen = true }, trailingAction = assistantAction)
+                        onOpenMenu = { menuOpen = true },
+                        trailingAction = dockAction)
             }
         }
 
@@ -1108,7 +1118,7 @@ fun TimeboxApp(
             NavigationMenu(route, menuName ?: "Timebox", shortcuts ?: NavigationLayout.decode(null),
                 onClose = { menuOpen = false }, onSelect = { selectDestination(it) },
                 onEdit = { menuOpen = false; shortcutEditorOpen = true },
-                open = menuOpen, progress = menuProgress, assistant = assistantAction)
+                open = menuOpen, progress = menuProgress, assistant = dockAction)
         }
         if (shortcutEditorOpen && !focused) shortcuts?.let { pins ->
             NavigationShortcutEditor(pins, onBack = { shortcutEditorOpen = false },
