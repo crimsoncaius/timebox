@@ -8,6 +8,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -72,15 +74,35 @@ internal fun List<AssistantStep>.progress(event: AssistantEvent): List<Assistant
     }
 }
 
+internal val AssistantStep.explanation: String?
+    get() = when {
+        ok != true -> null
+        tool?.startsWith("read_") == true || tool == "check_recording_overlap" ->
+            "This step only read your data. It made no changes."
+        tool?.startsWith("propose_") == true -> "This step prepared a proposal. It didn’t save the change."
+        else -> null
+    }
+
+internal fun List<AssistantStep>.summary(): String =
+    singleOrNull()?.takeIf { it.explanation != null }?.label ?: if (size == 1) "1 step" else "$size steps"
+
 @Composable
-internal fun AssistantSteps(steps: List<AssistantStep>, running: Boolean, onExpand: (Boolean) -> Unit = {}) {
+internal fun AssistantSteps(steps: List<AssistantStep>, running: Boolean, onExpand: (Boolean) -> Unit = {},
+                            summary: String? = null) {
     if (steps.isEmpty()) return
     var expanded by remember { mutableStateOf(false) }
     val colors = TimeboxTheme.colors
     val type = TimeboxTheme.type
     if (!running) {
-        TextButton(onClick = { expanded = !expanded; onExpand(expanded) }) {
-            Text(if (expanded) "Hide steps" else "Show steps (${steps.size})", style = type.label)
+        TextButton(onClick = { expanded = !expanded; onExpand(expanded) },
+            modifier = Modifier.semantics { stateDescription = if (expanded) "Expanded" else "Collapsed" }) {
+            if (summary == null) {
+                Text(if (expanded) "Hide steps" else "Show steps (${steps.size})", style = type.label)
+            } else {
+                Text(summary, style = type.bodySmall, color = colors.onVariant)
+                Icon(if (expanded) Icons.Outlined.KeyboardArrowDown else Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                    null, Modifier.size(16.dp), tint = colors.onVariant)
+            }
         }
         if (!expanded) return
     }
@@ -98,7 +120,12 @@ internal fun AssistantSteps(steps: List<AssistantStep>, running: Boolean, onExpa
                         Modifier.size(20.dp), tint = colors.error)
                     else -> CircularProgressIndicator(Modifier.size(20.dp), color = colors.done, strokeWidth = 2.dp)
                 }
-                Text(step.label, style = if (step.ok == null && running) type.button else type.body,
+                val label = when {
+                    summary != null && steps.size == 1 -> step.explanation ?: step.label
+                    !running && step.ok == null -> step.label.removeSuffix("…") + " — interrupted"
+                    else -> step.label
+                }
+                Text(label, style = if (step.ok == null && running) type.button else type.body,
                     color = if (step.ok == false) colors.error else if (step.ok == null && running) colors.on else colors.onVariant)
             }
         }
