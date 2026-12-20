@@ -6,6 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.routes import assistant
+from app.core.config import get_settings
 from app.db.session import get_engine
 from app.models.assistant import AssistantAttempt
 from app.services import assistant_ambient, assistant_storage
@@ -84,8 +85,8 @@ def test_quick_cannot_reuse_an_unverified_redirect(client):
 
 
 def test_explicit_quick_navigation_consumes_one_verified_redirect_without_a_model(client, monkeypatch):
-    monkeypatch.setattr(assistant.get_settings(), 'openai_api_key', None)
-    monkeypatch.setattr(assistant.get_settings(), 'openrouter_api_key', None)
+    monkeypatch.setattr(get_settings(), 'openai_api_key', None)
+    monkeypatch.setattr(get_settings(), 'openrouter_api_key', None)
     key = ambient(client)
     request = str(uuid4())
     message = 'Open Task Types'
@@ -108,15 +109,15 @@ def test_explicit_quick_navigation_consumes_one_verified_redirect_without_a_mode
     ('Open Trends', 'trends'), ('Open Calendar', 'chronicle'), ('Show me Task Types', 'task_types'),
     ('Go to Change History', 'change_history'), ('Open Recurring Tasks', 'recurring'), ('Open Conversation', 'assistant')])
 def test_explicit_navigation_has_no_second_answer(client, monkeypatch, message, page):
-    monkeypatch.setattr(assistant.get_settings(), 'openai_api_key', None)
-    monkeypatch.setattr(assistant.get_settings(), 'openrouter_api_key', None)
+    monkeypatch.setattr(get_settings(), 'openai_api_key', None)
+    monkeypatch.setattr(get_settings(), 'openrouter_api_key', None)
     async def decision(stage, state, questions):
         values = {"stay": "tomorrow" if page == "day" else "route",
                   "destination": "internal" if page == "assistant" else page, "action": "navigate", "day": "none"}
         assert all(values[q] in choices for q, (_, choices) in questions.items())
         return {q: values[q] for q in questions}
 
-    monkeypatch.setattr(assistant.get_settings(), "subq_api_key", "fake")
+    monkeypatch.setattr(get_settings(), "subq_api_key", "fake")
     monkeypatch.setattr(assistant_ambient, "decision", decision)
     screen = {'page': 'settings'} if page == 'habits' else DAY
     events = decode(submit(client, ambient(client), message, screen=screen))

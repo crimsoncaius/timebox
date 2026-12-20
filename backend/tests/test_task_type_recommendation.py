@@ -17,7 +17,7 @@ def provider(monkeypatch, answer, status=200):
     def handle(request):
         requests.append(request)
         return httpx.Response(status, json={"answers": {"task_type": answer}, "model": "subq-snap-1.3", "usage": {"input_tokens": 42}})
-    monkeypatch.setattr(service.httpx, "Client", lambda **kwargs: HTTP_CLIENT(transport=httpx.MockTransport(handle), **kwargs))
+    monkeypatch.setattr(httpx, "Client", lambda **kwargs: HTTP_CLIENT(transport=httpx.MockTransport(handle), **kwargs))
     return requests
 
 
@@ -41,7 +41,7 @@ def test_provider_boundary(monkeypatch, confidence, choice, reason, id):
 
 @pytest.mark.parametrize("name,count,key,reason", [("", 1, "key", "empty_name"), ("name", 0, "key", "no_categories"), ("name", 255, "key", "category_limit"), ("name", 1, None, "unavailable")])
 def test_suppression_makes_no_provider_request(monkeypatch, name, count, key, reason):
-    monkeypatch.setattr(service.httpx, "Client", lambda **kwargs: pytest.fail("unexpected request"))
+    monkeypatch.setattr(httpx, "Client", lambda **kwargs: pytest.fail("unexpected request"))
     assert service.recommend(name, [(i, f"type{i}") for i in range(count)], Settings(subq_api_key=key)).reason == reason
 
 
@@ -53,16 +53,25 @@ def test_trace_contains_result_usage_and_failure_without_credentials(monkeypatch
     monkeypatch.setattr(service.trace, "get_tracer", lambda name: tracer)
     provider(monkeypatch, {"type": "choice", "choice": "type_7", "confidence": .91})
     service.recommend("Practise piano", [(7, "learning/music")], Settings(subq_api_key="test-secret"))
-    attributes = exporter.get_finished_spans()[0].attributes
+    spans = {span.name: span for span in exporter.get_finished_spans()}
+    attributes, call = spans["task_type.recommendation"].attributes, spans["subq.decision"]
+    assert call.parent.span_id == spans["task_type.recommendation"].context.span_id
     assert attributes["recommendation.reason"] == "recommended"
-    assert attributes["llm.provider"] == "subq"
-    assert attributes["llm.model_name"] == "subq-snap-1.3"
-    assert attributes["llm.token_count.prompt"] == 42
-    assert "llm.token_count.completion" not in attributes
-    assert "test-secret" not in str(attributes)
+    assert attributes["recommendation.method"] == "subq"
+    assert call.attributes["llm.provider"] == "subq"
+    assert call.attributes["llm.model_name"] == "subq-snap-1.3"
+    assert call.attributes["subq.stage"] == "task_type"
+    assert call.attributes["llm.token_count.prompt"] == 42
+    assert "llm.token_count.completion" not in call.attributes
+    assert "input.value" not in call.attributes
+    assert "test-secret" not in str(attributes) + str(call.attributes)
     assert json.loads(attributes["input.value"]) == {"name": "Practise piano", "task_types": ["learning/music"]}
+    exporter.clear()
     provider(monkeypatch, {}, 503)
     assert service.recommend("Name", [(7, "learning/music")], Settings(subq_api_key="test-secret")).reason == "unavailable"
+    failed = {span.name: span for span in exporter.get_finished_spans()}["subq.decision"]
+    assert failed.status.description == "SubQ decision unavailable"
+    assert "test-secret" not in str(failed.attributes) + str(failed.events)
     tracing.shutdown()
 
 

@@ -7,8 +7,8 @@ from uuid import UUID
 from fastapi import HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field, ValidationError
 
+from app.ai.device import DeviceInference, device
 from app.api.routes import assistant
-from app.services.device_inference import DeviceInference, device
 from app.services.quick_tracking import QuickRequest
 
 

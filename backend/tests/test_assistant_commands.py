@@ -48,7 +48,7 @@ def providers(monkeypatch):
             return httpx.Response(200, json={
                 "answers": {"action": {"type": "choice", "choice": choice, "confidence": confidence}},
             })
-        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(payload)}}]})
+        return httpx.Response(200, json={"choices": [{"finish_reason": "stop", "message": {"content": json.dumps(payload)}}]})
 
     original_client = httpx.AsyncClient
 

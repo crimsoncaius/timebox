@@ -10,6 +10,8 @@ from opentelemetry import trace
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
+from app.ai.chat import chat_model_ids
+from app.core.config import get_settings
 from app.db.session import get_engine
 from app.models.activity import ActivityOperation, ActivityState
 from app.models.assistant import AssistantAttempt, AssistantConversation, AssistantTrackingReview
@@ -19,9 +21,7 @@ from app.services import activity_service
 from app.services import quick_tracking_interpretation as language
 from app.services.activity_reconciliation import instant
 from app.services.assistant_db import assistant_session
-from app.services.assistant_model import chat_model_ids
 from app.services.assistant_specialists import HANDOFF_DESTINATIONS
-from app.services.device_inference import assistant_settings as get_settings
 from app.services.quick_tracking_selection import block_name, linked_task, task_title
 
 tracer = trace.get_tracer(__name__)

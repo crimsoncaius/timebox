@@ -16,13 +16,13 @@ from pydantic import BaseModel, Field
 from sqlalchemy import create_engine, inspect, select, text
 from sqlalchemy.orm import Session
 
+from app.ai import decisions
 from app.api.routes import assistant
 from app.core.config import get_settings
 from app.db.base import Base
 from app.models.battle_plan import Task
 from app.services import assistant_agent as agent
 from app.services import assistant_ambient as ambient
-from app.services import assistant_commands
 from scripts.assistant_baseline import CAPABILITIES
 from scripts.presentation_eval import isolated_client
 from scripts.presentation_fixtures import seed
@@ -147,7 +147,7 @@ class Recorder:
         decision = ambient.decision
         router_row = ContextVar("router_row")
         fallback, events, route = agent.call_with_fallback, agent.agent_events, ambient.decide
-        request, respond, call = assistant_commands._request, assistant.response_events, agent.call_model
+        request, respond, call = decisions.send, assistant.response_events, agent.call_model
 
         async def model(target, messages):
             if spec.instructions:
@@ -211,9 +211,7 @@ class Recorder:
             else:
                 self.end(start)
 
-        async def snap(url, key, payload, timeout):
-            if "questions" not in payload:
-                return await request(url, key, payload, timeout)
+        async def snap(payload, timeout):
             questions = payload["questions"]
             stage = "redirect" if "destination" in questions else next(iter(questions))
             title = {
@@ -238,7 +236,7 @@ class Recorder:
                     }}
                     row["details"]["scripted"] = True
                 else:
-                    answer = await request(url, key, payload, timeout)
+                    answer = await request(payload, timeout)
                 self.end(row, response=answer)
                 return answer
             except asyncio.CancelledError:
@@ -284,7 +282,7 @@ class Recorder:
             (agent, "call_with_fallback", attempts),
             (agent, "agent_events", observe),
             (assistant, "agent_events", observe),
-            (assistant_commands, "_request", snap),
+            (decisions, "send", snap),
             (ambient, "decision", step),
             (ambient, "decide", decide),
             (assistant, "response_events", responses),

@@ -9,16 +9,15 @@ from datetime import timedelta
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
-import httpx
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.tools import tool
 from opentelemetry import trace
 
-from app.core.config import SUBQ_CHOICE_MODEL, SUBQ_CHOICE_URL
+from app.ai import decisions, providers
+from app.core.config import get_settings
 from app.services import assistant_agent, assistant_change_tools, assistant_changes, assistant_commands
 from app.services.assistant_proposal_policy import DAY_ACTIONS
 from app.services.assistant_specialists import PAGES, SPECIALISTS, DayActions
-from app.services.device_inference import assistant_settings as get_settings
 
 PAGE_NAMES = {
     **{page.replace("_", " "): page for page in SPECIALISTS},
@@ -78,20 +77,10 @@ async def decision(stage, state, questions):
 
     Each uncertain answer is None and cannot silently drop requested work."""
     try:
-        data = await assistant_commands._request(SUBQ_CHOICE_URL, get_settings().subq_api_key, {
-            "model": SUBQ_CHOICE_MODEL, "state": state,
-            "questions": {name: {"type": "choice", "instructions": instructions, "criteria": choices}
-                          for name, (instructions, choices) in questions.items()},
-        }, 3)
-        result = {}
-        for name, (_, choices) in questions.items():
-            answer = data["answers"][name]
-            confidence = answer["confidence"]
-            accepted = (answer["type"] == "choice" and type(confidence) in (float, int) and 0.8 <= confidence <= 1
-                        and answer["choice"] in choices)
-            result[name] = answer["choice"] if accepted else None
-        return result
-    except (TimeoutError, httpx.HTTPError, ValueError, KeyError, TypeError):
+        answers = await decisions.choose(state, questions, timeout=3, stage=stage)
+        return {name: answer.choice if answer and answer.confidence >= 0.8 else None
+                for name, answer in answers.items()}
+    except providers.ProviderUnavailable:
         trace.get_current_span().set_attribute("assistant.router_unavailable", True)
     return dict.fromkeys(questions)
 
@@ -101,7 +90,7 @@ async def decide_quick(message):
     if match := quick_navigation(message):
         target = PAGE_NAMES[match['page']] if match['page'] else "day"
         return "internal" if target == "assistant" else target
-    if not get_settings().subq_api_key:
+    if not providers.decisions_ready():
         return "continue"
     choices = {"continue": PAGES["quick"].scope, "internal": "Cross-domain or general work",
                "clarify": "Ask one question before proceeding"}
@@ -128,7 +117,7 @@ def local_decision(logit, screen, references):
 
 async def decide(message, screen, references, local_logit=None):
     origin = screen["page"]
-    if not get_settings().subq_api_key:
+    if not providers.decisions_ready():
         return Route(origin)
     state = {"message": message,
              "origin": {k: screen[k] for k in ("page", "date", "end_date") if k in screen}}
@@ -310,7 +299,7 @@ async def events(*, message, screen, context, snapshots, tracking, live, run_id,
             return
         destination = route.page
     page = destination
-    if not (get_settings().local_chatgpt or get_settings().openai_api_key or get_settings().openrouter_api_key):
+    if not providers.chat_ready():
         raise MissingChatProvider()
     if page in SPECIALISTS:
         attempt = Attempt(page)

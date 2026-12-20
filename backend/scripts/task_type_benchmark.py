@@ -10,7 +10,7 @@ from pathlib import Path
 
 import httpx
 
-from app.services.assistant_openai import URL
+from app.ai.openai_chat import URL
 from app.services.task_type_paths import canonicalize_task_type_path as normalize
 from app.services.task_type_recommendation import lexical_match
 

@@ -12,6 +12,7 @@ from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import Event, TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor, SpanExporter
 
+from app.ai import providers
 from app.core.config import get_settings
 
 
@@ -57,7 +58,7 @@ def setup_tracing(*, project_name="timebox-assistant"):
             if settings.assistant_trace_api_key else None,
             timeout=3,
         ),
-        [settings.openai_api_key, settings.subq_api_key, settings.openrouter_api_key, settings.jev_api_key, settings.api_key, settings.assistant_trace_api_key],
+        [*providers.secrets(settings), settings.api_key, settings.assistant_trace_api_key],
     )))
     trace.set_tracer_provider(provider)
     LangChainInstrumentor().instrument(tracer_provider=provider)

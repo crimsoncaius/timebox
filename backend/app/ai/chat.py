@@ -1,4 +1,4 @@
-"""Configured Assistant chat models: ordered fallback and bounded transient retries.
+"""Assistant chat models: provider choice, ordered fallback and bounded transient retries.
 
 A request is retried, or handed to the next configured model, only when it
 failed before producing any output chunk. Once a chunk exists it may already be
@@ -10,10 +10,13 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Sequence
+from contextlib import AsyncExitStack, asynccontextmanager
 
 import httpx
 
-from app.services.device_inference import assistant_settings as get_settings
+from app.ai import providers
+from app.ai.device import device
+from app.core.config import get_settings
 
 TRANSIENT_STATUS = {408, 425, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524, 529}
 # A model that the provider no longer serves can still be replaced by the next one.
@@ -27,37 +30,53 @@ class EmptyModelResponse(RuntimeError):
 
 
 def chat_model_ids() -> list[str]:
-    settings = get_settings()
-    if settings.local_chatgpt:
-        from app.services.device_inference import device
-        if current := device.get():
-            return [current.model]
-        from app.services.chatgpt_plan import load
+    """The configured chat model followed by its ordered fallbacks."""
+    provider = providers.chat_provider()
+    if provider == "phone":
+        return [device.get().model]
+    if provider == "chatgpt_plan":
+        from app.ai.chatgpt_plan import load
         return [load().get("model", "chatgpt")]
-    if settings.openai_api_key:
+    settings = get_settings()
+    if provider == "openai":
         return [settings.openai_assistant_model]
     ids = [settings.assistant_chat_model.strip()]
     ids += [value.strip() for value in settings.assistant_chat_fallback_models.split(",")]
     return list(dict.fromkeys(value for value in ids if value))
 
 
-def create_chat_model(model_id: str):
+def create_chat_model(model_id: str, *, max_tokens: int = 4096, timeout: float | None = None):
+    """A streaming chat model for this request's provider. Retries belong to call_with_fallback."""
+    settings = get_settings()
+    timeout = settings.assistant_model_timeout_seconds if timeout is None else timeout
+    provider = providers.chat_provider()
+    if provider in ("phone", "chatgpt_plan"):
+        from app.ai.chatgpt_chat import ChatGPTPlan
+        return ChatGPTPlan(model=model_id, timeout=timeout)
+    if provider == "openai":
+        from app.ai.openai_chat import OpenAIChat
+        return OpenAIChat(model=model_id, key=settings.openai_api_key, max_tokens=max_tokens, timeout=timeout)
     from langchain_openrouter import ChatOpenRouter
 
-    settings = get_settings()
-    if settings.local_chatgpt:
-        from app.services.assistant_chatgpt import ChatGPTPlan
-        return ChatGPTPlan(model=model_id, timeout=settings.assistant_model_timeout_seconds)
-    if settings.openai_api_key:
-        from app.services.assistant_openai import OpenAIChat
-        return OpenAIChat(model=model_id, key=settings.openai_api_key, timeout=settings.assistant_model_timeout_seconds)
     model = ChatOpenRouter(model=model_id, api_key=settings.openrouter_api_key,
-                           max_tokens=4096, max_retries=0, timeout=int(settings.assistant_model_timeout_seconds * 1000))
+                           max_tokens=max_tokens, max_retries=0, timeout=int(timeout * 1000))
     # Adapter 0.2.8 leaves the SDK's retry setting UNSET at max_retries=0,
     # which otherwise enables its hour-long default retry policy. Retries are
     # owned by call_with_fallback, where they cannot duplicate streamed text.
     model.client.sdk_configuration.retry_config = None
     return model
+
+
+@asynccontextmanager
+async def one_off(model):
+    """Close the OpenRouter SDK's clients after a single call. Other adapters open one per request."""
+    from langchain_openrouter import ChatOpenRouter
+
+    async with AsyncExitStack() as clients:
+        if isinstance(model, ChatOpenRouter):
+            clients.enter_context(model.client)
+            await clients.enter_async_context(model.client)
+        yield model
 
 
 def model_name(runnable) -> str | None:

@@ -9,8 +9,8 @@ from langchain_core.messages import AIMessageChunk, convert_to_openai_messages
 from langchain_core.outputs import ChatGenerationChunk
 from langchain_core.utils.function_calling import convert_to_openai_tool
 
-from app.services.chatgpt_plan import API, PlanError, access_token
-from app.services.device_inference import device
+from app.ai.chatgpt_plan import API, PlanError, access_token
+from app.ai.device import device
 
 
 def history(messages):

@@ -7,10 +7,10 @@ import httpx
 import pytest
 from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
 
+from app.ai import chat, chatgpt_chat
+from app.ai import chatgpt_plan as plan
 from app.api.routes import chatgpt
 from app.core.config import get_settings
-from app.services import assistant_chatgpt, assistant_model
-from app.services import chatgpt_plan as plan
 from app.services.assistant_agent import call_model
 
 
@@ -39,7 +39,7 @@ def test_connection(monkeypatch):
     assert "secret" not in json.dumps(chatgpt.status())
     assert (plan.DIRECTORY / "connection.json").stat().st_mode & 0o077 == 0
     chatgpt.select(chatgpt.Selection(model="b"))
-    assert assistant_model.chat_model_ids() == ["b"]
+    assert chat.chat_model_ids() == ["b"]
     monkeypatch.setattr(httpx, "post", lambda *a, **kw: httpx.Response(200, request=httpx.Request("POST", a[0])))
     chatgpt.disconnect()
     assert plan.load() == {"host": auth["ext_agent_host_id"][0]}
@@ -62,9 +62,9 @@ def test_refresh(monkeypatch):
 
 
 def test_tool_roundtrip_and_limit(monkeypatch):
-    model = assistant_model.create_chat_model("test")
-    assert isinstance(model, assistant_chatgpt.ChatGPTPlan)
-    monkeypatch.setattr(assistant_chatgpt, "access_token", lambda: "test")
+    model = chat.create_chat_model("test")
+    assert isinstance(model, chatgpt_chat.ChatGPTPlan)
+    monkeypatch.setattr(chatgpt_chat, "access_token", lambda: "test")
     client = httpx.AsyncClient
     requests = []
 

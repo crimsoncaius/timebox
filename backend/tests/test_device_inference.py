@@ -6,10 +6,10 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
+from app.ai import decisions
+from app.ai.device import device
 from app.api.routes import assistant, device_inference
 from app.core.config import get_settings
-from app.services import assistant_commands
-from app.services.device_inference import DeviceInference, device
 
 
 @pytest.fixture
@@ -66,31 +66,18 @@ def test_device_turn_requires_account(monkeypatch):
             pytest.fail("Anonymous connection accepted")
 
 
-def test_phone_plan_changes_only_chat_provider_settings(monkeypatch):
-    settings = get_settings()
-    monkeypatch.setattr(settings, "subq_api_key", "routing-key")
-    monkeypatch.setattr(settings, "assistant_policy_path", "presentation.json")
-    monkeypatch.setattr(settings, "assistant_model_retries", 2)
-    monkeypatch.setattr(settings, "openai_api_key", "server-key")
-    monkeypatch.setattr(settings, "openrouter_api_key", "fallback-key")
-    turn = DeviceInference(None, "phone-model")
-    assert turn.settings == settings.model_copy(update={
-        "local_chatgpt": True, "openai_api_key": None, "openrouter_api_key": None,
-    })
-
-
 @pytest.mark.parametrize("action", ["navigate", "act"])
 def test_phone_plan_keeps_subq_routing_and_uses_phone_for_chat(phone, monkeypatch, action):
     monkeypatch.setattr(get_settings(), "subq_api_key", "routing-key")
     stages = []
 
-    async def snap(url, key, payload, timeout):
-        assert key == "routing-key"
+    async def snap(payload, timeout):
+        assert device.get() is not None  # SubQ routing runs inside the phone turn.
         stages.append("+".join(payload["questions"]))
         choices = {"stay": "route", "destination": "habits", "action": action, "day": "none"}
         return {"answers": {q: {"type": "choice", "choice": choices[q], "confidence": 1} for q in payload["questions"]}}
 
-    monkeypatch.setattr(assistant_commands, "_request", snap)
+    monkeypatch.setattr(decisions, "send", snap)
     capabilities = ["ambient_v1"]
     conversation = phone.post("/assistant/conversations", json={
         "surface": "ambient", "capabilities": capabilities,

@@ -15,6 +15,8 @@ from opentelemetry import trace
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.ai import providers
+from app.ai.chat import chat_model_ids
 from app.api.routes import assistant_history, assistant_planning
 from app.services import (
     assistant_ambient,
@@ -34,7 +36,6 @@ from app.services.account_context import current_owner
 from app.services.accounts import AccessDenied
 from app.services.assistant_agent import MODEL, agent_events, task_read_context
 from app.services.assistant_domain_reads import DeviceSettings
-from app.services.assistant_questions import DraftRange
 from app.services.assistant_limits import (
     MAX_CARDS,
     RESPONSE_TIMEOUT,
@@ -42,12 +43,12 @@ from app.services.assistant_limits import (
 )
 from app.services.assistant_plan import reporting_timezone
 from app.services.assistant_presentation import text_schedule, validate_snapshot
+from app.services.assistant_questions import DraftRange
 from app.services.assistant_sessions import conversations
 from app.services.assistant_task_context import refresh, unverified
 from app.services.assistant_tasks import encoded, task_card
 from app.services.assistant_tracking import local_time, tracking_context
 from app.services.assistant_tracking_v2 import validate_proposal
-from app.services.device_inference import assistant_settings as get_settings
 
 router = APIRouter(prefix="/assistant", tags=["assistant"])
 router.include_router(assistant_planning.router)
@@ -248,7 +249,7 @@ async def response_events(body, conversation_id, context, conversation, tracking
                 break
         else:
             return
-    elif not body.reply_to and "internal_v1" not in (body.capabilities or []) and "domain_proposals_v1" in capabilities and get_settings().openai_api_key:
+    elif not body.reply_to and "internal_v1" not in (body.capabilities or []) and "domain_proposals_v1" in capabilities and providers.turn_structured_ready():
         history = [{"role": "user" if isinstance(m, HumanMessage) else "assistant", "content": m.content}
                    for m in conversation.messages if m.type in ("human", "ai")]
         command = await assistant_commands.decide(
@@ -302,8 +303,7 @@ async def send(conversation_id: str, body: MessageRequest, request: Request = No
     continue_schedule = bool(body.reply_to and body.continue_day_scheduling and day_client and not body.cancels_question)
     if modern and (body.tracking_mode == "review_later" or continue_schedule) and not quick:
         cursor = await asyncio.to_thread(assistant_reviews.activity_cursor)
-    from app.services.assistant_model import chat_model_ids
-    run_model = chat_model_ids()[0] if get_settings().local_chatgpt else MODEL
+    run_model = chat_model_ids()[0] if providers.uses_chatgpt_plan() else MODEL
     conversation = conversations.reserve(conversation_id, run_id)
     try:
         conversation.refresh(await asyncio.to_thread(assistant_storage.load, conversation_id))
@@ -324,12 +324,11 @@ async def send(conversation_id: str, body: MessageRequest, request: Request = No
         except asyncio.CancelledError:
             await write(assistant_storage.capture, run_id, "", {}, None, "stopped", terminal=True)
             raise
-        settings = get_settings()
         navigation_only = quick and not body.direct_internal and assistant_ambient.quick_navigation(body.message)
         if navigation_only:
             destination = None
-        can_route = ambient and not quick and settings.subq_api_key
-        if not (body.cancels_question or navigation_only or can_route or settings.local_chatgpt or settings.openai_api_key or settings.openrouter_api_key):
+        can_route = ambient and not quick and providers.decisions_ready()
+        if not (body.cancels_question or navigation_only or can_route or providers.chat_ready()):
             message = assistant_ambient.MissingChatProvider.public_message
             await write(assistant_storage.capture, run_id, "", {}, None, "interrupted", message)
             raise HTTPException(503, message)

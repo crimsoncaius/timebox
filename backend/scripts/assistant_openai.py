@@ -3,9 +3,9 @@
 from contextlib import contextmanager
 from unittest.mock import patch
 
+from app.ai.openai_chat import URL as URL
+from app.ai.openai_chat import OpenAIChat as Chat
 from app.services import assistant_agent
-from app.services.assistant_openai import URL as URL
-from app.services.assistant_openai import OpenAIChat as Chat
 
 
 @contextmanager

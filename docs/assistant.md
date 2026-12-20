@@ -40,6 +40,8 @@ The separate Android single-user build shares the computer’s connection. In th
 
 ## API key providers
 
+All provider choice and calls live in [`backend/app/ai`](../backend/app/ai/). See [ADR 0038](adr/0038-ai-provider-boundary.md) before adding a model call.
+
 With `OPENAI_API_KEY`, Assistant and Quick Tracking use direct OpenAI chat
 completions. `OPENAI_ASSISTANT_MODEL` defaults to `gpt-6.1-terra`. Quick Tracking
 uses structured choices. With only `OPENROUTER_API_KEY`, LangChain's OpenRouter adapter uses `ASSISTANT_CHAT_MODEL` (default

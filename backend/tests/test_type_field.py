@@ -54,7 +54,6 @@ def test_manual_path_rolls_back_on_failed_save(client):
 
 def test_deferred_result_cannot_override_a_later_clear(client, monkeypatch):
     from concurrent.futures import Future
-    from types import SimpleNamespace
 
     jobs = []
     def hold(function, *args):
@@ -63,7 +62,7 @@ def test_deferred_result_cannot_override_a_later_clear(client, monkeypatch):
         done.set_result(None)
         return done
 
-    monkeypatch.setattr(inference, "get_settings", lambda: SimpleNamespace(openai_api_key="stub"))
+    monkeypatch.setattr(inference.get_settings(), "openai_api_key", "stub")
     monkeypatch.setattr(inference._pool, "submit", hold)
     monkeypatch.setattr(inference, "classify", lambda *_: ("exercise", []))
     first = client.post("/tasks", json={"title": "Run uphill"}).json()

@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from app.services.chatgpt_plan import PlanError
+from app.ai.chatgpt_plan import PlanError
 from app.services.quick_tracking_selection import ranked_types
 
 
