@@ -11,16 +11,16 @@ open http://127.0.0.1:8765. Keep this single-process developer tool on loopback.
 It uses the test client and temporary database harness. It never attaches to a
 running Timebox server or records Android traffic.
 
-The opening example simulates three sequential routing calls from Day to
-Habits. **Scripted · Read Day** simulates one stay decision followed by a
+The opening example simulates three overlapping routing calls from Day to
+Habits. **Scripted · Read Day** simulates an immediate stay decision followed by a
 scripted model using real Day tools. Both examples run offline. Their
 timings measure local execution. For live runs, set `OPENAI_API_KEY` or
 `OPENROUTER_API_KEY` in the environment or backend/.env and restart.
 OpenAI takes precedence. Set `SUBQ_API_KEY` to enable automatic routing and Task Type recommendations with SubQ Snap 1.3.
 Overrides use the active provider. With automatic routing, inspect each
 decision for the request, choices, raw answer, confidence and timing. A stay
-ends routing after one call. A redirect selects the destination before
-deciding whether its agent needs to do work. Forced routes bypass all three
+discards speculative destination and action results. A redirect uses the
+action result only after validating the destination. Forced routes bypass all three
 decisions and invoke the chosen agent. Pending review commands retain their
 own handling.
 

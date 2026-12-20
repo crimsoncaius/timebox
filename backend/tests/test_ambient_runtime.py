@@ -84,6 +84,7 @@ def test_tracking_authority_and_retryable_undo(client, monkeypatch, task_type_id
 def test_day_to_habits_routes_before_starting_one_specialist(client, monkeypatch):
     habit = create(client, title="Reading", mode="quota", weekdays=[], quota_count=2)
     calls = []
+    routing_started = asyncio.Event()
 
     async def route(url, key, payload, timeout):
         stage, = payload["questions"]
@@ -91,7 +92,10 @@ def test_day_to_habits_routes_before_starting_one_specialist(client, monkeypatch
         if stage == "destination":
             assert "day" not in payload["questions"][stage]["criteria"]
         if stage == "action":
-            assert payload["state"]["destination"] == "habits"
+            assert "destination" not in payload["state"]
+        if len(calls) == 3:
+            routing_started.set()
+        await asyncio.wait_for(routing_started.wait(), 2)
         choice = {"stay": "route", "destination": "habits", "action": "act"}[stage]
         return {"answers": {stage: {"type": "choice", "confidence": 1, "choice": choice}}}
 
@@ -110,7 +114,7 @@ def test_day_to_habits_routes_before_starting_one_specialist(client, monkeypatch
     assert events[-1][0] == "completed"
     proposal, = [data for kind, data in events if kind == "domain_proposal"]
     assert proposal["changes"][0]["template_id"] == habit
-    assert calls == ["stay", "destination", "action", "model"]
+    assert sorted(calls[:-1]) == ["action", "destination", "stay"] and calls[-1] == "model"
     assert completions() == 0
 
 
@@ -125,6 +129,10 @@ def test_invalid_route_falls_back_to_full_specialist_with_original_order(client,
 
     async def route(url, key, payload, timeout):
         assert payload["state"]["origin"] == {"page": "day", "date": DAY["date"]}
+        stage, = payload["questions"]
+        if stage != "stay":
+            value = {"destination": "habits", "action": "navigate"}[stage]
+            return {"answers": {stage: {"type": "choice", "confidence": 1, "choice": value}}}
         assert set(payload["questions"]["stay"]["criteria"]) == {"stay", "route", "today", "yesterday", "tomorrow"}
         if choice == "timeout":
             raise TimeoutError
@@ -200,12 +208,21 @@ def test_stop_while_routing_or_after_selection(monkeypatch, after_selection):
     key = assistant.assistant_storage.ensure_current([], surface="ambient")
     run = str(uuid4())
     started = asyncio.Event()
+    routing_calls = set()
+    cancelled = set()
 
     async def route(*args):
-        if after_selection:
-            return assistant_ambient.Route("day")
-        started.set()
-        await asyncio.Future()
+        return assistant_ambient.Route("day")
+
+    async def request(url, key, payload, timeout):
+        stage, = payload["questions"]
+        routing_calls.add(stage)
+        if len(routing_calls) == 3:
+            started.set()
+        try:
+            await asyncio.Future()
+        finally:
+            cancelled.add(stage)
 
     async def agent(*args, specialist, **kwargs):
         await specialist.authorize([])
@@ -218,9 +235,15 @@ def test_stop_while_routing_or_after_selection(monkeypatch, after_selection):
             run_id=run, capabilities=["ambient_v1"], tracking_mode="review_later"))
         await asyncio.wait_for(started.wait(), 3)
         await assistant.stop(key, run)
-        return [frame async for frame in response.body_iterator]
+        frames = [frame async for frame in response.body_iterator]
+        assert cancelled == (set() if after_selection else {"stay", "destination", "action"})
+        return frames
 
-    monkeypatch.setattr(assistant_ambient, "decide", route)
+    if after_selection:
+        monkeypatch.setattr(assistant_ambient, "decide", route)
+    else:
+        monkeypatch.setattr(get_settings(), "subq_api_key", "fake")
+        monkeypatch.setattr(assistant_commands, "_request", request)
     monkeypatch.setattr(assistant_agent, "agent_events", agent)
     frames = asyncio.run(scenario())
     assert len(frames) == 2 and "event: stopped" in frames[-1]
@@ -229,24 +252,57 @@ def test_stop_while_routing_or_after_selection(monkeypatch, after_selection):
         assert attempt.status == "stopped" and not attempt.answer and not attempt.tracking_result
 
 
-@pytest.mark.parametrize("failed_stage", ["destination", "action"])
-def test_uncertain_decisions_keep_work_and_never_select_origin_as_destination(monkeypatch, failed_stage):
-    stages = []
-
+@pytest.mark.parametrize("destination,action,confidence,expected", [
+    ("day", "navigate", 1, assistant_ambient.Route("day")),
+    ("habits", "navigate", 0.4, assistant_ambient.Route("habits")),
+    ("habits", "yesterday", 1, assistant_ambient.Route("habits", True, "yesterday")),
+    ("settings", "yesterday", 1, assistant_ambient.Route("settings")),
+    ("internal", "navigate", 1, assistant_ambient.Route("assistant", True)),
+])
+def test_downstream_decisions_require_a_valid_destination_and_action(monkeypatch, destination, action, confidence, expected):
     async def request(url, key, payload, timeout):
         stage, = payload["questions"]
-        stages.append(stage)
-        choices = {"stay": "route", "destination": "habits", "action": "navigate"}
-        if stage == failed_stage == "destination":
-            choices[stage] = "day"
-        confidence = 0.4 if stage == failed_stage == "action" else 1
-        return {"answers": {stage: {"type": "choice", "choice": choices[stage], "confidence": confidence}}}
+        choice = {"stay": "route", "destination": destination, "action": action}[stage]
+        return {"answers": {stage: {"type": "choice", "choice": choice,
+                                    "confidence": confidence if stage == "action" else 1}}}
 
     monkeypatch.setattr(get_settings(), "subq_api_key", "fake")
     monkeypatch.setattr(assistant_commands, "_request", request)
-    result = asyncio.run(assistant_ambient.decide("Tick Reading", DAY, {}))
-    assert result == assistant_ambient.Route("day" if failed_stage == "destination" else "habits")
-    assert stages[-1] == failed_stage
+    assert asyncio.run(assistant_ambient.decide("Tick Reading", DAY, {})) == expected
+
+
+@pytest.mark.parametrize("stay,destination,expected,cancelled", [
+    ("stay", None, assistant_ambient.Route("day"), {"destination", "action"}),
+    ("tomorrow", None, assistant_ambient.Route("day", True, "tomorrow"), {"destination", "action"}),
+    ("route", "day", assistant_ambient.Route("day"), {"action"}),
+])
+def test_early_result_cancels_and_drains_unused_decisions(monkeypatch, stay, destination, expected, cancelled):
+    async def scenario():
+        started = set()
+        stopped = set()
+        all_started = asyncio.Event()
+
+        async def request(url, key, payload, timeout):
+            stage, = payload["questions"]
+            started.add(stage)
+            if len(started) == 3:
+                all_started.set()
+            choice = {"stay": stay, "destination": destination, "action": None}[stage]
+            try:
+                await all_started.wait()
+                if choice is None:
+                    await asyncio.Future()
+            except asyncio.CancelledError:
+                stopped.add(stage)
+                raise
+            return {"answers": {stage: {"type": "choice", "confidence": 1, "choice": choice}}}
+
+        monkeypatch.setattr(assistant_commands, "_request", request)
+        assert await asyncio.wait_for(assistant_ambient.decide("Show Day", DAY, {}), 2) == expected
+        assert stopped == cancelled
+
+    monkeypatch.setattr(get_settings(), "subq_api_key", "fake")
+    asyncio.run(scenario())
 
 
 @pytest.mark.parametrize("enabled, logit, expected", [
@@ -272,6 +328,10 @@ def test_device_score_only_skips_first_ambient_decision(client, monkeypatch, ena
 
 
 def test_device_stay_and_abstention(monkeypatch):
+    async def unexpected(*args):
+        pytest.fail("A confident local stay must not start SubQ calls")
+
+    monkeypatch.setattr(assistant_commands, "_request", unexpected)
     monkeypatch.setattr(get_settings(), "ambient_local_router", True)
     monkeypatch.setattr(get_settings(), "subq_api_key", "fake")
     screen = {"page": "habits"}

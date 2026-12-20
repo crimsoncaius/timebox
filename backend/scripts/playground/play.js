@@ -202,7 +202,8 @@ function draw(index) {
         : typeof answer?.confidence === "number"
           ? " · " + (100 * answer.confidence).toFixed(1) + "%"
           : "";
-      add(title, "div", "→ " + (accepted ?? "Fallback") + confidence);
+      const outcome = row.status === "cancelled" ? "Cancelled" : (accepted ?? "Fallback");
+      add(title, "div", "→ " + outcome + confidence);
     }
     if (row.kind === "model") {
       const tools = row.details.response?.tool_calls?.map((call) => call.name);

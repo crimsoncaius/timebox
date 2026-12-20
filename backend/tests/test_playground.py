@@ -1,3 +1,4 @@
+import asyncio
 import json
 from unittest.mock import patch
 
@@ -52,10 +53,19 @@ def test_day_can_save_a_meeting_in_the_sample_planner():
 
 @pytest.mark.parametrize("destination", ["day", "habits", "internal"])
 def test_provider_usage_and_routing(monkeypatch, destination):
+    started = set()
+    all_started = asyncio.Event()
+
     async def fake(request):
         body = json.loads(request.content)
         if request.url.host == "api.subq.ai":
             (stage,) = body["questions"]
+            started.add(stage)
+            if len(started) == 3:
+                all_started.set()
+            await asyncio.wait_for(all_started.wait(), 2)
+            if destination == "day" and stage != "stay":
+                await asyncio.Future()
             value = {
                 "stay": "stay" if destination == "day" else "route",
                 "destination": destination,
@@ -99,11 +109,17 @@ def test_provider_usage_and_routing(monkeypatch, destination):
     assert trace["status"] == "completed"
     model = next(r for r in trace["rows"] if r["kind"] == "model")
     assert model["usage"] == dict(input=100, cached=40, output=10, usd=0.00021)
-    decisions = [r for r in trace["rows"] if r["kind"] == "router"]
-    assert [r["details"]["stage"] for r in decisions] == (
-        ["stay"] if destination == "day" else ["stay", "destination", "action"]
-    )
-    assert all(a["end"] <= b["start"] for a, b in zip(decisions, [*decisions[1:], model], strict=True))
+    decisions = {r["details"]["stage"]: r for r in trace["rows"] if r["kind"] == "router"}
+    assert set(decisions) == {"stay", "destination", "action"}
+    assert max(r["start"] for r in decisions.values()) <= min(r["end"] for r in decisions.values())
+    assert max(r["end"] for r in decisions.values()) <= model["start"]
+    if destination == "day":
+        assert decisions["stay"]["details"]["accepted"] == "stay"
+        assert decisions["destination"]["status"] == decisions["action"]["status"] == "cancelled"
+    else:
+        assert {stage: r["details"]["accepted"] for stage, r in decisions.items()} == {
+            "stay": "route", "destination": destination, "action": "act",
+        }
     assert model["details"]["page"] == destination
     assert len([r for r in trace["rows"] if r["kind"] == "model"]) == 1
     assert "fake-secret" not in json.dumps(trace)
@@ -158,7 +174,7 @@ def test_navigation_uses_all_decisions_without_a_chat_call(monkeypatch, message,
         if stage == "destination":
             assert "day" not in payload["questions"][stage]["criteria"]
         if stage == "action":
-            assert payload["state"]["destination"] == "habits"
+            assert "destination" not in payload["state"]
         choice = {"stay": "route", "destination": "habits", "action": action}[stage]
         return {"answers": {stage: {"type": "choice", "choice": choice, "confidence": 0.97}}}
 

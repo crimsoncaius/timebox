@@ -52,3 +52,33 @@ def test_benchmark_distinguishes_correct_outcome_from_rejected_decision(monkeypa
     assert summary["correct"] == 1 and summary["exact_paths"] == 0
     assert summary["stages"]["stay"]["rejected"] == 1
     assert summary["failures"] == ["low"]
+
+
+def test_benchmark_records_concurrent_results_by_stage_and_ignores_unused_choices(monkeypatch):
+    async def scenario():
+        action_started = asyncio.Event()
+
+        async def request(url, key, payload, timeout):
+            stage, = payload["questions"]
+            if stage == "stay":
+                await action_started.wait()
+            elif stage == "destination":
+                await asyncio.Future()
+            else:
+                action_started.set()
+            choice = {"stay": "stay", "action": "navigate"}[stage]
+            return {"answers": {stage: {"type": "choice", "confidence": 0.9, "choice": choice}}}
+
+        monkeypatch.setattr(bench.router.assistant_commands, "_request", request)
+        case = ["stay", "day", "Track lunch", "day", "act"]
+        row = await asyncio.wait_for(bench.evaluate(case, live=True), 2)
+        steps = {step["stage"]: step for step in row["steps"]}
+        assert row["correct"] and row["path_correct"]
+        assert steps["stay"]["raw"] == "stay" and steps["action"]["raw"] == "navigate"
+        assert steps["destination"]["cancelled"]
+        summary = bench.summarize([row])
+        assert summary["calls"] == 3 and summary["stages"]["destination"]["cancelled"] == 1
+        assert summary["stages"]["destination"]["rejected"] == 0
+
+    monkeypatch.setattr(bench.router.get_settings(), "subq_api_key", "fake")
+    asyncio.run(scenario())
