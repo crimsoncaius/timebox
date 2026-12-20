@@ -696,11 +696,30 @@ class BattlePlanViewModel internal constructor(
     }
 
     fun moveProject(task: BattleTask, projectId: Int?) {
-        if (task.status == TaskStatus.Completed || task.parentId != null || task.projectId == projectId) return
-        val destination = _state.value.projects.firstOrNull { it.id == projectId }?.name ?: "Admin"
-        mutate("${task.title} moved to $destination") {
-            repository.patchBattleTask(task.id, BattleTaskPatch(projectId = if (projectId == null) PatchField.Null else PatchField.of(projectId)))
-                .onSuccess { saved -> _state.update { current -> current.copy(tasks = current.tasks.map { if (it.id == saved.id) saved else it }) } }
+        val current = _state.value
+        val source = current.tasks.find { it.id == task.id } ?: return
+        if (source.status == TaskStatus.Completed || source.parentId != null || source.recurringTemplateId != null ||
+            source.projectId != task.projectId || source.projectId == projectId) return
+        val destination = if (projectId == null) "Admin"
+            else current.projects.find { it.id == projectId }?.name ?: return
+
+        mutate(successMessage = null, onSuccess = {
+            undoLifecycle.offer("battle-plan", source.title, "Moved to $destination", targetId = source.id, undo = {
+                val latest = _state.value
+                if (latest.saving || latest.tasks.none { it.id == source.id && it.projectId == projectId } ||
+                    (source.projectId != null && latest.projects.none { it.id == source.projectId })) {
+                    Result.failure(IllegalStateException("The task or project has changed."))
+                } else {
+                    saveTaskProject(source.id, source.projectId).onSuccess { load(false) }
+                }
+            })
+        }) { saveTaskProject(source.id, projectId) }
+    }
+
+    private suspend fun saveTaskProject(taskId: Int, projectId: Int?): Result<Unit> {
+        val patch = BattleTaskPatch(projectId = if (projectId == null) PatchField.Null else PatchField.of(projectId))
+        return repository.patchBattleTask(taskId, patch).map { saved ->
+            _state.update { current -> current.copy(tasks = current.tasks.map { if (it.id == saved.id) saved else it }) }
         }
     }
 
@@ -788,14 +807,6 @@ class BattlePlanViewModel internal constructor(
         }
     }
 
-    fun moveTaskToBoundary(task: BattleTask, toTop: Boolean) {
-        if (_state.value.sort != BattlePlanSort.Manual) return
-        optimisticReorder(
-            boundaryMovePlacements(_state.value.tasks, task, toTop),
-            if (toTop) "Moved to top" else "Moved to bottom",
-        )
-    }
-
     fun archiveCompleted() {
         val ids = _state.value.completedForArchive.map { it.id }
         if (ids.isNotEmpty()) mutate("Archived ${ids.size} completed task${if (ids.size == 1) "" else "s"}") { repository.archiveCompletedBattleTasks(ids) }
@@ -863,7 +874,7 @@ class BattlePlanViewModel internal constructor(
 
 
 
-    private fun mutate(successMessage: String, onSuccess: () -> Unit = {}, operation: suspend () -> Result<*>) {
+    private fun mutate(successMessage: String?, onSuccess: () -> Unit = {}, operation: suspend () -> Result<*>) {
         if (_state.value.saving) return
         _state.update { it.copy(saving = true, message = null) }
         viewModelScope.launch {
@@ -1073,19 +1084,6 @@ internal fun dropTaskPlacements(
     val targetPlacements = destination.mapIndexed { position, item -> TaskPlacement(item.id, target, position) }
     if (sourceStatus == target) return targetPlacements
     return source.mapIndexed { position, item -> TaskPlacement(item.id, sourceStatus, position) } + targetPlacements
-}
-
-internal fun boundaryMovePlacements(
-    tasks: List<BattleTask>,
-    moving: BattleTask,
-    toTop: Boolean,
-): List<TaskPlacement> {
-    val ordered = tasks.filter { it.status == moving.status }.sortedWith(compareBy<BattleTask> { it.position }.thenBy { it.id }).toMutableList()
-    val from = ordered.indexOfFirst { it.id == moving.id }
-    if (from < 0 || (toTop && from == 0) || (!toTop && from == ordered.lastIndex)) return emptyList()
-    val item = ordered.removeAt(from)
-    ordered.add(if (toTop) 0 else ordered.size, item)
-    return ordered.mapIndexed { position, task -> TaskPlacement(task.id, task.status, position) }
 }
 
 private fun Set<String>.toggle(value: String): Set<String> = if (value in this) this - value else this + value

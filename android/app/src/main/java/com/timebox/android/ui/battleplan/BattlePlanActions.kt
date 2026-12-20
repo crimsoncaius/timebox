@@ -33,7 +33,6 @@ internal data class BattlePlanFilterActions(
 internal data class BattlePlanTaskActions(
     val open: (Int) -> Unit = {},
     val move: (BattleTask, TaskStatus) -> Unit = { _, _ -> },
-    val moveToBoundary: (BattleTask, Boolean) -> Unit = { _, _ -> },
     val drop: (BattleTask, TaskStatus, Int) -> Unit = { _, _, _ -> },
     val setBlocked: (BattleTask, Boolean, String?) -> Unit = { _, _, _ -> },
     val archiveCompleted: () -> Unit = {},

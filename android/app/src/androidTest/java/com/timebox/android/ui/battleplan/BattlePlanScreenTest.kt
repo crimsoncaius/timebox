@@ -41,28 +41,6 @@ import java.time.LocalDate
 class BattlePlanScreenTest {
     @get:Rule val compose = createComposeRule()
 
-    @Test fun moveProjectPickerRequiresConfirmationAndSupportsAdmin() {
-        var moved: Int? = -1
-        var cancelled = false
-        compose.setContent {
-            TimeboxTheme(darkTheme = false) {
-                MoveTaskProjectDialog(battleTask(1).copy(projectId = 3),
-                    listOf(Project(3, "Timebox", Instant.EPOCH, Instant.EPOCH), Project(4, "Other", Instant.EPOCH, Instant.EPOCH)),
-                    false, { moved = it }, { cancelled = true })
-            }
-        }
-        compose.onNodeWithText("Move", substring = false).assertIsNotEnabled()
-        compose.onNodeWithText("Other").performClick()
-        compose.runOnIdle { check(moved == -1) }
-        compose.onNodeWithText("Move", substring = false).performClick()
-        compose.runOnIdle { check(moved == 4) }
-        compose.onNodeWithText("Admin").performClick()
-        compose.onNodeWithText("Move", substring = false).performClick()
-        compose.runOnIdle { check(moved == null) }
-        compose.onNodeWithText("Cancel").performClick()
-        compose.runOnIdle { check(cancelled) }
-    }
-
     @Test
     fun composerSetsProjectTaskTypeAndStatusThroughFieldSheets() {
         var createdDraft: TaskComposerDraft? = null
@@ -586,7 +564,6 @@ class BattlePlanScreenTest {
 
     @Test
     fun compactTaskActionMenuOffersQuickActionsWithoutDuplicatingStatusMoves() {
-        val boundaryMoves = mutableListOf<Pair<Int, Boolean>>()
         var blocked: Triple<Int, Boolean, String?>? = null
         var trashRequested: Int? = null
         compose.setContent {
@@ -598,7 +575,6 @@ class BattlePlanScreenTest {
                     ),
                     onRetry = {},
                     taskActions = BattlePlanTaskActions(
-                        moveToBoundary = { task, toTop -> boundaryMoves += task.id to toTop },
                         setBlocked = { task, value, reason -> blocked = Triple(task.id, value, reason) },
                     ),
                     removalActions = BattlePlanRemovalActions(requestTrash = { trashRequested = it.id }),
@@ -609,18 +585,10 @@ class BattlePlanScreenTest {
         compose.onNodeWithContentDescription("Actions for Task 1").performClick()
         compose.onNodeWithTag("battle-plan-task-actions-menu").fetchSemanticsNode()
         compose.onNodeWithText("TASK").fetchSemanticsNode()
-        compose.onNodeWithText("REORDER").fetchSemanticsNode()
-        compose.onNodeWithText("Block task").fetchSemanticsNode()
-        compose.onNodeWithText("Move to top").assertIsNotEnabled()
-        compose.onNodeWithText("Move to bottom").performClick()
-        compose.runOnIdle { check(boundaryMoves.last() == (1 to false)) }
-
-        compose.onNodeWithContentDescription("Actions for Task 2").performClick()
-        compose.onNodeWithText("Move to bottom").assertIsNotEnabled()
-        compose.onNodeWithText("Move to top").performClick()
-        compose.runOnIdle { check(boundaryMoves.last() == (2 to true)) }
-
-        compose.onNodeWithContentDescription("Actions for Task 1").performClick()
+        compose.onNodeWithText("REORDER").assertDoesNotExist()
+        compose.onNodeWithText("Move to top").assertDoesNotExist()
+        compose.onNodeWithText("Move to bottom").assertDoesNotExist()
+        compose.onNodeWithText("Move to project").assertIsEnabled()
         check(compose.onAllNodesWithText("Move to Active").fetchSemanticsNodes().isEmpty())
         check(compose.onAllNodesWithText("Move to Completed").fetchSemanticsNodes().isEmpty())
         compose.onNodeWithText("Block task").performClick()
