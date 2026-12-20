@@ -214,11 +214,11 @@ class Recorder:
         async def snap(url, key, payload, timeout):
             if "questions" not in payload:
                 return await request(url, key, payload, timeout)
-            (stage,) = payload["questions"]
+            questions = payload["questions"]
+            stage = "redirect" if "destination" in questions else next(iter(questions))
             title = {
                 "stay": "1 · Stay or route?",
-                "destination": "2 · Destination",
-                "action": "3 · Is work required?",
+                "redirect": "2 · Destination, action and day",
             }.get(stage, payload["model"])
             row = self.start("router", title, request=payload, stage=stage)
             router_row.set(row)
@@ -228,13 +228,14 @@ class Recorder:
                     if spec.demo == "navigation":
                         await asyncio.sleep(0)  # Let all scripted calls start before any reply.
                     choices = (
-                        {"stay": "route", "destination": "habits", "action": "navigate"}
+                        {"stay": "route", "destination": "habits", "action": "navigate", "day": "none"}
                         if spec.demo == "navigation"
                         else {"stay": "stay"}
                     )
-                    answer = {
-                        "answers": {stage: {"type": "choice", "choice": choices[stage], "confidence": 1.0}}
-                    }
+                    answer = {"answers": {
+                        q: {"type": "choice", "choice": choices[q], "confidence": 1.0}
+                        for q in questions if q in choices
+                    }}
                     row["details"]["scripted"] = True
                 else:
                     answer = await request(url, key, payload, timeout)
@@ -251,7 +252,7 @@ class Recorder:
             result = await decision(stage, *args)
             row = router_row.get()
             row["details"]["accepted"] = result
-            if result is None:
+            if next(iter(result.values())) is None:
                 row["status"] = "fallback"
             return result
 

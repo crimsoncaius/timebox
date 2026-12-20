@@ -86,10 +86,9 @@ def test_phone_plan_keeps_subq_routing_and_uses_phone_for_chat(phone, monkeypatc
 
     async def snap(url, key, payload, timeout):
         assert key == "routing-key"
-        stage, = payload["questions"]
-        stages.append(stage)
-        choice = {"stay": "route", "destination": "habits", "action": action}[stage]
-        return {"answers": {stage: {"type": "choice", "choice": choice, "confidence": 1}}}
+        stages.append("+".join(payload["questions"]))
+        choices = {"stay": "route", "destination": "habits", "action": action, "day": "none"}
+        return {"answers": {q: {"type": "choice", "choice": choices[q], "confidence": 1} for q in payload["questions"]}}
 
     monkeypatch.setattr(assistant_commands, "_request", snap)
     capabilities = ["ambient_v1"]
@@ -103,7 +102,7 @@ def test_phone_plan_keeps_subq_routing_and_uses_phone_for_chat(phone, monkeypatc
                                     capabilities=capabilities)))
         assert ws.receive_json()["kind"] == "started"
         event = ws.receive_json()
-        assert stages == ["stay", "destination", "action"]
+        assert sorted(stages) == ["destination+action+day", "stay"]
         if action == "act":
             assert event["kind"] == "infer"
             assert event["payload"]["model"] == "phone-model"

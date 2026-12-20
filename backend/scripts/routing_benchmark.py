@@ -13,9 +13,9 @@ from unittest.mock import patch
 from app.services import assistant_ambient as router
 
 ROOT = Path(__file__).resolve().parents[2]
-DATASET = ROOT / "benchmarks/routing/cases.json"
-CASES = json.loads(DATASET.read_text())
-STAGES = ("stay", "destination", "action", "owner")
+DATASETS = {name: ROOT / f"benchmarks/routing/{name}.json" for name in ("cases", "holdout")}
+CASES = json.loads(DATASETS["cases"].read_text())
+QUESTIONS = ("stay", "destination", "action", "day", "owner")
 
 
 def expected(origin, page, action):
@@ -23,7 +23,10 @@ def expected(origin, page, action):
         return {} if action == "direct" else {"owner": page}
     if origin == page:
         return {"stay": "stay" if action == "act" else action}
-    return {"stay": "route", "destination": page, "action": action}
+    wanted = {"stay": "route", "destination": page, "action": "act" if action == "act" else "navigate"}
+    if action != "act":
+        wanted["day"] = "none" if action == "navigate" else action
+    return wanted
 
 
 async def evaluate(case, *, live):
@@ -34,28 +37,36 @@ async def evaluate(case, *, live):
     decide = router.decision
 
     async def request(url, key, payload, timeout):
-        (stage,) = payload["questions"]
-        row = steps[stage]
+        row = next(s for s in steps.values() if set(s["questions"]) == set(payload["questions"]))
         row["model"] = payload["model"]
         if not live:
             await asyncio.sleep(0)  # Exercise speculation even with scripted replies.
-            choice = wanted.get(stage) or next(iter(payload["questions"][stage]["criteria"]))
-            return {"answers": {stage: {"type": "choice", "choice": choice, "confidence": 1}}}
+            return {"answers": {
+                q: {"type": "choice", "choice": wanted.get(q) or next(iter(spec["criteria"])), "confidence": 1}
+                for q, spec in payload["questions"].items()
+            }}
         data = await send(url, key, payload, timeout)
-        if isinstance(data, dict) and isinstance(data.get("answers"), dict):
-            answer = data["answers"].get(stage)
-            if isinstance(answer, dict):
-                row.update(raw=answer.get("choice"), confidence=answer.get("confidence"))
+        if isinstance(data, dict):
+            usage = data.get("usage")
+            if isinstance(usage, dict):
+                row["input_tokens"] = usage.get("input_tokens")
+            answers = data.get("answers") if isinstance(data.get("answers"), dict) else {}
+            for q, answer in answers.items():
+                if q in row["questions"] and isinstance(answer, dict):
+                    row["questions"][q].update(raw=answer.get("choice"), confidence=answer.get("confidence"))
         return data
 
-    async def record(stage, state, instructions, choices):
-        if stage == "destination" and origin in choices:
+    async def record(call, state, questions):
+        if "destination" in questions and origin in questions["destination"][1]:
             raise AssertionError("The current page was offered as a destination")
-        row = steps[stage] = {"stage": stage, "expected": wanted.get(stage), "choice": None}
+        row = steps[call] = {"call": call, "questions": {
+            q: {"expected": wanted.get(q), "choice": None} for q in questions}}
         start = perf_counter()
         try:
-            row["choice"] = await decide(stage, state, instructions, choices)
-            return row["choice"]
+            answers = await decide(call, state, questions)
+            for q, choice in answers.items():
+                row["questions"][q]["choice"] = choice
+            return answers
         except asyncio.CancelledError:
             row["cancelled"] = True
             raise
@@ -76,6 +87,9 @@ async def evaluate(case, *, live):
             dest = "internal" if route.page == "assistant" else route.page
             result = [dest, route.relative or ("navigate" if route.navigation_only else "act")]
         ms = round(1000 * (perf_counter() - start), 2)
+    answers = {q: a["choice"] for s in steps.values() for q, a in s["questions"].items()}
+    if wanted.get("action") == "act" and answers.get("day") == "other":
+        answers["action"] = "act"  # Navigation cannot open another date or period, so the agent acts.
     return dict(
         case=name,
         origin=origin,
@@ -83,7 +97,7 @@ async def evaluate(case, *, live):
         expected=[page, action],
         actual=result,
         correct=result == [page, action],
-        path_correct=all(steps.get(stage, {}).get("choice") == choice for stage, choice in wanted.items()),
+        path_correct=all(answers.get(q) == choice for q, choice in wanted.items()),
         ms=ms,
         steps=list(steps.values()),
     )
@@ -100,22 +114,31 @@ def metrics(rows):
 
 def summarize(rows):
     steps = [s for row in rows for s in row["steps"]]
-    stages = {}
-    for stage in STAGES:
-        seen = [s for s in steps if s["stage"] == stage]
+    calls = {}
+    for call in sorted({s["call"] for s in steps}):
+        seen = [s for s in steps if s["call"] == call]
+        calls[call] = {**metrics(seen), "cancelled": sum(bool(s.get("cancelled")) for s in seen)}
+    questions = {}
+    for q in QUESTIONS:
+        seen = [(s, s["questions"][q]) for s in steps if q in s["questions"]]
+        scored = [a for s, a in seen if a["expected"] is not None and not s.get("cancelled")]
         if seen:
-            stages[stage] = {
-                **metrics(seen),
-                "correct": sum(s["choice"] is not None and s["choice"] == s["expected"] for s in seen),
-                "rejected": sum(s["choice"] is None and not s.get("cancelled") for s in seen),
-                "cancelled": sum(bool(s.get("cancelled")) for s in seen),
+            questions[q] = {
+                "count": len(seen),
+                "scored": len(scored),
+                "correct": sum(a["choice"] == a["expected"] for a in scored),
+                "rejected": sum(a["choice"] is None for s, a in seen if not s.get("cancelled")),
+                "cancelled": sum(bool(s.get("cancelled")) for s, _ in seen),
             }
+    tokens = [s["input_tokens"] for s in steps if isinstance(s.get("input_tokens"), int)]
     return {
         **metrics(rows),
         "correct": sum(r["correct"] for r in rows),
         "exact_paths": sum(r["path_correct"] for r in rows),
         "calls": len(steps),
-        "stages": stages,
+        "reported_input_tokens": sum(tokens),
+        "by_call": calls,
+        "questions": questions,
         "by_origin": {
             origin: {"count": len(group), "correct": sum(r["correct"] for r in group)}
             for origin in sorted({r["origin"] for r in rows})
@@ -128,17 +151,23 @@ def summarize(rows):
 async def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--live", action="store_true", help="Send synthetic cases to SubQ (billable)")
-    parser.add_argument("--case", action="append", choices=[row[0] for row in CASES])
+    parser.add_argument("--dataset", choices=DATASETS, default="cases",
+                        help="cases is the development set; holdout checks paraphrases not used to tune prompts")
+    parser.add_argument("--case", action="append")
     parser.add_argument("--repeat", type=int, default=1)
     args = parser.parse_args()
     if args.repeat < 1:
         parser.error("--repeat must be positive")
+    dataset = DATASETS[args.dataset]
+    all_cases = json.loads(dataset.read_text())
+    if unknown := set(args.case or ()) - {c[0] for c in all_cases}:
+        parser.error(f"Unknown case for {args.dataset}: {', '.join(sorted(unknown))}")
     settings = router.get_settings()
     if args.live and not settings.subq_api_key:
         parser.error("Set SUBQ_API_KEY for --live")
-    cases = [c for c in CASES if not args.case or c[0] in args.case]
+    cases = [c for c in all_cases if not args.case or c[0] in args.case]
     mode = "live" if args.live else "scripted"
-    out = ROOT / "artifacts/routing" / (datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ") + "-" + mode)
+    out = ROOT / "artifacts/routing" / (datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ") + f"-{args.dataset}-{mode}")
     out.mkdir(parents=True)
     rows = []
     with (
@@ -153,7 +182,8 @@ async def main():
                 print(json.dumps(row), file=file, flush=True)
     summary = {
         "mode": mode,
-        "dataset_sha256": hashlib.sha256(DATASET.read_bytes()).hexdigest(),
+        "dataset": args.dataset,
+        "dataset_sha256": hashlib.sha256(dataset.read_bytes()).hexdigest(),
         "router_sha256": hashlib.sha256(Path(router.__file__).read_bytes()).hexdigest(),
         "scopes_sha256": hashlib.sha256(
             json.dumps({p: s.scope for p, s in router.PAGES.items()}).encode()

@@ -195,15 +195,20 @@ function draw(index) {
     );
     add(title, "div", row.name);
     if (row.kind === "router") {
-      const { stage, response, accepted } = row.details;
-      const answer = response?.answers?.[stage];
-      const confidence = row.details.scripted
-        ? " · scripted"
-        : typeof answer?.confidence === "number"
-          ? " · " + (100 * answer.confidence).toFixed(1) + "%"
-          : "";
-      const outcome = row.status === "cancelled" ? "Cancelled" : (accepted ?? "Fallback");
-      add(title, "div", "→ " + outcome + confidence);
+      const { response, accepted } = row.details;
+      const questions = Object.keys(row.details.request?.questions ?? {});
+      for (const question of questions) {
+        const answer = response?.answers?.[question];
+        const confidence = row.details.scripted
+          ? " · scripted"
+          : typeof answer?.confidence === "number"
+            ? " · " + (100 * answer.confidence).toFixed(1) + "%"
+            : "";
+        const outcome =
+          row.status === "cancelled" ? "Cancelled" : (accepted?.[question] ?? "Fallback");
+        const label = questions.length > 1 ? question + " " : "";
+        add(title, "div", label + "→ " + outcome + confidence);
+      }
     }
     if (row.kind === "model") {
       const tools = row.details.response?.tool_calls?.map((call) => call.name);

@@ -164,13 +164,12 @@ def test_router_gets_bounded_prior_rows_not_current_screen_contents(client, monk
     async def route(url, key, payload, timeout):
         state = payload["state"]
         assert state["origin"] == {"page": "trends", "date": "2026-10-01", "end_date": "2026-10-31"}
-        stage, = payload["questions"]
-        if stage == "stay":
+        if "stay" in payload["questions"]:
             assert "references" not in state
         else:
             assert len(state["references"]["rows"]) == 20 and len(state["references"]["rows"][0]["label"]) == 100
-        choice = {"stay": "route", "destination": "battle_plan", "action": "act"}[stage]
-        return {"answers": {stage: {"type": "choice", "confidence": 1, "choice": choice}}}
+        choices = {"stay": "route", "destination": "battle_plan", "action": "act", "day": "none"}
+        return {"answers": {q: {"type": "choice", "confidence": 1, "choice": choices[q]} for q in payload["questions"]}}
 
     monkeypatch.setattr(get_settings(), "subq_api_key", "test")
     monkeypatch.setattr(assistant_commands, "_request", route)
