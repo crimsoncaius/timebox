@@ -6,7 +6,7 @@
 
 This suite calls the [production routing functions](../../backend/app/services/assistant_ambient.py) directly. It measures routing on synthetic requests without reading a planner, starting a chat agent, executing tools or launching Android.
 
-From `backend/`, use the scripted check to validate decision order, allowed choices and grading. It supplies the expected answers, so its score says nothing about model accuracy.
+From `backend/`, use the scripted check to validate decision precedence, allowed choices and grading. It supplies the expected answers, so its score says nothing about model accuracy.
 
 ```sh
 .venv/bin/python -m scripts.routing_benchmark
@@ -24,14 +24,14 @@ For a live measurement, set `SUBQ_API_KEY` in the environment or `backend/.env`.
 
 Each run prints the output directory under `artifacts/routing/`. The runner writes one row per trial and request to `cases.jsonl`, then writes `summary.json`. A mismatch in either outcome or path returns exit status 1 after saving the report.
 
-- **Correct** counts matching destination and action. **Exact paths** also require each expected decision to be accepted in sequence. A rejected decision can still lead to a correct outcome.
-- **Stage counts** include only calls actually made. A wrong early decision can prevent later stages from running. Rejected calls include timeouts, invalid answers and confidence below 0.8.
-- **Timing** uses wall-clock milliseconds and nearest-rank p50 and p95. Live times include network delays. A row's elapsed time covers all its decisions. The total call count is useful for pricing when the provider charges per decision.
+- **Correct** counts matching destination and action. **Exact paths** also require each decision on the expected path to match. A rejected decision can still lead to a correct outcome; speculative calls outside the expected path do not affect either score.
+- **Stage counts** include every started call, including speculative calls. Rejected calls include timeouts, invalid answers and confidence below 0.8. Cancelled calls are reported separately and may still incur charges.
+- **Timing** uses wall-clock milliseconds and nearest-rank p50 and p95. Live times include network delays. A row's elapsed time includes overlapping decisions; do not sum stage times to estimate it.
 - **Reproduction** uses a fixed displayed date of 2026-12-15 and empty prior references. The summary records dataset, router and page scope hashes. Keep the dataset fixed when comparing prompts.
 
 ## Recorded runs
 
-[2026-12-15 · SubQ Snap 1.3](results/2026-12-15.json) matched all 49 outcomes and decision paths in one trial. We used this same set to refine the prompts, so the score measures the development cases only. The trial included 45 page requests and four Quick Tracking requests, one of which took the direct shortcut. It made 106 provider calls.
+[2026-12-15 · SubQ Snap 1.3](results/2026-12-15.json) matched all 49 outcomes and decision paths in one trial with the earlier sequential router. We used this same set to refine the prompts, so the score measures the development cases only. The trial included 45 page requests and four Quick Tracking requests, one of which took the direct shortcut. It made 106 provider calls.
 
 ## Case format
 

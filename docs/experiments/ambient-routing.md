@@ -1,6 +1,6 @@
 # Ambient routing experiments, 15 December 2026
 
-**Decision.** Keep SubQ Snap 1.3 as the default. Test the dense TS-Ettin 150M adapter as a selective first decision on Android. It answered 23 of 45 Timebox probes confidently and got all 23 right. Two confident errors on synthetic test requests, limited context and the small development set rule out a general rollout. Keep destination and action sequential. A fast first step alone cannot establish a latency win for the whole request.
+**Decision at the time.** Keep SubQ Snap 1.3 as the default. Test the dense TS-Ettin 150M adapter as a selective first decision on Android. It answered 23 of 45 Timebox probes confidently and got all 23 right. Two confident errors on synthetic test requests, limited context and the small development set rule out a general rollout. These measurements used sequential decisions; see the [current concurrent router](../design/ambient-and-internal-agents.md#router-contract).
 
 [Routing cases and commands](../../benchmarks/routing/README.md) · [Training and evaluation](../../benchmarks/routing/finetune/README.md) · [Android setup](#android-opt-in)
 

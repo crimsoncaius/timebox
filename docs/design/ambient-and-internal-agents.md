@@ -51,8 +51,8 @@ An explicit “Ask Timebox” from Quick Assistant goes straight to the Internal
    relative times at submission in the Reporting Time Zone. Keep existing voice
    privacy settings and transcript review checks upstream of agent execution.
 2. Finish routing before starting a chat model. The backend can accept an
-   optional Android score for the first decision. It asks SubQ Snap one
-   question at a time for the remaining decisions.
+   optional Android score for the first decision. It starts the remaining
+   SubQ Snap decisions concurrently and applies them in order.
 3. Give only the selected agent access to its scoped tools. A specialist may
    hand off the whole request to Internal on its first model call, before it
    publishes an answer or runs a tool. Preserve the original run and screen.
@@ -64,6 +64,7 @@ An explicit “Ask Timebox” from Quick Assistant goes straight to the Internal
 For ordinary Ambient page requests, the backend uses SubQ Snap 1.3 by default.
 Without `SUBQ_API_KEY`, it selects the originating specialist even if Android
 sent a score. Quick Tracking and pending review commands have separate handling.
+The diagram shows which results are used, not when the calls start.
 
 ```mermaid
 flowchart TD
@@ -96,7 +97,8 @@ a supported specialist, no prior references, no selected IDs and no end date.
 It requires calibrated confidence of at least about 95.34%. A rejected or
 missing score falls through to Snap decision 1.
 
-- **Route** skips to decision 2. Only Snap chooses the destination and action.
+- **Route** starts decisions 2 and 3 together. Only Snap chooses the destination
+  and action.
 - **Stay** selects the origin on other pages. On **Day**, even a confident
   stay goes to decision 1 so “show me tomorrow” can navigate without starting
   a chat model. The binary classifier cannot select a date.
@@ -105,7 +107,7 @@ See the [backend gate](../../backend/app/services/assistant_ambient.py)
 for the exact threshold and the [routing experiments](../experiments/ambient-routing.md#android-opt-in)
 for setup and evaluation.
 
-#### Sequential Snap decisions
+#### Concurrent Snap decisions
 
 1. **Stay or route?** Supply the message, origin page and dates, and current
    scope. Stay when the page can handle the whole request, including any
@@ -114,12 +116,13 @@ for setup and evaluation.
 2. **Which destination?** Offer every other page and Internal. Exclude the
    originating page and Quick Tracking. Include bounded previous screen
    references for follow-ups. Internal handles cross-domain or unclear work.
-3. **Does opening the destination suffice?** Supply the chosen destination
-   and its scope. Navigation alone produces one navigation event and ends
-   the turn. Day, Habits and Time Goals can also open yesterday, today or
-   tomorrow relative to the Reporting Time Zone. Questions and changes go
-   to the selected agent. “Tick the second one” still refers to the original
-   screen order. Recheck identity before proposing any change.
+3. **Does opening a page suffice?** Classify the whole request without
+   assuming a destination. Use the answer only after a redirect has a valid
+   destination. Navigation alone produces one navigation event and ends the
+   turn. Only Day, Habits and Time Goals can open yesterday, today or tomorrow
+   relative to the Reporting Time Zone. An incompatible date choice, question,
+   or change goes to the selected agent. “Tick the second one” still refers to
+   the original screen order. Recheck identity before proposing any change.
 
 Each Snap decision has a three-second timeout and a 0.8 confidence threshold.
 On an unavailable service or invalid or uncertain decision at step 1 or 2,
@@ -128,6 +131,11 @@ decision or supplies a fallback. On an uncertain step 3, keep the chosen agent s
 work cannot silently become navigation. Quick Tracking retains its separate
 explicit navigation shortcut, interpreter and verified redirects. Pending review commands retain their
 existing lifecycle handling.
+
+On a stay, Day date result or uncertain destination, cancel any remaining
+routing calls before returning. Stop also cancels in-flight calls. An
+optimistic call can send bounded prior references and can incur a charge even
+if its result is not used.
 
 ## Conversation and navigation
 

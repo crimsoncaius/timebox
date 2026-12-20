@@ -29,31 +29,38 @@ def expected(origin, page, action):
 async def evaluate(case, *, live):
     name, origin, message, page, action = case
     wanted = expected(origin, page, action)
-    steps = []
+    steps = {}
     send = router.assistant_commands._request
     decide = router.decision
 
     async def request(url, key, payload, timeout):
         (stage,) = payload["questions"]
-        steps[-1]["model"] = payload["model"]
+        row = steps[stage]
+        row["model"] = payload["model"]
         if not live:
-            return {"answers": {stage: {"type": "choice", "choice": wanted[stage], "confidence": 1}}}
+            await asyncio.sleep(0)  # Exercise speculation even with scripted replies.
+            choice = wanted.get(stage) or next(iter(payload["questions"][stage]["criteria"]))
+            return {"answers": {stage: {"type": "choice", "choice": choice, "confidence": 1}}}
         data = await send(url, key, payload, timeout)
         if isinstance(data, dict) and isinstance(data.get("answers"), dict):
             answer = data["answers"].get(stage)
             if isinstance(answer, dict):
-                steps[-1].update(raw=answer.get("choice"), confidence=answer.get("confidence"))
+                row.update(raw=answer.get("choice"), confidence=answer.get("confidence"))
         return data
 
     async def record(stage, state, instructions, choices):
         if stage == "destination" and origin in choices:
             raise AssertionError("The current page was offered as a destination")
-        row = {"stage": stage, "expected": wanted.get(stage)}
-        steps.append(row)
+        row = steps[stage] = {"stage": stage, "expected": wanted.get(stage), "choice": None}
         start = perf_counter()
-        choice = await decide(stage, state, instructions, choices)
-        row.update(choice=choice, ms=round(1000 * (perf_counter() - start), 2))
-        return choice
+        try:
+            row["choice"] = await decide(stage, state, instructions, choices)
+            return row["choice"]
+        except asyncio.CancelledError:
+            row["cancelled"] = True
+            raise
+        finally:
+            row["ms"] = round(1000 * (perf_counter() - start), 2)
 
     with (
         patch.object(router.assistant_commands, "_request", request),
@@ -69,7 +76,6 @@ async def evaluate(case, *, live):
             dest = "internal" if route.page == "assistant" else route.page
             result = [dest, route.relative or ("navigate" if route.navigation_only else "act")]
         ms = round(1000 * (perf_counter() - start), 2)
-    path = [(s["stage"], s["choice"]) for s in steps]
     return dict(
         case=name,
         origin=origin,
@@ -77,9 +83,9 @@ async def evaluate(case, *, live):
         expected=[page, action],
         actual=result,
         correct=result == [page, action],
-        path_correct=path == list(wanted.items()),
+        path_correct=all(steps.get(stage, {}).get("choice") == choice for stage, choice in wanted.items()),
         ms=ms,
-        steps=steps,
+        steps=list(steps.values()),
     )
 
 
@@ -101,7 +107,8 @@ def summarize(rows):
             stages[stage] = {
                 **metrics(seen),
                 "correct": sum(s["choice"] is not None and s["choice"] == s["expected"] for s in seen),
-                "rejected": sum(s["choice"] is None for s in seen),
+                "rejected": sum(s["choice"] is None and not s.get("cancelled") for s in seen),
+                "cancelled": sum(bool(s.get("cancelled")) for s in seen),
             }
     return {
         **metrics(rows),

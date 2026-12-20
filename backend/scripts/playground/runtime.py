@@ -145,6 +145,7 @@ class Recorder:
     def install(self, stack):
         spec = self.spec
         decision = ambient.decision
+        router_row = ContextVar("router_row")
         fallback, events, route = agent.call_with_fallback, agent.agent_events, ambient.decide
         request, respond, call = assistant_commands._request, assistant.response_events, agent.call_model
 
@@ -220,9 +221,12 @@ class Recorder:
                 "action": "3 · Is work required?",
             }.get(stage, payload["model"])
             row = self.start("router", title, request=payload, stage=stage)
+            router_row.set(row)
             row["usd"] = spec.router_usd
             try:
                 if spec.demo:
+                    if spec.demo == "navigation":
+                        await asyncio.sleep(0)  # Let all scripted calls start before any reply.
                     choices = (
                         {"stay": "route", "destination": "habits", "action": "navigate"}
                         if spec.demo == "navigation"
@@ -236,14 +240,16 @@ class Recorder:
                     answer = await request(url, key, payload, timeout)
                 self.end(row, response=answer)
                 return answer
+            except asyncio.CancelledError:
+                self.end(row, "cancelled")
+                raise
             except Exception as exc:
                 self.end(row, "error", error=type(exc).__name__)
                 raise
 
         async def step(stage, *args):
-            index = len(self.rows)
             result = await decision(stage, *args)
-            row = self.rows[index]
+            row = router_row.get()
             row["details"]["accepted"] = result
             if result is None:
                 row["status"] = "fallback"
