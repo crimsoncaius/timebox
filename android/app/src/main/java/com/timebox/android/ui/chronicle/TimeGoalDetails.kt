@@ -1,5 +1,8 @@
 package com.timebox.android.ui.chronicle
 
+import com.timebox.android.ui.components.TimeboxDialog
+import com.timebox.android.ui.components.DialogTone
+import com.timebox.android.ui.components.SheetPrimary
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -169,16 +172,20 @@ private fun GoalBlockRow(block: GoalBlock, zone: ZoneId, day: LocalDate, goalTyp
 internal fun TimeGoalDeleteDialog(id: Int, state: TimeGoalsUiState, viewModel: TimeGoalsViewModel,
                                  onCancel: () -> Unit, onSaved: () -> Unit) {
     val colors = TimeboxTheme.colors
-    AlertDialog(onDismissRequest = { if (!state.goalSaving) onCancel() },
-        title = { Text("Delete this goal?") },
-        text = { Column(Modifier.verticalScroll(rememberScrollState())) {
-            Text("Permanently remove this goal and all its targets and results. Actual Blocks stay unchanged.")
-            state.goalError?.let { Text(it, color = colors.error) }
-        } },
-        confirmButton = { TextButton({
-            viewModel.deleteGoal(id, onSaved)
-        }, enabled = !state.goalSaving && !state.offline) {
-            Text(if (state.goalSaving) "Saving…" else "Delete goal")
-        } },
-        dismissButton = { TextButton(onCancel, enabled = !state.goalSaving) { Text("Cancel") } })
+    val goalError = state.goalError
+    TimeboxDialog(
+        title = "Delete this goal?",
+        body = "Permanently remove this goal and all its targets and results. This cannot be undone.",
+        onDismiss = onCancel,
+        kicker = "Time goal",
+        tone = DialogTone.Destructive,
+        note = "Actual Blocks stay unchanged.",
+        busy = state.goalSaving,
+        primary = when {
+            state.goalSaving -> SheetPrimary.Disabled("Deleting…")
+            state.offline -> SheetPrimary.Disabled("Unavailable offline")
+            else -> SheetPrimary.Action("Delete goal") { viewModel.deleteGoal(id, onSaved) }
+        },
+        content = if (goalError != null) { { Text(goalError, style = TimeboxTheme.type.body, color = colors.error) } } else null,
+    )
 }

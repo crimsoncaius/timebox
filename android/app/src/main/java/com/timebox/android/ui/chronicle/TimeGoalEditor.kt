@@ -1,5 +1,8 @@
 package com.timebox.android.ui.chronicle
 
+import com.timebox.android.ui.components.TimeboxDialog
+import com.timebox.android.ui.components.DialogTone
+import com.timebox.android.ui.components.SheetPrimary
 import com.timebox.android.ui.components.ContextualHelp
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -238,10 +241,9 @@ internal fun TimeGoalEditor(original: TimeGoal?, today: LocalDate, timezone: Str
     if (chooseDate) WheelDatePicker("Goal start date", start,
         onConfirm = { startText = it.toString(); datePicked = true; touched = true; chooseDate = false },
         onDismiss = { chooseDate = false })
-    if (discard) AlertDialog(onDismissRequest = { discard = false }, title = { Text("Discard changes?") },
-        text = { Text("Your unsaved changes will be lost.") },
-        confirmButton = { TextButton({ touched = false; onDismiss() }) { Text("Discard") } },
-        dismissButton = { TextButton({ discard = false }) { Text("Keep editing") } })
+    if (discard) TimeboxDialog(title = "Discard changes?", body = "Your unsaved changes will be lost.", onDismiss = { discard = false },
+        kicker = "Time goal", tone = DialogTone.Neutral, dismissLabel = "Keep editing",
+        primary = SheetPrimary.Action("Discard changes") { touched = false; onDismiss() })
 }
 
 @Composable

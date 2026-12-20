@@ -360,7 +360,7 @@ struct PlannerSyncView: View {
         .navigationTitle("Sync status")
         .confirmationDialog("Discard this edit from this iPhone?", isPresented: Binding(
             get: { removing != nil }, set: { if !$0 { removing = nil } }), presenting: removing) { op in
-            Button("Discard", role: .destructive) {
+            Button("Discard edit", role: .destructive) {
                 do { try planner.discard(op) } catch { message = error.localizedDescription }
             }
         }

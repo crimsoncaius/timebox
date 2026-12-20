@@ -1,6 +1,7 @@
 package com.timebox.android.ui
 
-import androidx.compose.material3.AlertDialog
+import com.timebox.android.ui.components.TimeboxDialog
+import com.timebox.android.ui.components.SheetPrimary
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
@@ -25,11 +26,14 @@ internal fun VoiceConsentDialog(preferences: AppPreferences, onDismiss: () -> Un
             onAccepted()
         }
     }
-    AlertDialog(
-        onDismissRequest = { if (!saving) onDismiss() },
-        title = { Text("Use voice input?") },
-        text = { Text("Timebox sends up to 30 seconds of audio to Microsoft via OpenRouter for transcription. If that fails, your phone tries automatically. Continuing resets personal voice hints.") },
-        dismissButton = { TextButton(onType, enabled = !saving) { Text("Type instead") } },
-        confirmButton = { TextButton(::accept, enabled = !saving) { Text("Continue") } },
+    TimeboxDialog(
+        title = "Use voice input?",
+        body = "Timebox sends up to 30 seconds of audio to Microsoft via OpenRouter for transcription. If that fails, your phone tries automatically. Continuing resets personal voice hints.",
+        onDismiss = onDismiss,
+        kicker = "Voice",
+        dismissLabel = "Type instead",
+        onCancel = onType,
+        busy = saving,
+        primary = SheetPrimary.Action("Continue", ::accept),
     )
 }

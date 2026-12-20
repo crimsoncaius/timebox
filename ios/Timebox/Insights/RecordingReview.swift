@@ -84,7 +84,7 @@ struct RecordingReview: View {
         .disabled(busy)
         .interactiveDismissDisabled(busy || dirty)
         .confirmationDialog("Discard unsaved changes?", isPresented: $confirmDiscard, titleVisibility: .visible) {
-            Button("Discard changes", role: .destructive) { dismiss() }
+            Button("Discard changes") { dismiss() }
             Button("Keep editing", role: .cancel) {}
         }
         .confirmationDialog("Undo this recording?", isPresented: $confirmUndo, titleVisibility: .visible) {

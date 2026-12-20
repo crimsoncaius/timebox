@@ -88,7 +88,7 @@ class SubtaskRenameTest {
         compose.onNodeWithText("Draft outline").assertIsDisplayed()
 
         compose.onNodeWithContentDescription("Close subtask editor").performClick()
-        compose.onNodeWithText("Discard").performClick()
+        compose.onNodeWithText("Discard edit").performClick()
         assertTrue(dismissed)
     }
 

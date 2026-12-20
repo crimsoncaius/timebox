@@ -246,7 +246,7 @@ struct BattlePlanView: View {
         .confirmationDialog("Move this Task to Trash?", isPresented: Binding(
             get: { trashCandidate != nil }, set: { if !$0 { trashCandidate = nil } }),
             titleVisibility: .visible, presenting: trashCandidate) { row in
-                Button("Move to Trash", role: .destructive) { trash(row) }
+                Button("Move to Trash") { trash(row) }
         } message: { row in
             Text(row["subtasks"].array.isEmpty
                  ? "You can restore “\(row["title"].string ?? "Task")” for 30 days."

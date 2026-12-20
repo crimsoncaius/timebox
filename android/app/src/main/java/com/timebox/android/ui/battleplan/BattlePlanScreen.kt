@@ -1,5 +1,8 @@
 package com.timebox.android.ui.battleplan
 
+import com.timebox.android.ui.components.TimeboxDialog
+import com.timebox.android.ui.components.DialogTone
+import com.timebox.android.ui.components.SheetPrimary
 import com.timebox.android.ui.components.CenteredEmptyState
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Checklist
@@ -69,7 +72,6 @@ import androidx.compose.material.icons.outlined.CalendarToday
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Repeat
 import androidx.compose.material.icons.outlined.Category
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -231,26 +233,24 @@ internal fun BattlePlanScreen(
             ProjectDeleteDialog(summary, projectActions.dismissDelete, projectActions.confirmDelete)
         }
         state.pendingTrashTask?.let { task ->
-            AlertDialog(
-                onDismissRequest = removalActions.dismissTrash,
-                title = { Text("Move ${task.title} to Trash?") },
-                text = {
-                    Text(
-                        if (task.subtasks.isEmpty()) "You can restore it for 30 days."
-                        else "This also moves every Subtask to Trash. You can restore it for 30 days.",
-                    )
-                },
-                confirmButton = { TextButton(onClick = removalActions.confirmTrash) { Text("Move to Trash") } },
-                dismissButton = { TextButton(onClick = removalActions.dismissTrash) { Text("Cancel") } },
+            TimeboxDialog(
+                title = "Move ${task.title} to Trash?",
+                body = if (task.subtasks.isEmpty()) "You can restore it for 30 days."
+                else "This also moves every Subtask to Trash. You can restore it for 30 days.",
+                onDismiss = removalActions.dismissTrash,
+                kicker = "Task",
+                tone = DialogTone.Neutral,
+                primary = SheetPrimary.Action("Move to Trash", removalActions.confirmTrash),
             )
         }
         state.permanentDeleteTask?.let { task ->
-            AlertDialog(
-                onDismissRequest = removalActions.dismissPermanentDelete,
-                title = { Text("Permanently delete ${task.title}?") },
-                text = { Text("This removes the task and its subtasks permanently. This cannot be undone.") },
-                confirmButton = { TextButton(onClick = removalActions.confirmPermanentDelete) { Text("Delete permanently") } },
-                dismissButton = { TextButton(onClick = removalActions.dismissPermanentDelete) { Text("Cancel") } },
+            TimeboxDialog(
+                title = "Permanently delete ${task.title}?",
+                body = "This removes the task and its subtasks permanently. This cannot be undone.",
+                onDismiss = removalActions.dismissPermanentDelete,
+                kicker = "Task",
+                tone = DialogTone.Destructive,
+                primary = SheetPrimary.Action("Delete permanently", removalActions.confirmPermanentDelete),
             )
         }
     }
@@ -1134,13 +1134,15 @@ private fun MobileKanbanCard(
     }
 
     if (blockDialog) {
-        AlertDialog(
-            onDismissRequest = { blockDialog = false },
-            title = { Text("Block ${task.title}") },
-            text = { OutlinedTextField(blockingReason, { blockingReason = it }, label = { Text("What is blocking this? (optional)") }, minLines = 2) },
-            confirmButton = { TextButton(onClick = { blockDialog = false; onSetBlocked(task, true, blockingReason) }) { Text("Mark blocked") } },
-            dismissButton = { TextButton(onClick = { blockDialog = false }) { Text("Cancel") } },
-        )
+        TimeboxDialog(
+            title = "Block ${task.title}",
+            body = null,
+            onDismiss = { blockDialog = false },
+            kicker = "Task",
+            primary = SheetPrimary.Action("Mark blocked") { blockDialog = false; onSetBlocked(task, true, blockingReason) },
+        ) {
+            OutlinedTextField(blockingReason, { blockingReason = it }, label = { Text("What is blocking this? (optional)") }, minLines = 2, modifier = Modifier.fillMaxWidth())
+        }
     }
 }
 
@@ -1474,18 +1476,14 @@ private fun ProjectDeleteDialog(
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
 ) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        icon = { Icon(Icons.Outlined.Delete, null) },
-        title = { Text("Delete ${summary.project.name}?") },
-        text = {
-            Text(
-                "This permanently deletes ${summary.taskCount} project task(s), including archived and trashed tasks, " +
-                    "and their subtasks. This cannot be undone."
-            )
-        },
-        confirmButton = { TextButton(onClick = onConfirm) { Text("Delete permanently") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    TimeboxDialog(
+        title = "Delete ${summary.project.name}?",
+        body = "This permanently deletes ${summary.taskCount} project task(s), including archived and trashed tasks, " +
+            "and their subtasks. This cannot be undone.",
+        onDismiss = onDismiss,
+        kicker = "Project",
+        tone = DialogTone.Destructive,
+        primary = SheetPrimary.Action("Delete permanently", onConfirm),
     )
 }
 
@@ -1608,40 +1606,36 @@ fun TaskDetailScreen(
         }
     }
     state.recoveryConflict?.let { conflict ->
-        AlertDialog(
-            onDismissRequest = {},
-            title = { Text("Recovered edits conflict with a newer Task") },
-            text = {
-                Text(
-                    "This Task changed from version ${conflict.baselineVersion} to ${conflict.currentVersion} while the editor was closed. " +
-                        "Use the latest Task, or restore your draft and review it before saving."
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = onRestoreRecoveredDraft,
-                    enabled = state.task?.status != TaskStatus.Completed,
-                ) { Text("Restore my draft") }
-            },
-            dismissButton = { TextButton(onClick = onUseLatestTask) { Text("Use latest task") } },
+        TimeboxDialog(
+            title = "Recovered edits conflict with a newer Task",
+            body = "This Task changed from version ${conflict.baselineVersion} to ${conflict.currentVersion} while the editor was closed. " +
+                "Use the latest Task, or restore your draft and review it before saving.",
+            onDismiss = {},
+            kicker = "Task",
+            dismissLabel = "Use latest task",
+            onCancel = onUseLatestTask,
+            primary = if (state.task?.status != TaskStatus.Completed) SheetPrimary.Action("Restore my draft", onRestoreRecoveredDraft)
+            else SheetPrimary.Disabled("Task is completed"),
         )
     }
     if (state.confirmTrash) {
-        AlertDialog(
-            onDismissRequest = onDismissTrash,
-            title = { Text("Move ${state.title} to Trash?") },
-            text = { Text(if (state.isSubtask) "The subtask can be restored from Trash while its parent remains active." else "This also moves every subtask to Trash. You can restore it for 30 days.") },
-            confirmButton = { TextButton(onClick = onConfirmTrash) { Text("Move to Trash") } },
-            dismissButton = { TextButton(onClick = onDismissTrash) { Text("Cancel") } },
+        TimeboxDialog(
+            title = "Move ${state.title} to Trash?",
+            body = if (state.isSubtask) "The subtask can be restored from Trash while its parent remains active." else "This also moves every subtask to Trash. You can restore it for 30 days.",
+            onDismiss = onDismissTrash,
+            kicker = if (state.isSubtask) "Subtask" else "Task",
+            tone = DialogTone.Neutral,
+            primary = SheetPrimary.Action("Move to Trash", onConfirmTrash),
         )
     }
     state.pendingSubtaskTrash?.let { task ->
-        AlertDialog(
-            onDismissRequest = onDismissSubtaskTrash,
-            title = { Text("Move ${task.title} to Trash?") },
-            text = { Text("The subtask can be restored while its parent remains active.") },
-            confirmButton = { TextButton(onClick = onConfirmSubtaskTrash) { Text("Move to Trash") } },
-            dismissButton = { TextButton(onClick = onDismissSubtaskTrash) { Text("Cancel") } },
+        TimeboxDialog(
+            title = "Move ${task.title} to Trash?",
+            body = "The subtask can be restored while its parent remains active.",
+            onDismiss = onDismissSubtaskTrash,
+            kicker = "Subtask",
+            tone = DialogTone.Neutral,
+            primary = SheetPrimary.Action("Move to Trash", onConfirmSubtaskTrash),
         )
     }
 }

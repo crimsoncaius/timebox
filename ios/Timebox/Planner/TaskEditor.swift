@@ -189,7 +189,7 @@ struct TaskEditor: View {
                 Button("Discard draft", role: .destructive) { discard = true }
             }
             .confirmationDialog("Discard this iPhone’s saved Task draft?", isPresented: $discard, titleVisibility: .visible) {
-                Button("Discard draft", role: .destructive, action: discardAndClose)
+                Button("Discard draft", action: discardAndClose)
             }
         } else if original == nil {
             editor
@@ -282,8 +282,11 @@ struct TaskEditor: View {
         .onChange(of: localDraft) { _, _ in if !finished { persistDraft() } }
         .disabled(saving)
         .interactiveDismissDisabled(dirty || saving || draftError != nil)
-        .confirmationDialog("Discard unsaved changes?", isPresented: $discard, titleVisibility: .visible) {
-            Button("Discard changes", role: .destructive, action: discardAndClose)
+        .confirmationDialog(original == nil ? "Discard new task?" : "Discard unsaved changes?", isPresented: $discard, titleVisibility: .visible) {
+            Button(original == nil ? "Discard task" : "Discard changes", action: discardAndClose)
+            Button("Keep editing", role: .cancel) {}
+        } message: {
+            Text(original == nil ? "This task has not been created." : "Other saved changes are kept.")
         }
         .alert("Edit Subtask", isPresented: Binding(get: { editingChild != nil }, set: { if !$0 { editingChild = nil } }),
                presenting: editingChild) { child in
@@ -811,7 +814,7 @@ private struct DraftSubtaskSheet: View {
         .presentationDragIndicator(.visible)
         .interactiveDismissDisabled(changed)
         .confirmationDialog("Discard this subtask draft?", isPresented: $discard, titleVisibility: .visible) {
-            Button("Discard", role: .destructive) { dismiss() }
+            Button("Discard subtask") { dismiss() }
             Button("Keep editing", role: .cancel) {}
         }
     }
