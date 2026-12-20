@@ -1,0 +1,783 @@
+<!doctype html>
+<!-- Throwaway Android Day mock. Compare a block, a time strip and timeline focus via ?variant=A|B|C. -->
+<html lang="en">
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Day · Ambient presentation prototype</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      font: 14px/1.4 var(--font-sans, system-ui);
+      color: var(--foreground, #262623);
+    }
+    button,
+    select {
+      font: inherit;
+      color: inherit;
+      cursor: pointer;
+    }
+    button {
+      background: none;
+      border: 0;
+      padding: 0;
+    }
+    main {
+      max-width: 710px;
+      margin: auto;
+      display: grid;
+      grid-template-columns: minmax(320px, 380px) minmax(215px, 1fr);
+      gap: 24px;
+      align-items: center;
+    }
+    #day {
+      background: #11110f;
+      color: #f5f3ee;
+      border-radius: 28px;
+      overflow: hidden;
+      position: relative;
+      min-height: 620px;
+      isolation: isolate;
+      --plan: #a2c8ff;
+      --teal: #82d9c8;
+    }
+    header {
+      padding: 22px 18px 14px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    h1,
+    h2,
+    p {
+      margin: 0;
+    }
+    h1 {
+      font-weight: 350;
+      font-size: 27px;
+      letter-spacing: -1px;
+    }
+    #day small {
+      color: #afada7;
+      font-size: 12px;
+    }
+    .pill {
+      color: var(--plan);
+      border: 1px solid #354861;
+      border-radius: 24px;
+      padding: 6px 13px;
+      font-size: 12px;
+    }
+    #lanes {
+      display: grid;
+      grid-template-columns: 48px 1fr 1fr;
+      text-align: center;
+      font-size: 10px;
+      font-weight: 650;
+      letter-spacing: 1px;
+      padding: 11px 0;
+      color: var(--plan);
+      background: #1a1a18;
+    }
+    #lanes span + span {
+      color: var(--teal);
+    }
+    #grid {
+      position: relative;
+      margin-left: 48px;
+      height: 483px;
+      background:
+        linear-gradient(90deg, transparent 49.8%, #353532 50%, transparent 50.3%),
+        repeating-linear-gradient(#2c2c29 0 1px, transparent 1px 62px);
+      border-left: 1px solid #343431;
+    }
+    .hour {
+      position: absolute;
+      left: -46px;
+      width: 40px;
+      text-align: right;
+      font-size: 10px;
+      color: #a19f98;
+    }
+    .event,
+    .block {
+      background: #1a2b42;
+      border: 1px solid #395a83;
+      color: #d4e6ff;
+      border-radius: 10px;
+      text-align: left;
+    }
+    .actual {
+      background: #153532;
+      border-color: #31655f;
+      color: #b2efe3;
+    }
+    .event {
+      position: absolute;
+      padding: 4px 8px;
+      font-size: 12px;
+      width: 48%;
+      overflow: hidden;
+    }
+    .event span {
+      display: block;
+      font-size: 10px;
+      opacity: 0.85;
+    }
+    .focus {
+      outline: 2px solid #fff;
+      outline-offset: 2px;
+      box-shadow: 0 0 0 6px #90bafa2b;
+    }
+    .dim {
+      opacity: 0.32;
+    }
+    #sheet {
+      position: absolute;
+      bottom: 10px;
+      left: 10px;
+      right: 10px;
+      background: #292825;
+      border: 1px solid #44423d;
+      box-shadow: 0 10px 38px #0009;
+      border-radius: 23px;
+      padding: 15px;
+    }
+    .line {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    #sheet .question {
+      font-size: 12px;
+      color: #cac7bf;
+    }
+    #close {
+      font-size: 22px;
+      color: #cbc8c1;
+      line-height: 1;
+      width: 26px;
+      height: 26px;
+    }
+    h2 {
+      font-size: 19px;
+      letter-spacing: -0.4px;
+      font-weight: 550;
+      margin: 10px 0;
+    }
+    .block {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 11px;
+      margin: 5px 0;
+    }
+    .block strong {
+      font-weight: 580;
+      flex: 1;
+    }
+    .block em {
+      font-size: 11px;
+      font-style: normal;
+      opacity: 0.85;
+    }
+    .block b {
+      font-weight: 400;
+      font-size: 12px;
+    }
+    #sheet footer {
+      margin-top: 12px;
+      font-size: 11px;
+      color: #bebbb4;
+    }
+    #sheet footer button {
+      color: var(--plan);
+      font-size: 12px;
+      padding: 4px;
+    }
+    .strip {
+      position: relative;
+      margin: 15px 0 4px;
+      height: 22px;
+      background: repeating-linear-gradient(90deg, #51504a 0 1px, #373632 1px 20%);
+      border-radius: 6px;
+      overflow: hidden;
+    }
+    .strip button {
+      height: 22px;
+      position: absolute;
+      background: #9ac5ff;
+      border-radius: 5px;
+    }
+    .strip button.actual {
+      background: #79d4c1;
+    }
+    .ticks {
+      display: flex;
+      justify-content: space-between;
+      color: #bdb9b1;
+      font-size: 10px;
+    }
+    .row {
+      display: flex;
+      justify-content: space-between;
+      border-bottom: 1px solid #ffffff17;
+      padding: 9px 0;
+      width: 100%;
+      font-size: 13px;
+    }
+    #sheet p {
+      font-size: 14px;
+      margin-top: 10px;
+    }
+    #reopen {
+      display: none;
+      position: absolute;
+      right: 16px;
+      bottom: 18px;
+      padding: 12px 18px;
+      border-radius: 32px;
+      background: #272723;
+      border: 1px solid #484842;
+    }
+    aside {
+      padding: 10px 0;
+    }
+    aside h2 {
+      font-size: 22px;
+      margin: 6px 0 16px;
+    }
+    aside small,
+    dt {
+      font-size: 11px;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      font-weight: 650;
+      opacity: 0.69;
+    }
+    select {
+      width: 100%;
+      border: 1px solid var(--border, #ccc);
+      border-radius: 10px;
+      padding: 10px 6px;
+      background: var(--card, #fff);
+      margin: 6px 0 15px;
+    }
+    #why {
+      min-height: 74px;
+      font-size: 14px;
+    }
+    dl {
+      margin: 20px 0;
+      display: grid;
+      grid-template-columns: auto 1fr;
+      gap: 10px 12px;
+      align-items: baseline;
+    }
+    dd {
+      margin: 0;
+      font-size: 13px;
+    }
+    nav {
+      display: flex;
+      align-items: center;
+      background: #232321;
+      color: white;
+      border: 1px solid #555;
+      border-radius: 40px;
+      box-shadow: 0 5px 16px #0002;
+      justify-content: space-between;
+      width: 100%;
+      max-width: 310px;
+      margin: 15px auto 0;
+    }
+    nav button {
+      width: 44px;
+      height: 44px;
+      font-size: 20px;
+    }
+    nav strong {
+      font-size: 13px;
+      font-weight: 550;
+    }
+    @media (max-width: 600px) {
+      main {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      #day,
+      aside {
+        width: 100%;
+        max-width: 380px;
+      }
+      aside {
+        display: contents;
+      }
+      aside h2,
+      aside > small,
+      aside label {
+        display: none;
+      }
+      select {
+        order: -1;
+        margin: 0;
+        max-width: 380px;
+      }
+      nav {
+        margin: 0;
+        order: 1;
+      }
+      #why,
+      dl {
+        order: 2;
+        min-height: 0;
+        max-width: 380px;
+        margin: 4px 0;
+      }
+      #day {
+        min-height: 580px;
+      }
+      #grid {
+        height: 448px;
+      }
+    }
+    /* Keep the Day frame still while the answer becomes a timeline block. */
+    #date {
+      display: inline-block;
+    }
+    .changing-day #date {
+      view-transition-name: day-date;
+    }
+    .changing-day #grid {
+      view-transition-name: day-grid;
+    }
+    .changing-day #sheet {
+      view-transition-name: answer-sheet;
+    }
+    .changing-day #reopen {
+      view-transition-name: return-button;
+    }
+    .changing-day .block,
+    .changing-day .event.focus {
+      view-transition-name: selected-block;
+    }
+    .event strong {
+      display: block;
+      width: fit-content;
+      font-weight: 500;
+    }
+    .event span {
+      width: fit-content;
+    }
+    .changing-day .block strong {
+      flex: none;
+      margin-right: auto;
+    }
+    .changing-day .block strong,
+    .changing-day .event.focus strong {
+      view-transition-name: block-title;
+    }
+    .changing-day .block b,
+    .changing-day .event.focus span {
+      view-transition-name: block-time;
+    }
+    ::view-transition-old(root) {
+      display: none;
+    }
+    ::view-transition-new(root) {
+      animation: none;
+    }
+    ::view-transition-group(selected-block),
+    ::view-transition-group(block-title),
+    ::view-transition-group(block-time) {
+      z-index: 2;
+      animation-duration: 410ms;
+      animation-timing-function: cubic-bezier(0.22, 0.8, 0.22, 1);
+    }
+    ::view-transition-group(block-title),
+    ::view-transition-group(block-time) {
+      z-index: 3;
+    }
+    @keyframes fade-time {
+      to {
+        opacity: 0;
+      }
+    }
+    ::view-transition-old(block-time) {
+      animation: fade-time 65ms both;
+    }
+    ::view-transition-new(block-time) {
+      animation: fade-time 110ms 245ms reverse both;
+    }
+    ::view-transition-old(selected-block),
+    ::view-transition-new(selected-block) {
+      height: 100%;
+      width: 100%;
+      animation-duration: 210ms;
+    }
+    ::view-transition-group(answer-sheet) {
+      z-index: 1;
+    }
+    ::view-transition-old(answer-sheet),
+    ::view-transition-old(return-button) {
+      animation: lower 160ms ease-in both;
+    }
+    ::view-transition-new(answer-sheet),
+    ::view-transition-new(return-button) {
+      animation: lower 210ms 165ms ease-out reverse both;
+    }
+    @keyframes lower {
+      to {
+        opacity: 0;
+        transform: translateY(22px);
+      }
+    }
+    ::view-transition-old(day-grid),
+    ::view-transition-old(day-date) {
+      animation: slide-day 185ms ease-in both;
+    }
+    ::view-transition-new(day-grid),
+    ::view-transition-new(day-date) {
+      animation: slide-day 240ms 75ms ease-out reverse both;
+      --shift: 22px;
+    }
+    .returning::view-transition-old(day-grid),
+    .returning::view-transition-old(day-date) {
+      --shift: 22px;
+    }
+    .returning::view-transition-new(day-grid),
+    .returning::view-transition-new(day-date) {
+      --shift: -22px;
+    }
+    @keyframes slide-day {
+      to {
+        opacity: 0;
+        transform: translateX(var(--shift, -22px));
+      }
+    }
+  </style>
+  <main>
+    <section id="day">
+      <header>
+        <div>
+          <h1>Day</h1>
+          <small id="date">Saturday · 12 December</small>
+        </div>
+        <span class="pill">＋ Plan</span>
+      </header>
+      <div id="lanes"><i></i><span>PLANNED</span><span>ACTUAL</span></div>
+      <div id="grid"></div>
+      <article id="sheet"></article>
+      <button id="reopen">View answer</button>
+    </section>
+    <aside>
+      <small>Android · Day prototype</small>
+      <h2>How should Day answer?</h2>
+      <label for="cases">Request</label
+      ><select id="cases" aria-label="Scenario"></select>
+      <p id="why"></p>
+      <dl id="state"></dl>
+      <nav aria-label="Layout">
+        <button id="prev" aria-label="Previous layout">←</button><strong id="variant"></strong
+        ><button id="next" aria-label="Next layout">→</button>
+      </nav>
+    </aside>
+  </main>
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const variants = ["A · Block list", "B · Time strip", "C · Timeline focus"];
+    const explanations = [
+      "Tap a block to locate it in Day. The answer stays readable even when the time is off screen.",
+      "Scan gaps and durations across the morning. Tap a segment or row to locate it.",
+      "Read the answer directly on the timeline. A short caption leaves more of the page visible.",
+    ];
+    const writing = ["Writing", 540, 600],
+      walk = ["Walk", 630, 660],
+      reading = ["Reading", 480, 510, true];
+    const mixed = [writing, walk, reading];
+    const samples = [
+      ["Morning · one block", "What is planned this morning?", [writing], "planned", "This morning", ""],
+      ["Today · two blocks", "Show today's planned blocks.", mixed, "planned", "Today’s plan", ""],
+      ["Recorded time", "Show my recorded blocks today.", mixed, "actual", "Recorded today", ""],
+      ["Plan and actual", "Show planned and actual blocks together today.", mixed, "both", "Today", ""],
+      [
+        "Time by task type",
+        "Show a breakdown of recorded time by task type today.",
+        mixed,
+        "breakdown",
+        "Recorded today",
+        "",
+      ],
+      ["Morning · empty", "What is planned this morning?", [], "text", "", "Your morning is free."],
+      [
+        "Morning · afternoon also booked",
+        "What is planned this morning?",
+        [writing, ["Walk", 900, 930]],
+        "text",
+        "",
+        "Writing is planned from 9 to 10 am.",
+      ],
+      ["Just the number", "How many minutes did I read today? Just the number.", mixed, "text", "", "30"],
+      [
+        "No card requested",
+        "Summarize today's plan in one sentence without a card.",
+        [writing],
+        "text",
+        "",
+        "Writing is planned from 9 to 10 am.",
+      ],
+      [
+        "Another day · Monday",
+        "When is my design review?",
+        [["Design review", 600, 660]],
+        "planned",
+        "Monday · 14 December",
+        "",
+        [writing, reading],
+      ],
+    ];
+    const query = new URLSearchParams(location.search);
+    let v = Math.max(
+        0,
+        variants.findIndex((x) => x[0] === query.get("variant")),
+      ),
+      picked = -1;
+    $("cases").innerHTML = samples.map((s, i) => '<option value="' + i + '">' + s[0] + "</option>").join("");
+    $("cases").value =
+      query.has("case") && samples[Number(query.get("case"))]
+        ? Number(query.get("case"))
+        : samples.length - 1;
+    const time = (m) => Math.floor(m / 60) + ":" + String(m % 60).padStart(2, "0");
+    const duration = (m) => (m >= 60 ? Math.floor(m / 60) + "h " : "") + (m % 60 ? (m % 60) + "m" : "");
+    const range = (b) => time(b[1]) + "–" + time(b[2]);
+    const lane = (b) => (b[3] ? "actual" : "planned");
+    function render() {
+      const [label, question, all, view, title, answer, origin] = samples[$("cases").value];
+      const away = origin && picked < 0;
+      $("date").textContent = origin && !away ? title : "Saturday · 12 December";
+      $("reopen").textContent = origin && !away ? "← Back to Saturday" : "View answer";
+      const rows = all.filter((b) => view === "both" || lane(b) === view || (view === "breakdown" && b[3]));
+      const blocks = rows.length && view !== "breakdown";
+      const total = (rs) => duration(rs.reduce((n, b) => n + b[2] - b[1], 0));
+      const summary =
+        view === "both"
+          ? total(rows.filter((b) => !b[3])) + " planned · " + total(rows.filter((b) => b[3])) + " actual"
+          : total(rows);
+      const index = (b) => all.indexOf(b);
+      const scale = innerWidth < 601 ? 48 : 55;
+      const highlight = (b) => (picked >= 0 ? index(b) === picked : v === 2 && blocks && rows.includes(b));
+      const focus = picked >= 0 || (!away && v === 2 && blocks);
+      $("grid").style.backgroundSize = "100% 100%,100% " + scale + "px";
+      $("grid").innerHTML =
+        Array.from(
+          { length: 9 },
+          (_, i) =>
+            '<div class="hour" style="top:' +
+            (i * scale + 2) +
+            'px">' +
+            (i + 7 > 12 ? i - 5 : i + 7) +
+            (i < 5 ? " AM" : " PM") +
+            "</div>",
+        ).join("") +
+        (away ? origin : all)
+          .map(
+            (b, i) =>
+              (away ? '<button disabled data-origin="' : '<button data-row="') +
+              i +
+              '" class="event ' +
+              lane(b) +
+              (highlight(b) ? " focus" : focus ? " dim" : "") +
+              '" style="top:' +
+              (((b[1] - 420) * scale) / 60 + 1) +
+              "px;left:" +
+              (b[3] ? 51 : 1) +
+              "%;height:" +
+              (((b[2] - b[1]) * scale) / 60 - 2) +
+              'px"><strong>' +
+              b[0] +
+              "</strong>" +
+              (b[2] - b[1] > 40 ? "<span>" + range(b) + "</span>" : "") +
+              "</button>",
+          )
+          .join("");
+      let content = "";
+      if (blocks) {
+        const heading =
+          '<div class="line"><h2>' +
+          title +
+          "</h2>" +
+          (rows.length > 1 || v === 1 ? "<small>" + summary + "</small>" : "") +
+          "</div>";
+        if (v === 0)
+          content =
+            heading +
+            rows
+              .map(
+                (b) =>
+                  '<button data-row="' +
+                  index(b) +
+                  '" class="block ' +
+                  lane(b) +
+                  '"><b>' +
+                  range(b) +
+                  "</b><strong>" +
+                  b[0] +
+                  "</strong><em>" +
+                  (view === "both" ? lane(b) : duration(b[2] - b[1])) +
+                  "</em>›</button>",
+              )
+              .join("");
+        if (v === 1)
+          content =
+            heading +
+            '<div class="strip">' +
+            rows
+              .map(
+                (b) =>
+                  '<button data-row="' +
+                  index(b) +
+                  '" class="' +
+                  lane(b) +
+                  '" aria-label="' +
+                  b[0] +
+                  '" style="left:' +
+                  (b[1] - 420) / 3 +
+                  "%;width:" +
+                  (b[2] - b[1]) / 3 +
+                  '%"></button>',
+              )
+              .join("") +
+            '</div><div class="ticks"><span>7 am</span><span>8</span><span>9</span><span>10</span><span>11</span><span>Noon</span></div>' +
+            rows
+              .map(
+                (b) =>
+                  '<button class="row" data-row="' +
+                  index(b) +
+                  '">' +
+                  b[0] +
+                  (view === "both" ? " · " + lane(b) : "") +
+                  "<span>" +
+                  range(b) +
+                  " ›</span></button>",
+              )
+              .join("");
+        if (v === 2 && origin)
+          content =
+            "<h2>" +
+            title +
+            '</h2><button class="row" data-row="0">' +
+            rows[0][0] +
+            " · " +
+            range(rows[0]) +
+            "<span>Go to day →</span></button>";
+        else if (v === 2)
+          content =
+            "<h2>" +
+            summary +
+            (view === "both" ? "" : " · " + title.toLowerCase()) +
+            "</h2><p>" +
+            rows.map((b) => b[0] + " " + range(b)).join(" · ") +
+            "</p>";
+      } else if (view === "breakdown")
+        content = '<h2>30m recorded</h2><div class="row">Reading <span>30m · 100%</span></div>';
+      $("sheet").innerHTML =
+        '<div class="line question">' +
+        question +
+        '<button id="close" aria-label="Dismiss">×</button></div>' +
+        content +
+        (answer ? "<p>" + answer + "</p>" : "") +
+        '<footer class="line"><span>Show steps (1)</span><button id="details">Details</button></footer>';
+      $("close").onclick = () => {
+        $("sheet").hidden = true;
+        $("reopen").style.display = "block";
+      };
+      $("details").onclick = () => {
+        const el = $("sheet").querySelector("footer span");
+        el.textContent =
+          el.textContent === "Show steps (1)"
+            ? origin
+              ? "Read Monday’s plan"
+              : "Read today’s saved blocks"
+            : "Show steps (1)";
+      };
+      document.querySelectorAll("[data-row]").forEach(
+        (el) =>
+          (el.onclick = () => {
+            if (origin && picked >= 0) return;
+            const select = () => {
+              picked = picked === +el.dataset.row ? -1 : +el.dataset.row;
+              render();
+              if (picked >= 0) {
+                $("sheet").hidden = true;
+                $("reopen").style.display = "block";
+                $("reopen").focus({ preventScroll: true });
+              }
+            };
+            if (origin && v === 0) changeDay(false, select);
+            else select();
+          }),
+      );
+      $("variant").textContent = variants[v];
+      $("why").textContent = origin
+        ? away
+          ? "Tap Design review to open Monday and highlight the block. Saturday stays in view until you tap."
+          : "Back to Saturday returns to the original day and answer."
+        : blocks
+          ? explanations[v]
+          : view === "breakdown"
+            ? "A grouped total uses a breakdown in all layouts."
+            : label.includes("afternoon")
+              ? "The full-day card includes a 3 pm walk. Use text until the card can be limited to the morning."
+              : "Use plain text when the user asks for it, wants a single number, or has no blocks to show.";
+      $("state").innerHTML =
+        "<dt>Agent</dt><dd>Day · scripted</dd><dt>Result</dt><dd>" +
+        (blocks ? view + " blocks" : view) +
+        "</dd><dt>Focus</dt><dd>" +
+        (picked >= 0 ? all[picked][0] : focus ? "Matching blocks" : "None") +
+        "</dd>";
+    }
+    function changeDay(back, update) {
+      if (!document.startViewTransition || matchMedia("(prefers-reduced-motion: reduce)").matches) {
+        update();
+        return;
+      }
+      const root = document.documentElement;
+      if (root.classList.contains("changing-day")) return;
+      root.classList.add("changing-day");
+      root.classList.toggle("returning", back);
+      const transition = document.startViewTransition(update);
+      transition.finished.finally(() => root.classList.remove("changing-day", "returning"));
+    }
+    function switchTo(n) {
+      v = (n + 3) % 3;
+      picked = -1;
+      $("sheet").hidden = false;
+      $("reopen").style.display = "none";
+      render();
+      try {
+        history.replaceState(null, "", "?variant=" + variants[v][0] + "&case=" + $("cases").value);
+      } catch {}
+    }
+    $("prev").onclick = () => switchTo(v - 1);
+    $("next").onclick = () => switchTo(v + 1);
+    $("cases").onchange = () => switchTo(v);
+    $("reopen").onclick = () => {
+      if (v === 0 && picked >= 0 && samples[$("cases").value][6]) {
+        changeDay(true, () => {
+          switchTo(v);
+          $("sheet").querySelector(".block").focus({ preventScroll: true });
+        });
+      } else switchTo(v);
+    };
+    window.onresize = render;
+    document.onkeydown = (e) => {
+      if (e.target.matches("input,textarea,select,[contenteditable]")) return;
+      if (["ArrowLeft", "ArrowRight"].includes(e.key)) switchTo(v + (e.key === "ArrowLeft" ? -1 : 1));
+    };
+    render();
+  </script>
+</html>
