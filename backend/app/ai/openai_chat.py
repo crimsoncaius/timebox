@@ -1,3 +1,4 @@
+"""Streaming Chat Completions adapter for a direct OpenAI key."""
 import json
 
 import httpx

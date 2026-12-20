@@ -5,8 +5,7 @@ from uuid import uuid4
 
 from fastapi import WebSocket
 
-from app.core.config import get_settings
-from app.services.chatgpt_plan import PlanError
+from app.ai.chatgpt_plan import PlanError
 
 
 class DeviceInference:
@@ -14,10 +13,6 @@ class DeviceInference:
         self.socket = socket
         self.model = model
         self.lock = asyncio.Lock()
-        # Replace only the chat provider. Keep routing, policy and retries shared.
-        self.settings = get_settings().model_copy(update=dict(
-            local_chatgpt=True, openai_api_key=None, openrouter_api_key=None,
-        ))
 
     async def events(self, payload):
         async with self.lock:
@@ -52,9 +47,6 @@ class DeviceInference:
                     raise PlanError("The phone could not complete the ChatGPT request.")
 
 
+# Set for one phone turn. app.ai.providers replaces only the conversational
+# providers while it is set; routing, policy and retries stay shared.
 device: ContextVar[DeviceInference | None] = ContextVar("device_inference", default=None)
-
-
-def assistant_settings():
-    current = device.get()
-    return current.settings if current else get_settings()

@@ -5,11 +5,12 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.ai import decisions
 from app.core.config import get_settings
 from app.db.session import get_engine
 from app.models.assistant import AssistantAmbientTurn
 from app.models.battle_plan import Task
-from app.services import assistant_agent, assistant_ambient, assistant_commands, assistant_storage
+from app.services import assistant_agent, assistant_ambient, assistant_storage
 from app.services.assistant_specialists import PAGES, SPECIALISTS
 from tests.test_ambient_conversations import ambient, submit
 from tests.test_ambient_runtime import reply
@@ -161,7 +162,7 @@ def test_router_gets_bounded_prior_rows_not_current_screen_contents(client, monk
     previous = {"page": "goals", "rows": [{"id": str(index), "label": "a" * 120} for index in range(30)]}
     current = {"page": "trends", "date": "2026-10-01", "end_date": "2026-10-31", "rows": [{"id": "9", "label": "Private"}]}
 
-    async def route(url, key, payload, timeout):
+    async def route(payload, timeout):
         state = payload["state"]
         assert state["origin"] == {"page": "trends", "date": "2026-10-01", "end_date": "2026-10-31"}
         if "stay" in payload["questions"]:
@@ -172,7 +173,7 @@ def test_router_gets_bounded_prior_rows_not_current_screen_contents(client, monk
         return {"answers": {q: {"type": "choice", "confidence": 1, "choice": choices[q]} for q in payload["questions"]}}
 
     monkeypatch.setattr(get_settings(), "subq_api_key", "test")
-    monkeypatch.setattr(assistant_commands, "_request", route)
+    monkeypatch.setattr(decisions, "send", route)
     monkeypatch.setattr(assistant_agent, "create_models", lambda: [
         scripted(tool_call("propose_task_changes", CREATE), reply("Confirm below."))])
     monkeypatch.setattr(assistant_storage, "previous_screen", lambda key: (previous, None, None))

@@ -16,6 +16,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 from starlette.requests import HTTPConnection
 
+from app.ai import providers
 from app.api.activity_gate import guard_legacy_actual_writes
 from app.api.routes import (
     activity,
@@ -184,7 +185,7 @@ def isolated_database() -> bool:
 def create_app(*, review: bool = False) -> FastAPI:
     logging.getLogger("httpx").setLevel(logging.WARNING)
     settings = get_settings()
-    if settings.local_chatgpt:
+    if providers.local_chatgpt_plan():
         raise RuntimeError("LOCAL_CHATGPT is only available on the local single-user server")
     if not settings.supabase_url or not settings.supabase_publishable_key:
         raise RuntimeError("Supabase authentication is required")

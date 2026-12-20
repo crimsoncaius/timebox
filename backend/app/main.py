@@ -11,6 +11,7 @@ from sqlalchemy import inspect
 from sqlalchemy.orm import Session
 
 import app.models  # noqa: F401 — register models on Base before create_all
+from app.ai import providers
 from app.api.activity_gate import guard_legacy_actual_writes
 from app.api.deps import require_api_key
 from app.api.routes import (
@@ -98,15 +99,14 @@ app.include_router(actual_blocks.planned_router, dependencies=_protected)
 app.include_router(activity.router, dependencies=_protected)
 # Assistant lifecycle/confirmation routes admit their own short transactions.
 # Never hold admission/database dependencies over SSE (Stop must run concurrently).
-if _settings.local_chatgpt:
+if providers.local_chatgpt_plan():
     from urllib.parse import urlsplit
 
     from fastapi import Request
 
     from app.api.routes import chatgpt
 
-    if _settings.openai_api_key or _settings.openrouter_api_key:
-        raise RuntimeError("Unset OPENAI_API_KEY and OPENROUTER_API_KEY for LOCAL_CHATGPT")
+    providers.check_configuration()
     local_hosts = {"127.0.0.1", "localhost", "::1"}
 
     # Android emulator maps this host alias to the computer’s loopback interface.

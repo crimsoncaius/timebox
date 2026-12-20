@@ -8,9 +8,10 @@ from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, ToolMessage
 from langchain_core.outputs import ChatGenerationChunk
 
+from app.ai import chat
 from app.api.routes import assistant
 from app.core.config import get_settings
-from app.services import assistant_agent, assistant_model, assistant_reads
+from app.services import assistant_agent, assistant_reads
 from app.services.assistant_agent import build_agent, call_model, translate_events
 from app.services.assistant_proposal_guard import TASKS, TRACKING, MissingProposalError, check
 from app.services.assistant_sessions import conversations
@@ -317,19 +318,19 @@ class Status(Exception):
 def no_sleep(monkeypatch):
     async def instant(seconds):
         return None
-    monkeypatch.setattr(assistant_model.asyncio, "sleep", instant)
+    monkeypatch.setattr(chat.asyncio, "sleep", instant)
 
 
 def test_model_ids_and_limits_come_from_settings(monkeypatch):
     monkeypatch.setattr(get_settings(), "assistant_chat_model", "primary/a")
     monkeypatch.setattr(get_settings(), "assistant_chat_fallback_models", " fallback/b, primary/a ,,fallback/c")
-    assert assistant_model.chat_model_ids() == ["primary/a", "fallback/b", "fallback/c"]
+    assert chat.chat_model_ids() == ["primary/a", "fallback/b", "fallback/c"]
     models = assistant_agent.create_models()
-    assert [assistant_model.model_name(m) for m in models] == ["primary/a", "fallback/b", "fallback/c"]
+    assert [chat.model_name(m) for m in models] == ["primary/a", "fallback/b", "fallback/c"]
     assert all(m.client.sdk_configuration.retry_config is None for m in models)
 
 
-@pytest.mark.parametrize("failure", [Status(503), Status(429), TimeoutError(), assistant_model.EmptyModelResponse()])
+@pytest.mark.parametrize("failure", [Status(503), Status(429), TimeoutError(), chat.EmptyModelResponse()])
 def test_transient_failure_before_output_retries_then_falls_back(no_sleep, monkeypatch, failure):
     monkeypatch.setattr(get_settings(), "assistant_model_retries", 1)
     primary = model(failure, failure)

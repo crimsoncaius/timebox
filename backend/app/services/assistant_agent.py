@@ -14,6 +14,14 @@ from langgraph.graph import END, START, MessagesState, StateGraph
 from openinference.instrumentation.langchain import get_current_span as get_langchain_span
 from opentelemetry import trace
 
+from app.ai.chat import (
+    EmptyModelResponse,
+    call_with_fallback,
+    chat_model_ids,
+    create_chat_model,
+    model_name,
+)
+from app.core.config import get_settings
 from app.services import (
     assistant_change_tools,
     assistant_changes,
@@ -36,20 +44,12 @@ from app.services.assistant_limits import (
     MAX_READ_ROUNDS,
     TASK_READ_TIMEOUT,
 )
-from app.services.assistant_model import (
-    EmptyModelResponse,
-    call_with_fallback,
-    chat_model_ids,
-    create_chat_model,
-    model_name,
-)
 from app.services.assistant_plan import ReadActivityArgs, read_activity, read_today_plan
 from app.services.assistant_presentation import PresentationParser, snapshot, wants_card
 from app.services.assistant_reads import ReadOrder, run_round
 from app.services.assistant_task_intents import ProposeTaskChangesArgs
 from app.services.assistant_tasks import ReadTaskChoicesArgs, ReadTasksArgs, read_tasks
 from app.services.assistant_tracking import arguments_schema, model_result, propose
-from app.services.device_inference import assistant_settings as get_settings
 
 task_read_context = ContextVar("task_read_context", default=None)
 

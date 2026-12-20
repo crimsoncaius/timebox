@@ -171,7 +171,7 @@ def test_local_only():
     "message,action", [("Take me to habits page", "navigate"), ("Show me yesterday's habits", "yesterday")]
 )
 def test_navigation_uses_all_decisions_without_a_chat_call(monkeypatch, message, action):
-    async def request(url, key, payload, timeout):
+    async def request(payload, timeout):
         questions = payload["questions"]
         if "destination" in questions:
             assert "day" not in questions["destination"]["criteria"]
@@ -183,7 +183,7 @@ def test_navigation_uses_all_decisions_without_a_chat_call(monkeypatch, message,
     monkeypatch.setattr(get_settings(), "subq_api_key", "fake")
     monkeypatch.setattr(get_settings(), "openai_api_key", None)
     monkeypatch.setattr(get_settings(), "openrouter_api_key", None)
-    monkeypatch.setattr("app.services.assistant_commands._request", request)
+    monkeypatch.setattr("app.ai.decisions.send", request)
     trace = run(Experiment(message=message, screen=DAY, router_usd=0.001))
     rows = trace["rows"]
     assert [r["kind"] for r in rows] == ["setup", "router", "router", "event"]

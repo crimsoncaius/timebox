@@ -8,12 +8,11 @@ from datetime import date, datetime, timedelta
 from typing import Literal
 from zoneinfo import ZoneInfo
 
-import httpx
 from pydantic import BaseModel, ConfigDict, StrictInt
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
-from app.core.config import SUBQ_CHOICE_MODEL, SUBQ_CHOICE_URL, get_settings
+from app.ai import decisions, providers, structured
 from app.core.time import as_utc
 from app.db.activity_admission import admission
 from app.db.session import get_engine
@@ -25,7 +24,6 @@ from app.services import assistant_domain_proposals as domain
 from app.services.assistant_changes import transaction
 from app.services.assistant_db import assistant_session
 from app.services.assistant_limits import MAX_HABIT_CHANGES, TASK_ADMISSION_SECONDS
-from app.services.assistant_openai import URL
 from app.services.recurrence import habits
 
 log = logging.getLogger(__name__)
@@ -251,51 +249,28 @@ def _options(context):
     return options
 
 
-async def _request(url, key, payload, timeout):
-    async with asyncio.timeout(timeout), httpx.AsyncClient(timeout=timeout) as client:
-        response = await client.post(url, headers={"Authorization": f"Bearer {key}"}, json=payload)
-        return response.raise_for_status().json()
-
-
-async def _snap(key, context):
+async def _snap(context):
     options = _options(context)
+    criteria = {code: label for code, (label, _) in options.items()}
     try:
-        data = await _request(SUBQ_CHOICE_URL, key, {
-            "model": SUBQ_CHOICE_MODEL, "state": context,
-            "questions": {"action": {
-                "type": "choice", "instructions": INSTRUCTIONS,
-                "criteria": {code: label for code, (label, _) in options.items()},
-            }},
-        }, 3)
-        answer = data["answers"]["action"]
-        confidence = answer["confidence"]
-        if (answer["type"] == "choice" and type(confidence) in (float, int)
-                and 0.8 <= confidence <= 1):
-            return options[answer["choice"]][1]
-    except (TimeoutError, httpx.HTTPError, ValueError, KeyError, TypeError):
+        answer = (await decisions.choose(context, {"action": (INSTRUCTIONS, criteria)}, timeout=3, stage="command"))["action"]
+        if answer and answer.confidence >= 0.8:
+            return options[answer.choice][1]
+    except providers.ProviderUnavailable:
         log.info("SubQ command decision unavailable")
     return FALLBACK
 
 
-async def _terra(key, context, history):
+async def _terra(context, history):
     context = {**context, "history": [
         {"role": m["role"], "content": m["content"][:1500]}
         for m in history[-8:]
         if m.get("role") in {"user", "assistant"} and isinstance(m.get("content"), str)
     ]}
     try:
-        data = await _request(URL, key, {
-            "model": get_settings().openai_assistant_model, "reasoning_effort": "none", "max_completion_tokens": 1200,
-            "messages": [
-                {"role": "system", "content": INSTRUCTIONS},
-                {"role": "user", "content": json.dumps(context, ensure_ascii=False)},
-            ],
-            "response_format": {"type": "json_schema", "json_schema": {
-                "name": "command", "strict": True, "schema": Decision.model_json_schema(),
-            }},
-        }, 12)
-        return Decision.model_validate_json(data["choices"][0]["message"]["content"])
-    except (TimeoutError, httpx.HTTPError, ValueError, KeyError, IndexError, TypeError):
+        return await structured.complete_json(Decision, INSTRUCTIONS, json.dumps(context, ensure_ascii=False),
+                                              name="command", max_tokens=1200, timeout=12)
+    except providers.ProviderUnavailable:
         log.info("OpenAI command decision unavailable")
     return FALLBACK
 
@@ -386,12 +361,11 @@ async def decide(
     try:
         if action := lifecycle_action(message):
             return await asyncio.to_thread(_lifecycle, action, conversation_id, run_id, now)
-        settings = get_settings()
-        snap_key, terra_key = settings.subq_api_key, settings.openai_api_key
+        snap_ready, terra_ready = providers.decisions_ready(), providers.turn_structured_ready()
         navigation = allow_navigation and bool(NAVIGATE.search(message))
         habit = bool(screen.get("habits") and HABIT.search(message))
         correction = bool(CORRECT.match(message))
-        if not (navigation or habit or correction) or not (snap_key or terra_key):
+        if not (navigation or habit or correction) or not (snap_ready or terra_ready):
             return None
         if (habit or correction) and len(screen.get("habits", [])) > 50:
             return None
@@ -401,9 +375,9 @@ async def decide(
         context["request"] = message
         if not (navigation or context["habits"] or context["preview"]):
             return None
-        decision = await _snap(snap_key, context) if snap_key and _simple(message, context["habits"]) else FALLBACK
-        if decision.action == "fallback" and terra_key:
-            decision = await _terra(terra_key, context, history)
+        decision = await _snap(context) if snap_ready and _simple(message, context["habits"]) else FALLBACK
+        if decision.action == "fallback" and terra_ready:
+            decision = await _terra(context, history)
         if decision.action == "fallback" or len(decision.ticks) > MAX_HABIT_CHANGES:
             return None
         if navigation and habit and COMPOUND.search(message) and not (decision.navigation and decision.ticks):

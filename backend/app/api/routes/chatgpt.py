@@ -1,15 +1,15 @@
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from app.core.config import get_settings
-from app.services import chatgpt_plan as plan
+from app.ai import chatgpt_plan as plan
+from app.ai import providers
 
 router = APIRouter(prefix="/settings/chatgpt")
 
 
 @router.get("")
 def status():
-    if not get_settings().local_chatgpt:
+    if not providers.local_chatgpt_plan():
         return {"enabled": False}
     with plan.LOCK:
         data = plan.load()

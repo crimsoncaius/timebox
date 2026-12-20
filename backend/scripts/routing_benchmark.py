@@ -10,6 +10,7 @@ from pathlib import Path
 from time import perf_counter
 from unittest.mock import patch
 
+from app.ai import decisions
 from app.services import assistant_ambient as router
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -33,10 +34,10 @@ async def evaluate(case, *, live):
     name, origin, message, page, action = case
     wanted = expected(origin, page, action)
     steps = {}
-    send = router.assistant_commands._request
+    send = decisions.send
     decide = router.decision
 
-    async def request(url, key, payload, timeout):
+    async def request(payload, timeout):
         row = next(s for s in steps.values() if set(s["questions"]) == set(payload["questions"]))
         row["model"] = payload["model"]
         if not live:
@@ -45,7 +46,7 @@ async def evaluate(case, *, live):
                 q: {"type": "choice", "choice": wanted.get(q) or next(iter(spec["criteria"])), "confidence": 1}
                 for q, spec in payload["questions"].items()
             }}
-        data = await send(url, key, payload, timeout)
+        data = await send(payload, timeout)
         if isinstance(data, dict):
             usage = data.get("usage")
             if isinstance(usage, dict):
@@ -74,7 +75,7 @@ async def evaluate(case, *, live):
             row["ms"] = round(1000 * (perf_counter() - start), 2)
 
     with (
-        patch.object(router.assistant_commands, "_request", request),
+        patch.object(decisions, "send", request),
         patch.object(router, "decision", record),
     ):
         start = perf_counter()

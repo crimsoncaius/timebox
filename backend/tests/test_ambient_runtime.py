@@ -7,13 +7,14 @@ from langchain_core.messages import AIMessage
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.ai import decisions
 from app.api.routes import assistant
 from app.core.config import get_settings
 from app.db.session import get_engine
 from app.models.assistant import AssistantAttempt
 from app.models.assistant_domain import AssistantDomainProposal
 from app.models.battle_plan import Task
-from app.services import assistant_agent, assistant_ambient, assistant_commands
+from app.services import assistant_agent, assistant_ambient
 from tests.test_ambient_conversations import DAY, PATH, ambient, submit
 from tests.test_ambient_undo import snapshot
 from tests.test_ambient_undo import task_type_id as task_type_id
@@ -86,7 +87,7 @@ def test_day_to_habits_routes_before_starting_one_specialist(client, monkeypatch
     calls = []
     routing_started = asyncio.Event()
 
-    async def route(url, key, payload, timeout):
+    async def route(payload, timeout):
         questions = payload["questions"]
         calls.append("redirect" if "destination" in questions else "stay")
         if "destination" in questions:
@@ -107,7 +108,7 @@ def test_day_to_habits_routes_before_starting_one_specialist(client, monkeypatch
         ]}), reply("Confirm below."))]
 
     monkeypatch.setattr(get_settings(), "subq_api_key", "fake")
-    monkeypatch.setattr(assistant_commands, "_request", route)
+    monkeypatch.setattr(decisions, "send", route)
     monkeypatch.setattr(assistant_agent, "create_models", models)
     events = decode(submit(client, ambient(client), "Tick Reading yesterday",
                            capabilities=["ambient_v1", "answer_reset_v1", "domain_proposals_v1"]))
@@ -128,7 +129,7 @@ def test_invalid_route_falls_back_to_full_specialist_with_original_order(client,
         db.commit()
         rows = [{"id": str(task.id), "label": task.title} for task in (second, first)]
 
-    async def route(url, key, payload, timeout):
+    async def route(payload, timeout):
         assert payload["state"]["origin"] == {"page": "day", "date": DAY["date"]}
         if "stay" not in payload["questions"]:
             values = {"destination": "habits", "action": "navigate", "day": "none"}
@@ -152,7 +153,7 @@ def test_invalid_route_falls_back_to_full_specialist_with_original_order(client,
         }]}})
 
     monkeypatch.setattr(get_settings(), "subq_api_key", "fake")
-    monkeypatch.setattr(assistant_commands, "_request", route)
+    monkeypatch.setattr(decisions, "send", route)
     monkeypatch.setattr(assistant_agent, "create_models", lambda: [scripted(reply("Confirm below."))])
     monkeypatch.setattr(assistant_agent, "call_model", model)
     events = decode(submit(client, ambient(client), "Schedule the second task tomorrow at three",
@@ -215,7 +216,7 @@ def test_stop_while_routing_or_after_selection(monkeypatch, after_selection):
     async def route(*args):
         return assistant_ambient.Route("day")
 
-    async def request(url, key, payload, timeout):
+    async def request(payload, timeout):
         stage = "redirect" if "destination" in payload["questions"] else "stay"
         routing_calls.add(stage)
         if len(routing_calls) == 2:
@@ -244,7 +245,7 @@ def test_stop_while_routing_or_after_selection(monkeypatch, after_selection):
         monkeypatch.setattr(assistant_ambient, "decide", route)
     else:
         monkeypatch.setattr(get_settings(), "subq_api_key", "fake")
-        monkeypatch.setattr(assistant_commands, "_request", request)
+        monkeypatch.setattr(decisions, "send", request)
     monkeypatch.setattr(assistant_agent, "agent_events", agent)
     frames = asyncio.run(scenario())
     assert len(frames) == 2 and "event: stopped" in frames[-1]
@@ -265,13 +266,13 @@ def test_stop_while_routing_or_after_selection(monkeypatch, after_selection):
     ("internal", "navigate", "none", None, assistant_ambient.Route("assistant", True)),
 ])
 def test_downstream_decisions_require_a_valid_destination_action_and_day(monkeypatch, destination, action, day, low, expected):
-    async def request(url, key, payload, timeout):
+    async def request(payload, timeout):
         choices = {"stay": "route", "destination": destination, "action": action, "day": day}
         return {"answers": {q: {"type": "choice", "choice": choices[q], "confidence": 0.4 if q == low else 1}
                             for q in payload["questions"]}}
 
     monkeypatch.setattr(get_settings(), "subq_api_key", "fake")
-    monkeypatch.setattr(assistant_commands, "_request", request)
+    monkeypatch.setattr(decisions, "send", request)
     assert asyncio.run(assistant_ambient.decide("Tick Reading", DAY, {})) == expected
 
 
@@ -286,7 +287,7 @@ def test_early_result_cancels_and_drains_unused_decisions(monkeypatch, stay, des
         stopped = set()
         all_started = asyncio.Event()
 
-        async def request(url, key, payload, timeout):
+        async def request(payload, timeout):
             stage = "redirect" if "destination" in payload["questions"] else "stay"
             started.add(stage)
             if len(started) == 2:
@@ -302,7 +303,7 @@ def test_early_result_cancels_and_drains_unused_decisions(monkeypatch, stay, des
             return {"answers": {q: {"type": "choice", "confidence": 1, "choice": choices[q]}
                                 for q in payload["questions"]}}
 
-        monkeypatch.setattr(assistant_commands, "_request", request)
+        monkeypatch.setattr(decisions, "send", request)
         assert await asyncio.wait_for(assistant_ambient.decide("Show Day", DAY, {}), 2) == expected
         assert stopped == cancelled
 
@@ -337,7 +338,7 @@ def test_device_stay_and_abstention(monkeypatch):
     async def unexpected(*args):
         pytest.fail("A confident local stay must not start SubQ calls")
 
-    monkeypatch.setattr(assistant_commands, "_request", unexpected)
+    monkeypatch.setattr(decisions, "send", unexpected)
     monkeypatch.setattr(get_settings(), "ambient_local_router", True)
     monkeypatch.setattr(get_settings(), "subq_api_key", "fake")
     screen = {"page": "habits"}

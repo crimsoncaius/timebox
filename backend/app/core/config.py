@@ -6,9 +6,6 @@ from pathlib import Path
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-SUBQ_CHOICE_URL = "https://api.subq.ai/v1/systemone"
-SUBQ_CHOICE_MODEL = "subq-snap-1.3"
-
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
@@ -31,19 +28,20 @@ class Settings(BaseSettings):
     google_token_key: str | None = None
     # Opt in only on an isolated development database. Never a production cutover.
     activity_tracking_dev: bool = False
+    # AI provider credentials are read only in app.ai (ADR 0038).
     openai_api_key: str | None = Field(default=None, repr=False)
     local_chatgpt: bool = False
     ambient_local_router: bool = False
     subq_api_key: str | None = Field(default=None, repr=False)
     openai_assistant_model: str = "gpt-6.1-terra"
-    openrouter_api_key: str | None = None
+    openrouter_api_key: str | None = Field(default=None, repr=False)
     quick_tracking_retry_window_minutes: int = Field(default=15, ge=1, le=1440)
     # Kept for historical provider comparisons in scripts.assistant_decisions only.
     jev_api_key: str | None = Field(default=None, repr=False)
     typesafe_model: str = "jev-1.13.0"
     # Explicit opt-in telemetry; credentials stay on the backend.
     assistant_trace_endpoint: str | None = None
-    assistant_trace_api_key: str | None = None
+    assistant_trace_api_key: str | None = Field(default=None, repr=False)
     assistant_policy_path: str | None = None
     # Conversational Assistant chat model, then comma-separated fallbacks tried in
     # order. A request is retried or handed on only before it produced output.

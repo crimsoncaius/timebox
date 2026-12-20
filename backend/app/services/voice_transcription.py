@@ -4,10 +4,10 @@ import io
 import wave
 from uuid import UUID
 
-import httpx
 from fastapi import HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from app.ai import providers, transcription
 from app.core.config import get_settings
 from app.db.session import get_engine
 from app.services.account_context import current_owner
@@ -16,7 +16,6 @@ from app.services.accounts import bind_planner
 SAMPLE_RATE = 16_000
 MAX_BYTES = SAMPLE_RATE * 2 * 30
 MAX_BODY = MAX_BYTES * 4 // 3 + 32_768
-MODEL = "microsoft/mai-transcribe-2.5"
 
 
 class Recording(BaseModel):
@@ -50,7 +49,7 @@ def check_voice_owner(owner: UUID) -> None:
 async def transcribe(request: Request) -> dict[str, str]:
     settings = get_settings()
     owner = current_owner.get()
-    if not settings.openrouter_api_key or (owner is None and not settings.api_key):
+    if not providers.transcription_ready() or (owner is None and not settings.api_key):
         raise HTTPException(503, "Cloud transcription is not configured.")
     body = bytearray()
     async for chunk in request.stream():
@@ -62,22 +61,13 @@ async def transcribe(request: Request) -> dict[str, str]:
         audio = recording.wav()
     except ValueError:
         raise HTTPException(400, "Invalid voice recording.") from None
-    payload = {
-        "model": MODEL, "language": "en", "input_audio": {"data": audio, "format": "wav"},
-        "provider": {"data_collection": "deny"}, "keyterms": recording.hints,
-    }
     if owner is not None:
         await asyncio.to_thread(check_voice_owner, owner)
     try:
-        async with asyncio.timeout(8), httpx.AsyncClient() as client:
-            response = await client.post("https://openrouter.ai/api/v1/audio/transcriptions", json=payload,
-                                         headers={"Authorization": f"Bearer {settings.openrouter_api_key}"})
-            response.raise_for_status()
-            result = response.json()
-    except (TimeoutError, httpx.HTTPError, ValueError):
+        text = await transcription.transcribe(audio, recording.hints)
+    except providers.ProviderUnavailable:
         raise HTTPException(502, "Cloud transcription unavailable.") from None
-    text = result.get("text") if isinstance(result, dict) else None
-    if not isinstance(text, str) or not 0 < len(text.strip()) <= 4000:
+    if text is None or not 0 < len(text.strip()) <= 4000:
         raise HTTPException(502, "No usable transcript.")
     if owner is not None:
         await asyncio.to_thread(check_voice_owner, owner)
