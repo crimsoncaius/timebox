@@ -436,6 +436,7 @@ private fun LaneColumn(
                 }
             }?.takeIf { it.explanation != null }
             BlockCard(
+                date = day.date,
                 showDetails = block.id !in labelsAbove,
                 clockLabel = clockLabel,
                 block = block,
@@ -716,6 +717,7 @@ private fun PlanningDraftCard(
 
 @Composable
 private fun BlockCard(
+    date: java.time.LocalDate,
     block: TimeBlock,
     startMinute: Int,
     endMinute: Int,
@@ -754,6 +756,7 @@ private fun BlockCard(
             .fillMaxWidth()
             .height(height)
             .onGloballyPositioned { cardTopInRoot.floatValue = it.positionInRoot().y }
+            .answerDestination(date, block)
             .testTag("day-block-${block.id}")
             // The Day column draws a held block; its cards stay laid out so the gesture lives on.
             .graphicsLayer { alpha = if (held) 0f else 1f }
