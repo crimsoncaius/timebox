@@ -47,6 +47,7 @@ internal val LocalNavigationDockInset = compositionLocalOf { 0.dp }
 internal val dockSlotSize = 60.dp
 internal val dockIconSize = 24.dp
 private val dockPadding = 6.dp
+internal fun dockWidth(pins: Int) = 72.dp * (pins.coerceAtMost(3) + 1) + dockPadding * 2
 
 @Composable
 internal fun Modifier.dockSurface(): Modifier = shadow(6.dp, CircleShape)
@@ -60,6 +61,20 @@ internal fun NavigationDock(
     onOpenMenu: () -> Unit = {},
     trailingAction: (@Composable () -> Unit)? = null,
 ) {
+    Row(modifier.fillMaxWidth().navigationBarsPadding().padding(start = 12.dp, end = 12.dp, bottom = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically) {
+        ShortcutStrip(shortcuts, currentRoute, onSelect, onOpenMenu,
+            Modifier.weight(1f, fill = false).widthIn(max = dockWidth(shortcuts.size)).dockSurface())
+        trailingAction?.invoke()
+    }
+}
+
+@Composable
+internal fun ShortcutStrip(
+    shortcuts: List<String>, currentRoute: String, onSelect: (String) -> Unit,
+    onOpenMenu: () -> Unit, modifier: Modifier,
+) {
     val entries = shortcuts.take(3).map { route -> navigationDestinations.first { it.route == route } }
     val other = navigationDestinations.find { it.route == currentRoute && currentRoute !in shortcuts }
     val colors = TimeboxTheme.colors
@@ -68,11 +83,7 @@ internal fun NavigationDock(
         selectedIndex.takeIf { it >= 0 }?.toFloat() ?: entries.size.toFloat(),
         tween(220), label = "Shortcut selection",
     )
-    Row(modifier.fillMaxWidth().navigationBarsPadding().padding(start = 12.dp, end = 12.dp, bottom = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
-        verticalAlignment = Alignment.CenterVertically) {
-        Row(Modifier.weight(1f, fill = false).widthIn(max = dockSlotSize * (entries.size + 1) + dockPadding * 2)
-            .dockSurface().padding(dockPadding)
+    Row(modifier.padding(dockPadding)
             .drawBehind {
                 if (selectedIndex < 0 && other == null) return@drawBehind
                 val width = size.width / (entries.size + 1)
@@ -81,27 +92,21 @@ internal fun NavigationDock(
                 drawRoundRect(colors.selected, Offset(width * index, 0f), Size(width, size.height),
                     CornerRadius(size.height / 2))
             }.testTag("shortcut-strip").semantics { isTraversalGroup = true }) {
-            entries.forEach { destination ->
-                ShortcutDockItem(destination, currentRoute == destination.route, Modifier.weight(1f)) {
-                    if (currentRoute != destination.route) onSelect(destination.route)
-                }
-            }
-            Row(Modifier.weight(1f).height(48.dp).clip(CircleShape)
-                .clickable(role = Role.Button, onClick = onOpenMenu)
-                .semantics { contentDescription = "More"; other?.let { stateDescription = it.label } },
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
-                val tint = if (other != null) colors.onSelected else colors.on
-                Icon(other?.icon ?: Icons.Outlined.GridView, null, Modifier.size(dockIconSize), tint)
-                Icon(Icons.Outlined.UnfoldMore, null, Modifier.size(16.dp), tint.copy(alpha = .65f))
+        entries.forEach { destination ->
+            ShortcutDockItem(destination, currentRoute == destination.route, Modifier.weight(1f)) {
+                if (currentRoute != destination.route) onSelect(destination.route)
             }
         }
-        Box(Modifier.sizeIn(minWidth = dockSlotSize, minHeight = dockSlotSize),
-            contentAlignment = Alignment.Center) {
-            trailingAction?.invoke()
+        Row(Modifier.weight(1f).height(48.dp).clip(CircleShape)
+            .clickable(role = Role.Button, onClick = onOpenMenu)
+            .semantics { contentDescription = "More"; other?.let { stateDescription = it.label } },
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
+            val tint = if (other != null) colors.onSelected else colors.on
+            if (other != null) Icon(other.icon, null, Modifier.size(dockIconSize), tint)
+            Icon(Icons.Outlined.UnfoldMore, null, Modifier.size(if (other == null) dockIconSize else 12.dp), tint)
         }
     }
 }
-
 
 @Composable
 private fun ShortcutDockItem(destination: NavigationDestination, current: Boolean, modifier: Modifier, onClick: () -> Unit) {
