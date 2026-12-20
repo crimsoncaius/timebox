@@ -1,6 +1,9 @@
 package com.timebox.android.ui.components
 
 import android.content.Context
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.unit.width
 import androidx.compose.ui.unit.height
 import androidx.test.core.app.ApplicationProvider
@@ -39,6 +42,40 @@ class NavigationShortcutsTest {
         compose.runOnIdle { assertTrue(opened) }
     }
 
+    @Test fun moreOnlyIdentifiesAnUnpinnedDestinationWhileItIsCurrent() {
+        val current = mutableStateOf(AppRoutes.DayPattern)
+        compose.setContent { TimeboxTheme {
+            NavigationDock(NavigationLayout.decode(null).pinned, current.value, {})
+        } }
+        val more = compose.onNodeWithContentDescription("More")
+        val noDestination = SemanticsMatcher.keyNotDefined(SemanticsProperties.StateDescription)
+        more.assertIsDisplayed().assert(noDestination)
+        compose.runOnIdle { current.value = AppRoutes.Habits }
+        more.assert(hasStateDescription("Habits"))
+        compose.runOnIdle { current.value = AppRoutes.BattlePlan }
+        more.assert(noDestination)
+    }
+
+    @Test fun directoryExpandsUpwardFromTheBarAndCollapsesToTheSameBounds() {
+        val progress = mutableStateOf(0f)
+        compose.setContent { TimeboxTheme {
+            NavigationMenu(AppRoutes.DayPattern, "Alice", NavigationLayout.decode(null),
+                {}, {}, {}, open = true, progress = progress, assistant = null)
+        } }
+        val panel = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.Dismiss))
+        val bar = panel.getUnclippedBoundsInRoot()
+        assertEquals(60f, bar.height.value, 1f)
+        compose.runOnIdle { progress.value = .5f }
+        val middle = panel.getUnclippedBoundsInRoot()
+        compose.runOnIdle { progress.value = 1f }
+        val expanded = panel.getUnclippedBoundsInRoot()
+        assertTrue(expanded.top < middle.top && middle.top < bar.top)
+        assertEquals(bar.bottom, middle.bottom)
+        assertEquals(bar.bottom, expanded.bottom)
+        compose.runOnIdle { progress.value = 0f }
+        assertEquals(bar, panel.getUnclippedBoundsInRoot())
+    }
+
     @Test fun editorStagesChangesUntilSave() {
         var saved: NavigationLayout? = null
         compose.setContent { TimeboxTheme {
@@ -64,7 +101,7 @@ class NavigationShortcutsTest {
         compose.runOnIdle { assertTrue(cancelled) }
     }
 
-    @Test fun assistantMatchesShortcutWidthAndBarHeight() {
+    @Test fun assistantStaysCenteredBesideFlexibleShortcutSlots() {
         compose.setContent { TimeboxTheme {
             NavigationDock(navigationDestinations.take(3).map { it.route }, AppRoutes.DayPattern, {},
                 trailingAction = {
@@ -74,7 +111,8 @@ class NavigationShortcutsTest {
         compose.onNodeWithText("Day").assertDoesNotExist()
         val day = compose.onNodeWithContentDescription("Day").getUnclippedBoundsInRoot()
         val agent = compose.onNodeWithContentDescription("Start voice assistant").getUnclippedBoundsInRoot()
-        assertEquals(day.width.value, agent.width.value, 1f)
+        assertTrue(day.width.value in 48f..73f)
+        assertEquals(60f, agent.width.value, 1f)
         assertEquals(60f, agent.height.value, 1f)
         assertEquals(((day.top + day.bottom) / 2).value, ((agent.top + agent.bottom) / 2).value, 1f)
         compose.onNodeWithContentDescription("More").assertIsDisplayed()

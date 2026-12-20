@@ -15,6 +15,10 @@ import com.timebox.android.ui.components.ShortcutChanges
 import com.timebox.android.ui.components.NavigationLayout
 import com.timebox.android.ui.components.navigationDestinations
 import androidx.compose.foundation.background
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.updateTransition
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -880,10 +884,15 @@ fun TimeboxApp(
                 }
             }
         } else null
+        val menu = updateTransition(menuOpen, label = "Navigation menu")
+        val menuProgress = menu.animateFloat(transitionSpec = {
+            tween(if (reducedMotion) 0 else if (targetState) 300 else 220, easing = LinearOutSlowInEasing)
+        }, label = "Expansion") { if (it) 1f else 0f }
+        val menuVisible = menuOpen || menu.currentState || menu.isRunning
         val dockShortcuts = shortcuts?.pinned.orEmpty()
         val dockAvailable = showNavigation
-        val showDock = dockAvailable && !menuOpen
-        val canCapture = (showDock || showPlanningAssistant) && assistantAction != null && !shortcutEditorOpen
+        val showDock = dockAvailable && !menuVisible
+        val canCapture = (dockAvailable && !menuOpen || showPlanningAssistant) && assistantAction != null && !shortcutEditorOpen
         LaunchedEffect(canCapture) { if (!canCapture) speech.cancel() }
         val capture = speech.status?.takeIf { canCapture }?.let { status ->
             val active = speech.command != null
@@ -1095,11 +1104,11 @@ fun TimeboxApp(
                 )
             }
         }
-        if (menuOpen && showNavigation) {
+        if (menuVisible && showNavigation) {
             NavigationMenu(route, menuName ?: "Timebox", shortcuts ?: NavigationLayout.decode(null),
                 onClose = { menuOpen = false }, onSelect = { selectDestination(it) },
                 onEdit = { menuOpen = false; shortcutEditorOpen = true },
-                reducedMotion = reducedMotion, assistant = assistantAction)
+                open = menuOpen, progress = menuProgress, assistant = assistantAction)
         }
         if (shortcutEditorOpen && !focused) shortcuts?.let { pins ->
             NavigationShortcutEditor(pins, onBack = { shortcutEditorOpen = false },
