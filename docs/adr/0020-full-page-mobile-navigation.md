@@ -8,7 +8,7 @@ status: accepted
 
 The Android Shortcut Bar now opens a floating directory from More. This supersedes the shelf, grouped headings, header trigger and unlimited scrolling bar described below. Keep the previous session restoration, contextual Back and editing rules. The current [Android design](../../DESIGN.md#floating-navigation-menu-and-shortcut-bar) specifies the controls.
 
-On first use pin Day, Battle Plan and Calendar. Preserve up to three existing pins in order, including an explicitly empty selection. Place overflow at the start of More and keep Settings at the end of the directory. Store Pinned, More and Hidden together on Save. A hidden destination remains available through contextual links.
+On first use pin Day, Tasks and Calendar. Always keep three pins. Preserve their order and fill vacancies from the start of More. If a legacy layout has fewer than three visible destinations, restore only the required number from Hidden in saved order. When More is empty, pins can be reordered or replaced but cannot be removed without a replacement. Place overflow at the start of More and keep Settings at the end of the directory. Store Pinned, More and Hidden together on Save. A hidden destination remains available through contextual links.
 
 ## Previous shelf decision
 

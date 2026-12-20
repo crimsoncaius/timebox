@@ -892,7 +892,7 @@ fun TimeboxApp(
             tween(if (reducedMotion) 0 else if (targetState) 300 else 220, easing = LinearOutSlowInEasing)
         }, label = "Expansion") { if (it) 1f else 0f }
         val menuVisible = menuOpen || menu.currentState || menu.isRunning
-        val dockShortcuts = shortcuts?.pinned.orEmpty()
+        val dockShortcuts = (shortcuts ?: NavigationLayout.decode(null)).pinned
         val dockAvailable = showNavigation
         val showDock = dockAvailable && !menuVisible
         val canCapture = (dockAvailable && !menuOpen || showPlanningAssistant) && assistantAction != null && !shortcutEditorOpen
