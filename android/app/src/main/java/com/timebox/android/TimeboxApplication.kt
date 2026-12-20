@@ -37,8 +37,12 @@ class TimeboxApplication : Application() {
 
     private val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private lateinit var preferences: AppPreferences
-    @Volatile internal lateinit var voiceSettings: AppSettings
-        private set
+    private lateinit var legacyVoiceSettings: MutableStateFlow<AppSettings>
+    internal val voiceSettings get() = legacyVoiceSettings.value
+
+    internal suspend fun awaitVoiceConsent() {
+        legacyVoiceSettings.first { it.cloudVoiceConsent }
+    }
     internal lateinit var accountAuth: AccountAuth
         private set
     private val activePlanner = MutableStateFlow<AccountPlanner?>(null)
@@ -169,13 +173,13 @@ class TimeboxApplication : Application() {
         }
         taskJournal = com.timebox.android.data.AssistantTaskJournal(com.timebox.android.data.AndroidTaskJournalStorage(this))
         repository = TimeboxRepository(preferences).also { it.assistantTaskJournal = taskJournal }
-        voiceSettings = runBlocking { repository.settings.first() }
+        legacyVoiceSettings = MutableStateFlow(runBlocking { repository.settings.first() })
         assistantServerIdentity = voiceSettings.assistantIdentity()
         applicationScope.launch(Dispatchers.Main.immediate) {
             repository.settings.collect {
                 val identity = it.assistantIdentity()
                 val accountChanged = identity != assistantServerIdentity
-                voiceSettings = it
+                legacyVoiceSettings.value = it
                 assistantServerIdentity = identity
                 if (accountChanged) ambientAssistant.resetAmbientAccount()
             }

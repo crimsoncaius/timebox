@@ -231,7 +231,7 @@ Older clients retain the existing proposal and live tracking behavior.
 ## Voice commands
 
 Both Android microphones use the [voice capture settings](quick-tracking.md#android-capture),
-including optional cloud transcription and personal vocabulary. If the readings
+including cloud transcription with automatic on-device fallback and optional personal vocabulary. If the readings
 disagree about a time, negation or start/stop action, the dock asks you to repeat
 instead of sending. Dictation inside the conversation stays an editable draft.
 
@@ -239,7 +239,7 @@ Tap the microphone beside the Android shortcuts or in the Day planning header
 to record. Captions show interim words when available. Tap **✓** to finish and
 send the final transcript to Ambient, or **×** or **Back** to discard it. If
 recognition ends first, the transcript waits for **✓**. Silence and errors never
-send a command. If enabled, cloud transcription can process audio before you
+send a command. With your consent, cloud transcription can process audio before you
 confirm. Voice messages include `input_mode=voice` and `screen` with the page,
 displayed dates and available ordered rows from when listening started.
 

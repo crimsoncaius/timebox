@@ -674,6 +674,7 @@ fun TimeboxApp(
         onDispose { navController.removeOnDestinationChangedListener(listener) }
     }
     var ambientOrigin by remember { mutableStateOf<AmbientOrigin?>(null) }
+    var ambientVoiceNotice by remember { mutableStateOf<String?>(null) }
     var ambientOriginRun by rememberSaveable { mutableStateOf<String?>(null) }
     val ambientDate = when (page) {
         AssistantPage.day -> dayState.date.toString()
@@ -708,6 +709,7 @@ fun TimeboxApp(
         val run = ambient.send(text.take(4000), reviewLater = settings.allowAmbientTracking,
             expectedServer = origin.server, screen = screen, voice = voice, quick = quick, selectedRange = selectedRange) ?: return null
         ambientOrigin = origin
+        ambientVoiceNotice = if (voice && quick == null) speech.notice else null
         ambientOriginRun = run
         dismissedVoiceRun = null
         return run
@@ -899,7 +901,7 @@ fun TimeboxApp(
         LaunchedEffect(canCapture) { if (!canCapture) speech.cancel() }
         val capture = speech.status?.takeIf { canCapture }?.let { status ->
             val active = speech.command != null
-            if (active && speech.transcript.isEmpty()) null
+            if (active && speech.transcript.isEmpty() && speech.notice == null) null
             else DockCaption(speech.transcript, status, capturing = active, error = !active)
         }
         val exchange = latestAmbient?.takeIf {
@@ -1060,6 +1062,8 @@ fun TimeboxApp(
                         )
                     }
                 } else if (capture != null) AssistantDockCaptions(capture, {}, dismiss)
+                val voiceNotice = if (capture != null) speech.notice else if (exchange != null) ambientVoiceNotice else null
+                voiceNotice?.let { VoiceNotice(it, Modifier.padding(horizontal = 12.dp)) }
                 if (showDock && (exchange == null || notification || exchange.hasProposal && !resolved))
                     NavigationDock(dockShortcuts, route, { selectDestination(it, fromShortcut = true) },
                         onOpenMenu = { menuOpen = true },

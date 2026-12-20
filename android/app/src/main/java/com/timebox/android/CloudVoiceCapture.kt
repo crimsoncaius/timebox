@@ -34,7 +34,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 internal suspend fun transcribeRecording(unchanged: suspend () -> Boolean, local: suspend () -> NativeVoice?,
-                                         upload: suspend () -> String): VoiceResult = coroutineScope {
+                                         onFallback: () -> Unit = {}, upload: suspend () -> String): VoiceResult = coroutineScope {
     if (!unchanged()) return@coroutineScope settingsChanged
     val backup = async { withTimeoutOrNull(2_000) { local() } }
     val text = try {
@@ -42,6 +42,7 @@ internal suspend fun transcribeRecording(unchanged: suspend () -> Boolean, local
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (_: Exception) { null }
+    if (text.isNullOrBlank() && !backup.isCompleted) onFallback()
     val native = backup.await()
     if (unchanged()) resolveVoice(text, native) else settingsChanged
 }
@@ -75,10 +76,9 @@ internal class SpeechWindow(private val onLevel: ((Float) -> Unit)? = null) {
     }
 }
 
-internal class VoiceInput(context: Context, private val planner: AccountPlanner?) {
+internal class VoiceInput(context: Context, private val planner: AccountPlanner?, private val onFallback: () -> Unit) {
     private val app = context.applicationContext as TimeboxApplication
     private var cloud: CloudVoiceCapture? = null
-    private var nativeRetry = false
     private var offline = false
     var hints = emptyList<String>()
         private set
@@ -91,15 +91,10 @@ internal class VoiceInput(context: Context, private val planner: AccountPlanner?
         } else app.voiceSettings
         hints = app.voiceHints(settings, screen, planner)
         offline = app.getSystemService(ConnectivityManager::class.java).activeNetwork == null
-        val retry = nativeRetry
-        nativeRetry = false
-        if (retry || offline || Build.VERSION.SDK_INT < 33 || !settings.cloudTranscription || !settings.canUploadVoice()) return false
+        if (offline || Build.VERSION.SDK_INT < 33 || !settings.cloudVoiceConsent || !settings.canUploadVoice()) return false
         val capture = CloudVoiceCapture(app, settings, hints, planner)
         cloud = capture
-        capture.start(onFinishing, onPartial, onLevel) { result ->
-            nativeRetry = result.retryWithAndroid
-            onResult(result)
-        }
+        capture.start(onFinishing, onPartial, onLevel, onFallback, onResult)
         return true
     }
 
@@ -135,7 +130,7 @@ private class CloudVoiceCapture(private val app: TimeboxApplication, private val
     }
 
     @RequiresApi(33)
-    fun start(onFinishing: () -> Unit, onPartial: (String) -> Unit, onLevel: ((Float) -> Unit)?, onResult: (VoiceResult) -> Unit) {
+    fun start(onFinishing: () -> Unit, onPartial: (String) -> Unit, onLevel: ((Float) -> Unit)?, onFallback: () -> Unit, onResult: (VoiceResult) -> Unit) {
         job = CoroutineScope(Dispatchers.Main).launch {
             val result = try {
                 val backup = LocalBackup(app, hints) { if (job?.isActive == true) onPartial(it) }
@@ -148,14 +143,14 @@ private class CloudVoiceCapture(private val app: TimeboxApplication, private val
                     when {
                         window.full -> VoiceResult(error = "Recording reached 30 seconds. Try a shorter request.")
                         !window.heardSpeech -> VoiceResult(error = "No speech heard. Try again.")
-                        else -> transcribeRecording(::unchanged, backup::await) {
+                        else -> transcribeRecording(::unchanged, backup::await, onFallback) {
                             HttpAssistantTransport(settings, accountClient = planner?.lease?.client).transcribe(pcm, hints)
                         }
                     }
                 } finally { backup.close() }
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (_: Exception) { androidRetry }
+            } catch (_: Exception) { VoiceResult(error = "Could not record audio. Try again or type instead.") }
             ensureActive()
             onResult(result)
         }

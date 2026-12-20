@@ -1,6 +1,8 @@
 package com.timebox.android.quicktracking
 
 import com.timebox.android.ui.components.ContextualHelp
+import com.timebox.android.ui.VoiceConsentDialog
+import com.timebox.android.needsVoiceConsent
 import android.Manifest
 import android.app.KeyguardManager
 import android.app.StatusBarManager
@@ -54,6 +56,7 @@ class QuickTrackingActivity : ComponentActivity() {
     private var assistantAssigned by mutableStateOf(false)
     private var typing by mutableStateOf(false)
     private var deviceLocked by mutableStateOf(false)
+    private var showVoiceConsent by mutableStateOf(false)
     private var started = false
     private var source = "assistant"
     private val permission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -123,9 +126,14 @@ class QuickTrackingActivity : ComponentActivity() {
             }
             TimeboxTheme(darkTheme = settings.darkTheme ?: isSystemInDarkTheme()) {
                 if (!setup) {
+                    if (showVoiceConsent) VoiceConsentDialog(graph?.preferences ?: remember { AppPreferences(app) },
+                        onDismiss = { finish() }, onType = { showVoiceConsent = false; typeActivity() }) {
+                        showVoiceConsent = false
+                        if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) requestListen()
+                    }
                     val confirmation = preview?.takeUnless { it.retry }
                     QuickTrackingOverlay(capture, speech.listening, speech.status, speech.settings != null,
-                        level = speech.level, finishing = speech.finishing,
+                        voiceNotice = speech.notice, level = speech.level, finishing = speech.finishing,
                         onClose = { speech.cancel(); finish() },
                         onRetry = {
                             if (speech.status == null && capture.text.isNotBlank()) {
@@ -138,13 +146,7 @@ class QuickTrackingActivity : ComponentActivity() {
                         onSettings = { speech.settings?.let { startActivity(it) } },
                         onSpeakAgain = { if (tracking.replaceCurrent()) requestListen() },
                         typing = typing,
-                        onType = {
-                            speech.cancel()
-                            speech.status = null
-                            speech.settings = null
-                            tracking.edit("")
-                            typing = true
-                        },
+                        onType = ::typeActivity,
                         onSpeak = {
                             typing = false
                             if (tracking.replaceCurrent()) requestListen()
@@ -194,7 +196,7 @@ class QuickTrackingActivity : ComponentActivity() {
             }
             LaunchedEffect(capture.saved, capture.undoId, capture.busy, setup, inspectingSteps) {
                 if (capture.saved && !capture.busy && !setup && !inspectingSteps) {
-                    delay(if (capture.undoId == null && capture.steps.isEmpty()) 900 else tracking.undoTimeoutMillis)
+                    delay(if (speech.notice == null && capture.undoId == null && capture.steps.isEmpty()) 900 else tracking.undoTimeoutMillis)
                     finish()
                 }
             }
@@ -245,10 +247,25 @@ class QuickTrackingActivity : ComponentActivity() {
         super.onStop()
     }
 
+    private fun typeActivity() {
+        speech.cancel()
+        speech.status = null
+        speech.notice = null
+        speech.settings = null
+        tracking.edit("")
+        typing = true
+    }
+
     private fun requestListen() {
         if (tracking.state.value.busy || planner?.lease?.active == false) return
         if (BuildConfig.MULTI_USER && getSystemService(KeyguardManager::class.java).isDeviceLocked) {
             speech.status = "Unlock your phone to track activity."
+            return
+        }
+        if ((planner?.voiceSettings ?: app.voiceSettings).needsVoiceConsent(this)) {
+            if (getSystemService(KeyguardManager::class.java).isDeviceLocked)
+                speech.status = "Unlock your phone to enable voice input."
+            else showVoiceConsent = true
             return
         }
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) speech.listen(source)

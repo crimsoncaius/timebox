@@ -46,13 +46,16 @@ snapshot before recording. Retries reuse the journal identity. The server checks
 the operation against the stored interpretation; the journal protocol does not
 carry separate proof of the confirmation tap.
 
-Quick Tracking and both Assistant microphones use Android speech recognition by
-default. Android's default service may process audio and vocabulary online. With
+Quick Tracking and both Assistant microphones use cloud transcription on
+Android 13+ with a secure, authenticated connection. Before the first upload,
+tap **Continue** to accept voice input or cancel and type instead. A previous
+cloud opt-in still counts. Users who had turned it off must confirm before uploading.
+Android speech recognition handles older devices and unconfigured connections.
+Android's default service may process audio and vocabulary online. With
 no network, Timebox prefers an installed on-device recognizer where available.
 Transcription alone does not make command interpretation work offline.
 
-On Android 13+ devices, **Settings → Quick tracking → Cloud
-transcription** opts in to English transcription through your Timebox server.
+Cloud transcription supports English through your Timebox server.
 Configure `OPENROUTER_API_KEY` on the backend only. Account builds use the
 signed-in planner's bearer session, not a shared key. A recording cannot move
 to another session. Only legacy single-user builds also require `API_KEY` on
@@ -66,16 +69,18 @@ two seconds of quiet or an explicit stop, and rejects recordings that reach 30
 seconds rather than executing a truncated command. Neither app nor backend saves
 an audio file. Where supported, Android's on-device recognizer receives the same
 frames in parallel. Its final result is the backup if the cloud request fails.
-If neither returns usable text, retry explicitly with Android or type instead.
+An inline notice explains when the phone supplied the transcript. If neither
+returns usable text, try a new recording or type instead. Each retry uses
+cloud transcription first when available.
 No recording is queued for later upload. Existing history rules still apply to
 submitted text.
 
 Timebox suggests built-in terms such as “Timebox” and “Battle Plan” on Android
 13+. **Personal voice hints** optionally adds recent activity names, Task Types,
 linked task titles and, for dock commands, visible task or Habit titles. Up to
-40 terms go to the selected services, never notes or descriptions. Both switches
-default off. In account builds they reset when the app process restarts or the
-planner session changes. In legacy builds they reset on server or key changes. Enabling cloud transcription
+40 terms go to the selected services, never notes or descriptions. Personal hints default
+off. In account builds voice consent and hints reset when the app process restarts or the
+planner session changes. In legacy builds they reset on server or key changes. Accepting voice input
 resets personal hints so you can opt in again for the new recipient.
 
 For Android's up to five alternatives, the first transcript wins unless a close-scoring alternative joins
