@@ -1,0 +1,150 @@
+<!doctype html>
+<!-- Throwaway Android prototype. Where should goal actions and Actual Blocks live? ?variant=A, B or C. -->
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Time Goals · Expanded cards</title>
+<style>
+:root{color-scheme:light dark;--ink:var(--foreground,CanvasText);--paper:var(--popover,Canvas);--edge:var(--border,color-mix(in srgb,var(--ink) 18%,transparent));--dim:color-mix(in srgb,var(--ink) 70%,transparent);font:14px/1.45 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+*{box-sizing:border-box}body{margin:0;color:var(--ink)}main{max-width:770px;margin:auto;container-type:inline-size}
+button,input,select{font:inherit;color:inherit}button{background:none;border:none;cursor:pointer;padding:0;touch-action:manipulation}button:hover{background:#8882}button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid #8ab4f8;outline-offset:1px}
+svg{width:18px;height:18px;flex-shrink:0;display:block}
+.tools,nav,.row,.actions,.act,.choice,.key,.toggle,.amount,.control,.avatar,.loghead,.times,.cell,.arrow{display:flex;align-items:center;gap:8px}
+.tools{justify-content:space-between;flex-wrap:wrap;font-size:12px;color:var(--dim);padding-block:2px 14px}
+select,.reset{border:1px solid var(--edge);background:var(--paper);color:var(--ink);padding:6px 9px;border-radius:8px;cursor:pointer}.tools label{margin-left:auto}
+section{display:grid;grid-template-columns:minmax(0,1fr) minmax(300px,385px);align-items:start;column-gap:clamp(20px,5cqw,44px);padding:22px 0;border-top:1px solid var(--edge)}
+aside{padding-top:10px}h2{font-size:19px;line-height:1.25;letter-spacing:-.5px;font-weight:600;margin:12px 0 8px}p{margin:0;font-size:13px;color:var(--dim);line-height:1.55;max-width:30ch}
+.key{font-size:12px;font-weight:600;color:var(--dim)}.key b{font-size:12px;width:25px;height:25px;display:grid;place-items:center;border-radius:8px;background:color-mix(in srgb,var(--ink) 9%,transparent);color:var(--ink)}
+.choice{margin-top:14px;font-size:12px;font-weight:500;padding:6px 0;border-radius:5px}.choice svg{width:14px}
+.card{container-type:inline-size;min-width:0;--bg:#1c1917;--text:#f5f5f4;--soft:#bdb7b2;--edge2:#403b37;--track:#35312e;--teal:#369e91;--hi:#7dd3c8;--blue:#9ac2ff;--red:#ffb4ab;--wash:#1e3834;--low:#292524;color-scheme:dark;border:1px solid #48433f;background:var(--bg);border-radius:15px;color:var(--text);padding:12px 16px 8px;font-size:13.5px;line-height:1.4;font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased}
+.toggle{width:100%;min-height:46px;text-align:left;border-radius:8px;justify-content:space-between}.title{font-size:16px;font-weight:500;letter-spacing:-.15px}.sub,.muted,.time,.notice{color:var(--soft);font-size:12px}.sub{font-weight:400;display:block;margin-top:2px}.toggle svg{color:var(--soft);width:21px;height:21px}.amount{justify-content:space-between;margin-top:11px;flex-wrap:wrap;font-weight:500}.meter{height:7px;border-radius:10px;background:var(--track);overflow:hidden;margin:8px 0 10px}.meter i{display:block;height:100%;background:var(--teal);border-radius:inherit}
+.notice{color:var(--hi);margin:9px 0 12px}.line{border-top:1px solid var(--edge2);margin-top:14px;padding-top:12px}.actions{justify-content:space-between;gap:4px}.act{justify-content:center;min-height:44px;padding:0 6px;color:var(--blue);border-radius:10px;font-weight:500;font-size:13px;gap:7px}.act svg{width:17px;height:17px}.del{color:var(--red)}.bottom{border-top:1px solid var(--edge2);margin:7px 0 -2px;padding-top:3px}.bottom .act{padding:0 4px}
+.chart{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:2px;position:relative;margin:0 -6px}
+.chart:before{content:"";height:1px;position:absolute;left:5%;right:5%;top:85px;background:var(--edge2)}
+.column{color:var(--soft);text-align:center;font-size:12px;position:relative;min-width:0;border-radius:9px;padding:6px 0 8px}
+.column[aria-pressed=true]{background:var(--wash);color:var(--hi);font-weight:600}
+.stick{height:80px;display:flex;align-items:flex-end;justify-content:center;margin-bottom:7px}.stick i{width:46%;max-width:22px;border-radius:4px 4px 0 0;background:var(--teal)}.column[aria-pressed=true] i{background:var(--hi)}.column .stick i.zero{background:#827b75;height:2px!important}.column:disabled,.day:disabled{opacity:.4;cursor:default}
+.loghead{justify-content:space-between;font-weight:500;font-size:13px;margin:14px 0 2px}.loghead b{font-weight:500;color:var(--hi)}.entry{display:grid;grid-template-columns:3px minmax(0,1fr) auto;gap:11px;align-items:center;min-height:52px;padding:7px 0}.stripe{height:32px;border-radius:4px;background:var(--teal)}.time{display:block;margin-top:2px}.dur{font-size:13px;white-space:nowrap}.empty{font-size:13px;margin:14px 0;color:var(--soft)}.card .empty{max-width:none}.entry .name{font-size:13.5px;overflow-wrap:anywhere}
+.headerB{display:grid;grid-template-columns:minmax(0,1fr) 43px 43px 34px;align-items:center;margin-right:-7px}.headerB .act{min-width:0;min-height:44px;color:var(--soft)}.headerB .act:hover{color:var(--blue)}.headerB .act.del:hover{color:var(--red)}.headerB .act svg{width:19px;height:19px}.headerB .arrow{justify-content:flex-end;min-height:44px;color:var(--soft);border-radius:8px;border-left:1px solid var(--edge2);border-top-left-radius:0;border-bottom-left-radius:0}.arrow svg{width:21px;height:21px}
+.list{padding-top:4px}.day{width:100%;display:grid;grid-template-columns:32px minmax(20px,1fr) 60px 17px;gap:10px;align-items:center;min-height:43px;font-size:12.5px;border-radius:7px;text-align:left}.day .sum{text-align:right}.day svg{color:var(--soft);height:16px;width:16px}.day .rail{background:var(--track);height:6px;border-radius:8px}.rail i{display:block;background:var(--teal);height:100%;border-radius:8px}.day[aria-expanded=true]{color:var(--hi);font-weight:500}.day[aria-expanded=true] i{background:var(--hi)}.day[aria-expanded=true] svg{color:var(--hi)}.zeroDay{color:var(--soft)}.inset{padding:3px 12px;margin:0 0 6px;background:var(--low);border-radius:10px}.inset .entry{grid-template-columns:minmax(0,1fr) auto}.inset .stripe{display:none}
+.top{margin:14px 0 0;gap:10px}.top .act{flex:1;background:var(--low);border:1px solid var(--edge2);min-height:42px}.top .act:hover{background:var(--track)}.top .act:first-child{border-color:#34445a;background:#1c2b3f}.top .act:first-child:hover{background:#263c55}
+.history{padding-top:0}.history .loghead{font-size:14px;margin:14px 0 9px}.history .loghead .muted{font-weight:400}.history .entry{position:relative;grid-template-columns:43px 10px minmax(0,1fr) auto;gap:10px;min-height:57px}.history .entry:before{content:"";position:absolute;top:0;bottom:0;left:57px;width:1px;background:var(--edge2)}.history .entry:first-of-type:before{top:50%}.history .entry:last-of-type:before{bottom:50%}
+.stamp{font-size:11px;white-space:nowrap;text-align:left;color:var(--soft)}.stamp strong{display:block;font-weight:500;color:var(--text);font-size:13px}.pin{position:relative;width:9px;height:9px;border-radius:50%;background:var(--hi);box-shadow:0 0 0 4px var(--bg)}
+.more{width:100%;font-size:13px;color:var(--blue);margin:4px 0 0}.confirm{padding:12px 0 0}.confirm strong{font-size:15px;font-weight:500}.confirm p,.card p{max-width:none;color:var(--soft);margin:5px 0 10px}.confirm .actions{justify-content:flex-end;gap:10px}.times{margin:12px 0;flex-wrap:wrap}.times label{display:flex;align-items:center;gap:7px;font-size:12px;color:var(--soft)}input{border:1px solid #57534e;background:var(--low);padding:9px;border-radius:8px;width:78px;font-size:16px;color:var(--text)}.confirm .save{color:#191919;background:var(--blue);padding:0 15px;border-radius:24px}.confirm .remove{background:var(--red)}.error{font-size:12px;color:var(--red)}
+nav{width:max-content;max-width:100%;background:var(--paper);margin:6px auto 10px;border:1px solid var(--edge);border-radius:40px;box-shadow:0 3px 10px #0001;gap:1px;padding:4px;font-size:12px}body.file nav{position:sticky;bottom:8px;z-index:3}nav button{min-width:31px;padding:0 12px;height:34px;border-radius:20px;display:grid;place-items:center}nav button[aria-pressed=true]{background:var(--ink);color:var(--paper)}
+@container (max-width:595px){section{display:block;max-width:392px;margin:auto;padding:14px 0}aside{display:grid;grid-template-columns:auto 1fr auto;gap:9px;align-items:center;padding:0 0 10px}.key{font-size:0;gap:0}h2{font-size:16px;margin:0}p.explain{grid-column:1/-1;grid-row:2;max-width:none}.choice{margin:0}.tools{justify-content:center}.tools label{margin:0}.tools span{display:none}nav button{padding:0 7px}.card{padding-inline:13px}}
+@container (max-width:290px){.day{gap:5px;font-size:12px}.column{font-size:11px}.top .act{font-size:12px;gap:4px;padding-inline:3px}.history .entry{gap:6px;grid-template-columns:39px 10px minmax(0,1fr) auto}.history .entry:before{left:49px}.entry .name,.entry .dur{font-size:12.5px}.entry .time{font-size:11px}.headerB{grid-template-columns:minmax(0,1fr) 39px 39px 30px}}
+</style></head><body><main>
+<div class="tools"><span>Demo only · Changes stay in this preview.</span><label><select id="sample" aria-label="Choose a week"><option>This week</option><option>Short first week</option><option>Empty week</option></select></label><button class="reset" data-do="reset">Reset</button></div>
+<div id="board"></div><nav aria-label="Compare card layouts"></nav>
+</main>
+<script>
+if(location.protocol==='file:')document.body.classList.add('file')
+const defs={
+ A:['By day','Chart with actions below','Tap a bar to see that day’s blocks. Edit and Delete sit below the list.'],
+ B:['By weekday','Actions in the header','Compare all seven totals at once. Tap a day to see the blocks behind it.'],
+ C:['By recency','Actions above the log','Edit and Delete come first. The latest three blocks are visible when you expand the card.']
+}
+const path={pencil:'M14 5l5 5M4 20l4.5-1 12-12a2 2 0 0 0 0-3L20 3.5a2 2 0 0 0-3 0l-12 12L4 20Z',bin:'M3 6h18M9 6V3h6v3M6 6l1 14a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1l1-14M10 10v7m4-7v7',chev:'M6 9l6 6 6-6',arrow:'M4 12h16m-7-7 7 7-7 7'}
+function icon(n,a=0){return '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.85" style="transform:rotate('+a+'deg)"><path d="'+path[n]+'"/></svg>'}
+const names=['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday']
+const source=[[6,'Evening reading','19:10',110],[5,'Book club','16:00',95],[5,'The Three-Body Problem','09:30',180],[3,'Evening reading','20:00',120],[1,'Essays','18:30',58],[0,'Morning reading','07:00',85]]
+const board=document.querySelector('#board'),sample=document.querySelector('#sample'),nav=document.querySelector('nav')
+const views=['All','A','B','C']
+let view=new URLSearchParams(location.search).get('variant')
+if(!views.includes(view))view='All'
+let blocks,days,total,peak,first,state
+function reset(){
+ first=sample.selectedIndex===1?3:0
+ blocks=sample.selectedIndex===2?[]:source.filter(b=>b[0]>=first)
+ days=names.map((_,i)=>blocks.filter(b=>b[0]===i).reduce((v,b)=>v+b[3],0))
+ total=days.reduce((a,b)=>a+b);peak=Math.max(...days,1)
+ state=Object.fromEntries(Object.keys(defs).map(k=>[k,{day:k==='A'?5:6,open:true,mode:'',all:false,target:900}]))
+ render()
+}
+const duration=n=>n<60?n+'m':Math.floor(n/60)+'h'+(n%60?' '+n%60+'m':'')
+function endAt(start,min){const [h,m]=start.split(':').map(Number),n=h*60+m+min;return [Math.floor(n/60),n%60].map(x=>String(x).padStart(2,'0')).join(':')}
+const short=i=>names[i].slice(0,3)
+function entry([i,label,start,n],timeline=false,stamp=true){
+ const date=stamp?'<strong>'+short(i)+'</strong>'+(14+i)+' Dec':''
+ return '<div class="entry">'+(timeline?'<div class="stamp">'+date+'</div><i class="pin"></i>':'<i class="stripe"></i>')+'<div class="name">'+label+'<span class="time">'+start+' – '+endAt(start,n)+'</span></div><span class="dur">'+duration(n)+'</span></div>'
+}
+function forDay(i){return blocks.filter(b=>b[0]===i).map(b=>entry(b)).join('')||'<p class="empty">No time recorded on '+names[i]+'.</p>'}
+function buttons(compact=false){return ['edit','delete'].map((a,i)=>{const title=i?'Delete goal':'Edit goal';return '<button class="act '+(i?'del':'')+'" data-do="'+a+'" aria-label="'+title+'" title="'+title+'">'+icon(i?'bin':'pencil')+(compact?'':title)+'</button>'}).join('')}
+function chart(s){
+ const cols=days.map((v,i)=>'<button class="column" data-day="'+i+'" aria-label="'+names[i]+', '+duration(v)+'" aria-pressed="'+(s.day===i)+'" '+(i<first?'disabled':'')+'><span class="stick"><i class="'+(v?'':'zero')+'" style="height:'+v/peak*100+'%"></i></span>'+short(i)+'</button>').join('')
+ return '<div class="line"><div class="chart">'+cols+'</div><div class="loghead"><span>'+names[s.day]+', '+(14+s.day)+' Dec</span><b>'+duration(days[s.day])+'</b></div>'+forDay(s.day)+'</div><div class="actions bottom">'+buttons()+'</div>'
+}
+function list(s){
+ return '<div class="line list">'+days.map((v,i)=>{
+ const open=i===s.day
+ return '<button class="day '+(v?'':'zeroDay')+'" data-day="'+i+'" aria-expanded="'+open+'" '+(i<first?'disabled':'')+'><span>'+short(i)+'</span><span class="rail"><i style="width:'+v/peak*100+'%"></i></span><span class="sum">'+(i<first?'–':duration(v))+'</span>'+icon('chev',open?180:0)+'</button>'+(open?'<div class="inset">'+forDay(i)+'</div>':'')
+ }).join('')+'</div>'
+}
+function historyList(s){
+ const log=blocks.slice(0,s.all?blocks.length:3).map((b,i)=>entry(b,true,!i||b[0]!==blocks[i-1][0])).join('')
+ return '<div class="actions top">'+buttons()+'</div><div class="line history"><div class="loghead">Actual Blocks<span class="muted">'+blocks.length+' this week</span></div><div>'+(log||'<p class="empty">No time recorded this week.</p>')+'</div>'+(blocks.length>3?'<button class="act more" data-do="more" aria-expanded="'+s.all+'">'+(s.all?'Show fewer':'Show all '+blocks.length+' blocks')+icon('chev',s.all?180:0)+'</button>':'')+'</div>'
+}
+function form(s){
+ const cancel='<button class="act" type="button" data-do="cancel">Cancel</button>'
+ if(s.mode==='delete')return '<div class="line confirm" role="group" aria-label="Confirm deletion"><strong>Delete this goal?</strong><p>This removes the reading goal, its targets and its results. Your Actual Blocks stay unchanged.</p><div class="actions">'+cancel+'<button class="act save remove" data-do="confirm">Delete goal</button></div></div>'
+ return '<form class="line confirm"><strong>Edit weekly target</strong><div class="times"><label><input name="hours" type="number" min="0" max="8760" required value="'+Math.floor(s.target/60)+'">hours</label><label><input name="minutes" type="number" min="0" max="59" required value="'+s.target%60+'">min</label></div><p>Starts Monday, 21 Dec. This week keeps its 15h target.</p><div class="error" role="alert"></div><div class="actions">'+cancel+'<button type="submit" class="act save">Save target</button></div></form>'
+}
+function card(k){
+ const s=state[k]
+ if(s.mode==='removed')return '<div class="actions"><span>Goal removed from demo</span><button class="act" data-do="undo">Restore</button></div>'
+ const tools=k==='B'&&s.open&&!s.mode
+ const chevron=icon('chev',s.open?180:0)
+ const title='<button class="toggle" data-do="toggle" aria-expanded="'+s.open+'"><span class="title">reading<span class="sub">'+(first?'17–20 Dec · ':'')+'Every week</span></span>'+(tools?'':chevron)+'</button>'
+ const head=tools?'<div class="headerB">'+title+buttons(true)+'<button class="arrow" aria-label="Collapse goal" data-do="toggle">'+chevron+'</button></div>':title
+ const summary='<div class="amount"><span>'+duration(total)+' / 15h</span><span class="muted">'+duration(900-total)+' to go</span></div><div class="meter"><i style="width:'+total/9+'%"></i></div>'+(s.target!==900?'<div class="notice">'+duration(s.target)+' weekly from 21 Dec</div>':'')
+ return head+summary+(!s.open?'':s.mode?form(s):({A:chart,B:list,C:historyList}[k])(s))
+}
+function render(){
+ board.innerHTML=(view==='All'?Object.keys(defs):[view]).map(k=>{
+ const [tag,title,note]=defs[k]
+ return '<section data-key="'+k+'"><aside><div class="key"><b>'+k+'</b>'+tag+'</div><h2>'+title+'</h2><p class="explain">'+note+'</p><button class="choice" data-view="'+(view==='All'?k:'All')+'">'+(view==='All'?'Focus':'Compare')+icon('arrow',view==='All'?0:180)+'</button></aside><div class="card">'+card(k)+'</div></section>'
+ }).join('')
+ nav.innerHTML='<button aria-label="Previous design" data-step="-1">'+icon('chev',90)+'</button>'+views.map((v,i)=>'<button data-view="'+v+'" aria-pressed="'+(v===view)+'">'+['All','A','B','C'][i]+'</button>').join('')+'<button aria-label="Next design" data-step="1">'+icon('chev',-90)+'</button>'
+}
+function change(v){
+ view=v;try{const u=new URL(location.href);u.searchParams.set('variant',v);history.replaceState(null,'',u)}catch{}
+ render()
+}
+function cycle(n){change(views[(views.indexOf(view)+n+4)%4])}
+function update(sec,focus){
+ sec.querySelector('.card').innerHTML=card(sec.dataset.key)
+ const dest=sec.querySelector(focus)
+ if(dest){dest.focus({preventScroll:true});dest.scrollIntoView({block:'nearest'})}
+}
+document.addEventListener('click',event=>{
+ const el=event.target.closest('button');if(!el)return
+ const {view:v,step,do:a,day}=el.dataset
+ if(v)return change(v)
+ if(step)return cycle(+step)
+ if(a==='reset'){sample.selectedIndex=0;return reset()}
+ const sec=el.closest('section')
+ if(!sec||el.type==='submit'&&el.closest('form')&&!a)return
+ const k=sec.dataset.key,s=state[k]
+ let focus='[data-do=toggle]'
+ if(day!==undefined){s.day=k==='B'&&s.day===+day?-1:+day;focus='[data-day="'+day+'"]'}
+ if(a==='toggle'){s.open=!s.open;s.mode=''}
+ if(a==='more'){s.all=!s.all;focus='[data-do=more]'}
+ if(a==='edit'||a==='delete'){s.mode=a;focus=a==='edit'?'input':'[data-do=cancel]'}
+ if(a==='cancel'){focus='[data-do='+s.mode+']';s.mode=''}
+ if(a==='confirm'){s.mode='removed';focus='[data-do=undo]'}
+ if(a==='undo')s.mode=''
+ update(sec,focus)
+})
+board.addEventListener('submit',e=>{
+ e.preventDefault()
+ const sec=e.target.closest('section'),s=state[sec.dataset.key],data=new FormData(e.target)
+ const target=Number(data.get('hours'))*60+Number(data.get('minutes'))
+ if(target<1||target>525600){e.target.querySelector('.error').textContent='Choose 1 minute to 8,760 hours.';return}
+ s.target=target;s.mode='';update(sec,'[data-do=edit]')
+})
+document.addEventListener('keydown',e=>{
+ if(e.key==='Escape'){e.target.closest('section')?.querySelector('[data-do=cancel]')?.click();return}
+ if(e.target.matches('input,select,textarea,[contenteditable]')||e.altKey||e.ctrlKey||e.metaKey)return
+ if(['ArrowLeft','ArrowRight'].includes(e.key)){e.preventDefault();cycle(e.key==='ArrowLeft'?-1:1)}
+})
+sample.onchange=reset;reset()
+</script></body></html>

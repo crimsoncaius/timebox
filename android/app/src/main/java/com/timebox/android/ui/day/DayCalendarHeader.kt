@@ -61,7 +61,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.timebox.android.ui.components.CurrentRangeAction
 import com.timebox.android.ui.components.CurrentRangeState
-import com.timebox.android.ui.components.Hairline
 import com.timebox.android.ui.theme.TimeboxTheme
 import kotlinx.coroutines.launch
 import java.time.LocalDate
@@ -103,6 +102,7 @@ internal fun DayCalendarHeader(
         modifier = Modifier
             .fillMaxWidth()
             .background(colors.bg)
+            .testTag("day-header")
             .statusBarsPadding(),
     ) {
         FlowRow(
@@ -182,8 +182,7 @@ internal fun DayCalendarHeader(
                 onSelectDate = onSelectDate,
             )
         }
-        Spacer(Modifier.height(6.dp))
-        Hairline(Modifier.testTag("day-header-divider"))
+        Spacer(Modifier.height(7.dp))
     }
 }
 

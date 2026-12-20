@@ -145,10 +145,7 @@ fun ActivityTracking(
         handoff?.reportApplied(id, RecordRef.of(record, snapshot).let { ref -> at?.let { ref.copy(start = it) } ?: ref })
     }
     val enabled = !state.busy && state.snapshot != null
-    val statusFlags = StatusFlags(
-        offline = state.offline, pending = state.pending, busy = state.busy,
-        hasSnapshot = state.snapshot != null, error = state.error, refreshing = state.refreshing,
-    )
+    val statusFlags = state.statusFlags()
     val availableTypes = ((state.snapshot?.taskTypes?.takeIf { it.isNotEmpty() }?.map { TaskType(it.id, it.name, 0) } ?: taskTypes)).distinctBy { it.id }
     // ID zero is local to the sheet. Only the path goes on the wire.
     val pendingPath = selectedType?.takeIf { it.id == 0 }?.name
@@ -223,6 +220,7 @@ fun ActivityTracking(
                     },
                 )
             }
+            if (focus && statusConnecting(statusFlags)) com.timebox.android.ui.components.ConnectionProgress()
             ActivityTrackingStatusChip(
                 flags = statusFlags,
                 retryDisabled = statusFlags.busy,

@@ -342,7 +342,6 @@ private fun NavGraphBuilder.battlePlanRoute(dependencies: TimeboxNavigationDepen
                             navController.navigate(AppRoutes.taskDetail(taskId))
                         },
                         move = battlePlanViewModel::moveTask,
-                        moveToBoundary = battlePlanViewModel::moveTaskToBoundary,
                         drop = battlePlanViewModel::dropTask,
                         setBlocked = battlePlanViewModel::setBlocked,
                         archiveCompleted = battlePlanViewModel::archiveCompleted,

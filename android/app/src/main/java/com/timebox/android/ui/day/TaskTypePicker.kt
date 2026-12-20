@@ -217,11 +217,7 @@ fun TaskTypePicker(
                     query = searchQuery,
                     onQueryChange = { typed = true; onQueryChange(it) },
                     // The example path doubles as the syntax lesson when there is nothing to search.
-                    placeholder = when {
-                        pickerTypes.isEmpty() && !allowUnset -> "Name this type, e.g. coding/ai"
-                        allowUnset -> "Unset"
-                        else -> "Search or create a type"
-                    },
+                    placeholder = if (pickerTypes.isEmpty()) "Name this type, e.g. coding/ai" else "Search or create a type",
                     autoFocus = autoFocus,
                     onSubmit = {
                         when (val target = taskTypeSubmit(pickerTypes, searchQuery, currentTypeId)) {

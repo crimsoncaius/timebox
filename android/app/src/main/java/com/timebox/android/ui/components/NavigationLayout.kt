@@ -7,6 +7,10 @@ internal data class NavigationLayout(val pinned: List<String>, val more: List<St
 
     fun move(route: String, section: Int, index: Int = 0): NavigationLayout {
         val lists = sections.map { (it - route).toMutableList() }
+        if (section != 0 && route in pinned) {
+            if (more.isEmpty()) return this
+            lists[0].add(lists[1].removeAt(0))
+        }
         val target = lists[section]
         target.add(index.coerceIn(0, target.size), route)
         if (lists[0].size > 3) lists[1].add(0, lists[0].removeAt(3))
@@ -26,7 +30,46 @@ internal data class NavigationLayout(val pinned: List<String>, val more: List<St
             val pinned = order.takeWhile { it != MORE }.filter { it in available }.distinct().take(3)
             val hidden = order.dropWhile { it != HIDDEN }.filter { it in available && it !in pinned }.distinct()
             val remaining = available - pinned.toSet() - hidden.toSet()
-            return NavigationLayout(pinned, (order + remaining).filter { it in remaining }.distinct(), hidden)
+            val visible = pinned + (order + remaining).filter { it in remaining }.distinct()
+            // Older layouts could have fewer than three visible destinations.
+            val filled = (visible + hidden).take(3)
+            return NavigationLayout(filled, visible.drop(3), hidden - filled.toSet())
         }
+    }
+}
+
+// Keep the gesture attached to its original row. Measure each possible drop once so moving
+// neighbors never change the hit targets, including when a full Pinned section spills into More.
+internal class ShortcutPositions(val layout: NavigationLayout, heights: Map<String, Int>, emptyHeight: Int) {
+    val top = buildMap {
+        var y = 0
+        layout.sections.forEachIndexed { section, routes ->
+            put("header$section", y)
+            y += heights.getValue("header$section")
+            if (routes.isEmpty()) y += emptyHeight
+            for (route in routes) {
+                put(route, y)
+                y += heights.getValue(route)
+            }
+            put("end$section", y)
+        }
+    }
+}
+
+internal class ShortcutDrag(layout: NavigationLayout, val route: String, heights: Map<String, Int>, emptyHeight: Int) {
+    val start = ShortcutPositions(layout, heights, emptyHeight)
+    private val slots = layout.sections.flatMapIndexed { section, routes ->
+        if (section != 0 && route in layout.pinned && layout.more.isEmpty()) return@flatMapIndexed emptyList()
+        val last = when (section) {
+            0 -> 2
+            1 -> (routes - route).size - if (route in layout.pinned) 1 else 0
+            else -> (routes - route).size
+        }
+        (0..last).map { index -> ShortcutPositions(layout.move(route, section, index), heights, emptyHeight) }
+    }
+
+    fun at(offset: Float): ShortcutPositions {
+        val y = start.top.getValue(route) + offset
+        return slots.minBy { kotlin.math.abs(it.top.getValue(route) - y) }
     }
 }

@@ -40,11 +40,19 @@ class DayColumnLogicTest {
     fun swipeScrollsOneItemToTheSameClockTime() {
         // The reading line at 300 px sits 2200 px into Friday: 21:00.
         val items = listOf(ColumnItem(10, -1900, 2500), ColumnItem(11, 600, 2500))
-        assertEquals(2500f, sameClockScrollDistance(items, lineY = 300, gridPx = grid, delta = 1))
-        assertEquals(-2500f, sameClockScrollDistance(items, lineY = 300, gridPx = grid, delta = -1))
+        assertEquals(ScrollTarget(11, 1900), swipeTarget(items, lineY = 300, gridPx = grid, delta = 1))
+        assertEquals(ScrollTarget(9, 1900), swipeTarget(items, lineY = 300, gridPx = grid, delta = -1))
         // Saturday carries a 60 px Reporting Day list above its grid, so 21:00 sits lower.
         val taller = listOf(ColumnItem(10, -1900, 2500), ColumnItem(11, 600, 2560))
-        assertEquals(2560f, sameClockScrollDistance(taller, lineY = 300, gridPx = grid, delta = 1))
+        assertEquals(ScrollTarget(11, 1960), swipeTarget(taller, lineY = 300, gridPx = grid, delta = 1))
+    }
+
+    @Test
+    fun swipeKeepsMidnightAtTheSameHeightAndStopsAtTheCalendarBounds() {
+        val items = listOf(ColumnItem(0, -2300, 2500), ColumnItem(1, 200, 2500))
+        assertEquals(ScrollTarget(2, -200), swipeTarget(items, 300, grid, 1))
+        assertNull(swipeTarget(items, 100, grid, -1))
+        assertNull(swipeTarget(listOf(ColumnItem(DAY_COLUMN_COUNT - 1, 0, 2500)), 300, grid, 1))
     }
 
     @Test

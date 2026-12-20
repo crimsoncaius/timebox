@@ -9,9 +9,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.boundsInRoot
-import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.zIndex
 import androidx.compose.foundation.background
@@ -154,13 +153,14 @@ internal fun NavigationShortcutEditor(
     BackHandler(onBack = onBack)
     val colors = TimeboxTheme.colors
     var draft by remember { mutableStateOf(shortcuts) }
-    val bounds = remember { mutableMapOf<String, Rect>() }
-    var dragging by remember { mutableStateOf<String?>(null) }
+    val heights = remember { mutableMapOf<String, Int>() }
+    val emptyHeight = with(LocalDensity.current) { 56.dp.roundToPx() }
+    var drag by remember { mutableStateOf<ShortcutDrag?>(null) }
     var offset by remember { mutableFloatStateOf(0f) }
-    var target by remember { mutableStateOf<String?>(null) }
+    var preview by remember { mutableStateOf<ShortcutPositions?>(null) }
     fun reset() {
-        dragging = null
-        target = null
+        drag = null
+        preview = null
         offset = 0f
     }
     Column(Modifier.fillMaxSize().background(colors.bg).pointerInput(Unit) { detectTapGestures {} }
@@ -177,43 +177,58 @@ internal fun NavigationShortcutEditor(
             }
         }
         Column(Modifier.verticalScroll(rememberScrollState())) {
+            val display = preview?.layout ?: draft
             draft.sections.forEachIndexed { section, routes ->
-                val label = listOf("Pinned · ${routes.size} of 3", "More", "Hidden")[section]
-                Text(label, Modifier.padding(start = 6.dp, top = 16.dp, bottom = 8.dp).semantics { heading() },
+                val proposed = display.sections[section]
+                val label = listOf("Pinned", "More", "Hidden")[section]
+                val shift = previewShift("header$section", drag, preview)
+                Text(label, Modifier.onSizeChanged { heights["header$section"] = it.height }
+                    .graphicsLayer { translationY = shift }
+                    .padding(start = 6.dp, top = 16.dp, bottom = 8.dp).semantics { heading() },
                     style = TimeboxTheme.type.bodySmall, color = colors.onVariant)
-                Column(Modifier.fillMaxWidth().zIndex(if (dragging in routes) 1f else 0f)
-                    .background(colors.low, RoundedCornerShape(22.dp))) {
+                Column(Modifier.fillMaxWidth().zIndex(if (drag?.route in routes) 1f else 0f)) {
                     if (routes.isEmpty()) {
-                        Box(Modifier.fillMaxWidth().height(56.dp).onGloballyPositioned { bounds["empty$section"] = it.boundsInRoot() }
-                            .background(if (target == "empty$section") colors.high else Color.Transparent, CircleShape),
+                        Box(Modifier.fillMaxWidth().height(56.dp).graphicsLayer { translationY = shift }
+                            .background(if (proposed.isEmpty()) colors.low else Color.Transparent, RoundedCornerShape(22.dp)),
                             contentAlignment = Alignment.Center) {
-                            Text("Drop here", style = TimeboxTheme.type.bodySmall, color = colors.onVariant)
+                            if (proposed.isEmpty()) Text("Drop here", style = TimeboxTheme.type.bodySmall, color = colors.onVariant)
                         }
                     }
                     routes.forEachIndexed { index, route ->
                         val entry = navigationDestinations.first { it.route == route }
-                        val moving = dragging == route
+                        val moving = drag?.route == route
+                        val rowShift = previewShift(route, drag, preview)
+                        var expanded by remember(route) { mutableStateOf(false) }
+                        val actions = when (section) {
+                            0 -> if (draft.more.isEmpty()) emptyList() else listOf("Unpin" to 1)
+                            1 -> listOf("Pin" to 0, "Hide" to 2)
+                            else -> listOf("Show" to 1)
+                        }
+                        fun moveTo(destination: Int) {
+                            expanded = false
+                            draft = draft.move(route, destination)
+                        }
+                        val group = display.sections.first { route in it }
+                        val top = if (route == group.first()) 22.dp else 0.dp
+                        val bottom = if (route == group.last()) 22.dp else 0.dp
+                        val card = if (moving) CircleShape else RoundedCornerShape(top, top, bottom, bottom)
                         Row(Modifier.fillMaxWidth().heightIn(min = 52.dp)
-                            .onGloballyPositioned { bounds[route] = it.boundsInRoot() }
+                            .onSizeChanged { heights[route] = it.height }
                             .zIndex(if (moving) 1f else 0f)
-                            .graphicsLayer { translationY = if (moving) offset else 0f }
-                            .background(when { moving -> colors.highest; target == route -> colors.high; else -> Color.Transparent }, CircleShape)
-                            .padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(entry.icon, null, Modifier.size(21.dp), tint = colors.onVariant)
-                            Text(entry.label, Modifier.weight(1f).padding(start = 12.dp), style = TimeboxTheme.type.body, color = colors.on)
-                            IconButton(onClick = { draft = draft.move(route, if (section == 1) 0 else 1) }) {
-                                Icon(when (section) {
-                                    0 -> Icons.Outlined.Remove
-                                    1 -> Icons.Outlined.Add
-                                    else -> Icons.Outlined.Visibility
-                                }, "${listOf("Unpin", "Pin", "Show")[section]} ${entry.label}", tint = colors.onVariant)
+                            .graphicsLayer {
+                                translationY = if (moving) offset else rowShift
+                                shape = card
+                                shadowElevation = if (moving) 8.dp.toPx() else 0f
                             }
-                            if (section == 1) IconButton(onClick = { draft = draft.move(route, 2) }) {
-                                Icon(Icons.Outlined.Close, "Hide ${entry.label}", tint = colors.onVariant)
-                            }
-                            Box(Modifier.size(48.dp).semantics {
-                                contentDescription = "Reorder ${entry.label}"
+                            .padding(bottom = 1.dp)
+                            .clip(card)
+                            .background(if (moving) colors.highest else colors.low)
+                            .then(if (section == 0) Modifier else Modifier.clickable(onClickLabel = "Show options") { expanded = true })
+                            .semantics(mergeDescendants = true) {
                                 customActions = buildList {
+                                    actions.forEach { (label, destination) ->
+                                        add(CustomAccessibilityAction(label) { moveTo(destination); true })
+                                    }
                                     if (index > 0) add(CustomAccessibilityAction("Move up") {
                                         draft = draft.move(route, section, index - 1); true
                                     })
@@ -221,24 +236,27 @@ internal fun NavigationShortcutEditor(
                                         draft = draft.move(route, section, index + 1); true
                                     })
                                 }
-                            }.pointerInput(route, draft) {
+                            }
+                            .padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(entry.icon, null, Modifier.size(21.dp), tint = colors.onVariant)
+                            Text(entry.label, Modifier.weight(1f).padding(start = 12.dp), style = TimeboxTheme.type.body, color = colors.on)
+                            DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                                actions.forEach { (label, destination) ->
+                                    DropdownMenuItem(text = { Text(label) }, onClick = { moveTo(destination) })
+                                }
+                            }
+                            Box(Modifier.size(48.dp).pointerInput(route, draft) {
                                 detectDragGestures(
-                                    onDragStart = { dragging = route },
+                                    onDragStart = { drag = ShortcutDrag(draft, route, heights, emptyHeight) },
                                     onDragCancel = { reset() },
                                     onDragEnd = {
-                                        draft.sections.forEachIndexed { group, items ->
-                                            val slot = items.indexOf(target)
-                                            if (slot >= 0 || target == "empty$group") draft = draft.move(route, group, slot)
-                                        }
+                                        preview?.let { draft = it.layout }
                                         reset()
                                     },
                                 ) { change, delta ->
                                     change.consume()
                                     offset += delta.y
-                                    val y = bounds.getValue(route).center.y + offset
-                                    target = draft.sections.flatMapIndexed { group, items ->
-                                        items.ifEmpty { listOf("empty$group") }
-                                    }.minByOrNull { kotlin.math.abs((bounds[it]?.center?.y ?: Float.MAX_VALUE) - y) }
+                                    preview = drag?.at(offset)
                                 }
                             }, contentAlignment = Alignment.Center) {
                                 Icon(Icons.Outlined.DragIndicator, null, tint = colors.onVariant)
@@ -247,9 +265,18 @@ internal fun NavigationShortcutEditor(
                     }
                 }
             }
-            TextButton(onClick = { draft = NavigationLayout.decode(null) }, modifier = Modifier.padding(vertical = 12.dp)) {
+            val footerShift = previewShift("end2", drag, preview)
+            TextButton(onClick = { draft = NavigationLayout.decode(null) },
+                modifier = Modifier.graphicsLayer { translationY = footerShift }.padding(vertical = 12.dp)) {
                 Text("Restore defaults", color = colors.on)
             }
         }
     }
+}
+
+@Composable
+private fun previewShift(id: String, drag: ShortcutDrag?, preview: ShortcutPositions?): Float {
+    val shift = if (drag == null || preview == null) 0 else preview.top.getValue(id) - drag.start.top.getValue(id)
+    val animated by animateFloatAsState(shift.toFloat(), tween(160), label = "Shortcut position")
+    return if (drag == null) 0f else animated
 }

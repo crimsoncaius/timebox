@@ -310,7 +310,7 @@ A user-selected entry that opens a screen from the Shortcut Bar. Removing a Shor
 _Avoid_: Bookmark, pinned screen
 
 **Shortcut Bar**:
-Up to three ordered Shortcuts and a More button for opening the Navigation Menu.
+Three ordered Shortcuts and a More button for opening the Navigation Menu.
 _Avoid_: Bar preview
 
 **Day**:

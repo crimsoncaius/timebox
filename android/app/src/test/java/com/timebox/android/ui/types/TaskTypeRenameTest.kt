@@ -43,6 +43,18 @@ class TaskTypeRenameTest {
             vm.load()
             vm.state.first { !it.loading }
             vm.beginRename(TaskType(1, "coding", 0))
+            vm.changeRename(" Coding ")
+            vm.saveRename()
+            assertFalse(vm.state.value.saving)
+            assertNull(vm.state.value.renameError)
+            vm.changeRename("learning//ai")
+            vm.saveRename()
+            assertEquals("Enter a path with no empty segments.", vm.state.value.renameError)
+            vm.cancelRename()
+            assertNull(vm.state.value.renaming)
+            vm.beginRename(TaskType(1, "coding", 0))
+            assertEquals("coding", vm.state.value.renameInput)
+            assertNull(vm.state.value.renameError)
             vm.changeRename(" Learning ")
             vm.saveRename()
             vm.state.first { it.renameError != null }

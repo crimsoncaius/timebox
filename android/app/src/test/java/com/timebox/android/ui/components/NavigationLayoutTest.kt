@@ -5,10 +5,10 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NavigationLayoutTest {
-    @Test fun defaultsAndExplicitEmptyAreDistinct() {
+    @Test fun defaultsFillEmptyLayouts() {
         assertEquals(listOf(AppRoutes.DayPattern, AppRoutes.BattlePlan, AppRoutes.Chronicle),
             NavigationLayout.decode(null).pinned)
-        assertTrue(NavigationLayout.decode(emptyList()).pinned.isEmpty())
+        assertEquals(NavigationLayout.decode(null), NavigationLayout.decode(emptyList()))
     }
 
     @Test fun legacyOverflowKeepsItsOrderAndSettingsStaysAccessible() {
@@ -26,5 +26,47 @@ class NavigationLayoutTest {
         assertEquals(AppRoutes.Chronicle, layout.more.first())
         assertEquals(listOf(AppRoutes.Trends), layout.hidden)
         assertEquals(layout, NavigationLayout.decode(layout.encode()))
+    }
+
+    @Test fun previewOpensGapAndRestoresOriginalOrderWhenDraggedBack() {
+        val layout = NavigationLayout(listOf("a", "b", "c"), listOf("d", "e"), emptyList())
+        val heights = layout.sections.flatten().associateWith { 50 } + (0..2).associate { "header$it" to 40 }
+        val drag = ShortcutDrag(layout, "d", heights, 56)
+        val pinned = drag.at(-140f)
+        assertEquals(listOf("a", "d", "b"), pinned.layout.pinned)
+        assertEquals(listOf("c", "e"), pinned.layout.more)
+        assertEquals(drag.start.top["d"], pinned.top["c"])
+        assertEquals(layout, drag.at(0f).layout)
+        assertEquals(listOf("e", "d"), drag.at(50f).layout.more)
+        assertEquals(listOf("d"), drag.at(90f).layout.hidden)
+    }
+
+    @Test fun previewAccountsForTallRowsAndAppendSlots() {
+        val layout = NavigationLayout(listOf("a", "b", "c"), listOf("d", "e"), emptyList())
+        val heights = mapOf("a" to 50, "b" to 90, "c" to 50, "d" to 50, "e" to 50) + (0..2).associate { "header$it" to 40 }
+        val drag = ShortcutDrag(layout, "a", heights, 56)
+        assertEquals(layout, drag.at(44f).layout)
+        assertEquals(listOf("b", "a", "c"), drag.at(46f).layout.pinned)
+        assertEquals(listOf("e", "a"), drag.at(280f).layout.more)
+    }
+
+    @Test fun movingAPinPromotesFirstMoreAndKeepsTheDropPosition() {
+        val layout = NavigationLayout.decode(null)
+        val route = layout.pinned.first()
+        val moved = layout.move(route, 1, 1)
+        assertEquals(layout.pinned.drop(1) + layout.more.first(), moved.pinned)
+        assertEquals(route, moved.more[1])
+        assertEquals(moved, NavigationLayout.decode(moved.encode()))
+        assertEquals(moved.pinned, layout.move(route, 2).pinned)
+    }
+
+    @Test fun legacyLayoutsFillFromMoreBeforeHiddenAndKeepThreeVisible() {
+        val initial = NavigationLayout.decode(null)
+        val old = NavigationLayout(initial.pinned.take(1), initial.more.take(1), initial.pinned.drop(1) + initial.more.drop(1))
+        val filled = NavigationLayout.decode(old.encode())
+        assertEquals(old.pinned + old.more + old.hidden.first(), filled.pinned)
+        assertEquals(old.hidden.drop(1), filled.hidden)
+        assertEquals(filled, filled.move(filled.pinned.first(), 2))
+        assertEquals(filled, filled.move(filled.pinned.first(), 1))
     }
 }
