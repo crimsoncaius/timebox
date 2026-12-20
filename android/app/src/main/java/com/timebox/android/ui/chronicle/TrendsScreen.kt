@@ -3,6 +3,7 @@ package com.timebox.android.ui.chronicle
 import com.timebox.android.ui.components.LocalNavigationDockInset
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
@@ -14,6 +15,7 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
@@ -21,7 +23,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -31,6 +35,7 @@ import com.timebox.android.ui.components.CurrentRangeState
 import com.timebox.android.ui.components.CurrentRangeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.timebox.android.data.remote.TrendNodeDto
@@ -67,46 +72,36 @@ fun TrendsScreen(state: ChronicleUiState, viewModel: ChronicleViewModel, onOpenD
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = LocalNavigationDockInset.current).padding(horizontal = 20.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         val customStart = state.customStart ?: state.today
         val customEnd = state.customEnd ?: state.today
-        if (state.period == "custom") {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                ChooseDaysAction(onClick = { choosingDays = true })
-                Column(Modifier.padding(start = 12.dp).weight(1f)) {
-                    Text(
-                        text = trendRangeHeading("custom", customStart, customEnd, state.today),
-                        color = colors.on,
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Light,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(dayCountLabel(customStart, customEnd), color = colors.onVariant, fontSize = 12.sp)
-                }
-            }
+        val heading = if (state.period == "custom") {
+            trendRangeHeading("custom", customStart, customEnd, state.today)
         } else {
-            // The pill keeps one width in both states so the arrows never move.
+            report?.let {
+                trendRangeHeading(state.period, LocalDate.parse(it.start), LocalDate.parse(it.end), LocalDate.parse(it.today))
+            } ?: "…"
+        }
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(heading, color = colors.on, fontSize = 18.sp, fontWeight = FontWeight.Light)
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                CurrentRangeAction(
-                    state = if (showsCurrentTrendRange(state)) CurrentRangeState.Current else CurrentRangeState.Navigate,
-                    currentLabel = if (state.period == "day") "Today" else "This ${state.period}",
-                    navigateLabel = if (state.period == "day") "Go to today" else "Go to this ${state.period}",
-                    onClick = viewModel::currentRange,
-                    width = 156.dp,
-                )
-                IconButton(onClick = { viewModel.shiftRange(-1) }, enabled = report != null, modifier = Modifier.size(36.dp)) {
-                    Icon(Icons.Rounded.ChevronLeft, contentDescription = "Previous ${state.period}", modifier = Modifier.size(24.dp))
+                if (state.period == "custom") {
+                    ChooseDaysAction(onClick = { choosingDays = true })
+                    Text(dayCountLabel(customStart, customEnd), modifier = Modifier.padding(start = 12.dp),
+                        color = colors.onVariant, fontSize = 12.sp)
+                } else {
+                    CurrentRangeAction(
+                        state = if (showsCurrentTrendRange(state)) CurrentRangeState.Current else CurrentRangeState.Navigate,
+                        currentLabel = if (state.period == "day") "Today" else "This ${state.period}",
+                        navigateLabel = if (state.period == "day") "Go to today" else "Go to this ${state.period}",
+                        onClick = viewModel::currentRange,
+                        width = 156.dp,
+                    )
+                    Spacer(Modifier.weight(1f))
+                    IconButton(onClick = { viewModel.shiftRange(-1) }, enabled = report != null, modifier = Modifier.size(48.dp)) {
+                        Icon(Icons.Rounded.ChevronLeft, contentDescription = "Previous ${state.period}", modifier = Modifier.size(24.dp))
+                    }
+                    IconButton(onClick = { viewModel.shiftRange(1) }, enabled = report != null && canAdvanceTrendRange(report, state.period), modifier = Modifier.size(48.dp)) {
+                        Icon(Icons.Rounded.ChevronRight, contentDescription = "Next ${state.period}", modifier = Modifier.size(24.dp))
+                    }
                 }
-                IconButton(onClick = { viewModel.shiftRange(1) }, enabled = report != null && canAdvanceTrendRange(report, state.period), modifier = Modifier.size(36.dp)) {
-                    Icon(Icons.Rounded.ChevronRight, contentDescription = "Next ${state.period}", modifier = Modifier.size(24.dp))
-                }
-                Text(
-                    text = report?.let { trendRangeHeading(state.period, LocalDate.parse(it.start), LocalDate.parse(it.end), LocalDate.parse(it.today)) } ?: "…",
-                    modifier = Modifier.padding(start = 2.dp).weight(1f),
-                    color = colors.on,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Light,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
             }
         }
         Row(Modifier.fillMaxWidth().clip(TimeboxShapes.chip).background(colors.low).padding(4.dp)) {
@@ -150,17 +145,15 @@ fun TrendsScreen(state: ChronicleUiState, viewModel: ChronicleViewModel, onOpenD
         } else if (report != null) {
             Column {
                 Text(trendDuration(report.durationSeconds), color = colors.on, fontSize = 38.sp, fontWeight = FontWeight.Light)
-                Text("Recorded time · ${report.timezone}", color = colors.onVariant, fontSize = 12.sp)
+                Text(report.timezone, color = colors.onVariant, fontSize = 12.sp)
             }
-            Column {
-                TrendTableHeader()
-                report.types.forEach { node -> key(node.path) {
-                    TrendDivider()
-                    // A Day range always has exactly one contributing day, so it offers no drill-through.
-                    TrendNode(node, report.durationSeconds, 0, if (state.period == "day") null else { path, days -> viewModel.showContributingDays(path, days); onOpenCalendar() })
-                } }
-                TrendDivider()
-            }
+            TrendTable(report.types, report.durationSeconds,
+                // A Day range always has exactly one contributing day.
+                onDays = if (state.period == "day") null else { path, days ->
+                    viewModel.showContributingDays(path, days)
+                    onOpenCalendar()
+                },
+            )
         }
         Spacer(Modifier.height(24.dp))
     }
@@ -188,18 +181,56 @@ internal fun emptyTrendHeading(period: String, start: LocalDate, today: LocalDat
     return "No time recorded $range"
 }
 
-private val shareColumn = 56.dp
-private val timeColumn = 64.dp
-private val percentColumn = 52.dp
+private val numberGap = 16.dp
+
+private data class TrendColumns(val arrow: Dp, val bar: Dp, val time: Dp, val percent: Dp)
 
 @Composable
-private fun TrendTableHeader() {
+private fun TrendTable(types: List<TrendNodeDto>, total: Double, onDays: ((String, Map<String, Double>) -> Unit)?) {
+    val arrow = if (types.any { it.children.isNotEmpty() }) 22.dp else 0.dp
+    val measurer = rememberTextMeasurer()
+    val style = LocalTextStyle.current
+    val density = LocalDensity.current
+    // Keep the columns stable as branches expand, including at larger font scales.
+    val time = with(density) {
+        val hours = (total / 3600).toLong()
+        measurer.measure("${hours}h 59m", style.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium))
+            .size.width.toDp().coerceAtLeast(64.dp)
+    }
+    val percent = with(density) {
+        measurer.measure(trendPercent(1.0), style.copy(fontSize = 12.sp)).size.width.toDp()
+    }
+    val labelWidth = with(density) {
+        measurer.measure("Task Type", style.copy(fontSize = 12.sp)).size.width.toDp().coerceAtLeast(100.dp)
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        // Shorten or omit the bar first. At extreme text sizes, scroll all rows together.
+        val minimum = arrow + labelWidth + time + numberGap + percent
+        val barSpace = (maxWidth - minimum).coerceAtMost(56.dp)
+        val bar = if (barSpace >= 40.dp) barSpace else 0.dp
+        val columns = TrendColumns(arrow, bar, time, percent)
+        Column(Modifier.horizontalScroll(rememberScrollState()).width(maxOf(maxWidth, minimum))) {
+            columns.TrendTableHeader()
+            types.forEach { node -> key(node.path) {
+                TrendDivider()
+                columns.TrendNode(node, total, 0, onDays)
+            } }
+            TrendDivider()
+        }
+    }
+}
+
+private fun trendPercent(fraction: Double) = String.format(Locale.getDefault(), "%.1f%%", fraction * 100)
+
+@Composable
+private fun TrendColumns.TrendTableHeader() {
     val colors = TimeboxTheme.colors
     Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text("Task Type", color = colors.onVariant, fontSize = 12.sp, modifier = Modifier.weight(1f))
-        Text("Share", color = colors.onVariant, fontSize = 12.sp, modifier = Modifier.width(shareColumn))
-        Text("Time", color = colors.onVariant, fontSize = 12.sp, textAlign = TextAlign.End, modifier = Modifier.width(timeColumn))
-        Text("%", color = colors.onVariant, fontSize = 12.sp, textAlign = TextAlign.End, modifier = Modifier.width(percentColumn))
+        Text("Task Type", color = colors.onVariant, fontSize = 12.sp, modifier = Modifier.weight(1f).padding(start = arrow))
+        Text("Share", color = colors.onVariant, fontSize = 12.sp,
+            textAlign = if (bar > 0.dp) TextAlign.Start else TextAlign.End, modifier = Modifier.width(bar + percent))
+        Text("Time", color = colors.onVariant, fontSize = 12.sp, textAlign = TextAlign.End,
+            modifier = Modifier.padding(start = numberGap).width(time))
     }
 }
 
@@ -209,7 +240,7 @@ private fun TrendDivider() {
 }
 
 @Composable
-private fun TrendNode(node: TrendNodeDto, total: Double, depth: Int, onDays: ((String, Map<String, Double>) -> Unit)?) {
+private fun TrendColumns.TrendNode(node: TrendNodeDto, total: Double, depth: Int, onDays: ((String, Map<String, Double>) -> Unit)?) {
     var expanded by rememberSaveable(node.path) { mutableStateOf(false) }
     TrendRow(node.name, node.name, node.durationSeconds, total, depth,
         expandable = node.children.isNotEmpty(), expanded = expanded,
@@ -225,11 +256,11 @@ private fun TrendNode(node: TrendNodeDto, total: Double, depth: Int, onDays: ((S
 }
 
 /**
- * One ledger row: tree guides and a chevron slot for depth, then fixed Share, Time and % columns.
+ * One ledger row: tree guides and a chevron slot for depth, then fixed Share and Time columns.
  * Every bar shares the range-total scale; top-level rows are taller and heavier than their children.
  */
 @Composable
-private fun TrendRow(name: String, label: String, seconds: Double, total: Double, depth: Int, expandable: Boolean = false, expanded: Boolean = false, direct: Boolean = false, onExpand: () -> Unit = {}, onDays: (() -> Unit)?) {
+private fun TrendColumns.TrendRow(name: String, label: String, seconds: Double, total: Double, depth: Int, expandable: Boolean = false, expanded: Boolean = false, direct: Boolean = false, onExpand: () -> Unit = {}, onDays: (() -> Unit)?) {
     val colors = TimeboxTheme.colors
     val top = depth == 0
     val fraction = (seconds / total).coerceIn(0.0, 1.0)
@@ -244,7 +275,7 @@ private fun TrendRow(name: String, label: String, seconds: Double, total: Double
                     Box(Modifier.width(1.dp).fillMaxHeight().background(colors.outlineVariant))
                 }
             }
-            Box(Modifier.width(22.dp), contentAlignment = Alignment.CenterStart) {
+            if (arrow > 0.dp) Box(Modifier.width(arrow), contentAlignment = Alignment.CenterStart) {
                 if (expandable) Icon(if (expanded) Icons.Rounded.ExpandMore else Icons.Rounded.ChevronRight, contentDescription = null, tint = colors.onVariant, modifier = Modifier.size(18.dp))
             }
             Text(label, modifier = Modifier.weight(1f),
@@ -253,15 +284,15 @@ private fun TrendRow(name: String, label: String, seconds: Double, total: Double
                 fontWeight = if (top) FontWeight.Medium else FontWeight.Normal,
                 fontStyle = if (direct) FontStyle.Italic else FontStyle.Normal,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Box(Modifier.width(shareColumn).padding(end = 8.dp).height(if (top) 8.dp else 5.dp).clip(TimeboxShapes.chip).background(colors.low)) {
+            if (bar > 0.dp) Box(Modifier.width(bar).padding(end = 8.dp).height(if (top) 8.dp else 5.dp).clip(TimeboxShapes.chip).background(colors.low)) {
                 Box(Modifier.fillMaxWidth(fraction.toFloat()).fillMaxHeight().background(if (top) colors.on else colors.onVariant))
             }
         }
         Row((if (onDays != null) Modifier.clickable(role = Role.Button, onClickLabel = "Show contributing days for $name", onClick = onDays) else Modifier).fillMaxHeight(), verticalAlignment = Alignment.CenterVertically) {
+            Text(trendPercent(fraction), color = colors.onVariant, fontSize = 12.sp,
+                textAlign = TextAlign.End, maxLines = 1, modifier = Modifier.width(percent))
             Text(trendDuration(seconds), color = colors.on, fontSize = if (top) 14.sp else 13.sp, fontWeight = if (top) FontWeight.Medium else FontWeight.Normal,
-                textAlign = TextAlign.End, maxLines = 1, modifier = Modifier.width(timeColumn))
-            Text(String.format(Locale.getDefault(), "%.1f%%", fraction * 100), color = colors.onVariant, fontSize = 12.sp,
-                textAlign = TextAlign.End, maxLines = 1, modifier = Modifier.width(percentColumn))
+                textAlign = TextAlign.End, maxLines = 1, modifier = Modifier.padding(start = numberGap).width(time))
         }
     }
 }
@@ -281,7 +312,7 @@ internal fun showsCurrentTrendRange(state: ChronicleUiState): Boolean {
 }
 
 /**
- * The range heading beside the arrows: "Sun 27 Sep", "21–27 Sep", "September 2026"; other years add the year.
+ * The range heading above the controls: "Sun 27 Sep", "21–27 Sep", "September 2026"; other years add the year.
  * A custom range spanning years names both, since it can run longer than a year.
  */
 internal fun trendRangeHeading(period: String, start: LocalDate, end: LocalDate, today: LocalDate): String {
