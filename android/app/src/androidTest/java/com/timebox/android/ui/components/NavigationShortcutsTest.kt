@@ -88,8 +88,10 @@ class NavigationShortcutsTest {
         compose.setContent { TimeboxTheme {
             NavigationShortcutEditor(NavigationLayout.decode(null), {}, { saved = it })
         } }
-        compose.onNodeWithContentDescription("Pin Habits").performScrollTo().performClick()
-        compose.onNodeWithContentDescription("Hide Trends").performScrollTo().performClick()
+        compose.onNodeWithText("Habits").performScrollTo().performClick()
+        compose.onNodeWithText("Pin").performClick()
+        compose.onNodeWithText("Trends").performScrollTo().performClick()
+        compose.onNodeWithText("Hide").performClick()
         compose.runOnIdle { assertNull(saved) }
         compose.onNodeWithContentDescription("Save").performClick()
         compose.runOnIdle {
@@ -98,12 +100,32 @@ class NavigationShortcutsTest {
         }
     }
 
+    @Test fun editorOffersSectionMovesWithoutDragging() {
+        var saved: NavigationLayout? = null
+        compose.setContent { TimeboxTheme {
+            NavigationShortcutEditor(NavigationLayout.decode(null), {}, { saved = it })
+        } }
+        val trends = compose.onNodeWithText("Trends")
+        for (label in listOf("Hide", "Show", "Pin", "Unpin")) {
+            val actions = trends.performScrollTo().fetchSemanticsNode().config[SemanticsActions.CustomActions]
+            compose.runOnIdle {
+                assertTrue(actions.single { it.label == label }.action())
+            }
+        }
+        compose.onNodeWithContentDescription("Save").performClick()
+        compose.runOnIdle { assertEquals(AppRoutes.Trends, saved!!.more.first()) }
+    }
+
     @Test fun editorCancelDiscardsChanges() {
         var cancelled = false
         compose.setContent { TimeboxTheme {
             NavigationShortcutEditor(NavigationLayout.decode(null), { cancelled = true }, { fail() })
         } }
-        compose.onNodeWithContentDescription("Unpin Day").performClick()
+        val day = compose.onNodeWithText("Day").performScrollTo()
+        day.performTouchInput { click() }
+        compose.onNodeWithText("Unpin").assertDoesNotExist()
+        val actions = day.fetchSemanticsNode().config[SemanticsActions.CustomActions]
+        compose.runOnIdle { assertTrue(actions.single { it.label == "Unpin" }.action()) }
         compose.onNodeWithText("Cancel").performClick()
         compose.runOnIdle { assertTrue(cancelled) }
     }

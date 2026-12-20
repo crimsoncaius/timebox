@@ -9,6 +9,11 @@ data class StatusFlags(
     val refreshing: Boolean = false,
 )
 
+internal fun com.timebox.android.data.ActivityUiState.statusFlags() = StatusFlags(
+    offline = offline, pending = pending, busy = busy,
+    hasSnapshot = snapshot != null, error = error, refreshing = refreshing,
+)
+
 fun compactStatusLabel(flags: StatusFlags) = when {
     flags.refreshing && flags.pending -> "Unsynced"
     !flags.hasSnapshot -> "Connection required"

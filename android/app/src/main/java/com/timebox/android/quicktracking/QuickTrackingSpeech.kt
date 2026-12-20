@@ -26,9 +26,10 @@ class QuickTrackingSpeech internal constructor(private val context: Context, pri
     var listening by mutableStateOf(false)
         private set
     var status by mutableStateOf<String?>(null)
+    var notice by mutableStateOf<String?>(null)
     var settings by mutableStateOf<Intent?>(null)
     private var recognizer: SpeechRecognizer? = null
-    private val input = VoiceInput(context, planner)
+    private val input = VoiceInput(context, planner) { notice = com.timebox.android.tryingLocalNotice }
     private var generation = 0
     private var source = "assistant"
     var finishing by mutableStateOf(false)
@@ -46,6 +47,7 @@ class QuickTrackingSpeech internal constructor(private val context: Context, pri
         if (listening || capture.state.value.busy) return
         this.source = source
         capture.edit("")
+        notice = null
         settings = null
         status = "Listening…"
         listening = true
@@ -108,6 +110,7 @@ class QuickTrackingSpeech internal constructor(private val context: Context, pri
     }
 
     private fun release() {
+        notice = null
         generation++
         listening = false
         level = 0f
@@ -143,6 +146,7 @@ class QuickTrackingSpeech internal constructor(private val context: Context, pri
     private fun complete(result: VoiceResult) {
         if (!listening) return
         release()
+        notice = result.notice
         status = result.prompt(command = true)
         if (status != null) capture.captureFailed(status!!, source) else capture.submit(result.text, source)
     }

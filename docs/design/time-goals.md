@@ -4,6 +4,8 @@ Status: Time Goals and its separate Chronicle tab are implemented. The creation 
 
 ## Production implementation
 
+Android cards expand and collapse independently, so several goals can stay open for comparison. The chart opens from the top over 240ms and closes over 180ms as the chevron rotates. The header and days use no tap ripple. Selecting a day transitions the background and bar colors over 140ms. Edit and Delete retain their icon button feedback. Each expanded card replaces the period details sheet and shows seven bars scaled to the busiest day of the displayed week. Select a day to see its credited time and Actual Blocks in the Reporting Time Zone. A full week matching the navigator shows only the cadence. Other periods retain their dates. The expanded header opens the editor or deletion confirmation directly. Ended goals retain deletion only.
+
 On 26 October 2026 the user requested removal of Time Goal archiving. The archive screen, period-history browser and archive action are removed, along with their API endpoints. Goals can be edited or deleted with confirmation. Existing ended goals and replaced versions retain their targets and results in past-week browsing, labeled Ended; Actual Blocks remain independent. The [former archive design](time-goal-archive.md) is historical evidence, superseded by this decision.
 
 Archive removal validation: 16 focused backend tests and all 445 Android unit tests passed; debug and instrumentation APK builds passed. The focused deletion instrumentation test passed on retry after the initial combined creation/deletion runner crashed without results. Native inspection confirmed the collection and details sheet have no archive controls. The full instrumentation suite was not run.
@@ -57,7 +59,7 @@ Completed creation review: `emulator-5586`, token `3bad67a4fb1b48d6973cf3b14632c
 - Task Type rename preserves goal identity; merge transfers goals to the survivor while retaining separate goals. Deletion requires retargeting or deleting affected goals. Current hierarchy determines historical credit, matching Trends.
 - Android first. Daily cells show duration; row details show full period dates, progress and contributing Actual Blocks. Longer periods retain full-period totals across browsed weeks. No time-goal completion ticks.
 - A row initially selects Today's period in the current week, or Sunday's period in a past week. Selecting a day changes the row's selected period and its dates/progress, including when one displayed week intersects several periods.
-- Habits offers Add Habit; Time Goals offers Add Time Goal. Time Goal creation collects Task Type, hours/minutes, every N days/weeks/months, start date and a first-period preview. Details expose editing and deletion, reusing recurring-task editor controls. Future-start goals can be deleted.
+- Habits offers Add Habit; Time Goals offers Add Time Goal. Time Goal creation collects Task Type, hours/minutes, every N days/weeks/months, start date and a first-period preview. The expanded card exposes editing and deletion, reusing recurring-task editor controls. Future-start goals can be deleted.
 - Connection is required to create/edit goals and refresh progress. Already-loaded progress remains visible offline with a last-updated message; unsynced local Activity Tracking contributes only after synchronization. Durable offline reports and goal mutation queues are outside the initial scope.
 
 ## Prototype question

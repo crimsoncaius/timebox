@@ -43,10 +43,16 @@ class RoutineSaveTest {
         val model = RecurringEditorViewModel(TimeboxRepository(api))
         try {
             model.open(null, newHabit = true)
-            model.state.first { !it.loading }
+            assertTrue(model.state.value.creatingHabit)
+            model.dismissNewHabit()
+            assertFalse(model.state.value.creatingHabit)
+            assertTrue(creates.isEmpty())
+            model.open(null, newHabit = true)
+            assertTrue(model.state.first { !it.loading }.creatingHabit)
             model.setTitle("Meditate")
             model.save()
             model.state.first { !it.saving }
+            assertFalse(model.state.value.creatingHabit)
             assertTrue(creates.single().trackAsHabit)
             assertEquals(1, model.state.value.savedTemplateId)
             model.open(null)

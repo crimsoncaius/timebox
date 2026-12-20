@@ -77,6 +77,7 @@ internal fun QuickTrackingOverlay(
     onExpand: (Boolean) -> Unit = {},
     level: Float = 0f,
     finishing: Boolean = false,
+    voiceNotice: String? = null,
 ) {
     var draft by if (com.timebox.android.BuildConfig.MULTI_USER) remember { mutableStateOf("") }
         else rememberSaveable { mutableStateOf("") }
@@ -144,6 +145,7 @@ internal fun QuickTrackingOverlay(
                             }
                         }
                     }
+                    if (!showEditor && voiceNotice != null) com.timebox.android.ui.VoiceNotice(voiceNotice)
                     HorizontalDivider(color = colors.hairline)
                     FlowRow(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(vertical = 4.dp),
                         horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),

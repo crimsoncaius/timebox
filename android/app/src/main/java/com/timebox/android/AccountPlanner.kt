@@ -134,7 +134,7 @@ internal class AccountPlanner(context: TimeboxApplication, val lease: AccountLea
     }
 }
 
-private class SessionPreferences : DataStore<Preferences> {
+internal class SessionPreferences : DataStore<Preferences> {
     private val values = MutableStateFlow(emptyPreferences())
     private val writer = Mutex()
     override val data = values.asStateFlow()

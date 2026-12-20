@@ -8,6 +8,7 @@ import androidx.navigation.NamedNavArgument
 import androidx.navigation.NavDeepLink
 import com.timebox.android.BuildConfig
 import androidx.navigation.NavBackStackEntry
+import com.timebox.android.ui.components.HideNavigate
 import com.timebox.android.ui.components.TimeboxTopBar
 import com.timebox.android.ui.theme.TimeboxTheme
 import androidx.compose.foundation.layout.Box
@@ -295,8 +296,22 @@ private fun NavGraphBuilder.chronicleRoute(dependencies: TimeboxNavigationDepend
                         },
                         habitsContent = {
                             val habitsState by habitsViewModel.state.collectAsState()
-                            HabitsScreen(habitsViewModel, habitsState, onCreateRoutine = { navController.navigate(AppRoutes.RecurringNew) }) { templateId ->
-                                navController.navigate(AppRoutes.recurringDetail(templateId))
+                            HabitsScreen(
+                                habitsViewModel, habitsState,
+                                onCreateRoutine = { recurringEditorViewModel.open(null, newHabit = true) },
+                                onOpenRoutine = { navController.navigate(AppRoutes.recurringDetail(it)) },
+                            )
+                            val editor by recurringEditorViewModel.state.collectAsState()
+                            if (editor.creatingHabit) {
+                                HideNavigate()
+                                RoutineScreen(
+                                    editor, recurringEditorViewModel, recurringEditorViewModel::dismissNewHabit,
+                                    fromHabits = true,
+                                    onTrackExisting = {
+                                        recurringEditorViewModel.dismissNewHabit()
+                                        habitsViewModel.loadCandidates()
+                                    },
+                                )
                             }
                         },
                         onOpenDay = { navController.navigate(AppRoutes.day(it)) },
@@ -342,7 +357,6 @@ private fun NavGraphBuilder.battlePlanRoute(dependencies: TimeboxNavigationDepen
                             navController.navigate(AppRoutes.taskDetail(taskId))
                         },
                         move = battlePlanViewModel::moveTask,
-                        moveToBoundary = battlePlanViewModel::moveTaskToBoundary,
                         drop = battlePlanViewModel::dropTask,
                         setBlocked = battlePlanViewModel::setBlocked,
                         archiveCompleted = battlePlanViewModel::archiveCompleted,
@@ -525,13 +539,7 @@ private fun NavGraphBuilder.newRecurringRoute(dependencies: TimeboxNavigationDep
         with(models) {
             screen(dependencies, AppRoutes.RecurringNew) {
                 val recurringEditorState by recurringEditorViewModel.state.collectAsState()
-                RoutineScreen(recurringEditorState, recurringEditorViewModel, { navController.popBackStack() },
-                    fromHabits = navController.previousBackStackEntry?.destination?.route == AppRoutes.Habits,
-                    onTrackExisting = {
-                        navController.popBackStack()
-                        habitsViewModel.loadCandidates()
-                    },
-                )
+                RoutineScreen(recurringEditorState, recurringEditorViewModel, { navController.popBackStack() })
             }
         }
     }

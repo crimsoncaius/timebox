@@ -9,6 +9,10 @@ import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.SpeechRecognizer
 import com.timebox.android.AccountPlanner
+import com.timebox.android.TimeboxApplication
+import com.timebox.android.needsVoiceConsent
+import com.timebox.android.ui.VoiceConsentDialog
+import com.timebox.android.ui.rememberPlannerPreferences
 import com.timebox.android.ui.LocalAccountPlanner
 import com.timebox.android.VoiceInput
 import com.timebox.android.VoiceResult
@@ -93,6 +97,8 @@ internal class AssistantSpeech(context: Context, planner: AccountPlanner?) {
         private set
     var status by mutableStateOf<String?>(null)
         private set
+    var notice by mutableStateOf<String?>(null)
+        private set
     var command by mutableStateOf<AmbientVoiceCommand?>(null)
         private set
     var level by mutableStateOf(0f)
@@ -101,26 +107,34 @@ internal class AssistantSpeech(context: Context, planner: AccountPlanner?) {
     val transcript get() = command?.transcript ?: partialTranscript
 
     private var recognizer: SpeechRecognizer? = null
-    private val input = VoiceInput(context, planner)
+    private val input = VoiceInput(context, planner) { notice = com.timebox.android.tryingLocalNotice }
     private val handler = Handler(Looper.getMainLooper())
     private val timeout = Runnable { fail("Voice input did not finish. Try again.") }
 
     fun listen(screen: AssistantScreenContext?, onText: (String) -> Unit) {
         if (listening || finishing || command != null) return
+        notice = null
         val pending = if (screen == null) null else AmbientVoiceCommand { text ->
+            val feedback = notice
             cancel()
+            notice = feedback
             onText(text)
         }
         command = pending
         fun complete(result: VoiceResult) {
             if (pending == null) {
                 cancel()
+                notice = result.notice
                 val message = result.prompt(command = false)
                 if (message != null) status = message else onText(result.text)
             } else if (command === pending) {
                 releaseInput()
                 status = "Ready to send"
-                pending.complete(result)?.let(::fail)
+                notice = result.notice
+                pending.complete(result)?.let {
+                    fail(it)
+                    notice = result.notice
+                }
             }
         }
         try {
@@ -205,6 +219,7 @@ internal class AssistantSpeech(context: Context, planner: AccountPlanner?) {
     }
 
     fun cancel() {
+        notice = null
         command?.cancel()
         command = null
         releaseInput()
@@ -235,7 +250,7 @@ internal fun rememberAssistantSpeech(busy: Boolean): AssistantSpeech {
 }
 
 @Composable
-internal fun rememberVoiceStart(speech: AssistantSpeech, enabled: Boolean, onStart: () -> Unit): () -> Unit {
+internal fun rememberVoiceStart(speech: AssistantSpeech, enabled: Boolean, onType: () -> Unit, onStart: () -> Unit): () -> Unit {
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -244,10 +259,22 @@ internal fun rememberVoiceStart(speech: AssistantSpeech, enabled: Boolean, onSta
             else speech.fail("Allow microphone access to use voice input.")
         }
     }
-    return {
+    val planner = LocalAccountPlanner.current
+    val preferences = rememberPlannerPreferences()
+    var choosing by remember(speech) { mutableStateOf(false) }
+    fun requestMicrophone() {
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
             onStart()
         else permission.launch(Manifest.permission.RECORD_AUDIO)
+    }
+    if (choosing) VoiceConsentDialog(preferences, onDismiss = { choosing = false },
+        onType = { choosing = false; onType() }) {
+        choosing = false
+        if (enabled && owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) requestMicrophone()
+    }
+    return {
+        val settings = planner?.voiceSettings ?: (context.applicationContext as TimeboxApplication).voiceSettings
+        if (settings.needsVoiceConsent(context)) choosing = true else requestMicrophone()
     }
 }
 
@@ -256,9 +283,9 @@ internal data class DictationAction(val listening: Boolean, val enabled: Boolean
 internal val LocalDictationDock = compositionLocalOf<MutableState<DictationAction?>?> { null }
 
 @Composable
-internal fun AssistantMic(speech: AssistantSpeech, enabled: Boolean, onDictation: (String) -> Unit) {
+internal fun AssistantMic(speech: AssistantSpeech, enabled: Boolean, onType: () -> Unit = {}, onDictation: (String) -> Unit) {
     val currentOnDictation by rememberUpdatedState(onDictation)
-    val start = rememberVoiceStart(speech, enabled) {
+    val start = rememberVoiceStart(speech, enabled, onType) {
         speech.listen(null) { currentOnDictation(it) }
     }
     val dock = LocalDictationDock.current

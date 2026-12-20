@@ -14,6 +14,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -61,15 +62,13 @@ import androidx.compose.material.icons.outlined.FilterList
 import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Inbox
-import androidx.compose.material.icons.outlined.KeyboardArrowDown
-import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.automirrored.outlined.Label
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material.icons.outlined.CalendarToday
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Repeat
 import androidx.compose.material.icons.outlined.Category
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -171,16 +170,8 @@ internal fun BattlePlanScreen(
     syncNotice: @Composable () -> Unit = {},
 ) {
     androidx.compose.runtime.CompositionLocalProvider(
-        LocalProjectMove provides ProjectMoveActions(state.projects, state.saving, state.message, projectActions.moveTaskTo),
         LocalCardCompletion provides CardCompletionActions(state.saving, taskActions.move),
     ) {
-        var movingTask by remember { mutableStateOf<BattleTask?>(null) }
-        val onRequestMoveProject: (BattleTask) -> Unit = { movingTask = it }
-        movingTask?.let { task ->
-            MoveTaskProjectDialog(task, state.projects, state.saving,
-                onMove = { destination -> projectActions.moveTaskTo(task, destination); movingTask = null },
-                onDismiss = { movingTask = null })
-        }
         var projectOrderOpen by remember { mutableStateOf(false) }
         if (projectOrderOpen) ProjectOrderDialog(state.projects, state.projectOrderSaving, state.error, projectActions.reorder) { projectOrderOpen = false }
         val colors = TimeboxTheme.colors
@@ -197,7 +188,6 @@ internal fun BattlePlanScreen(
                             taskActions = taskActions,
                             projectActions = projectActions,
                             removalActions = removalActions,
-                            onRequestMoveProject = onRequestMoveProject,
                             onShowComposer = composerActions.show,
                             onOpenRecurring = onOpenRecurring,
                         )
@@ -274,7 +264,6 @@ private fun MobileKanbanBoard(
     taskActions: BattlePlanTaskActions,
     projectActions: BattlePlanProjectActions,
     removalActions: BattlePlanRemovalActions,
-    onRequestMoveProject: (BattleTask) -> Unit,
     onShowComposer: (Boolean) -> Unit,
     onOpenRecurring: () -> Unit,
 ) {
@@ -553,13 +542,11 @@ private fun MobileKanbanBoard(
                     serverNow = state.serverNow,
                     timezone = state.timezone,
                     onOpen = taskActions.open,
-                    onRequestMoveProject = onRequestMoveProject,
+                    projects = state.projects,
+                    onMoveProject = projectActions.moveTaskTo,
                     onDrop = taskActions.drop,
-                    onMoveToBoundary = taskActions.moveToBoundary,
                     onSetBlocked = taskActions.setBlocked,
                     onRequestTrash = removalActions.requestTrash,
-                    manualOrder = state.sort == BattlePlanSort.Manual,
-                    absoluteLaneTasks = state.tasks.filter { it.status == status }.sortedBy { it.position },
                     activeDrag = visualDrag,
                     sourceGapCloseProgress = sourceGapCloseProgress,
                     onLaneBoundsChanged = { bounds ->
@@ -919,13 +906,11 @@ private fun MobileTaskLane(
     serverNow: java.time.Instant,
     timezone: String,
     onOpen: (Int) -> Unit,
-    onRequestMoveProject: (BattleTask) -> Unit,
+    projects: List<Project>,
+    onMoveProject: (BattleTask, Int?) -> Unit,
     onDrop: (BattleTask, TaskStatus, Int) -> Unit,
-    onMoveToBoundary: (BattleTask, Boolean) -> Unit,
     onSetBlocked: (BattleTask, Boolean, String?) -> Unit,
     onRequestTrash: (BattleTask) -> Unit,
-    manualOrder: Boolean,
-    absoluteLaneTasks: List<BattleTask>,
     activeDrag: MobileTaskDragState?,
     sourceGapCloseProgress: Float,
     onLaneBoundsChanged: (Rect?) -> Unit,
@@ -997,14 +982,11 @@ private fun MobileTaskLane(
                             timezone = timezone,
                             bottomSpacing = if (index < visibleTasks.lastIndex && insertionIndex != index + 1) 10.dp else 0.dp,
                             onOpen = onOpen,
-                            onRequestMoveProject = onRequestMoveProject,
+                            projects = projects,
+                            onMoveProject = onMoveProject,
                             onDrop = onDrop,
-                            onMoveToBoundary = onMoveToBoundary,
                             onSetBlocked = onSetBlocked,
                             onRequestTrash = onRequestTrash,
-                            manualOrder = manualOrder,
-                            canMoveToTop = absoluteLaneTasks.firstOrNull()?.id != task.id,
-                            canMoveToBottom = absoluteLaneTasks.lastOrNull()?.id != task.id,
                             onBoundsChanged = onCardBoundsChanged,
                         )
                     }
@@ -1069,14 +1051,11 @@ private fun MobileKanbanCard(
     timezone: String,
     bottomSpacing: Dp,
     onOpen: (Int) -> Unit,
-    onRequestMoveProject: (BattleTask) -> Unit,
+    projects: List<Project>,
+    onMoveProject: (BattleTask, Int?) -> Unit,
     onDrop: (BattleTask, TaskStatus, Int) -> Unit,
-    onMoveToBoundary: (BattleTask, Boolean) -> Unit,
     onSetBlocked: (BattleTask, Boolean, String?) -> Unit,
     onRequestTrash: (BattleTask) -> Unit,
-    manualOrder: Boolean,
-    canMoveToTop: Boolean,
-    canMoveToBottom: Boolean,
     onBoundsChanged: (Int, Rect?) -> Unit,
 ) {
     val colors = TimeboxTheme.colors
@@ -1134,18 +1113,15 @@ private fun MobileKanbanCard(
                         MobileTaskActionMenu(
                             task = task,
                             expanded = menu,
+                            projects = projects,
+                            onMoveProject = { id -> menu = false; onMoveProject(task, id) },
                             status = task.status,
                             blocked = task.isBlocked,
-                            manualOrder = manualOrder,
-                            canMoveToTop = canMoveToTop,
-                            canMoveToBottom = canMoveToBottom,
                             onDismiss = { menu = false },
                             onToggleBlocked = {
                                 menu = false
                                 if (task.isBlocked) onSetBlocked(task, false, null) else blockDialog = true
                             },
-                            onMoveToTop = { menu = false; onMoveToBoundary(task, true) },
-                            onMoveToBottom = { menu = false; onMoveToBoundary(task, false) },
                             onMoveTo = { target -> menu = false; onDrop(task, target, taskCount(target)) },
                             onTrash = { menu = false; onRequestTrash(task) },
                         )
@@ -1227,77 +1203,67 @@ private fun CompactTaskSignal(label: String, attention: Boolean = false) {
 }
 @Composable
 private fun MobileTaskActionMenu(
+    projects: List<Project>,
+    onMoveProject: (Int?) -> Unit,
     task: BattleTask,
     expanded: Boolean,
     status: TaskStatus,
     blocked: Boolean,
-    manualOrder: Boolean,
-    canMoveToTop: Boolean,
-    canMoveToBottom: Boolean,
     onDismiss: () -> Unit,
     onToggleBlocked: () -> Unit,
-    onMoveToTop: () -> Unit,
-    onMoveToBottom: () -> Unit,
     onMoveTo: (TaskStatus) -> Unit,
     onTrash: () -> Unit,
 ) {
     val colors = TimeboxTheme.colors
-    val projectMove = LocalProjectMove.current
 
     DropdownMenu(
         expanded = expanded,
-        onDismissRequest = { if (!projectMove.saving) onDismiss() },
+        onDismissRequest = onDismiss,
         modifier = Modifier
-            .widthIn(min = 264.dp, max = 320.dp)
+            .width(272.dp)
             .testTag("battle-plan-task-actions-menu"),
         shape = TimeboxShapes.group,
         containerColor = colors.lowest,
         tonalElevation = 0.dp,
         shadowElevation = 8.dp,
+        border = BorderStroke(1.dp, colors.outlineVariant),
     ) {
-        if (status == TaskStatus.Completed) {
-            MenuSectionLabel("Task")
-            MobileTaskActionMenuItem(
-                label = "Reopen Task",
-                icon = Icons.Outlined.Inbox,
-                onClick = { onMoveTo(TaskStatus.Open) },
+        ProjectMenuTransition(task, projects, LocalCardCompletion.current.saving, onMoveProject) { showProjects ->
+            if (status == TaskStatus.Completed) {
+                MenuSectionLabel("Task")
+                MobileTaskActionMenuItem(
+                    label = "Reopen Task",
+                    icon = Icons.Outlined.Inbox,
+                    onClick = { onMoveTo(TaskStatus.Open) },
+                )
+            } else {
+                MenuSectionLabel("Task")
+                if (task.parentId == null && task.recurringTemplateId == null) {
+                    MobileTaskActionMenuItem(
+                        label = "Move to project",
+                        icon = Icons.Outlined.Folder,
+                        enabled = !LocalCardCompletion.current.saving,
+                        trailingIcon = { Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, tint = colors.onVariant) },
+                        onClick = showProjects,
+                    )
+                }
+                MobileTaskActionMenuItem(
+                    label = if (blocked) "Unblock task" else "Block task",
+                    icon = Icons.Outlined.Flag,
+                    onClick = onToggleBlocked,
+                )
+            }
+            HorizontalDivider(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 5.dp),
+                color = colors.hairline,
             )
-        } else {
-            MenuSectionLabel("Task")
-            if (task.parentId == null) MoveProjectMenuItem(task, projectMove, onDismiss)
             MobileTaskActionMenuItem(
-                label = if (blocked) "Unblock task" else "Block task",
-                icon = Icons.Outlined.Flag,
-                onClick = onToggleBlocked,
+                label = "Move to Trash",
+                icon = Icons.Outlined.DeleteOutline,
+                destructive = true,
+                onClick = onTrash,
             )
         }
-        if (manualOrder) {
-            MenuSectionLabel("Reorder")
-            MobileTaskActionMenuItem(
-                label = "Move to top",
-                icon = Icons.Outlined.KeyboardArrowUp,
-                enabled = canMoveToTop,
-                disabledReason = "Already at the top",
-                onClick = onMoveToTop,
-            )
-            MobileTaskActionMenuItem(
-                label = "Move to bottom",
-                icon = Icons.Outlined.KeyboardArrowDown,
-                enabled = canMoveToBottom,
-                disabledReason = "Already at the bottom",
-                onClick = onMoveToBottom,
-            )
-        }
-        HorizontalDivider(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 5.dp),
-            color = colors.hairline,
-        )
-        MobileTaskActionMenuItem(
-            label = "Move to Trash",
-            icon = Icons.Outlined.DeleteOutline,
-            destructive = true,
-            onClick = onTrash,
-        )
     }
 }
 
@@ -1306,8 +1272,8 @@ private fun MobileTaskActionMenuItem(
     label: String,
     icon: ImageVector,
     enabled: Boolean = true,
-    disabledReason: String? = null,
     destructive: Boolean = false,
+    trailingIcon: (@Composable () -> Unit)? = null,
     onClick: () -> Unit,
 ) {
     val colors = TimeboxTheme.colors
@@ -1341,15 +1307,13 @@ private fun MobileTaskActionMenuItem(
                 )
             }
         },
+        trailingIcon = trailingIcon,
         enabled = enabled,
         onClick = onClick,
         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = TimeboxDimens.touchTarget)
-            .semantics {
-                if (!enabled && disabledReason != null) contentDescription = "$label. $disabledReason"
-            },
+            .heightIn(min = TimeboxDimens.touchTarget),
     )
 }
 
@@ -1680,36 +1644,6 @@ fun TaskDetailScreen(
             dismissButton = { TextButton(onClick = onDismissSubtaskTrash) { Text("Cancel") } },
         )
     }
-}
-
-@Composable
-internal fun MoveTaskProjectDialog(
-    task: BattleTask,
-    projects: List<Project>,
-    saving: Boolean,
-    onMove: (Int?) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    var destination by remember(task.id) { mutableStateOf(task.projectId) }
-    AlertDialog(
-        onDismissRequest = { if (!saving) onDismiss() },
-        title = { Text("Move to project") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                Text(task.title, modifier = Modifier.padding(bottom = 12.dp))
-                (listOf("Admin" to null) + projects.map { it.name to it.id }).forEach { (name, id) ->
-                    Row(Modifier.fillMaxWidth().selectable(selected = destination == id, enabled = !saving,
-                        role = androidx.compose.ui.semantics.Role.RadioButton, onClick = { destination = id }).padding(8.dp),
-                        verticalAlignment = Alignment.CenterVertically) {
-                        androidx.compose.material3.RadioButton(selected = destination == id, onClick = null, enabled = !saving)
-                        Text(name, modifier = Modifier.padding(start = 8.dp))
-                    }
-                }
-            }
-        },
-        confirmButton = { TextButton(enabled = !saving && destination != task.projectId, onClick = { onMove(destination) }) { Text("Move") } },
-        dismissButton = { TextButton(enabled = !saving, onClick = onDismiss) { Text("Cancel") } },
-    )
 }
 
 @Composable

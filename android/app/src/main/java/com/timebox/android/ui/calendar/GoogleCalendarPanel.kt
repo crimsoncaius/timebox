@@ -56,7 +56,7 @@ internal suspend fun readDayCalendar(read: suspend () -> JsonObject): JsonObject
 }
 
 @Composable
-fun GoogleCalendarPanel(date: String? = null, onChanged: () -> Unit = {}) {
+fun GoogleCalendarPanel(date: String? = null, dayLoading: Boolean = false, onChanged: () -> Unit = {}) {
     val context = LocalContext.current
     val app = context.applicationContext as? TimeboxApplication ?: return
     val repository = com.timebox.android.ui.LocalAccountPlanner.current?.repository ?: app.repository
@@ -175,7 +175,7 @@ fun GoogleCalendarPanel(date: String? = null, onChanged: () -> Unit = {}) {
     // Update history remains in the calendar data for a future surface outside Day.
     val dayError = if (checking || busy) null else error ?: loadError ?: current?.s("error")
     if (date != null) {
-        if (checking || busy) {
+        if (dayLoading || checking || busy) {
             ConnectionProgress()
         }
         if (pending.isEmpty() && dayError == null) return

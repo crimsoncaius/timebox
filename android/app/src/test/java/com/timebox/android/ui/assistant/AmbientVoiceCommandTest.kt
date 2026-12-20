@@ -1,7 +1,7 @@
 package com.timebox.android.ui.assistant
 
 import com.timebox.android.VoiceResult
-import com.timebox.android.androidRetry
+import com.timebox.android.transcriptionFailed
 import com.timebox.android.settingsChanged
 import org.junit.Assert.*
 import org.junit.Test
@@ -42,7 +42,7 @@ class AmbientVoiceCommandTest {
     }
 
     @Test fun confirmationCannotOverrideRecognitionErrorsOrConflicts() {
-        for (invalid in listOf(androidRetry, settingsChanged, VoiceResult(" "),
+        for (invalid in listOf(transcriptionFailed, settingsChanged, VoiceResult(" "),
             VoiceResult("Stop tracking", conflict = "Did you mean start or stop?"))) {
             val capture = AmbientVoiceCommand { sent += it }
             capture.confirm()

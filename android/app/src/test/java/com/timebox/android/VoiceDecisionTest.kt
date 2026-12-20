@@ -2,7 +2,11 @@ package com.timebox.android
 
 import com.timebox.android.auth.AccountBearer
 import com.timebox.android.auth.AccountLease
+import com.timebox.android.data.AppPreferences
 import com.timebox.android.data.AppSettings
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import kotlinx.coroutines.flow.first
 import com.timebox.android.ui.assistant.HttpAssistantTransport
 import java.io.IOException
 import java.net.InetAddress
@@ -80,9 +84,12 @@ class VoiceDecisionTest {
         val backup = NativeVoice("I'm reading")
         val fallback = transcribeRecording({ true }, { backup }) { throw IOException() }
         assertEquals(backup.text, fallback.text)
+        assertEquals(localTranscriptNotice, fallback.notice)
         assertNull(fallback.prompt(true))
-        val timedOut = transcribeRecording({ true }, { awaitCancellation() }) { throw IOException() }
-        assertTrue(timedOut.retryWithAndroid)
+        var waiting = false
+        val timedOut = transcribeRecording({ true }, { awaitCancellation() }, { waiting = true }) { throw IOException() }
+        assertTrue(waiting)
+        assertEquals(transcriptionFailed, timedOut)
         assertNotNull(timedOut.prompt(false))
         val success = transcribeRecording({ true }, { awaitCancellation() }) { "Track writing" }
         assertEquals("Track writing", success.text)
@@ -141,11 +148,40 @@ class VoiceDecisionTest {
         { 0L }, { error("Unexpected refresh") }, { error("Unexpected denial") },
     ) else null
 
+    @Test fun freshAndPreviouslyLocalUsersMustConsentBeforeUpload() = runBlocking {
+        val store = SessionPreferences()
+        val preferences = AppPreferences(store)
+        assertFalse(preferences.settings.first().cloudVoiceConsent)
+        store.edit {
+            it[booleanPreferencesKey("cloud_transcription")] = false
+            it[booleanPreferencesKey("personal_speech_hints")] = true
+        }
+        assertFalse(preferences.settings.first().cloudVoiceConsent)
+        preferences.acceptCloudVoice()
+        val accepted = AppPreferences(store).settings.first()
+        assertTrue(accepted.cloudVoiceConsent)
+        assertFalse(accepted.personalSpeechHints)
+        preferences.setPersonalSpeechHints(true)
+        assertTrue(AppPreferences(store).settings.first().personalSpeechHints)
+    }
+
+    @Test fun fallbackNoticeOnlyAppearsAfterCloudFailure() {
+        val local = NativeVoice("Read")
+        assertNull(resolveVoice(null, local, cloudAttempted = false).notice)
+        assertNull(resolveVoice("Read", local).notice)
+        assertEquals(localTranscriptNotice, resolveVoice(" ", local).notice)
+        assertEquals(transcriptionFailed, resolveVoice(null, null))
+        assertNotNull(transcriptionFailed.notice)
+        val ambiguous = resolveVoice(null, NativeVoice("Read", "Check this"))
+        assertEquals("Check this", ambiguous.prompt(true))
+        assertEquals(localTranscriptNotice, ambiguous.notice)
+    }
+
     @Test fun uploadRequiresExplicitConsentAndAuthenticatedSecureConnection() = runBlocking {
         val settings = voiceSettings("https://example.org/")
         assertTrue(settings.canUploadVoice())
         assertEquals(BuildConfig.DEBUG, voiceSettings("http://127.0.0.1/").canUploadVoice())
-        assertFalse(settings.cloudTranscription)
+        assertFalse(settings.cloudVoiceConsent)
         assertFalse(settings.personalSpeechHints)
         assertFalse(settings.copy(apiKey = " ", accountPartition = null).canUploadVoice())
         assertFalse(settings.copy(apiKey = "fixture-key", accountPartition = "alice").canUploadVoice())
@@ -154,14 +190,15 @@ class VoiceDecisionTest {
             assertFalse(settings.copy(baseUrl = url).canUploadVoice())
         }
         try {
-            HttpAssistantTransport(settings, accountClient = voiceLease(settings)?.client).transcribe(byteArrayOf(1, 2), emptyList())
+            HttpAssistantTransport(settings, accountClient = voiceLease(settings)?.client)
+                .transcribe(byteArrayOf(1, 2), emptyList())
             fail("Consent required")
         } catch (_: IllegalStateException) {}
     }
 
     @Test fun sendsOnlyAudioAndHintsToTimeboxAndReadsFinalText() = runBlocking {
         if (BuildConfig.MULTI_USER) {
-            val settings = voiceSettings("https://voice.example.org/").copy(cloudTranscription = true)
+            val settings = voiceSettings("https://voice.example.org/").copy(cloudVoiceConsent = true)
             val lease = checkNotNull(voiceLease(settings))
             val requests = java.util.concurrent.ConcurrentLinkedQueue<okhttp3.Request>()
             val client = lease.client.newBuilder().addInterceptor { chain ->
@@ -200,7 +237,7 @@ class VoiceDecisionTest {
                     headers to body
                 }
             }
-            val settings = voiceSettings("http://127.0.0.1:${server.localPort}/").copy(cloudTranscription = true)
+            val settings = voiceSettings("http://127.0.0.1:${server.localPort}/").copy(cloudVoiceConsent = true)
             val transport = HttpAssistantTransport(settings)
             assertEquals("Reading.", transport.transcribe(byteArrayOf(1, 2, 3, 4), listOf("Timebox")))
             val (headers, body) = request.await()

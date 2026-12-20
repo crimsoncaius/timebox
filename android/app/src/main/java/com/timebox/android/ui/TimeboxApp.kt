@@ -379,9 +379,7 @@ fun TimeboxApp(
                 }
             }
             AppRoutes.Recurring -> recurringViewModel.load(showSpinner = recurringState.templates.isEmpty())
-            AppRoutes.RecurringNew -> recurringEditorViewModel.open(
-                null, newHabit = navController.previousBackStackEntry?.destination?.route == AppRoutes.Habits,
-            )
+            AppRoutes.RecurringNew -> recurringEditorViewModel.open(null)
             AppRoutes.RecurringDetailPattern -> routeTemplateId?.let { recurringViewModel.openDetail(it); recurringEditorViewModel.open(it) }
             AppRoutes.RecurringEditPattern -> recurringEditorViewModel.open(routeTemplateId)
         }
@@ -493,13 +491,11 @@ fun TimeboxApp(
     }
     LaunchedEffect(recurringEditorState.savedTemplateId) {
         recurringEditorState.savedTemplateId?.let { templateId ->
-            val created = route == AppRoutes.RecurringNew
             recurringEditorViewModel.consumeSaved()
             recurringViewModel.load(showSpinner = false)
-            if (created && navController.previousBackStackEntry?.destination?.route == AppRoutes.Habits) {
+            if (route == AppRoutes.Habits) {
                 habitsViewModel.thisWeek()
-                navController.popBackStack()
-            } else if (created) {
+            } else if (route == AppRoutes.RecurringNew) {
                 navController.popBackStack(AppRoutes.Recurring, inclusive = false)
             } else if (route == AppRoutes.RecurringDetailPattern) {
                 recurringViewModel.openDetail(templateId)
@@ -674,6 +670,7 @@ fun TimeboxApp(
         onDispose { navController.removeOnDestinationChangedListener(listener) }
     }
     var ambientOrigin by remember { mutableStateOf<AmbientOrigin?>(null) }
+    var ambientVoiceNotice by remember { mutableStateOf<String?>(null) }
     var ambientOriginRun by rememberSaveable { mutableStateOf<String?>(null) }
     val ambientDate = when (page) {
         AssistantPage.day -> dayState.date.toString()
@@ -708,6 +705,7 @@ fun TimeboxApp(
         val run = ambient.send(text.take(4000), reviewLater = settings.allowAmbientTracking,
             expectedServer = origin.server, screen = screen, voice = voice, quick = quick, selectedRange = selectedRange) ?: return null
         ambientOrigin = origin
+        ambientVoiceNotice = if (voice && quick == null) speech.notice else null
         ambientOriginRun = run
         dismissedVoiceRun = null
         return run
@@ -892,14 +890,14 @@ fun TimeboxApp(
             tween(if (reducedMotion) 0 else if (targetState) 300 else 220, easing = LinearOutSlowInEasing)
         }, label = "Expansion") { if (it) 1f else 0f }
         val menuVisible = menuOpen || menu.currentState || menu.isRunning
-        val dockShortcuts = shortcuts?.pinned.orEmpty()
+        val dockShortcuts = (shortcuts ?: NavigationLayout.decode(null)).pinned
         val dockAvailable = showNavigation
         val showDock = dockAvailable && !menuVisible
         val canCapture = (dockAvailable && !menuOpen || showPlanningAssistant) && assistantAction != null && !shortcutEditorOpen
         LaunchedEffect(canCapture) { if (!canCapture) speech.cancel() }
         val capture = speech.status?.takeIf { canCapture }?.let { status ->
             val active = speech.command != null
-            if (active && speech.transcript.isEmpty()) null
+            if (active && speech.transcript.isEmpty() && speech.notice == null) null
             else DockCaption(speech.transcript, status, capturing = active, error = !active)
         }
         val exchange = latestAmbient?.takeIf {
@@ -1060,6 +1058,8 @@ fun TimeboxApp(
                         )
                     }
                 } else if (capture != null) AssistantDockCaptions(capture, {}, dismiss)
+                val voiceNotice = if (capture != null) speech.notice else if (exchange != null) ambientVoiceNotice else null
+                voiceNotice?.let { VoiceNotice(it, Modifier.padding(horizontal = 12.dp)) }
                 if (showDock && (exchange == null || notification || exchange.hasProposal && !resolved))
                     NavigationDock(dockShortcuts, route, { selectDestination(it, fromShortcut = true) },
                         onOpenMenu = { menuOpen = true },

@@ -26,7 +26,7 @@ data class AppSettings(
     /** null follows the system setting. */
     val darkTheme: Boolean?,
     val accountPartition: String? = null,
-    val cloudTranscription: Boolean = false,
+    val cloudVoiceConsent: Boolean = false,
     val personalSpeechHints: Boolean = false,
     val ambientReviewLater: Boolean = true,
     val alwaysConfirmChanges: Boolean = false,
@@ -71,9 +71,14 @@ enum class BattlePlanSort(val wire: String) {
 data class DayViewPreferences(val calendar: Boolean = true, val tracking: Boolean = true, val untrackedGaps: Boolean = true)
 enum class DayViewSection { Calendar, Tracking, UntrackedGaps }
 
-class AppPreferences(context: Context, private val store: DataStore<Preferences> = context.dataStore,
-                     internal val accountPartition: String? = null) {
-    private val deviceStore = context.dataStore
+class AppPreferences internal constructor(
+    private val deviceStore: DataStore<Preferences>,
+    private val store: DataStore<Preferences> = deviceStore,
+    internal val accountPartition: String? = null,
+) {
+    constructor(context: Context, store: DataStore<Preferences> = context.dataStore, accountPartition: String? = null) :
+        this(context.dataStore, store, accountPartition)
+
     private val ambientTextKey = booleanPreferencesKey("ambient_text_mode_${accountPartition ?: "local"}")
     val ambientTextMode = deviceStore.data.map { it[ambientTextKey] ?: false }
 
@@ -173,7 +178,8 @@ class AppPreferences(context: Context, private val store: DataStore<Preferences>
             apiKey = if (BuildConfig.MULTI_USER) "" else prefs[Keys.apiKey].orEmpty(),
             accountPartition = accountPartition,
             darkTheme = if (prefs[Keys.darkThemeSet] == true) prefs[Keys.darkTheme] else null,
-            cloudTranscription = prefs[Keys.cloudTranscription] ?: false,
+            // A previous opt-in grants consent. Missing and explicit off both require confirmation.
+            cloudVoiceConsent = prefs[Keys.cloudTranscription] == true,
             personalSpeechHints = prefs[Keys.personalSpeechHints] ?: false,
             ambientReviewLater = prefs[Keys.ambientReviewLater] ?: true,
             internalReviewLater = prefs[Keys.internalReviewLater] ?: false,
@@ -249,10 +255,10 @@ class AppPreferences(context: Context, private val store: DataStore<Preferences>
         }
     }
 
-    suspend fun setCloudTranscription(enabled: Boolean) {
+    suspend fun acceptCloudVoice() {
         store.edit { prefs ->
-            if (enabled && prefs[Keys.cloudTranscription] != true) prefs.remove(Keys.personalSpeechHints)
-            prefs[Keys.cloudTranscription] = enabled
+            if (prefs[Keys.cloudTranscription] != true) prefs.remove(Keys.personalSpeechHints)
+            prefs[Keys.cloudTranscription] = true
         }
     }
 

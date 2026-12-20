@@ -25,6 +25,7 @@ data class TimeGoalsUiState(
     val offline: Boolean = false,
     val backgroundRefresh: Boolean = false,
     val selectingGoal: Int? = null,
+    val selectedDays: Map<Int, LocalDate> = emptyMap(),
 )
 
 /** Owns Time Goals browsing independently of completion-based Habits. */
@@ -33,7 +34,6 @@ class TimeGoalsViewModel(private val repository: TimeboxRepository) : ViewModel(
     val state: StateFlow<TimeGoalsUiState> = _state.asStateFlow()
     private var loadJob: Job? = null
     private var selectionJob: Job? = null
-    private val goalAnchors = mutableMapOf<Int, LocalDate>()
 
     fun refreshOnEntry() {
         if (loadJob?.isActive != true) refresh()
@@ -47,7 +47,7 @@ class TimeGoalsViewModel(private val repository: TimeboxRepository) : ViewModel(
     fun load(week: LocalDate?) {
         loadJob?.cancel()
         selectionJob?.cancel()
-        if (week != _state.value.goals?.weekStart) goalAnchors.clear()
+        val selections = if (week == _state.value.goals?.weekStart) _state.value.selectedDays else emptyMap()
         _state.update {
             it.copy(
                 loading = true,
@@ -63,8 +63,9 @@ class TimeGoalsViewModel(private val repository: TimeboxRepository) : ViewModel(
                 return@launch
             }
             var goals = goalsResult.getOrThrow()
-            for ((id, anchor) in goalAnchors.toMap()) {
-                if (goals.goals.any { it.id == id }) {
+            for ((id, anchor) in selections) {
+                val goal = goals.goals.find { it.id == id } ?: continue
+                if (anchor !in goal.period.start..goal.period.end) {
                     val selected = repository.timeGoalPeriod(id, anchor, goals.weekStart)
                     if (selected.isFailure) {
                         val error = selected.exceptionOrNull()!!.apiError
@@ -74,7 +75,7 @@ class TimeGoalsViewModel(private val repository: TimeboxRepository) : ViewModel(
                     goals = goals.copy(goals = goals.goals.map { if (it.id == id) selected.getOrThrow() else it })
                 }
             }
-            _state.update { it.copy(loading = false, error = null, goals = goals, offline = false,
+            _state.update { it.copy(loading = false, error = null, goals = goals, offline = false, selectedDays = selections,
                 goalError = if (it.offline) null else it.goalError, selectingGoal = null) }
         }
     }
@@ -91,14 +92,20 @@ class TimeGoalsViewModel(private val repository: TimeboxRepository) : ViewModel(
 
     fun selectGoalDay(id: Int, date: LocalDate) {
         val week = _state.value.goals ?: return
-        if (_state.value.offline || _state.value.goalSaving) return
+        val goal = week.goals.find { it.id == id } ?: return
+        if (_state.value.goalSaving || _state.value.loading) return
+        val inPeriod = date in goal.period.start..goal.period.end
+        if (_state.value.offline && !inPeriod) return
         selectionJob?.cancel()
+        if (inPeriod) {
+            _state.update { it.copy(selectedDays = it.selectedDays + (id to date), selectingGoal = null, goalError = null) }
+            return
+        }
         _state.update { it.copy(selectingGoal = id, goalError = null) }
         selectionJob = viewModelScope.launch {
             repository.timeGoalPeriod(id, date, week.weekStart).fold(
                 onSuccess = { selected ->
-                    goalAnchors[id] = date
-                    _state.update { state -> state.copy(selectingGoal = null, goals = state.goals?.let { current ->
+                    _state.update { state -> state.copy(selectingGoal = null, selectedDays = state.selectedDays + (id to date), goals = state.goals?.let { current ->
                         if (current.weekStart == week.weekStart) current.copy(goals = current.goals.map {
                             if (it.id == id) selected else it
                         }) else current
@@ -143,9 +150,9 @@ class TimeGoalsViewModel(private val repository: TimeboxRepository) : ViewModel(
 
     fun deleteGoal(id: Int, onSaved: () -> Unit) = goalMutation({
         _state.update { state -> state.copy(
+            selectedDays = state.selectedDays - id,
             goals = state.goals?.let { it.copy(goals = it.goals.filterNot { goal -> goal.id == id }) },
         ) }
-        goalAnchors.remove(id)
         onSaved()
     }) { repository.deleteTimeGoal(id) }
     fun clearGoalError() = _state.update { it.copy(goalError = null) }

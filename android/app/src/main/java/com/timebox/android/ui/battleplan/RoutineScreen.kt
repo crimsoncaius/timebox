@@ -35,7 +35,7 @@ fun RoutineScreen(
     lifecycleViewModel: RecurringViewModel? = null,
     onOpenDay: (java.time.LocalDate) -> Unit = {},
 ) {
-    val newHabit = state.templateId == null && state.trackAsHabit && fromHabits
+    val newHabit = state.creatingHabit
     val heading = if (newHabit) "New habit" else if (fromHabits) "Edit habit" else if (state.templateId == null) "New recurring task" else "Recurring task"
     val closeLabel = if (fromHabits) "Close habit" else "Close routine"
     if (state.loading || state.error != null) {

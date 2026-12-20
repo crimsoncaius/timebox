@@ -49,7 +49,7 @@ class DayClockTest {
     @Test fun swipeResolvesGapsAndExplainsOverlaps() {
         val target = swipeClock(spring, 87, london)!!
         assertEquals("Sun · 01:27 is skipped → 02:27", target.hint)
-        assertEquals(1500f, sameClockScrollDistance(listOf(ColumnItem(1, 0, 1440)), 87, 1440f, 1, target.shift))
+        assertEquals(ScrollTarget(2, 60), swipeTarget(listOf(ColumnItem(1, 0, 1440)), 87, 1440f, 1, target.shift))
         assertEquals(SwipeClock(0, "Sun · 01:30 occurs twice · first occurrence"), swipeClock(autumn, 90, london))
         assertNull(swipeClock(spring.plusDays(1), 87, london))
     }

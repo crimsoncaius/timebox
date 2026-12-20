@@ -66,6 +66,7 @@ data class RecurringEditorUiState(
     val cycleLimit: String = "",
     val checklistText: String = "",
     val keepUnfinishedOverdue: Boolean = false,
+    val creatingHabit: Boolean = false,
     val trackAsHabit: Boolean = false,
     /** Saved Checklist Items tracked as Habits; new items follow [trackAsHabit] on the server. */
     val trackedChecklistItemIds: Set<Int> = emptySet(),
@@ -145,11 +146,17 @@ class RecurringEditorViewModel(private val repository: TimeboxRepository, privat
         baseline?.let { _state.value = it.copy(savedTemplateId = null, message = null) }
     }
 
+    fun dismissNewHabit() {
+        loadJob?.cancel()
+        previewJob?.cancel()
+        _state.update { it.copy(creatingHabit = false) }
+    }
+
     fun open(templateId: Int?, newHabit: Boolean = false) {
         loadJob?.cancel()
         previewJob?.cancel()
         baseline = null
-        _state.value = RecurringEditorUiState(templateId = templateId, loading = true, trackAsHabit = newHabit)
+        _state.value = RecurringEditorUiState(templateId = templateId, loading = true, creatingHabit = newHabit, trackAsHabit = newHabit)
         loadJob = viewModelScope.launch {
             val typesResult = repository.listTaskTypes()
             ensureActive()
