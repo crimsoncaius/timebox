@@ -184,7 +184,7 @@ describe('RecurringPage', () => {
 
     expect(await screen.findByText('3 times per week')).toBeInTheDocument()
     expect(await screen.findByText('Tomorrow')).toBeInTheDocument()
-    const sidebar = screen.getByRole('complementary', { name: 'Battle Plan lists and projects' })
+    const sidebar = screen.getByRole('complementary', { name: 'Task lists and projects' })
     expect(within(sidebar).getByRole('button', { name: 'All Tasks' })).toBeInTheDocument()
     expect(within(sidebar).getByRole('link', { name: 'Recurring' })).toHaveClass('bg-surface-container-high')
     await user.click(screen.getByRole('button', { name: 'Gym' }))

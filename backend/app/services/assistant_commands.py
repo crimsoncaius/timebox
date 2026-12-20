@@ -33,7 +33,7 @@ log = logging.getLogger(__name__)
 Page = Literal["day", "habits", "assistant", "goals", "settings", "chronicle", "battle_plan", "recurring"]
 PAGES = {
     "day": "Day", "habits": "Habits", "assistant": "Assistant", "goals": "Time Goals",
-    "settings": "Settings", "chronicle": "Chronicle", "battle_plan": "Battle Plan",
+    "settings": "Settings", "chronicle": "Chronicle", "battle_plan": "Tasks",
     "recurring": "Recurring",
 }
 DATED_PAGES = {"day", "habits", "goals", "chronicle"}
@@ -52,7 +52,7 @@ def navigation_pattern(names):
     )
 
 
-SIMPLE_NAVIGATION = navigation_pattern([*PAGES.values(), "goals"])
+SIMPLE_NAVIGATION = navigation_pattern([*PAGES.values(), "goals", "battle plan"])
 CORRECT = re.compile(r"^(?:actually|instead|oops|no[, ]|(?:please )?(?:change|correct|replace)\b)", re.I)
 CANCEL = re.compile(
     r"(?:please )?(?:never mind|nevermind|(?:cancel|discard|dismiss)(?: (?:that|this|it|the (?:habit )?preview))?)[.!]?",

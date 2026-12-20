@@ -113,6 +113,7 @@ function needsDeleteResolution(error: unknown) {
   }
   return error.status === 409 && [
     TASK_TYPE_STILL_IN_USE_DETAIL,
+    'Task type is still used by tasks or recurring templates',
     'Task type is still used by Battle Plan tasks or recurring templates',
   ].includes(error.detailMessage)
 }
@@ -298,7 +299,7 @@ export function TaskTypesPage() {
             </form>
           )}
 
-          {synced?.conflicts.length ? <a href="/battle-plan">Review saved changes in Battle Plan</a> : null}
+          {synced?.conflicts.length ? <a href="/battle-plan">Review saved changes in Tasks</a> : null}
           {error && (
             <div role="alert" className="rounded-lg bg-error-container/20 px-3 py-2.5 text-sm text-error">
               {error}

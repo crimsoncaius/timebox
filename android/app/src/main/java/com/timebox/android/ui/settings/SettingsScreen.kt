@@ -168,7 +168,7 @@ fun SettingsScreen(
                 description = if (notificationsAllowed) {
                     null
                 } else {
-                    "Battle Plan reminders still save to the server and Daily Reminder preferences stay saved on this device, " +
+                    "Task reminders still save to the server and Daily Reminder preferences stay saved on this device, " +
                         "but this device cannot display any reminders until notifications are enabled."
                 },
             ) {

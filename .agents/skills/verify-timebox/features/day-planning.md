@@ -9,12 +9,12 @@ Schedule a Ready to Plan task on a day and check that the block links back to th
 
 ## How to get to it (user POV)
 
-- In Battle Plan, open a task and change its status to **Active**. Save and open **Day**. Find it under **Ready to Plan**.
+- In Tasks, open a task and change its status to **Active**. Save and open **Day**. Find it under **Ready to Plan**.
 - On Day, select the task and click the Planned lane, or drag its handle directly into the lane.
 
 ## Driving it with Playwright
 
-Preconditions: an open task in Battle Plan and an empty Planned slot on the server's `today`. Use a fresh task for each placement path.
+Preconditions: an open task in Tasks and an empty Planned slot on the server's `today`. Use a fresh task for each placement path.
 
 - **Queue** — Read the card’s `data-task-id`. Verify that Active tasks appear automatically. Search for a To Do task and confirm its status remains `open` after placement.
 - **Click:** go to `/day/<today>` and click the queue button whose exact name is the task title. Click `[data-day-lane="planned"]` in the desired slot. Derive the position from the lane's `data-slot-height` (pixels per 30 minutes, starting at midnight). Scroll the target into view before sending the click.

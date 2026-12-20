@@ -22,7 +22,7 @@ try {
   await expect(day).toHaveAttribute('href', /^\/day\/\d{4}-\d{2}-\d{2}$/)
   await day.click()
   await expect(second.getByTestId('day-timeline')).toBeVisible()
-  await second.getByRole('link', { name: 'Battle Plan', exact: true }).click()
+  await second.getByRole('link', { name: 'Tasks', exact: true }).click()
   await heading(second, 'Draft weekly plan').waitFor()
   const token = await first.evaluate(
     () => JSON.parse(localStorage.getItem('timebox-staging:' + location.origin + '/api')).access_token,

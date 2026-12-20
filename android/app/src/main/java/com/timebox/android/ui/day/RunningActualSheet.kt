@@ -208,7 +208,7 @@ internal fun RunningActualSheet(actual: ActualBlockDto, repository: ActivityRepo
             SheetTextField(note, { note = it }, "Note", optional = true, placeholder = "Add a note", enabled = enabled, singleLine = false, minLines = 2)
         }
         actual.task?.let { task ->
-            SheetField("Battle Plan task") {
+            SheetField("Task") {
                 LinkedTaskRow(task.title + if (task.status == "completed") "  ✓" else "",
                     if (task.status == "completed") "Completed · Recording time does not change Task Completion."
                     else "Recording time does not change Task Completion.",

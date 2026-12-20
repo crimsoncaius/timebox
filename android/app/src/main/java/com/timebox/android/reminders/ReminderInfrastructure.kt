@@ -74,10 +74,10 @@ class AndroidReminderNotifier(private val context: Context) : ReminderNotifier {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 REMINDER_CHANNEL_ID,
-                "Battle Plan reminders",
+                "Task reminders",
                 NotificationManager.IMPORTANCE_HIGH,
             ).apply {
-                description = "Task reminders from the Timebox Battle Plan"
+                description = "Task reminders from Timebox"
             }
             context.getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
         }
@@ -107,7 +107,7 @@ class AndroidReminderNotifier(private val context: Context) : ReminderNotifier {
         )
         val notification = NotificationCompat.Builder(context, REMINDER_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification_reminder)
-            .setContentTitle("Battle Plan reminder")
+            .setContentTitle("Task reminder")
             .setContentText(reminder.title)
             .setStyle(NotificationCompat.BigTextStyle().bigText(reminder.title))
             .setContentIntent(pendingIntent)

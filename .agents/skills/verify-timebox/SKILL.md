@@ -1,6 +1,6 @@
 ---
 name: verify-timebox
-description: Verify Timebox web changes by driving real Day, Battle Plan, Chronicle, Recurring, or Task Types flows against a disposable Postgres database. Capture browser and API evidence. For Android changes, follow the repository's T3 device workflow.
+description: Verify Timebox web changes by driving real Day, Tasks, Chronicle, Recurring, or Task Types flows against a disposable Postgres database. Capture browser and API evidence. For Android changes, follow the repository's T3 device workflow.
 ---
 
 # Verify Timebox
@@ -23,7 +23,7 @@ On a fresh checkout or after a lockfile change, prepare the dependencies. Instal
 (cd frontend && PLAYWRIGHT_SKIP_BROWSER_GC=1 npm exec -- playwright install chromium)
 ```
 
-Run the packaged Battle Plan journey from the root:
+Run the packaged Tasks journey from the root:
 
 ```bash
 .agents/skills/verify-timebox/scripts/with-timebox \
@@ -40,7 +40,7 @@ Require the launcher's `Ready:` line before driving the app. The read-only check
 
 ## Drive
 
-Start with a fresh browser context and the run URL. Use [the Battle Plan helper](scripts/battle-plan.mjs) as the Playwright example: exact accessible names, a separate read after reload, and tracing. Use the baseline and locators in the matching feature recipe. If browser work in T3 was requested, use that thread's preview tools for interactive driving and close the tab you opened when done. Use the real UI for the action whose behavior you are proving.
+Start with a fresh browser context and the run URL. Use [the Tasks helper](scripts/battle-plan.mjs) as the Playwright example: exact accessible names, a separate read after reload, and tracing. Use the baseline and locators in the matching feature recipe. If browser work in T3 was requested, use that thread's preview tools for interactive driving and close the tab you opened when done. Use the real UI for the action whose behavior you are proving.
 
 ## Evidence
 

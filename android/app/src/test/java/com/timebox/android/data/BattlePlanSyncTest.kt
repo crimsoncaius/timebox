@@ -606,7 +606,7 @@ class BattlePlanSyncTest {
             runCurrent()
             assertFalse(details.state.value.saving)
             assertTrue(details.state.value.dirty)
-            assertEquals("Could not save or read Battle Plan changes on this device.", details.state.value.saveError)
+            assertEquals("Could not save or read task changes on this device.", details.state.value.saveError)
             assertNull(sync.view.value.acceptedRename)
             assertEquals("Original", sync.row().title)
             assertTrue(server.commands.isEmpty())

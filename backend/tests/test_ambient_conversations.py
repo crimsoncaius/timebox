@@ -103,7 +103,7 @@ def test_explicit_quick_navigation_consumes_one_verified_redirect_without_a_mode
 @pytest.mark.parametrize('message,page', [('Open Habits', 'habits'), ('Open Settings', 'settings'),
     ('take me to habits page', 'habits'), ('bring to habits page', 'habits'),
     ('Bring me to the Habits page.', 'habits'),
-    ('Open Battle Plan', 'battle_plan'), ('Show me Time Goals', 'goals'), ('Show me tomorrow', 'day'),
+    ('Open Tasks', 'battle_plan'), ('Open Battle Plan', 'battle_plan'), ('Show me Time Goals', 'goals'), ('Show me tomorrow', 'day'),
     ('Open Trends', 'trends'), ('Open Calendar', 'chronicle'), ('Show me Task Types', 'task_types'),
     ('Go to Change History', 'change_history'), ('Open Recurring Tasks', 'recurring'), ('Open Conversation', 'assistant')])
 def test_explicit_navigation_has_no_second_answer(client, monkeypatch, message, page):

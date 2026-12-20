@@ -12,7 +12,7 @@ import com.timebox.android.ui.assistant.AssistantScreenContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
 
 private const val maxResults = 5
-private val appTerms = listOf("Timebox", "Ask Timebox", "Battle Plan", "Chronicle", "Quick Tracking", "Ready to Plan", "Task Types", "Time Goals")
+private val appTerms = listOf("Timebox", "Ask Timebox", "Tasks", "Chronicle", "Quick Tracking", "Ready to Plan", "Task Types", "Time Goals")
 
 internal fun AppSettings.canUploadVoice(): Boolean {
     if (BuildConfig.MULTI_USER) {

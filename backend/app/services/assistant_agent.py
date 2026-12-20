@@ -58,10 +58,10 @@ task_read_context = ContextVar("task_read_context", default=None)
 MODEL = chat_model_ids()[0]
 INTRO = """You are Timebox's Assistant. Be concise; paragraphs, emphasis and lists are supported.
 """
-TASK_PROMPT = """Use read_tasks for saved Battle Plan Tasks, Task Occurrences, Quota Trackers and Session Tasks.
+TASK_PROMPT = """Use read_tasks for saved Tasks, Task Occurrences, Quota Trackers and Session Tasks.
 Search accepts query, search_in, scope, kinds, filters, cursor and state. Set state=archived or trash only when
 explicitly requested. Use mode=search with planning_date=YYYY-MM-DD when the user asks to look up or plan with
-saved Tasks on a specific day, up to 366 days ahead. The first page runs normal Battle Plan recurrence
+saved Tasks on a specific day, up to 366 days ahead. The first page runs normal task recurrence
 synchronization and can save Task Occurrences, Session Tasks and automatic Planned Blocks. Reuse the date and cursor to page.
 For a Recurring Task Series rule, Checklist Items or Recurring Pre-planning Schedule use
 mode=series, optionally with series_ids, query, series_status or cursor. For date-specific upcoming work set

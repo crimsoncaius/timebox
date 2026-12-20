@@ -189,7 +189,7 @@ fun ActivityActualEditor(state: DayUiState, onDismiss: () -> Unit,
         SheetTextField(note, { note = it }, "Note", optional = true, placeholder = "Add a note", enabled = !saving, singleLine = false, minLines = 2)
         ContextualHelp("Recording time", "Recording time does not change Task Completion.")
         actual.task?.let { task ->
-            SheetField("Battle Plan task") {
+            SheetField("Task") {
                 LinkedTaskRow(task.title + if (task.status == "completed") "  ✓" else "",
                     if (task.status == "completed") "Completed" else "",
                     onOpen = { onOpenLinkedTask(task.id) }, lane = Lane.Actual, enabled = !saving)

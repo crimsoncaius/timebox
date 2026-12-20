@@ -329,12 +329,12 @@ _Avoid_: Analytics, Insights, Reports
 The view that presents completion-based Habits across one Calendar Week at a time, judging activity against their recurrence. A Habit appears only in weeks where its series was active.
 _Avoid_: Habit tracker, Streaks
 
-**Battle Plan**:
-The surface for Battle Plan Tasks and Projects. On Android, Recurring Tasks and Task Types have independent navigation destinations; Battle Plan retains a contextual link to Recurring Tasks. On web, Battle Plan also provides access to Recurring Task Series and Task Types management.
+**Tasks** (formerly Battle Plan):
+The surface for Battle Plan Tasks and Projects. On Android, Recurring Tasks and Task Types have independent navigation destinations; Tasks retains a contextual link to Recurring Tasks. On web, Tasks also provides access to Recurring Task Series and Task Types management.
 _Avoid_: Board, backlog
 
 **Task Types**:
-The management page for renaming, reparenting and deleting Task Types. On Android it is an independent destination under Organization; on web it is reached from Battle Plan.
+The management page for renaming, reparenting and deleting Task Types. On Android it is an independent destination under Organization; on web it is reached from Tasks.
 _Avoid_: Types, Task types page
 
 **Assistant**:

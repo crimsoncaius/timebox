@@ -22,7 +22,7 @@ from app.services.device_inference import assistant_settings as get_settings
 
 PAGE_NAMES = {
     **{page.replace("_", " "): page for page in SPECIALISTS},
-    "time goals": "goals", "calendar": "chronicle", "recurring tasks": "recurring",
+    "tasks": "battle_plan", "time goals": "goals", "calendar": "chronicle", "recurring tasks": "recurring",
     "assistant": "assistant", "conversation": "assistant",
 }
 QUICK_NAVIGATION = assistant_commands.navigation_pattern(PAGE_NAMES)
@@ -123,7 +123,7 @@ async def decide(message, screen, references, local_logit=None):
         return Route(origin)
     state = {"message": message,
              "origin": {k: screen[k] for k in ("page", "date", "end_date") if k in screen}}
-    labels = {"chronicle": "Calendar (Chronicle)", "battle_plan": "Battle Plan (projects and tasks)",
+    labels = {"chronicle": "Calendar (Chronicle)", "battle_plan": "Tasks (projects and tasks)",
               "goals": "Time Goals", "recurring": "Recurring Tasks"}
     others = [labels.get(p, p.replace("_", " ")) for p in PAGES if p in SPECIALISTS and p != origin]
     options = {"stay": f"Work entirely within {origin}: {PAGES[origin].scope}",

@@ -9,7 +9,7 @@ Create a category path and verify that Timebox stores the hierarchy.
 
 ## How to get to it (user POV)
 
-- From the Battle Plan sidebar, select **Task Types**, or open `/task-types` directly. Use **Search or add (e.g. work)** to find or create a path.
+- From the Tasks sidebar, select **Task Types**, or open `/task-types` directly. Use **Search or add (e.g. work)** to find or create a path.
 
 ## Android outline
 

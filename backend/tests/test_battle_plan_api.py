@@ -230,7 +230,7 @@ def test_task_type_removal_warns_then_clears_task_reference(client):
 
     warned = client.delete(f"/task-types/{task_type['id']}")
     assert warned.status_code == 409
-    assert "Battle Plan" in warned.json()["detail"]
+    assert "tasks or recurring templates" in warned.json()["detail"]
     assert client.delete(
         f"/task-types/{task_type['id']}?clear_task_references=true"
     ).status_code == 204

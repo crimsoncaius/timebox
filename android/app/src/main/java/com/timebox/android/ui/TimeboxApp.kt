@@ -1162,7 +1162,7 @@ internal fun routeTitle(route: String, day: String, chronicle: String): String =
         AppRoutes.TimeGoals -> "Time Goals"
         AppRoutes.Review -> "Change History"
         AppRoutes.TaskChangeHistoryPattern -> "Task change history"
-        AppRoutes.BattlePlan -> "Battle Plan"
+        AppRoutes.BattlePlan -> "Tasks"
         AppRoutes.TaskDetailPattern -> "Task details"
         AppRoutes.Recurring -> "Recurring Tasks"
         AppRoutes.RecurringNew -> "New recurrence"

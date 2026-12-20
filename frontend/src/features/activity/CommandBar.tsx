@@ -110,7 +110,7 @@ function CommandPalette({ pages, close, track }: { pages: Page[]; close: () => v
           onKeyDown={event => {
             if (event.key !== 'Enter' || event.nativeEvent.isComposing) return
             event.preventDefault()
-            const destination = results[0]?.to ?? (matches('New task in Battle Plan') ? '/battle-plan?new=task' : null)
+            const destination = results[0]?.to ?? (matches('New task') ? '/battle-plan?new=task' : null)
             if (term && destination) {
               close()
               navigate(destination)
@@ -122,7 +122,7 @@ function CommandPalette({ pages, close, track }: { pages: Page[]; close: () => v
         <span className="material-symbols-outlined text-done" aria-hidden>play_arrow</span>Start tracking current planned block
       </button>}
       {failure && <p role="alert" className="px-3 text-error">{failure}</p>}
-      {matches('New task in Battle Plan') && <Link className={row} to="/battle-plan?new=task" onClick={close}><span className="material-symbols-outlined" aria-hidden>add</span>New task in Battle Plan</Link>}
+      {matches('New task') && <Link className={row} to="/battle-plan?new=task" onClick={close}><span className="material-symbols-outlined" aria-hidden>add</span>New task</Link>}
       <button className={row} onClick={() => track(query.trim())}><span className="material-symbols-outlined" aria-hidden>bolt</span><span className="truncate">{term ? `Review tracking for “${query.trim()}”` : 'Quick Tracking'}</span></button>
       <nav aria-label="Matching pages" className="border-t border-outline-variant/50 pt-1">
         {results.map(page => <Link key={page.to} className={row} to={page.to} onClick={close}><span className="material-symbols-outlined" aria-hidden>{page.icon}</span>{page.label}</Link>)}

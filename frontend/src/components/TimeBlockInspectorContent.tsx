@@ -399,7 +399,7 @@ function PlannedBlockInspector({
       </button>}
 
       {(block?.task || draft?.task_id) && <div className="flex flex-wrap items-baseline justify-between gap-x-2 text-sm">
-        <span className="text-xs text-on-surface-variant dark:text-dark-on-surface-variant">Battle Plan</span>
+        <span className="text-xs text-on-surface-variant dark:text-dark-on-surface-variant">Task</span>
         {block?.task
           ? <Link className="min-w-0 break-words text-planned underline" to={`/battle-plan?task=${block.task.id}`}>{block.task.title}</Link>
           : <span>{linkedTaskName ?? 'Selected from Ready to Plan'}</span>}

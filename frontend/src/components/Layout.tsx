@@ -16,7 +16,7 @@ const noSubscription = () => () => {}
 const destinations = [
   { label: 'Day', icon: 'calendar_today', to: '/' },
   { label: 'Chronicle', icon: 'history', to: '/history' },
-  { label: 'Battle Plan', icon: 'view_kanban', to: '/battle-plan' },
+  { label: 'Tasks', icon: 'view_kanban', to: '/battle-plan' },
   { label: 'Assistant', icon: 'auto_awesome', to: '/assistant' },
   { label: 'Trends', icon: 'monitoring', to: '/history?view=trends' },
   { label: 'Habits', icon: 'fact_check', to: '/habits' },

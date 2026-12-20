@@ -123,7 +123,7 @@ try {
             done = () => timeline() !== date && timeline() && location.pathname.endsWith(timeline())
             break
           case 'return':
-            label('Battle Plan').click()
+            label('Tasks').click()
             done = () => row('Update reading list')
             break
         }

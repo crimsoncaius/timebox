@@ -246,7 +246,7 @@ def propose_habit_ticks(db, args: ProposeHabitTicksArgs, anchor, now):
         elif requested.action == "tick" and day < today:
             notes.add("A backdated tick records a Task Completion dated that day and can reverse a Skipped Task Occurrence.")
         elif requested.action == "tick":
-            notes.add("Ticks for today complete Task Occurrences or Session Tasks as in Battle Plan.")
+            notes.add("Ticks for today complete Task Occurrences or Session Tasks.")
     days = sum("state" in c["after"] for c in changes)
     sessions = sum(c["count"] for c in changes if "count" in c["after"])
     day_label = f"{days} Habit day{'s' if days != 1 else ''}"

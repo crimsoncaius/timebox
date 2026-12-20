@@ -133,7 +133,7 @@ fun BlockSheet(
                 onOpenActual = onOpenActual,
             )
             block.task?.let { task ->
-                SheetField("Battle Plan task") {
+                SheetField("Task") {
                     LinkedTaskRow(task.title, "Linked to this block", onOpen = { onOpenLinkedTask(task.id) })
                 }
             }
@@ -163,7 +163,7 @@ fun BlockSheet(
                 Column(Modifier.weight(1f)) {
                     Text("Task completed", style = TimeboxTheme.type.label)
                     Text(
-                        if (task.isReadOnly) "Inactive Battle Plan tasks are read-only."
+                        if (task.isReadOnly) "Inactive tasks are read-only."
                         else "No further work remains for this task.",
                         style = TimeboxTheme.type.bodySmall,
                         color = colors.onVariant,

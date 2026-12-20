@@ -445,7 +445,7 @@ Keep loading, saving, disabled, failed, and recoverable states legible. Actions 
 
 ## Web rules
 
-Use one page heading (20–24px), a 52px sticky header and one 232px desktop navigation rail. The rail includes Battle Plan lists and projects and collapses to a 56px icon strip. Android's Home directory and Shortcut Bar do not replace web navigation.
+Use one page heading (20–24px), a 52px sticky header and one 232px desktop navigation rail. The rail includes Task lists and projects and collapses to a 56px icon strip. Android's Home directory and Shortcut Bar do not replace web navigation.
 
 Use 24px desktop page padding by default and reduce it for dense workspaces and smaller screens. The baseline timeline has 46px half-hour slots, a 56px gutter, and an 8px lane gap before zoom. On white lanes, outline Planned blocks in blue and fill Actual blocks with solid teal tint. Keep the same distinction on dark surfaces.
 
@@ -505,7 +505,7 @@ The Shortcut Bar's neutral selected background is an established component-speci
 
 ### Floating navigation menu and Shortcut Bar
 
-Launch on the last main destination with the menu closed. Use Day on first launch. The floating Shortcut Bar holds up to three pinned destinations and a permanent More button. Default to Day, Battle Plan and Calendar. Show only paired chevrons for More on pinned destinations. On an unpinned destination, show its icon beside smaller chevrons. Never show an ellipsis in this control. Use 24dp icons and flexible slots up to 72dp wide with accessible names and tonal selection. The separate circular Assistant control matches the bar height, surface, border and shadow. Allow space for its 96dp recording controls.
+Launch on the last main destination with the menu closed. Use Day on first launch. The floating Shortcut Bar holds up to three pinned destinations and a permanent More button. Default to Day, Tasks and Calendar. Show only paired chevrons for More on pinned destinations. On an unpinned destination, show its icon beside smaller chevrons. Never show an ellipsis in this control. Use 24dp icons and flexible slots up to 72dp wide with accessible names and tonal selection. The separate circular Assistant control matches the bar height, surface, border and shadow. Allow space for its 96dp recording controls.
 
 More expands the bar upward into a rounded, scrollable menu. Crossfade the shortcuts and directory without scaling the text or dimming the page. Collapse back to the bar on dismissal. Skip motion when animations are disabled. The menu, bar and separate Assistant button use a translucent surface with backdrop blur on Android 12 and later. Older versions use a stronger tint. Keep icons and text opaque. Keep the current page mounted and stationary. Show the account name when available, Customize, pinned destinations, other visible destinations and Settings. Highlight the current row. Tap outside or press Back to dismiss. Switching destinations preserves session state without accumulating top-level Back history. Contextual links and details return to their source.
 

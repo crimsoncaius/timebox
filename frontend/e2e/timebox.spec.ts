@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test'
 
 const apiBase = 'http://127.0.0.1:18001'
 
-test('Battle Plan creates a dated project task, persists subtask progress, trashes, and restores it', async ({ page, request }) => {
+test('Tasks creates a dated project task, persists subtask progress, trashes, and restores it', async ({ page, request }) => {
   const base = apiBase
   const uniq = `${Date.now()}-${Math.floor(Math.random() * 1e9)}`
   const projectName = `Atlas ${uniq}`

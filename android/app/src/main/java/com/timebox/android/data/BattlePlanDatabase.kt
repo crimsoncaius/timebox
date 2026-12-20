@@ -21,7 +21,7 @@ internal class BattlePlanDatabase(
         path.parentFile!!.mkdirs()
         // The platform's default corruption handler deletes the database, including unsent edits.
         val db = SQLiteDatabase.openDatabase(path.path, null, SQLiteDatabase.CREATE_IF_NECESSARY,
-            { throw IllegalStateException("Battle Plan storage is damaged.") })
+            { throw IllegalStateException("Task storage is damaged.") })
         try {
             // WAL appends each commit and syncs one file instead of a rollback
             // journal and the database. FULL still syncs the WAL on every commit,
@@ -33,7 +33,7 @@ internal class BattlePlanDatabase(
             try {
                 // A transaction pins the writer connection, which executes every commit.
                 check(DatabaseUtils.stringForQuery(db, "PRAGMA journal_mode", null).equals("wal", ignoreCase = true) &&
-                    DatabaseUtils.longForQuery(db, "PRAGMA synchronous", null) == 2L) { "Battle Plan storage is not durable." }
+                    DatabaseUtils.longForQuery(db, "PRAGMA synchronous", null) == 2L) { "Task storage is not durable." }
                 if (db.version == 0) {
                     db.execSQL("CREATE TABLE records(name TEXT PRIMARY KEY, value BLOB NOT NULL)")
                     legacy.load()?.let {
@@ -98,7 +98,7 @@ internal class BattlePlanDatabase(
         val snapshot = record(db, "snapshot").load()
         val queue = record(db, "queue").load()
         if (snapshot == null && queue == null) return null
-        check(snapshot != null && queue != null) { "Incomplete Battle Plan storage." }
+        check(snapshot != null && queue != null) { "Incomplete task storage." }
         return snapshot to queue
     }
 

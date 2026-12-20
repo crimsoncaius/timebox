@@ -324,7 +324,7 @@ class ProposeTrackingV2Args(ProposeTrackingArgs):
     """propose_tracking in schema 2 conversations: schema 1 arguments plus links and closed past intervals."""
 
     action: Literal["track", "stop", "backfill"]
-    task_id: int | None = Field(default=None, description="Battle Plan Task ID from read_tasks to link (track/backfill).")
+    task_id: int | None = Field(default=None, description="Task ID from read_tasks to link (track/backfill).")
     planned_block_id: int | None = Field(default=None, description="Planned Block ID from read_activity to adopt (track/backfill).")
     date: str | None = Field(default=None, description="Backfill only: local start date, YYYY-MM-DD, today or yesterday.")
     end_minutes_ago: int | None = Field(default=None, ge=0, le=10080)
@@ -363,7 +363,7 @@ class ProposeActualBlockChangeArgs(BaseModel):
     task_type_path: str | None = Field(default=None, description="Edit: new Task Type. Split: Task Type after the split.")
     block_name: str | None = Field(default=None, max_length=500)
     clear_block_name: bool = False
-    task_id: int | None = Field(default=None, description="Battle Plan Task ID from read_tasks to link.")
+    task_id: int | None = Field(default=None, description="Task ID from read_tasks to link.")
     note: str | None = Field(default=None, max_length=NOTE_LIMIT)
     note_mode: Literal["replace", "append"] = "replace"
     clear_note: bool = False
@@ -412,7 +412,7 @@ def _task(db: Session, task_id: int, type_id: int | None, end: dt.datetime | Non
 
     task = db.get(Task, task_id)
     if task is None:
-        raise ProposalError(f"No Battle Plan Task has ID {task_id}. Use an ID from read_tasks.")
+        raise ProposalError(f"No Task has ID {task_id}. Use an ID from read_tasks.")
     try:
         actuals.validate_item(db, type_id or task.task_type_id or _unspecified(db), task_id,
                               retrospective_end=end, allow_completed=task_id == current)
@@ -811,7 +811,7 @@ def replay_proposal(proposal: dict, call_id: str) -> tuple[AIMessage, ToolMessag
 
 PROMPT = """
 Schema 2 tracking changes (all proposals; the user confirms each in the app, so never say a change was made):
-- propose_tracking action "track" may set task_id (from read_tasks) to link a Battle Plan Task, or planned_block_id
+- propose_tracking action "track" may set task_id (from read_tasks) to link a Task, or planned_block_id
   (from read_activity) to adopt that Planned Block; adopting uses the plan's Task Type, Task and name.
 - propose_tracking action "backfill" records a closed past interval: start (minutes_ago or hour/minute/meridiem) and
   end (end_minutes_ago or end_hour/end_minute/end_meridiem) or duration_minutes, with optional date (the local start

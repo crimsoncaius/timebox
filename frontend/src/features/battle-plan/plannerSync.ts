@@ -67,7 +67,7 @@ const initial = (): State => ({ edits: [], ids: {}, next: -1 })
 const serverId = (state: State, local: number) => local > 0 ? local : state.ids[local]
 const base = '/sync/battle-plan'
 const paused = 'Local edits are paused. Saved changes will keep syncing.'
-const pending = 'Wait for Battle Plan changes to sync or review them first.'
+const pending = 'Wait for task changes to sync or review them first.'
 
 // Entity IDs overlap across tables. Only order writes which touch the same resource.
 function resources(state: State, edit: Edit) {
@@ -314,7 +314,7 @@ class PlannerSync {
   }
   private async reload() {
     try { await this.transaction(); void this.deliver() }
-    catch { this.issue = 'Could not read Battle Plan storage on this device.'; this.publish() }
+    catch { this.issue = 'Could not read task storage on this device.'; this.publish() }
   }
   async withDrainedQueue<T>(action: () => T) {
     return navigator.locks.request(this.name, async () => {
@@ -326,10 +326,10 @@ class PlannerSync {
     return navigator.locks.request(this.name, async () => {
       let unresolved = true
       try { unresolved = (await this.transaction()).edits.length > 0 } catch {
-        if (!confirm('Storage is unavailable. Sign out and erase this browser’s Battle Plan changes?')) return
+        if (!confirm('Storage is unavailable. Sign out and erase this browser’s task changes?')) return
         unresolved = false
       }
-      if (unresolved && !confirm('Discard saved Battle Plan changes on this device and sign out? Cancel to sync or review first.')) return
+      if (unresolved && !confirm('Discard saved task changes on this device and sign out? Cancel to sync or review first.')) return
       await action()
     })
   }
@@ -458,7 +458,7 @@ class PlannerSync {
       const reply: WindowReply & { receipts: Receipt[]; writes_enabled: boolean } = await response.json()
       signal.throwIfAborted()
       if (!Number.isSafeInteger(reply.revision) || reply.revision < 0 ||
-          reply.receipts.some(receipt => receipt.revision > reply.revision)) throw Error('Invalid Battle Plan checkpoint')
+          reply.receipts.some(receipt => receipt.revision > reply.revision)) throw Error('Invalid task checkpoint')
       if (!this.retryAt.size) this.issue = ''
       let repair = false
       if (reply.tasks || reply.receipts.length || this.state.admissions !== reply.writes_enabled) await this.transaction(state => {
@@ -492,7 +492,7 @@ class PlannerSync {
       this.failures = 0
     } catch {
       if (signal.aborted || this.session.signal.aborted) return
-      this.issue = 'Battle Plan could not sync. Saved changes will retry.'
+      this.issue = 'Tasks could not sync. Saved changes will retry.'
       this.publish()
       wait = Math.min(30000, 1000 * 2 ** this.failures++) + Math.random() * 500
     }
@@ -509,7 +509,7 @@ class PlannerSync {
         await this.sendQueue()
       })
     } catch {
-      this.issue = 'Could not access saved Battle Plan changes. Retry sync.'
+      this.issue = 'Could not access saved task changes. Retry sync.'
       this.publish()
     } finally {
       this.sending = false

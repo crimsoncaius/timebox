@@ -122,7 +122,7 @@ def delete_task_type(
         if msg == "TASK_TYPE_USED_BY_TASKS":
             raise HTTPException(
                 status_code=409,
-                detail="Task type is still used by Battle Plan tasks or recurring templates",
+                detail="Task type is still used by tasks or recurring templates",
             ) from e
         if msg == "TASK_TYPE_HAS_DESCENDANTS":
             raise HTTPException(

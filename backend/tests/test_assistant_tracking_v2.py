@@ -187,7 +187,7 @@ def test_backfill_task_links_respect_completion_and_task_type(world):
                                            sgt(25, 16), context)["proposal"]["task_types"][0]["path"]
     assert "Only active tasks" in propose(ProposeTrackingV2Args(action="backfill", task_id=ids["gone"], hour=11, end_hour=12),
                                           sgt(25, 16), context)["error"]
-    assert "No Battle Plan Task" in propose(ProposeTrackingV2Args(action="backfill", task_id=999, hour=11, end_hour=12),
+    assert "No Task" in propose(ProposeTrackingV2Args(action="backfill", task_id=999, hour=11, end_hour=12),
                                             sgt(25, 16), context)["error"]
 
 

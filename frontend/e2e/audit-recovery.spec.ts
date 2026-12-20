@@ -5,7 +5,7 @@ test('closed mobile sidebar is absent from keyboard navigation and restores focu
   await page.goto('/battle-plan')
   const trigger = page.getByRole('button', { name: 'Lists & projects', exact: true })
   await expect(trigger).toBeVisible()
-  await expect(page.getByRole('complementary', { name: 'Battle Plan lists and projects' })).toBeHidden()
+  await expect(page.getByRole('complementary', { name: 'Task lists and projects' })).toBeHidden()
   await trigger.focus()
   await page.keyboard.press('Tab')
   const focus = await page.evaluate(() => {
@@ -18,7 +18,7 @@ test('closed mobile sidebar is absent from keyboard navigation and restores focu
   await expect(page.getByRole('dialog', { name: 'Lists & projects' })).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(trigger).toBeFocused()
-  await expect(page.getByRole('complementary', { name: 'Battle Plan lists and projects' })).toBeHidden()
+  await expect(page.getByRole('complementary', { name: 'Task lists and projects' })).toBeHidden()
 })
 
 test('Day keeps its controls visible and Settings starts at its own heading', async ({ page }) => {
@@ -33,7 +33,7 @@ test('Day keeps its controls visible and Settings starts at its own heading', as
   await expect(page.getByRole('heading', { name: 'Settings', exact: true })).toBeInViewport()
 })
 
-test('mobile Battle Plan exposes every status without horizontal searching', async ({ page }) => {
+test('mobile Tasks exposes every status without horizontal searching', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   await page.goto('/battle-plan')
   const statuses = page.getByRole('navigation', { name: 'Task statuses' })

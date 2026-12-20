@@ -56,7 +56,7 @@ export function ReminderWatcher() {
       try {
         if (!present({
           label: 'Reminder',
-          notificationTitle: 'Battle Plan reminder',
+          notificationTitle: 'Task reminder',
           title: reminder.title,
           href: `/battle-plan?task=${reminder.id}`,
           openLabel: 'Open task',

@@ -9,7 +9,7 @@ Create a recurring task series and verify that the saved schedule can be paused 
 
 ## How to get to it (user POV)
 
-- From **Battle Plan**, choose **Recurring** in the sidebar or open `/battle-plan?view=recurring`. Select **New recurring task** to create a series, or use the controls beside an existing series.
+- From **Tasks**, choose **Recurring** in the sidebar or open `/battle-plan?view=recurring`. Select **New recurring task** to create a series, or use the controls beside an existing series.
 
 ## Driving it with Playwright
 

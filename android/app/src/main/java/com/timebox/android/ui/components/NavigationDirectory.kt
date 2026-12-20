@@ -47,7 +47,7 @@ internal data class NavigationDestination(val label: String, val route: String, 
 
 internal val navigationDestinations = listOf(
     NavigationDestination("Day", AppRoutes.DayPattern, Icons.Outlined.CalendarToday),
-    NavigationDestination("Battle Plan", AppRoutes.BattlePlan, Icons.Outlined.Checklist),
+    NavigationDestination("Tasks", AppRoutes.BattlePlan, Icons.Outlined.Checklist),
     NavigationDestination("Calendar", AppRoutes.Chronicle, Icons.Outlined.CalendarMonth),
     NavigationDestination("Trends", AppRoutes.Trends, Icons.Outlined.ShowChart),
     NavigationDestination("Habits", AppRoutes.Habits, Icons.Outlined.DoneAll),

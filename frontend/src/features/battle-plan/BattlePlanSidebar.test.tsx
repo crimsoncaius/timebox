@@ -12,7 +12,7 @@ function setup(onReorderProjects = vi.fn().mockResolvedValue(undefined)) {
   return { user: userEvent.setup(), onEditProject, onReorderProjects }
 }
 
-describe('Battle Plan navigation', () => {
+describe('Tasks navigation', () => {
   it('links to Task Types beside Recurring', () => {
     setup()
     expect(screen.getByRole('link', { name: 'Task Types' })).toHaveAttribute('href', '/task-types')

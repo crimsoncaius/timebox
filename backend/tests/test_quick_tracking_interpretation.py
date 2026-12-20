@@ -14,7 +14,7 @@ def state():
 
 
 @pytest.mark.parametrize("message,enabled", [
-    ("Open Battle Plan.", False), ("Don't open Chronicle.", True),
+    ("Open Tasks.", False), ("Open Battle Plan.", False), ("Don't open Chronicle.", True),
     ("Open Battle Plan and stop tracking.", True), ("Track work block called Open Chronicle.", True),
 ])
 def test_navigation_shortcut_requires_whole_request_and_capability(monkeypatch, message, enabled):

@@ -261,7 +261,7 @@ class TaskDetailViewModel internal constructor(
         val list = snapshot.tasks ?: return
         val task = list.items.findSnapshotTask(taskId)
         if (task == null) {
-            _state.value = current.copy(task = null, loading = false, saving = false, error = "Task is no longer in Battle Plan.")
+            _state.value = current.copy(task = null, loading = false, saving = false, error = "Task is no longer in Tasks.")
             return
         }
         // The board and Day reconcile their own lists. Detail needs only the

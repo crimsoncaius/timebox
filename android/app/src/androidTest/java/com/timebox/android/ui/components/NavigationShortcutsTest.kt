@@ -125,7 +125,7 @@ class NavigationShortcutsTest {
         } }
         compose.onNodeWithContentDescription("Day").assertIsSelected().performClick()
         compose.runOnIdle { assertNull(selected) }
-        compose.onNodeWithContentDescription("Battle Plan").performClick()
+        compose.onNodeWithContentDescription("Tasks").performClick()
         compose.runOnIdle { assertEquals(AppRoutes.BattlePlan, selected) }
     }
 }

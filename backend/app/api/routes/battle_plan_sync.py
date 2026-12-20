@@ -413,7 +413,7 @@ def snapshot(
             if getattr(exc.orig, "pgcode", None) not in {"40001", "40P01"}:
                 raise
             if attempt == 2:
-                raise HTTPException(503, "Retry the Battle Plan snapshot") from exc
+                raise HTTPException(503, "Retry the task snapshot") from exc
 
 
 @router.post("/commands")

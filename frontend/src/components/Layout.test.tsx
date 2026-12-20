@@ -32,7 +32,7 @@ describe('Layout navigation', () => {
   it('links directly to routines, goals, organization and review from the directory', () => {
     renderAt('/history')
 
-    for (const name of ['Day', 'Chronicle', 'Battle Plan', 'Assistant']) {
+    for (const name of ['Day', 'Chronicle', 'Tasks', 'Assistant']) {
       expect(screen.getByRole('link', { name })).toBeInTheDocument()
       expect(screen.getByRole('link', { name: `${name} mobile navigation` })).toBeInTheDocument()
     }

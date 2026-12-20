@@ -53,7 +53,7 @@ def lifecycle_review(db, action, task_id, state, now, wire):
         child_guards.append(values)
     if action == "delete_task" and db.scalar(select(TimeBlock.id).where(
             TimeBlock.task_id.in_([task_id, *(child.id for child in children)])).limit(1)) is not None:
-        raise ValueError("Permanent deletion of Tasks linked to Blocks requires Battle Plan")
+        raise ValueError("Open Tasks to permanently delete a task linked to a block.")
     effect = {"affected_subtask_ids": [c.id for c in children]} if children else {}
     return before, after, child_guards, effect
 

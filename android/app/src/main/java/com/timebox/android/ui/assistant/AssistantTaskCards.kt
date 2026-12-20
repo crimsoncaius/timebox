@@ -525,7 +525,7 @@ internal fun TaskResultCard(result: TaskOperationResult, onOpenTask: (Int) -> Un
                         fields.optionalText("state") == "trash" -> "$kindLabel moved to Trash"
                         fields.optionalText("state") == "deleted" -> "$kindLabel permanently deleted"
                         fields.optionalText("state") == "archived" -> "$kindLabel archived"
-                        fields.optionalText("state") == "active" -> "$kindLabel restored to Battle Plan"
+                        fields.optionalText("state") == "active" -> "$kindLabel restored to Tasks"
                         else -> "$kindLabel updated"
                     }, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = TimeboxTheme.type.bodySmall, color = TimeboxTheme.colors.onVariant)
                 }

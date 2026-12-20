@@ -101,7 +101,7 @@ export function BrowserNotificationSettings() {
       label="Browser notifications"
       description={detection.notification === 'denied' ? blockedHint.trim() : undefined}
     >
-      <ContextualHelp title="Browser notifications"><p>Used for check-in questions and Battle Plan reminders.</p><p>Check-in notifications need a connection when the question is created. Missed notifications aren't replayed after reconnecting.</p></ContextualHelp>
+      <ContextualHelp title="Browser notifications"><p>Used for check-in questions and task reminders.</p><p>Check-in notifications need a connection when the question is created. Missed notifications aren't replayed after reconnecting.</p></ContextualHelp>
       {detection.notification === 'default' ? (
         <button className={settingsButtonClassName} onClick={() => void adapter.requestNotifications()}>
           Allow notifications

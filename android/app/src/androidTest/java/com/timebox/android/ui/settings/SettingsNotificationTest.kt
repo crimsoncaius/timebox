@@ -56,7 +56,7 @@ class SettingsNotificationTest {
             }
         }
 
-        compose.onNodeWithText("Battle Plan reminders still save to the server", substring = true).fetchSemanticsNode()
+        compose.onNodeWithText("Task reminders still save to the server", substring = true).fetchSemanticsNode()
         compose.onNodeWithText("Daily Reminder preferences stay saved on this device", substring = true).fetchSemanticsNode()
         compose.onNodeWithText("this device cannot display any reminders until notifications are enabled", substring = true)
             .fetchSemanticsNode()

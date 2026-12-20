@@ -27,7 +27,7 @@ internal fun CalendarTaskPicker(tasks: List<BattleTask>, selected: Int?, enabled
     var open by remember { mutableStateOf(false) }
     val chosen = tasks.find { it.id == selected }
     TextButton(enabled = enabled, onClick = { open = true }) {
-        Text("Battle Plan Task: " + (chosen?.let { "${it.title} · ${it.calendarContext()}" } ?: if (selected == null) "No linked Task" else "Task $selected"))
+        Text("Task: " + (chosen?.let { "${it.title} · ${it.calendarContext()}" } ?: if (selected == null) "No linked Task" else "Task $selected"))
     }
     if (open) {
         var query by remember { mutableStateOf("") }

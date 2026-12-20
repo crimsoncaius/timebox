@@ -321,7 +321,7 @@ describe('BattlePlanPage', () => {
 
   it('waits for the initial collection before offering project creation', async () => {
     render(<MemoryRouter initialEntries={['/battle-plan']}><BattlePlanPage /></MemoryRouter>)
-    expect(screen.getByText('Loading Battle Plan…')).toBeInTheDocument()
+    expect(screen.getByText('Loading Tasks…')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'New project' })).not.toBeInTheDocument()
     expect(await screen.findByRole('button', { name: 'New project' })).toBeEnabled()
     expect(screen.getByRole('button', { name: 'Atlas' })).toBeInTheDocument()
@@ -429,7 +429,7 @@ describe('BattlePlanPage', () => {
     expect(activeTasks.find((row) => row.title === 'Waiting for review')).toMatchObject({ status: 'open', is_blocked: true })
   })
 
-  it('types a new Battle Plan Task title without remounting or refetching Battle Plan', async () => {
+  it('types a new Task title without remounting or refetching Tasks', async () => {
     const user = userEvent.setup()
     render(<MemoryRouter initialEntries={['/battle-plan?task=11']}><BattlePlanPage /></MemoryRouter>)
     const dialog = await screen.findByRole('dialog', { name: 'Task details' })
@@ -447,7 +447,7 @@ describe('BattlePlanPage', () => {
     expect(activeListReads).toBe(listsAfterOpen)
   })
 
-  it('types an existing Battle Plan Task title without remounting or refetching Battle Plan', async () => {
+  it('types an existing Task title without remounting or refetching Tasks', async () => {
     const user = userEvent.setup()
     render(<MemoryRouter initialEntries={['/battle-plan?task=11']}><BattlePlanPage /></MemoryRouter>)
     const dialog = await screen.findByRole('dialog', { name: 'Task details' })
@@ -462,7 +462,7 @@ describe('BattlePlanPage', () => {
     expect(activeListReads).toBe(listsAfterOpen)
   })
 
-  it('checks a Subtask without reloading Battle Plan', async () => {
+  it('checks a Subtask without reloading Tasks', async () => {
     activeTasks = [task({ subtasks: [subtask()] })]
     const user = userEvent.setup()
     render(<MemoryRouter initialEntries={['/battle-plan?task=11']}><BattlePlanPage /></MemoryRouter>)
@@ -473,7 +473,7 @@ describe('BattlePlanPage', () => {
     expect(activeListReads).toBe(listsAfterOpen)
   })
 
-  it('trashes a Battle Plan Task without reloading Battle Plan', async () => {
+  it('trashes a Task without reloading Tasks', async () => {
     const user = userEvent.setup()
     vi.spyOn(window, 'confirm').mockReturnValue(true)
     render(<MemoryRouter initialEntries={['/battle-plan?task=11']}><BattlePlanPage /></MemoryRouter>)
@@ -782,7 +782,7 @@ describe('BattlePlanPage', () => {
     })
   })
 
-  it('names the trashed Battle Plan Task in one actionable polite notice', async () => {
+  it('names the trashed Task in one actionable polite notice', async () => {
     const user = userEvent.setup()
     vi.spyOn(window, 'confirm').mockReturnValue(true)
     render(<MemoryRouter initialEntries={['/battle-plan?task=11']}><BattlePlanPage /></MemoryRouter>)
@@ -1001,7 +1001,7 @@ describe('BattlePlanPage', () => {
     expect(vi.mocked(globalThis.fetch).mock.calls.some(([input]) => String(input).includes('/tasks/11/restore'))).toBe(false)
   })
 
-  it('preserves the notice within Battle Plan and discards it after leaving', async () => {
+  it('preserves the notice within Tasks and discards it after leaving', async () => {
     const user = userEvent.setup()
     vi.spyOn(window, 'confirm').mockReturnValue(true)
     render(

@@ -778,7 +778,7 @@ export function TodayPage() {
     if (!planSession?.placements.length || planningTaskInFlightRef.current) return
     const unavailable = planSession.placements.find(({ task }) => !readiness.isSchedulable(task.id))
     if (unavailable) {
-      setPlanSession({ ...planSession, error: `${unavailable.task.title} is unavailable to plan. Remove its draft or review the task in Battle Plan.` })
+      setPlanSession({ ...planSession, error: `${unavailable.task.title} is unavailable to plan. Remove its draft or review it in Tasks.` })
       return
     }
     const attempt = ++planningAttempt.current
@@ -996,7 +996,7 @@ export function TodayPage() {
             )}
 
             {sync?.issue && <p role="status">{sync.issue} <button onClick={plannerSync?.retry}>Retry</button></p>}
-            {sync?.conflicts.length ? <a href="/battle-plan">Review saved changes in Battle Plan</a> : null}
+            {sync?.conflicts.length ? <a href="/battle-plan">Review saved changes in Tasks</a> : null}
             {error && (
               <div role="alert" className="mb-6 rounded-xl border border-error-container bg-error-container/20 px-4 py-3 text-sm text-on-error-container">
                 {error}

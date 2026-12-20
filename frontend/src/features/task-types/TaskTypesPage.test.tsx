@@ -216,10 +216,10 @@ describe('TaskTypesPage', () => {
     expect(attempts).toBe(1)
   })
 
-  it('keeps the Battle Plan lists and projects beside Task Types', async () => {
+  it('keeps the Task lists and projects beside Task Types', async () => {
     renderPage()
 
-    const sidebar = await screen.findByRole('complementary', { name: 'Battle Plan lists and projects' })
+    const sidebar = await screen.findByRole('complementary', { name: 'Task lists and projects' })
     expect(within(sidebar).getByRole('link', { name: 'Task Types' })).toHaveAttribute('aria-current', 'page')
     expect(within(sidebar).getByRole('button', { name: 'All Tasks' })).toBeInTheDocument()
     expect(within(sidebar).getByRole('link', { name: 'Recurring' })).toBeInTheDocument()

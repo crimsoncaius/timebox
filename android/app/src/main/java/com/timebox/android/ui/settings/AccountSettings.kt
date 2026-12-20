@@ -116,7 +116,7 @@ internal fun AccountSettings(onSignOut: () -> Unit) {
                     if (sync.eraseForSignOut(discard = false).isSuccess) onSignOut()
                     else confirmation = Confirmation(
                         "Discard local Task changes and sign out?",
-                        "Stay signed in to let changes sync, or discard the Battle Plan changes saved on this device.",
+                        "Stay signed in to let changes sync, or discard the task changes saved on this device.",
                     ) { onSignOut() }
                 }
             }) { Text("Sign out") }
@@ -125,7 +125,7 @@ internal fun AccountSettings(onSignOut: () -> Unit) {
             SettingRow("All phones and browsers", "Connected assistants keep their access.") {
                 TextButton(enabled = !busy, onClick = {
                     if (planner.battlePlanSync?.view?.value?.hasUnresolvedWork == true) {
-                        message = "Sync or review your Battle Plan changes before signing out everywhere."
+                        message = "Sync or review your task changes before signing out everywhere."
                         return@TextButton
                     }
                     confirmation = Confirmation("Sign out everywhere?", "This ends all Timebox app and browser sessions for ${identity.email}. It does not revoke assistant access.") {
@@ -148,7 +148,7 @@ internal fun AccountSettings(onSignOut: () -> Unit) {
             SettingRow("Delete account", "Recoverable for 30 days.") {
                 TextButton(enabled = !busy, onClick = {
                     if (planner.battlePlanSync?.view?.value?.hasUnresolvedWork == true) {
-                        message = "Sync or review your Battle Plan changes before deleting your account."
+                        message = "Sync or review your task changes before deleting your account."
                         return@TextButton
                     }
                     confirmation = Confirmation("Delete account?", "${identity.email} will lose access to Timebox. Sign in again within 30 days to recover this planner. After that, deletion is permanent.") {

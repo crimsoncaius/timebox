@@ -58,8 +58,8 @@ export function BattlePlanSidebar({ open, collection, scope, recurring = false, 
   const panel = (
     <div ref={panelRef} className="contents" role={open && !desktop ? 'dialog' : undefined} aria-modal={open && !desktop ? true : undefined} aria-label={open && !desktop ? 'Lists & projects' : undefined}>
       {open ? <button type="button" tabIndex={-1} className="fixed inset-0 z-70 bg-black/30 lg:hidden" aria-label="Close project sidebar" onClick={onClose} /> : null}
-      <aside aria-label="Battle Plan lists and projects" className={`${open ? 'block' : 'hidden'} fixed inset-y-0 left-0 z-80 w-72 overflow-y-auto bg-surface p-5 shadow-xl lg:static lg:z-auto lg:block lg:w-full lg:overflow-visible lg:bg-transparent lg:p-0 lg:shadow-none`}>
-        <div className="mb-5 flex items-center justify-between lg:hidden"><span className="font-headline">Battle Plan</span><button type="button" className="flex size-11 items-center justify-center rounded-full hover:bg-surface-container-high" aria-label="Close project sidebar" onClick={onClose}><span className="material-symbols-outlined" aria-hidden>close</span></button></div>
+      <aside aria-label="Task lists and projects" className={`${open ? 'block' : 'hidden'} fixed inset-y-0 left-0 z-80 w-72 overflow-y-auto bg-surface p-5 shadow-xl lg:static lg:z-auto lg:block lg:w-full lg:overflow-visible lg:bg-transparent lg:p-0 lg:shadow-none`}>
+        <div className="mb-5 flex items-center justify-between lg:hidden"><span className="font-headline">Tasks</span><button type="button" className="flex size-11 items-center justify-center rounded-full hover:bg-surface-container-high" aria-label="Close project sidebar" onClick={onClose}><span className="material-symbols-outlined" aria-hidden>close</span></button></div>
         <nav className="space-y-1">
           <button type="button" className={buttonClass(inLists && collection === 'active' && scope === 'all')} onClick={() => onScope('all')}>All Tasks</button>
           <button type="button" className={buttonClass(inLists && collection === 'active' && scope === 'admin')} onClick={() => onScope('admin')}>Admin</button>

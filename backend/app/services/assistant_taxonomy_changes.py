@@ -95,7 +95,7 @@ def prepare_project(db, command, *, apply=False):
     if action == "delete_project":
         tasks = list(db.execute(select(Task.id, Task.title).where(Task.project_id == project.id).order_by(Task.id)))
         title = f"Delete Project {project.name}"
-        details = [f"This permanently deletes the Project and all {len(tasks)} assigned Battle Plan Tasks."]
+        details = [f"This permanently deletes the Project and all {len(tasks)} assigned Tasks."]
         if apply:
             projects.delete_project(db, project.id)
         return ChangeReview(title, details, "Delete Project and its Tasks", [project.name, [tuple(t) for t in tasks]])

@@ -281,9 +281,9 @@ internal data class BattlePlanSyncHealth(
     val storageError: Boolean = false,
 ) {
     val message: String? get() = when {
-        storageError -> "Could not access Battle Plan storage on this device."
+        storageError -> "Could not access task storage on this device."
         sendError -> "Task changes are saved on this device. Sync will retry."
-        readError && !retryingRead -> "Battle Plan could not sync. Check your connection."
+        readError && !retryingRead -> "Tasks could not sync. Check your connection."
         else -> null
     }
 }
@@ -599,7 +599,7 @@ internal class BattlePlanSync(
         transaction {
             if (!discard) {
                 load()
-                check(!_view.value.hasUnresolvedWork) { "Battle Plan changes still need to sync or be discarded." }
+                check(!_view.value.hasUnresolvedWork) { "Task changes still need to sync or be discarded." }
             }
             erase()
         }
@@ -765,9 +765,9 @@ internal class BattlePlanSync(
 
     private fun checkWritable(current: BattlePlanDiskState) {
         check(onlineWrites == 0) { "Wait for the current planner change to finish." }
-        check(writesEnabled && current.admissions) { "Local Battle Plan edits are paused while saved changes sync." }
+        check(writesEnabled && current.admissions) { "Local task edits are paused while saved changes sync." }
         check(current.operations.size < 4096) { "Sync or review saved changes before adding more." }
-        check(current.tasks != null) { "Sync Battle Plan before editing." }
+        check(current.tasks != null) { "Sync Tasks before editing." }
     }
 
     // Begin the local read once the lease is admitted, in parallel with UI
@@ -811,7 +811,7 @@ internal class BattlePlanSync(
         block().also { _health.update { it.copy(storageError = false) } }
     } catch (error: Exception) {
         _health.update { it.copy(storageError = true) }
-        throw IllegalStateException("Could not save or read Battle Plan changes on this device.", error)
+        throw IllegalStateException("Could not save or read task changes on this device.", error)
     }
 
     private inline fun <T> transaction(block: () -> T): T = synchronized(lock) {

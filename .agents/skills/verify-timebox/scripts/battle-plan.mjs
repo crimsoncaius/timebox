@@ -17,7 +17,7 @@ try {
   const projectName = 'Verification project'
   const taskTitle = 'Review the weekly plan'
   await page.goto('/')
-  await page.getByRole('link', { name: 'Battle Plan', exact: true }).click()
+  await page.getByRole('link', { name: 'Tasks', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'All Tasks', exact: true })).toBeVisible()
 
   await page.getByRole('button', { name: 'New project' }).click()
@@ -52,7 +52,7 @@ try {
   const storedTask = await storedTaskResponse.json()
   expect(storedTask).toMatchObject({ title: taskTitle, project_id: storedProject.id, status: 'open' })
   await writeFile(join(evidence, 'stored-task.json'), JSON.stringify({ project: storedProject, task: storedTask }, null, 2) + '\n')
-  console.log('PASS: Battle Plan project task persisted after reload and its project and status match the API.')
+  console.log('PASS: Project task persisted after reload and its project and status match the API.')
 } finally {
   try {
     await context.tracing.stop({ path: join(evidence, 'battle-plan-trace.zip') })

@@ -164,7 +164,7 @@ function OccurrenceDetails({ occurrence: o, state, busy, onAction, onClose }: { 
     </div>
     <details><summary className="min-h-11 cursor-pointer py-3 text-sm">Local classification and notes</summary><div className="space-y-3">
       <label className="block text-sm">Task Type<select className={field} value={typeId ?? ''} onChange={e => setTypeId(Number(e.target.value) || null)}><option value="">unspecified</option>{types.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}</select></label>
-      <label className="block text-sm">Battle Plan Task<select className={field} value={taskId ?? ''} onChange={e => setTaskId(Number(e.target.value) || null)}><option value="">No linked Task</option>{tasks.map(t => <option key={t.id} value={t.id}>{t.title}</option>)}</select></label>
+      <label className="block text-sm">Task<select className={field} value={taskId ?? ''} onChange={e => setTaskId(Number(e.target.value) || null)}><option value="">No linked Task</option>{tasks.map(t => <option key={t.id} value={t.id}>{t.title}</option>)}</select></label>
       <label className="block text-sm">Supporting Note<textarea className={field} value={note} onChange={e => setNote(e.target.value)} /></label>
       <button className={button} disabled={busy} onClick={() => void onAction({ kind: 'metadata', id: o.id, task_type_id: typeId, task_id: taskId, note })}>Preview local changes</button>
     </div></details>

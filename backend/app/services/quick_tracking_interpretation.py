@@ -382,7 +382,7 @@ async def extract_time(state, message, now):
 
 async def interpret_workflow(state, message, now):
     if state.get("allow_assistant") and re.fullmatch(
-        r"open\s+(?:the\s+)?(?:battle\s+plan|chronicle)[.!?]?", message.strip(), re.IGNORECASE,
+        r"open\s+(?:the\s+)?(?:battle\s+plan|tasks|chronicle)[.!?]?", message.strip(), re.IGNORECASE,
     ):
         usage = {"model_calls": 0, "cost_usd": 0, "known_cost_usd": 0, "provider_latency_ms": 0, "stages": []}
         return Decision(action=None), usage, {"status": "valid", "attempts": [], "choice": "assistant"}

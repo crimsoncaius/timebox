@@ -126,7 +126,7 @@ abstract class BattlePlanHarness {
         val activity = runner.startActivitySync(intent) as MainActivity
         try {
             val admitted = await { (activity.application as TimeboxApplication).accountPlanner.value != null }
-            action("Battle Plan")
+            action("Tasks")
             // The Active lane is composed off-screen with empty window bounds; wait for a visible To Do row.
             val ready = await { button("Filter tasks") != null && any { it.matches("Draft weekly plan") } }
             timings["launch"] = mutableListOf((ready - start) / 1_000)
@@ -180,7 +180,7 @@ class BattlePlanRecovery : BattlePlanHarness() {
         action("Task title", "Unsaved local title")
         action("Save")
         await {
-            any { it.matches("Local Battle Plan edits are paused while saved changes sync.") } &&
+            any { it.matches("Local task edits are paused while saved changes sync.") } &&
                 any { it.config.getOrNull(SemanticsProperties.EditableText)?.text == "Unsaved local title" }
         }
         action("Back to task")
@@ -213,7 +213,7 @@ class BattlePlanRecovery : BattlePlanHarness() {
             action("New task")
             action("Task title", "Must not send")
             action("Add task")
-            await { any { it.matches("Local Battle Plan edits are paused while saved changes sync.") } }
+            await { any { it.matches("Local task edits are paused while saved changes sync.") } }
             check(!sync.view.value.hasUnresolvedWork)
         }
     }
@@ -390,7 +390,7 @@ class BattlePlanRecovery : BattlePlanHarness() {
             runner.runOnMainSync { app.accountAuth.signOut() }
             action("Continue as $name")
             await { app.accountPlanner.value != null }
-            action("Battle Plan")
+            action("Tasks")
             await {
                 check(none { it.matches(forbidden) })
                 button(expected) != null
@@ -599,7 +599,7 @@ class BattlePlanBenchmark : BattlePlanHarness() {
         repeat(samples) { index ->
             action("Day")
             await { button("Display settings") != null && button("Filter tasks") == null }
-            measure("return", action("Battle Plan")) { button(original) != null }
+            measure("return", action("Tasks")) { button(original) != null }
             measure("detail", action(original)) { button("Close task") != null && count { it.matches(original) } >= 2 }
             for (title in listOf(changed, original)) {
                 action(if (title == changed) original else changed)

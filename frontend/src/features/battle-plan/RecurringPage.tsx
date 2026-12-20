@@ -172,7 +172,7 @@ export function RecurringPage() {
           <header className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
             <div className="flex items-center">
               <h1 className="font-headline text-2xl font-medium tracking-tight">Recurring</h1>
-              <ContextualHelp title="Recurring tasks">Recurring Task Series create independent Battle Plan Tasks seven days ahead.</ContextualHelp>
+              <ContextualHelp title="Recurring tasks">Recurring Task Series create independent Tasks seven days ahead.</ContextualHelp>
             </div>
             <button type="button" disabled={!applicationToday} className="inline-flex min-h-11 items-center gap-1.5 rounded-lg bg-accent px-3 text-sm font-medium text-on-accent hover:bg-accent/90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:cursor-wait disabled:opacity-50 dark:bg-accent-dark dark:text-on-accent-dark dark:hover:bg-accent-dark/90" onClick={() => { if (applicationToday) setCreating(true) }}>
               <span className="material-symbols-outlined text-base" aria-hidden>add</span>

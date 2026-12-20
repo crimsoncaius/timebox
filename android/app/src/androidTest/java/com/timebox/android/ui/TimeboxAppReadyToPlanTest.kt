@@ -117,15 +117,15 @@ class TimeboxAppReadyToPlanTest {
     @Test
     fun shortcutMovesThePageHeadingWhileDockStaysFixed() {
         setAppContent(ControllableTimeboxApi())
-        val dock = compose.onNodeWithContentDescription("Battle Plan")
+        val dock = compose.onNodeWithContentDescription("Tasks")
         val dockLeft = dock.getUnclippedBoundsInRoot().left
         compose.mainClock.autoAdvance = false
         dock.performClick()
         compose.mainClock.advanceTimeBy(96)
-        val movingLeft = compose.onAllNodesWithText("Battle Plan").onFirst().getUnclippedBoundsInRoot().left
-        assertEquals(dockLeft, compose.onNodeWithContentDescription("Battle Plan").getUnclippedBoundsInRoot().left)
+        val movingLeft = compose.onAllNodesWithText("Tasks").onFirst().getUnclippedBoundsInRoot().left
+        assertEquals(dockLeft, compose.onNodeWithContentDescription("Tasks").getUnclippedBoundsInRoot().left)
         compose.mainClock.advanceTimeBy(400)
-        val settledLeft = compose.onAllNodesWithText("Battle Plan").onFirst().getUnclippedBoundsInRoot().left
+        val settledLeft = compose.onAllNodesWithText("Tasks").onFirst().getUnclippedBoundsInRoot().left
         assertTrue("Page heading must move left as the right-hand shortcut enters", movingLeft > settledLeft)
         compose.mainClock.autoAdvance = true
     }
@@ -190,7 +190,7 @@ class TimeboxAppReadyToPlanTest {
     fun taskDetailSavesFieldsInPlaceWithoutAPlanningSwitch() {
         val transport = ControllableTimeboxApi()
         setAppContent(transport)
-        navigate("Battle Plan")
+        navigate("Tasks")
         compose.waitUntil(5_000) {
             compose.onAllNodesWithTag("battle-plan-task-10").fetchSemanticsNodes().isNotEmpty()
         }
@@ -235,7 +235,7 @@ class TimeboxAppReadyToPlanTest {
         compose.onNodeWithContentDescription("More").performClick()
         navigate("Conversation")
         compose.onNodeWithText("Keep this draft").assertIsDisplayed()
-        navigate("Battle Plan")
+        navigate("Tasks")
         navigate("Conversation")
         compose.onNodeWithText("Keep this draft").assertIsDisplayed()
         compose.onNodeWithText("Review").assertDoesNotExist()
@@ -248,12 +248,12 @@ class TimeboxAppReadyToPlanTest {
     @Test
     fun systemBackClosesMenuAndKeepsDestination() {
         setAppContent(ControllableTimeboxApi())
-        navigate("Battle Plan")
+        navigate("Tasks")
         compose.onNodeWithContentDescription("More").performClick()
         androidx.test.espresso.Espresso.pressBack()
         compose.onNodeWithContentDescription("Customize").assertDoesNotExist()
-        navigate("Battle Plan")
-        compose.onAllNodesWithText("Battle Plan").onFirst().assertIsDisplayed()
+        navigate("Tasks")
+        compose.onAllNodesWithText("Tasks").onFirst().assertIsDisplayed()
     }
 
     @Test
@@ -262,7 +262,7 @@ class TimeboxAppReadyToPlanTest {
         navigate("Calendar")
         compose.onNodeWithContentDescription("Previous month").performClick()
         compose.onNodeWithText("August 2026").assertIsDisplayed()
-        navigate("Battle Plan")
+        navigate("Tasks")
         navigate("Calendar")
         compose.onNodeWithText("August 2026").assertIsDisplayed()
         compose.onNodeWithContentDescription("2026-08-21, no time recorded").performClick()
@@ -271,7 +271,7 @@ class TimeboxAppReadyToPlanTest {
         compose.onNodeWithText("August 2026").assertIsDisplayed()
         // Leaving a contextual Day must not save it above Calendar's directory entry.
         compose.onNodeWithContentDescription("2026-08-21, no time recorded").performClick()
-        navigate("Battle Plan")
+        navigate("Tasks")
         navigate("Calendar")
         compose.onNodeWithText("August 2026").assertIsDisplayed()
     }
@@ -279,11 +279,11 @@ class TimeboxAppReadyToPlanTest {
     @Test
     fun taskDetailHidesNavigationAndBackReturnsToList() {
         setAppContent(ControllableTimeboxApi())
-        navigate("Battle Plan")
+        navigate("Tasks")
         compose.onNodeWithText("App projection Task").performClick()
         compose.onNodeWithTag("shortcut-strip").assertDoesNotExist()
         androidx.test.espresso.Espresso.pressBack()
-        compose.onAllNodesWithText("Battle Plan").onFirst().assertIsDisplayed()
+        compose.onAllNodesWithText("Tasks").onFirst().assertIsDisplayed()
         compose.onNodeWithText("App projection Task").assertIsDisplayed()
         compose.onNodeWithTag("shortcut-strip").assertIsDisplayed()
     }

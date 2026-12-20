@@ -34,7 +34,7 @@ class TaskComposerDismissTest {
                 mutableStateOf(BattlePlanUiState(loading = false, showComposer = true))
             }
             TimeboxTheme(darkTheme = false) {
-                TextButton(onClick = { backgroundTapped = true }) { Text("Battle Plan action") }
+                TextButton(onClick = { backgroundTapped = true }) { Text("Tasks action") }
                 if (state.showComposer) {
                     TaskComposerOverlay(
                         state = state,
@@ -65,7 +65,7 @@ class TaskComposerDismissTest {
         swipeComposerDown()
         compose.onNodeWithText("Discard").performClick()
         compose.onNodeWithContentDescription("Task title").assertDoesNotExist()
-        compose.onNodeWithText("Battle Plan action").performTouchInput { click() }
+        compose.onNodeWithText("Tasks action").performTouchInput { click() }
         compose.runOnIdle { check(backgroundTapped) }
     }
 
@@ -82,7 +82,7 @@ class TaskComposerDismissTest {
                 onDispose { }
             }
             TimeboxTheme(darkTheme = false) {
-                TextButton(onClick = {}) { Text("Battle Plan action") }
+                TextButton(onClick = {}) { Text("Tasks action") }
                 if (state.showComposer) {
                     TaskComposerOverlay(
                         state = state,
@@ -135,7 +135,7 @@ class TaskComposerDismissTest {
         compose.setContent {
             var showComposer by remember { mutableStateOf(true) }
             TimeboxTheme(darkTheme = false) {
-                TextButton(onClick = { backgroundTapped = true }) { Text("Battle Plan action") }
+                TextButton(onClick = { backgroundTapped = true }) { Text("Tasks action") }
                 if (showComposer) {
                     TaskComposerOverlay(
                         state = BattlePlanUiState(loading = false, showComposer = true),
@@ -152,7 +152,7 @@ class TaskComposerDismissTest {
         swipeComposerDown()
         compose.onNodeWithText("Discard new task?").assertDoesNotExist()
         compose.onNodeWithContentDescription("Task title").assertDoesNotExist()
-        compose.onNodeWithText("Battle Plan action").performTouchInput { click() }
+        compose.onNodeWithText("Tasks action").performTouchInput { click() }
         compose.runOnIdle { check(backgroundTapped) }
     }
 

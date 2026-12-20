@@ -82,7 +82,7 @@ class DockCaptionInteractionTest {
         }
         compose.onNodeWithText("When am I").assertIsDisplayed()
         compose.onNodeWithContentDescription("Cancel voice input").assertIsDisplayed()
-        compose.onNodeWithContentDescription("Battle Plan").performClick()
+        compose.onNodeWithContentDescription("Tasks").performClick()
         compose.runOnIdle {
             assertEquals(AppRoutes.BattlePlan, route.value)
             caption.value = AssistantExchange("When am I free?", "4–5 PM is free.", "Complete").dockCaption()

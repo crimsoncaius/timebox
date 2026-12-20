@@ -374,7 +374,7 @@ def build_review(db, operations, anchor, now, zone):
         if action in ordinary.LIFECYCLE_ACTIONS:
             key = saved(op["target"]["id"], inactive=True)
             if action == "delete_task" and states[key]["recurrence_kind"] is not None:
-                raise ValueError("Permanently delete recurring work in Battle Plan")
+                raise ValueError("Permanently delete recurring work in Tasks")
             if action == "delete_task" and originals[key].deleted_at is None:
                 raise ValueError("Permanent deletion requires a Task already in Trash")
             if key in subtask_trees:

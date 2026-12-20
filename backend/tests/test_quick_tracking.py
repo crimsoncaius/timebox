@@ -84,7 +84,7 @@ def test_voice_route_negotiates_and_replays_without_a_tracking_receipt(client, m
         assert db.scalar(select(func.count()).select_from(AssistantTrackingReview)) == 0
 
 
-@pytest.mark.parametrize("message", ["Open Battle Plan.", "open battle plan", "Open Chronicle!"])
+@pytest.mark.parametrize("message", ["Open Tasks.", "Open Battle Plan.", "open battle plan", "Open Chronicle!"])
 def test_navigation_routes_to_assistant_without_model_or_tracking(client, message):
     response = client.post("/assistant/quick-tracking", headers={"X-Timebox-Voice-Assistant": "true"},
                            json={"request_id": str(uuid4()), "source": "tile", "message": message})

@@ -532,7 +532,7 @@ export function BattlePlanPage() {
             }}>Discard changes</button>
           </div>)}
           {error && loadedCollection === collection ? <div role="alert" className="mb-5 rounded-xl bg-error-container/20 px-4 py-3 text-sm text-on-error-container">{error}</div> : null}
-          {loadedCollection !== collection ? <p className="text-on-surface-variant">Loading Battle Plan…</p> : collection === 'active' ? (
+          {loadedCollection !== collection ? <p className="text-on-surface-variant">Loading Tasks…</p> : collection === 'active' ? (
             <>
               <div
                 role="group"

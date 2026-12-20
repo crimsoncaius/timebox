@@ -156,7 +156,7 @@ class TimeboxApplication : Application() {
                     val liveCleared = sync != null && runCatching { sync.eraseRevokedAccount() }.isSuccess
                     if (!liveCleared) runCatching {
                         plannerAccountStorage(accountId).use { it.battlePlan.clear() }
-                    }.onFailure { android.util.Log.w("Timebox", "Could not erase local Battle Plan data.") }
+                    }.onFailure { android.util.Log.w("Timebox", "Could not erase local task data.") }
                 }
             }
             applicationScope.launch(Dispatchers.Main.immediate) {

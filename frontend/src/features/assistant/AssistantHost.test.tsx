@@ -28,7 +28,7 @@ function renderRoutes(path: string) {
       </tbody></table></main>} />
       <Route path="/assistant" element={null} />
     </Routes>
-    <Link to="/battle-plan?task=9">Open Battle Plan</Link>
+    <Link to="/battle-plan?task=9">Open Tasks</Link>
     <AssistantHost />
   </MemoryRouter>)
 }
@@ -78,7 +78,7 @@ it('opens on Day, sends visible context, and keeps the same stream across routes
 
   const panel = screen.getByRole('dialog', { name: 'Assistant' })
   fireEvent(panel, new Event('cancel', { cancelable: true }))
-  await user.click(screen.getByRole('link', { name: 'Open Battle Plan' }))
+  await user.click(screen.getByRole('link', { name: 'Open Tasks' }))
   await user.keyboard('{Control>}{Shift>}k{/Shift}{/Control}')
   await user.click(screen.getByRole('link', { name: 'Open conversation' }))
   await user.click(screen.getByRole('button', { name: 'Review' }))
