@@ -114,9 +114,8 @@ def create_block(
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_reporting_settings),
 ) -> DayRead:
-    day = day_service.get_or_create_day(db, d)
     try:
-        day_service.create_time_block(db, day, body)
+        day_service.create_time_block(db, d, body)
     except ValueError as exc:
         raise domain_http_error(exc) from exc
     return _read_after_mutation(db, d, settings)

@@ -1,0 +1,4 @@
+PRODUCT_BUNDLE_IDENTIFIER = com.timebox.ios
+TIMEBOX_DISPLAY_NAME = Timebox
+SWIFT_ACTIVE_COMPILATION_CONDITIONS = $(inherited) TIMEBOX_BETA
+CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*] = Config/Timebox.entitlements

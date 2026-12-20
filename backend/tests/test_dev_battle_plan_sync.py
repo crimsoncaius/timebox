@@ -665,9 +665,18 @@ def test_concurrent_planner_writers(api):
             )
         )
 
+    # Separate sessions may schedule the same ordinary Task at distinct times.
+    # This also covers a second phone scheduling from a stale suggestion.
     replies = race(lambda: plan(540), lambda: plan(600))
+    assert [r.status_code for r in replies] == [200, 200]
+    assert [(b["start_minute"], b["end_minute"]) for b in blocks(day) if b["task_id"] == ready] == [
+        (540, 560), (600, 620)
+    ]
+
+    # Overlapping placements still have a single winner.
+    replies = race(lambda: plan(640), lambda: plan(650))
     assert sorted(r.status_code for r in replies) == [200, 422]
-    assert len([b for b in blocks(day) if b["task_id"] == ready]) == 1
+    assert len([b for b in blocks(day) if b["task_id"] == ready and b["start_minute"] in (640, 650)]) == 1
 
     # A legacy writer and a local client compete for the same interval.
     replies = race(

@@ -499,10 +499,12 @@ def _lock_schedule(db: Session, *dates: dt.date) -> dict[dt.date, Day]:
     return days
 
 
-def create_time_block(db: Session, day: Day, body: PlannedBlockCreate, *, commit: bool = True) -> TimeBlock:
+def create_time_block(db: Session, date: dt.date, body: PlannedBlockCreate, *, commit: bool = True) -> TimeBlock:
     _validate_minutes(body.start_minute, body.end_minute)
     task = _active_task(db, body.task_id, for_update=True)
-    day = _lock_schedule(db, day.date)[day.date]
+    # Keep creation of a missing Day in the block transaction. An earlier
+    # commit would reset the change history source before the first write.
+    day = _lock_schedule(db, date)[date]
     _assert_no_overlap(day, body.lane, body.start_minute, body.end_minute)
     _validate_recurrence_schedule(task, day)
     from app.services.task_type_inference import agent, preview_id

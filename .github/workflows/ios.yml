@@ -1,0 +1,33 @@
+name: iPhone
+
+on:
+  pull_request:
+    paths:
+      - 'ios/**'
+      - 'android/app/src/main/res/font/**'
+      - 'android/app/src/main/res/raw/**'
+      - 'android/app/src/test/resources/assistant-*.json'
+      - '.github/workflows/ios.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  simulator:
+    runs-on: macos-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build variants and test Swift package, Dev app and Review sign-in
+        run: ios/verify.sh
+      - name: Inspect unsigned Beta archive
+        run: python3 ios/Testing/verify_archive.py
+      - name: Keep Xcode test results
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: iphone-test-results
+          path: |
+            artifacts/ios/*/Logs/Test/*.xcresult
+            artifacts/ios/review.*/*.xcresult

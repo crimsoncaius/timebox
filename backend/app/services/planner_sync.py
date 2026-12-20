@@ -191,10 +191,7 @@ def apply(db: Session, body: Action, settings: Settings, now: dt.datetime, owner
             create = PlannedBlockCreate(**data)
             if create.task_id:
                 matches(db.get(Task, create.task_id, with_for_update=True), expected, {"ready_to_plan"})
-            day = db.scalar(sa.select(Day).where(Day.date == body.date).with_for_update())
-            return days.create_time_block(
-                db, day or days.create_day(db, body.date), create, commit=False
-            ).id, {}
+            return days.create_time_block(db, body.date, create, commit=False).id, {}
         activity_journal.lock(db)
         day = db.scalar(sa.select(Day).where(Day.date == body.date))
         require(day is not None and target)
