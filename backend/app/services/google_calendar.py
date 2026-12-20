@@ -219,11 +219,14 @@ def reconcile(db, now):
                 plans.set_interval(db, block, start, end, timezone)
             log(row, "Meeting moved", now, old_interval)
         if block:
+            if block.name != row.data["name"]:
+                block.inference_token = None
             block.name = row.data["name"]
             row.data = {**row.data, "status": "imported"}
         else:
             candidates.append((row, start, end))
     # ponytail: bounded 90-day pair scan; interval index if calendar volume warrants it.
+    imports = []
     for row, start, end in candidates:
         collides = any(other.id != row.id and a < end and b > start for other, a, b in candidates)
         try:
@@ -248,9 +251,14 @@ def reconcile(db, now):
             task.ready_to_plan = False
             record_task_overrides(task, {"ready_to_plan"})
             protect_task_occurrence(db, task)
+        if row.task_type_id is None and row.task_id is None:
+            imports.append((row, block))
         row.block_id = block.id
         row.task_type_id = type_id
         row.data = {**row.data, "status": "imported"}
+    if imports:
+        from app.services.task_type_inference import infer_calendar_imports
+        infer_calendar_imports(db, imports)
     db.flush()
 
 
@@ -391,6 +399,7 @@ def apply_command(db, command, now):
                     for actual in db.scalars(select(TimeBlock).where(TimeBlock.planned_block_id == block.id)):
                         actual_block_service.invalidate_record_actual_undo(db, actual.id)
                         actual.planned_block_id = None
+                block.inference_token = None
                 block.task_type_id, block.task_id, block.note = row.task_type_id, row.task_id, row.note
         else:
             raise ValueError("Unknown calendar action.")

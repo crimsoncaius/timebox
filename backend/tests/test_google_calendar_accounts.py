@@ -18,6 +18,7 @@ from app.models.activity import ActivityState
 from app.services import google_calendar as calendar
 from app.services import google_calendar_source as source
 from app.services.accounts import AccessDenied, GoogleIdentity, planner_session
+from tests.test_agent_inference import pending_jobs  # noqa: F401
 from tests.test_google_calendar import NOW, event
 
 ALICE, BOB = UUID(int=1), UUID(int=2)
@@ -230,8 +231,9 @@ def test_poll_retries_isolates_failures_and_rechecks_active_owner(accounts, monk
 
 
 @pytest.mark.skipif(os.getenv("TIMEBOX_CALENDAR_POSTGRES") != "1", reason="Requires disposable Docker PostgreSQL")
-def test_postgres_owner_isolation_and_suspension_during_exchange(monkeypatch, provider):
+def test_postgres_owner_isolation_and_suspension_during_exchange(monkeypatch, provider, pending_jobs):
     from app import multi_user
+    from app.services import task_type_recommendation as recommendations
     from scripts.account_cutover import grant_runtime, rehearse
     from scripts.check_account_cutover import disposable_database
 
@@ -269,9 +271,27 @@ def test_postgres_owner_isolation_and_suspension_during_exchange(monkeypatch, pr
             assert finish(browser, first, "primary") == 400
             assert not bob.get(ROOT + "/status").json()["connected"]
             assert finish(browser, second, "primary") == 200
-            for client in (alice, bob):
+            # Both accounts import the same title. Each job must use its own planner's catalog.
+            seen = []
+            def recommend(name, candidates, settings, **kwargs):
+                seen.append((name, candidates))
+                return recommendations.Recommendation(reason="recommended", task_type_id=candidates[0][0])
+
+            monkeypatch.setattr(get_settings(), "subq_api_key", "synthetic")
+            monkeypatch.setattr(recommendations, "recommend", recommend)
+            for client, name in [(alice, "social"), (bob, "work")]:
+                client.post("/task-types", json={"name": name}).raise_for_status()
                 apply(client, "select", selected=["primary"])
+            for job in pending_jobs:
+                job()
+            assert [(title, [path for _, path in paths]) for title, paths in seen] == [
+                ("primary", ["social"]), ("primary", ["work"]),
+            ]
             routes.background_refresh_accounts()
+            for owner, name in [(ALICE, "social"), (BOB, "work")]:
+                with planner_session(runtime, owner) as db:
+                    block, = calendar.plans.rows(db)
+                    assert block.task_type.name == name
             apply(alice, "forget")
             for owner, count in [(ALICE, 0), (BOB, 1)]:
                 with planner_session(runtime, owner) as db:

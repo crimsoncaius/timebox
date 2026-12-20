@@ -2,6 +2,18 @@ package com.timebox.android.ui.day
 
 import android.app.TimePickerDialog
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowOutward
+import androidx.compose.material3.Icon
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -96,6 +108,7 @@ fun BlockSheet(
         lane = Lane.Planned,
         kicker = sheetKicker(if (isDraft) "Planned block · New" else "Planned block", state.sheetDate, state.date),
         title = range,
+        compactHeader = block?.googleCalendar != null,
         meta = elapsedDuration((label?.minutes ?: (state.sheetEnd - state.sheetStart)).toLong().coerceAtLeast(0)),
         onDismiss = onDismiss,
         busy = state.saving && isDraft,
@@ -107,18 +120,21 @@ fun BlockSheet(
             else -> SheetPrimary.Action("Save changes", onSave)
         },
     ) {
+        if (block?.googleCalendar != null) {
+            GoogleEventSummary(block.name, block.googleCalendar.url)
+        }
         label?.explanation?.let { SheetHelp(it) }
         if (block != null) {
-            PlannedTimeFields(state.sheetStart, state.sheetEnd, label, enabled = !state.saving && block.googleCalendar == null) { start, end -> onChangeTimes(block.id, start, end) }
-            timesError?.let { SheetHelp(it, color = colors.error) }
-            if (block.googleCalendar == null) ContextualHelp("Adjust block time", "Drag the block on the timeline to move it, or pull its grooves to resize.")
-            else {
-                SheetHelp("Name and time follow Google Calendar. Local classification and notes save here.")
-                val context = LocalContext.current
-                block.googleCalendar.url?.let { url -> androidx.compose.material3.TextButton(onClick = { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))) }) { Text("Open source event") } }
+            if (block.googleCalendar == null) {
+                PlannedTimeFields(state.sheetStart, state.sheetEnd, label, enabled = !state.saving) { start, end ->
+                    onChangeTimes(block.id, start, end)
+                }
+                ContextualHelp("Adjust block time", "Drag the block on the timeline to move it, or pull its grooves to resize.")
+            } else {
                 GoogleEventMove(block, ZoneId.of(state.sheetDay?.timezone ?: "UTC"), !state.saving && allowComplete,
                     onOpenGoogleSettings, onGoogleMoveChanged)
             }
+            timesError?.let { SheetHelp(it, color = colors.error) }
             val now = produceState(Instant.now()) {
                 while (true) { kotlinx.coroutines.delay(1000); value = Instant.now() }
             }.value
@@ -138,8 +154,12 @@ fun BlockSheet(
                 }
             }
         }
-        if (block?.googleCalendar != null) Text(block.name ?: "Busy", style = TimeboxTheme.type.sectionTitle)
-        else SheetTextField(
+        if (block?.googleCalendar != null) {
+            Text(
+                "ONLY IN TIMEBOX", Modifier.padding(top = 8.dp).semantics { heading() },
+                style = TimeboxTheme.type.laneLabel, color = colors.onVariant,
+            )
+        } else SheetTextField(
             state.nameInput, onNameChange, "Name", optional = true, placeholder = "Add a name",
             fieldModifier = Modifier.testTag("block-name-input"),
         )
@@ -193,6 +213,28 @@ fun BlockSheet(
         destructive = true,
         primary = SheetPrimary.Action(if (block.googleCalendar != null && !block.googleCalendar.frozen) "Leave out" else "Delete block") { deleting = false; onDelete() },
     )
+}
+
+@Composable
+private fun GoogleEventSummary(name: String?, url: String?) {
+    val colors = TimeboxTheme.colors
+    Column {
+        Text(
+            name?.takeIf { it.isNotBlank() } ?: "Busy",
+            Modifier.semantics { heading() },
+            style = TimeboxTheme.type.screenTitle.copy(fontSize = 25.sp, fontWeight = FontWeight.Medium),
+        )
+        if (url.isNullOrBlank()) {
+            SheetHelp("Google Calendar", Modifier.padding(top = 6.dp), color = colors.onVariant)
+        } else {
+            val uriHandler = LocalUriHandler.current
+            TextButton(onClick = { uriHandler.openUri(url) }, contentPadding = PaddingValues(0.dp)) {
+                Text("Google Calendar", style = TimeboxTheme.type.button, color = colors.planned)
+                Icon(Icons.Default.ArrowOutward, contentDescription = "Open source event",
+                    modifier = Modifier.padding(start = 4.dp).size(16.dp), tint = colors.planned)
+            }
+        }
+    }
 }
 
 /** Why the Planned sheet's typed times cannot be saved, or null when they can. */
@@ -280,17 +322,26 @@ private fun PlannedRecordingCards(
                     title = actual?.let { formatActualRange(it, zone) } ?: "Linked Actual",
                 ) { CardLink("Open actual", Lane.Actual, { onOpenActual(id) }) }
             }
-            RelatedCard(
-                lane = Lane.Actual,
-                caption = if (!recording.available) "Available after this block starts."
-                    else if (block.actualBlockIds.isNotEmpty()) "Record again from this plan" else "Record from this plan",
-                trailing = requestedDuration,
-                title = requestedRange,
-            ) {
-                SheetOutlinedButton(
-                    if (recording.underway) "Record Actual until now" else "Record Actual as planned",
-                    onRecord, enabled = !saving && recording.available, compact = true,
+            if (block.googleCalendar != null && !recording.available) {
+                Text(
+                    "Record Actual time after the event starts.",
+                    Modifier.fillMaxWidth().clip(TimeboxShapes.card).background(TimeboxTheme.colors.low)
+                        .padding(horizontal = 8.dp, vertical = 14.dp),
+                    style = TimeboxTheme.type.label, textAlign = TextAlign.Center,
                 )
+            } else {
+                RelatedCard(
+                    lane = Lane.Actual,
+                    caption = if (!recording.available) "Available after this block starts."
+                        else if (block.actualBlockIds.isNotEmpty()) "Record again from this plan" else "Record from this plan",
+                    trailing = requestedDuration,
+                    title = requestedRange,
+                ) {
+                    SheetOutlinedButton(
+                        if (recording.underway) "Record Actual until now" else "Record Actual as planned",
+                        onRecord, enabled = !saving && recording.available, compact = true,
+                    )
+                }
             }
         }
     }

@@ -44,7 +44,7 @@ def lexical_match(text: str, candidates: list[tuple[int, str]]) -> tuple[int, fl
 
 
 def recommend(name: str, candidates: list[tuple[int, str]], settings: Settings, *,
-              picker_query: str = "", linked_task_name: str = "") -> Recommendation:
+              picker_query: str = "", linked_task_name: str = "", trace_input: bool = True) -> Recommendation:
     context = {key: value.strip() for key, value in {
         "name": name, "picker_query": picker_query, "linked_task_name": linked_task_name,
     }.items() if value.strip()}
@@ -53,7 +53,7 @@ def recommend(name: str, candidates: list[tuple[int, str]], settings: Settings, 
         started = monotonic()
         span.set_attributes({
             "input.mime_type": "application/json",
-            "input.value": json.dumps({**context, "task_types": [path for _, path in candidates]}),
+            "input.value": json.dumps({**context, "task_types": [path for _, path in candidates]}) if trace_input else "{}",
             "recommendation.threshold": MIN_CONFIDENCE,
         })
 

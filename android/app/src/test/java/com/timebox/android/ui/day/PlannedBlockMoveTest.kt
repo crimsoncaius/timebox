@@ -39,7 +39,7 @@ class PlannedBlockMoveTest {
 
     private class Patch(val date: String, val id: Int, val body: JsonObject)
 
-    private fun TestScope.model(onPatch: (Patch) -> DayDto, onRead: (String) -> DayDto): Pair<DayViewModel, MutableStateFlow<DayUiState>> {
+    private fun TestScope.model(block: TimeBlock = plan(1320, 1380), onPatch: (Patch) -> DayDto, onRead: (String) -> DayDto): Pair<DayViewModel, MutableStateFlow<DayUiState>> {
         val api = Proxy.newProxyInstance(TimeboxApi::class.java.classLoader, arrayOf(TimeboxApi::class.java)) { _, method, args ->
             when (method.name) {
                 "patchBlock" -> onPatch(Patch(args!![0] as String, args[1] as Int, args[2] as JsonObject))
@@ -59,13 +59,49 @@ class PlannedBlockMoveTest {
         fun day(date: LocalDate, vararg blocks: TimeBlock) = Day(date, blocks.toList(), timezone = "Asia/Singapore",
             today = friday, serverNowMinute = 540, elapsedRealtime = { 0L })
         state.value = DayUiState(date = friday, pages = mapOf(
-            friday to DayPageState(day = day(friday, plan(1320, 1380))),
+            friday to DayPageState(day = day(friday, block)),
             saturday to DayPageState(day = day(saturday)),
         ))
         return model to state
     }
 
     private fun DayUiState.card(date: LocalDate) = page(date).day?.blocks?.singleOrNull { it.id == 8 }?.let { it.startMinute to it.endMinute }
+
+    @Test
+    fun futureGooglePlanSavesOnlyLocalEditsAndBecomesRecordableAfterStart() = runTest {
+        val source = GoogleBlockDto("fixture", url = "https://example.invalid/event")
+        val event = plan(750, 900).copy(name = "Studio session", googleCalendar = source)
+        val saved = dto(friday, 750, 900, event.planStartAt.toString(), event.planEndAt.toString())
+        var patch: Patch? = null
+        val (model, state) = model(event, onPatch = {
+            patch = it
+            saved.copy(timeBlocks = listOf(saved.timeBlocks.single().copy(
+                googleCalendar = source, name = event.name, note = "Bring sketches",
+                taskTypeId = 2, taskType = TaskTypeDto(2, "Design"),
+            )))
+        }, onRead = { error("No extra read expected") })
+        val ref = BlockRef(friday, event.id)
+        model.selectBlock(ref)
+        val start = checkNotNull(event.planStartAt)
+        assertFalse(plannedRecordingState(event, state.value.sheetDay, start.minusSeconds(60)).available)
+        model.chooseTaskType(TaskType(2, "Design", 0))
+        model.onNoteChange("Bring sketches")
+        model.saveSelected()
+        runCurrent()
+
+        val body = checkNotNull(patch).body
+        assertEquals(setOf("task_type_id", "note"), body.keys)
+        assertEquals("2", body.getValue("task_type_id").jsonPrimitive.content)
+        assertEquals("Bring sketches", body.getValue("note").jsonPrimitive.content)
+        assertNull(state.value.selected)
+        model.selectBlock(ref)
+        val reopened = checkNotNull(state.value.selectedBlock)
+        assertEquals(source, reopened.googleCalendar)
+        assertEquals(event.name, reopened.name)
+        assertEquals(2, reopened.taskTypeId)
+        assertEquals("Bring sketches", state.value.noteInput)
+        assertTrue(plannedRecordingState(reopened, state.value.sheetDay, start.plusSeconds(60)).available)
+    }
 
     @Test
     fun aMoveAcrossMidnightSavesOneExactIntervalAndShowsTheBlockOnBothDates() = runTest {

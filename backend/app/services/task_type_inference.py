@@ -1,14 +1,13 @@
-"""Best-effort classification of a single authorized agent capture."""
+"""Best-effort classification of new captures and calendar imports."""
 
-from collections import OrderedDict
-from threading import Lock
-from time import monotonic
 import json
 import logging
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from copy import deepcopy
-from threading import BoundedSemaphore
+from threading import BoundedSemaphore, Lock
+from time import monotonic
 from typing import Literal
 from uuid import uuid4
 
@@ -304,14 +303,17 @@ def enqueue(db, row, body, *, delegated=False):
         token = "actual:" + row.activity_source
     else:
         row.inference_token = token
+    queue_after_commit(db, run, type(row), token, name)
+
+
+def queue_after_commit(db, worker, *args):
     outer = db.info.get("inference_commit", db)
     job = (
+        worker,
         db.get_bind().engine,
         outer.info.get("planner_owner"),
         db.info.get("mcp_grant_id"),
-        type(row),
-        token,
-        name,
+        *args,
     )
     outer.info.setdefault("type_jobs", []).append(job)
 
@@ -329,7 +331,7 @@ def dispatch(db):
     for job in db.info.pop("type_jobs", []):
         if _slots.acquire(blocking=False):
             try:
-                _pool.submit(run, *job).add_done_callback(lambda _: _slots.release())
+                _pool.submit(*job).add_done_callback(lambda _: _slots.release())
             except RuntimeError:
                 _slots.release()
 
@@ -427,6 +429,89 @@ def authorized(db, owner, grant_id):
             return False
     state = db.get(ActivityState, 1)
     return not (state and state.cutover and state.cutover.get("paused"))
+
+
+def infer_calendar_imports(db, imports):
+    """Classify only first placements. A restored occurrence already has a type, even if neutral."""
+    from app.services.task_type_recommendation import lexical_match
+
+    paths = catalog(db)
+    if not paths:
+        return
+    state = db.get(ActivityState, 1)
+    grouped = {}
+    for occurrence, block in imports:
+        name = block.name
+        if name and len(name) <= 500 and key(name) not in {"", "busy"}:
+            grouped.setdefault(name, []).append((occurrence, block))
+
+    for name, placements in grouped.items():
+        answer = preference(state, name)
+        if answer.get("skip"):
+            continue
+        if "id" in answer:
+            category = answer["id"]
+            if paths.get(category) != answer["path"]:
+                continue
+        elif len(paths) > 254:
+            continue
+        elif match := lexical_match(name, list(paths.items())):
+            category = match[0]
+        elif get_settings().subq_api_key:
+            # Repeated meetings in this refresh share one provider call. Each
+            # occurrence can still be edited, started or removed independently.
+            token = str(uuid4())
+            for _, block in placements:
+                block.inference_token = token
+            queue_after_commit(db, classify_calendar, token, name, paths, answer)
+            continue
+        else:
+            continue
+        for occurrence, block in placements:
+            occurrence.task_type_id = block.task_type_id = category
+
+
+def classify_calendar(engine, owner, grant_id, token, name, paths, answer):
+    from app.core.time import utc_now
+    from app.models.google_calendar import GoogleCalendarOccurrence
+    from app.services.task_type_recommendation import recommend
+
+    def placements(db):
+        if not authorized(db, owner, grant_id) or catalog(db) != paths:
+            return []
+        if preference(db.get(ActivityState, 1), name) != answer:
+            return []
+        return db.execute(
+            select(TimeBlock, GoogleCalendarOccurrence)
+            .join(GoogleCalendarOccurrence, GoogleCalendarOccurrence.block_id == TimeBlock.id)
+            .where(
+                TimeBlock.inference_token == token,
+                TimeBlock.name == name,
+                TimeBlock.start_at > utc_now(),
+                TimeBlock.task_id.is_(None),
+                TimeBlock.task_type.has(name=UNSPECIFIED_TASK_TYPE),
+                ~TimeBlock.completion_actuals.any(),
+            )
+        ).all()
+
+    try:
+        with session(engine, owner) as db:
+            if not placements(db):
+                return
+        result = recommend(name, list(paths.items()), get_settings(), trace_input=False)
+        if result.reason != "recommended" or result.task_type_id not in paths:
+            return
+        with session(engine, owner, write=True) as db:
+            rows = placements(db)
+            if not rows:
+                return
+            capture(db, "system", label=f"Classified {name} as {paths[result.task_type_id]}")
+            for block, occurrence in rows:
+                occurrence.task_type_id = block.task_type_id = result.task_type_id
+                block.inference_token = None
+            db.commit()
+    except Exception:
+        log.warning("Calendar Task Type inference unavailable")
 
 
 def run(engine, owner, grant_id, model, token, name):
