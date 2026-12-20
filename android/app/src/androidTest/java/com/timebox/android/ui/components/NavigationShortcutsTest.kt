@@ -1,6 +1,14 @@
 package com.timebox.android.ui.components
 
 import android.content.Context
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
+import com.timebox.android.ui.assistant.AssistantButton
+import com.timebox.android.ui.assistant.AssistantMic
+import com.timebox.android.ui.assistant.DictationAction
+import com.timebox.android.ui.assistant.DictationButton
+import com.timebox.android.ui.assistant.LocalDictationDock
+import com.timebox.android.ui.assistant.rememberAssistantSpeech
 import androidx.compose.ui.unit.width
 import androidx.compose.ui.unit.height
 import androidx.test.core.app.ApplicationProvider
@@ -78,6 +86,39 @@ class NavigationShortcutsTest {
         assertEquals(60f, agent.height.value, 1f)
         assertEquals(((day.top + day.bottom) / 2).value, ((agent.top + agent.bottom) / 2).value, 1f)
         compose.onNodeWithContentDescription("More").assertIsDisplayed()
+    }
+
+    @Test fun conversationKeepsDockPositionsAndMovesDictationWhenKeyboardHidesDock() {
+        val route = mutableStateOf(AppRoutes.DayPattern)
+        val keyboard = mutableStateOf(false)
+        val dictation = mutableStateOf<DictationAction?>(null)
+        compose.setContent { TimeboxTheme {
+            if (route.value == AppRoutes.Assistant) {
+                CompositionLocalProvider(LocalDictationDock provides dictation.takeUnless { keyboard.value }) {
+                    AssistantMic(rememberAssistantSpeech(false), enabled = true) {}
+                }
+            }
+            if (!keyboard.value) NavigationDock(NavigationLayout.decode(null).pinned, route.value, {}) {
+                if (route.value == AppRoutes.Assistant) DictationButton(dictation.value, inDock = true)
+                else AssistantButton(false, false, true, {}, {})
+            }
+        } }
+        fun bounds(mic: String) = listOf("Day", "Battle Plan", "Calendar", "More", mic).map {
+            compose.onNodeWithContentDescription(it).getUnclippedBoundsInRoot()
+        }
+        val day = bounds("Start voice assistant")
+        compose.runOnIdle { route.value = AppRoutes.Assistant }
+        compose.onNodeWithContentDescription("Start voice assistant").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Dictate message").assertIsEnabled()
+        assertEquals(day, bounds("Dictate message"))
+        compose.runOnIdle { keyboard.value = true }
+        compose.onNodeWithContentDescription("More").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Dictate message").assertIsEnabled()
+        compose.runOnIdle { keyboard.value = false }
+        assertEquals(day, bounds("Dictate message"))
+        compose.runOnIdle { route.value = AppRoutes.DayPattern }
+        compose.onNodeWithContentDescription("Dictate message").assertDoesNotExist()
+        assertEquals(day, bounds("Start voice assistant"))
     }
 
     @Test fun dockReselectDoesNothingAndOtherShortcutsNavigate() {

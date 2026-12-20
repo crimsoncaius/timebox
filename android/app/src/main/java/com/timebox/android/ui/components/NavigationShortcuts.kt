@@ -1,6 +1,12 @@
 package com.timebox.android.ui.components
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -57,27 +63,42 @@ internal fun NavigationDock(
     val entries = shortcuts.take(3).map { route -> navigationDestinations.first { it.route == route } }
     val other = navigationDestinations.find { it.route == currentRoute && currentRoute !in shortcuts }
     val colors = TimeboxTheme.colors
+    val selectedIndex = entries.indexOfFirst { it.route == currentRoute }
+    val selection = animateFloatAsState(
+        selectedIndex.takeIf { it >= 0 }?.toFloat() ?: entries.size.toFloat(),
+        tween(220), label = "Shortcut selection",
+    )
     Row(modifier.fillMaxWidth().navigationBarsPadding().padding(start = 12.dp, end = 12.dp, bottom = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f, fill = false).widthIn(max = dockSlotSize * (entries.size + 1) + dockPadding * 2)
-            .dockSurface().padding(dockPadding).testTag("shortcut-strip").semantics { isTraversalGroup = true }) {
+            .dockSurface().padding(dockPadding)
+            .drawBehind {
+                if (selectedIndex < 0 && other == null) return@drawBehind
+                val width = size.width / (entries.size + 1)
+                val index = if (layoutDirection == androidx.compose.ui.unit.LayoutDirection.Rtl)
+                    entries.size - selection.value else selection.value
+                drawRoundRect(colors.selected, Offset(width * index, 0f), Size(width, size.height),
+                    CornerRadius(size.height / 2))
+            }.testTag("shortcut-strip").semantics { isTraversalGroup = true }) {
             entries.forEach { destination ->
                 ShortcutDockItem(destination, currentRoute == destination.route, Modifier.weight(1f)) {
                     if (currentRoute != destination.route) onSelect(destination.route)
                 }
             }
             Row(Modifier.weight(1f).height(48.dp).clip(CircleShape)
-                .background(if (other != null) colors.selected else Color.Transparent)
                 .clickable(role = Role.Button, onClick = onOpenMenu)
                 .semantics { contentDescription = "More"; other?.let { stateDescription = it.label } },
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
                 val tint = if (other != null) colors.onSelected else colors.on
-                Icon(other?.icon ?: Icons.Outlined.MoreHoriz, null, Modifier.size(dockIconSize), tint)
+                Icon(other?.icon ?: Icons.Outlined.GridView, null, Modifier.size(dockIconSize), tint)
                 Icon(Icons.Outlined.UnfoldMore, null, Modifier.size(16.dp), tint.copy(alpha = .65f))
             }
         }
-        trailingAction?.invoke()
+        Box(Modifier.sizeIn(minWidth = dockSlotSize, minHeight = dockSlotSize),
+            contentAlignment = Alignment.Center) {
+            trailingAction?.invoke()
+        }
     }
 }
 
@@ -86,7 +107,6 @@ internal fun NavigationDock(
 private fun ShortcutDockItem(destination: NavigationDestination, current: Boolean, modifier: Modifier, onClick: () -> Unit) {
     val colors = TimeboxTheme.colors
     Box(modifier.height(dockSlotSize - dockPadding * 2).clip(CircleShape)
-        .background(if (current) colors.selected else Color.Transparent)
         .semantics { selected = current }
         .clickable(role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center) {
