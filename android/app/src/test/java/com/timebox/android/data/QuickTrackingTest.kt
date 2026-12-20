@@ -32,7 +32,10 @@ class QuickTrackingTest {
     @Test fun continuationAndExplicitCorrectionHaveDifferentSemantics() {
         assertNull(quickTrackingKind(result(timing = "now"), snapshot, now))
         assertEquals(ActivityKind.Edit, quickTrackingKind(result(), snapshot, now))
-        assertEquals(ActivityKind.Switch, quickTrackingKind(result(at = "2026-10-24T08:30:00Z"), snapshot, now))
+        val earlier = result(at = "2026-10-24T08:30:00Z")
+        assertEquals(ActivityKind.Edit, quickTrackingKind(earlier, snapshot, now))
+        val prior = row.copy(id = 2, startAt = "2026-10-24T08:00:00Z", endAt = row.startAt)
+        assertEquals(ActivityKind.Switch, quickTrackingKind(earlier, snapshot.copy(records = listOf(prior, row)), now))
         assertEquals(ActivityKind.Stop, quickTrackingKind(result("stop", "2026-10-24T08:30:00Z"), snapshot, now))
         assertTrue(runCatching { quickTrackingKind(result(at = "2026-10-23T23:59:00Z"), snapshot, now) }.isFailure)
         assertTrue(runCatching { quickTrackingKind(result(at = "2026-10-24T10:01:00Z"), snapshot, now) }.isFailure)
@@ -104,6 +107,24 @@ class QuickTrackingTest {
         restored.applyQuick(command, "stale fingerprint")
         assertEquals(1, restored.state.value.quickReviews.size)
         assertTrue(runCatching { restored.applyQuick(result(), "stale fingerprint") }.isFailure)
+    }
+
+    @Test fun earlierStartAndUndoPreserveOneRunningBlockOffline() = runTest {
+        var durable: String? = null
+        val transport = object : ActivityTransport {
+            override suspend fun read() = snapshot
+            override suspend fun execute(command: ActivityCommandDto): ActivitySnapshotDto = throw java.io.IOException("Offline")
+        }
+        val storage = object : ActivityStorage { override fun load() = durable; override fun save(value: String) { durable = value } }
+        val repository = ActivityRepository(transport, storage, { now.toEpochMilli() }, { 0L })
+        repository.refresh()
+        val command = result(at = "2026-10-24T08:30:00Z")
+        repository.applyQuick(command, repository.quickFingerprint())
+        val corrected = repository.state.value.snapshot!!.records.single()
+        assertEquals(row.id, corrected.id)
+        assertEquals(command.effectiveAt, corrected.startAt)
+        assertTrue(repository.undoSwitch(command.requestId).isSuccess)
+        assertEquals(listOf(row), repository.state.value.snapshot!!.records)
     }
 
     @Test fun undoAQuickHistoricalRangeLeavesCurrentActivityUnchanged() = runTest {

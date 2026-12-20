@@ -39,13 +39,14 @@ it('queues the interpreted range with its receipt ID and preserves later activit
   expect(new ActivityRepository(localStorage, work => work()).state.snapshot?.records).toEqual([a, b])
 })
 
-it('preserves the linked fields when correcting the running start with an explicit time', async () => {
-  const { repository, commands, offers } = await quickFixture({ timing: 'extract' })
-  await repository.quickTrack('Started B at noon')
+it.each(['10:30', '12:00'])('preserves the running block and Undo when correcting its start to %s', async time => {
+  const effective_at = `2026-09-10T${time}:00Z`
+  const { repository, commands, offers } = await quickFixture({ timing: 'extract', effective_at })
+  await repository.quickTrack(`Started B at ${time}`)
   expect(commands[0]).toMatchObject({ kind: 'edit', target_id: b.id, target_start_at: b.start_at, note: b.note, target_source: 'baseline:2' })
-  expect(repository.state.snapshot?.current?.start_at).toBe('2026-09-10T12:00:00Z')
+  expect(repository.state.snapshot?.current).toMatchObject({ id: b.id, start_at: effective_at, note: b.note })
   await repository.undoSwitch(offers[0].operationId)
-  expect(repository.state.snapshot?.current).toEqual(b)
+  expect(repository.state.snapshot?.records).toEqual([a, b])
 })
 
 it('does not repeat a current activity or overwrite occupied time', async () => {

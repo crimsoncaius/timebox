@@ -43,8 +43,10 @@ export function quickTrackingKind(result: QuickInterpretation, snapshot: Activit
   }
   const current = snapshot.current
   if (!current) return 'start'
-  if (current.task_type_id === result.task_type_id && current.name === result.block_name && current.task_id === result.task_id && start >= Date.parse(current.start_at)) {
-    return result.timing === 'extract' && start > Date.parse(current.start_at) ? 'edit' : null
+  if (current.task_type_id === result.task_type_id && current.name === result.block_name && current.task_id === result.task_id) {
+    const previous = Date.parse(current.start_at)
+    if (start < previous && overlaps(previous)) return 'switch'
+    return result.timing === 'extract' && start !== previous ? 'edit' : null
   }
   return 'switch'
 }

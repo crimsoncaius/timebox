@@ -205,7 +205,9 @@ def quick(client, text, source, now, scripted=None):
             async def interpret(state, message, reference):
                 if scripted in {"AT1", "XD1", "MC1"}:
                     at = reference - dt.timedelta(minutes=20 if scripted == "MC1" else 0)
-                    return language.Decision(action="track", task_type="Reading"), {}, {"effective_at": at.isoformat()}
+                    return language.Decision(action="track", task_type="Reading"), {}, {
+                        "effective_at": at.isoformat(), "timing": "extract" if scripted == "MC1" else "now",
+                    }
                 return language.Decision(action=None), {}, {"choice": "internal"}
 
             stack.enter_context(patch.object(language, "interpret_specialist", interpret))
@@ -216,10 +218,20 @@ def quick(client, text, source, now, scripted=None):
         )
     if result["action"] != "track" or result["effective_end"]:
         return result
-    # Android quickTrackingKind uses Switch for a correction earlier than the current start.
-    at = dt.datetime.fromisoformat(result["effective_at"])
-    if current and at >= dt.datetime.fromisoformat(current["start_at"]):
-        return result
+    # Mirror the clients' distinction between a correction in a gap and a replacement.
+    kind = "switch" if current else "start"
+    correction = {}
+    if current and all(current[key] == result[field] for key, field in (
+        ("task_type_id", "task_type_id"), ("task_id", "task_id"), ("name", "block_name")
+    )):
+        at = dt.datetime.fromisoformat(result["effective_at"])
+        previous = dt.datetime.fromisoformat(current["start_at"])
+        if at == previous or result["timing"] != "extract":
+            return result
+        if not any(row["end_at"] and dt.datetime.fromisoformat(row["end_at"]) > at for row in snapshot["records"]):
+            kind = "edit"
+            correction = dict(target_source=snapshot["provenance"].get(str(current["id"]), f"baseline:{current['id']}"),
+                              target_start_at=current["start_at"], note=current["note"], planned_block_id=current["planned_block_id"])
     stamp = now.isoformat()
     command = dict(
         operation_id=result["request_id"],
@@ -229,13 +241,14 @@ def quick(client, text, source, now, scripted=None):
         action_at=stamp,
         base_cursor=snapshot["cursor"],
         calibration=dict(server_at=stamp, offset_ms=0),
-        kind="switch" if current else "start",
+        kind=kind,
         target_id=current["id"] if current else None,
         selection_snapshot=True,
         task_type_id=result["task_type_id"],
         name=result["block_name"],
         task_id=result["task_id"],
-        effective=dict(mode="instant", at=result["effective_at"]),
+        effective=dict(mode="range" if kind == "edit" else "instant", at=result["effective_at"]),
+        **correction,
     )
     client.post("/activity/commands", json=command).raise_for_status()
     return result

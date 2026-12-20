@@ -36,9 +36,16 @@ test('Day keeps its controls visible and Settings starts at its own heading', as
 test('mobile Tasks exposes every status without horizontal searching', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   await page.goto('/battle-plan')
-  const statuses = page.getByRole('navigation', { name: 'Task statuses' })
-  await expect(statuses).toBeVisible()
-  await statuses.getByRole('link', { name: /^Blocked/ }).click()
-  await expect(page.getByRole('region', { name: 'Blocked tasks' })).toBeInViewport()
+  const list = page.getByTestId('battle-plan-list')
+  for (const status of ['Active', 'To Do', 'Blocked', 'Done']) {
+    const lane = list.getByRole('region', { name: `${status} tasks` })
+    await expect(lane).toBeVisible()
+    await lane.scrollIntoViewIfNeeded()
+    const box = await lane.boundingBox()
+    expect(box!.x).toBeGreaterThanOrEqual(0)
+    expect(box!.x + box!.width).toBeLessThanOrEqual(390)
+    await expect(lane.getByRole('heading', { name: status, exact: true })).toBeInViewport()
+    expect(await page.evaluate(() => window.scrollX)).toBe(0)
+  }
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
 })

@@ -449,7 +449,7 @@ export class ActivityRepository {
   }
   private prepareUndo(before: ActivitySnapshot, command: Command, name: string) {
     const at = command.effective.at!
-    const from = command.target_start_at ?? at
+    const from = command.target_start_at && Date.parse(command.target_start_at) < Date.parse(at) ? command.target_start_at : at
     const end = command.effective.end
     const records = affectedRecords(before, from, end)
     const start = records.reduce((first, row) => Date.parse(row.start_at) < Date.parse(first) ? row.start_at : first, from)

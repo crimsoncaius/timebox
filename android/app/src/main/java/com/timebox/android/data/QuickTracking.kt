@@ -58,8 +58,12 @@ fun quickTrackingKind(result: QuickInterpretation, snapshot: ActivitySnapshotDto
         return ActivityKind.Add
     }
     if (current != null && current.taskTypeId == result.taskTypeId && current.name == result.blockName &&
-        current.taskId == result.taskId && at >= Instant.parse(current.startAt)) {
-        return if (result.timing == "extract" && at > Instant.parse(current.startAt)) ActivityKind.Edit else null
+        current.taskId == result.taskId) {
+        val previous = Instant.parse(current.startAt)
+        if (at < previous && snapshot.records.any { row ->
+                Instant.parse(row.startAt) < previous && (row.endAt == null || Instant.parse(row.endAt) > at)
+            }) return ActivityKind.Switch
+        return if (result.timing == "extract" && at != previous) ActivityKind.Edit else null
     }
     return if (current == null) ActivityKind.Start else ActivityKind.Switch
 }

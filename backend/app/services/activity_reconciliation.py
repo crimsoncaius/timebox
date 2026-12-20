@@ -73,7 +73,7 @@ def replay(baseline, operations, invalid_undos=None):
     for operation in sorted(operations, key=order):
         if not operation.intent:
             continue
-        guard = operation.intent.get("undo_guard")
+        guard = operation.intent.get("undo_guard") or operation.intent.get("correction_guard")
         vacant = operation.intent.get("quick_add_guard")
         if (guard and scope_digest(pieces, guard["start"], guard.get("end")) != guard["digest"] or
                 vacant and occupied(pieces, instant(vacant["start"]), instant(vacant["end"]))):
@@ -201,7 +201,7 @@ def prepare(db, state, body, operations, timezone="UTC"):
     historical = body.kind in {"add", "edit", "delete"}
     if historical:
         running_edit = body.kind == "edit" and target is not None and target["end"] is None and body.effective.end is None
-        if body.quick_tracking_id and body.kind == "edit" and (not running_edit or start <= instant(target["start"]) or
+        if body.quick_tracking_id and body.kind == "edit" and (not running_edit or start == instant(target["start"]) or
                 body.task_type_id != target["data"]["task_type_id"] or
                 any(getattr(body, field) != target["data"].get(field) for field in ("name", "note", "task_id", "planned_block_id"))):
             raise ValueError("Quick start correction must preserve the observed Current Activity.")
@@ -301,6 +301,12 @@ def prepare(db, state, body, operations, timezone="UTC"):
         ranges.append({"start": target["start"], "end": target["end"], "data": None})
     ranges.append({"start": stamp(start), "end": None if end == INF else stamp(end), "data": data})
     intent = {"ranges": ranges}
+    if body.quick_tracking_id and body.kind == "edit":
+        # A running correction moves the whole observed block. Reuse its ID
+        # only while replay still sees the same block and preceding gap.
+        data.update(id=identity(target), origin_start=stamp(start))
+        guard_start = min(target["start"], stamp(start))
+        intent["correction_guard"] = {"start": guard_start, "digest": scope_digest(known, guard_start)}
     if body.quick_tracking_id and body.kind == "add":
         intent["quick_add_guard"] = {"start": stamp(start), "end": stamp(end)}
     if (body.kind in {"switch", "start"} or body.quick_tracking_id

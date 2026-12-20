@@ -152,9 +152,11 @@ def test_journal_change_survives_retry_without_conflicts_or_notes(tracking):
     for _ in range(2):
         saved = tracking.post("/activity/commands", json=body)
         assert saved.is_success, saved.text
-    conflict = tracking.post("/activity/commands", json=command(initial, "start", device="other"))
-    assert conflict.json()["acknowledgement"]["outcome"] == "conflict"
-    stop = tracking.post("/activity/commands", json=command(conflict.json(), "stop", sequence=2))
+    # Journal replay orders simultaneous commands by device ID. "other" precedes "web".
+    stale = tracking.post("/activity/commands", json=command(initial, "start", device="other")).json()
+    assert stale["acknowledgement"]["outcome"] == "superseded"
+    assert stale["current"] == saved.json()["current"]
+    stop = tracking.post("/activity/commands", json=command(stale, "stop", sequence=2))
     assert stop.json()["acknowledgement"]["outcome"] == "applied"
     stopped, started = history(tracking)
     assert started["source"] == "assistant" and not started["needs_review"]
