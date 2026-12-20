@@ -285,8 +285,8 @@ private struct GoalCard: View {
                 }
             }
         }
-        .confirmationDialog("Delete this goal and all its targets?", isPresented: $deleting, titleVisibility: .visible) {
-            Button("Delete", role: .destructive) {
+        .confirmationDialog("Delete this goal?", isPresented: $deleting, titleVisibility: .visible) {
+            Button("Delete goal", role: .destructive) {
                 busy = true
                 Task {
                     defer { busy = false }
@@ -296,7 +296,7 @@ private struct GoalCard: View {
                     } catch { problem = TrackingStore.message(error) }
                 }
             }
-        } message: { Text("Recorded time stays unchanged.") }
+        } message: { Text("Permanently remove this goal and all its targets and results. Actual Blocks stay unchanged.") }
     }
 
     private var chart: some View {
@@ -487,7 +487,7 @@ private struct GoalEditor: View {
         .interactiveDismissDisabled(saving || dirty)
         .sheet(item: $field) { fieldEditor($0) }
         .confirmationDialog("Discard unsaved changes?", isPresented: $discard, titleVisibility: .visible) {
-            Button("Discard changes", role: .destructive) { dismiss() }
+            Button("Discard changes") { dismiss() }
             Button("Keep editing", role: .cancel) {}
         }
         .confirmationDialog("Replace this goal today?", isPresented: $confirmReplace, titleVisibility: .visible) {

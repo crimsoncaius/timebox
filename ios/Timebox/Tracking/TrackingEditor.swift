@@ -328,7 +328,7 @@ struct TrackingEditor: View {
         .disabled(saving)
         .interactiveDismissDisabled(saving || changedRecording)
         .confirmationDialog("Discard unsaved changes?", isPresented: $discard, titleVisibility: .visible) {
-            Button("Discard changes", role: .destructive) { dismiss() }
+            Button("Discard changes") { dismiss() }
             Button("Keep editing", role: .cancel) {}
         }
         .navigationDestination(isPresented: $choosingTask) {

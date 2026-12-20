@@ -166,6 +166,8 @@ struct AccountSettingsView: View {
         let detail: String
         let action: String
         let change: AccountChange?
+        /// Red only when data is lost for good; sign-outs and revocations stay neutral.
+        var destructive = false
     }
 
     @Binding var appearance: Appearance
@@ -233,7 +235,7 @@ struct AccountSettingsView: View {
                     if work.pending {
                         confirmation = Confirmation(title: "Discard unsynced changes?",
                             detail: "Stay signed in to sync or review your changes. Signing out removes unsynced edits and recordings from this iPhone.",
-                            action: "Discard and sign out", change: nil)
+                            action: "Discard and sign out", change: nil, destructive: true)
                     } else {
                         session.signOut()
                     }
@@ -265,7 +267,7 @@ struct AccountSettingsView: View {
                         Button("Delete", role: .destructive) {
                             confirmation = Confirmation(title: "Delete account?",
                                 detail: "\(info.email) will lose access to Timebox. Sign in again within 30 days to recover your planner. Deletion is permanent after that.",
-                                action: "Delete account", change: .delete)
+                                action: "Delete account", change: .delete, destructive: true)
                         }
                         .accessibilityLabel("Delete account")
                         .disabled(busy || work.pending)
@@ -294,7 +296,7 @@ struct AccountSettingsView: View {
         .alert(confirmation?.title ?? "", isPresented: Binding(
             get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }
         ), presenting: confirmation) { pending in
-            Button(pending.action, role: .destructive) {
+            Button(pending.action, role: pending.destructive ? .destructive : nil) {
                 guard session.active === work.account else { return }
                 if let change = pending.change { apply(change) }
                 else { session.signOut() }
@@ -414,7 +416,7 @@ struct AccountSettingsView: View {
                 Button("Revoke", role: .destructive) {
                     confirmation = Confirmation(title: "Revoke access?",
                         detail: "Remove only this connection for \(group.client).",
-                        action: "Revoke", change: .revoke(grant))
+                        action: "Revoke access", change: .revoke(grant))
                 }
             }
         }
