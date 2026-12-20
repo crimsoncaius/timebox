@@ -103,6 +103,11 @@ import com.timebox.android.ui.day.holdArrival
 import com.timebox.android.ui.day.ASSISTANT_FLIGHT_MS
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.boundsInRoot
+import com.timebox.android.ui.day.AnswerFlight
+import com.timebox.android.ui.day.AnswerVisit
+import com.timebox.android.ui.day.DayAnswerDock
+import com.timebox.android.ui.day.LocalAnswerVisit
+import com.timebox.android.ui.day.dayAnswer
 import com.timebox.android.ui.assistant.DockCaption
 import com.timebox.android.ui.assistant.DomainProposalStatus
 import com.timebox.android.ui.assistant.ProposalStatus
@@ -907,6 +912,10 @@ fun TimeboxApp(
                     it.cards.isEmpty() && it.taskCards.isEmpty() && it.trackingResult == null &&
                     it.status == "Complete")
         }
+        val answer = remember(exchange, page, dayState.isPlanningMode) {
+            if (page == AssistantPage.day && !dayState.isPlanningMode) exchange?.dayAnswer() else null
+        }
+        val visit = remember(answer, exchange?.runId) { if (answer != null) AnswerVisit() else null }
         val rangeState = rememberAssistantRange(latestAmbient?.runId, latestAmbient?.askUser?.draft)
         val draft = rangeState?.value?.takeIf {
             page == AssistantPage.day && exchange?.awaitingAnswer == true && ambientState.canSendMessage && !composing
@@ -918,8 +927,8 @@ fun TimeboxApp(
         val planStatus = exchange?.planningProposal?.let { ambientState.planningChanges[it.id]?.status }
         val resolved = planStatus in setOf("applied", "dismissed", "cancelled")
         var inspectingSteps by remember(exchange?.runId) { mutableStateOf(false) }
-        LaunchedEffect(exchange?.runId, exchange?.status, voiceFeedbackTimeout, appResumed, appliedAmbientNavigation, expanded, resolved, inspectingSteps) {
-            if (inspectingSteps || (expanded && !resolved)) return@LaunchedEffect
+        LaunchedEffect(exchange?.runId, exchange?.status, voiceFeedbackTimeout, appResumed, appliedAmbientNavigation, expanded, resolved, inspectingSteps, answer) {
+            if (answer != null || inspectingSteps || (expanded && !resolved)) return@LaunchedEffect
             if (appResumed && exchange?.status == "Complete" && (!exchange.hasProposal || resolved) && !exchange.awaitingAnswer &&
                 exchange.internalConversationId == null && (exchange.navigation == null || exchange.runId == appliedAmbientNavigation)) {
                 delay(voiceFeedbackTimeout)
@@ -962,6 +971,7 @@ fun TimeboxApp(
                         LocalDictationDock provides dictation.takeIf { conversationDock },
                         LocalScheduledBlocks provides scheduled,
                         LocalArrivalLayout provides arrivalLayout,
+                        LocalAnswerVisit provides visit,
                         LocalDayPlanningAssistant provides assistantAction.takeIf { showPlanningAssistant },
                         com.timebox.android.ui.components.LocalScreenBack provides if ((showNavigation || route == AppRoutes.TaskChangeHistoryPattern) && navController.previousBackStackEntry != null) ({
                             navController.popBackStack()
@@ -991,7 +1001,7 @@ fun TimeboxApp(
         } else if (dockUndo == null && (showDock || caption != null || capture != null)) {
             Column(Modifier.align(Alignment.BottomCenter).then(behindEditor)
                 .onSizeChanged { navigationHeight = with(density) { it.height.toDp() } }
-                .then(if (showDock) Modifier else Modifier.navigationBarsPadding()),
+                .then(if (showDock && answer == null) Modifier else Modifier.navigationBarsPadding()),
                 horizontalAlignment = Alignment.CenterHorizontally) {
                 val openReply: () -> Unit = {
                     if (exchange != null) {
@@ -1033,6 +1043,9 @@ fun TimeboxApp(
                             },
                         )
                     }
+                } else if (answer != null && visit != null && exchange != null) {
+                    DayAnswerDock(exchange, answer, visit, arrivalLayout, dayState, reducedMotion,
+                        onDate = { dayViewModel.goToDate(it) }, onDetails = openReply, onDismiss = dismiss)
                 } else if (exchange != null && caption != null) {
                     key(exchange.runId, caption.streaming, resolved) {
                         if (caption.steps.isNotEmpty() && !resolved && exchange.selectedRange == null) {
@@ -1067,6 +1080,7 @@ fun TimeboxApp(
             }
         }
 
+        visit?.let { AnswerFlight(it) }
         if (route != AppRoutes.TaskDetailPattern) {
             SnackbarHost(snackbarHostState, Modifier.align(Alignment.BottomCenter).padding(horizontal = 16.dp)
                 .padding(bottom = if (undoNotice == null) feedbackBottom else feedbackBottom + 80.dp)) { data ->
