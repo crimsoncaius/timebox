@@ -12,8 +12,9 @@ installed API level. Compare the number after `API_` in the name. For example,
 
 - Reuse this chat's matching device under `open`, otherwise choose an unbooted
   device at that API level. Use one interactive emulator per chat.
-- Leave booted devices outside this chat's `open` list alone. If all matching
-  devices are busy or missing, ask before using another API, model or physical device.
+- Leave booted devices outside this chat's `open` list alone. On macOS wait in the queue
+  below when all matching devices are busy. Ask before changing API, model or
+  physical device if no matching device exists.
 - Reinstalling can preserve app data. Check the signed-in account before testing.
 
 ## Steps
@@ -28,7 +29,8 @@ installed API level. Compare the number after `API_` in the name. For example,
 2. Build from `android/` with `./gradlew testDevUnitTest assembleDev` for Dev
    or `./gradlew testDebugUnitTest assembleDebug` for ordinary debug. Follow
    the Android README for Review flags and Windows commands.
-3. Call `device_open` with the selected host and device IDs. Use the returned
+3. On macOS follow [admission](#mac-emulator-admission) before a new emulator
+   open. Call `device_open` with the selected host and device IDs. Use the returned
    command in place of `<agent-device>` below. Use the returned host and device
    IDs for later T3 calls. Record the booted serial for review.
 4. Install and launch the matching build. For Dev, from `android/` run
@@ -50,6 +52,42 @@ Follow T3's device error instructions. Quote the error, follow its advice once,
 then report a repeat failure and stop device work. Switch interactive routes
 only at the user's explicit request.
 
+## Windows Device panel
+
+For a Windows review, use the linked Windows T3 environment's Device panel.
+Run `device_list` there and use an available user-assigned emulator such as
+`Pixel_9a`. Confirm the assignment before substituting a different model.
+Follow the same [steps](#steps) and [shutdown checks](#lifecycle) in that
+environment. Identify devices by host, AVD and serial since serials can
+repeat across machines. Verify the build matches the work under review and
+that the emulator can reach its intended backend.
+
+The Mac thread can show a screenshot copied from Windows. Link the owning
+Windows thread for live interaction. The SSH alias alone does not add a
+Windows device to the Mac panel. Use SSH for builds and file transfer,
+and T3 device tools for interactive control.
+
+## Mac emulator admission
+
+Reuse this chat's matching open emulator directly. Existing running guests count
+automatically. Physical phones do not need emulator slots. For a new emulator,
+after the build run this on the device host from the repo root. Substitute the
+exact matching AVD names from `device_list`, including busy candidates so the
+command can wait. For an explicit assignment pass only that AVD.
+
+```sh
+python3 scripts/android-emulator.py reserve-t3 --owner "task-id: review" Pixel_9_API_37 Pixel_9_API_37_2
+```
+
+Keep the [queue command](android-emulators.md#mac-admission) running while
+doing independent work. Save its returned token. Immediately refresh
+`device_list` and open only the returned name using its T3 IDs. If busy,
+missing, or the grant is over 30 minutes old, do not open it. Recheck
+`status --summary`, release an unused hold once confirmed down, and requeue
+if needed. If another session took it, never shut it down. On open failure
+follow the error rules and release only after confirming it is down.
+The helper never opens or controls a T3 device.
+
 ## Launching a specific screen
 
 Use the bound command's `help open` for supported launch options. For a deep
@@ -68,3 +106,8 @@ review emulator before removing its worktree. Only stop devices this chat opened
 Check `open` first, call `device_close` with the host, booted device ID and
 `shutdown: true`, then confirm `booted: false` with `device_list`. Report any
 device still running. Closing the panel or archiving a chat can leave it running.
+
+After confirming shutdown on macOS, release this chat's hold from its worktree
+with `python3 scripts/android-emulator.py release-t3 TOKEN`. Keep the hold
+through review. If a hold has already expired, verify its absence in
+`status --summary`. Never release a different token.

@@ -1,5 +1,6 @@
 """Exclusive local Android emulator pool. Python standard library only."""
 import argparse
+from collections import Counter
 import contextlib
 import json
 import os
@@ -16,6 +17,22 @@ import time
 import uuid
 
 ROOT = Path(__file__).resolve().parent.parent
+
+
+MAC = sys.platform == "darwin"
+MAC_GROWTH_GIB = 5
+
+
+def running_avds():
+    # macOS ucomm is truncated but independent of arguments (including shell scripts).
+    result = subprocess.run(["ps", "-ww", "-axo", "ucomm=,args="], check=True,
+                            capture_output=True, text=True, timeout=10)
+    names = []
+    for line in result.stdout.splitlines():
+        if re.match(r"^\s*(?:qemu-system-|emulator\s)", line):
+            match = re.search(r"\s-avd\s+(\S+)", line)
+            names.append(match[1] if match else None)
+    return names
 
 
 def free_space(path):
@@ -180,6 +197,9 @@ class Pool:
         self.db.execute("CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY, config TEXT)")
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
+            self.db.execute("""CREATE TABLE IF NOT EXISTS admission (
+                id INTEGER PRIMARY KEY, token TEXT UNIQUE, owner TEXT, worktree TEXT,
+                candidates TEXT, heartbeat REAL, device TEXT UNIQUE)""")
             columns = {row[1] for row in self.db.execute("PRAGMA table_info(slots)")}
             for column in ("cleanup_error", "launch"):
                 if column not in columns:
@@ -201,36 +221,149 @@ class Pool:
         counts = {state: sum(r["state"] == state for r in rows)
                   for state in ("free", "active", "review", "cleanup_pending")}
         logical, allocated = disk_usage(self.home)
-        return {"root": str(self.home.resolve()), "free_bytes": free_space(self.home),
-                "file_length_bytes": logical, "allocated_bytes": allocated,
-                "reservation_counts": counts,
-                "cleanup_errors": [{"token": r["token"], "owner": r["owner"],
-                                    "error": r["cleanup_error"]} for r in rows if r.get("cleanup_error")]}
+        summary = {
+            "root": str(self.home.resolve()), "free_bytes": free_space(self.home),
+            "file_length_bytes": logical, "allocated_bytes": allocated,
+            "reservation_counts": counts, "admission": self.queue(),
+            "cleanup_errors": [{"token": r["token"], "owner": r["owner"],
+                                "error": r["cleanup_error"]} for r in rows if r.get("cleanup_error")],
+        }
+        if MAC:
+            summary["mac_limit"] = self.config["capacity"]
+            summary["running_avds"] = running_avds()
+            summary["growth_gib_per_guest"] = MAC_GROWTH_GIB
+        return summary
 
-    def claim(self, owner, extra=False):
+    def queue(self):
+        if not self.db or not self.db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='admission'").fetchone():
+            return []
+        return [dict(row) for row in self.db.execute("SELECT * FROM admission ORDER BY id")]
+
+    def claim(self, owner, extra=False, devices=()):
+        if any(not name.strip() or name.startswith("timebox-agent-") for name in devices):
+            raise RuntimeError("Use only named interactive AVDs from device_list.")
+        if not MAC:
+            if devices:
+                raise RuntimeError("T3 reservations require macOS.")
+            with self.db:
+                self.db.execute("BEGIN IMMEDIATE")
+                return self.allocate(owner, extra)
+
+        ticket = uuid.uuid4().hex
+        with self.db:
+            self.db.execute("""INSERT INTO admission(token, owner, worktree, candidates, heartbeat)
+                               VALUES (?, ?, ?, ?, ?)""",
+                            (ticket, owner, str(ROOT), json.dumps(devices), time.time()))
+        previous = None
+        try:
+            while True:
+                with self.db:
+                    self.db.execute("BEGIN IMMEDIATE")
+                    row, reason = self.admit(ticket, extra)
+                if row:
+                    return row
+                if reason != previous:
+                    print(f"Waiting {ticket}: {reason}", file=sys.stderr, flush=True)
+                    previous = reason
+                time.sleep(2)
+        except BaseException:
+            self.cancel(ticket)
+            raise
+
+    def cancel(self, ticket):
+        with self.db:
+            return self.db.execute("DELETE FROM admission WHERE token=? AND worktree=? AND device IS NULL",
+                                   (ticket, str(ROOT))).rowcount
+
+    def release_t3(self, ticket):
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
-            if self.db.execute("SELECT config FROM settings WHERE id=1").fetchone()[0] != json.dumps(self.config, sort_keys=True):
-                raise RuntimeError("Pool configuration changed; restart the helper.")
-            required = self.config["min_free_space_gib"] * 1024**3
-            available = free_space(self.home)
-            if available < required:
-                raise RuntimeError(f"Low disk space: {available / 1024**3:.1f} GiB free; "
-                                   f"at least {required / 1024**3:g} GiB required. Inspect status --summary and release completed reviews.")
-            capacity = self.config["capacity"]
-            highest = self.db.execute("SELECT COALESCE(MAX(id), 0) FROM slots").fetchone()[0]
-            if extra:
-                # Additional device beyond the baseline; do not change shared pool configuration.
-                slots = range(capacity + 1, max(highest, capacity) + 2)
+            row = self.db.execute("SELECT device FROM admission WHERE token=? AND worktree=?",
+                                  (ticket, str(ROOT))).fetchone()
+            if not row or not row[0]:
+                raise RuntimeError("No matching T3 hold in this worktree.")
+            if row[0] in running_avds():
+                raise RuntimeError("Device still running. Confirm shutdown in T3 first.")
+            self.db.execute("DELETE FROM admission WHERE token=?", (ticket,))
+
+    def admit(self, ticket, extra):
+        # Called under BEGIN IMMEDIATE. Never sleep or boot while holding this lock.
+        self.check_config()
+        now = time.time()
+        updated = self.db.execute("UPDATE admission SET heartbeat=? WHERE token=? AND device IS NULL",
+                                  (now, ticket))
+        if not updated.rowcount:
+            raise RuntimeError("Wait cancelled or expired. Rejoin the queue if still needed.")
+        self.db.execute("DELETE FROM admission WHERE device IS NULL AND heartbeat < ?", (now - 60,))
+        running = running_avds()
+        occupied = [self.name(row) for row in self.rows() if row["state"] != "free"]
+        waiting = []
+        for row in self.queue():
+            if not row["device"]:
+                waiting.append(row)
+            elif row["device"] in running:
+                self.db.execute("UPDATE admission SET heartbeat=? WHERE id=?", (now, row["id"]))
+                occupied.append(row["device"])
+            elif now - row["heartbeat"] >= self.config["lease_seconds"]:
+                self.db.execute("DELETE FROM admission WHERE id=?", (row["id"],))
             else:
-                slots = range(1, max(highest, capacity) + 2)
-            for slot in slots:
-                row = self.db.execute("SELECT * FROM slots WHERE id=?", (slot,)).fetchone()
-                if row is None or row["state"] == "free":
-                    token = uuid.uuid4().hex
-                    self.db.execute("INSERT OR REPLACE INTO slots (id, token, owner, worktree, state, touched) VALUES (?, ?, ?, ?, 'active', ?)",
-                                    (slot, token, owner, str(ROOT), time.time()))
-                    return self.get(token)
+                occupied.append(row["device"])
+        # Count unregistered guests too, including duplicate and unidentified processes.
+        busy = Counter(running) | Counter(occupied)
+        used = sum(busy.values())
+        limit = self.config["capacity"]
+        if used >= limit:
+            return None, f"{used}/{limit} emulator slots occupied"
+        required = self.config["min_free_space_gib"] + (used + 1) * MAC_GROWTH_GIB
+        available = free_space(self.home) / 1024**3
+        if available < required:
+            return None, f"low disk space ({available:.1f} GiB free, need {required} GiB)"
+        for row in waiting:
+            candidates = json.loads(row["candidates"])
+            device = next((d for d in candidates if d not in busy), None)
+            if candidates and not device:
+                if row["token"] == ticket:
+                    return None, "assigned devices busy"
+                continue
+            if row["token"] != ticket:
+                return None, "earlier eligible request"
+            if device:
+                self.db.execute("UPDATE admission SET device=? WHERE token=?", (device, ticket))
+                return {"device": device, "token": ticket}, None
+            result = self.allocate(row["owner"], extra)
+            self.db.execute("DELETE FROM admission WHERE token=?", (ticket,))
+            return result, None
+        raise RuntimeError("Missing queue entry.")
+
+    def check_config(self):
+        if self.db.execute("SELECT config FROM settings WHERE id=1").fetchone()[0] != json.dumps(self.config, sort_keys=True):
+            raise RuntimeError("Pool configuration changed; restart the helper.")
+
+    def check_disk(self):
+        required = self.config["min_free_space_gib"] * 1024**3
+        available = free_space(self.home)
+        if available < required:
+            raise RuntimeError(f"Low disk space: {available / 1024**3:.1f} GiB free; "
+                               f"at least {required / 1024**3:g} GiB required. Inspect status --summary and release completed reviews.")
+
+    def allocate(self, owner, extra):
+        self.check_config()
+        self.check_disk()
+        capacity = self.config["capacity"]
+        highest = self.db.execute("SELECT COALESCE(MAX(id), 0) FROM slots").fetchone()[0]
+        if extra:
+            # Additional device beyond the baseline; do not change shared pool configuration.
+            slots = range(capacity + 1, max(highest, capacity) + 2)
+        else:
+            slots = range(1, max(highest, capacity) + 2)
+        for slot in slots:
+            row = self.db.execute("SELECT * FROM slots WHERE id=?", (slot,)).fetchone()
+            if row is None or row["state"] == "free":
+                token = uuid.uuid4().hex
+                self.db.execute("INSERT OR REPLACE INTO slots (id, token, owner, worktree, state, touched) VALUES (?, ?, ?, ?, 'active', ?)",
+                                (slot, token, owner, str(ROOT), time.time()))
+                return self.get(token)
         raise RuntimeError("Pool full. Use status to see active tasks and pending reviews; retry when a device is released.")
 
     def get(self, token):
@@ -376,6 +509,7 @@ class Pool:
             return False
 
     def boot(self, row, headless=False):
+        self.check_disk()
         self.stop(row)
         port = int(self.serial(row).split("-")[1])
         if not self.ports_free(row):
@@ -505,6 +639,8 @@ class Pool:
                 raise RuntimeError("Cleanup pending; release or recover this reservation first.")
             if row["state"] == "review":
                 raise RuntimeError("Resume the review reservation before changing its device.")
+            if kind == "gradle":
+                self.check_disk()
             if not self.identity(row):
                 raise RuntimeError("Reserved emulator is offline; release and acquire a fresh instance.")
             self.touch(token)
@@ -545,6 +681,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     subs = parser.add_subparsers(dest="action", required=True)
     subs.add_parser("status").add_argument("--summary", action="store_true")
+    p = subs.add_parser("reserve-t3")
+    p.add_argument("--owner", required=True)
+    p.add_argument("devices", nargs="+", help="Eligible T3 AVD names in preference order")
+    for action in ("release-t3", "cancel"):
+        subs.add_parser(action).add_argument("token")
     for action in ("acquire", "test"):
         p = subs.add_parser(action)
         p.add_argument("--owner", required=True, help="Task id or descriptive unique session name")
@@ -570,6 +711,13 @@ def main():
             row["serial"] = pool.serial(row)
             row["expired"] = row["state"] == "active" and time.time() - row["touched"] >= pool.config["lease_seconds"]
         print(json.dumps(rows, indent=2))
+    elif args.action == "reserve-t3":
+        print(json.dumps(pool.claim(args.owner, devices=args.devices)))
+    elif args.action == "release-t3":
+        pool.release_t3(args.token)
+    elif args.action == "cancel":
+        if not pool.cancel(args.token):
+            raise RuntimeError("No waiting ticket. Check status --summary for a granted reservation.")
     elif args.action in ("acquire", "test"):
         row = pool.acquire(args.owner, extra=getattr(args, "extra", False), headless=args.action == "test")
         print(json.dumps(dict(row, serial=pool.serial(row))), flush=True)
@@ -596,6 +744,8 @@ def main():
 if __name__ == "__main__":
     try:
         sys.exit(main())
+    except KeyboardInterrupt:
+        sys.exit(130)
     except (RuntimeError, OSError, subprocess.SubprocessError) as error:
         print(f"Emulator pool: {error}", file=sys.stderr)
         sys.exit(1)
