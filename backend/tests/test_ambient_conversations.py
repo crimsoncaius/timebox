@@ -110,11 +110,11 @@ def test_explicit_quick_navigation_consumes_one_verified_redirect_without_a_mode
 def test_explicit_navigation_has_no_second_answer(client, monkeypatch, message, page):
     monkeypatch.setattr(assistant.get_settings(), 'openai_api_key', None)
     monkeypatch.setattr(assistant.get_settings(), 'openrouter_api_key', None)
-    async def decision(stage, state, instructions, choices):
-        value = {"stay": "tomorrow" if page == "day" else "route",
-                 "destination": "internal" if page == "assistant" else page, "action": "navigate"}[stage]
-        assert value in choices
-        return value
+    async def decision(stage, state, questions):
+        values = {"stay": "tomorrow" if page == "day" else "route",
+                  "destination": "internal" if page == "assistant" else page, "action": "navigate", "day": "none"}
+        assert all(values[q] in choices for q, (_, choices) in questions.items())
+        return {q: values[q] for q in questions}
 
     monkeypatch.setattr(assistant.get_settings(), "subq_api_key", "fake")
     monkeypatch.setattr(assistant_ambient, "decision", decision)

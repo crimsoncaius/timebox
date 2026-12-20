@@ -131,28 +131,31 @@ and `ambient_v1` in `capabilities`. It is separate from Assistant history and
 the selected **Internal Agent** chat. The Assistant composer sends `internal_v1`
 for both submitted text and dictation. Internal uses the full tool set directly.
 
-With `SUBQ_API_KEY`, Ambient page requests start three SubQ Snap 1.3 decisions
-concurrently: can the current page handle the whole request, where should it
-go if not, and does it need anything beyond navigation? The origin decision
-takes precedence. On a redirect, the selected destination must support the
-requested navigation. “Open Habits” from Day ends with navigation. “Tick Reading
-yesterday” goes to Habits for a reviewable proposal. Only the selected
-specialist starts. It may still escalate on its first call.
+With `SUBQ_API_KEY`, Ambient page requests start two SubQ Snap 1.3 calls
+concurrently. The first asks whether the current page can handle the whole
+request. The second asks three questions together: where the request should go
+if not, whether opening a page is enough, and which day it names. The origin
+decision takes precedence. “Open Habits” from Day ends with navigation. “Show
+me my habits for yesterday” opens Habits for that date. “Tick Reading yesterday”
+goes to Habits for a reviewable proposal. Only the selected specialist starts.
+It may still escalate on its first call.
 
-Each Snap decision must meet 0.8 confidence within three seconds. Without
-`SUBQ_API_KEY` or on an uncertain first or second decision, the origin agent handles the
-request. An uncertain third decision keeps the selected agent. Ambient page
-routing never infers navigation from a phrase match. On Day, the first
+Each Snap answer must meet 0.8 confidence within three seconds. Without
+`SUBQ_API_KEY`, or when the first decision or the destination is uncertain, the
+origin agent handles the request. Navigation also needs a confident day answer.
+Only Day, Habits and Time Goals can open yesterday, today or tomorrow. Any other
+named date or period, or an uncertain answer, keeps the selected agent. Ambient
+page routing never infers navigation from a phrase match. On Day, the first
 decision can also select yesterday, today or tomorrow for in-place navigation.
 Dates use the Reporting Time Zone at submission. The router cannot grant writes.
-Speculative calls can send bounded prior screen references even when the origin
-wins. Unneeded calls are cancelled locally, but SubQ may still bill them.
+The speculative second call can send bounded prior screen references even when
+the origin wins. It is cancelled locally when unneeded, but SubQ may still bill it.
 
 **Optional hybrid routing** is off by default. A single-user Android debug
 build with `-PambientLocalRouter=true` and local TS-Ettin 150M model files can
 send a score with the request. With both `AMBIENT_LOCAL_ROUTER=true` and
 `SUBQ_API_KEY`, the backend can use a confident, eligible score to skip the
-first Snap call. A route starts destination and action decisions together. A stay starts
+first Snap call. A route makes only the combined destination call. A stay starts
 the current specialist except on Day, where Snap still checks for date-only
 navigation. Missing or rejected scores use the default path.
 

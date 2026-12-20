@@ -316,15 +316,16 @@ def test_routing_decisions_do_not_transfer_day_write_permission(day, monkeypatch
     _, engine, _, send = day
     stages = []
 
-    async def decide(stage, state, instructions, choices):
+    async def decide(stage, state, questions):
         stages.append(stage)
-        return {"stay": "route", "destination": destination, "action": "act"}[stage]
+        choices = {"stay": "route", "destination": destination, "action": "act", "day": "none"}
+        return {q: choices[q] for q in questions}
 
     monkeypatch.setattr(get_settings(), "subq_api_key", "fixture-only")
     monkeypatch.setattr(assistant_ambient, "decision", decide)
     create = dict(op="create_task", ref="one", title="Draft")
     events = send(dict(tool="propose_task_changes", args=dict(operations=[create])))
-    assert stages == ["stay", "destination", "action"]
+    assert stages == ["stay", "redirect"]
     assert ("handoff" if destination == "internal" else "navigation") in events
     assert "task_proposal" in events and "tracking_result" not in events
     assert not snapshot(engine)["tasks"]

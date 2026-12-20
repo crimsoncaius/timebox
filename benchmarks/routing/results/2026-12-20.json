@@ -1,0 +1,287 @@
+{
+  "date": "2026-12-20",
+  "model": "subq-snap-1.3",
+  "trials": 2,
+  "confidence_threshold": 0.8,
+  "timeout_seconds": 3,
+  "note": "Development cases were used to refine the prompts. The holdout paraphrases were written before tuning; two dated-navigation cases (h-nav-day-weekday, h-nav-habits-week) were added after the first holdout pass.",
+  "runs": {
+    "cases": {
+      "command": "python -m scripts.routing_benchmark --live --repeat 2",
+      "mode": "live",
+      "dataset": "cases",
+      "dataset_sha256": "c9c5e45f0d47f9e1f3718be89e7eed690494f9dbd26517bdec64a18324cc9d53",
+      "router_sha256": "3c34121b6b6871c7ac0dbc649e1ae54938ab0a937bf13ad3ae8cc58e26868ecc",
+      "scopes_sha256": "e3ab218838129ce9bc40820a4f99c396bccdc0bb23d37f29612eb80926347e2e",
+      "count": 98,
+      "p50_ms": 373.47,
+      "p95_ms": 709.93,
+      "correct": 98,
+      "exact_paths": 98,
+      "calls": 186,
+      "reported_input_tokens": 73058,
+      "by_call": {
+        "owner": {
+          "count": 6,
+          "p50_ms": 350.59,
+          "p95_ms": 412.43,
+          "cancelled": 0
+        },
+        "redirect": {
+          "count": 90,
+          "p50_ms": 355.79,
+          "p95_ms": 601.99,
+          "cancelled": 25
+        },
+        "stay": {
+          "count": 90,
+          "p50_ms": 367.67,
+          "p95_ms": 591.85,
+          "cancelled": 0
+        }
+      },
+      "questions": {
+        "stay": {
+          "count": 90,
+          "scored": 90,
+          "correct": 90,
+          "rejected": 0,
+          "cancelled": 0
+        },
+        "destination": {
+          "count": 90,
+          "scored": 58,
+          "correct": 58,
+          "rejected": 7,
+          "cancelled": 25
+        },
+        "action": {
+          "count": 90,
+          "scored": 58,
+          "correct": 56,
+          "rejected": 2,
+          "cancelled": 25
+        },
+        "day": {
+          "count": 90,
+          "scored": 30,
+          "correct": 30,
+          "rejected": 2,
+          "cancelled": 25
+        },
+        "owner": {
+          "count": 6,
+          "scored": 6,
+          "correct": 6,
+          "rejected": 0,
+          "cancelled": 0
+        }
+      },
+      "by_origin": {
+        "battle_plan": {
+          "count": 2,
+          "correct": 2
+        },
+        "change_history": {
+          "count": 2,
+          "correct": 2
+        },
+        "chronicle": {
+          "count": 2,
+          "correct": 2
+        },
+        "day": {
+          "count": 58,
+          "correct": 58
+        },
+        "goals": {
+          "count": 2,
+          "correct": 2
+        },
+        "habits": {
+          "count": 10,
+          "correct": 10
+        },
+        "quick": {
+          "count": 8,
+          "correct": 8
+        },
+        "recurring": {
+          "count": 2,
+          "correct": 2
+        },
+        "settings": {
+          "count": 8,
+          "correct": 8
+        },
+        "task_types": {
+          "count": 2,
+          "correct": 2
+        },
+        "trends": {
+          "count": 2,
+          "correct": 2
+        }
+      },
+      "failures": []
+    },
+    "holdout": {
+      "command": "python -m scripts.routing_benchmark --live --dataset holdout --repeat 2",
+      "mode": "live",
+      "dataset": "holdout",
+      "dataset_sha256": "07c309c7255d398c438b8eb9f8d6736757a85337089ce6a48deeb2e6772b930a",
+      "router_sha256": "3c34121b6b6871c7ac0dbc649e1ae54938ab0a937bf13ad3ae8cc58e26868ecc",
+      "scopes_sha256": "e3ab218838129ce9bc40820a4f99c396bccdc0bb23d37f29612eb80926347e2e",
+      "count": 90,
+      "p50_ms": 374.66,
+      "p95_ms": 492.58,
+      "correct": 88,
+      "exact_paths": 88,
+      "calls": 180,
+      "reported_input_tokens": 77092,
+      "by_call": {
+        "redirect": {
+          "count": 90,
+          "p50_ms": 360.45,
+          "p95_ms": 451.61,
+          "cancelled": 12
+        },
+        "stay": {
+          "count": 90,
+          "p50_ms": 367.56,
+          "p95_ms": 477.75,
+          "cancelled": 0
+        }
+      },
+      "questions": {
+        "stay": {
+          "count": 90,
+          "scored": 90,
+          "correct": 88,
+          "rejected": 0,
+          "cancelled": 0
+        },
+        "destination": {
+          "count": 90,
+          "scored": 69,
+          "correct": 68,
+          "rejected": 9,
+          "cancelled": 12
+        },
+        "action": {
+          "count": 90,
+          "scored": 69,
+          "correct": 63,
+          "rejected": 2,
+          "cancelled": 12
+        },
+        "day": {
+          "count": 90,
+          "scored": 36,
+          "correct": 36,
+          "rejected": 6,
+          "cancelled": 12
+        }
+      },
+      "by_origin": {
+        "battle_plan": {
+          "count": 2,
+          "correct": 2
+        },
+        "day": {
+          "count": 34,
+          "correct": 34
+        },
+        "goals": {
+          "count": 4,
+          "correct": 4
+        },
+        "habits": {
+          "count": 24,
+          "correct": 22
+        },
+        "settings": {
+          "count": 18,
+          "correct": 18
+        },
+        "trends": {
+          "count": 8,
+          "correct": 8
+        }
+      },
+      "failures": [
+        "h-work-goal",
+        "h-work-goal"
+      ]
+    }
+  },
+  "paired_one_trial": {
+    "note": "Same session, run back to back. base is merge e749b2d9 with separate destination and destination-blind action calls. The new router's exact paths were graded before day=other counted as an act path; under current grading its only path failure is h-work-goal.",
+    "cases": {
+      "base": {
+        "count": 49,
+        "correct": 46,
+        "exact_paths": 45,
+        "calls": 138,
+        "p50_ms": 661.88,
+        "p95_ms": 973.86,
+        "failures": [
+          "nav-casual",
+          "nav-day",
+          "nav-battle",
+          "work-habits"
+        ]
+      },
+      "new": {
+        "count": 49,
+        "correct": 49,
+        "exact_paths": 48,
+        "calls": 93,
+        "p50_ms": 607.08,
+        "p95_ms": 757.83,
+        "failures": [
+          "work-calendar"
+        ]
+      }
+    },
+    "holdout": {
+      "base": {
+        "count": 45,
+        "correct": 33,
+        "exact_paths": 32,
+        "calls": 135,
+        "p50_ms": 587.72,
+        "p95_ms": 863.25,
+        "failures": [
+          "h-nav-tasks",
+          "h-nav-battle",
+          "h-nav-day",
+          "h-nav-day-page",
+          "h-nav-habits",
+          "h-nav-habits-see",
+          "h-nav-trends",
+          "h-nav-history",
+          "h-nav-types",
+          "h-nav-day-yesterday",
+          "h-nav-day-weekday",
+          "h-nav-habits-week",
+          "h-work-goal"
+        ]
+      },
+      "new": {
+        "count": 45,
+        "correct": 44,
+        "exact_paths": 41,
+        "calls": 90,
+        "p50_ms": 550.28,
+        "p95_ms": 743.35,
+        "failures": [
+          "h-nav-day-weekday",
+          "h-nav-habits-week",
+          "h-work-goal",
+          "h-work-calendar"
+        ]
+      }
+    }
+  }
+}

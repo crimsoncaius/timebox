@@ -24,7 +24,7 @@ def test_scripted_trace():
     assert trace["screen"]["tasks"]
     assert "planned_block:1" in json.dumps(models[0])
     assert not models[0]["usage"]
-    assert [r["details"]["accepted"] for r in trace["rows"] if r["kind"] == "router"] == ["stay"]
+    assert [r["details"]["accepted"] for r in trace["rows"] if r["kind"] == "router"] == [{"stay": "stay"}]
 
 
 def test_day_can_save_a_meeting_in_the_sample_planner():
@@ -59,21 +59,22 @@ def test_provider_usage_and_routing(monkeypatch, destination):
     async def fake(request):
         body = json.loads(request.content)
         if request.url.host == "api.subq.ai":
-            (stage,) = body["questions"]
+            stage = "redirect" if "destination" in body["questions"] else "stay"
             started.add(stage)
-            if len(started) == 3:
+            if len(started) == 2:
                 all_started.set()
             await asyncio.wait_for(all_started.wait(), 2)
             if destination == "day" and stage != "stay":
                 await asyncio.Future()
-            value = {
+            values = {
                 "stay": "stay" if destination == "day" else "route",
                 "destination": destination,
                 "action": "act",
-            }[stage]
-            return httpx.Response(
-                200, json={"answers": {stage: {"choice": value, "confidence": 0.93, "type": "choice"}}}
-            )
+                "day": "none",
+            }
+            return httpx.Response(200, json={"answers": {
+                q: {"choice": values[q], "confidence": 0.93, "type": "choice"} for q in body["questions"]
+            }})
         assert body["model"] == "candidate"
         events = [
             dict(choices=[dict(delta={"content": '{"presentation":"none"}\nDone'}, finish_reason="stop")]),
@@ -110,15 +111,16 @@ def test_provider_usage_and_routing(monkeypatch, destination):
     model = next(r for r in trace["rows"] if r["kind"] == "model")
     assert model["usage"] == dict(input=100, cached=40, output=10, usd=0.00021)
     decisions = {r["details"]["stage"]: r for r in trace["rows"] if r["kind"] == "router"}
-    assert set(decisions) == {"stay", "destination", "action"}
+    assert set(decisions) == {"stay", "redirect"}
     assert max(r["start"] for r in decisions.values()) <= min(r["end"] for r in decisions.values())
     assert max(r["end"] for r in decisions.values()) <= model["start"]
     if destination == "day":
-        assert decisions["stay"]["details"]["accepted"] == "stay"
-        assert decisions["destination"]["status"] == decisions["action"]["status"] == "cancelled"
+        assert decisions["stay"]["details"]["accepted"] == {"stay": "stay"}
+        assert decisions["redirect"]["status"] == "cancelled"
     else:
-        assert {stage: r["details"]["accepted"] for stage, r in decisions.items()} == {
-            "stay": "route", "destination": destination, "action": "act",
+        assert decisions["stay"]["details"]["accepted"] == {"stay": "route"}
+        assert decisions["redirect"]["details"]["accepted"] == {
+            "destination": destination, "action": "act", "day": "none",
         }
     assert model["details"]["page"] == destination
     assert len([r for r in trace["rows"] if r["kind"] == "model"]) == 1
@@ -170,13 +172,13 @@ def test_local_only():
 )
 def test_navigation_uses_all_decisions_without_a_chat_call(monkeypatch, message, action):
     async def request(url, key, payload, timeout):
-        (stage,) = payload["questions"]
-        if stage == "destination":
-            assert "day" not in payload["questions"][stage]["criteria"]
-        if stage == "action":
+        questions = payload["questions"]
+        if "destination" in questions:
+            assert "day" not in questions["destination"]["criteria"]
             assert "destination" not in payload["state"]
-        choice = {"stay": "route", "destination": "habits", "action": action}[stage]
-        return {"answers": {stage: {"type": "choice", "choice": choice, "confidence": 0.97}}}
+        values = {"stay": "route", "destination": "habits", "action": "navigate",
+                  "day": "none" if action == "navigate" else action}
+        return {"answers": {q: {"type": "choice", "choice": values[q], "confidence": 0.97} for q in questions}}
 
     monkeypatch.setattr(get_settings(), "subq_api_key", "fake")
     monkeypatch.setattr(get_settings(), "openai_api_key", None)
@@ -184,9 +186,11 @@ def test_navigation_uses_all_decisions_without_a_chat_call(monkeypatch, message,
     monkeypatch.setattr("app.services.assistant_commands._request", request)
     trace = run(Experiment(message=message, screen=DAY, router_usd=0.001))
     rows = trace["rows"]
-    assert [r["kind"] for r in rows] == ["setup", "router", "router", "router", "event"]
-    assert [r["details"]["accepted"] for r in rows[1:4]] == ["route", "habits", action]
-    assert sum(r.get("usd", 0) for r in rows) == 0.003
+    assert [r["kind"] for r in rows] == ["setup", "router", "router", "event"]
+    accepted = {r["details"]["stage"]: r["details"]["accepted"] for r in rows[1:3]}
+    assert accepted == {"stay": {"stay": "route"}, "redirect": {
+        "destination": "habits", "action": "navigate", "day": "none" if action == "navigate" else action}}
+    assert sum(r.get("usd", 0) for r in rows) == 0.002
     assert [kind for kind, _ in trace["events"]] == ["started", "navigation", "completed"]
     assert trace["events"][1][1]["page"] == "habits"
     assert ("date" in trace["events"][1][1]) == (action == "yesterday")
