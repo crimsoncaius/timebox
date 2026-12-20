@@ -28,6 +28,8 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -705,9 +707,9 @@ fun TimeboxApp(
     fun origin(date: String? = ambientDate, server: String = (accountPlanner?.voiceSettings ?: application.voiceSettings).assistantIdentity()) =
         AmbientOrigin(navigationVersion, date, server)
     fun sendAmbient(text: String, screen: AssistantScreenContext, voice: Boolean, origin: AmbientOrigin,
-                    quick: AssistantQuickHandoff? = null, selectedRange: AssistantRange? = null): String? {
+                    quick: AssistantQuickHandoff? = null, selectedRange: AssistantRange? = null, retry: Boolean = false): String? {
         val settings = (accountPlanner?.voiceSettings ?: application.voiceSettings)
-        val run = ambient.send(text.take(4000), reviewLater = settings.allowAmbientTracking,
+        val run = ambient.send(text.take(4000), reviewLater = !retry && settings.allowAmbientTracking,
             expectedServer = origin.server, screen = screen, voice = voice, quick = quick, selectedRange = selectedRange) ?: return null
         ambientOrigin = origin
         ambientVoiceNotice = if (voice && quick == null) speech.notice else null
@@ -941,7 +943,7 @@ fun TimeboxApp(
                 exchange.internalConversationId != null && exchange.status == "Complete" ->
                     it.copy(reply = if (exchange.internalConversationId == failedAmbientHandoff) "Could not open Assistant." else "Ready in Assistant.", action = "Open")
                 exchange.navigation != null && exchange.runId != appliedAmbientNavigation -> it.copy(action = "Open")
-                exchange.trackingResult != null -> it.copy(reply = exchange.trackingFeedback() ?: it.reply)
+                exchange.trackingResult != null && !exchange.canRetryResponse -> it.copy(reply = exchange.trackingFeedback() ?: it.reply)
                 else -> it
             }
         }
@@ -1048,10 +1050,25 @@ fun TimeboxApp(
                         onDate = { dayViewModel.goToDate(it) }, onDetails = openReply, onDismiss = dismiss)
                 } else if (exchange != null && caption != null) {
                     key(exchange.runId, caption.streaming, resolved) {
-                        if (caption.steps.isNotEmpty() && !resolved && exchange.selectedRange == null) {
+                        if ((caption.steps.isNotEmpty() || caption.error) && !resolved && exchange.selectedRange == null) {
+                            val screen = exchange.screen
+                            LaunchedEffect(exchange.runId, caption.error) {
+                                if (caption.error && exchange.reviewLater && exchange.trackingResult == null)
+                                    ambient.checkTracking(exchange.runId)
+                            }
                             AssistantDockCaptions(caption.copy(action = if (exchange.hasProposal) "Review" else "Details"),
                                 onOpen = openReply, onDismiss = dismiss, onStop = stop,
-                                onExpand = { inspectingSteps = it })
+                                onExpand = { inspectingSteps = it },
+                                recovery = {
+                                    if (exchange.canRetryResponse && screen != null && exchange.expectedServer == origin().server) {
+                                        TextButton(enabled = ambientState.canSendMessage, onClick = {
+                                            sendAmbient(exchange.question, screen, exchange.voice, origin(screen.date), retry = true)
+                                        }) { Text("Retry") }
+                                    } else if (caption.error && exchange.reviewLater &&
+                                        (exchange.trackingResult == null || exchange.trackingResult["status"]?.jsonPrimitive?.content == "pending")) {
+                                        TextButton(onClick = { ambient.checkTracking(exchange.runId) }) { Text("Check result") }
+                                    }
+                                })
                         } else AssistantReplyDock(
                             message = when {
                                 caption.streaming && (exchange.hasProposal || exchange.selectedRange != null) -> "Working…"

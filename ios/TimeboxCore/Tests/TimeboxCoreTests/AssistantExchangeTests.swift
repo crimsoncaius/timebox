@@ -32,7 +32,52 @@ struct AssistantExchangeTests {
         #expect(exchange.status == "completed")
         #expect(exchange.answer == "Choose a day")
         #expect(exchange.steps.first?["ok"] == true)
+        #expect(exchange.stepSummary(ambient: true) == nil)
+        #expect(exchange.stepSummary(ambient: false) == "Checked tasks")
+        #expect(exchange.stepExplanation == "This step only read your data. It made no changes.")
         #expect(throws: AssistantFailure.interrupted) { try exchange.receive(kind: "answer_reset", data: event(9)) }
+    }
+
+    @Test func failedResponseKeepsDiagnosticsAndGuardsRetry() throws {
+        var exchange = AssistantExchange(id: run, conversation: owner, question: "When?", reviewLater: true)
+        try exchange.receive(kind: "started", data: event(1))
+        try exchange.receive(kind: "tool_started", data: event(2, ["tool": "read_activity", "step_id": "a"]))
+        try exchange.receive(kind: "tool_started", data: event(3, ["tool": "read_tasks", "step_id": "b"]))
+        #expect(exchange.stepSummary(ambient: true) == nil)
+        #expect(exchange.stepLabel(exchange.steps[0]) == "Checking schedule and activity…")
+        try exchange.receive(kind: "tool_completed", data: event(4, ["step_id": "b", "ok": false]))
+        try exchange.receive(kind: "failed", data: event(5, ["message": "Connection lost"]))
+        #expect(exchange.stepLabel(exchange.steps[0]) == "Checking schedule and activity — interrupted")
+        #expect(exchange.stepLabel(exchange.steps[1]) == "Couldn’t check tasks")
+        #expect(exchange.stepSummary(ambient: true) == "Show steps (2)")
+        #expect(exchange.stepSummary(ambient: false) == "Show steps (2)")
+        #expect(!exchange.canRetryResponse)
+        var saved = exchange
+        try saved.recoverResult(["status": "recorded"])
+        #expect(!saved.canRetryResponse)
+        try exchange.recoverResult(["status": "not_recorded"])
+        #expect(exchange.canRetryResponse)
+    }
+
+    @Test func onlyRejectionBeforeTheStreamRulesOutAnUncertainSave() throws {
+        var exchange = AssistantExchange(id: run, conversation: owner, question: "When?", reviewLater: true)
+        var rejected = exchange
+        rejected.interrupt("Already running", rejected: true)
+        #expect(rejected.canRetryResponse)
+        try exchange.receive(kind: "started", data: event(1))
+        exchange.interrupt("Connection lost", rejected: true)
+        #expect(!exchange.canRetryResponse)
+    }
+
+    @Test func stoppedAndRestoredAttemptsHaveNoDisclosure() throws {
+        var exchange = AssistantExchange(id: run, conversation: owner, question: "When?", reviewLater: false)
+        try exchange.receive(kind: "started", data: event(1))
+        try exchange.receive(kind: "tool_started", data: event(2, ["tool": "read_tasks", "step_id": "s"]))
+        try exchange.receive(kind: "stopped", data: event(3))
+        #expect(exchange.stepSummary(ambient: true) == nil)
+        #expect(exchange.stepSummary(ambient: false) == nil)
+        let saved = try AssistantExchange(saved: ["run_id": .string(run), "status": "completed"], conversation: owner)
+        #expect(saved.stepSummary(ambient: false) == nil)
     }
 
     @Test func duplicateOrMissingEventsCannotEnableAProposal() throws {

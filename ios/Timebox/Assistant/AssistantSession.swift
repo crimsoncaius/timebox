@@ -38,6 +38,7 @@ final class AssistantSession {
     private var generation = UUID()
     private var generationForHistory = UUID()
     private var waitingContext: JSON?
+    private var retrySource: (run: String, screen: JSON, voice: Bool)?
     private var suspended: (String, [AssistantExchange], Bool, JSON?)?
     private var receipts: [String: String] = [:]
     private(set) var inlineHandoff = false
@@ -182,13 +183,23 @@ final class AssistantSession {
         }
     }
 
-    func send(_ value: String, voice: Bool = false, selected: JSON? = nil, quick: JSON? = nil) {
+    func canRetry(_ exchange: AssistantExchange) -> Bool {
+        exchange.canRetryResponse && exchange.id == retrySource?.run && exchanges.last?.id == exchange.id &&
+            !ended && !historyRunning && waitingContext == nil
+    }
+
+    func retry(_ exchange: AssistantExchange) {
+        guard canRetry(exchange), let retrySource, draft.isEmpty else { return }
+        send(exchange.question, voice: retrySource.voice, retryScreen: retrySource.screen)
+    }
+
+    func send(_ value: String, voice: Bool = false, selected: JSON? = nil, quick: JSON? = nil, retryScreen: JSON? = nil) {
         let text = value.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !sending, !working, !decisions.busy, !decisions.pending else { return }
         guard !historyRunning else { issue = "A response is still running. Reload the conversation to check it."; return }
         guard !ended || quick != nil else { issue = AssistantFailure.expired.localizedDescription; return }
         guard text.unicodeScalars.count <= 4000 else { issue = "Use 4,000 characters or fewer."; return }
-        let screen: JSON = inlineHandoff ? ["page": "assistant"] : context
+        let screen: JSON = retryScreen ?? (inlineHandoff ? ["page": "assistant"] : context)
         let origin = quick == nil ? (waitingContext ?? screen) : ["page": "quick"]
         let useAmbient = origin["page"] != "assistant"
         let reply = waitingContext == nil || quick != nil ? nil : exchanges.last?.id
@@ -234,8 +245,9 @@ final class AssistantSession {
                 // A stricter preference takes effect while the queues drain.
                 // A more permissive one applies only to the next request.
                 let stillAllowed = useAmbient ? preferences.allowAmbientTracking : preferences.allowInternalTracking
-                let auto = allowedAtSend && stillAllowed && (reply == nil || dayReply)
+                let auto = retryScreen == nil && allowedAtSend && stillAllowed && (reply == nil || dayReply)
                 waitingContext = nil
+                retrySource = reply == nil && quick == nil && selected == nil ? (run, origin, voice) : nil
                 exchanges.append(AssistantExchange(id: run, conversation: conversation, question: text, reviewLater: auto))
                 var requested = capabilities + [useAmbient ? JSON.string("ambient_v1") : .string("internal_v1")]
                 if dayRun { requested += ["day_actions_v1", "day_ranges_v1"] }
@@ -274,7 +286,7 @@ final class AssistantSession {
                 if exchanges.last?.id == run {
                     // A connection loss before the first event does not establish
                     // that the server rejected a reversible scheduling reply.
-                    let rejected = (error as? HTTPFailure).map { [400, 401, 403, 410, 422].contains($0.status) } == true
+                    let rejected = (error as? HTTPFailure).map { [400, 401, 403, 409, 410, 422].contains($0.status) } == true
                     let mayHaveSaved = dayRun && exchanges.last?.reviewLater == true && !rejected
                     if let reply, exchanges.last?.sequence == 0, !mayHaveSaved {
                         exchanges.removeLast()
@@ -284,7 +296,7 @@ final class AssistantSession {
                         issue = reason
                         return
                     }
-                    exchanges[exchanges.count - 1].interrupt(reason)
+                    exchanges[exchanges.count - 1].interrupt(reason, rejected: rejected)
                     if mayHaveSaved, let saved = try? await day.recover(runID: run),
                        generation == token, exchanges.last?.id == run {
                         try? exchanges[exchanges.count - 1].recoverResult(saved)
@@ -298,7 +310,8 @@ final class AssistantSession {
                     // new run was created. Keep the user's edited times.
                     day.restore(selection, for: reply)
                 } else { draft = text }
-                issue = reason
+                guard generation == token else { return }
+                issue = exchanges.last?.id == run ? (exchanges.last?.problem ?? reason) : reason
             }
         }
     }

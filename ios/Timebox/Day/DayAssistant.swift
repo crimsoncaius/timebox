@@ -194,7 +194,11 @@ final class DayAssistant {
             throw AssistantFailure.invalid
         }
         if before == runID, result?["status"] == "undone" { return result }
-        receive(kind: "tracking_result", data: value, runID: runID)
+        // An interrupted read can return the generic "not_recorded" probe.
+        // It authorizes a retry but is not a Day change to announce.
+        if value["status"] != "not_recorded" || value["action"] == "day" {
+            receive(kind: "tracking_result", data: value, runID: runID)
+        }
         return value
     }
 

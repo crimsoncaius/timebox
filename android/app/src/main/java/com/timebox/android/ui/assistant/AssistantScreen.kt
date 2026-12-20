@@ -139,6 +139,11 @@ fun AssistantScreen(
                         Icon(Icons.Outlined.AutoAwesome, null, Modifier.size(16.dp), tint = colors.onVariant)
                         Text("Assistant", style = TimeboxTheme.type.bodySmall, color = colors.onVariant)
                     }
+                    if (exchange.status == "Complete") {
+                        key(exchange.runId) {
+                            AssistantSteps(exchange.steps, running = false, summary = exchange.steps.summary())
+                        }
+                    }
                     AssistantExchangeContent(controller, state, exchange, recoveryState, tracking, onOpenTask, onOpenDay, onOpenTrends) { answer ->
                         follow = true
                         val settings = planner?.voiceSettings ?: application.voiceSettings
@@ -147,14 +152,20 @@ fun AssistantScreen(
                     }
                     if (exchange.status == "Response in progress") Text(exchange.status, style = TimeboxTheme.type.bodySmall)
                     if (index == state.exchanges.lastIndex && state.busy) Text(
-                        if (state.readingPlan) "Reading saved data…" else if (exchange.answer.isEmpty() && exchange.cards.isEmpty() && exchange.taskCards.isEmpty()) "Thinking…" else "Writing response…",
+                        exchange.steps.firstOrNull { it.ok == null }?.label ?: when {
+                            exchange.answer.isEmpty() && exchange.cards.isEmpty() && exchange.taskCards.isEmpty() -> "Thinking…"
+                            else -> "Writing response…"
+                        },
                         Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     if (exchange.status in listOf("Stopped", "Interrupted")) Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = MaterialTheme.shapes.medium) {
                         Column(Modifier.fillMaxWidth().padding(12.dp)) {
                             Text(exchange.status, style = MaterialTheme.typography.labelLarge)
                             exchange.error?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                            if (exchange.status == "Interrupted") key(exchange.runId) {
+                                AssistantSteps(exchange.steps, running = false)
+                            }
                             Text("This attempt won’t be used in later answers.", style = MaterialTheme.typography.bodySmall)
-                            if (!exchange.reviewLater && index == state.exchanges.lastIndex && !state.busy && !state.historyClosed && !state.historyLoading && state.ended == null) TextButton(onClick = { follow = true; controller.retry() }) { Text("Retry response") }
+                            if ((!exchange.reviewLater || exchange.canRetryResponse) && index == state.exchanges.lastIndex && !state.busy && !state.historyClosed && !state.historyLoading && state.ended == null) TextButton(onClick = { follow = true; controller.retry() }) { Text("Retry response") }
                         }
                     }
 
@@ -204,7 +215,7 @@ internal fun AssistantExchangeContent(
     onReply: ((String) -> Unit)? = null,
 ) {
     val recovery = controller.taskRecovery
-    if (exchange.reviewLater && (exchange.proposal != null || exchange.trackingResult != null || exchange.status == "Interrupted")) {
+    if (exchange.reviewLater && !exchange.canRetryResponse && (exchange.proposal != null || exchange.trackingResult != null || exchange.status == "Interrupted")) {
         val message = exchange.trackingFeedback()
         if (message != null) Text(message, style = TimeboxTheme.type.body)
         val pending = exchange.trackingResult?.get("status")?.jsonPrimitive?.content == "pending"

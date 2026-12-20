@@ -207,7 +207,7 @@ internal fun DayAnswerDock(
                 if (exchange.answer.isNotBlank()) AssistantMarkdown(exchange.answer)
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) { AssistantSteps(exchange.steps, false) }
+                Spacer(Modifier.weight(1f))
                 TextButton(onClick = onDetails) { Text("Details") }
             }
         }

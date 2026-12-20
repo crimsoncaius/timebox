@@ -87,11 +87,12 @@ internal fun AssistantExchange.dockCaption(): DockCaption {
 
 @Composable
 internal fun AssistantDockCaptions(caption: DockCaption, onOpen: () -> Unit, onDismiss: () -> Unit, onStop: (() -> Unit)? = null,
-                                   onUndo: (() -> Unit)? = null, onExpand: (Boolean) -> Unit = {}) {
+                                   onUndo: (() -> Unit)? = null, onExpand: (Boolean) -> Unit = {},
+                                   recovery: (@Composable () -> Unit)? = null) {
     val colors = TimeboxTheme.colors
     val type = TimeboxTheme.type
-    if (!caption.capturing && (caption.streaming || caption.steps.isNotEmpty() || caption.saved)) {
-        LiveActionPanel(caption, onOpen, onDismiss, onStop, onUndo, onExpand)
+    if (!caption.capturing && (caption.streaming || caption.steps.isNotEmpty() || caption.saved || caption.error)) {
+        LiveActionPanel(caption, onOpen, onDismiss, onStop, onUndo, onExpand, recovery)
         return
     }
     Surface(
@@ -146,7 +147,8 @@ internal fun AssistantDockCaptions(caption: DockCaption, onOpen: () -> Unit, onD
 
 @Composable
 private fun LiveActionPanel(caption: DockCaption, onOpen: () -> Unit, onDismiss: () -> Unit,
-                            onStop: (() -> Unit)?, onUndo: (() -> Unit)?, onExpand: (Boolean) -> Unit) {
+                            onStop: (() -> Unit)?, onUndo: (() -> Unit)?, onExpand: (Boolean) -> Unit,
+                            recovery: (@Composable () -> Unit)?) {
     val colors = TimeboxTheme.colors
     val type = TimeboxTheme.type
     Surface(
@@ -177,7 +179,7 @@ private fun LiveActionPanel(caption: DockCaption, onOpen: () -> Unit, onDismiss:
                     }
                 }
             }
-            AssistantSteps(caption.steps, caption.streaming, onExpand)
+            if (caption.streaming) AssistantSteps(caption.steps, running = true)
             if (!caption.saved && (!caption.streaming || caption.steps.none { it.ok == null })) {
                 Row(Modifier.heightIn(min = 36.dp), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -186,11 +188,13 @@ private fun LiveActionPanel(caption: DockCaption, onOpen: () -> Unit, onDismiss:
                         color = if (caption.error) colors.error else colors.on, maxLines = 3, overflow = TextOverflow.Ellipsis)
                 }
             }
+            if (caption.error) AssistantSteps(caption.steps, running = false, onExpand = onExpand)
             HorizontalDivider(Modifier.padding(vertical = 6.dp), color = colors.hairline)
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 if (onUndo != null) TextButton(onClick = onUndo) { Text("Undo") }
                 Spacer(Modifier.weight(1f))
                 TextButton(onClick = onOpen) { Text(caption.action ?: "Open") }
+                recovery?.invoke()
                 if (onStop != null) FilledTonalButton(onClick = onStop) {
                     Icon(Icons.Outlined.Stop, "Stop Ambient Assistant", Modifier.size(18.dp))
                     Text("Stop")
