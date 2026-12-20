@@ -101,6 +101,7 @@ fun TimeboxSheet(
     busy: Boolean = false,
     onCancel: () -> Unit = onDismiss,
     dismissAllowed: Boolean = true,
+    compactHeader: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = TimeboxTheme.colors
@@ -128,7 +129,7 @@ fun TimeboxSheet(
                     customActions = listOf(CustomAccessibilityAction("Close") { dismiss(); true })
                 },
         ) {
-            SheetHeader(lane, kicker, title, subtitle, meta, live)
+            SheetHeader(lane, kicker, title, subtitle, meta, live, compactHeader)
             Column(
                 Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())
                     .padding(horizontal = SheetGutter).padding(bottom = 12.dp),
@@ -457,19 +458,29 @@ fun SheetSegmented(options: List<String>, selectedIndex: Int?, onSelect: (Int) -
 }
 
 @Composable
-private fun SheetHeader(lane: Lane, kicker: String, title: String, subtitle: String?, meta: String?, live: Boolean) {
+private fun SheetHeader(lane: Lane, kicker: String, title: String, subtitle: String?, meta: String?, live: Boolean, compact: Boolean) {
     val colors = TimeboxTheme.colors
     Row(
-        Modifier.fillMaxWidth().padding(horizontal = SheetGutter).padding(top = 4.dp, bottom = 16.dp),
+        Modifier.fillMaxWidth().padding(horizontal = SheetGutter).padding(top = 4.dp, bottom = if (compact) 4.dp else 16.dp),
         verticalAlignment = Alignment.Bottom,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Column(Modifier.weight(1f)) {
             SheetKicker(kicker, lane, live = live)
-            Text(title, Modifier.padding(top = 4.dp).semantics { heading() }, style = SheetTitleStyle, color = colors.on)
+            if (compact) {
+                Text(title, Modifier.padding(top = 16.dp), style = SheetTitleStyle.copy(
+                    fontSize = 19.sp, lineHeight = 24.sp, fontWeight = FontWeight.Normal,
+                ), color = colors.onVariant)
+            } else {
+                Text(title, Modifier.padding(top = 4.dp).semantics { heading() }, style = SheetTitleStyle, color = colors.on)
+            }
             subtitle?.let { Text(it, Modifier.padding(top = 4.dp), style = TimeboxTheme.type.bodySmall, color = colors.onVariant) }
         }
-        meta?.let { Text(it, Modifier.padding(bottom = 5.dp), style = TimeboxTheme.type.label.merge(Tabular), color = colors.onVariant, maxLines = 1) }
+        meta?.let {
+            val style = if (compact) TimeboxTheme.type.bodySmall else TimeboxTheme.type.label
+            Text(it, Modifier.padding(bottom = if (compact) 2.dp else 5.dp),
+                style = style.merge(Tabular), color = colors.onVariant, maxLines = 1)
+        }
     }
 }
 

@@ -5,6 +5,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onAllNodesWithText
@@ -18,6 +19,7 @@ import com.timebox.android.data.Lane
 import com.timebox.android.data.LinkedTask
 import com.timebox.android.data.TaskStatus
 import com.timebox.android.data.TimeBlock
+import com.timebox.android.data.remote.GoogleBlockDto
 import com.timebox.android.ui.theme.TimeboxTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -101,6 +103,37 @@ class BlockSheetTest {
             endMinute = 19 * 60,
             name = "Outline session",
         )
+        showSavedBlock(date, block)
+    }
+
+    @Test
+    fun futureGoogleEventShowsTitleAndSourceWithoutDisabledTimeFieldsOrZeroLengthActual() {
+        val date = LocalDate.now().plusDays(2)
+        showSavedBlock(date, TimeBlock(
+            id = 8, lane = Lane.Planned, taskTypeId = 3, taskTypeName = "Design",
+            taskId = null, task = null, note = "Bring sketches", plannedBlockId = null,
+            startMinute = 750, endMinute = 900, name = "Studio session",
+            googleCalendar = GoogleBlockDto("fixture", url = "https://example.invalid/event"),
+        ))
+
+        val range = compose.onNodeWithText("12:30 – 15:00").fetchSemanticsNode()
+        val title = compose.onNodeWithText("Studio session").fetchSemanticsNode()
+        val source = compose.onNodeWithContentDescription("Open source event").fetchSemanticsNode()
+        assertTrue(range.boundsInRoot.top < title.boundsInRoot.top)
+        assertTrue(title.boundsInRoot.top < source.boundsInRoot.top)
+        compose.onNodeWithContentDescription("Start time").assertDoesNotExist()
+        compose.onNodeWithContentDescription("End time").assertDoesNotExist()
+        compose.onNodeWithTag("block-name-input").assertDoesNotExist()
+        compose.onNodeWithText("12:30 – 12:30").assertDoesNotExist()
+        val status = compose.onNodeWithText("Record Actual time after the event starts.").fetchSemanticsNode()
+        val local = compose.onNodeWithText("ONLY IN TIMEBOX").fetchSemanticsNode()
+        assertTrue(source.boundsInRoot.top < status.boundsInRoot.top)
+        assertTrue(status.boundsInRoot.top < local.boundsInRoot.top)
+        compose.onNodeWithText("Task Type").assertExists()
+        compose.onNodeWithText("Bring sketches").assertExists()
+    }
+
+    private fun showSavedBlock(date: LocalDate, block: TimeBlock) {
         compose.setContent {
             var state by remember {
                 mutableStateOf(
