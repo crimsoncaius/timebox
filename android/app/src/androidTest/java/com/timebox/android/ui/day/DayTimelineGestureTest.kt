@@ -532,6 +532,31 @@ class DayTimelineGestureTest {
     }
 
     @Test
+    fun leftSwipePreviewsTomorrowAtTheSameHeightBeforeCommitting() {
+        val date = LocalDate.of(2026, 8, 20)
+        val state = stateWithBlock(date)
+        val today = requireNotNull(state.day)
+        val tomorrow = today.copy(date = date.plusDays(1), blocks = listOf(today.blocks.single().copy(id = 8)))
+        val pages = state.pages + (tomorrow.date to DayPageState(day = tomorrow, loading = false, materialized = true))
+        val navigated = mutableListOf<LocalDate>()
+        setDayContent(state.copy(pages = pages), RecordingHaptics(), navigated::add)
+        val before = compose.onNodeWithTag("day-block-7").fetchSemanticsNode().boundsInRoot
+        val column = compose.onNodeWithTag("day-column")
+        column.performTouchInput {
+            down(Offset(width * .9f, center.y))
+            moveTo(Offset(width * .15f, center.y))
+        }
+        val incoming = compose.onNodeWithTag("day-block-8").assertIsDisplayed()
+        val preview = incoming.fetchSemanticsNode().boundsInRoot
+        check(preview.left > before.left && kotlin.math.abs(preview.top - before.top) < 2f)
+        compose.runOnIdle { check(navigated.isEmpty()) }
+        column.performTouchInput { up() }
+        compose.waitForIdle()
+        check(kotlin.math.abs(incoming.fetchSemanticsNode().boundsInRoot.top - before.top) < 2f)
+        compose.runOnIdle { check(navigated == listOf(tomorrow.date)) }
+    }
+
+    @Test
     fun cancelledDaySwipeKeepsCurrentHeaderAndDoesNotNavigate() {
         val thursday = LocalDate.of(2026, 8, 20)
         val navigated = mutableListOf<LocalDate>()

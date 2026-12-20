@@ -53,16 +53,13 @@ internal fun minuteAt(item: ColumnItem, y: Float, gridPx: Float): Float {
 internal fun clockScrollOffset(minute: Float, headerPx: Float, gridPx: Float, anchorY: Int): Int =
     (headerPx + minute * gridPx / DAY_END_MINUTES - anchorY).roundToInt()
 
-/**
- * How far to scroll so the reading line shows the same clock time [delta] dates away.
- * An item that is not laid out is assumed to have the current item's header.
- */
-internal fun sameClockScrollDistance(items: List<ColumnItem>, lineY: Int, gridPx: Float, delta: Int, shift: Int = 0): Float? {
-    val current = itemAtReadingLine(items, lineY) ?: return null
-    val minute = minuteAt(current, lineY.toFloat(), gridPx)
-    val target = items.firstOrNull { it.index == current.index + delta }
-        ?: ColumnItem(current.index + delta, current.top + delta * current.size, current.size)
-    return (target.top + clockScrollOffset(minute + shift, target.size - gridPx, gridPx, lineY)).toFloat()
+/** Both the incoming page and the final list position use this same reading-line anchor. */
+internal fun swipeTarget(items: List<ColumnItem>, lineY: Int, gridPx: Float, delta: Int, shift: Int = 0): ScrollTarget? {
+    val anchor = clockAnchor(items, lineY, gridPx) ?: return null
+    val index = anchor.index + delta
+    if (index !in 0 until DAY_COLUMN_COUNT) return null
+    val header = items.firstOrNull { it.index == index }?.let { it.size - gridPx } ?: anchor.headerPx
+    return ClockAnchor(index, anchor.minute + shift, header).target(gridPx, lineY)
 }
 
 /** The clock time under the reading line, held while a pinch changes the grid's height. */

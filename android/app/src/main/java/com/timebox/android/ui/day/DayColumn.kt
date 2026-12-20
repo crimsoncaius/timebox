@@ -1,11 +1,9 @@
 package com.timebox.android.ui.day
 
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
@@ -67,7 +65,6 @@ import com.timebox.android.ui.components.TransientFeedback
 import com.timebox.android.ui.theme.TimeboxDimens
 import com.timebox.android.ui.theme.TimeboxShapes
 import com.timebox.android.ui.theme.TimeboxTheme
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
@@ -78,8 +75,6 @@ import kotlin.math.roundToInt
 
 /** How far sideways a drag must travel before it counts as changing the day. */
 private val DAY_SWIPE_THRESHOLD = 55.dp
-/** The column follows a sideways drag at this fraction of the finger's travel. */
-private const val DAY_SWIPE_FOLLOW = 0.3f
 private const val DAY_SWIPE_SETTLE_MILLIS = 280
 private val SAVED_BLOCK_DRAG_EDGE_ZONE = 48.dp
 private const val SAVED_BLOCK_DRAG_SCROLL_STEP_PX = 18f
@@ -284,66 +279,91 @@ internal fun DayColumn(
             return swipeClock(dayColumnDate(anchor.index).plusDays(delta), anchor.minute.toInt(), ZoneId.of(zone))
         }
 
+        fun destination(delta: Long) = swipeTarget(
+            list.columnItems(), list.readingLineY(), grid(), delta.toInt(), clockHint(delta)?.shift ?: 0,
+        )
+
         fun settle(dayDelta: Long?) {
             if (settling) return
             settling = true
+            val target = dayDelta?.let { destination(it) }
+            swipeHint = dayDelta?.let { clockHint(it)?.hint }
             scope.launch {
-                val distance = dayDelta?.let {
-                    val target = clockHint(it)
-                    swipeHint = target?.hint
-                    sameClockScrollDistance(list.columnItems(), list.readingLineY(), grid(), it.toInt(), target?.shift ?: 0)
+                try {
+                    val end = if (target == null || dayDelta == null) 0f else -widthPx * dayDelta.toFloat()
+                    animate(swipePx, end, animationSpec = tween(DAY_SWIPE_SETTLE_MILLIS)) { value, _ -> swipePx = value }
+                    // Swap the underlying dates in the same layout pass that removes the preview.
+                    if (target != null) list.requestScrollToItem(target.index, target.offset)
+                } finally {
+                    swipePx = 0f
+                    settling = false
                 }
-                coroutineScope {
-                    launch { animate(swipePx, 0f, animationSpec = tween(DAY_SWIPE_SETTLE_MILLIS)) { value, _ -> swipePx = value } }
-                    if (distance != null) list.animateScrollBy(distance, tween(DAY_SWIPE_SETTLE_MILLIS, easing = FastOutSlowInEasing))
-                }
-                settling = false
             }
         }
 
-        LazyColumn(
-            state = list,
-            modifier = Modifier
-                .fillMaxSize()
-                .onGloballyPositioned { viewportBounds = it.boundsInRoot() }
-                // Outside the list's own scrolling and the block handlers, so Compose's gesture
-                // arbitration keeps their priority.
-                .pointerInput(widthPx) {
-                    detectHorizontalDragGestures(
-                        onDragStart = { if (!settling) swipePx = 0f },
-                        onDragCancel = { settle(null) },
-                        onDragEnd = { settle(committedDayDelta(swipePx, thresholdPx)) },
-                        onHorizontalDrag = { change, amount ->
-                            if (!settling) {
-                                change.consume()
-                                swipePx = (swipePx + amount).coerceIn(-widthPx, widthPx)
-                            }
-                        },
-                    )
-                }
-                .graphicsLayer { translationX = swipePx * DAY_SWIPE_FOLLOW }
-                .dayColumnPinch(list, gridPx),
-        ) {
-            items(DAY_COLUMN_COUNT, key = { it }) { index ->
-                val date = dayColumnDate(index)
-                val interactive = !settling
-                DayColumnItem(
-                    list = list,
-                    date = date,
-                    state = state,
-                    isShown = date == state.date,
-                    onRetry = { onRetry(date) },
-                    onTapSlot = { lane, minute -> if (interactive) onTapSlot(date, lane, minute) },
-                    onSelectBlock = { id -> if (interactive) onSelectBlock(BlockRef(date, id)) },
-                    onBlockDrag = { event -> if (interactive || event !is BlockDragEvent.Start) onBlockDrag(date, event) },
-                    heldBlockId = held?.block?.id,
-                    holdsDrag = held?.ref?.date == date,
-                    onLogGap = onLogGap?.let { log -> { start: Int, end: Int -> if (interactive) log(date, start, end) } },
-                    onPlacementError = { placementFailure = it },
+        val gestures = Modifier
+            .onGloballyPositioned { viewportBounds = it.boundsInRoot() }
+            // Outside the list's own scrolling and the block handlers, so Compose's gesture
+            // arbitration keeps their priority.
+            .pointerInput(widthPx) {
+                detectHorizontalDragGestures(
+                    onDragStart = { if (!settling) swipePx = 0f },
+                    onDragCancel = { settle(null) },
+                    onDragEnd = { settle(committedDayDelta(swipePx, thresholdPx)) },
+                    onHorizontalDrag = { change, amount ->
+                        if (!settling) {
+                            change.consume()
+                            swipePx = (swipePx + amount).coerceIn(-widthPx, widthPx)
+                        }
+                    },
                 )
             }
+            .dayColumnPinch(list, gridPx)
+
+        // Only recompose when the incoming date changes. The layers track every pixel.
+        val delta = remember { derivedStateOf { committedDayDelta(swipePx, 0f) } }.value
+
+        @Composable
+        fun TimelinePage(pageList: LazyListState, preview: Boolean, modifier: Modifier) {
+            LazyColumn(
+                state = pageList,
+                userScrollEnabled = !preview && !settling && delta == null,
+                modifier = modifier.fillMaxSize(),
+            ) {
+                items(DAY_COLUMN_COUNT, key = { it }) { index ->
+                    val date = dayColumnDate(index)
+                    val interactive = !preview && !settling
+                    DayColumnItem(
+                        list = pageList,
+                        date = date,
+                        state = state,
+                        isShown = !preview && date == state.date,
+                        onRetry = { onRetry(date) },
+                        onTapSlot = { lane, minute -> if (interactive) onTapSlot(date, lane, minute) },
+                        onSelectBlock = { id -> if (interactive) onSelectBlock(BlockRef(date, id)) },
+                        onBlockDrag = { event -> if (interactive || event !is BlockDragEvent.Start) onBlockDrag(date, event) },
+                        heldBlockId = held?.block?.id,
+                        holdsDrag = held?.ref?.date == date,
+                        onLogGap = onLogGap?.let { log -> { start: Int, end: Int -> if (interactive) log(date, start, end) } },
+                        onPlacementError = { placementFailure = it },
+                    )
+                }
+            }
         }
-        val hint = if (!settling && swipePx != 0f) clockHint(if (swipePx < 0) 1 else -1)?.hint else swipeHint
+
+        TimelinePage(list, false, gestures.graphicsLayer { translationX = swipePx })
+        if (delta != null) {
+            val target = destination(delta)
+            if (target != null) {
+                val preview = remember(target) {
+                    LazyListState().apply { requestScrollToItem(target.index, target.offset) }
+                }
+                TimelinePage(preview, true, Modifier.graphicsLayer {
+                    translationX = swipePx + widthPx * delta.toFloat()
+                })
+            }
+        }
+        val hint = if (!settling && delta != null) clockHint(delta)?.hint else swipeHint
         hint?.let { TransientFeedback(it, Modifier.align(Alignment.BottomCenter).padding(8.dp)) }
         held?.let { hold ->
             val carried = drag ?: return@let
