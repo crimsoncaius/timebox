@@ -105,8 +105,8 @@ if _settings.local_chatgpt:
 
     from app.api.routes import chatgpt
 
-    if _settings.openai_api_key or _settings.openrouter_api_key or _settings.subq_api_key:
-        raise RuntimeError("Unset OPENAI_API_KEY, OPENROUTER_API_KEY and SUBQ_API_KEY for LOCAL_CHATGPT")
+    if _settings.openai_api_key or _settings.openrouter_api_key:
+        raise RuntimeError("Unset OPENAI_API_KEY and OPENROUTER_API_KEY for LOCAL_CHATGPT")
     local_hosts = {"127.0.0.1", "localhost", "::1"}
 
     # Android emulator maps this host alias to the computer’s loopback interface.

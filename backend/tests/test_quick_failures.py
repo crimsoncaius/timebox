@@ -85,7 +85,7 @@ def test_retry_preserves_original_reference_and_rejects_expired_command(client, 
     async def workflow(state, message, now):
         observed.append(now)
         return quick_tracking.language.Decision(action=None), {}, {"choice": "no_change"}
-    monkeypatch.setattr(quick_tracking.language, "interpret_workflow", workflow)
+    monkeypatch.setattr(quick_tracking.language, "interpret_specialist", workflow)
     body = {"request_id": str(uuid4()), "message": "Started ten minutes ago", "source": "app", "reference_at": original.isoformat()}
     response = client.post("/assistant/quick-tracking", json=body)
     assert response.status_code == 200

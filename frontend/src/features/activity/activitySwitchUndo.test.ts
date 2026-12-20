@@ -16,7 +16,7 @@ async function quickFixture(result: Record<string, unknown>, beforeReply?: () =>
     if (path.endsWith('/activity')) return Response.json(initial)
     const body = JSON.parse(String(init?.body))
     if (path.endsWith('/quick-tracking')) {
-      expect(body).toMatchObject({ source: 'app', current: { task_type_id: 1, name: 'B' } })
+      expect(body).toMatchObject({ source: 'app', ambient_v1: true, current: { task_type_id: 1, name: 'B' } })
       await beforeReply?.()
       return Response.json({ request_id: body.request_id, action: 'track', task_type_id: 1, task_id: null,
         block_name: 'B', received_at: body.reference_at, effective_at: '2026-09-10T12:00:00Z', timezone: 'UTC', ...result })
@@ -172,4 +172,16 @@ it('checks a correction against the latest local journal before saving', async (
   })).toBe(false)
   expect(second.state.error).toContain('reviewed activity or Planned Block changed')
   expect(second.state.snapshot?.records.find(row => row.id === a.id)?.name).toBe('Changed in another tab')
+})
+
+it.each([
+  [{ assistant: true }, 'Use Assistant for this request. No activity was recorded.'],
+  [{ clarification: true, message: 'Which activity?' }, 'Which activity?'],
+  [{ message: 'No tracking change requested.' }, 'No tracking change requested.'],
+] as const)('keeps non-tracking Ambient results out of the journal (%j)', async (result, feedback) => {
+  const { repository, commands, offers } = await quickFixture({ action: null, ...result })
+  expect(await repository.quickTrack('What am I tracking?')).toBe(feedback)
+  expect(commands).toEqual([])
+  expect(offers).toEqual([])
+  expect(repository.state.snapshot?.records).toEqual(initial.records)
 })

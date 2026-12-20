@@ -19,13 +19,13 @@ The account build can run Assistant and Quick Tracking with the phone’s own Ch
 2. Choose a model on this phone. Sign-in and the model choice are separate for each Timebox account and installation. Encrypted credentials live in the app's no-backup storage protected by Android Keystore. Signing out of Timebox closes access to that account's local storage. To remove the connection use **Disconnect and use Timebox AI** before signing out. Review the grant in ChatGPT if revocation fails.
 3. Ask Assistant to read a saved Task. Check a typed Quick Tracking entry, then confirm it and verify the activity appears once. A plan error interrupts the request. Disconnecting explicitly restores the server’s ordinary AI provider for future requests.
 
-Timebox still processes and saves conversations, planner data and change history. Each user request opens one authenticated socket. The server prepares prompts, permissions and tools, and Android sends the necessary context directly to OpenAI using the selected model. Only text and tool calls return over the socket. The server checks tool arguments and owns planner reads, confirmations, writes and undo. The Android connection does not pay for transcription or unrelated server features.
+Timebox still processes and saves conversations, planner data and change history. Each user request opens one authenticated socket. The server prepares prompts, permissions and tools, and Android sends the necessary context directly to OpenAI using the selected model. Only text and tool calls return over the socket. The server checks tool arguments and owns planner reads, confirmations, writes and undo. When the server has `SUBQ_API_KEY`, Ambient and Quick Tracking routing still use SubQ. Routing sends the request and relevant screen context to SubQ and is billed to the server key. Chat and summaries use the phone plan. The configured presentation policy and transient retry limits still apply. Plan errors never switch the turn to a server chat key. The Android connection does not pay for transcription or unrelated server features.
 
 Use the [local ChatGPT plan protocol](https://developers.openai.com/siwc/token-sharing-open-source) for personal use. Confirm eligibility with OpenAI before distributing a paid or hosted integration.
 
 ## Use a ChatGPT plan locally
 
-For a personal installation on one computer, run the [local web and API servers](../README.md#run-locally) on loopback with one API worker. Set `LOCAL_CHATGPT=true` in `backend/.env` and clear `OPENAI_API_KEY`, `OPENROUTER_API_KEY` and `SUBQ_API_KEY` before starting. Keep both servers private. Do not expose them through a tunnel or remote proxy. The account server rejects this mode.
+For a personal installation on one computer, run the [local web and API servers](../README.md#run-locally) on loopback with one API worker. Set `LOCAL_CHATGPT=true` in `backend/.env` and clear `OPENAI_API_KEY` and `OPENROUTER_API_KEY` before starting. Set `SUBQ_API_KEY` to enable separately billed SubQ routing and Task Type recommendations, or leave it unset to avoid SubQ calls. Keep both servers private. Do not expose them through a tunnel or remote proxy. The account server rejects this mode.
 
 1. Open **Settings → Connection → Continue with ChatGPT** on the same computer. Allow the sign-in tab and approve plan usage. Timebox listens temporarily on a random loopback port.
 2. Return to Settings and choose a model. The first model in the account's visible catalog is selected initially. **Manage usage** opens ChatGPT's usage settings.
@@ -344,16 +344,12 @@ single effective time can reach back to Today. The success feedback offers
 Undo while the affected activity revision still matches. See
 [ADR 0030](adr/0030-quick-tracking-uses-the-journal-for-history-and-undo.md).
 
-Configure Quick Tracking independently with `QUICK_TRACKING_DECISION_MODEL`
-(default `liquid/d1-ultra`), `QUICK_TRACKING_EXTRACTION_MODEL` and
-`QUICK_TRACKING_FALLBACK_MODEL` (both default to `z-ai/glm-5.3-flash`).
-Large Task Type catalogs are ranked by Task Type Path matches and recent use,
-with space reserved for `unspecified` and the Current Activity's Task Type.
-Transient OpenRouter errors get one retry per call. If the decision endpoint
-fails or returns unusable output, structured Chat Completions can supply the
-decision. With Phoenix configured, interpretation and its OpenRouter calls
-share a trace with payloads and available token counts through the Assistant's
-credential-redacting exporter.
+Quick Tracking uses the same chat provider and retry policy as Assistant.
+The Tracking Agent returns one structured decision for the activity and timing.
+When configured, SubQ checks the destination concurrently. A redirect discards
+the tracking result. Web keeps the command bar open for clarifications and
+directs broader requests to Assistant without recording an activity. See
+[Quick Tracking](quick-tracking.md) for the journal and recovery checks.
 
 ## Web Conversation and Review
 

@@ -6,6 +6,12 @@ immediately. An earlier start can replace recorded time. A range with an end
 must fit in a gap. Interpretation requires a connection. Once interpreted,
 the activity journal keeps pending changes on this device until they sync.
 
+Web and Android send `ambient_v1`. The same Tracking Agent interprets older
+requests too. This flag controls whether a handoff can include a destination.
+Web keeps the submitted text available for clarification. If the request
+belongs in Assistant, the command bar tells you where to continue and leaves
+the activity journal unchanged.
+
 Use **Undo** while the confirmation is visible. If another edit changed the
 affected time, inspect it in **Day**. Undo preserves the original receipt in
 **Assistant → Review**.
@@ -90,16 +96,17 @@ guardrail, not a guarantee: a second reading may be unavailable or both can be
 wrong. The Assistant composer still lets you edit the preferred transcript.
 See the [recording sheet and offline benchmark](experiments/voice-benchmark.md).
 
-For legacy clients that support Assistant routing, standalone “Open Battle Plan” and
-“Open Chronicle” go straight to Conversation without a tracking model call.
-This hands off the request; it does not directly open the named screen.
+Older clients that request Assistant handoffs receive the original
+`assistant` flag without a page destination. Replaying a stored request
+returns the saved interpretation without running the model again.
+
 For a command like “Track writing blog named Weekly Wrap”, Quick Tracking
 accepts “blog” as “block” only immediately after the selected activity name
 in an explicit tracking command. It keeps the original transcript for review.
 A simple “since 11:40 PM” later than the request's local time is rejected as
 future rather than being moved to yesterday. For simple commands like
 “I’ve been reading since 3:30 PM” or “Start tracking writing at 2:05 PM”,
-if the selected activity matches and the timing step requests extraction,
+if the selected activity matches,
 Timebox reads the AM/PM clock directly and validates it in the Reporting
 Time Zone. When the interpreter identifies a relative time and the command
 has one clear numeric duration such as

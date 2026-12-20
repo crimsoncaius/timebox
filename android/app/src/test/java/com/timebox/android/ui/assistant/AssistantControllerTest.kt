@@ -333,6 +333,25 @@ class AssistantControllerTest {
             controller.state.value.exchanges.map { it.question to it.voice })
     }
 
+    @Test fun `Settings dock opens Habits without a Conversation handoff`() = runTest {
+        val api = Fake()
+        val controller = AssistantController(backgroundScope, ambient = true) { api }
+        val settings = AssistantScreenContext(AssistantPage.settings)
+        controller.send("Can you take me to the habits page?", screen = settings)
+        runCurrent()
+        api.emit("started")
+        api.emitData("navigation") { put("page", "habits") }
+        api.emit("completed")
+        api.emit("eof")
+        runCurrent()
+
+        val exchange = controller.state.value.exchanges.single()
+        assertEquals(settings, api.ambientScreen)
+        assertEquals(com.timebox.android.ui.AppRoutes.Habits, exchange.navigation?.page?.route)
+        assertEquals(null, exchange.internalConversationId)
+        assertEquals("Complete", exchange.status)
+    }
+
     @Test fun `ambient navigation is visible before a silent response completes`() = runTest {
         val api = Fake()
         val controller = AssistantController(backgroundScope, ambient = true) { api }

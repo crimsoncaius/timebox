@@ -14,10 +14,9 @@ class DeviceInference:
         self.socket = socket
         self.model = model
         self.lock = asyncio.Lock()
-        # Never send part of this turn to a server-billed model, including summary or routing.
+        # Replace only the chat provider. Keep routing, policy and retries shared.
         self.settings = get_settings().model_copy(update=dict(
-            local_chatgpt=True, openai_api_key=None, openrouter_api_key=None, subq_api_key=None,
-            assistant_policy_path=None, assistant_model_retries=0,
+            local_chatgpt=True, openai_api_key=None, openrouter_api_key=None,
         ))
 
     async def events(self, payload):

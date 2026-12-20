@@ -92,7 +92,7 @@ def test_interpretation_scores_time_and_unsafe_actions(tmp_path, monkeypatch, ca
             "effective_at": "2026-12-12T05:00:00+00:00", "effective_end": "2026-12-12T06:00:00+00:00",
         }
 
-    monkeypatch.setattr(quick_tracking_interpretation, "interpret_workflow", simulate)
+    monkeypatch.setattr(quick_tracking_interpretation, "interpret_specialist", simulate)
     monkeypatch.setattr(sys, "argv", ["voice_benchmark", str(tmp_path), "--interpret"])
     (tmp_path / "07.txt").write_text("stop")
     (tmp_path / "29.txt").write_text("reading")
@@ -147,7 +147,7 @@ def test_replay_reuses_exact_text_but_scores_each_case(tmp_path, monkeypatch, ca
         calls.append(text)
         return quick_tracking_interpretation.Decision(action="stop"), {"cost_usd": 0.01}, {"effective_at": now.isoformat()}
 
-    monkeypatch.setattr(quick_tracking_interpretation, "interpret_workflow", simulate)
+    monkeypatch.setattr(quick_tracking_interpretation, "interpret_specialist", simulate)
     args = ["voice_benchmark", str(source), "--overrides", str(overrides)]
     monkeypatch.setattr(sys, "argv", args)
     asyncio.run(benchmark.main())

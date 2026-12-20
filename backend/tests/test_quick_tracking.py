@@ -1,9 +1,7 @@
 import asyncio
 import datetime as dt
-import json
 from uuid import uuid4
 
-import httpx
 import pytest
 from fastapi import HTTPException
 from opentelemetry.sdk.trace import TracerProvider
@@ -18,9 +16,10 @@ from app.models.assistant import AssistantTrackingReview
 from app.models.battle_plan import Task
 from app.models.task_type import TaskType
 from app.schemas.activity import ActivityCommand
-from app.services import activity_service, assistant_reviews
+from app.services import activity_service, assistant_agent, assistant_reviews
 from app.services import quick_tracking as quick
-from app.services import quick_tracking_provider as provider
+from tests.test_assistant_domain import tool_call
+from tests.test_assistant_tracking import scripted
 
 
 def interpreted(monkeypatch, action="track", minutes=10, task_type="Work", request_id=None,
@@ -30,7 +29,7 @@ def interpreted(monkeypatch, action="track", minutes=10, task_type="Work", reque
         return quick.language.Decision(action=action, task_type=task_type if action == "track" else None), {}, {
             "timing": "extract", "effective_at": start.isoformat(),
             "effective_end": (start + duration).isoformat() if duration else None}
-    monkeypatch.setattr(quick.language, "interpret_workflow", workflow)
+    monkeypatch.setattr(quick.language, "interpret_specialist", workflow)
     with Session(get_engine()) as db:
         if not db.scalar(select(TaskType)):
             db.add_all([TaskType(name="Work"), TaskType(name="Meals")]); db.commit()
@@ -69,9 +68,9 @@ def test_interpretation_does_not_mutate_and_retry_returns_same_time(monkeypatch)
 def test_voice_route_negotiates_and_replays_without_a_tracking_receipt(client, monkeypatch):
     async def route(state, message, now):
         assert state["allow_assistant"]
-        return quick.language.Decision(action=None), {}, {"choice": "assistant"}
+        return quick.language.Decision(action=None), {}, {"choice": "internal"}
 
-    monkeypatch.setattr(quick.language, "interpret_workflow", route)
+    monkeypatch.setattr(quick.language, "interpret_specialist", route)
     request = {"request_id": str(uuid4()), "message": "What is on my plan tomorrow?", "source": "assistant"}
     headers = {"X-Timebox-Voice-Assistant": "true"}
     response = client.post("/assistant/quick-tracking", json=request, headers=headers)
@@ -85,13 +84,17 @@ def test_voice_route_negotiates_and_replays_without_a_tracking_receipt(client, m
 
 
 @pytest.mark.parametrize("message", ["Open Tasks.", "Open Battle Plan.", "open battle plan", "Open Chronicle!"])
-def test_navigation_routes_to_assistant_without_model_or_tracking(client, message):
+def test_navigation_routes_to_assistant_without_model_or_tracking(client, monkeypatch, message):
+    async def unexpected(*args):
+        pytest.fail("Explicit navigation started tracking interpretation")
+
+    monkeypatch.setattr(quick.language, "interpret_specialist", unexpected)
     response = client.post("/assistant/quick-tracking", headers={"X-Timebox-Voice-Assistant": "true"},
                            json={"request_id": str(uuid4()), "source": "tile", "message": message})
     assert response.status_code == 200
     result = response.json()
     assert result["assistant"] and result["action"] is None and result["effective_at"] is None
-    assert result["usage"]["model_calls"] == 0 and result["usage"]["cost_usd"] == 0
+    assert "destination" not in result
 
 
 @pytest.mark.parametrize("message,expected", [
@@ -245,37 +248,17 @@ def test_retry_window_uses_setting_and_keeps_reporting_day_boundary(monkeypatch)
     assert interpreted(monkeypatch)["retry_window_seconds"] == 86400
 
 
-def test_quick_provider_spans_share_interpretation_trace(monkeypatch):
+def test_quick_interpretation_trace_records_specialist_result(monkeypatch):
     exporter = InMemorySpanExporter()
     tracer = TracerProvider()
     tracer.add_span_processor(SimpleSpanProcessor(exporter))
     monkeypatch.setattr(quick, "tracer", tracer.get_tracer(quick.__name__))
-    monkeypatch.setattr(provider, "tracer", tracer.get_tracer(provider.__name__))
-    monkeypatch.setattr(quick.get_settings(), "openrouter_api_key", "test-key")
-    monkeypatch.setattr(quick.get_settings(), "quick_tracking_extraction_model", "example/extraction")
-    with Session(get_engine()) as db:
-        db.add(TaskType(name="Work"))
-        db.commit()
 
-    def handle(request):
-        payload = json.loads(request.content)
-        usage = {"prompt_tokens": 5, "completion_tokens": 1}
-        if str(request.url) == provider.CHAT:
-            assert payload["model"] == "example/extraction"
-            return httpx.Response(200, json={"usage": usage, "choices": [{"message": {"content": json.dumps({
-                "kind": "relative", "seconds_ago": 0, "local_datetime": None, "local_end_datetime": None,
-            })}}]})
-        name, = payload["questions"]
-        choice = "track_0" if name == "outcome" else "extract"
-        return httpx.Response(200, json={"usage": usage, "answers": {name: {
-            "type": "choice", "choice": choice, "confidence": 0.9}}})
-
-    client = httpx.AsyncClient
-    monkeypatch.setattr(provider.httpx, "AsyncClient", lambda **kwargs: client(transport=httpx.MockTransport(handle), **kwargs))
-    asyncio.run(quick.interpret(quick.QuickRequest(request_id=uuid4(), message="Work from now", source="tile")))
-    spans = exporter.get_finished_spans()
-    root, = (span for span in spans if span.name == "quick_tracking.interpret")
-    calls = [span for span in spans if span.name == "quick_tracking.openrouter"]
-    assert len(calls) == 3
-    assert all(span.parent == root.context and span.attributes["llm.token_count.prompt"] == 5 for span in calls)
-    assert all("test-key" not in str(span.attributes) for span in spans)
+    model = scripted(tool_call("TrackingDecision", {
+        "outcome": "stop", "task_type": None, "question": None, "effective_time": None,
+    }))
+    monkeypatch.setattr(assistant_agent, "create_models", lambda: [model])
+    result = asyncio.run(quick.interpret(quick.QuickRequest(request_id=uuid4(), message="Stop", source="app")))
+    root, = (span for span in exporter.get_finished_spans() if span.name == "quick_tracking.interpret")
+    assert root.attributes["output.value"] == result["action"] == "stop"
+    assert result["usage"]["model_calls"] == 1

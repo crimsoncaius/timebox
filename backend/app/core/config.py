@@ -37,9 +37,6 @@ class Settings(BaseSettings):
     subq_api_key: str | None = Field(default=None, repr=False)
     openai_assistant_model: str = "gpt-6.1-terra"
     openrouter_api_key: str | None = None
-    quick_tracking_decision_model: str = "liquid/d1-ultra"
-    quick_tracking_extraction_model: str = "z-ai/glm-5.3-flash"
-    quick_tracking_fallback_model: str = "z-ai/glm-5.3-flash"
     quick_tracking_retry_window_minutes: int = Field(default=15, ge=1, le=1440)
     # Kept for historical provider comparisons in scripts.assistant_decisions only.
     jev_api_key: str | None = Field(default=None, repr=False)

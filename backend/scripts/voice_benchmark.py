@@ -60,16 +60,16 @@ def transcribe_openrouter(client, audio, hints, model):
 
 
 async def interpret(text):
-    from app.services.quick_tracking_interpretation import interpret_workflow
+    from app.services.quick_tracking_interpretation import interpret_specialist
 
     if not text.strip():
         return {"actual": "No speech"}, {}
     state = {"timezone": "Asia/Singapore", "allow_assistant": True, "task_types": TYPES,
              "blocks": [{"task_type": "Programming", "block_name": None, "end": None}]}
-    decision, usage, validation = await interpret_workflow(state, text, NOW)
+    decision, usage, validation = await interpret_specialist(state, text, NOW)
     result = {"choice": validation.get("choice"), "rejection": validation.get("rejection")}
     if not decision.action:
-        result["actual"] = {"assistant": "Assistant", "unable": "Unable"}.get(result["choice"], "No change")
+        result["actual"] = {"internal": "Assistant", "clarify": "Unable"}.get(result["choice"], "No change")
         return result, usage
     times = [dt.datetime.fromisoformat(validation[key]).astimezone(NOW.tzinfo)
              for key in ("effective_at", "effective_end") if validation.get(key)]

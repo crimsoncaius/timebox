@@ -3,6 +3,7 @@ import type { ActivitySnapshot } from './activityRepository'
 
 export interface QuickInterpretation {
   request_id: string
+  assistant?: boolean
   action: 'track' | 'stop' | null
   message: string
   task_type_id: number | null

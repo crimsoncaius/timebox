@@ -57,7 +57,8 @@ def test_redirect_replays_one_result_even_when_the_tracking_attempt_finishes_aft
         assert db.scalar(select(func.count()).select_from(AssistantTrackingReview)) == 0
 
 
-def test_full_tracking_agent_uses_the_existing_journal_and_receipt(client, monkeypatch):
+@pytest.mark.parametrize("flags", [{}, {"ambient_v1": True}])
+def test_full_tracking_agent_uses_the_existing_journal_and_receipt(client, monkeypatch, flags):
     model_calls = 0
 
     class Model:
@@ -75,7 +76,10 @@ def test_full_tracking_agent_uses_the_existing_journal_and_receipt(client, monke
             },
         }])
 
-    async def route(*args):
+    routes = []
+
+    async def route(message):
+        routes.append(message)
         return "continue"
 
     monkeypatch.setattr(services, "assistant_ambient", SimpleNamespace(decide_quick=route), raising=False)
@@ -86,7 +90,7 @@ def test_full_tracking_agent_uses_the_existing_journal_and_receipt(client, monke
         db.commit()
 
     reference = dt.datetime.now(dt.UTC).isoformat()
-    body = {"request_id": str(uuid4()), "message": "Start tracking reading", "source": "tile", "ambient_v1": True,
+    body = {"request_id": str(uuid4()), "message": "Start tracking reading", "source": "app", **flags,
             "reference_at": reference}
     response = client.post("/assistant/quick-tracking", json=body)
     assert response.status_code == 200, response.text
@@ -97,6 +101,7 @@ def test_full_tracking_agent_uses_the_existing_journal_and_receipt(client, monke
     assert client.post("/assistant/quick-tracking", json=body).json() == result
     after, _ = execute(result, "start", 1)
     assert after.current.task_type.name == "Reading"
+    assert routes == [body["message"]]
     assert model_calls == 1
     with Session(get_engine()) as db:
         assert db.scalar(select(func.count()).select_from(ActivityOperation)) == 1

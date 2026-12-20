@@ -74,9 +74,10 @@ def exercise_assistants(admin, runtime, owner, other):
             patch.object(settings, "supabase_publishable_key", "test"),
             patch.object(settings, "api_key", None),
             patch.object(settings, "openrouter_api_key", "test"),
+            patch.object(settings, "subq_api_key", None),
             patch.object(settings, "openai_api_key", None),
             patch.object(assistant, "agent_events", reply),
-            patch.object(quick_tracking.language, "interpret_workflow", workflow),
+            patch.object(quick_tracking.language, "interpret_specialist", workflow),
             TestClient(create_app(review=True)) as client,
         ):
             assert client.get("/assistant/current").status_code == 401

@@ -16,6 +16,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.routes import assistant
+from app.core.config import get_settings
 from app.models.activity import ActivityOperation, ActivityState
 from app.models.battle_plan import Project, Task, TaskStatus
 from app.models.day import Day
@@ -197,19 +198,17 @@ def quick(client, text, source, now, scripted=None):
     if current:
         body["current"] = {k: current[k] for k in ("task_type_id", "name")}
     with ExitStack() as stack:
+        # Keep baseline runs isolated from any configured routing provider.
+        stack.enter_context(patch.object(get_settings(), "subq_api_key", None))
         if scripted:
 
-            async def choose(payload, name):
-                if name == "timing":
-                    return ("extract" if scripted == "MC1" else "now"), {}, {}
+            async def interpret(state, message, reference):
                 if scripted in {"AT1", "XD1", "MC1"}:
-                    criteria = payload["questions"][name]["criteria"]
-                    return next(k for k, v in criteria.items() if v == "Track: Reading"), {}, {}
-                return "assistant", {}, {}
+                    at = reference - dt.timedelta(minutes=20 if scripted == "MC1" else 0)
+                    return language.Decision(action="track", task_type="Reading"), {}, {"effective_at": at.isoformat()}
+                return language.Decision(action=None), {}, {"choice": "internal"}
 
-            stack.enter_context(patch.object(language, "choose", choose))
-            timing = language.ExtractedTime(kind="relative", seconds_ago=1200, local_datetime=None)
-            stack.enter_context(patch.object(language, "extract_time", return_value=(timing, {}, {})))
+            stack.enter_context(patch.object(language, "interpret_specialist", interpret))
         result = (
             client.post("/assistant/quick-tracking", json=body, headers={"X-Timebox-Voice-Assistant": "true"})
             .raise_for_status()

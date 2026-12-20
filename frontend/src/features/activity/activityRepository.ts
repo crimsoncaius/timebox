@@ -467,10 +467,12 @@ export class ActivityRepository {
     const current = observed.current
     const requestId = crypto.randomUUID()
     const result = await fetchJson<QuickInterpretation>('/assistant/quick-tracking', { method: 'POST', body: JSON.stringify({
-      request_id: requestId, source: 'app', message, reference_at: new Date(this.now()).toISOString(),
+      request_id: requestId, source: 'app', ambient_v1: true, message, reference_at: new Date(this.now()).toISOString(),
       current: current && { task_type_id: current.task_type_id, name: current.name },
     }) })
     if (result.request_id !== requestId) throw new Error('Unexpected tracking response. Try again.')
+    if (result.assistant) return 'Use Assistant for this request. No activity was recorded.'
+    if (result.action === null) return result.message || 'Describe one activity to track.'
     const change = await this.exclusive(async () => {
       if (this.storageError) throw new Error(this.storageError)
       this.journal = this.readJournal()

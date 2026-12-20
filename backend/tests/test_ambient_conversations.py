@@ -101,6 +101,7 @@ def test_explicit_quick_navigation_consumes_one_verified_redirect_without_a_mode
 
 
 @pytest.mark.parametrize('message,page', [('Open Habits', 'habits'), ('Open Settings', 'settings'),
+    ('Can you take me to the habits page?', 'habits'),
     ('take me to habits page', 'habits'), ('bring to habits page', 'habits'),
     ('Bring me to the Habits page.', 'habits'),
     ('Open Tasks', 'battle_plan'), ('Open Battle Plan', 'battle_plan'), ('Show me Time Goals', 'goals'), ('Show me tomorrow', 'day'),
@@ -117,7 +118,8 @@ def test_explicit_navigation_has_no_second_answer(client, monkeypatch, message, 
 
     monkeypatch.setattr(assistant.get_settings(), "subq_api_key", "fake")
     monkeypatch.setattr(assistant_ambient, "decision", decision)
-    events = decode(submit(client, ambient(client), message))
+    screen = {'page': 'settings'} if page == 'habits' else DAY
+    events = decode(submit(client, ambient(client), message, screen=screen))
     assert [kind for kind, data in events] == ['started', 'navigation', 'completed']
     assert events[1][1]['page'] == page
     assert not client.get(PATH).json()['items']
