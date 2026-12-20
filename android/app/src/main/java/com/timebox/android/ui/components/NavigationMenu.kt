@@ -25,14 +25,26 @@ internal fun NavigationMenu(
     route: String, name: String, layout: NavigationLayout, onClose: () -> Unit, onSelect: (String) -> Unit,
     onEdit: () -> Unit, reducedMotion: Boolean, assistant: (@Composable () -> Unit)?,
 ) {
-    BackHandler(onBack = onClose)
+    var closing by remember { mutableStateOf(false) }
+    val dismissMenu = { if (reducedMotion) onClose() else closing = true }
+    BackHandler(onBack = dismissMenu)
     val colors = TimeboxTheme.colors
     val shape = RoundedCornerShape(30.dp)
     val progress = remember { Animatable(if (reducedMotion) 1f else 0f) }
-    LaunchedEffect(Unit) { progress.animateTo(1f, tween(190)) }
+    LaunchedEffect(closing) {
+        if (closing) {
+            progress.animateTo(0f, tween(120))
+            onClose()
+        } else {
+            progress.animateTo(1f, tween(190))
+        }
+    }
     Box(Modifier.fillMaxSize()) {
-        Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = .17f))
-            .clickable(onClick = onClose).semantics { contentDescription = "Close navigation" })
+        Box(Modifier.matchParentSize()
+            .graphicsLayer { alpha = progress.value }
+            .background(Color.Black.copy(alpha = .17f))
+            .clickable(interactionSource = null, indication = null, onClick = dismissMenu)
+            .semantics { contentDescription = "Close navigation" })
         Row(Modifier.align(Alignment.BottomCenter).statusBarsPadding().navigationBarsPadding()
             .padding(start = 12.dp, end = 12.dp, bottom = 8.dp, top = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.Bottom) {
@@ -42,7 +54,7 @@ internal fun NavigationMenu(
                 scaleX = .96f + .04f * progress.value
                 alpha = progress.value
             }.shadow(12.dp, shape).clip(shape).navigationGlass().border(1.dp, colors.hairline, shape)
-                .semantics { dismiss { onClose(); true } }) {
+                .semantics { dismiss { dismissMenu(); true } }) {
                 NavigationDirectory(route, onSelect, onEdit, layout, name)
             }
             assistant?.invoke()
