@@ -1,6 +1,6 @@
 import asyncio
 import datetime as dt
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi import HTTPException
@@ -209,6 +209,45 @@ def undo(command, sequence):
             calibration={"server_at": now, "offset_ms": 0}, base_cursor=snapshot.cursor,
             kind="undo_switch", undo_operation_id=command.operation_id,
             effective={"mode": "instant", "at": now}), "UTC")
+
+
+def test_earlier_quick_start_extends_the_same_block_and_undo_restores_it(monkeypatch):
+    before, _ = execute(interpreted(monkeypatch, minutes=1), "start", 1)
+    result = interpreted(monkeypatch, minutes=20, message="Actually, I started twenty minutes ago.")
+    after, command = execute(result, "edit", 2, before.provenance[before.current.id])
+    assert after.current.id == before.current.id
+    assert after.provenance == before.provenance
+    assert quick.instant(after.current.start_at) == quick.instant(result["effective_at"])
+    reviews = assistant_reviews.listing()["items"]
+    assert len(reviews) == 2
+    assert all(row["record"]["id"] == before.current.id for row in reviews)
+    correction = next(row for row in reviews if row["run_id"] == result["request_id"])
+    assert correction["receipt"]["action"] == "correct_start"
+    assert undo(command, 3).records == before.records
+
+
+def test_concurrent_quick_correction_cannot_split_the_same_running_block(monkeypatch):
+    before, _ = execute(interpreted(monkeypatch, minutes=1), "start", 1)
+    source = before.provenance[before.current.id]
+    first, command = execute(interpreted(monkeypatch, minutes=20), "edit", 2, source)
+    stale = interpreted(monkeypatch, minutes=10)
+    now = dt.datetime.now(dt.UTC)
+    request_id = UUID(stale["request_id"])
+    competing = command.model_copy(update={
+        "device_id": "other", "operation_id": request_id, "quick_tracking_id": request_id, "action_at": now,
+        "effective": command.effective.model_copy(update={"at": quick.instant(stale["effective_at"])}),
+    })
+    with Session(get_engine()) as db:
+        after = activity_service.execute(db, competing, "UTC")
+    assert after.acknowledgement.outcome == "superseded"
+    assert after.records == first.records
+
+
+def test_earlier_quick_switch_to_another_activity_replaces_the_block(monkeypatch):
+    before, _ = execute(interpreted(monkeypatch, minutes=1), "start", 1)
+    after, _ = execute(interpreted(monkeypatch, minutes=20, task_type="Meals"), "switch", 2)
+    assert after.current.id != before.current.id
+    assert after.current.task_type.name == "Meals"
 
 
 def test_earlier_day_add_and_undo_leave_current_activity_intact(monkeypatch):

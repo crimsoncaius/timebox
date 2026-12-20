@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from app.api.routes import assistant
 from app.db.session import get_engine
-from app.models.battle_plan import Project, Task
+from app.models.battle_plan import Project, Task, TaskStatus
 from app.models.task_type import TaskType
 from app.models.time_block import BlockLane, TimeBlock
 from app.services import assistant_agent, assistant_plan, assistant_storage
@@ -40,7 +40,7 @@ def test_captured_batches_return_grounded_data_and_allow_proposal(client, monkey
         project, coding, reading = Project(name="Timebox"), TaskType(name="Work/Coding"), TaskType(name="Reading")
         db.add_all([project, coding, reading]); db.flush()
         db.add_all([Task(title="Due export", deadline_date=dt.date(2026, 10, 9)),
-                    Task(title="Ready export", ready_to_plan=True)])
+                    Task(title="Ready export", status=TaskStatus.in_progress)])
         for day, hours in [(6, 2), (1, 1)]:
             start = now.replace(day=day, hour=1)
             db.add(TimeBlock(lane=BlockLane.actual, task_type_id=reading.id,

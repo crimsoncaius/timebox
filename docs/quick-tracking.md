@@ -2,7 +2,8 @@
 
 On the single-user web app, open **Quick Tracking** in the header. Type one
 activity, a time range, or a stop command. **Apply tracking** saves the change
-immediately. An earlier start can replace recorded time. A range with an end
+immediately. Moving the same running activity's start earlier into a gap keeps
+its block ID, notes and plan link. An earlier start can replace recorded time. A range with an end
 must fit in a gap. Interpretation requires a connection. Once interpreted,
 the activity journal keeps pending changes on this device until they sync.
 

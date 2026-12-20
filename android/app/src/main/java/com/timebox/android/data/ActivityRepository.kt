@@ -489,7 +489,8 @@ class ActivityRepository(private val transport: ActivityTransport, private val s
                 quickTrackingId = result.requestId)
             save(journal.copy(sequence = command.sequence, lastAction = action, outbox = journal.outbox + command,
                 quickReviews = journal.quickReviews + (result.requestId to result)))
-            val from = parseActivityInstant(if (edit) checkNotNull(target).startAt else checkNotNull(result.effectiveAt))
+            val effective = parseActivityInstant(checkNotNull(result.effectiveAt))
+            val from = if (edit) minOf(effective, parseActivityInstant(checkNotNull(target).startAt)) else effective
             val end = result.effectiveEnd?.let(::parseActivityInstant)
             val affected = snapshot.records.filter { (it.endAt == null || parseActivityInstant(it.endAt) > from) &&
                 (end == null || parseActivityInstant(it.startAt) < end) }

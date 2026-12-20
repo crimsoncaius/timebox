@@ -2,7 +2,6 @@ import { useCallback, useEffect, useState } from 'react'
 import {
   applyDocumentTheme,
   preferredTheme,
-  readStoredTheme,
   THEME_STORAGE_KEY,
   type ThemeMode,
 } from '../lib/theme'
@@ -13,24 +12,22 @@ export function ThemeToggle() {
   )
 
   useEffect(() => {
-    const onStorage = (e: StorageEvent) => {
-      if (e.key !== THEME_STORAGE_KEY) return
-      const next = e.newValue === 'dark' || e.newValue === 'light' ? e.newValue : preferredTheme()
+    const syncTheme = () => {
+      const next = preferredTheme()
       applyDocumentTheme(next, false)
       setMode(next)
+    }
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === THEME_STORAGE_KEY || event.key === null) syncTheme()
     }
     const colorScheme = window.matchMedia?.('(prefers-color-scheme: dark)')
-    const onColorSchemeChange = (event: MediaQueryListEvent) => {
-      if (readStoredTheme()) return
-      const next: ThemeMode = event.matches ? 'dark' : 'light'
-      applyDocumentTheme(next, false)
-      setMode(next)
-    }
     window.addEventListener('storage', onStorage)
-    colorScheme?.addEventListener('change', onColorSchemeChange)
+    colorScheme?.addEventListener('change', syncTheme)
+    // A preference change can land between the startup script and mount.
+    syncTheme()
     return () => {
       window.removeEventListener('storage', onStorage)
-      colorScheme?.removeEventListener('change', onColorSchemeChange)
+      colorScheme?.removeEventListener('change', syncTheme)
     }
   }, [])
 

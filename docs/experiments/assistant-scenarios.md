@@ -293,7 +293,7 @@ One observation per executed case. Median backend completion was 2.70 s for Luna
 
 ### Reproduce
 
-Run from `backend/` with the backend dependencies installed. Set `OPENAI_API_KEY` in the process environment for live calls. Omit `--model` for a local scripted check. Use `--case MC1` to select a case. Each command writes one JSON line per case followed by counts. A failed check produces exit code 1 after the report. The scripted run reproduces the MC1 identity mismatch even with an explicit Reading interpretation.
+Run from `backend/` with the backend dependencies installed. Set `OPENAI_API_KEY` in the process environment for live calls. Omit `--model` for a local scripted check. Use `--case MC1` to select a case. Each command writes one JSON line per case followed by counts. A failed check produces exit code 1 after the report. The scripted MC1 check verifies that extending Reading into the preceding gap preserves its block ID.
 
 ```sh
 python -m scripts.assistant_baseline --model gpt-6-luna > luna.jsonl

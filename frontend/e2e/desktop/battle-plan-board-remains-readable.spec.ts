@@ -31,11 +31,13 @@ test.describe('Desktop layout', () => {
     await page.goto('/battle-plan')
 
     const board = page.getByTestId('battle-plan-board')
-    const openLane = page.getByRole('region', { name: 'To Do tasks' })
-    const laneBox = await openLane.boundingBox()
-    expect(laneBox).toBeTruthy()
-    expect(laneBox!.width).toBeGreaterThanOrEqual(240)
-    await expect(board).toHaveCSS('overflow-x', 'auto')
+    for (const status of ['To Do', 'Active', 'Blocked', 'Done']) {
+      const lane = board.getByRole('region', { name: `${status} tasks` })
+      await expect(lane).toBeInViewport()
+      const box = await lane.boundingBox()
+      expect(box!.width).toBeGreaterThanOrEqual(240)
+      expect(box!.x + box!.width).toBeLessThanOrEqual(1280)
+    }
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(1280)
 
     // 2. Use the task card controls in the first lane.
