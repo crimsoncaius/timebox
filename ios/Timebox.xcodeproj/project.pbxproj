@@ -1,0 +1,721 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		A42459A25509A38214B23342 /* TimeboxCore in Frameworks */ = {
+			isa = PBXBuildFile;
+			productRef = DA87767C1B2AF663FC5CBD6B /* TimeboxCore */;
+		};
+		97849BF81D838F188AE15FDC /* 0 */ = {
+			isa = PBXBuildFile;
+			fileRef = 4C0C6F4A6A957D70507BCABC /* ../android/app/src/main/res/font/inter_variable.ttf */;
+		};
+		CC0A59C73AA5774AAE321368 /* 1 */ = {
+			isa = PBXBuildFile;
+			fileRef = E7A4F7FD840C09C16CE11E20 /* ../android/app/src/main/res/font/manrope_variable.ttf */;
+		};
+		91C99FAD204DAF8C16F25193 /* 2 */ = {
+			isa = PBXBuildFile;
+			fileRef = 542E656E69FB9CA0F889EA1E /* ../android/app/src/main/res/raw/inter_ofl.txt */;
+		};
+		4E3BBE2BF8664E5434F7907A /* 3 */ = {
+			isa = PBXBuildFile;
+			fileRef = 1BFEBB47D0DF69A7F1DAFA67 /* ../android/app/src/main/res/raw/manrope_ofl.txt */;
+		};
+		CAA000000000000000000001 /* Embed TimeboxControls */ = {isa = PBXBuildFile; fileRef = CAA000000000000000000003; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		CAA000000000000000000002 /* QuickTrackingIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = CAA000000000000000000004; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		BD74B68D67DC3DBC29763378 /* Proxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = A2C37EF125A7E9061C28E18E /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 8E349E86354E555606F681B5;
+			remoteInfo = Timebox;
+		};
+		1AF84A4D4604BB0673F88219 /* Proxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = A2C37EF125A7E9061C28E18E /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 8E349E86354E555606F681B5;
+			remoteInfo = Timebox;
+		};
+		CAA000000000000000000007 /* Proxy */ = {isa = PBXContainerItemProxy; containerPortal = A2C37EF125A7E9061C28E18E; proxyType = 1; remoteGlobalIDString = CAA000000000000000000008; remoteInfo = TimeboxControls; };
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		CAA000000000000000000014 /* Embed App Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (CAA000000000000000000001, );
+			name = "Embed App Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		4C0C6F4A6A957D70507BCABC /* ../android/app/src/main/res/font/inter_variable.ttf */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = file;
+			name = inter_variable.ttf;
+			path = "../android/app/src/main/res/font/inter_variable.ttf";
+			sourceTree = "<group>";
+		};
+		E7A4F7FD840C09C16CE11E20 /* ../android/app/src/main/res/font/manrope_variable.ttf */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = file;
+			name = manrope_variable.ttf;
+			path = "../android/app/src/main/res/font/manrope_variable.ttf";
+			sourceTree = "<group>";
+		};
+		542E656E69FB9CA0F889EA1E /* ../android/app/src/main/res/raw/inter_ofl.txt */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = text;
+			name = inter_ofl.txt;
+			path = "../android/app/src/main/res/raw/inter_ofl.txt";
+			sourceTree = "<group>";
+		};
+		1BFEBB47D0DF69A7F1DAFA67 /* ../android/app/src/main/res/raw/manrope_ofl.txt */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = text;
+			name = manrope_ofl.txt;
+			path = "../android/app/src/main/res/raw/manrope_ofl.txt";
+			sourceTree = "<group>";
+		};
+		64BD39B1BCA5C705FC5F7FE6 /* Config/Dev.xcconfig */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = text.xcconfig;
+			name = Dev.xcconfig;
+			path = "Config/Dev.xcconfig";
+			sourceTree = "<group>";
+		};
+		FC52B494B8B4DE5105DE69C9 /* Config/Review.xcconfig */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = text.xcconfig;
+			name = Review.xcconfig;
+			path = "Config/Review.xcconfig";
+			sourceTree = "<group>";
+		};
+		AF2ECD0459536A5421DB897A /* Config/Beta.xcconfig */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = text.xcconfig;
+			name = Beta.xcconfig;
+			path = "Config/Beta.xcconfig";
+			sourceTree = "<group>";
+		};
+		4462791F4382CCE54192D425 /* Config/Info.plist */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = text.plist.xml;
+			name = Info.plist;
+			path = "Config/Info.plist";
+			sourceTree = "<group>";
+		};
+		4868435A8ED89C96AC6CBDF9 /* Timebox.app */ = {
+			isa = PBXFileReference;
+			explicitFileType = wrapper.application;
+			includeInIndex = 0;
+			path = Timebox.app;
+			sourceTree = BUILT_PRODUCTS_DIR;
+		};
+		6F3A5C16A690E7943066922F /* TimeboxTests.xctest */ = {
+			isa = PBXFileReference;
+			explicitFileType = wrapper.cfbundle;
+			includeInIndex = 0;
+			path = TimeboxTests.xctest;
+			sourceTree = BUILT_PRODUCTS_DIR;
+		};
+		464BF1094EB4FD2ACFD78198 /* TimeboxUITests.xctest */ = {
+			isa = PBXFileReference;
+			explicitFileType = wrapper.cfbundle;
+			includeInIndex = 0;
+			path = TimeboxUITests.xctest;
+			sourceTree = BUILT_PRODUCTS_DIR;
+		};
+		CAA000000000000000000003 /* TimeboxControls.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = TimeboxControls.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		CAA000000000000000000004 /* QuickTrackingIntent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Timebox/Voice/QuickTrackingIntent.swift; sourceTree = SOURCE_ROOT; };
+/* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedRootGroup section */
+		D0410A8A76C1302444A22C5B /* Timebox */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Timebox;
+			sourceTree = "<group>";
+		};
+		07B5FF71B54EBFFB590092BF /* TimeboxTests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = TimeboxTests;
+			sourceTree = "<group>";
+		};
+		3463CDDBC70D6864A889B643 /* TimeboxUITests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = TimeboxUITests;
+			sourceTree = "<group>";
+		};
+		CAA000000000000000000005 /* TimeboxControls */ = {isa = PBXFileSystemSynchronizedRootGroup; path = TimeboxControls; sourceTree = "<group>"; };
+/* End PBXFileSystemSynchronizedRootGroup section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		DEEE4308A325BB79721FDD11 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A42459A25509A38214B23342 /* TimeboxCore in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		26AEA0818AD4816BDA11F79C /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		5BC92D1BB24E903ACDE49EAE /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		754164850F38C1ECDAF6B8ED /* Configuration */ = {
+			isa = PBXGroup;
+			children = (
+				64BD39B1BCA5C705FC5F7FE6 /* Config/Dev.xcconfig */,
+				FC52B494B8B4DE5105DE69C9 /* Config/Review.xcconfig */,
+				AF2ECD0459536A5421DB897A /* Config/Beta.xcconfig */,
+				4462791F4382CCE54192D425 /* Config/Info.plist */,
+			);
+			name = Configuration;
+			sourceTree = "<group>";
+		};
+		FE0A091FDBFB3E9C31B7A1BD /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				4868435A8ED89C96AC6CBDF9 /* Timebox.app */,
+				CAA000000000000000000003 /* TimeboxControls.appex */,
+				6F3A5C16A690E7943066922F /* TimeboxTests.xctest */,
+				464BF1094EB4FD2ACFD78198 /* TimeboxUITests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		79E43055D630D351ED4663F8 /* Shared fonts and licenses */ = {
+			isa = PBXGroup;
+			children = (
+				4C0C6F4A6A957D70507BCABC /* ../android/app/src/main/res/font/inter_variable.ttf */,
+				E7A4F7FD840C09C16CE11E20 /* ../android/app/src/main/res/font/manrope_variable.ttf */,
+				542E656E69FB9CA0F889EA1E /* ../android/app/src/main/res/raw/inter_ofl.txt */,
+				1BFEBB47D0DF69A7F1DAFA67 /* ../android/app/src/main/res/raw/manrope_ofl.txt */,
+			);
+			name = "Shared fonts and licenses";
+			sourceTree = "<group>";
+		};
+		B375A1295B2859476CA23277 /* Timebox iPhone */ = {
+			isa = PBXGroup;
+			children = (
+				D0410A8A76C1302444A22C5B /* Timebox */,
+				CAA000000000000000000005 /* TimeboxControls */,
+				07B5FF71B54EBFFB590092BF /* TimeboxTests */,
+				3463CDDBC70D6864A889B643 /* TimeboxUITests */,
+				754164850F38C1ECDAF6B8ED /* Configuration */,
+				79E43055D630D351ED4663F8 /* Shared fonts and licenses */,
+				FE0A091FDBFB3E9C31B7A1BD /* Products */,
+			);
+			name = "Timebox iPhone";
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		8E349E86354E555606F681B5 /* Timebox */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 7308B05C60ACE9AABB3E704A /* Build configuration list for Timebox */;
+			buildPhases = (
+				DEC3A54F06E85966FE8E8D40 /* Sources */,
+				DEEE4308A325BB79721FDD11 /* Frameworks */,
+				29EB515662768DA96E192590 /* Resources */,
+				CAA000000000000000000014 /* Embed App Extensions */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				CAA000000000000000000009 /* TimeboxControls */,
+			);
+			fileSystemSynchronizedGroups = (
+				D0410A8A76C1302444A22C5B /* Timebox */,
+			);
+			name = Timebox;
+			packageProductDependencies = (
+				DA87767C1B2AF663FC5CBD6B /* TimeboxCore */,
+			);
+			productName = Timebox;
+			productReference = 4868435A8ED89C96AC6CBDF9 /* Timebox.app */;
+			productType = "com.apple.product-type.application";
+		};
+		1C55ED3A1AE81972C3A8358C /* TimeboxTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 5D96FB378727F03BD593402F /* Build configuration list for TimeboxTests */;
+			buildPhases = (
+				7837C53F143C0A0FC551F10E /* Sources */,
+				26AEA0818AD4816BDA11F79C /* Frameworks */,
+				E69EDA3A5C39C58B0B776BAB /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				F5BA6FAD37E82AA1933F599C /* Dependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				07B5FF71B54EBFFB590092BF /* TimeboxTests */,
+			);
+			name = TimeboxTests;
+			packageProductDependencies = (
+			);
+			productName = TimeboxTests;
+			productReference = 6F3A5C16A690E7943066922F /* TimeboxTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+		639DDD5EEDFDAC2D7C1397BC /* TimeboxUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = F00F8F0C678CCFB4756654CD /* Build configuration list for TimeboxUITests */;
+			buildPhases = (
+				CA9624C5B00069FD0780C464 /* Sources */,
+				5BC92D1BB24E903ACDE49EAE /* Frameworks */,
+				B34A165196BC83A6D614C692 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				58DAEFED674FB74F87A0AB2D /* Dependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				3463CDDBC70D6864A889B643 /* TimeboxUITests */,
+			);
+			name = TimeboxUITests;
+			packageProductDependencies = (
+			);
+			productName = TimeboxUITests;
+			productReference = 464BF1094EB4FD2ACFD78198 /* TimeboxUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
+		CAA000000000000000000008 /* TimeboxControls */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = CAA000000000000000000010;
+			buildPhases = (CAA000000000000000000006, );
+			buildRules = ();
+			dependencies = ();
+			fileSystemSynchronizedGroups = (CAA000000000000000000005, );
+			name = TimeboxControls;
+			productName = TimeboxControls;
+			productReference = CAA000000000000000000003;
+			productType = "com.apple.product-type.app-extension";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		A2C37EF125A7E9061C28E18E /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				TargetAttributes = {
+					1C55ED3A1AE81972C3A8358C = {
+						TestTargetID = 8E349E86354E555606F681B5;
+					};
+					639DDD5EEDFDAC2D7C1397BC = {
+						TestTargetID = 8E349E86354E555606F681B5;
+					};
+				};
+			};
+			buildConfigurationList = 009D20ADC137B462CB226783 /* Build configuration list for Project */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = B375A1295B2859476CA23277 /* Timebox iPhone */;
+			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				DA86BD6D4027DCE06443AEFF /* Local TimeboxCore */,
+			);
+			preferredProjectObjectVersion = 77;
+			productRefGroup = FE0A091FDBFB3E9C31B7A1BD /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				8E349E86354E555606F681B5 /* Timebox */,
+				CAA000000000000000000008 /* TimeboxControls */,
+				1C55ED3A1AE81972C3A8358C /* TimeboxTests */,
+				639DDD5EEDFDAC2D7C1397BC /* TimeboxUITests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		29EB515662768DA96E192590 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				97849BF81D838F188AE15FDC /* 0 */,
+				CC0A59C73AA5774AAE321368 /* 1 */,
+				91C99FAD204DAF8C16F25193 /* 2 */,
+				4E3BBE2BF8664E5434F7907A /* 3 */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		E69EDA3A5C39C58B0B776BAB /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		B34A165196BC83A6D614C692 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		DEC3A54F06E85966FE8E8D40 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		7837C53F143C0A0FC551F10E /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		CA9624C5B00069FD0780C464 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		CAA000000000000000000006 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (CAA000000000000000000002, ); runOnlyForDeploymentPostprocessing = 0; };
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		F5BA6FAD37E82AA1933F599C /* Dependency */ = {
+			isa = PBXTargetDependency;
+			target = 8E349E86354E555606F681B5 /* Timebox */;
+			targetProxy = BD74B68D67DC3DBC29763378 /* Proxy */;
+		};
+		58DAEFED674FB74F87A0AB2D /* Dependency */ = {
+			isa = PBXTargetDependency;
+			target = 8E349E86354E555606F681B5 /* Timebox */;
+			targetProxy = 1AF84A4D4604BB0673F88219 /* Proxy */;
+		};
+		CAA000000000000000000009 /* TimeboxControls */ = {isa = PBXTargetDependency; target = CAA000000000000000000008; targetProxy = CAA000000000000000000007; };
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		D5F79C83D6730AE7CA067F68 /* Dev */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 64BD39B1BCA5C705FC5F7FE6 /* Config/Dev.xcconfig */;
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CURRENT_PROJECT_VERSION = 1;
+				MARKETING_VERSION = 0.1.0;
+				INFOPLIST_FILE = "Config/Info.plist";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+			};
+			name = Dev;
+		};
+		7A7903D1F059AE47CF151BB1 /* Review */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = FC52B494B8B4DE5105DE69C9 /* Config/Review.xcconfig */;
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CURRENT_PROJECT_VERSION = 1;
+				MARKETING_VERSION = 0.1.0;
+				INFOPLIST_FILE = "Config/Info.plist";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+			};
+			name = Review;
+		};
+		1DB994A7FED4551B18286D6E /* Beta */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = AF2ECD0459536A5421DB897A /* Config/Beta.xcconfig */;
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CURRENT_PROJECT_VERSION = 1;
+				MARKETING_VERSION = 0.1.0;
+				INFOPLIST_FILE = "Config/Info.plist";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+			};
+			name = Beta;
+		};
+		47D4DEB622581233180CDEB7 /* Dev */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				PRODUCT_BUNDLE_IDENTIFIER = com.timebox.ios.TimeboxTests;
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Timebox.app/Timebox";
+			};
+			name = Dev;
+		};
+		F612925560E7CF911C03C46B /* Review */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				PRODUCT_BUNDLE_IDENTIFIER = com.timebox.ios.TimeboxTests;
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Timebox.app/Timebox";
+			};
+			name = Review;
+		};
+		ECA99EFE16259AB901CF6E75 /* Beta */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				PRODUCT_BUNDLE_IDENTIFIER = com.timebox.ios.TimeboxTests;
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Timebox.app/Timebox";
+			};
+			name = Beta;
+		};
+		E530FB2901C486EA338EEDE7 /* Dev */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				PRODUCT_BUNDLE_IDENTIFIER = com.timebox.ios.TimeboxUITests;
+				TEST_TARGET_NAME = Timebox;
+			};
+			name = Dev;
+		};
+		BFEB1FE4C1968CE7324FD710 /* Review */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) TIMEBOX_REVIEW";
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				PRODUCT_BUNDLE_IDENTIFIER = com.timebox.ios.TimeboxUITests;
+				TEST_TARGET_NAME = Timebox;
+			};
+			name = Review;
+		};
+		D00A52AA76C1B617E610506B /* Beta */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				PRODUCT_BUNDLE_IDENTIFIER = com.timebox.ios.TimeboxUITests;
+				TEST_TARGET_NAME = Timebox;
+			};
+			name = Beta;
+		};
+		6FA4785D730D27E873B7FD7B /* Dev */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CODE_SIGN_STYLE = Automatic;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = 1;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				ONLY_ACTIVE_ARCH = YES;
+				ENABLE_TESTABILITY = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+			};
+			name = Dev;
+		};
+		142533BF7B2FEA6F58B49A1E /* Review */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CODE_SIGN_STYLE = Automatic;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = 1;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				ONLY_ACTIVE_ARCH = YES;
+				ENABLE_TESTABILITY = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+			};
+			name = Review;
+		};
+		88B514C231D9D6A92E61E6E4 /* Beta */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CODE_SIGN_STYLE = Automatic;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = 1;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Beta;
+		};
+		CAA000000000000000000011 /* Dev */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Config/Controls.plist;
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.timebox.ios.dev.controls;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+			};
+			name = Dev;
+		};
+		CAA000000000000000000012 /* Review */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Config/Controls.plist;
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.timebox.ios.review.controls;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+			};
+			name = Review;
+		};
+		CAA000000000000000000013 /* Beta */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Config/Controls.plist;
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.timebox.ios.controls;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+			};
+			name = Beta;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		7308B05C60ACE9AABB3E704A /* Build configuration list for Timebox */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				D5F79C83D6730AE7CA067F68 /* Dev */,
+				7A7903D1F059AE47CF151BB1 /* Review */,
+				1DB994A7FED4551B18286D6E /* Beta */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Dev;
+		};
+		5D96FB378727F03BD593402F /* Build configuration list for TimeboxTests */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				47D4DEB622581233180CDEB7 /* Dev */,
+				F612925560E7CF911C03C46B /* Review */,
+				ECA99EFE16259AB901CF6E75 /* Beta */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Dev;
+		};
+		F00F8F0C678CCFB4756654CD /* Build configuration list for TimeboxUITests */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				E530FB2901C486EA338EEDE7 /* Dev */,
+				BFEB1FE4C1968CE7324FD710 /* Review */,
+				D00A52AA76C1B617E610506B /* Beta */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Dev;
+		};
+		009D20ADC137B462CB226783 /* Build configuration list for Project */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				6FA4785D730D27E873B7FD7B /* Dev */,
+				142533BF7B2FEA6F58B49A1E /* Review */,
+				88B514C231D9D6A92E61E6E4 /* Beta */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Dev;
+		};
+		CAA000000000000000000010 /* Controls configurations */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (CAA000000000000000000011, CAA000000000000000000012, CAA000000000000000000013, );
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Beta;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		DA86BD6D4027DCE06443AEFF /* Local TimeboxCore */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = TimeboxCore;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		DA87767C1B2AF663FC5CBD6B /* TimeboxCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = DA86BD6D4027DCE06443AEFF /* Local TimeboxCore */;
+			productName = TimeboxCore;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = A2C37EF125A7E9061C28E18E /* Project object */;
+}

@@ -23,6 +23,18 @@ def history(client, **params):
     return response.json()["items"]
 
 
+def test_first_external_block_on_an_empty_date_requires_review(client):
+    path = "/days/2099-05-01/blocks"
+    data = {"name": "Review notes", "start_minute": 540, "end_minute": 570, "task_type_id": None}
+    result = client.post(path, headers={"X-Timebox-Source": "mcp"}, json=data)
+    assert result.is_success, result.text
+    [entry] = history(client, needs_review=True)
+    assert entry["source"] == "mcp" and "Review notes" in entry["summary"]
+    assert client.post(f"/change-history/{entry['id']}/acknowledge").is_success
+    assert not history(client, needs_review=True)
+    assert history(client, source="mcp")[0]["id"] == entry["id"]
+
+
 def test_rolled_back_nested_writes_do_not_hide_committed_changes(client):
     with Session(get_engine()) as db:
         capture(db, "mcp")
@@ -152,11 +164,13 @@ def test_journal_change_survives_retry_without_conflicts_or_notes(tracking):
     for _ in range(2):
         saved = tracking.post("/activity/commands", json=body)
         assert saved.is_success, saved.text
-    # Journal replay orders simultaneous commands by device ID. "other" precedes "web".
-    stale = tracking.post("/activity/commands", json=command(initial, "start", device="other")).json()
-    assert stale["acknowledgement"]["outcome"] == "superseded"
-    assert stale["current"] == saved.json()["current"]
-    stop = tracking.post("/activity/commands", json=command(stale, "stop", sequence=2))
+    # A named Assistant start enables reconciliation. At equal action times
+    # "web" sorts after "other" and retains the entire interval.
+    older = tracking.post("/activity/commands", json=command(initial, "start", device="other")).json()
+    assert older["acknowledgement"]["outcome"] == "superseded"
+    assert older["current"] == saved.json()["current"]
+    assert len(history(tracking)) == 1
+    stop = tracking.post("/activity/commands", json=command(older, "stop", sequence=2))
     assert stop.json()["acknowledgement"]["outcome"] == "applied"
     stopped, started = history(tracking)
     assert started["source"] == "assistant" and not started["needs_review"]

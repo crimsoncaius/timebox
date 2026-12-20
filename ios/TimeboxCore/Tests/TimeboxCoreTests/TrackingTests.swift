@@ -1,0 +1,385 @@
+import Foundation
+import Testing
+@testable import TimeboxCore
+
+private let base = Date(timeIntervalSince1970: 1_700_000_000)
+private func at(_ minutes: Int) -> Date { base.addingTimeInterval(Double(minutes * 60)) }
+private func row(_ id: Int, _ start: Int, _ end: Int? = nil) -> JSON {
+    ["id": .int(id), "task_type_id": 7, "name": "Original",
+     "start_at": TrackingTime.stamp(at(start)), "end_at": end.map { TrackingTime.stamp(at($0)) } ?? .null]
+}
+private func snapshot(_ rows: [JSON] = [], cursor: Int = 0) -> JSON {
+    ["protocol": "activity-online-v1", "server_at": TrackingTime.stamp(base),
+     "full_snapshot": true, "offline_ready": true, "switch_history_ready": true, "start_history_ready": true,
+     "records": .array(rows), "cursor": .int(cursor), "task_types": [["id": 7, "name": "Work"]],
+     "current": rows.first { $0["end_at"].isNull } ?? .null]
+}
+private func journal(_ rows: [JSON] = []) throws -> TrackingJournal {
+    var value = TrackingJournal(account: UUID(), origin: URL(string: "https://example.test")!)
+    try value.accept(snapshot(rows), wall: base)
+    return value
+}
+
+@Test func onlyNewSupersededOperationsNotifyAfterRelaunch() throws {
+    var session = try journal()
+    let ours: JSON = ["device_id": .string(session.device), "outcome": "superseded"]
+    var update = snapshot([row(1, 5, 15)], cursor: 1)
+    update["operation_outcomes"] = ["first": ours, "second": ["device_id": "another", "outcome": "superseded"]]
+    #expect(try session.accept(update))
+    #expect(try !session.accept(update))
+    let saved = try JSONEncoder().encode(session)
+    var restored = try JSONDecoder().decode(TrackingJournal.self, from: saved)
+    #expect(restored.snapshot.isNull)
+    #expect(!restored.ready)
+    #expect(restored.pendingCorrection == "first")
+    update["cursor"] = 2
+    update["operation_outcomes"] = ["first": ours, "third": ["device_id": "another", "outcome": "superseded"]]
+    #expect(try !restored.accept(update))
+    #expect(restored.pendingCorrection == "first")
+    update["cursor"] = 3
+    update["operation_outcomes"] = ["first": ours, "fourth": ours]
+    #expect(try restored.accept(update))
+    #expect(try !restored.accept(update))
+    restored.dismissCorrection("first")
+    #expect(restored.pendingCorrection == "fourth")
+    restored.dismissCorrection("fourth")
+    var seen = try JSONDecoder().decode(TrackingJournal.self, from: JSONEncoder().encode(restored))
+    #expect(try !seen.accept(update))
+    #expect(seen.pendingCorrection == nil)
+}
+
+@Test func trackingGapsAreBoundedByTheReportingDayAndExistingActivity() {
+    let day = DateInterval(start: base, duration: 86400)
+    let rows = [row(1, 15, 40), row(2, 54, 60), row(3, 75, 80)]
+    let gaps = TrackingTime.gaps(records: rows, day: day, now: at(130))
+    #expect(gaps == [DateInterval(start: at(60), end: at(75)), DateInterval(start: at(80), end: at(130))])
+    #expect(TrackingTime.draft(in: gaps[0], at: at(70)) == gaps[0])
+    #expect(TrackingTime.draft(in: gaps[1], at: at(86)) == DateInterval(start: at(85), end: at(115)))
+    #expect(TrackingTime.gaps(records: rows, day: day, now: at(1500)) == [gaps[0]])
+    #expect(TrackingTime.gaps(records: rows, day: day, now: at(-1)).isEmpty)
+}
+
+@Test func trackingJournalSurvivesSuspensionAndGuardsAcknowledgements() throws {
+    var state = try journal()
+    let start = try state.append(.start, now: at(2), fields: ["task_type_id": 7])
+    let running = try #require(state.timeline.current)
+    try state.append(.switch, now: at(4), target: running, fields: ["name": "Break", "task_type_id": 7])
+    try state.append(.stop, now: at(6), target: state.timeline.current)
+    #expect(state.timeline.records.map { $0["end_at"] } == [TrackingTime.stamp(at(4)), TrackingTime.stamp(at(6))])
+    var restarted = try JSONDecoder().decode(TrackingJournal.self, from: JSONEncoder().encode(state))
+    #expect(restarted.first == state.first)
+    #expect(restarted.snapshot.isNull)
+    #expect(!restarted.ready)
+    var reply = snapshot([row(42, 2)], cursor: 1)
+    reply["acknowledgement"] = ["operation_id": "wrong", "outcome": "applied"]
+    #expect(throws: TrackingError.self) { try restarted.accept(reply, acknowledging: start) }
+    #expect(restarted.first == state.first)
+    reply["acknowledgement"]["operation_id"] = .string(start)
+    try restarted.accept(reply, acknowledging: start)
+    #expect(restarted.first?["predecessor_id"].string == start)
+    #expect(restarted.timeline.current == nil)
+    try restarted.accept(snapshot())
+    #expect(restarted.snapshot["cursor"] == 1)
+    restarted.rejectPending()
+    #expect(!restarted.hasPending && restarted.rejected.count == 2)
+    #expect(restarted.timeline.current?.id == 42)
+}
+
+@Test func trackingBackdateRestoresSplitHistoryAndRefusesStaleUndo() throws {
+    let original = [row(1, 0, 10), row(2, 12)]
+    var state = try journal(original)
+    let op = try state.append(.switch, now: at(20), target: state.timeline.current, start: at(4),
+                              fields: ["task_type_id": 7, "name": "Changed"])
+    #expect(state.timeline.records.first?["end_at"] == TrackingTime.stamp(at(4)))
+    #expect(state.undoID == op)
+    var stale = state
+    try state.append(.undoSwitch, now: at(22), target: state.timeline.current)
+    #expect(state.timeline.records == original)
+    var changed = snapshot([row(1, 0, 4), row(4, 4)], cursor: 5)
+    changed["acknowledgement"] = ["operation_id": .string(op), "outcome": "superseded"]
+    try stale.accept(changed, acknowledging: op)
+    #expect(stale.undoID == nil)
+    #expect(throws: TrackingError.self) { try stale.append(.undoSwitch, now: at(25)) }
+}
+
+@Test func trackingCorrectionPreservesExplicitClearsAndProvenance() throws {
+    var state = try journal([row(1, 0, 3)])
+    let op = try state.append(.add, now: at(10), start: at(5), end: at(9),
+                              fields: ["name": "Write", "task_type_id": 7])
+    let pending = try #require(state.timeline.records.last)
+    #expect(throws: TrackingError.self) {
+        try state.append(.edit, now: at(11), target: pending, start: at(2), end: at(5))
+    }
+    try state.append(.edit, now: at(11), target: pending, start: at(4), end: at(8),
+                     fields: ["task_type_id": 7, "clear_fields": ["name"]])
+    var response = snapshot([row(1, 0, 3), row(42, 5, 9)], cursor: 1)
+    response["provenance"] = ["42": .string(op)]
+    response["acknowledgement"] = ["operation_id": .string(op), "outcome": "applied"]
+    try state.accept(response, acknowledging: op)
+    #expect(state.first?["target_source"].string == op)
+    #expect(state.timeline.records.last?.id == 42)
+    #expect(state.timeline.records.last?["name"].isNull == true)
+    #expect(state.timeline.records.last?["start_at"] == TrackingTime.stamp(at(4)))
+    #expect(state.first?["planned_block_id"] == .null)
+    #expect(state.first?.object["planned_block_id"] == nil)
+}
+
+@Test func trackingNewerRemoteStopWinsOverDelayedLocalStart() throws {
+    var state = try journal()
+    try state.append(.start, now: at(4), fields: ["task_type_id": 7])
+    var remote = snapshot([], cursor: 3)
+    remote["coverage"] = [["start": TrackingTime.stamp(at(8)),
+                           "order": [TrackingTime.stamp(at(9)), "other", 2, "remote-stop"]]]
+    try state.accept(remote)
+    #expect(state.timeline.current == nil)
+    #expect(state.timeline.records.first?["end_at"] == TrackingTime.stamp(at(8)))
+}
+
+@Test func trackingPlanNowKeepsMatchingPlanAndListsExactReplacements() throws {
+    var value = snapshot()
+    value["plans"] = .array([row(1, 1, 7), row(2, 7, 12), row(3, 12, 15)])
+    value["plan_now_revision"] = "revision"
+    let preview = TrackingPlan(snapshot: value, selected: ["name": "Original", "task_type_id": 7],
+                               start: at(5), minutes: 7)
+    #expect(preview.matching?.id == 1)
+    #expect(try preview.request()["replace_plan_ids"] == [2])
+    #expect(TrackingPlan.effect(row(7, 0, 16), start: at(5), end: at(12)) == "Split")
+}
+
+private func assistantProposal(_ action: String, target: JSON? = nil) -> JSON {
+    var data: JSON = ["schema_version": 2, "action": .string(action), "task_types": [],
+                      "proposal_id": "proposal", "proposed_at": TrackingTime.stamp(at(10)),
+                      "expires_at": TrackingTime.stamp(at(30)), "reporting_timezone": "UTC"]
+    if let target { data["target"] = target.merging(["task_type": ["id": 7, "path": "Work"]]) }
+    return data
+}
+private func assistantJournal(_ rows: [JSON]) throws -> TrackingJournal {
+    var state = try journal(rows)
+    try state.accept(snapshot(rows).merging(["reporting_timezone": "UTC"]))
+    return state
+}
+
+@Test func trackingAssistantSplitAndDismissalSurviveRelaunchWithoutRepetition() throws {
+    let original = row(8, 1, 7)
+    var state = try assistantJournal([original])
+    var split = assistantProposal("split", target: original)
+    split["at"] = TrackingTime.stamp(at(4))
+    split["block_name"] = "New part"
+    let preview = try TrackingProposal(split, journal: state, selection: nil, now: at(11))
+    #expect(!state.hasPending)
+    let ids = try state.apply(preview, now: at(12))
+    #expect(ids.count == 2)
+    #expect(state.first?["assistant_proposal_id"] == "proposal")
+    #expect(state.timeline.records.map { $0["name"] } == ["Original", "New part"])
+    #expect(state.timeline.records[0]["end_at"] == state.timeline.records[1]["start_at"])
+    state.dismissProposal("other")
+    let restarted = try JSONDecoder().decode(TrackingJournal.self, from: JSONEncoder().encode(state))
+    #expect(restarted.proposals?["proposal"] == ids)
+    #expect(restarted.proposals?["other"] == [])
+    #expect(throws: TrackingError.self) { try state.apply(preview, now: at(13)) }
+}
+
+@Test func trackingAssistantRejectsStaleTargetsExpiredCardsAndFailedSplits() throws {
+    let original = row(8, 1, 7)
+    let state = try assistantJournal([original])
+    let removal = assistantProposal("delete", target: original)
+    #expect(throws: TrackingError.self) { try TrackingProposal(removal, journal: state, selection: nil, now: at(32)) }
+    let stale = assistantProposal("edit", target: row(8, 2, 7))
+    #expect(throws: TrackingError.self) { try TrackingProposal(stale, journal: state, selection: nil, now: at(12)) }
+    var split = assistantProposal("split", target: original)
+    split["at"] = TrackingTime.stamp(at(9))
+    #expect(throws: TrackingError.self) { try TrackingProposal(split, journal: state, selection: nil, now: at(12)) }
+    #expect(!state.hasPending)
+}
+
+@Test func trackingAssistantPreservesNotesAndTaskLinksWhenAppending() throws {
+    let original = row(42, 1, 7).merging(["note": "Context", "task_id": 11, "planned_block_id": 22])
+    var state = try assistantJournal([original])
+    var edit = assistantProposal("edit", target: original)
+    edit["target"]["task"] = ["id": 11, "title": "Draft"]
+    edit["note_mode"] = "append"
+    edit["note"] = "Follow up"
+    edit["clear"] = ["block_name"]
+    let change = try TrackingProposal(edit, journal: state, selection: nil, now: at(12))
+    _ = try state.apply(change, now: at(12))
+    let corrected = try #require(state.timeline.records.first)
+    #expect(corrected["note"] == "Context\nFollow up")
+    #expect(corrected["name"].isNull)
+    #expect(corrected["task_id"] == 11 && corrected["planned_block_id"] == 22)
+}
+
+@Test func trackingQuickStopCanResolveARecordedIntervalWithoutCurrentActivity() throws {
+    var state = try journal([row(1, 0, 5)])
+    let op = UUID()
+    let id = op.uuidString.lowercased()
+    let fields: JSON = ["quick_tracking_id": .string(id), "quick_received_at": TrackingTime.stamp(at(9))]
+    try state.append(.stop, now: at(8), start: at(4), fields: fields, operation: op)
+    #expect(state.first?["action_at"] == TrackingTime.stamp(at(9)))
+    #expect(state.first?["selection_snapshot"] == true)
+    #expect(state.first?.object["quick_received_at"] == nil)
+    #expect(state.timeline.records.first?["end_at"] == TrackingTime.stamp(at(4)))
+    #expect(state.hasOperation(id) && state.undoID == id)
+    try state.append(.undoSwitch, now: at(10))
+    #expect(state.timeline.records.first?["end_at"] == TrackingTime.stamp(at(5)))
+}
+
+@Test func trackingDraftPathOnlyTravelsWithItsOwningActivity() throws {
+    var state = try journal()
+    let plan: JSON = ["id": 24, "task_id": 9, "task_type_id": 7]
+    let path: JSON = ["task_type_path": "work/review", "task_id": 9]
+    let draft = TrackingSelection.fields(typeID: nil, draftPath: "work/review", automatic: false,
+                                         unspecifiedID: 3, taskID: 9, plan: plan)
+    #expect(draft == path)
+    #expect(!state.hasPending)
+    #expect(state.snapshot["task_types"].array.count == 1)
+    let existing = TrackingSelection.fields(typeID: 7, draftPath: nil, automatic: false,
+                                            unspecifiedID: 3, taskID: 9, plan: plan)
+    #expect(existing == ["task_type_id": 7, "task_id": 9, "planned_block_id": 24])
+    #expect(TrackingSelection.fields(typeID: nil, draftPath: nil, automatic: true,
+                                    unspecifiedID: 3, taskID: nil, plan: nil) == [:])
+    #expect(TrackingSelection.fields(typeID: nil, draftPath: nil, automatic: false,
+                                    unspecifiedID: nil, taskID: nil, plan: nil) == ["task_type_path": "unspecified"])
+    #expect(throws: TrackingError.self) {
+        try state.append(.start, now: at(1), fields: path.merging(["task_type_id": .null]))
+    }
+    #expect(!state.hasPending)
+    try state.append(.add, now: at(4), start: at(1), end: at(3), fields: draft, task: ["id": 9, "title": "Read"])
+    let body = try #require(state.first)
+    #expect(body.object["task_type_id"] == nil)
+    #expect(body["task_type_path"] == "work/review" && body["task_id"] == 9)
+    #expect(state.timeline.records.first?["task_type"]["name"] == "work/review")
+    #expect(state.snapshot["task_types"].array.count == 1)
+    let persisted = try JSONEncoder().encode(state)
+    let restarted = try JSONDecoder().decode(TrackingJournal.self, from: persisted)
+    #expect(restarted.first == body)
+}
+
+@Test func trackingDraftPathKeepsUndoAcrossSwitchAcknowledgement() throws {
+    var state = try journal([row(1, 0)])
+    let operation = try state.append(.switch, now: at(4), target: state.timeline.current,
+                                     fields: ["task_type_path": "work/review"])
+    #expect(state.undoID == operation)
+    #expect(state.timeline.current?["task_type"]["name"] == "work/review")
+    let confirmed = row(82, 4).merging(["name": .null, "task_type_id": 99,
+                                       "task_type": ["id": 99, "name": "work/review"]])
+    var reply = snapshot([row(1, 0, 4), confirmed], cursor: 1)
+    reply["provenance"] = ["82": .string(operation)]
+    reply["acknowledgement"] = ["operation_id": .string(operation), "outcome": "applied"]
+    try state.accept(reply, acknowledging: operation)
+    #expect(!state.hasPending)
+    #expect(state.undoID == operation)
+    let changed = confirmed.merging(["task_type_id": 100, "task_type": ["id": 100, "name": "work/other"]])
+    reply["records"] = .array([row(1, 0, 4), changed])
+    reply["cursor"] = 2
+    try state.accept(reply)
+    #expect(state.undoID == nil)
+}
+
+@Test func trackingPlanNowDraftPathRequiresNoNameOrTemporaryID() throws {
+    var value = snapshot()
+    value["plans"] = .array([row(1, 1, 7).merging(["name": .null])])
+    value["plan_now_revision"] = "revision"
+    let selection: JSON = ["task_type_path": "work/review"]
+    let preview = TrackingPlan(snapshot: value, selected: selection, start: at(5), minutes: 30)
+    let command = try preview.request()
+    #expect(command.object["task_type_id"] == nil)
+    #expect(command["task_type_path"] == "work/review")
+    #expect(command["replace_plan_ids"] == [1])
+    let existing = TrackingPlan(snapshot: value, selected: ["task_type_path": "Work"], start: at(5), minutes: 30)
+    #expect(existing.matching?.id == 1)
+    #expect(try existing.request()["replace_plan_ids"] == [])
+    #expect(throws: TrackingError.self) {
+        try TrackingPlan(snapshot: value, selected: selection.merging(["task_type_id": 7]), start: at(5), minutes: 30).request()
+    }
+}
+
+@Test func trackingUndoMustMatchTheOperationOfferedByTheButton() throws {
+    var state = try journal([row(1, 0)])
+    let first = try state.append(.switch, now: at(5), target: state.timeline.current,
+                                 fields: ["task_type_id": 7, "name": "Review"])
+    let firstButton = try #require(state.undoTarget)
+    #expect(firstButton == .activity(first))
+    let second = try state.append(.switch, now: at(9), target: state.timeline.current,
+                                  fields: ["task_type_id": 7, "name": "Write"])
+    #expect(throws: TrackingError.self) { try state.validateUndo(firstButton) }
+    try state.validateUndo(.activity(second))
+    #expect(state.timeline.current?["name"] == "Write")
+    try state.append(.undoSwitch, now: at(10), target: state.timeline.current)
+    #expect(state.timeline.current?["name"] == "Review")
+    #expect(state.undoTarget == nil)
+
+    var online = try journal()
+    online.onlineUndo = .plan("first")
+    let offered = try #require(online.undoTarget)
+    online.onlineUndo = .recording(48, "undo-token")
+    #expect(throws: TrackingError.self) { try online.validateUndo(offered) }
+    try online.validateUndo(.online(.recording(48, "undo-token")))
+    let reopened = try JSONDecoder().decode(TrackingJournal.self, from: JSONEncoder().encode(online))
+    #expect(reopened.undoTarget == nil)
+}
+
+@Test func trackingUnknownReceiptRetainsTheExactPendingChainForRestart() throws {
+    var state = try journal()
+    let first = try state.append(.start, now: at(1), fields: ["task_type_id": 7, "name": "Review"])
+    let second = try state.append(.switch, now: at(2), target: state.timeline.current,
+                                  fields: ["task_type_id": 7, "name": "Write"])
+    let initial = state.first
+    var response = snapshot([row(1, 1)], cursor: 1)
+    response["acknowledgement"] = ["operation_id": .string(first), "outcome": "unknown"]
+    #expect(throws: TrackingError.self) { try state.accept(response, acknowledging: first) }
+    #expect(state.rejected.isEmpty && state.first == initial && state.undoID == second)
+    #expect(state.timeline.current?["name"] == "Write")
+    var reopened = try JSONDecoder().decode(TrackingJournal.self, from: JSONEncoder().encode(state))
+    response["acknowledgement"]["outcome"] = "applied"
+    try reopened.accept(response, acknowledging: first)
+    #expect(reopened.first?["operation_id"].string == second)
+    #expect(reopened.first?["predecessor_id"].string == first)
+    response["acknowledgement"] = ["operation_id": .string(second), "outcome": "conflict"]
+    try reopened.accept(response, acknowledging: second)
+    #expect(!reopened.hasPending && !reopened.reviewed)
+    #expect(reopened.rejected.map { $0["operation_id"].string } == [second])
+}
+
+@Test func trackingLaterRemoteCorrectionStaysWholeOverOlderPendingTime() throws {
+    var state = try journal()
+    try state.append(.add, now: at(12), start: at(4), end: at(10), fields: ["name": "Unconfirmed"])
+    let winner = row(72, 0, 16)
+    var remote = snapshot([winner], cursor: 3)
+    remote["coverage"] = [["start": winner["start_at"], "end": winner["end_at"], "record_id": 72,
+                           "order": [TrackingTime.stamp(at(20)), "other", 3, "corrected"]]]
+    try state.accept(remote)
+    #expect(state.timeline.records == [winner])
+    #expect(state.hasPending)
+}
+
+@Test func trackingSplitCorrectionTargetsTheExactFragmentUntilServerIDsArrive() throws {
+    var state = try journal()
+    let op = try state.append(.add, now: at(13), start: at(3), end: at(12),
+                              fields: ["name": "Local", "task_type_id": 7])
+    let middle = row(73, 7, 9)
+    var remote = snapshot([middle], cursor: 3)
+    remote["coverage"] = [["start": middle["start_at"], "end": middle["end_at"], "record_id": 73,
+                           "order": [TrackingTime.stamp(at(16)), "other", 3, "corrected"]]]
+    try state.accept(remote)
+    let fragments = state.timeline.records
+    try #require(fragments.count == 3)
+    #expect(Set(fragments.map(\.id)).count == 3)
+    #expect(state.timeline.source(fragments[0]) == .string(op))
+    #expect(state.timeline.source(fragments[2]) == .string(op))
+    try state.append(.edit, now: at(19), target: fragments[2], start: at(9), end: at(11),
+                     fields: ["name": "Edited suffix", "task_type_id": 7])
+    #expect(state.timeline.records.map { $0["name"] } == ["Local", "Original", "Edited suffix"])
+    #expect(state.timeline.records.first == fragments[0])
+    #expect(state.timeline.records.last?["end_at"] == TrackingTime.stamp(at(11)))
+
+    // Acknowledging the earlier command replaces both temporary fragment IDs.
+    var accepted = snapshot([row(91, 3, 7).merging(["name": "Local"]), middle, row(92, 9, 12)], cursor: 4)
+    accepted["provenance"] = ["91": .string(op), "92": .string(op)]
+    accepted["acknowledgement"] = ["operation_id": .string(op), "outcome": "superseded"]
+    try state.accept(accepted, acknowledging: op)
+    #expect(state.first?.object["target_id"] == nil)
+    #expect(state.first?["target_source"] == .string(op))
+    #expect(state.first?["target_start_at"] == TrackingTime.stamp(at(9)))
+    #expect(state.timeline.records.map(\.id) == [91, 73, 92])
+    #expect(state.timeline.records.last?["name"] == "Edited suffix")
+}

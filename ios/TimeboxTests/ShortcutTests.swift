@@ -1,0 +1,73 @@
+import Foundation
+import Testing
+@testable import Timebox
+
+struct ShortcutTests {
+    @Test func unpinPromotesFirstVisibleAndPersists() throws {
+        var layout = ShortcutLayout()
+        #expect(layout.pinned == [.day, .battlePlan, .calendar])
+        for destination in layout.pinned {
+            layout.move(destination, to: .more)
+        }
+        let saved = try JSONEncoder().encode(layout)
+        let restored = try JSONDecoder().decode(ShortcutLayout.self, from: saved)
+        #expect(restored.pinned == [.trends, .day, .battlePlan])
+        #expect(restored.more == layout.more)
+        #expect(!restored.more.contains(.settings))
+    }
+
+    @Test func dragAcrossSectionsKeepsThreePins() throws {
+        var layout = ShortcutLayout()
+        let start = try #require(layout.rows.firstIndex(of: .destination(.goals)))
+        layout.drop(from: IndexSet(integer: start), to: 2)
+        #expect(layout.pinned == [.day, .goals, .battlePlan])
+        #expect(layout.more.first == .calendar)
+        layout.drop(from: IndexSet(integer: 2), to: layout.rows.count)
+        #expect(layout.pinned == [.day, .battlePlan, .calendar])
+        #expect(layout.hidden == [.goals])
+    }
+
+    @Test func fourthPinDisplacesTheLastShortcutAndPreservesOrder() throws {
+        var draft = ShortcutLayout()
+        draft.move(.habits, to: .pinned)
+        #expect(draft.pinned == [.habits, .day, .battlePlan])
+        #expect(draft.more.first == .calendar)
+        draft.reorder(.pinned, from: IndexSet(integer: 1), to: 3)
+        draft.move(.trends, to: .hidden)
+        draft.move(.goals, to: .hidden)
+        draft.reorder(.hidden, from: IndexSet(integer: 0), to: 2)
+        #expect(draft.pinned == [.habits, .battlePlan, .day])
+        #expect(draft.hidden == [.trends, .goals])
+        let saved = try JSONEncoder().encode(draft)
+        let restored = try JSONDecoder().decode(ShortcutLayout.self, from: saved)
+        #expect(restored == draft)
+    }
+
+    @Test func decodingRepairsStaleDuplicatesAndPreservesNewDestinations() throws {
+        let data = Data("""
+            {
+                "pinned": ["obsolete", "settings", "calendar", "habits", "calendar", "day", "trends"],
+                "more": ["conversation", "habits", "types", "conversation"],
+                "hidden": ["types", "settings", "calendar", "types"]
+            }
+            """.utf8)
+        let layout = try JSONDecoder().decode(ShortcutLayout.self, from: data)
+        #expect(layout.pinned == [.calendar, .habits, .day])
+        #expect(layout.more == [.trends, .conversation, .battlePlan, .recurring, .goals, .history])
+        #expect(layout.hidden == [.types])
+    }
+
+    @Test func lastThreeVisibleCannotBeUnpinned() throws {
+        var layout = ShortcutLayout()
+        for destination in layout.more { layout.move(destination, to: .hidden) }
+        let before = layout
+        layout.move(.day, to: .more)
+        layout.move(.settings, to: .pinned)
+        #expect(layout == before)
+        let data = Data(#"{"pinned":[],"more":[],"hidden":["habits","day","calendar","trends","goals","battlePlan","types","history","conversation","recurring"]}"#.utf8)
+        let restored = try JSONDecoder().decode(ShortcutLayout.self, from: data)
+        #expect(restored.pinned == [.habits, .day, .calendar])
+        #expect(restored.more.isEmpty)
+        #expect(restored.hidden.count == 7)
+    }
+}

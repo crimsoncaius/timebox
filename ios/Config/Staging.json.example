@@ -1,0 +1,6 @@
+{
+  "TIMEBOX_API_ORIGIN": "https://api.stage.example.test",
+  "TIMEBOX_SUPABASE_PROJECT": "abcdefghijklmnopqrst",
+  "TIMEBOX_PUBLISHABLE_KEY": "sb_publishable_synthetic",
+  "TIMEBOX_CALLBACK_HOST": "return.stage.example.test"
+}

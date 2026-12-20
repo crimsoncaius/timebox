@@ -300,7 +300,7 @@ def prepare(db, command, now, *, apply=False):
             if task.ready_to_plan:
                 details.append("The Task will leave Ready to Plan.")
         if apply:
-            day.create_time_block(db, day.get_day_by_date(db, date) or day.create_day(db, date), body)
+            day.create_time_block(db, date, body)
     if appended is not None:
         details.append(f"Add to the Supporting Note · {appended.strip()}" if block.note else f"Supporting Note · {appended.strip()}")
     elif "note" in data:

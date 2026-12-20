@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDisplayName</key>
+    <string>$(TIMEBOX_DISPLAY_NAME)</string>
+    <key>TimeboxEnvironment</key>
+    <string>$(CONFIGURATION)</string>
+    <key>TimeboxAPIOrigin</key>
+    <string>$(TIMEBOX_API_ORIGIN)</string>
+    <key>TimeboxSupabaseProject</key>
+    <string>$(TIMEBOX_SUPABASE_PROJECT)</string>
+    <key>TimeboxPublishableKey</key>
+    <string>$(TIMEBOX_PUBLISHABLE_KEY)</string>
+    <key>TimeboxCallbackHost</key>
+    <string>$(TIMEBOX_CALLBACK_HOST)</string>
+    <key>TimeboxPhonePlanEnabled</key>
+    <string>$(TIMEBOX_PHONE_PLAN_ENABLED)</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Speak a request to the Assistant or record Quick Tracking instructions.</string>
+    <key>NSSpeechRecognitionUsageDescription</key>
+    <string>Turn spoken requests into text for Quick Tracking and Assistant. Apple may process speech online when on-device recognition is unavailable.</string>
+    <key>UIAppFonts</key>
+    <array>
+        <string>inter_variable.ttf</string>
+        <string>manrope_variable.ttf</string>
+    </array>
+    <key>UILaunchScreen</key>
+    <dict/>
+</dict>
+</plist>

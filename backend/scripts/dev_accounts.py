@@ -24,7 +24,7 @@ from app.schemas.battle_plan import TaskCreate
 from app.schemas.time_block import PlannedBlockCreate
 from app.services.accounts import GoogleIdentity, planner_session, sign_in
 from app.services.battle_plan.tasks import create_task
-from app.services.day_service import create_time_block, get_or_create_day
+from app.services.day_service import create_time_block
 from scripts.account_cutover import rehearse
 from scripts.check_account_cutover import disposable_database, grant_runtime
 
@@ -146,9 +146,8 @@ def prepare_database(admin: sa.Engine, runtime: sa.Engine, profiles: dict[str, G
             task_ids = [create_task(db, task, settings).id for task in tasks]
             if name == "alice":
                 administrator = account_id
-                day = get_or_create_day(db, today_in_tz(TIMEZONE))
                 create_time_block(
-                    db, day, PlannedBlockCreate(task_id=task_ids[0], start_minute=540, end_minute=600)
+                    db, today_in_tz(TIMEZONE), PlannedBlockCreate(task_id=task_ids[0], start_minute=540, end_minute=600)
                 )
     return administrator
 

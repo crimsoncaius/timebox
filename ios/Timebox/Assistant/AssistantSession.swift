@@ -1,0 +1,371 @@
+import Foundation
+import Observation
+import TimeboxCore
+
+extension Destination {
+    var assistantPage: String {
+        switch self {
+        case .battlePlan: "battle_plan"
+        case .types: "task_types"
+        case .calendar: "chronicle"
+        case .history: "change_history"
+        case .conversation: "assistant"
+        default: rawValue
+        }
+    }
+}
+
+@MainActor @Observable
+final class AssistantSession {
+    let planner: PlannerStore
+    let tracking: TrackingStore
+    let day: DayAssistant
+    let decisions: ProposalDecisions
+    var draft = ""
+    var expanded = false
+    var issue: String?
+    var history: [JSON] = []
+    var nextPage: String?
+    private(set) var conversation: String?
+    private(set) var exchanges: [AssistantExchange] = []
+    private(set) var ambient = false
+    private(set) var ended = false
+    var historyRunning: Bool { exchanges.contains { $0.historical && $0.status == "running" } }
+    private(set) var working = false
+    private(set) var sending = false
+    private(set) var context: JSON = ["page": "assistant"]
+    private var task: Task<Void, Never>?
+    private var generation = UUID()
+    private var generationForHistory = UUID()
+    private var waitingContext: JSON?
+    private var suspended: (String, [AssistantExchange], Bool, JSON?)?
+    private var receipts: [String: String] = [:]
+    private(set) var inlineHandoff = false
+    @ObservationIgnored var navigate: ((String, String?) -> Void)?
+
+    init(planner: PlannerStore, tracking: TrackingStore, day: DayAssistant) {
+        self.planner = planner
+        self.tracking = tracking
+        self.day = day
+        decisions = ProposalDecisions(planner: planner, tracking: tracking)
+        day.onReply = { [weak self] message, range in self?.send(message, selected: range) }
+        day.onDismiss = { [weak self] in self?.send("Cancel request") }
+        day.canSend = { [weak self] in
+            guard let self, !sending, !working, !ended, !historyRunning, !decisions.busy, !decisions.pending,
+                  waitingContext?["page"] == "day", let question = exchanges.last else { return false }
+            return question.id == self.day.runID && question.status == "completed" && question.ask["kind"] == "time_range"
+        }
+        day.onResultChange = { [weak self] run, value in
+            guard let self, let index = exchanges.firstIndex(where: { $0.id == run }) else { return }
+            try? exchanges[index].recoverResult(value)
+        }
+    }
+
+    private var capabilities: [JSON] {
+        ["activity_cards_v1", "tracking_proposal_v1", "tracking_proposal_v2", "tracking_boundary_v1",
+         "questions_v1", "planning_proposal_v1", "domain_proposals_v1", "answer_reset_v1"]
+    }
+
+    func updateScreen(_ page: Destination, date: Date, extras: JSON) {
+        var screen: JSON = ["page": .string(page.assistantPage)]
+        if [.day, .habits, .calendar, .trends, .goals].contains(page) {
+            screen["date"] = .string(planner.clock.dateKey(for: date))
+        }
+        func items(_ rows: [JSON], key: String) -> JSON {
+            .array(rows.filter { $0.id > 0 }.prefix(200).map {
+                ["id": .string(String($0.id)), "label": .string(String(($0[key].string ?? "").prefix(500)))]
+            })
+        }
+        // Only the visible view knows which Tasks are filtered out or already drafted.
+        if page == .battlePlan || page == .day { screen["tasks"] = [] }
+        if page == .battlePlan { screen["rows"] = items(planner.projects, key: "name") }
+        if page == .types { screen["rows"] = items(planner.types, key: "name") }
+        context = screen.merging(extras)
+    }
+
+    func loadHistory(more: Bool = false) async {
+        let token = UUID()
+        generationForHistory = token
+        do {
+            let query = more ? nextPage.map { [URLQueryItem(name: "before", value: $0)] } ?? [] : []
+            let page = try await request("conversations", query: query)
+            guard generationForHistory == token else { return }
+            history = (more ? history : []) + page["items"].array
+            nextPage = page["next_before"].string
+        } catch { if !Task.isCancelled { issue = Self.message(error) } }
+    }
+
+    func current() async {
+        guard !working, !sending else { return }
+        if ambient, let suspended {
+            if day.range != nil { day.cancel() }
+            (conversation, exchanges, ended, waitingContext) = suspended
+            self.suspended = nil
+            ambient = false
+        }
+        if inlineHandoff, let conversation { await open(conversation); return }
+        if conversation != nil && !ambient { return }
+        await open(nil)
+    }
+
+    func open(_ requested: String?, new: Bool = false, resume: Bool = false) async {
+        guard !working, !sending else { return }
+        working = true
+        defer { working = false }
+        issue = nil
+        do {
+            var target = requested
+            if target == nil {
+                var options: JSON = ["capabilities": .array(capabilities)]
+                if new, let conversation, !ambient { options["previous_conversation_id"] = .string(conversation) }
+                let created = try await request(new ? "conversations" : "current", body: options)
+                target = created["conversation_id"].string ?? created["id"].string
+            }
+            guard let target, UUID(uuidString: target) != nil else { throw AssistantFailure.invalid }
+            let path = "conversations/\(target)"
+            let transcript = try await request(resume ? path + "/resume" : path, body: resume ? [:] : nil)
+            try restore(transcript, id: target)
+            if day.range != nil { day.cancel() }
+            ambient = false
+            inlineHandoff = false
+            suspended = nil
+            for row in transcript["attempts"].array where row["status"] == "completed" && row["acknowledged"] == false {
+                if let id = row["run_id"].string { receipts[id] = target }
+            }
+            try await acknowledgePending(target)
+        } catch { if !Task.isCancelled { issue = Self.message(error) } }
+    }
+
+    private func restore(_ transcript: JSON, id: String) throws {
+        guard transcript["conversation_id"].string == id else { throw AssistantFailure.invalid }
+        let rows = (transcript["attempts"].array + transcript["handoffs"].array).sorted {
+            ($0["created_at"].string ?? "") < ($1["created_at"].string ?? "")
+        }
+        let restored = try rows.map { try AssistantExchange(saved: $0, conversation: id) }
+        guard Set(restored.map(\.id)).count == restored.count else { throw AssistantFailure.invalid }
+        decisions.restore(restored)
+        exchanges = restored
+        conversation = id
+        ended = !transcript["closed_at"].isNull
+        waitingContext = restored.last?.ask.isNull == false ? ["page": "assistant"] : nil
+    }
+
+    func close(_ id: String) async {
+        guard !sending, !working, !decisions.pending, !decisions.busy, UUID(uuidString: id) != nil else { return }
+        working = true
+        defer { working = false }
+        do {
+            _ = try await request("conversations/\(id)", method: .delete)
+            receipts = receipts.filter { $0.value != id }
+            if suspended?.0 == id { suspended = nil }
+            if conversation == id { ended = true; waitingContext = nil }
+            await loadHistory()
+        } catch { issue = Self.message(error) }
+    }
+
+    private func request(_ path: String, body: JSON? = nil, method: TimeboxRequest.Method? = nil,
+                         query: [URLQueryItem] = []) async throws -> JSON {
+        let data = try await planner.account.data(TimeboxRequest(method ?? (body == nil ? .get : .post),
+            "assistant/" + path, query: query, body: try body.map { try JSONEncoder().encode($0) }))
+        return data.isEmpty ? .null : try JSONDecoder().decode(JSON.self, from: data)
+    }
+
+    // Receipts can be retried without repeating the message or its side effects.
+    private func acknowledgePending(_ owner: String) async throws {
+        for (id, target) in receipts where target == owner {
+            do {
+                _ = try await request("conversations/\(owner)/runs/\(id)/ack", body: [:])
+                receipts[id] = nil
+            } catch {
+                throw AssistantFailure.receipt
+            }
+        }
+    }
+
+    func send(_ value: String, voice: Bool = false, selected: JSON? = nil, quick: JSON? = nil) {
+        let text = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, !sending, !working, !decisions.busy, !decisions.pending else { return }
+        guard !historyRunning else { issue = "A response is still running. Reload the conversation to check it."; return }
+        guard !ended || quick != nil else { issue = AssistantFailure.expired.localizedDescription; return }
+        guard text.unicodeScalars.count <= 4000 else { issue = "Use 4,000 characters or fewer."; return }
+        let screen: JSON = inlineHandoff ? ["page": "assistant"] : context
+        let origin = quick == nil ? (waitingContext ?? screen) : ["page": "quick"]
+        let useAmbient = origin["page"] != "assistant"
+        let reply = waitingContext == nil || quick != nil ? nil : exchanges.last?.id
+        let dayRun = origin["page"] == "day"
+        let selection = selected == nil ? nil : day.range
+        if let selected {
+            guard dayRun, day.canReply, let reply, day.runID == reply, selection?.payload == selected,
+                  day.conflict == nil else { issue = "Reopen the current time question before scheduling."; return }
+        }
+        if dayRun, reply != nil, selected == nil { day.cancel() }
+        let preferences = planner.account.reviewPreferences
+        let allowedAtSend = useAmbient ? preferences.allowAmbientTracking : preferences.allowInternalTracking
+        let dayReply = dayRun && reply != nil && exchanges.last?.reviewLater == true && text != "Cancel request"
+        let run = quick?["run_id"].string ?? UUID().uuidString.lowercased()
+        let token = UUID()
+        generation = token
+        sending = true
+        issue = nil
+        draft = ""
+        expanded = useAmbient || inlineHandoff
+        task = Task { [self] in
+            defer { if generation == token { sending = false; task = nil } }
+            do {
+                try await tracking.flush()
+                try await planner.flush()
+                guard !decisions.pending, !Task.isCancelled else { throw AssistantFailure.busy }
+                if quick != nil || useAmbient != ambient || conversation == nil || ended {
+                    let options: JSON = ["capabilities": .array(capabilities + (useAmbient ? ["ambient_v1"] : [])),
+                                         "surface": useAmbient ? "ambient" : "internal"]
+                    let created = try await request(useAmbient ? "conversations" : "current", body: options)
+                    guard generation == token, let id = created["conversation_id"].string, UUID(uuidString: id) != nil,
+                          !useAmbient || created["capabilities"].array.contains("ambient_v1") else { throw AssistantFailure.invalid }
+                    if useAmbient && !ambient, let conversation { suspended = (conversation, exchanges, ended, waitingContext) }
+                    conversation = id
+                    exchanges = []
+                    ambient = useAmbient
+                    inlineHandoff = false
+                    ended = false
+                }
+                guard let conversation, generation == token else { return }
+                try await acknowledgePending(conversation)
+                guard generation == token else { return }
+                // A stricter preference takes effect while the queues drain.
+                // A more permissive one applies only to the next request.
+                let stillAllowed = useAmbient ? preferences.allowAmbientTracking : preferences.allowInternalTracking
+                let auto = allowedAtSend && stillAllowed && (reply == nil || dayReply)
+                waitingContext = nil
+                exchanges.append(AssistantExchange(id: run, conversation: conversation, question: text, reviewLater: auto))
+                var requested = capabilities + [useAmbient ? JSON.string("ambient_v1") : .string("internal_v1")]
+                if dayRun { requested += ["day_actions_v1", "day_ranges_v1"] }
+                var body: JSON = ["message": .string(text), "run_id": .string(run), "capabilities": .array(requested),
+                    "tracking_mode": auto && reply == nil ? "review_later" : "confirm", "screen": origin,
+                    "input_mode": voice ? "voice" : "text"]
+                if let reply { body["reply_to"] = .string(reply) }
+                if let selected { body["selected_range"] = selected }
+                if dayReply && auto { body["continue_day_scheduling"] = true }
+                if let quick { body = body.merging(.object(quick.object.filter { ["direct_internal", "quick_request_id", "input_mode"].contains($0.key) })) }
+                let receive: @Sendable (String, JSON) async throws -> Void = { [weak self] kind, data in
+                    try await self?.receive(kind, data, run: run, token: token, origin: origin)
+                }
+                let handled = try await planner.account.phonePlan.turn(body: body, conversation: conversation, onEvent: receive)
+                if !handled {
+                    let request = try TimeboxRequest(.post, "assistant/conversations/\(conversation)/messages",
+                                                     body: JSONEncoder().encode(body))
+                    try await planner.account.stream(request) { event in
+                        try await receive(event.name, JSONDecoder().decode(JSON.self, from: Data(event.data.utf8)))
+                    }
+                }
+                guard generation == token, let last = exchanges.last, last.id == run, last.status == "completed" else {
+                    throw AssistantFailure.interrupted
+                }
+                do { try await acknowledgePending(last.owner) }
+                catch { if generation == token { issue = Self.message(error) } }
+                if generation != token { return }
+                if !last.result.isNull { await planner.refresh(); await tracking.refresh() }
+                if let page = last.navigation["page"].string { navigate?(page, last.navigation["date"].string) }
+                if last.handoff != nil { expanded = true }
+            } catch {
+                guard generation == token else { return }
+                if let response = error as? HTTPFailure, response.status == 410 { ended = true }
+                let reason = Self.message(error)
+                if dayRun, day.runID == run, day.result == nil { day.cancel() }
+                if exchanges.last?.id == run {
+                    // A connection loss before the first event does not establish
+                    // that the server rejected a reversible scheduling reply.
+                    let rejected = (error as? HTTPFailure).map { [400, 401, 403, 410, 422].contains($0.status) } == true
+                    let mayHaveSaved = dayRun && exchanges.last?.reviewLater == true && !rejected
+                    if let reply, exchanges.last?.sequence == 0, !mayHaveSaved {
+                        exchanges.removeLast()
+                        waitingContext = origin
+                        if let selection, !ended { day.restore(selection, for: reply) }
+                        else { draft = text }
+                        issue = reason
+                        return
+                    }
+                    exchanges[exchanges.count - 1].interrupt(reason)
+                    if mayHaveSaved, let saved = try? await day.recover(runID: run),
+                       generation == token, exchanges.last?.id == run {
+                        try? exchanges[exchanges.count - 1].recoverResult(saved)
+                        if saved["status"] == "recorded" || saved["status"] == "undone" {
+                            issue = nil
+                            return
+                        }
+                    }
+                } else if let selection, let reply, !ended {
+                    // The queue or the prior acknowledgement failed before a
+                    // new run was created. Keep the user's edited times.
+                    day.restore(selection, for: reply)
+                } else { draft = text }
+                issue = reason
+            }
+        }
+    }
+
+    private func receive(_ kind: String, _ data: JSON, run: String, token: UUID, origin: JSON) throws {
+        guard generation == token, exchanges.last?.id == run else { throw CancellationError() }
+        guard data["run_id"].string == run else { return }
+        if kind == "handoff" && !ambient { throw AssistantFailure.invalid }
+        try exchanges[exchanges.count - 1].receive(kind: kind, data: data)
+        decisions.receive(kind, data: data, exchanges: exchanges)
+        if kind == "handoff", let moved = exchanges.last {
+            exchanges = (suspended?.0 == moved.owner ? suspended?.1 ?? [] : []) + [moved]
+            suspended = nil
+            conversation = moved.owner
+            ambient = false
+            inlineHandoff = true
+        }
+        if origin["page"] == "day" && ambient { day.receive(kind: kind, data: data, runID: run) }
+        guard kind == "completed", let last = exchanges.last else { return }
+        receipts[run] = last.owner
+        if !last.ask.isNull {
+            waitingContext = ambient ? origin : ["page": "assistant"]
+            if ambient, origin["page"] == "day", last.ask["kind"] == "time_range" { expanded = false }
+        }
+    }
+
+    func stop() {
+        task?.cancel()
+        generation = UUID()
+        sending = false
+        task = nil
+        guard let last = exchanges.last, !last.historical, last.status == "running" else { return }
+        if day.runID == last.id && day.result == nil { day.cancel() }
+        exchanges[exchanges.count - 1].interrupt(nil, stopped: true)
+        Task { _ = try? await request("conversations/\(last.owner)/runs/\(last.id)/stop", body: [:]) }
+    }
+
+    func checkResult(_ run: String) async {
+        guard !working, !sending, UUID(uuidString: run) != nil,
+              let index = exchanges.firstIndex(where: { $0.id == run && $0.reviewLater }) else { return }
+        working = true
+        defer { working = false }
+        do {
+            let value = try await request("tracking-results/\(run)")
+            if value["status"] == "pending" {
+                issue = "The result is still pending. Check again before requesting another change."
+                return
+            }
+            try exchanges[index].recoverResult(value)
+            issue = nil
+            if value["action"] == "day", day.runID == run || (day.range == nil && exchanges.last?.id == run) {
+                day.receive(kind: "tracking_result", data: value, runID: run)
+            }
+            if value["status"] != "not_recorded" { await planner.refresh(); await tracking.refresh() }
+        } catch { issue = Self.message(error) }
+    }
+
+    func undo(_ run: String) async {
+        do {
+            let result = try await planner.request(.post, "assistant/runs/\(run)/undo", body: [:])
+            guard result["status"] == "undone" else { throw AssistantFailure.invalid }
+            await tracking.refresh()
+            if let conversation { await open(conversation) }
+        } catch { issue = Self.message(error) }
+    }
+
+    static func message(_ error: Error) -> String {
+        (error as? HTTPFailure)?.detail ?? (error is HTTPFailure ? "Assistant unavailable. Please retry." : error.localizedDescription)
+    }
+}

@@ -1,6 +1,6 @@
 # Timebox
 
-Timebox combines a dual-lane daily planner with a task and project backlog. The **React + Tailwind** web app and native **Kotlin + Compose** Android app share a **FastAPI + Postgres** backend.
+Timebox combines a dual-lane daily planner with a task and project backlog. The **React + Tailwind** web app, native **Kotlin + Compose** Android app and [SwiftUI iPhone client](ios/README.md) share a **FastAPI + Postgres** backend. The iPhone client supports synthetic Dev accounts and requires separate configuration for signed testing.
 
 Plan and track **planned** vs **actual** time blocks on a 30-minute grid, pull Ready to Plan tasks onto the day, and manage projects, subtasks, deadlines, reminders, recurring work, archives, and trash. The backend uses a **fixed app timezone** (`APP_TIMEZONE`) so every device agrees on “today”.
 
