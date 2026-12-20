@@ -112,6 +112,7 @@ struct TaskEditor: View {
     @State private var draft: JSON = [:]
     @State private var loaded = false
     @State private var due = Date.now
+    @State private var choosingDue = false
     @State private var deadline = "None"
     @State private var subtask = ""
     @State private var pendingSubtasks = ""
@@ -360,7 +361,18 @@ struct TaskEditor: View {
             }
         }
         if deadline != "None" && !completed {
-            DatePicker("Due", selection: $due, displayedComponents: .date)
+            Button { choosingDue = true } label: {
+                LabeledContent("Due", value: InsightDates(planner.clock).label(due, "EEE d MMM yyyy"))
+                    .labeledContentStyle(TaskFieldLabelStyle())
+            }
+            .accessibilityLabel("Due date")
+            .accessibilityValue(InsightDates(planner.clock).label(due, "EEEE d MMMM yyyy"))
+            .accessibilityIdentifier("task.due")
+            .sheet(isPresented: $choosingDue) {
+                TimeboxDatePickerSheet(kicker: "Deadline", initial: due, clock: planner.clock) { day in
+                    due = day.keepingTime(of: due, in: planner.clock)
+                }
+            }
             if deadline == "Date and time" {
                 DatePicker("Time", selection: $due, displayedComponents: .hourAndMinute)
             }

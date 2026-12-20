@@ -1,0 +1,308 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Android date picker — current vs prototypes</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Manrope:wght@200;300;400;500&family=Roboto:wght@400;500&display=swap">
+<style>
+/* Page chrome uses the host's theme variables; each phone uses Timebox tokens (--tb-*). */
+.page{font-family:var(--font-sans,system-ui);color:var(--foreground,#222)}
+.toolbar{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;margin:0 0 14px}
+.toolbar .lbl{font:600 11px var(--font-sans);letter-spacing:.08em;text-transform:uppercase;color:var(--muted-foreground,#777)}
+.seg{display:inline-flex;border:1px solid var(--border,#ccc);border-radius:999px;padding:2px;gap:2px}
+.seg button{border:0;background:none;color:var(--muted-foreground,#666);font:500 12px var(--font-sans);padding:5px 11px;border-radius:999px;cursor:pointer}
+.seg button.on{background:var(--secondary,#eee);color:var(--foreground,#111)}
+.note{font-size:12px;color:var(--muted-foreground,#777);margin:0 0 14px;line-height:1.5}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(344px,1fr));gap:22px 12px;justify-items:center}
+.col{width:344px}
+.cap{display:flex;justify-content:space-between;align-items:baseline;margin:0 2px 8px}
+.cap b{font:600 13px var(--font-sans)}
+.cap span{font-size:11px;color:var(--muted-foreground,#777)}
+.result{font:12px var(--font-mono,monospace);color:var(--muted-foreground,#777);margin:8px 2px 0;min-height:16px}
+.result.ok{color:var(--success,#0d6b63)}
+h3{font:600 13px var(--font-sans);margin:20px 0 4px}
+.glance{display:flex;gap:10px;flex-wrap:wrap}
+.glance .gwrap{width:165px}
+.glance .gbox{width:165px;height:312px;overflow:hidden;border-radius:14px}
+.glance .gbox .phone{transform:scale(.48);transform-origin:0 0;pointer-events:none}
+.glance .gcap{font-size:11px;color:var(--muted-foreground,#777);margin:5px 2px 0}
+.legend{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:12px;color:var(--muted-foreground,#666);margin:0 0 14px}
+.legend i{display:inline-block;width:18px;height:18px;border-radius:6px;vertical-align:-5px;margin-right:6px}
+
+/* ---------- Timebox tokens (DESIGN.md / Colors.kt) ---------- */
+.tb.dark{--tb-bg:#0c0a09;--tb-sheet:#1c1917;--tb-raised:#292524;--tb-card:#1c1917;--tb-on:#f5f5f4;--tb-onv:#a8a29e;--tb-outline:#78716c;--tb-ov:#44403c;
+  --tb-accent:#8ab4f8;--tb-onaccent:#0a1f3d;--tb-atint:#14213a;--tb-aborder:#2a3f55;--tb-scrim:rgba(0,0,0,.5);--tb-sel:#454649;--tb-hair:rgba(68,64,60,.9)}
+.tb.light{--tb-bg:#f9f9f9;--tb-sheet:#ffffff;--tb-raised:#ffffff;--tb-card:#f2f4f4;--tb-on:#2d3435;--tb-onv:#5a6061;--tb-outline:#757c7d;--tb-ov:#adb3b4;
+  --tb-accent:#1967d2;--tb-onaccent:#f7f7fa;--tb-atint:#e9f1fd;--tb-aborder:#c5d9f7;--tb-scrim:rgba(45,52,53,.32);--tb-sel:#e2e2e5;--tb-hair:rgba(173,179,180,.35)}
+.phone{width:344px;height:650px;border-radius:30px;overflow:hidden;position:relative;background:var(--tb-bg);color:var(--tb-on);
+  font-family:Inter,system-ui,sans-serif;box-shadow:0 0 0 1px var(--tb-ov),0 0 0 7px #111,0 0 0 8px #333;user-select:none}
+.phone button{font-family:inherit;cursor:pointer}
+.status{height:26px;display:flex;justify-content:space-between;align-items:center;padding:0 22px;font:500 11px Inter;color:var(--tb-onv)}
+.app{padding:6px 14px}
+.topbar{display:flex;align-items:center;gap:10px;height:40px;color:var(--tb-onv);font-size:13px}
+.kicker{font:500 10.5px Manrope;letter-spacing:.2em;text-transform:uppercase;color:var(--tb-onv)}
+.stitle{font:200 26px/30px Manrope;letter-spacing:-.045em;margin:4px 0 14px}
+.card{background:var(--tb-card);border-radius:18px;padding:12px 14px;border:1px solid var(--tb-hair)}
+.row{display:flex;align-items:center;gap:10px;min-height:44px;font-size:13.5px;border-radius:12px;padding:0 4px}
+.row.tap{cursor:pointer}
+.row .ic{width:20px;text-align:center;color:var(--tb-onv)}
+.row .v{font-weight:500}
+.row .muted{color:var(--tb-onv)}
+.mchips{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px}
+.mchip{font:500 12px Inter;padding:6px 11px;border-radius:999px;border:1px solid var(--tb-ov);color:var(--tb-onv)}
+.field{border:1px solid var(--tb-ov);border-radius:12px;padding:6px 13px;margin-bottom:10px;cursor:pointer}
+.field .c{font-size:12px;color:var(--tb-outline)}
+.field .t{font:300 23px Manrope;letter-spacing:-.03em}
+.bubble{background:var(--tb-card);border-radius:18px;padding:14px;font-size:13.5px;line-height:20px;margin-top:6px}
+.obtn{display:block;width:100%;margin-top:12px;height:46px;border-radius:999px;border:1px solid var(--tb-ov);background:none;color:var(--tb-on);font:500 13.5px Inter}
+.scrim{position:absolute;inset:0;background:var(--tb-scrim)}
+
+/* shared day cell */
+.days{display:grid;grid-template-columns:repeat(7,1fr);row-gap:2px}
+.d{height:42px;display:flex;align-items:center;justify-content:center;border-radius:10px;font:500 14px Inter;font-variant-numeric:tabular-nums;color:var(--tb-on);cursor:pointer;position:relative;border:0;background:none;padding:0}
+.d.we{color:var(--tb-onv)}
+.d.out{color:var(--tb-onv);opacity:.45}
+.d.blank{cursor:default}
+.d.today{box-shadow:inset 0 0 0 1.5px var(--tb-accent);color:var(--tb-accent)}
+.d.sel{background:var(--tb-accent);color:var(--tb-onaccent);font-weight:600;opacity:1}
+.d.sel.today{box-shadow:inset 0 0 0 1.5px var(--tb-accent),inset 0 0 0 3.5px var(--tb-onaccent)}
+.d.dis{color:var(--tb-onv);opacity:.3;cursor:not-allowed;text-decoration:line-through;text-decoration-thickness:1px}
+.d:not(.dis):not(.sel):not(.blank):hover{background:var(--tb-sel)}
+.ib{width:40px;height:40px;border-radius:999px;border:0;background:none;color:var(--tb-onv);font-size:20px;line-height:1}
+.ib:disabled{opacity:.25;cursor:default}
+.ib:not(:disabled):hover{background:var(--tb-sel)}
+.tbtn{border:0;background:none;color:var(--tb-onv);font:500 13.5px Inter;height:44px;padding:0 14px;border-radius:999px}
+.tbtn.acc{color:var(--tb-accent)}
+.pbtn{border:0;background:var(--tb-accent);color:var(--tb-onaccent);font:500 13.5px Inter;height:44px;padding:0 20px;border-radius:999px}
+.chip{font:500 12px Inter;padding:0 10px;height:32px;border-radius:999px;border:1px solid var(--tb-ov);background:none;color:var(--tb-on)}
+.chip.on{background:var(--tb-atint);border-color:var(--tb-aborder);color:var(--tb-accent)}
+.chip:disabled{opacity:.35;cursor:default}
+.handle{width:32px;height:4px;border-radius:2px;background:var(--tb-ov);margin:8px auto 10px}
+
+/* ---------- Current: stock DatePickerDialog, Theme.Material.Light ---------- */
+.stock{position:absolute;left:16px;right:16px;top:96px;background:#fafafa;border-radius:2px;box-shadow:0 11px 15px rgba(0,0,0,.2),0 24px 38px rgba(0,0,0,.14);font-family:Roboto,system-ui,sans-serif;color:#212121;overflow:hidden}
+.stock .hd{background:#009688;color:#fff;padding:18px 24px 14px;height:96px;box-sizing:border-box}
+.stock .yr{font-size:16px;color:rgba(255,255,255,.7);cursor:pointer;display:inline-block}
+.stock .yr.on,.stock .dt.on{color:#fff}
+.stock .dt{font-size:32px;line-height:40px;color:rgba(255,255,255,.7);cursor:pointer;font-weight:400}
+.stock .mrow{display:flex;align-items:center;justify-content:space-between;height:48px;padding:0 8px;font:500 14px Roboto}
+.stock .mrow button{border:0;background:none;color:#757575;font-size:22px;width:40px;height:40px;border-radius:50%}
+.stock .mrow button:disabled{visibility:hidden}
+.stock .wd,.stock .sd{display:grid;grid-template-columns:repeat(7,40px);justify-content:center}
+.stock .wd span{text-align:center;font-size:12px;color:#757575;height:28px}
+.stock .s{height:40px;display:flex;align-items:center;justify-content:center;font-size:14px;cursor:pointer;border-radius:50%}
+.stock .s.today{color:#009688;font-weight:700}
+.stock .s.sel{background:#009688;color:#fff;font-weight:500}
+.stock .s.dis{color:#bdbdbd;cursor:default}
+.stock .btns{display:flex;justify-content:flex-end;gap:4px;padding:8px}
+.stock .btns button{border:0;background:none;color:#009688;font:500 14px Roboto;letter-spacing:.06em;height:36px;padding:0 10px}
+.stock .years{height:304px;overflow:auto}
+.stock .years div{height:56px;display:flex;align-items:center;justify-content:center;font-size:16px;color:#212121;cursor:pointer}
+.stock .years div.on{color:#009688;font-size:26px;font-weight:500}
+.stock .years div.dis{color:#bdbdbd}
+.flag{position:absolute;left:16px;right:16px;bottom:20px;font:500 11px Inter;line-height:15px;color:#fff;background:rgba(159,64,61,.9);border-radius:10px;padding:8px 10px}
+
+/* ---------- A: editorial bottom sheet ---------- */
+.sheetA{position:absolute;left:0;right:0;bottom:0;background:var(--tb-sheet);border-radius:24px 24px 0 0;padding:0 16px 14px}
+.titleA{font:200 27px/30px Manrope;letter-spacing:-.045em;margin-top:6px}
+.subA{font-size:12px;color:var(--tb-onv);margin:4px 0 12px}
+.chipsA{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px}
+.mbar{display:flex;align-items:center;justify-content:space-between;margin:4px 0 2px}
+.mname{font:300 19px Manrope;letter-spacing:-.025em}
+.mname span{color:var(--tb-onv)}
+.wkA{display:grid;grid-template-columns:repeat(7,1fr);font:500 9.5px Inter;letter-spacing:.16em;color:var(--tb-onv);text-align:center;padding:6px 0}
+.wkA span:nth-child(n+6){opacity:.7}
+.footA{display:flex;justify-content:space-between;align-items:center;margin-top:10px;padding-top:10px;border-top:1px solid var(--tb-hair)}
+
+/* ---------- B: archive dialog ---------- */
+.cardB{position:absolute;left:16px;right:16px;top:92px;background:var(--tb-raised);border-radius:18px;padding:16px 14px 8px;border:1px solid var(--tb-hair)}
+.readB{font:300 22px Manrope;letter-spacing:-.03em;margin:4px 4px 10px}
+.navB{display:flex;justify-content:space-between;align-items:center;margin-bottom:2px}
+.pill{border:1px solid var(--tb-ov);background:none;color:var(--tb-on);font:500 13px Inter;height:34px;padding:0 12px;border-radius:999px;display:flex;align-items:center;gap:6px}
+.pill.on{background:var(--tb-atint);border-color:var(--tb-aborder);color:var(--tb-accent)}
+.wkB{display:grid;grid-template-columns:repeat(7,1fr);font:500 11px Inter;color:var(--tb-onv);text-align:center;padding:6px 0 2px}
+.cardB .d{height:38px}
+.panelB{height:252px;display:flex;flex-direction:column;gap:8px;padding-top:6px}
+.ystep{display:flex;align-items:center;justify-content:space-between;font:300 20px Manrope;padding:0 4px}
+.mgrid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.mgrid button{height:42px;border-radius:999px;border:1px solid var(--tb-ov);background:none;color:var(--tb-on);font:500 13px Inter}
+.mgrid button.on{background:var(--tb-accent);border-color:var(--tb-accent);color:var(--tb-onaccent)}
+.mgrid button.cur{border-color:var(--tb-accent);color:var(--tb-accent)}
+.mgrid button:disabled{opacity:.3;cursor:default}
+.footB{display:flex;justify-content:space-between;margin-top:4px}
+
+/* ---------- C: ledger scroll ---------- */
+.sheetC{position:absolute;left:0;right:0;bottom:0;top:84px;background:var(--tb-sheet);border-radius:24px 24px 0 0;display:flex;flex-direction:column}
+.headC{display:flex;justify-content:space-between;align-items:flex-end;padding:0 16px 8px}
+.headC .t{font:200 24px Manrope;letter-spacing:-.04em;margin-top:4px}
+.scrollC{flex:1;overflow:auto;position:relative;padding:0 12px 0 6px;scrollbar-width:thin}
+.wkC{position:sticky;top:0;z-index:2;background:var(--tb-sheet);display:grid;grid-template-columns:30px repeat(7,1fr);font:500 10px Inter;letter-spacing:.12em;color:var(--tb-onv);text-align:center;padding:6px 0;border-bottom:1px solid var(--tb-hair)}
+.mlab{font:300 17px Manrope;letter-spacing:-.02em;padding:16px 0 6px 34px}
+.mlab span{color:var(--tb-onv)}
+.rowC{display:grid;grid-template-columns:30px repeat(7,1fr);align-items:center}
+.rowC .wn{font:10px ui-monospace,monospace;color:var(--tb-outline);text-align:center}
+.rowC .d{height:38px;margin:1px}
+.footC{display:flex;justify-content:space-between;align-items:center;padding:8px 16px 12px;border-top:1px solid var(--tb-hair);font-size:11.5px;color:var(--tb-onv)}
+</style>
+</head>
+<body>
+<div class="page" id="page"></div>
+<script>
+const D=(y,m,d)=>new Date(y,m,d,12);
+const T=D(2026,11,20); // Sunday 20 Dec 2026: the last column of a Monday-first week
+const pad=n=>String(n).padStart(2,'0');
+const key=d=>`${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`;
+const parse=k=>{const[a,b,c]=k.split('-').map(Number);return D(a,b-1,c)};
+const add=(d,n)=>D(d.getFullYear(),d.getMonth(),d.getDate()+n);
+const same=(a,b)=>!!a&&!!b&&key(a)===key(b);
+const MON=['January','February','March','April','May','June','July','August','September','October','November','December'];
+const DOW=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
+const sMon=m=>MON[m].slice(0,3), sDow=d=>DOW[d.getDay()].slice(0,3);
+const fmt=d=>`${sDow(d)} ${d.getDate()} ${sMon(d.getMonth())} ${d.getFullYear()}`;
+const isoWeek=d=>{const t=new Date(Date.UTC(d.getFullYear(),d.getMonth(),d.getDate()));t.setUTCDate(t.getUTCDate()+3-((t.getUTCDay()+6)%7));const j=new Date(Date.UTC(t.getUTCFullYear(),0,4));return 1+Math.round(((t-j)/864e5-3+((j.getUTCDay()+6)%7))/7)};
+const rel=d=>{const n=Math.round((d-T)/864e5);return n===0?'Today':n===1?'Tomorrow':n===-1?'Yesterday':n>0?`in ${n} days`:`${-n} days ago`};
+const nextMon=add(T,((8-T.getDay())%7)||7);
+
+const SC={
+  deadline:{label:'Task deadline',kick:'Deadline',init:D(2026,11,23),max:null,monday:true,
+    chips:[['Today',T],['Tomorrow',add(T,1)],['Next Mon',nextMon],['Next week',add(T,7)]]},
+  activity:{label:'Activity start · maxDate = today',kick:'Started',init:D(2026,11,18),max:T,monday:true,
+    chips:[['Today',T],['Yesterday',add(T,-1)],['This Mon',add(T,-6)],['Last week',add(T,-7)]]},
+  assistant:{label:'Assistant date question',kick:'Assistant asks',init:null,max:null,monday:false,
+    chips:[['Today',T],['Tomorrow',add(T,1)],['Next Mon',nextMon],['Next week',add(T,7)]]},
+};
+const PROTOS=[['cur','Current','stock DatePickerDialog'],['A','A · Editorial sheet','chips + month grid'],['B','B · Archive dialog','inline month/year jump'],['C','C · Ledger scroll','continuous months, ISO weeks']];
+let S={sc:'deadline',theme:'dark',p:{}}, memo={}, swipe=null, swallow=false;
+const sc=()=>SC[S.sc];
+const dis=d=>!!sc().max&&key(d)>key(sc().max);
+function reset(){const c=sc();for(const[k]of PROTOS){const d=c.init||T;S.p[k]={open:true,value:c.init,draft:d,vy:d.getFullYear(),vm:d.getMonth(),mode:'day',last:null}};memo={}}
+function cells(y,m,first){const off=(D(y,m,1).getDay()-first+7)%7, len=D(y,m+1,0).getDate(), rows=Math.ceil((off+len)/7), out=[];
+  for(let i=0;i<rows*7;i++)out.push(D(y,m,1-off+i));return out}
+const nextBlocked=p=>!!sc().max&&key(D(p.vy,p.vm+1,1))>key(sc().max);
+const at=(k,act,v='')=>`data-p="${k}" data-act="${act}" data-v="${v}"`;
+
+/* ---------- background app per scenario ---------- */
+function app(k){const p=S.p[k],c=sc(),v=p.value;
+  if(S.sc==='deadline')return `<div class="app"><div class="topbar">←<span>Task</span></div><div class="kicker">Inbox</div><div class="stitle">Draft Q1 review memo</div>
+    <div class="card"><div class="kicker" style="margin-bottom:8px">Deadline</div><div class="mchips"><span class="mchip">Today</span><span class="mchip">Tomorrow</span><span class="mchip">Next week</span></div>
+    <div class="row tap" ${at(k,'open')}><span class="ic">▦</span><span class="v">${v?fmt(v):'Choose date'}</span></div><div class="row"><span class="ic">◷</span><span class="muted">Add time</span></div></div></div>`;
+  if(S.sc==='activity')return `<div class="app"><div class="topbar">←<span>Day</span></div><div class="kicker" style="color:var(--tb-accent)">● Activity</div><div class="stitle">Deep work · memo</div>
+    <div class="field" ${at(k,'open')}><div class="c">Started · ${v?`${v.getDate()} ${sMon(v.getMonth())}`:'Choose date'}</div><div class="t">09:30</div></div>
+    <div class="field"><div class="c">Stopped · 18 Dec</div><div class="t">10:15</div></div></div>`;
+  return `<div class="app"><div class="topbar">←<span>Assistant</span></div><div class="stitle" style="font-size:22px">Plan the quarterly review</div>
+    <div class="bubble">When should the quarterly review start?<button class="obtn" ${at(k,'open')}>▦&nbsp; ${v?fmt(v):'Choose date'}</button></div></div>`;
+}
+
+/* ---------- Current: stock ---------- */
+function stock(){const k='cur',p=S.p[k],c=sc(),d=p.draft,first=c.monday?1:0;
+  const wd=(first?['M','T','W','T','F','S','S']:['S','M','T','W','T','F','S']).map(x=>`<span>${x}</span>`).join('');
+  let body;
+  if(p.mode==='year'){let ys='';for(let y=2016;y<=2036;y++){const off=c.max&&y>c.max.getFullYear();ys+=`<div class="${y===d.getFullYear()?'on':''} ${off?'dis':''}" ${off?'':at(k,'setyear',y)} data-y="${y}">${y}</div>`}
+    body=`<div class="years" data-scroll="cur-years">${ys}</div>`}
+  else{const cs=cells(p.vy,p.vm,first).map(x=>x.getMonth()!==p.vm?`<span></span>`:
+      `<span class="s ${same(x,d)?'sel':''} ${same(x,T)?'today':''} ${dis(x)?'dis':''}" ${dis(x)?'':at(k,'pick',key(x))}>${x.getDate()}</span>`).join('');
+    body=`<div class="mrow"><button ${at(k,'prev')}>‹</button><span>${MON[p.vm]} ${p.vy}</span><button ${at(k,'next')} ${nextBlocked(p)?'disabled':''}>›</button></div>
+      <div class="wd">${wd}</div><div class="sd">${cs}</div>`}
+  return `<div class="scrim" ${at(k,'cancel')}></div><div class="stock"><div class="hd"><div class="yr ${p.mode==='year'?'on':''}" ${at(k,'year')}>${d.getFullYear()}</div>
+    <div class="dt ${p.mode==='day'?'on':''}" ${at(k,'dayhead')}>${sDow(d)}, ${sMon(d.getMonth())} ${d.getDate()}</div></div>${body}
+    <div class="btns"><button ${at(k,'cancel')}>CANCEL</button><button ${at(k,'ok')}>OK</button></div></div>
+    <div class="flag">${S.theme==='dark'?'Theme.Material.Light: stays white + teal in dark mode. ':''}${c.monday?'Monday-first via firstDayOfWeek.':'AssistantQuestion calls DatePickerDialog directly, so weeks follow the device locale (Sunday-first shown).'}</div>`;
+}
+
+function grid(k,p,opts){const d=p.draft;return cells(p.vy,p.vm,1).map(x=>{const out=x.getMonth()!==p.vm;
+  if(out&&!opts.showOut)return `<span class="d blank"></span>`;
+  const cl=['d',out?'out':'',x.getDay()%6===0?'we':'',same(x,T)?'today':'',same(x,d)?'sel':'',dis(x)?'dis':''].join(' ');
+  return `<button class="${cl}" ${dis(x)?'disabled':at(k,'pick',key(x))} aria-label="${fmt(x)}${same(x,T)?', today':''}">${x.getDate()}</button>`}).join('')}
+
+/* ---------- A ---------- */
+function protoA(){const k='A',p=S.p[k],c=sc(),d=p.draft;
+  const chips=c.chips.map(([l,x])=>`<button class="chip ${same(x,d)?'on':''}" ${dis(x)?'disabled':at(k,'chip',key(x))}>${l}</button>`).join('');
+  return `<div class="scrim" ${at(k,'cancel')}></div><div class="sheetA"><div class="handle"></div>
+   <div class="kicker">${c.kick}</div><div class="titleA">${DOW[d.getDay()]} ${d.getDate()} ${MON[d.getMonth()]}</div>
+   <div class="subA">${d.getFullYear()} · ${rel(d)}</div><div class="chipsA">${chips}</div>
+   <div class="mbar"><div class="mname">${MON[p.vm]} <span>${p.vy}</span></div><div><button class="ib" ${at(k,'prev')}>‹</button><button class="ib" ${at(k,'next')} ${nextBlocked(p)?'disabled':''}>›</button></div></div>
+   <div class="wkA">${['MON','TUE','WED','THU','FRI','SAT','SUN'].map(x=>`<span>${x}</span>`).join('')}</div>
+   <div class="days" data-swipe="A" style="min-height:${6*44}px;align-content:start">${grid(k,p,{showOut:false})}</div>
+   <div class="footA"><button class="tbtn" ${at(k,'cancel')}>Cancel</button><button class="pbtn" ${at(k,'ok')}>Set ${d.getDate()} ${sMon(d.getMonth())}</button></div></div>`;
+}
+
+/* ---------- B ---------- */
+function protoB(){const k='B',p=S.p[k],c=sc(),d=p.draft,panel=p.mode==='panel';let mid;
+  if(panel){const maxY=c.max?c.max.getFullYear():9999;
+    const ms=MON.map((m,i)=>{const off=c.max&&key(D(p.vy,i,1))>key(c.max);
+      return `<button class="${i===d.getMonth()&&p.vy===d.getFullYear()?'on':''} ${i===T.getMonth()&&p.vy===T.getFullYear()?'cur':''}" ${off?'disabled':at(k,'month',i)}>${m.slice(0,3)}</button>`}).join('');
+    mid=`<div class="panelB"><div class="ystep"><button class="ib" ${at(k,'yprev')}>‹</button><span>${p.vy}</span><button class="ib" ${at(k,'ynext')} ${p.vy>=maxY?'disabled':''}>›</button></div><div class="mgrid">${ms}</div></div>`}
+  else mid=`<div class="wkB">${['Mo','Tu','We','Th','Fr','Sa','Su'].map(x=>`<span>${x}</span>`).join('')}</div><div class="days" style="min-height:${6*40}px;align-content:start" data-swipe="B">${grid(k,p,{showOut:true})}</div>`;
+  return `<div class="scrim" ${at(k,'cancel')}></div><div class="cardB"><div class="kicker" style="margin-left:4px">${c.kick}</div><div class="readB">${fmt(d)}</div>
+   <div class="navB"><button class="pill ${panel?'on':''}" ${at(k,'panel')}>${MON[p.vm]} ${p.vy} <span style="font-size:10px">${panel?'▲':'▼'}</span></button>
+   <div ${panel?'style="visibility:hidden"':''}><button class="ib" ${at(k,'prev')}>‹</button><button class="ib" ${at(k,'next')} ${nextBlocked(p)?'disabled':''}>›</button></div></div>
+   ${mid}<div class="footB"><button class="tbtn acc" ${at(k,'today')}>Today</button><span><button class="tbtn" ${at(k,'cancel')}>Cancel</button><button class="tbtn acc" ${at(k,'ok')}>Done</button></span></div></div>`;
+}
+
+/* ---------- C ---------- */
+function protoC(){const k='C',p=S.p[k],c=sc(),d=p.draft;
+  const start=c.max?D(T.getFullYear(),T.getMonth()-11,1):D(T.getFullYear(),T.getMonth()-2,1), n=c.max?12:15;let body='';
+  for(let i=0;i<n;i++){const y=D(start.getFullYear(),start.getMonth()+i,1),yy=y.getFullYear(),mm=y.getMonth(),cs=cells(yy,mm,1);
+    body+=`<div class="mlab" data-month="${yy}-${mm}">${MON[mm]} <span>${yy}</span></div>`;
+    for(let r=0;r<cs.length;r+=7){const wk=cs.slice(r,r+7),inM=wk.find(x=>x.getMonth()===mm);
+      body+=`<div class="rowC"><span class="wn">${isoWeek(inM)}</span>${wk.map(x=>{if(x.getMonth()!==mm)return `<span class="d blank"></span>`;
+        const cl=['d',x.getDay()%6===0?'we':'',same(x,T)?'today':'',same(x,d)?'sel':'',dis(x)?'dis':''].join(' ');
+        return `<button class="${cl}" ${dis(x)?'disabled':at(k,'pick',key(x))}>${x.getDate()}</button>`}).join('')}</div>`}}
+  return `<div class="scrim" ${at(k,'cancel')}></div><div class="sheetC"><div class="handle"></div>
+   <div class="headC"><div><div class="kicker">${c.kick}</div><div class="t">${fmt(d)}</div></div><button class="chip" ${at(k,'jump')}>Today</button></div>
+   <div class="scrollC" data-scroll="C"><div class="wkC"><span>WK</span>${['M','T','W','T','F','S','S'].map(x=>`<span>${x}</span>`).join('')}</div>${body}<div style="height:16px"></div></div>
+   <div class="footC"><button class="tbtn" style="margin-left:-14px" ${at(k,'cancel')}>Cancel</button><span>Tap a day to set it</span></div></div>`;
+}
+
+const R={cur:stock,A:protoA,B:protoB,C:protoC};
+function phone(k,theme,inst){const p=S.p[k];
+  return `<div class="tb ${theme}"><div class="phone" data-inst="${inst}"><div class="status"><span>9:41</span><span>Sun 20 Dec</span></div>${app(k)}${p.open?R[k]():''}</div></div>`}
+function render(){const other=S.theme==='dark'?'light':'dark';
+  const btn=(g,v,l)=>`<button class="${S[g]===v?'on':''}" data-g="${g}" data-gv="${v}">${l}</button>`;
+  let h=`<div class="toolbar"><span class="lbl">Theme</span><div class="seg">${btn('theme','dark','Dark')}${btn('theme','light','Light')}</div>
+   <span class="lbl">Call site</span><div class="seg">${btn('sc','deadline','Deadline')}${btn('sc','activity','Activity · max today')}${btn('sc','assistant','Assistant')}</div></div>
+   <p class="note">Today is <b>Sun 20 Dec 2026</b>, which sits in the last column of a Monday-first week. Tap dates, change months, confirm or cancel. Tap the field behind a closed picker to reopen it. <b>${sc().label}</b>.</p>
+   <div class="legend"><span><i style="background:#8ab4f8"></i>selected · accent fill</span><span><i style="box-shadow:inset 0 0 0 1.5px #8ab4f8"></i>today · accent ring</span><span><i style="background:#44403c;opacity:.5"></i>disabled after maxDate</span></div><div class="grid">`;
+  for(const[k,t,s]of PROTOS){const p=S.p[k];h+=`<div class="col"><div class="cap"><b>${t}</b><span>${s}</span></div>${phone(k,S.theme,'m'+k)}
+    <div class="result ${p.last&&p.last.startsWith('Saved')?'ok':''}">${p.last||'&nbsp;'}</div></div>`}
+  h+=`</div><h3>${other==='light'?'Light':'Dark'} mode at a glance</h3><p class="note" style="margin:0 0 10px">Same state as above, rendered in the other theme.</p><div class="glance">`;
+  for(const[k,t]of PROTOS)h+=`<div class="gwrap"><div class="gbox">${phone(k,other,'g'+k)}</div><div class="gcap">${t}</div></div>`;
+  document.getElementById('page').innerHTML=h+'</div>';
+  document.querySelectorAll('[data-scroll]').forEach(el=>{const inst=el.closest('.phone').dataset.inst,mk=inst+el.dataset.scroll;
+    if(memo[mk]!=null){el.scrollTop=memo[mk];}
+    else{let t;if(el.dataset.scroll==='C'){const j=S.p.C.jump||S.p.C.draft;t=el.querySelector(`[data-month="${j.getFullYear()}-${j.getMonth()}"]`);}
+      else t=el.querySelector(`[data-y="${S.p.cur.draft.getFullYear()}"]`);
+      if(t)el.scrollTop=t.offsetTop-(el.dataset.scroll==='C'?28:120);memo[mk]=el.scrollTop}
+    el.addEventListener('scroll',()=>memo[mk]=el.scrollTop)});
+  S.p.C.jump=null;
+}
+function setView(p,d){p.vy=d.getFullYear();p.vm=d.getMonth()}
+function act(k,a,v){const p=S.p[k],c=sc();
+  switch(a){
+    case'open':if(p.open)return;p.open=true;p.draft=p.value||T;setView(p,p.draft);p.mode='day';p.last=null;delete memo['m'+k+'C'];delete memo['g'+k+'C'];break;
+    case'cancel':p.open=false;p.last='Cancelled · value unchanged';break;
+    case'ok':p.value=p.draft;p.open=false;p.last='Saved '+key(p.value);break;
+    case'pick':{const d=parse(v);if(dis(d))return;p.draft=d;setView(p,d);if(k==='C'){p.value=d;p.open=false;p.last='Saved '+v+' on tap'}break}
+    case'chip':p.draft=parse(v);setView(p,p.draft);break;
+    case'prev':p.vm--;if(p.vm<0){p.vm=11;p.vy--}break;
+    case'next':if(nextBlocked(p))return;p.vm++;if(p.vm>11){p.vm=0;p.vy++}break;
+    case'year':p.mode='year';delete memo['mcurcur-years'];delete memo['gcurcur-years'];break;
+    case'dayhead':p.mode='day';break;
+    case'setyear':{let d=D(+v,p.draft.getMonth(),Math.min(p.draft.getDate(),D(+v,p.draft.getMonth()+1,0).getDate()));if(dis(d))d=c.max;p.draft=d;setView(p,d);p.mode='day';break}
+    case'panel':p.mode=p.mode==='panel'?'day':'panel';break;
+    case'yprev':p.vy--;break;
+    case'ynext':p.vy++;break;
+    case'month':p.vm=+v;p.mode='day';break;
+    case'today':p.draft=T;setView(p,T);p.mode='day';break;
+    case'jump':p.jump=T;delete memo.mCC;delete memo.gCC;break;
+  }render()}
+document.addEventListener('click',e=>{if(swallow){swallow=false;return}
+  const g=e.target.closest('[data-g]');if(g){S[g.dataset.g]=g.dataset.gv;if(g.dataset.g==='sc')reset();render();return}
+  const t=e.target.closest('[data-act]');if(t)act(t.dataset.p,t.dataset.act,t.dataset.v)});
+document.addEventListener('pointerdown',e=>{const s=e.target.closest('[data-swipe]');swipe=s?{k:s.dataset.swipe,x:e.clientX}:null});
+document.addEventListener('pointerup',e=>{if(!swipe)return;const dx=e.clientX-swipe.x;if(Math.abs(dx)>40){swallow=true;act(swipe.k,dx<0?'next':'prev')}swipe=null});
+reset();render();
+</script>
+</body>
+</html>

@@ -298,6 +298,7 @@ private struct AnswerControls: View {
     let reply: (String) -> Void
     @State private var selected = [String]()
     @State private var date = Date.now
+    @State private var choosingDate = false
     @State private var duration = 30
     @Environment(\.timeZone) private var zone
 
@@ -323,12 +324,22 @@ private struct AnswerControls: View {
                 Button("Send choices") { reply(selected.joined(separator: kind == "rank" ? " > " : ", ")) }
                     .disabled(selected.isEmpty || (kind == "rank" && selected.count != options.count))
             }
-            if kind == "date" || kind == "time" {
-                DatePicker("Choose", selection: $date, displayedComponents: kind == "date" ? .date : .hourAndMinute)
+            if kind == "date" {
+                Button { choosingDate = true } label: { Label("Choose date", systemImage: "calendar") }
+                    .accessibilityIdentifier("assistant.chooseDate")
+                    .sheet(isPresented: $choosingDate) {
+                        let clock = ReportingClock(timeZone: zone)
+                        TimeboxDatePickerSheet(kicker: "Answer", initial: clock.now, clock: clock) { day in
+                            reply(clock.dateKey(for: day.start(in: clock)))
+                        }
+                    }
+            }
+            if kind == "time" {
+                DatePicker("Choose", selection: $date, displayedComponents: .hourAndMinute)
                 Button("Send selection") {
                     let clock = ReportingClock(timeZone: zone)
                     let value = clock.calendar.dateComponents([.hour, .minute], from: date)
-                    reply(kind == "date" ? clock.dateKey(for: date) : String(format: "%02d:%02d", value.hour ?? 0, value.minute ?? 0))
+                    reply(String(format: "%02d:%02d", value.hour ?? 0, value.minute ?? 0))
                 }
             }
             if kind == "duration" {

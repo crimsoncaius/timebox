@@ -1,6 +1,5 @@
 package com.timebox.android.ui.assistant
 
-import android.app.DatePickerDialog
 import android.app.TimePickerDialog
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -31,6 +30,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.timebox.android.ui.components.PrimaryButton
+import com.timebox.android.ui.components.TimeboxDatePickerSheet
 import com.timebox.android.ui.theme.TimeboxTheme
 import java.time.LocalDate
 import java.time.LocalTime
@@ -103,6 +103,7 @@ internal fun QuestionControls(question: AssistantQuestion, inline: Boolean = fal
     val multiple = rank || question.kind == "multiple"
     var selected by rememberSaveable(question) { mutableStateOf(emptyList<String>()) }
     var minutes by rememberSaveable(question) { mutableStateOf("") }
+    var choosingDate by rememberSaveable(question) { mutableStateOf(false) }
 
     fun send(value: String) {
         focus.clearFocus()
@@ -173,13 +174,15 @@ internal fun QuestionControls(question: AssistantQuestion, inline: Boolean = fal
         when (question.kind) {
             "date", "time" -> {
                 val date = question.kind == "date"
+                if (choosingDate) TimeboxDatePickerSheet(
+                    kicker = "Answer", initial = LocalDate.now(),
+                    onConfirm = { chosen -> choosingDate = false; send(chosen.toString()) }, onDismiss = { choosingDate = false },
+                )
                 OutlinedButton(
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                     onClick = {
                         if (date) {
-                            val today = LocalDate.now()
-                            DatePickerDialog(context, { _, y, m, d -> send(LocalDate.of(y, m + 1, d).toString()) },
-                                today.year, today.monthValue - 1, today.dayOfMonth).show()
+                            choosingDate = true
                         } else {
                             val now = LocalTime.now()
                             TimePickerDialog(context, { _, h, m -> send(LocalTime.of(h, m).toString()) },

@@ -10,7 +10,7 @@ import android.os.Build
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS
 import android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
-import com.timebox.android.ui.showMondayDatePicker
+import com.timebox.android.ui.components.TimeboxDatePickerSheet
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.activity.findViewTreeOnBackPressedDispatcherOwner
@@ -623,9 +623,12 @@ private fun TaskScheduleEditor(draft: TaskDetailDraft, reminder: Boolean, timezo
             FilterChip(selected = date == day, onClick = { setDate(day) }, enabled = enabled, label = { Text(label) })
         }
     }
-    TaskSheetRow(Icons.Outlined.CalendarToday, date?.format(scheduleDateFormat) ?: "Choose date", "Choose date", enabled) {
-        showMondayDatePicker(context, date ?: today) { selected -> setDate(selected) }
-    }
+    var choosingDate by rememberSaveable { mutableStateOf(false) }
+    TaskSheetRow(Icons.Outlined.CalendarToday, date?.format(scheduleDateFormat) ?: "Choose date", "Choose date", enabled) { choosingDate = true }
+    if (choosingDate) TimeboxDatePickerSheet(
+        kicker = if (reminder) "Reminder" else "Deadline", initial = date ?: today, today = today,
+        onConfirm = { selected -> choosingDate = false; setDate(selected) }, onDismiss = { choosingDate = false },
+    )
     // The time row stays visible but muted until a date is picked.
     if (!reminder && time != null) Row(verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.weight(1f)) { TaskSheetRow(Icons.Outlined.Schedule, time.format(scheduleTimeFormat), "Change time", enabled, ::pickTime) }
