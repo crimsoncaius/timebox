@@ -92,7 +92,7 @@ struct TrackingNotesSheet: View {
         .disabled(saving)
         .confirmationDialog(linked ? "Discard Task Description changes?" : "Discard Supporting Note changes?",
                             isPresented: $discard, titleVisibility: .visible) {
-            Button("Discard changes", role: .destructive) { dismiss() }
+            Button("Discard changes") { dismiss() }
             Button("Keep editing", role: .cancel) {}
         }
         .task { if linked && task == nil { await loadTask() } }

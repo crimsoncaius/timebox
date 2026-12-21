@@ -102,6 +102,12 @@ struct DaySchedule: View {
             }
         }
         .foregroundStyle(Color.ink)
+        .keyframeAnimator(initialValue: CGFloat.zero, trigger: assistant.answerVisit?.flight?.id) { view, offset in
+            view.offset(x: offset).opacity(1 - abs(offset) / 40)
+        } keyframes: { _ in
+            MoveKeyframe(18 * (assistant.answerVisit?.flight?.direction ?? 0))
+            CubicKeyframe(0, duration: 0.41)
+        }
     }
 
     private var planningWorkspace: some View {
@@ -240,7 +246,9 @@ struct DaySchedule: View {
         .onChange(of: assistant.highlights) { _, _ in updateCue() }
         .onChange(of: assistant.landing, initial: true) { _, landing in
             guard let landing else { return }
-            visit(landing.instant)
+            let answer = assistant.answerVisit
+            if answer?.selected != nil { answer?.originTop = instant(anchor.y) }
+            visit(landing.instant, restoring: answer?.selected == nil ? answer?.originTop : nil)
             assistant.consume(landing)
         }
         .onChange(of: model.loaded(date)) { _, loaded in
@@ -302,8 +310,8 @@ struct DaySchedule: View {
         if cue != next { cue = next }
     }
 
-    private func visit(_ instant: Date) {
-        let top = viewport.top(showing: instant)
+    private func visit(_ instant: Date, restoring savedTop: Date? = nil) {
+        let top = savedTop ?? viewport.top(showing: instant)
         model.scroll.remember(top: top, on: instant, axis: axis)
         if axis.day(instant) == selected {
             withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.26)) { scroll.scrollTo(y: y(top)) }
@@ -504,6 +512,7 @@ struct DaySchedule: View {
                             RoundedRectangle(cornerRadius: 7).stroke(Color.nowLine, lineWidth: 2)
                         }
                     }
+                    .answerTarget(item, visit: assistant.answerVisit)
                     .contentShape(Rectangle())
                     .onTapGesture { if acceptsTap { open(item) } }
                     .simultaneousGesture(hold(item, layout: layout))
@@ -599,8 +608,15 @@ struct DaySchedule: View {
         }
         .onChange(of: assistant.landing, initial: true) { _, arrival in
             guard let arrival else { return }
+            if let visit = assistant.answerVisit {
+                if visit.selected != nil { visit.originListID = listID }
+                let target = visit.selected?.id ?? visit.originListID ?? "planned"
+                model.scroll.remember(listID: target, on: arrival.instant, axis: axis)
+                listID = target
+            } else {
+                listID = draft?.id ?? assistant.highlights.first ?? "planned"
+            }
             if axis.day(arrival.instant) != selected { date = arrival.instant }
-            listID = draft?.id ?? assistant.highlights.first ?? "planned"
             assistant.consume(arrival)
         }
         .accessibilityIdentifier("day.blockList")
@@ -641,6 +657,7 @@ struct DaySchedule: View {
                 }
             }
             .buttonStyle(.plain)
+            .answerTarget(item, visit: assistant.answerVisit)
             .accessibilityLabel("\(prefix)\(item.title), \(axis.spokenRange(item.interval, on: selected)), \(duration)")
             .accessibilityHint(item.kind == .assistant ? "Edit this draft with the time controls below." : "Open block details and time controls.")
             .accessibilityIdentifier("day.\(item.id)")

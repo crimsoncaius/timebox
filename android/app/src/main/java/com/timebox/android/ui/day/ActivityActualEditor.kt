@@ -30,6 +30,7 @@ import com.timebox.android.ui.components.SheetField
 import com.timebox.android.ui.components.SheetPrimary
 import com.timebox.android.ui.components.SheetSecondary
 import com.timebox.android.ui.components.SheetTextField
+import com.timebox.android.ui.components.DialogTone
 import com.timebox.android.ui.components.TimeboxDialog
 import com.timebox.android.ui.components.TimeboxSheet
 import com.timebox.android.ui.hhmm
@@ -205,7 +206,7 @@ fun ActivityActualEditor(state: DayUiState, onDismiss: () -> Unit,
         title = "Delete actual block $range?",
         body = "This time will be unrecorded. Adjacent activities stay unchanged.",
         onDismiss = { deleting = false },
-        destructive = true,
+        tone = DialogTone.Destructive,
         busy = saving,
         primary = SheetPrimary.Action("Delete block") {
             scope.launch {

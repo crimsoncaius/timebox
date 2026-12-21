@@ -43,7 +43,7 @@ final class PlannerLayoutUITests: XCTestCase {
         field.typeText("Recheck book loans")
         XCTAssertTrue(app.buttons["task.save"].isHittable)
         tap("Cancel")
-        tap("Discard changes")
+        tap("Discard task")
         XCTAssertTrue(task.waitForExistence(timeout: 5))
 
         // Discard must clear the stored draft as well as the editor.

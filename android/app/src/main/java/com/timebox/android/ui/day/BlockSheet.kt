@@ -48,6 +48,7 @@ import com.timebox.android.ui.components.SheetOutlinedButton
 import com.timebox.android.ui.components.SheetPrimary
 import com.timebox.android.ui.components.SheetTextField
 import com.timebox.android.ui.components.SheetValueField
+import com.timebox.android.ui.components.DialogTone
 import com.timebox.android.ui.components.TimeboxDialog
 import com.timebox.android.ui.components.TimeboxSheet
 import com.timebox.android.ui.components.TimeChip
@@ -213,7 +214,7 @@ fun BlockSheet(
         title = if (block.googleCalendar != null && !block.googleCalendar.frozen) "Leave this meeting out?" else "Delete planned block ${hhmm(block.startMinute)} – ${hhmm(block.endMinute)}?",
         body = if (block.googleCalendar != null) "The Timebox plan is removed. The Google event and recorded activity stay unchanged." else "The plan is removed. Recorded time is unchanged.",
         onDismiss = { deleting = false },
-        destructive = true,
+        tone = DialogTone.Destructive,
         primary = SheetPrimary.Action(if (block.googleCalendar != null && !block.googleCalendar.frozen) "Leave out" else "Delete block") { deleting = false; onDelete() },
     )
 }

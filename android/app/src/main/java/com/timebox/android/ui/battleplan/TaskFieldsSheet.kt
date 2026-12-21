@@ -1,5 +1,8 @@
 package com.timebox.android.ui.battleplan
 
+import com.timebox.android.ui.components.TimeboxDialog
+import com.timebox.android.ui.components.DialogTone
+import com.timebox.android.ui.components.SheetPrimary
 import com.timebox.android.ui.components.EditorFooter
 import com.timebox.android.ui.components.SheetRowLink
 import com.timebox.android.ui.components.SheetTextField
@@ -11,7 +14,7 @@ import android.os.Build
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS
 import android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
-import com.timebox.android.ui.showMondayDatePicker
+import com.timebox.android.ui.components.TimeboxDatePickerSheet
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.activity.findViewTreeOnBackPressedDispatcherOwner
@@ -376,13 +379,21 @@ internal fun TaskFieldsSheet(
         }
     }
     if (activeField != null) FieldEditor(activeField)
-    if (confirmFieldDiscard) AlertDialog(onDismissRequest = { confirmFieldDiscard = false }, title = { Text("Discard this field edit?") },
-        text = { Text("Other saved changes are kept.") }, confirmButton = { TextButton(onClick = { confirmFieldDiscard = false; submitted = false; field = null; focus.clearFocus(); if (!creating && dirty) onDiscard() }) { Text("Discard field edit") } },
-        dismissButton = { TextButton(onClick = { confirmFieldDiscard = false }) { Text("Keep editing") } })
-    if (confirmDiscard) AlertDialog(onDismissRequest = { confirmDiscard = false }, title = { Text(if (creating && fieldsLocked) "Discard remaining subtasks?" else if (creating) "Discard new task?" else "Discard this field edit?") },
-        text = { Text(if (creating && fieldsLocked) "The task and saved subtasks are kept. Remaining subtasks will be discarded." else if (creating) "This task has not been created." else "Other saved changes are kept.") },
-        confirmButton = { TextButton(onClick = { confirmDiscard = false; onDiscard(); onDismiss() }) { Text("Discard") } },
-        dismissButton = { TextButton(onClick = { confirmDiscard = false }) { Text("Keep editing") } })
+    if (confirmFieldDiscard) TimeboxDialog(title = "Discard this field edit?", body = "Other saved changes are kept.", onDismiss = { confirmFieldDiscard = false },
+        kicker = if (creating) "New task" else "Task", tone = DialogTone.Neutral, dismissLabel = "Keep editing",
+        primary = SheetPrimary.Action("Discard field edit") { confirmFieldDiscard = false; submitted = false; field = null; focus.clearFocus(); if (!creating && dirty) onDiscard() })
+    if (confirmDiscard) TimeboxDialog(
+        title = if (creating && fieldsLocked) "Discard remaining subtasks?" else if (creating) "Discard new task?" else "Discard this field edit?",
+        body = if (creating && fieldsLocked) "Remaining subtasks will be discarded." else if (creating) "This task has not been created." else "Other saved changes are kept.",
+        onDismiss = { confirmDiscard = false },
+        kicker = if (creating) "New task" else "Task",
+        tone = DialogTone.Neutral,
+        dismissLabel = "Keep editing",
+        note = if (creating && fieldsLocked) "The task and saved subtasks are kept." else null,
+        primary = SheetPrimary.Action(if (creating && fieldsLocked) "Discard subtasks" else if (creating) "Discard task" else "Discard field edit") {
+            confirmDiscard = false; onDiscard(); onDismiss()
+        },
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -633,9 +644,12 @@ private fun TaskScheduleEditor(draft: TaskDetailDraft, reminder: Boolean, timezo
             FilterChip(selected = date == day, onClick = { setDate(day) }, enabled = enabled, label = { Text(label) })
         }
     }
-    TaskSheetRow(Icons.Outlined.CalendarToday, date?.format(scheduleDateFormat) ?: "Choose date", "Choose date", enabled) {
-        showMondayDatePicker(context, date ?: today) { selected -> setDate(selected) }
-    }
+    var choosingDate by rememberSaveable { mutableStateOf(false) }
+    TaskSheetRow(Icons.Outlined.CalendarToday, date?.format(scheduleDateFormat) ?: "Choose date", "Choose date", enabled) { choosingDate = true }
+    if (choosingDate) TimeboxDatePickerSheet(
+        kicker = if (reminder) "Reminder" else "Deadline", initial = date ?: today, today = today,
+        onConfirm = { selected -> choosingDate = false; setDate(selected) }, onDismiss = { choosingDate = false },
+    )
     // The time row stays visible but muted until a date is picked.
     if (!reminder && time != null) Row(verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.weight(1f)) { TaskSheetRow(Icons.Outlined.Schedule, time.format(scheduleTimeFormat), "Change time", enabled, ::pickTime) }

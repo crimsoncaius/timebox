@@ -155,7 +155,7 @@ struct PlannerDayView: View {
             Button("OK") { model.notice = nil }
         } message: { Text(model.notice ?? "") }
         .confirmationDialog("Discard the unsaved placements?", isPresented: $confirmCancel, titleVisibility: .visible) {
-            Button("Discard placements", role: .destructive) { model.cancel() }
+            Button("Discard placements") { model.cancel() }
         }
         .environment(\.calendar, axis.calendar)
         .environment(\.timeZone, axis.zone)

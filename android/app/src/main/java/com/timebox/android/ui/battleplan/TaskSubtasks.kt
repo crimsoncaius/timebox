@@ -1,5 +1,8 @@
 package com.timebox.android.ui.battleplan
 
+import com.timebox.android.ui.components.TimeboxDialog
+import com.timebox.android.ui.components.DialogTone
+import com.timebox.android.ui.components.SheetPrimary
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.KeyboardActions
@@ -97,9 +100,9 @@ internal fun TaskSubtasks(
     }
     val renaming = rename?.let { active -> subtasks.firstOrNull { it.id == active.subtaskId } }
     if (rename != null && renaming != null) SubtaskRenameSheet(renaming, rename, enabled, onRename, onDismissRename)
-    if (discard) AlertDialog(onDismissRequest = { discard = false }, title = { Text("Discard this subtask draft?") },
-        confirmButton = { TextButton(onClick = { discard = false; adding = false; title = "" }) { Text("Discard") } },
-        dismissButton = { TextButton(onClick = { discard = false }) { Text("Keep editing") } })
+    if (discard) TimeboxDialog(title = "Discard this subtask draft?", body = null, onDismiss = { discard = false },
+        kicker = "Subtask", tone = DialogTone.Neutral, dismissLabel = "Keep editing",
+        primary = SheetPrimary.Action("Discard subtask") { discard = false; adding = false; title = "" })
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -148,7 +151,7 @@ private fun SubtaskRenameSheet(
             }
         }
     }
-    if (discard) AlertDialog(onDismissRequest = { discard = false }, title = { Text("Discard this subtask edit?") },
-        confirmButton = { TextButton(onClick = { discard = false; onDismiss() }) { Text("Discard") } },
-        dismissButton = { TextButton(onClick = { discard = false }) { Text("Keep editing") } })
+    if (discard) TimeboxDialog(title = "Discard this subtask edit?", body = "The saved subtask name is kept.", onDismiss = { discard = false },
+        kicker = "Subtask", tone = DialogTone.Neutral, dismissLabel = "Keep editing",
+        primary = SheetPrimary.Action("Discard edit") { discard = false; onDismiss() })
 }

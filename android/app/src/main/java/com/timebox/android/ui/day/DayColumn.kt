@@ -145,6 +145,14 @@ internal fun DayColumn(
     val headroomPx = with(density) { 24.dp.roundToPx() }
     val latestState by rememberUpdatedState(state)
     val latestLanding by rememberUpdatedState(landing)
+    val visit = LocalAnswerVisit.current
+    DisposableEffect(visit, list, zoom, slotPx) {
+        visit?.readingMinute = {
+            clockAnchor(list.columnItems(), list.readingLineY(), gridPx(zoom?.scale ?: 1f))
+                ?.minute?.roundToInt()?.coerceIn(0, 1439) ?: 0
+        }
+        onDispose { visit?.readingMinute = null }
+    }
 
     // Report the date under the reading line; the view model makes it the shown date.
     var reported by rememberSaveable { mutableStateOf<LocalDate?>(null) }

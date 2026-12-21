@@ -88,7 +88,7 @@ struct RecurringRuleEditor: View {
         .interactiveDismissDisabled(dirty)
         .environment(\.timeZone, axis.zone)
         .confirmationDialog("Discard repeat changes?", isPresented: $discarding, titleVisibility: .visible) {
-            Button("Discard", role: .destructive) { dismiss() }
+            Button("Discard changes") { dismiss() }
             Button("Keep editing", role: .cancel) {}
         }
     }

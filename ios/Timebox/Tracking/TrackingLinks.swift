@@ -159,7 +159,7 @@ private struct TrackingTaskDescription: View {
         .interactiveDismissDisabled(saving || changed)
         .disabled(saving)
         .confirmationDialog("Discard Task Description changes?", isPresented: $discard, titleVisibility: .visible) {
-            Button("Discard changes", role: .destructive) { dismiss() }
+            Button("Discard changes") { dismiss() }
         }
     }
 

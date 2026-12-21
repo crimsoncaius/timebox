@@ -28,7 +28,13 @@ import com.timebox.android.ui.theme.TimeboxShapes
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import com.timebox.android.ui.theme.TimeboxTheme
-import com.timebox.android.ui.showMondayDatePicker
+import com.timebox.android.ui.components.TimeboxDatePickerSheet
+import com.timebox.android.ui.components.recentDatePicks
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
+import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import androidx.compose.ui.platform.LocalContext
 import com.timebox.android.data.ReportingTime
@@ -59,11 +65,16 @@ fun ActivityTimeField(label: String, value: ActivityTimeValue, zone: ZoneId, com
     val local = runCatching { LocalDateTime.parse(value.local) }.getOrNull()
     val candidates = local?.let { ReportingTime.candidates(it, zone) }.orEmpty()
     Column {
-        val chooseDate = {
+        var choosingDate by rememberSaveable { mutableStateOf(false) }
+        val chooseDate = { choosingDate = true }
+        if (choosingDate) {
             val selected = local ?: LocalDateTime.now(zone)
-            showMondayDatePicker(context, selected.toLocalDate()) { date ->
-                onChange(ActivityTimeValue(date.atTime(selected.toLocalTime()).toString()))
-            }
+            TimeboxDatePickerSheet(
+                kicker = label, initial = selected.toLocalDate(), today = LocalDate.now(zone),
+                picks = recentDatePicks(LocalDate.now(zone)),
+                onConfirm = { date -> choosingDate = false; onChange(ActivityTimeValue(date.atTime(selected.toLocalTime()).toString())) },
+                onDismiss = { choosingDate = false },
+            )
         }
         var pickingTime by remember { mutableStateOf(false) }
         val chooseTime = { pickingTime = true }

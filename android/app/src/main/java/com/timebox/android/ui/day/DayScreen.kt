@@ -131,7 +131,7 @@ fun DayScreen(
     }
 
     CompositionLocalProvider(LocalTimelineZoom provides zoom, LocalBlockEmphasis provides emphasis) {
-        Column(Modifier.fillMaxSize().pointerInput(landing?.id) {
+        Column(Modifier.fillMaxSize().answerPageMotion().pointerInput(landing?.id) {
             val id = landing?.id ?: return@pointerInput
             // The first touch anywhere in Day ends the landing mark; the touch still reaches Day.
             awaitPointerEventScope {

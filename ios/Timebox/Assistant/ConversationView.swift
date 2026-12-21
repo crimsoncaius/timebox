@@ -146,7 +146,7 @@ struct AmbientAssistant: View {
             .padding(.horizontal, 18)
             .frame(height: 42)
             if session.ambient || session.inlineHandoff, let exchange = session.exchanges.last {
-                ScrollView { ExchangeView(session: session, exchange: exchange).padding(.horizontal) }
+                ScrollView { ExchangeView(session: session, exchange: exchange, ambient: true).id(exchange.id).padding(.horizontal) }
                     .scrollBounceBehavior(.basedOnSize).frame(maxHeight: 245)
             }
             AssistantComposer(session: session, voice: voice)
@@ -167,7 +167,8 @@ private struct AssistantComposer: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             if conversation && voice.recorder.usedFallback { VoiceFallback() }
-            if let issue = session.issue ?? session.decisions.issue {
+            let issue = session.issue == session.exchanges.last?.problem ? nil : session.issue
+            if let issue = issue ?? session.decisions.issue {
                 HStack {
                     Text(issue).font(.footnote).foregroundStyle(Color.nowLine)
                     Spacer()
@@ -231,6 +232,33 @@ private struct AssistantComposer: View {
 private struct ExchangeView: View {
     let session: AssistantSession
     let exchange: AssistantExchange
+    var ambient = false
+    @ViewBuilder private var stepDisclosure: some View {
+        if let summary = exchange.stepSummary(ambient: ambient) {
+            DisclosureGroup(summary) { progressRows }
+                .font(.footnote).foregroundStyle(.secondary).tint(Color.muted)
+        }
+    }
+
+    private var progressRows: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(exchange.steps.indices, id: \.self) { index in
+                let step = exchange.steps[index]
+                let running = step["ok"].isNull && exchange.status == "running"
+                HStack {
+                    if running { ProgressView().controlSize(.small) }
+                    else {
+                        let done = step["ok"] == true
+                        Image(systemName: done ? "checkmark.circle" : "exclamationmark.triangle")
+                            .foregroundStyle(done ? Color.muted : Color.nowLine)
+                            .accessibilityLabel(done ? "Completed" : "Not completed")
+                    }
+                    Text(exchange.stepExplanation ?? exchange.stepLabel(step))
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }.font(.footnote)
+    }
+
     private var latest: Bool { exchange.id == session.exchanges.last?.id }
     private var enabled: Bool {
         exchange.status == "completed" && !session.sending && !session.working && !session.ended && !session.historyRunning
@@ -241,16 +269,9 @@ private struct ExchangeView: View {
             Text(exchange.question)
                 .font(.timeboxBody()).padding(12).background(Color.planTint, in: RoundedRectangle(cornerRadius: 18))
                 .frame(maxWidth: .infinity, alignment: .trailing)
-            if !exchange.steps.isEmpty {
-                DisclosureGroup("\(exchange.steps.count) steps") {
-                    ForEach(exchange.steps.indices, id: \.self) { index in
-                        let step = exchange.steps[index]
-                        let name = (step["tool"].string ?? "Check").replacingOccurrences(of: "_", with: " ").capitalized
-                        Label(name, systemImage: step["ok"].isNull ? "clock" : (step["ok"] == true ? "checkmark" : "exclamationmark.triangle"))
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                }.font(.footnote).foregroundStyle(.secondary)
-            }
+            if exchange.status == "running" && !exchange.steps.isEmpty {
+                progressRows.accessibilityAddTraits(.updatesFrequently)
+            } else if exchange.status == "completed" { stepDisclosure }
             ForEach(exchange.cards.indices, id: \.self) { index in AssistantReadCard(card: exchange.cards[index], session: session) }
             if !exchange.answer.isEmpty {
                 Text((try? AttributedString(markdown: exchange.answer,
@@ -258,7 +279,10 @@ private struct ExchangeView: View {
                     .font(.timeboxBody()).textSelection(.enabled)
             }
             if let error = exchange.problem { Text(error).foregroundStyle(Color.nowLine) }
-            if exchange.status != "completed" { Text(exchange.status.capitalized).font(.caption).foregroundStyle(.secondary) }
+            if exchange.status != "completed" && (exchange.status != "running" || exchange.historical) {
+                Text(exchange.status.capitalized).font(.caption).foregroundStyle(.secondary)
+            }
+            if exchange.status == "interrupted" { stepDisclosure }
             if let target = exchange.handoff {
                 Button("Continue in Conversation", systemImage: "arrow.up.right") {
                     Task { await session.open(target, resume: true); session.navigate?("assistant", nil) }
@@ -273,12 +297,16 @@ private struct ExchangeView: View {
                         !session.decisions.pending && !session.decisions.busy)
                 if let status = exchange.trackingStatus { Text(status.replacingOccurrences(of: "_", with: " ").capitalized).font(.footnote) }
             }
-            if !exchange.result.isNull {
+            if latest && session.canRetry(exchange) {
+                Button("Retry") { session.retry(exchange) }
+                    .disabled(session.sending || session.working || session.decisions.busy || session.decisions.pending ||
+                              !session.draft.isEmpty)
+            } else if !exchange.result.isNull && !exchange.canRetryResponse {
                 Text(exchange.result["message"].string ?? (exchange.result["status"].string ?? "").capitalized)
                 if exchange.result["undo_available"] == true && session.day.runID != exchange.id {
                     Button("Undo") { Task { await session.undo(exchange.id) } }.disabled(!enabled)
                 }
-            } else if exchange.reviewLater && exchange.status != "running" && exchange.status != "completed" {
+            } else if exchange.result.isNull && exchange.reviewLater && exchange.status != "running" && exchange.status != "completed" {
                 Button("Check result") { Task { await session.checkResult(exchange.id) } }
                     .disabled(session.sending || session.working)
             }
@@ -297,8 +325,8 @@ private struct AnswerControls: View {
     let question: JSON
     let reply: (String) -> Void
     @State private var selected = [String]()
-    @State private var date = Date.now
     @State private var pickingTime = false
+    @State private var choosingDate = false
     @State private var duration = 30
     @Environment(\.timeZone) private var zone
 
@@ -331,8 +359,14 @@ private struct AnswerControls: View {
                     .disabled(selected.isEmpty || (kind == "rank" && selected.count != options.count))
             }
             if kind == "date" {
-                DatePicker("Choose", selection: $date, displayedComponents: .date)
-                Button("Send selection") { reply(ReportingClock(timeZone: zone).dateKey(for: date)) }
+                Button { choosingDate = true } label: { Label("Choose date", systemImage: "calendar") }
+                    .accessibilityIdentifier("assistant.chooseDate")
+                    .sheet(isPresented: $choosingDate) {
+                        let clock = ReportingClock(timeZone: zone)
+                        TimeboxDatePickerSheet(kicker: "Answer", initial: clock.now, clock: clock) { day in
+                            reply(clock.dateKey(for: day.start(in: clock)))
+                        }
+                    }
             }
             if kind == "time" {
                 Button { pickingTime = true } label: { Label("Choose time", systemImage: "clock") }
