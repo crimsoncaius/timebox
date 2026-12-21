@@ -1,6 +1,5 @@
 package com.timebox.android.ui.day
 
-import android.app.TimePickerDialog
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.size
@@ -51,6 +50,9 @@ import com.timebox.android.ui.components.SheetTextField
 import com.timebox.android.ui.components.SheetValueField
 import com.timebox.android.ui.components.TimeboxDialog
 import com.timebox.android.ui.components.TimeboxSheet
+import com.timebox.android.ui.components.TimeChip
+import com.timebox.android.ui.components.TimeboxTimePicker
+import com.timebox.android.ui.components.shortDuration
 import com.timebox.android.ui.components.TransientFeedback
 import com.timebox.android.ui.calendar.GoogleEventMove
 import com.timebox.android.ui.elapsedDuration
@@ -59,6 +61,7 @@ import com.timebox.android.ui.theme.TimeboxShapes
 import com.timebox.android.ui.theme.TimeboxTheme
 import java.time.Duration
 import java.time.Instant
+import java.time.LocalTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
@@ -248,15 +251,38 @@ internal fun plannedTimesError(block: TimeBlock, day: Day?, start: Int, end: Int
 
 @Composable
 private fun PlannedTimeFields(start: Int, end: Int, label: DayClockLabel?, enabled: Boolean, onChange: (Int, Int) -> Unit) {
-    val context = LocalContext.current
-    fun pick(minute: Int, onPicked: (Int) -> Unit) {
-        val at = minute.coerceIn(0, 1439)
-        TimePickerDialog(context, { _, hour, next -> onPicked(hour * 60 + next) }, at / 60, at % 60, true).show()
-    }
+    // null when closed; true while choosing the start, false while choosing the end.
+    var pickingStart by remember { mutableStateOf<Boolean?>(null) }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        SheetValueField("Start", hhmm(start) + label?.startMark.orEmpty(), { pick(start) { onChange(it, end) } }, Modifier.weight(1f), enabled, contentDescription = "Start time")
-        SheetValueField("End", hhmm(end) + label?.endMark.orEmpty(), { pick(end) { onChange(start, if (it == 0) 1440 else it) } }, Modifier.weight(1f), enabled, contentDescription = "End time")
+        SheetValueField("Start", hhmm(start) + label?.startMark.orEmpty(), { pickingStart = true }, Modifier.weight(1f), enabled, contentDescription = "Start time")
+        SheetValueField("End", hhmm(end) + label?.endMark.orEmpty(), { pickingStart = false }, Modifier.weight(1f), enabled, contentDescription = "End time")
     }
+    pickingStart?.let { isStart ->
+        // The end of day is stored as 1440 and chosen as 00:00.
+        fun endMinute(time: LocalTime) = (time.hour * 60 + time.minute).let { if (it == 0) 1440 else it }
+        val at = if (isStart) start.coerceIn(0, 1439) else end % 1440
+        TimeboxTimePicker(
+            kicker = if (isStart) "Planned · Start" else "Planned · End",
+            initial = LocalTime.of(at / 60, at % 60),
+            lane = Lane.Planned,
+            subtitle = if (isStart) "Ends ${hhmm(end)}" else "Starts ${hhmm(start)}",
+            meta = { time ->
+                val length = if (isStart) end - (time.hour * 60 + time.minute) else endMinute(time) - start
+                if (length > 0) elapsedDuration(length.toLong()) else null
+            },
+            chips = if (isStart) emptyList() else plannedEndChips(start),
+            onConfirm = { time ->
+                pickingStart = null
+                if (isStart) onChange(time.hour * 60 + time.minute, end) else onChange(start, endMinute(time))
+            },
+            onDismiss = { pickingStart = null },
+        )
+    }
+}
+
+/** Common lengths after [start], as end times that still fall within the day. */
+internal fun plannedEndChips(start: Int): List<TimeChip> = listOf(30, 45, 60, 90, 120).mapNotNull { length ->
+    (start + length).takeIf { it <= 1440 }?.let { TimeChip(shortDuration(length.toLong()), LocalTime.of(it / 60 % 24, it % 60)) }
 }
 
 /** Recorded time that belongs to this plan, as related cards, and the action that records it. */

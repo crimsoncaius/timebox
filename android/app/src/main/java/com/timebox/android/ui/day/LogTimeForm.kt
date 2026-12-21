@@ -54,8 +54,8 @@ internal fun LogTimeForm(
         },
     ) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Box(Modifier.weight(1f)) { ActivityTimeField("Start", start, zone, compact = true, enabled = !saving, onChange = onStart) }
-            Box(Modifier.weight(1f)) { ActivityTimeField("End", end, zone, compact = true, enabled = !saving, onChange = onEnd) }
+            Box(Modifier.weight(1f)) { ActivityTimeField("Start", start, zone, compact = true, actual = true, enabled = !saving, onChange = onStart) }
+            Box(Modifier.weight(1f)) { ActivityTimeField("End", end, zone, compact = true, actual = true, enabled = !saving, onChange = onEnd) }
         }
         range.exceptionOrNull()?.let { SheetHelp(it.message ?: "Choose a valid time range.", color = colors.error) }
         SheetTextField(name, onName, "Name", optional = true, placeholder = "Add a name", enabled = !saving, fieldModifier = Modifier.testTag("log-name-input"))

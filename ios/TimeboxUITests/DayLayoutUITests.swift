@@ -1,6 +1,49 @@
 import XCTest
 
 final class DayLayoutUITests: XCTestCase {
+    @MainActor func testPlacementEndUsesTimeboxTimePicker() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["TIMEBOX_ACCOUNT_FIXTURE"] == "1")
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["TIMEBOX_DEV_PORT"] = "18290"
+        app.launchEnvironment["TIMEBOX_TEST_RUN"] = UUID().uuidString
+        app.launchArguments = ["-account-ui-tests"]
+        app.launch()
+        func tap(_ name: String) {
+            let button = app.buttons[name].firstMatch
+            XCTAssertTrue(button.waitForExistence(timeout: 8), name)
+            for _ in 0..<4 where !button.isHittable { app.swipeUp() }
+            button.tap()
+        }
+
+        tap("signin.alice")
+        XCTAssertTrue(app.scrollViews["day.timeline"].waitForExistence(timeout: 10))
+        tap("day.plan")
+        tap("Review project notes")
+        tap("Set time")
+        let end = app.buttons["day.end"]
+        XCTAssertTrue(end.waitForExistence(timeout: 5))
+        end.tap()
+        let confirm = app.buttons["timePicker.confirm"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["PLANNED · END"].waitForExistence(timeout: 5))
+        app.buttons["30m"].tap()
+        let chosen = app.staticTexts["timePicker.value"].label
+        XCTAssertEqual(confirm.label, "Set \(chosen)")
+        confirm.tap()
+        XCTAssertTrue(confirm.waitForNonExistence(timeout: 5))
+        XCTAssertTrue((end.value as? String)?.hasSuffix(chosen) == true, "Set must update the End field")
+
+        // Cancel leaves the field as it was.
+        end.tap()
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        app.buttons["1h"].tap()
+        app.buttons["timePicker.cancel"].tap()
+        XCTAssertTrue(confirm.waitForNonExistence(timeout: 5))
+        XCTAssertTrue((end.value as? String)?.hasSuffix(chosen) == true, "Cancel must keep the End field")
+        tap("Cancel")
+    }
+
     @MainActor func testMovingAndDiscardingAnIntervalLeavesTheOriginalPlan() throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["TIMEBOX_ACCOUNT_FIXTURE"] == "1")
         continueAfterFailure = false

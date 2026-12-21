@@ -1,7 +1,6 @@
 package com.timebox.android.ui.assistant
 
 import android.app.DatePickerDialog
-import android.app.TimePickerDialog
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -31,6 +30,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.timebox.android.ui.components.PrimaryButton
+import com.timebox.android.ui.components.TimeboxTimePicker
 import com.timebox.android.ui.theme.TimeboxTheme
 import java.time.LocalDate
 import java.time.LocalTime
@@ -103,6 +103,7 @@ internal fun QuestionControls(question: AssistantQuestion, inline: Boolean = fal
     val multiple = rank || question.kind == "multiple"
     var selected by rememberSaveable(question) { mutableStateOf(emptyList<String>()) }
     var minutes by rememberSaveable(question) { mutableStateOf("") }
+    var pickingTime by rememberSaveable(question) { mutableStateOf(false) }
 
     fun send(value: String) {
         focus.clearFocus()
@@ -180,17 +181,21 @@ internal fun QuestionControls(question: AssistantQuestion, inline: Boolean = fal
                             val today = LocalDate.now()
                             DatePickerDialog(context, { _, y, m, d -> send(LocalDate.of(y, m + 1, d).toString()) },
                                 today.year, today.monthValue - 1, today.dayOfMonth).show()
-                        } else {
-                            val now = LocalTime.now()
-                            TimePickerDialog(context, { _, h, m -> send(LocalTime.of(h, m).toString()) },
-                                now.hour, now.minute, android.text.format.DateFormat.is24HourFormat(context)).show()
-                        }
+                        } else pickingTime = true
                     },
                 ) {
                     Icon(if (date) Icons.Outlined.CalendarToday else Icons.Outlined.Schedule, null, Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
                     Text(if (date) "Choose date" else "Choose time", style = type.button)
                 }
+                if (pickingTime) TimeboxTimePicker(
+                    kicker = "Assistant question",
+                    // The next five-minute mark, so a fresh answer is never in the past.
+                    initial = LocalTime.now().withSecond(0).withNano(0).let { it.plusMinutes(((5 - it.minute % 5) % 5).toLong()) },
+                    confirmVerb = "Send",
+                    onConfirm = { time -> pickingTime = false; send(time.toString()) },
+                    onDismiss = { pickingTime = false },
+                )
             }
             "duration" -> if (!inline) {
                 OutlinedTextField(minutes, { if (it.length <= 9 && it.all(Char::isDigit)) minutes = it },

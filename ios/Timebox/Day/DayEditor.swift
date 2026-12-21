@@ -127,12 +127,15 @@ struct BlockTimeField: View {
     let axis: DayAxis
     let id: String
     var showDate = true
+    var lane: TimePickerLane = .planned
+    /// On an End field: the block's start, for length presets and the duration.
+    var startsAt: Date? = nil
+    /// On a Start field: the block's end, for the duration.
+    var endsAt: Date? = nil
     @State private var picking = false
-    @State private var selection = Date.now
 
     var body: some View {
         Button {
-            selection = date
             picking = true
         } label: {
             VStack(alignment: .leading, spacing: showDate ? 8 : 2) {
@@ -155,32 +158,52 @@ struct BlockTimeField: View {
         .accessibilityValue(Text("\(date, format: .dateTime.day().month(.abbreviated)), \(axis.label(date))"))
         .accessibilityIdentifier(id)
         .sheet(isPresented: $picking) {
-            NavigationStack {
-                VStack {
-                    DatePicker(title, selection: $selection)
-                        .datePickerStyle(.wheel).labelsHidden()
-                    let minute = axis.minute(selection)
-                    let choices = axis.clock.candidates(on: selection, hour: minute / 60, minute: minute % 60)
-                    if choices.count == 2 {
-                        Picker("\(title) occurrence", selection: Binding(get: {
-                            selection >= choices[1] ? 1 : 0
-                        }, set: { index in selection = choices[index] })) {
-                            Text("First").tag(0)
-                            Text("Second ²").tag(1)
-                        }
-                        .pickerStyle(.segmented).padding(.horizontal, 20)
-                    }
-                    Text(axis.zone.identifier).font(.footnote).foregroundStyle(Color.muted)
-                }
-                .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) { Button("Cancel") { picking = false } }
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("Done") { date = selection; picking = false }
+            TimePickerDraft(date) { $selection in
+                TimeboxTimePicker(
+                    kicker: (lane == .planned ? "Planned · " : "Actual · ") + title,
+                    minute: Binding(get: { axis.minute(selection) }, set: { selection = axis.gridTime($0, on: axis.day(selection)) }),
+                    lane: lane, subtitle: subtitle, meta: { _ in length(selection) }, chips: chips($selection),
+                    preferredStep: lane == .actual ? 1 : 5,
+                    onCancel: { picking = false }, onConfirm: { date = selection; picking = false }
+                ) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        DatePicker("Date", selection: $selection, displayedComponents: .date)
+                            .font(.timeboxBody(13.5))
+                        TimeOccurrencePicker(title: title, value: $selection, clock: axis.clock)
+                        Text(axis.zone.identifier).font(.footnote).foregroundStyle(Color.muted)
                     }
                 }
             }
-            .presentationDetents([.medium, .large])
+        }
+    }
+
+    private var subtitle: String? {
+        if let startsAt { return "Starts " + axis.label(startsAt) }
+        if let endsAt { return "Ends " + axis.label(endsAt) }
+        return nil
+    }
+
+    /// The block's length with this choice, or how long ago a recorded start was.
+    private func length(_ selection: Date) -> String? {
+        let minutes: Int
+        if let startsAt { minutes = Int(selection.timeIntervalSince(startsAt) / 60) }
+        else if let endsAt { minutes = Int(endsAt.timeIntervalSince(selection) / 60) }
+        else if lane == .actual { minutes = Int(Date.now.timeIntervalSince(selection) / 60); return minutes > 0 ? "\(TrackingLabel.elapsed(minutes * 60)) ago" : nil }
+        else { return nil }
+        return minutes > 0 ? TrackingLabel.elapsed(minutes * 60) : nil
+    }
+
+    private func chips(_ selection: Binding<Date>) -> [TimeChip] {
+        if lane == .actual {
+            return axis.day(selection.wrappedValue) == axis.day(.now)
+                ? TimeChip.recent(calendar: axis.calendar) { selection.wrappedValue = $0 } : []
+        }
+        guard let startsAt else { return [] }
+        let start = axis.minute(startsAt)
+        return TimePicking.plannedLengths(after: start).map { length in
+            TimeChip(label: TimePicking.shortDuration(length), minute: (start + length) % 1440) {
+                selection.wrappedValue = startsAt.addingTimeInterval(TimeInterval(length * 60))
+            }
         }
     }
 }
@@ -191,13 +214,14 @@ struct BlockTimeRow: View {
     let axis: DayAxis
     let prefix: String
     var showDates = true
+    var lane: TimePickerLane = .planned
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))
         layout {
-            BlockTimeField(title: "Start", date: $start, axis: axis, id: prefix + ".start", showDate: showDates)
-            BlockTimeField(title: "End", date: $end, axis: axis, id: prefix + ".end", showDate: showDates)
+            BlockTimeField(title: "Start", date: $start, axis: axis, id: prefix + ".start", showDate: showDates, lane: lane, endsAt: end)
+            BlockTimeField(title: "End", date: $end, axis: axis, id: prefix + ".end", showDate: showDates, lane: lane, startsAt: start)
         }
     }
 }

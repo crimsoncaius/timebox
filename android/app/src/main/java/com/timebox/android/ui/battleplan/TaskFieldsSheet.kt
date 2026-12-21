@@ -4,8 +4,9 @@ import com.timebox.android.ui.components.EditorFooter
 import com.timebox.android.ui.components.SheetRowLink
 import com.timebox.android.ui.components.SheetTextField
 import com.timebox.android.ui.components.HelperText
+import com.timebox.android.ui.components.TimeChip
+import com.timebox.android.ui.components.TimeboxTimePicker
 import androidx.compose.ui.platform.LocalConfiguration
-import android.app.TimePickerDialog
 import android.os.Build
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS
@@ -564,6 +565,7 @@ internal fun TaskSheetRow(icon: ImageVector, value: String, label: String, enabl
 }
 
 private val scheduleTimeFormat = DateTimeFormatter.ofPattern("HH:mm")
+private val TaskTimeChips = listOf(9, 12, 17).map { TimeChip("%02d:00".format(it), LocalTime.of(it, 0)) }
 private val scheduleDateFormat = DateTimeFormatter.ofPattern("EEE d MMM", java.util.Locale.ENGLISH)
 
 /** The picked date, or null while the deadline or reminder is unset. */
@@ -616,8 +618,16 @@ private fun TaskScheduleEditor(draft: TaskDetailDraft, reminder: Boolean, timezo
         if (reminder && date == null && !notificationsAllowed) requestPermission()
         onChange(withScheduleDate(draft, reminder, value, suggestedReminderStart(java.time.Instant.now(), ZoneId.of(timezone))))
     }
-    fun pickTime() = TimePickerDialog(context, { _, h, m -> onChange(withScheduleTime(draft, reminder, LocalTime.of(h, m))) },
-        (time ?: LocalTime.of(if (reminder) 9 else 17, 0)).hour, time?.minute ?: 0, true).show()
+    var pickingTime by remember { mutableStateOf(false) }
+    fun pickTime() { pickingTime = true }
+    if (pickingTime) TimeboxTimePicker(
+        kicker = if (reminder) "Reminder time" else "Deadline time",
+        initial = time ?: LocalTime.of(if (reminder) 9 else 17, 0),
+        subtitle = date?.format(scheduleDateFormat),
+        chips = TaskTimeChips,
+        onConfirm = { picked -> pickingTime = false; onChange(withScheduleTime(draft, reminder, picked)) },
+        onDismiss = { pickingTime = false },
+    )
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         listOf("Today" to today, "Tomorrow" to today.plusDays(1), "Next week" to today.plusWeeks(1)).forEach { (label, day) ->
             FilterChip(selected = date == day, onClick = { setDate(day) }, enabled = enabled, label = { Text(label) })

@@ -158,8 +158,8 @@ fun ActivityActualEditor(state: DayUiState, onDismiss: () -> Unit,
     ) {
         ExactInterval(startAt, endAt).label(zone).explanation?.let { HelperText(it) }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Box(Modifier.weight(1f)) { ActivityTimeField("Start", start, zone, compact = true, enabled = !saving, onChange = { start = it }) }
-            Box(Modifier.weight(1f)) { ActivityTimeField("End", end, zone, compact = true, enabled = !saving, onChange = { end = it }) }
+            Box(Modifier.weight(1f)) { ActivityTimeField("Start", start, zone, compact = true, actual = true, enabled = !saving, onChange = { start = it }) }
+            Box(Modifier.weight(1f)) { ActivityTimeField("End", end, zone, compact = true, actual = true, enabled = !saving, onChange = { end = it }) }
         }
         val plan = actual.plannedBlockId?.let { planId ->
             state.sheetDay?.blocks?.firstOrNull { it.lane == Lane.Planned && it.id == planId }

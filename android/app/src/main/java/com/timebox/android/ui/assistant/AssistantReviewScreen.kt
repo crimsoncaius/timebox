@@ -550,7 +550,7 @@ private fun ReviewCorrectionSheet(row: JsonObject, types: List<JsonElement>, zon
                 Text("Started ${displayReviewTime(record.reviewText("start_at"), zone)}", style = style.body)
             }
             Text("Times in $zone", style = style.bodySmall, color = colors.onVariant)
-            ActivityTimeField(if (stop) "Stopped at" else "Started at", time, zone, compact = true, enabled = editable) {
+            ActivityTimeField(if (stop) "Stopped at" else "Started at", time, zone, compact = true, actual = true, enabled = editable) {
                 timeLocal = it.local; occurrence = it.occurrence?.name; timeChanged = true; error = null
             }
             if (!available) Text("Reconnect and finish syncing before saving.", style = style.bodySmall)

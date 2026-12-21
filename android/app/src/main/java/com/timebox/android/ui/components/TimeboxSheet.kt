@@ -501,7 +501,7 @@ internal fun EditorFooter(
 }
 
 @Composable
-private fun SheetFooter(lane: Lane?, primary: SheetPrimary, secondary: SheetSecondary, onCancel: () -> Unit, busy: Boolean) {
+internal fun SheetFooter(lane: Lane?, primary: SheetPrimary, secondary: SheetSecondary, onCancel: () -> Unit, busy: Boolean) {
     val colors = TimeboxTheme.colors
     Column(Modifier.fillMaxWidth()) {
         Box(Modifier.fillMaxWidth().height(1.dp).background(colors.hairline))
