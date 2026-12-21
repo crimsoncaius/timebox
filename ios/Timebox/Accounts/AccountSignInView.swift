@@ -7,6 +7,7 @@ struct AccountSignInView: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var confirmDiscard = false
+    @State private var quickTrackingNoticeID: UUID?
 
     private var background: Color { scheme == .dark ? Color(white: 18 / 255) : .paper }
     private var field: Color {
@@ -38,7 +39,27 @@ struct AccountSignInView: View {
         }
         .background(background)
         .tint(Color.planned)
-        .onChange(of: session.phase, initial: true) { _, _ in clearUnownedLaunch() }
+        .overlay(alignment: .bottom) {
+            if quickTrackingNoticeID != nil {
+                TransientFeedback(
+                    "Sign in to track activity.",
+                    onDismiss: { quickTrackingNoticeID = nil }
+                )
+                .padding(.horizontal, 16)
+                .padding(.bottom, 16)
+            }
+        }
+        .transientFeedbackAutoDismiss(
+            id: quickTrackingNoticeID,
+            duration: .seconds(6),
+            onExpire: { quickTrackingNoticeID = nil }
+        )
+        .onChange(of: session.phase, initial: true) { _, next in
+            if next == .checking || next == .browser || next == .active {
+                quickTrackingNoticeID = nil
+            }
+            clearUnownedLaunch()
+        }
         .onChange(of: QuickTrackingLaunch.shared.pending) { _, _ in clearUnownedLaunch() }
         .alert("Discard saved changes and sign out?", isPresented: $confirmDiscard) {
             Button("Stay signed in", role: .cancel) {}
@@ -95,7 +116,11 @@ struct AccountSignInView: View {
     /// A restored session may finish opening Quick Tracking. A fresh sign-in
     /// must never trigger a microphone request left by someone else.
     private func clearUnownedLaunch() {
-        if !session.canResumeQuickLaunch { QuickTrackingLaunch.shared.pending = false }
+        guard !session.canResumeQuickLaunch else { return }
+        if QuickTrackingLaunch.shared.pending {
+            QuickTrackingLaunch.shared.pending = false
+            quickTrackingNoticeID = UUID()
+        }
     }
 
     #if TIMEBOX_DEV

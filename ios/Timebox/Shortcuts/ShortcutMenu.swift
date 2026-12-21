@@ -6,6 +6,8 @@ struct ShortcutMenu: View {
     @Binding var presented: Bool
     var accountLabel: String?
     var assistant: (() -> Void)?
+    var shortcutChanges: ShortcutChanges? = nil
+    var persistShortcuts: ((Data) throws -> Void)? = nil
     @Environment(AssistantSession.self) private var session: AssistantSession?
     @Environment(VoiceCapture.self) private var voice: VoiceCapture?
     @Environment(\.dynamicTypeSize) private var textSize
@@ -22,7 +24,11 @@ struct ShortcutMenu: View {
                     .contentShape(Rectangle())
                     .onTapGesture { presented = false }
                     .accessibilityHidden(true)
-                HStack(alignment: .bottom, spacing: 12) {
+                VStack(spacing: 10) {
+                    if let shortcutChanges, let persistShortcuts {
+                        ShortcutFailureFeedback(changes: shortcutChanges, persist: persistShortcuts)
+                    }
+                    HStack(alignment: .bottom, spacing: 12) {
                     VStack(spacing: 0) {
                         HStack(spacing: 10) {
                             Text(String(name.prefix(1)).uppercased())
@@ -65,6 +71,7 @@ struct ShortcutMenu: View {
                 }
                 .buttonStyle(.plain).foregroundStyle(Color.ink)
                 .padding(.horizontal, 12).padding(.bottom, 8)
+                }
                 .frame(width: proxy.size.width, height: proxy.size.height, alignment: .bottom)
             }
         }

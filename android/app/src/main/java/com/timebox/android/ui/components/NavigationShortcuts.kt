@@ -123,7 +123,7 @@ private fun ShortcutDockItem(destination: NavigationDestination, current: Boolea
 internal class ShortcutChanges(
     private val scope: CoroutineScope,
     private val persist: suspend (List<String>) -> Unit,
-    private val onFailure: () -> Unit,
+    private val onFailure: (List<String>) -> Unit,
 ) {
     var pending by mutableStateOf<List<String>?>(null)
         private set
@@ -135,12 +135,16 @@ internal class ShortcutChanges(
         scope.launch {
             while (true) {
                 val order = pending ?: break
+                var failed = false
                 try {
                     persist(order)
                 } catch (_: IOException) {
-                    if (pending == order) onFailure()
+                    failed = true
                 }
-                if (pending == order) pending = null
+                if (pending == order) {
+                    pending = null
+                    if (failed) onFailure(order)
+                }
             }
         }
     }

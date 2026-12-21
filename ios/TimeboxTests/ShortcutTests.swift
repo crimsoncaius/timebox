@@ -70,4 +70,41 @@ struct ShortcutTests {
         #expect(restored.more.isEmpty)
         #expect(restored.hidden.count == 7)
     }
+
+    @Test @MainActor func failedShortcutSaveRetainsPreviousLayoutAndRetriesFailedOrder() throws {
+        let changes = ShortcutChanges(failNextWrite: false)
+        var target = ShortcutLayout()
+        target.move(.habits, to: .pinned)
+        var saved = Data()
+        var attempts = 0
+
+        let first = changes.update(target) { data in
+            attempts += 1
+            if attempts == 1 { throw ShortcutSaveError.writeFailed }
+            saved = data
+        }
+        #expect(!first)
+        #expect(saved.isEmpty)
+        #expect(changes.failedOrder == target)
+        let firstID = try #require(changes.failureID)
+
+        let retried = changes.retry { data in
+            attempts += 1
+            saved = data
+        }
+        #expect(retried)
+        #expect(changes.failedOrder == nil)
+        #expect(changes.failureID == nil)
+        #expect(attempts == 2)
+        let restored = try JSONDecoder().decode(ShortcutLayout.self, from: saved)
+        #expect(restored == target)
+
+        // Repeated failure generates a fresh notice identity so timers reset.
+        #expect(!changes.update(target) { _ in throw ShortcutSaveError.writeFailed })
+        let secondID = try #require(changes.failureID)
+        #expect(secondID != firstID)
+        changes.dismissFailure()
+        #expect(changes.failedOrder == nil)
+        #expect(changes.failureID == nil)
+    }
 }

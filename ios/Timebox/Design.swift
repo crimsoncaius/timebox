@@ -56,6 +56,7 @@ extension Color {
     static let gridSoft = adaptive(0xe8eaed, 0x292524)
     static let timelineLabel = adaptive(0x5f6368, 0xa8a29e)
     static let nowLine = adaptive(0x9f403d, 0xf2a09a)
+    static let error = adaptive(0x9f403d, 0xf2a09a)
     static let groove = adaptive(0x322814, 0x000000, alpha: 0.06, darkAlpha: 0.3)
     static let grooveRule = adaptive(0x322814, 0xfffaf0, alpha: 0.45, darkAlpha: 0.3)
 }

@@ -488,13 +488,7 @@ private fun NavGraphBuilder.taskDetailRoute(dependencies: TimeboxNavigationDepen
                         Column {
                             com.timebox.android.ui.battleplan.BattlePlanSyncNotice()
                             SnackbarHost(snackbarHostState, Modifier.padding(horizontal = 16.dp)) { data ->
-                                TransientFeedback(
-                                    message = data.visuals.message,
-                                    modifier = Modifier.semantics { paneTitle = "Feedback"; dismiss { data.dismiss(); true } },
-                                    actionLabel = data.visuals.actionLabel,
-                                    onAction = data::performAction,
-                                    onDismiss = if (data.visuals.withDismissAction) data::dismiss else null,
-                                )
+                                TransientFeedback(data)
                             }
                             notice?.let {
                                 UndoNoticeHost(

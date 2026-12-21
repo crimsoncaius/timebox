@@ -83,4 +83,35 @@ final class ShortcutUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
         XCTAssertTrue(dark.waitForExistence(timeout: 5))
     }
+
+    @MainActor
+    func testFailedShortcutSaveShowsFloatingPaperRetryAndPersistsOnRetry() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-ui-tests", "-reset-test-state", "-fail-shortcut-save-once"]
+        app.launch()
+
+        tap(app.buttons["shortcut.more"])
+        tap(app.buttons["Customize"])
+        let day = app.descendants(matching: .any)["shortcut.options.day"].firstMatch
+        tap(day)
+        tap(app.buttons["Unpin"])
+        tap(app.buttons["Save"])
+
+        XCTAssertTrue(app.staticTexts["Couldn’t update shortcuts."].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Dismiss"].exists)
+        tap(app.buttons["Retry"])
+        XCTAssertTrue(app.staticTexts["Couldn’t update shortcuts."].waitForNonExistence(timeout: 5))
+
+        let directory = app.scrollViews["more.destinations"]
+        XCTAssertTrue(directory.waitForExistence(timeout: 5))
+        directory.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5))
+            .withOffset(CGVector(dx: -16, dy: 0)).tap()
+        XCTAssertTrue(app.buttons["shortcut.trends"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["shortcut.day"].exists)
+
+        relaunch(app)
+        XCTAssertTrue(app.buttons["shortcut.trends"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["shortcut.day"].exists)
+    }
 }

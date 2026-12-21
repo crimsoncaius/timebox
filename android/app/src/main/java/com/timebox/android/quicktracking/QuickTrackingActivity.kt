@@ -13,6 +13,7 @@ import android.content.pm.PackageManager
 import android.graphics.drawable.Icon as AndroidIcon
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.provider.Settings
 import android.view.WindowManager
 import androidx.activity.addCallback
@@ -20,6 +21,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -30,6 +32,11 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalAccessibilityManager
+import androidx.compose.ui.semantics.dismiss
+import androidx.compose.ui.semantics.paneTitle
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -41,6 +48,7 @@ import com.timebox.android.data.AppPreferences
 import com.timebox.android.R
 import com.timebox.android.TimeboxApplication
 import com.timebox.android.data.AppSettings
+import com.timebox.android.ui.components.TransientFeedback
 import com.timebox.android.ui.theme.TimeboxTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
@@ -58,6 +66,7 @@ class QuickTrackingActivity : ComponentActivity() {
     private var deviceLocked by mutableStateOf(false)
     private var showVoiceConsent by mutableStateOf(false)
     private var started = false
+    private var signedOutShown = false
     private var source = "assistant"
     private val permission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (typing || !::tracking.isInitialized || isFinishing || planner?.lease?.active == false) return@registerForActivityResult
@@ -93,13 +102,41 @@ class QuickTrackingActivity : ComponentActivity() {
                 if (planner != null) {
                     if (state !is AccountAuthState.Active || state.lease !== planner?.lease) finish()
                 } else if (state is AccountAuthState.Active) {
-                    if (graph != null && graph.lease === state.lease && graph.lease.active) bind(graph, savedInstanceState != null)
+                    if (graph != null && graph.lease === state.lease && graph.lease.active) {
+                        signedOutShown = false
+                        bind(graph, savedInstanceState != null)
+                    }
                 } else if (state !is AccountAuthState.Checking) {
-                    android.widget.Toast.makeText(this@QuickTrackingActivity, "Open Timebox and sign in to track activity.", android.widget.Toast.LENGTH_LONG).show()
-                    finish()
+                    if (!signedOutShown) showSignedOutFeedback()
                 }
             }
         }
+    }
+
+    private fun showSignedOutFeedback() {
+        signedOutShown = true
+        val deviceSettings = AppPreferences(app).settings
+        setContent {
+            val settings by deviceSettings.collectAsState(AppSettings("", "", null))
+            val lifecycleState by lifecycle.currentStateFlow.collectAsState()
+            TimeboxTheme(darkTheme = settings.darkTheme ?: isSystemInDarkTheme()) {
+                QuickTrackingSignedOutFeedback(
+                    resumed = lifecycleState == Lifecycle.State.RESUMED,
+                    onOpenTimebox = { unlockDevice { openTimebox() } },
+                    onDismiss = { finish() },
+                )
+            }
+        }
+    }
+
+    private fun openTimebox() {
+        if (isFinishing) return
+        startActivity(
+            Intent(this, com.timebox.android.MainActivity::class.java).addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            )
+        )
+        finish()
     }
 
     private fun bind(graph: AccountPlanner?, restored: Boolean) {
@@ -314,4 +351,63 @@ class QuickTrackingActivity : ComponentActivity() {
         else speech.status = "Open Quick Settings → Edit, then drag Track activity into your tiles."
     }
     private fun appSettingsIntent() = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
+}
+
+@Composable
+internal fun QuickTrackingSignedOutFeedback(
+    resumed: Boolean,
+    onOpenTimebox: () -> Unit,
+    onDismiss: () -> Unit,
+    timeoutMillis: Long = 6_000L,
+    uptimeMillis: () -> Long = SystemClock::uptimeMillis,
+) {
+    val accessibilityManager = LocalAccessibilityManager.current
+    val recommendedTimeout = accessibilityManager?.calculateRecommendedTimeoutMillis(
+        originalTimeoutMillis = timeoutMillis,
+        containsIcons = false,
+        containsText = true,
+        containsControls = true,
+    ) ?: timeoutMillis
+    var remainingMillis by remember(recommendedTimeout) { mutableLongStateOf(recommendedTimeout) }
+    val currentDismiss by rememberUpdatedState(onDismiss)
+
+    LaunchedEffect(resumed, recommendedTimeout) {
+        if (!resumed) return@LaunchedEffect
+        val startedAt = uptimeMillis()
+        val wait = remainingMillis
+        try {
+            if (wait > 0L) delay(wait)
+            remainingMillis = 0L
+            currentDismiss()
+        } finally {
+            val elapsed = (uptimeMillis() - startedAt).coerceAtLeast(0L)
+            remainingMillis = (wait - elapsed).coerceAtLeast(0L)
+        }
+    }
+
+    Box(Modifier.fillMaxSize()) {
+        Box(
+            Modifier
+                .matchParentSize()
+                .pointerInput(Unit) { detectTapGestures { currentDismiss() } },
+        )
+        Box(
+            Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 16.dp)
+                .pointerInput(Unit) { detectTapGestures {} },
+        ) {
+            TransientFeedback(
+                message = "Sign in to track activity.",
+                modifier = Modifier.semantics {
+                    paneTitle = "Feedback"
+                    dismiss { currentDismiss(); true }
+                },
+                actionLabel = "Open Timebox",
+                onAction = onOpenTimebox,
+                onDismiss = currentDismiss,
+            )
+        }
+    }
 }

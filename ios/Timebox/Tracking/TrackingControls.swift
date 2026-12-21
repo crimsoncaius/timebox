@@ -464,17 +464,17 @@ struct ActivitySyncNotice: View {
 
     var body: some View {
         if let id = store.pendingCorrection {
-            HStack {
-                Image(systemName: "arrow.triangle.2.circlepath").foregroundStyle(Color.actual).accessibilityHidden(true)
-                Text("Time updated on another device")
-                    .foregroundStyle(Color.ink)
-                Spacer()
-                Button("Dismiss recording update", systemImage: "xmark") { store.dismissCorrection(id) }
-                    .labelStyle(.iconOnly).frame(width: 44, height: 44)
+            TransientFeedback(
+                "Time updated on another device",
+                dismissLabel: "Dismiss recording update",
+                onDismiss: { store.dismissCorrection(id) }
+            ) {
+                Image(systemName: "arrow.triangle.2.circlepath")
+                    .foregroundStyle(Color.actual)
+                    .padding(.trailing, 6)
+                    .accessibilityHidden(true)
             }
-            .padding(.leading, 14).padding(.trailing, 6)
-            .font(.timeboxBody(13.5)).dockMaterial(in: RoundedRectangle(cornerRadius: 16))
-            .padding(.horizontal, 12)
+            .padding(.horizontal, 16)
             .task(id: visible ? id : nil) {
                 guard visible else { return }
                 do { try await Task.sleep(for: .seconds(6)) } catch { return }

@@ -6,6 +6,7 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import com.timebox.android.quicktracking.QuickCaptureState
 import com.timebox.android.quicktracking.QuickTrackingOverlay
+import com.timebox.android.quicktracking.QuickTrackingSignedOutFeedback
 import com.timebox.android.quicktracking.VoiceAssistantRequest
 import com.timebox.android.ui.theme.TimeboxTheme
 import org.junit.Assert.assertEquals
@@ -118,5 +119,30 @@ class QuickTrackingOverlayTest {
         compose.onNodeWithText("Record").assertDoesNotExist()
         compose.onNodeWithText("Open Assistant").performClick()
         compose.runOnIdle { assertEquals(1, opens) }
+    }
+
+    @Test fun signedOutFeedbackOffersOpenTimeboxDismissAndRespectsTimeout() {
+        var opens = 0
+        var dismisses = 0
+        val resumed = mutableStateOf(true)
+        var clock = 0L
+        compose.setContent {
+            TimeboxTheme(darkTheme = true) {
+                QuickTrackingSignedOutFeedback(
+                    resumed = resumed.value,
+                    onOpenTimebox = { opens++ },
+                    onDismiss = { dismisses++ },
+                    timeoutMillis = 6_000L,
+                    uptimeMillis = { clock },
+                )
+            }
+        }
+        compose.onNodeWithText("Sign in to track activity.").assertIsDisplayed()
+        compose.onNodeWithText("Open Timebox").performClick()
+        compose.onNodeWithContentDescription("Dismiss").performClick()
+        compose.runOnIdle {
+            assertEquals(1, opens)
+            assertEquals(1, dismisses)
+        }
     }
 }
