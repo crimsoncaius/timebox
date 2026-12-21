@@ -4,6 +4,21 @@ import UIKit
 @testable import Timebox
 
 struct DayTests {
+    @Test func trackingWaitsForImpactAndThenFadesIn() {
+        #expect(TrackingReveal.opacity(elapsed: 0.89) == 0)
+        #expect(TrackingReveal.opacity(elapsed: 0.9) == 0)
+        #expect(abs(TrackingReveal.opacity(elapsed: 0.98) - 0.5) < 0.001)
+        #expect(TrackingReveal.opacity(elapsed: 1.1) == 1)
+    }
+
+    @Test func onlyTinyRunningCardsUseTheStartMarker() {
+        let tiny = DayCardLayout(height: 1, editable: false)
+        #expect(tiny.useStartMarker(running: true))
+        #expect(!tiny.useStartMarker(running: false))
+        #expect(!DayCardLayout(height: 12, editable: false).useStartMarker(running: true))
+        #expect(!DayCardLayout(height: 24, editable: false).useStartMarker(running: true))
+    }
+
     @Test func blockDetailsRespectSpaceInsideResizeGrips() {
         let halfHour = DayCardLayout(height: 48, editable: true)
         #expect(halfHour.innerHeight == 32)

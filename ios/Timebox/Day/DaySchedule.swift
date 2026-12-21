@@ -504,14 +504,21 @@ struct DaySchedule: View {
                         dragging: active, planning: model.planning)
                     .rotationEffect(.degrees(active && drag?.edge == .move && !reduceMotion ? -1 : 0))
                     .shadow(color: .black.opacity(active ? 0.18 : 0), radius: active ? 8 : 0, y: active ? 4 : 0)
-                    .padding(.horizontal, 3)
                     .overlay {
                         if assistant.highlights.contains(item.id) {
-                            RoundedRectangle(cornerRadius: 7).stroke(item.actual ? Color.actual : Color.planned, lineWidth: 3)
+                            if layout.useStartMarker(running: item.running) {
+                                Circle().fill(Color.actual).frame(width: 10, height: 10)
+                            } else {
+                                RoundedRectangle(cornerRadius: 6)
+                                    .strokeBorder(item.actual ? Color.actual : Color.planned, lineWidth: min(2, height / 2))
+                            }
                         } else if item.kind == .assistant && assistant.conflict != nil {
                             RoundedRectangle(cornerRadius: 7).stroke(Color.nowLine, lineWidth: 2)
                         }
                     }
+                    .modifier(TrackingReveal(started: item.running && assistant.trackingArrival?.id == item.id
+                        && !reduceMotion ? assistant.trackingArrival?.started : nil))
+                    .padding(.horizontal, 3)
                     .answerTarget(item, visit: assistant.answerVisit)
                     .contentShape(Rectangle())
                     .onTapGesture { if acceptsTap { open(item) } }
@@ -814,11 +821,47 @@ private struct PlanningTaskRail: View {
     }
 }
 
+struct TrackingReveal: ViewModifier {
+    let started: Date?
+
+    static func opacity(elapsed: TimeInterval) -> Double {
+        min(1, max(0, (elapsed - 0.9) / 0.16))
+    }
+
+    func body(content: Content) -> some View {
+        if let started {
+            TimelineView(.animation) { clock in
+                let elapsed = clock.date.timeIntervalSince(started)
+                content.opacity(Self.opacity(elapsed: elapsed))
+                    .overlay {
+                        if elapsed < 0.9 {
+                            GeometryReader { proxy in
+                                let frame = proxy.frame(in: .named("day.scroll"))
+                                let height = proxy.bounds(of: .named("day.scroll"))?.height ?? 0
+                                let remaining = CGFloat(1 - max(0, elapsed) / 0.9)
+                                if frame.midY >= 0 && frame.midY < height {
+                                    Image(systemName: "sparkles")
+                                        .font(.system(size: 16)).foregroundStyle(Color.onActual)
+                                        .frame(width: 28, height: 28).background(Color.actual, in: Circle())
+                                        .position(x: proxy.size.width * (0.5 + 0.3 * remaining * remaining),
+                                                  y: proxy.size.height / 2 + (height - frame.midY - 14) * remaining)
+                                }
+                            }.allowsHitTesting(false).accessibilityHidden(true)
+                        }
+                    }
+            }
+        } else {
+            content
+        }
+    }
+}
+
 /// The rendered grooves and gesture hit areas must agree at every zoom.
 struct DayCardLayout {
     let height: CGFloat
     let grooves: Bool
     var strip: Bool { height < 22 }
+    func useStartMarker(running: Bool) -> Bool { running && height < 12 }
     var padding: CGFloat { grooves ? 8 : 2 }
 
     // Match the space inside Android's block face. At normal zoom a half hour

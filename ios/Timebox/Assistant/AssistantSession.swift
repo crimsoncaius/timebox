@@ -334,7 +334,10 @@ final class AssistantSession {
             ambient = false
             inlineHandoff = true
         }
-        if origin["page"] == "day" && ambient { day.receive(kind: kind, data: data, runID: run) }
+        if origin["page"] == "day" && ambient {
+            day.receive(kind: kind, data: data, runID: run)
+            if kind == "tracking_result", day.trackingArrival != nil { expanded = false }
+        }
         guard kind == "completed", let last = exchanges.last else { return }
         receipts[run] = last.owner
         if !last.ask.isNull {
