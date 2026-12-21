@@ -1127,8 +1127,9 @@ fun TimeboxApp(
         if (route != AppRoutes.TaskDetailPattern) {
             undoNotice?.let { notice ->
                 if (dockUndo != null && notice.phase == UndoPhase.Ready) {
-                    AssistantArrival(notice, undoLifecycle, arrivalLayout, dayState.date, targets, flight, exposure,
-                        reducedMotion, onDate = { dayViewModel.goToDate(it) })
+                    AssistantArrival(notice, undoLifecycle, arrivalLayout, dayState.date, targets,
+                        trackingResult?.get("action")?.jsonPrimitive?.contentOrNull in setOf("start", "switch"),
+                        flight, exposure, reducedMotion, onDate = { dayViewModel.goToDate(it) })
                 } else if (assistantNotice != null && notice.phase == UndoPhase.Expiring) {
                     LaunchedEffect(notice.id) { undoLifecycle.finishExpiry(notice.id) }
                 } else UndoNoticeHost(

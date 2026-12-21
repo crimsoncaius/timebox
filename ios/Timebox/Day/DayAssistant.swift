@@ -19,6 +19,7 @@ final class DayAssistant {
     private(set) var problem: String?
     private(set) var preview: JSON?
     private(set) var landing: Landing?
+    private(set) var trackingArrival: (id: String, started: Date)?
     private(set) var highlights = Set<String>()
     @ObservationIgnored private var highlightTimer: DayArrivalTimer?
     private var highlightTask: Task<Void, Never>?
@@ -83,6 +84,10 @@ final class DayAssistant {
             result = data
             if data["status"] != "not_recorded" {
                 let targets = arrivals
+                if data["status"] == "recorded", data["action"] == "start" || data["action"] == "switch",
+                   let target = targets.first {
+                    trackingArrival = (target.id, Date())
+                }
                 Task {
                     await planner.refresh()
                     await planner.tracking?.refresh()
@@ -146,6 +151,7 @@ final class DayAssistant {
         loading = false
         questionReady = false
         landing = nil
+        trackingArrival = nil
         highlights = []
         highlightTimer = nil
         highlightTask?.cancel()
@@ -178,6 +184,7 @@ final class DayAssistant {
         highlightTask = Task { [weak self] in
             do { try await Task.sleep(until: expiry, clock: .continuous) } catch { return }
             guard !Task.isCancelled else { return }
+            self?.trackingArrival = nil
             self?.highlights = []
             self?.highlightTimer = nil
         }

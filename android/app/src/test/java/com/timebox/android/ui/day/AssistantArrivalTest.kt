@@ -1,6 +1,7 @@
 package com.timebox.android.ui.day
 
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.unit.dp
 import com.timebox.android.data.Lane
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
@@ -40,6 +41,29 @@ class AssistantArrivalTest {
             assertEquals(1f, arrivalAlpha(duration - 1, duration, true))
             assertEquals(0f, arrivalAlpha(duration, duration, false))
         }
+    }
+
+    @Test fun trackingRevealsAtImpactAndSkipsTheWaitWithoutMotion() {
+        assertEquals(0f, arrivalRevealAlpha(-ASSISTANT_FLIGHT_MS, true))
+        assertEquals(0f, arrivalRevealAlpha(-1, true))
+        assertEquals(0f, arrivalRevealAlpha(0, true))
+        assertEquals(.5f, arrivalRevealAlpha(80, true))
+        assertEquals(1f, arrivalRevealAlpha(160, true))
+        assertEquals(1f, arrivalRevealAlpha(2000, true))
+        assertEquals(1f, arrivalRevealAlpha(-900, false))
+    }
+
+    @Test fun runningArrivalUsesTheSavedCardAndOnlyMarksTinyStarts() {
+        val date = LocalDate.of(2026, 12, 19)
+        val gym = ArrivalTarget(9, Lane.Actual, date, 1248, null, "Gym")
+        assertTrue(gym.matches(date, Lane.Actual, 9))
+        assertFalse(gym.matches(date, Lane.Planned, 9))
+        assertFalse(gym.matches(date.plusDays(1), Lane.Actual, 9))
+        assertFalse(gym.matches(date, Lane.Actual, 10))
+        assertTrue(gym.useStartMarker(1.dp))
+        assertFalse(gym.useStartMarker(12.dp))
+        assertFalse(gym.useStartMarker(24.dp))
+        assertFalse(gym.copy(end = 1249).useStartMarker(1.dp))
     }
 
     @Test fun targetsAreBoundToSavedReceipts() {

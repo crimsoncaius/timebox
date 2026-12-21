@@ -11,6 +11,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.geometry.*
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
@@ -76,8 +77,15 @@ internal fun arrivalAlpha(elapsed: Long, duration: Long, reduced: Boolean): Floa
 
 internal const val ASSISTANT_FLIGHT_MS = 900L
 
+// "age" is measured from impact, using the same clock as the sparkle and cue.
+internal fun arrivalRevealAlpha(age: Long, animate: Boolean): Float =
+    if (animate) (age / 160f).coerceIn(0f, 1f) else 1f
+
 /** Coordinates are reported by the active Day only, never by either pager preview. */
 internal class ArrivalLayout {
+    var target by mutableStateOf<ArrivalTarget?>(null)
+    var card by mutableStateOf<Rect?>(null)
+    var cardAlpha by mutableFloatStateOf(1f)
     var viewport by mutableStateOf(Rect.Zero)
     var timeline by mutableStateOf(Rect.Zero)
     var month by mutableStateOf(Rect.Zero)
@@ -96,6 +104,25 @@ internal class ArrivalLayout {
 }
 
 internal val LocalArrivalLayout = compositionLocalOf<ArrivalLayout?> { null }
+
+// The receipt has no end minute for a running activity. Use the same card the
+// user sees, including its live height, lane padding and fractional positions.
+internal fun ArrivalTarget.matches(date: LocalDate, lane: Lane, id: Int?) =
+    this.date == date && this.lane == lane && this.id == id
+
+internal fun Modifier.arrivalCard(date: LocalDate, lane: Lane, id: Int?) = composed {
+    val layout = LocalArrivalLayout.current ?: return@composed this
+    val target = layout.target ?: return@composed this
+    if (!target.matches(date, lane, id)) return@composed this
+    DisposableEffect(layout, target) {
+        onDispose { layout.card = null }
+    }
+    onGloballyPositioned {
+        layout.card = it.findRootCoordinates().localBoundingBoxOf(it, clipBounds = false)
+    }.graphicsLayer { alpha = layout.cardAlpha }
+}
+
+internal fun ArrivalTarget.useStartMarker(height: Dp) = lane == Lane.Actual && end == null && height < 12.dp
 
 // Observe the initial pass so buttons, drags and timeline taps still receive the gesture.
 internal fun Modifier.holdArrival(layout: ArrivalLayout, undo: UndoLifecycle, id: Long?) =
@@ -128,7 +155,7 @@ internal fun ArrivalTarget.bounds(timeline: Rect, density: Density): Rect = with
 @Composable
 internal fun AssistantArrival(
     notice: UndoNotice, lifecycle: UndoLifecycle, layout: ArrivalLayout, date: LocalDate,
-    targets: List<ArrivalTarget>, flight: Long, timeout: Long, reduced: Boolean, onDate: (LocalDate) -> Unit,
+    targets: List<ArrivalTarget>, revealTracking: Boolean, flight: Long, timeout: Long, reduced: Boolean, onDate: (LocalDate) -> Unit,
 ) {
     val colors = TimeboxTheme.colors
     val density = LocalDensity.current
@@ -138,11 +165,20 @@ internal fun AssistantArrival(
     val tint = if (actual) colors.actual else colors.planned
     var elapsed by remember(notice.id) { mutableLongStateOf(lifecycle.exposureMillis()) }
     var followed by remember(notice.id) { mutableStateOf(false) }
-    LaunchedEffect(notice.id) {
-        while (true) withFrameMillis { elapsed = lifecycle.exposureMillis() }
+    val reveal = actual && revealTracking && flight > 0 && !reduced
+    LaunchedEffect(notice.id, reveal, flight) {
+        while (true) withFrameMillis {
+            elapsed = lifecycle.exposureMillis()
+            layout.cardAlpha = arrivalRevealAlpha(elapsed - flight, reveal)
+        }
     }
-    DisposableEffect(notice.id) {
+    DisposableEffect(layout, notice.id, reveal) {
+        layout.target = target
+        layout.cardAlpha = arrivalRevealAlpha(elapsed - flight, reveal)
         onDispose {
+            layout.target = null
+            layout.cardAlpha = 1f
+            layout.card = null
             layout.indicator = Rect.Zero
             layout.highlight = Rect.Zero
             layout.receipt = Rect.Zero
@@ -156,12 +192,14 @@ internal fun AssistantArrival(
         val view = layout.viewport.let { it.copy(bottom = minOf(it.bottom, dockTop)) }
         val age = elapsed - flight
         if (target != null && !view.isEmpty) {
-            val bounds = target.bounds(layout.timeline, density)
+            val card = layout.card.takeIf { layout.target == target }
+            val bounds = card ?: target.bounds(layout.timeline, density)
+            val marker = target.useStartMarker(with(density) { bounds.height.toDp() })
             val place = arrivalPlace(target.date != date, bounds, view)
             val initial = remember(notice.id) { place }
             val duration = accessibility?.calculateRecommendedTimeoutMillis(initial.duration, true, true, true)
                 ?: initial.duration
-            val alpha = arrivalAlpha(age, duration, reduced)
+            val alpha = arrivalAlpha(age, duration, reduced) * arrivalRevealAlpha(age, reveal)
             val anchor = layout.dates[target.date] ?: Rect.Zero
             val destination = when (place) {
                 ArrivalPlace.Visible -> bounds.intersect(view).center
@@ -178,7 +216,7 @@ internal fun AssistantArrival(
             }
             val visible = place == ArrivalPlace.Visible
             val ring = when {
-                visible -> bounds.intersect(view)
+                visible && (card != null || !actual) -> bounds.intersect(view)
                 place == ArrivalPlace.Date -> anchor
                 else -> Rect.Zero
             }
@@ -186,12 +224,16 @@ internal fun AssistantArrival(
                 layout.highlight = if (alpha > 0) ring else Rect.Zero
                 if (alpha == 0f) layout.indicator = Rect.Zero
             }
-            if (alpha > 0f && (!followed || visible)) {
+            if (alpha > 0f && (!followed || visible) && (!visible || !ring.isEmpty)) {
                 Canvas(Modifier.fillMaxSize()) {
-                    if (!ring.isEmpty) {
-                        drawRoundRect(tint.copy(alpha = .10f * alpha), ring.topLeft, ring.size, CornerRadius(9.dp.toPx()))
-                        drawRoundRect(tint.copy(alpha = alpha), ring.topLeft, ring.size, CornerRadius(9.dp.toPx()),
-                            style = Stroke(2.dp.toPx()))
+                    if (visible && marker && !ring.isEmpty) {
+                        drawCircle(tint.copy(alpha = alpha), 5.dp.toPx(), ring.center)
+                    } else if (!ring.isEmpty) {
+                        val stroke = 2.dp.toPx().coerceAtMost(ring.size.minDimension / 2)
+                        val inset = ring.deflate(stroke / 2)
+                        drawRoundRect(tint.copy(alpha = .10f * alpha), ring.topLeft, ring.size, CornerRadius(6.dp.toPx()))
+                        drawRoundRect(tint.copy(alpha = alpha), inset.topLeft, inset.size, CornerRadius(5.dp.toPx()),
+                            style = Stroke(stroke))
                     }
                 }
                 val label = when (place) {
@@ -201,19 +243,25 @@ internal fun AssistantArrival(
                     ArrivalPlace.Date -> target.date.format(DateTimeFormatter.ofPattern("EEE d MMM", Locale.ENGLISH)) +
                         " · ${hhmm(target.start)}  ›"
                 }
-                var size by remember { mutableStateOf(IntSize.Zero) }
-                val x = if (place == ArrivalPlace.Date && !layout.month.isEmpty) width - margin - size.width
-                    else destination.x - size.width / 2f
-                val y = when (place) {
-                    ArrivalPlace.Visible -> if (ring.top - size.height < view.top) ring.bottom + margin / 3 else ring.top - size.height - margin / 3
-                    ArrivalPlace.Above -> view.top + margin / 2
-                    ArrivalPlace.Below -> view.bottom - size.height
-                    ArrivalPlace.Date -> if (layout.month.isEmpty) view.top else layout.month.center.y - size.height / 2f
-                }
-                val offset = Modifier.offset {
-                    IntOffset(x.coerceIn(margin, (width - size.width - margin).coerceAtLeast(margin)).roundToInt(),
-                        y.coerceAtMost(dockTop - size.height).roundToInt())
-                }.widthIn(max = maxWidth * .53f).onSizeChanged { size = it }
+                val offset = Modifier.layout { measurable, constraints ->
+                    val labelBox = measurable.measure(constraints)
+                    val size = IntSize(labelBox.width, labelBox.height)
+                    val gap = if (marker) 9.dp.toPx() else margin / 3
+                    val x = if (place == ArrivalPlace.Date && !layout.month.isEmpty) width - margin - size.width
+                        else destination.x - size.width / 2f
+                    val y = when (place) {
+                        ArrivalPlace.Visible -> if (ring.top - size.height - gap < view.top) ring.bottom + gap else ring.top - size.height - gap
+                        ArrivalPlace.Above -> view.top + margin / 2
+                        ArrivalPlace.Below -> view.bottom - size.height
+                        ArrivalPlace.Date -> if (layout.month.isEmpty) view.top else layout.month.center.y - size.height / 2f
+                    }
+                    this.layout(size.width, size.height) {
+                        labelBox.place(
+                            x.coerceIn(margin, (width - size.width - margin).coerceAtLeast(margin)).roundToInt(),
+                            y.coerceAtMost(dockTop - size.height).roundToInt(),
+                        )
+                    }
+                }.widthIn(max = maxWidth * .53f)
                     .onGloballyPositioned { layout.indicator = it.boundsInRoot() }
                     .graphicsLayer { this.alpha = alpha }
                     .semantics { liveRegion = LiveRegionMode.Polite }

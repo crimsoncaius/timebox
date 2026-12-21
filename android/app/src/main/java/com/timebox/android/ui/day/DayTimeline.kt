@@ -261,6 +261,15 @@ fun DayTimeline(
     }
 }
 
+// A tracking receipt can refresh the journal before the Day clock ticks.
+// Keep the line and live card together at the latest observed minute.
+internal fun Day.timelineNowMinute(): Int? {
+    val minute = nowMinuteAt()
+    if (date != today) return minute
+    val live = actualBlocks.firstOrNull { it.actualBlock.endAt == null } ?: return minute
+    return maxOf(minute ?: live.endMinute, live.endMinute)
+}
+
 /** A slot is 30 minutes tall, so anything finer than this moves the rule sub-pixel. */
 private const val NOW_TICK_MILLIS = 30_000L
 
@@ -272,14 +281,14 @@ private const val NOW_TICK_MILLIS = 30_000L
  */
 @Composable
 private fun rememberNowMinute(day: Day): Int? {
-    var minute by remember(day) { mutableStateOf(day.nowMinuteAt()) }
+    var minute by remember(day) { mutableStateOf(day.timelineNowMinute()) }
     LaunchedEffect(day) {
         // Re-synced at the top of the loop as well as on first composition, so a fresh day
         // takes effect immediately rather than after the next tick.
-        minute = day.nowMinuteAt()
+        minute = day.timelineNowMinute()
         while (true) {
             delay(NOW_TICK_MILLIS)
-            minute = day.nowMinuteAt()
+            minute = day.timelineNowMinute()
         }
     }
     return minute
@@ -756,6 +765,7 @@ private fun BlockCard(
             .fillMaxWidth()
             .height(height)
             .onGloballyPositioned { cardTopInRoot.floatValue = it.positionInRoot().y }
+            .arrivalCard(date, block.lane, if (block.lane == Lane.Actual) block.actualBlockId else block.id)
             .answerDestination(date, block)
             .testTag("day-block-${block.id}")
             // The Day column draws a held block; its cards stay laid out so the gesture lives on.

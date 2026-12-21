@@ -68,6 +68,18 @@ class DayTimelineDisplayTest {
     )
 
     @Test
+    fun freshRecordingAdvancesTheLineAndCardTogetherBeforeTheNextDayTick() {
+        val end = actualCard.startMinute + 15
+        val updated = day.copy(
+            serverNowMinute = end - 1,
+            actualBlocks = listOf(day.actualBlocks.single().copy(endMinute = end, durationMinutes = 15)),
+        )
+        assertEquals(end, updated.timelineNowMinute())
+        assertEquals(end, displayedBlockEndMinute(actualCard, updated, updated.timelineNowMinute()))
+        assertEquals(end + 1, updated.copy(serverNowMinute = end + 1).timelineNowMinute())
+    }
+
+    @Test
     fun plannedBlockKeepsAllocatedTimesAfterSwitchingOntoIt() {
         val now = 10 * 60 + 45
         assertFalse(isLiveActualBlock(planned, day))
