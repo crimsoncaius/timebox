@@ -1,11 +1,33 @@
 package com.timebox.android.ui.assistant
 
 import java.time.Instant
+import kotlinx.serialization.json.*
 import org.junit.Assert.*
 import org.junit.Test
 
 class AssistantDockCaptionsTest {
     private val request = AssistantExchange("When am I free?", voice = true)
+
+    @Test fun retryRequiresAStandaloneInterruptionWithNoPossibleSave() {
+        val failed = request.copy(status = "Interrupted", standalone = true, reviewLater = true)
+        assertFalse(failed.canRetryResponse)
+        assertTrue(failed.copy(reviewLater = false).canRetryResponse)
+        for (status in listOf("pending", "recorded", "not_recorded", "undone")) {
+            val checked = failed.copy(trackingResult = buildJsonObject { put("status", status) })
+            assertEquals(status == "not_recorded", checked.canRetryResponse)
+            assertFalse(checked.copy(standalone = false).canRetryResponse)
+            assertFalse(checked.copy(status = "Complete").canRetryResponse)
+        }
+    }
+
+    @Test fun summaryOnlyClaimsVerifiedWork() {
+        val step = AssistantStep("a", "Checked tasks", true, "read_tasks")
+        assertEquals("Checked tasks", listOf(step).summary())
+        assertEquals("This step only read your data. It made no changes.", step.explanation)
+        assertNull(step.copy(ok = false).explanation)
+        assertEquals("1 step", listOf(step.copy(ok = false)).summary())
+        assertEquals("2 steps", listOf(step, step.copy(ok = null)).summary())
+    }
 
     @Test fun inlineAnswersPreserveChoicesAndOnlySuggestDefaultsForDurations() {
         val duration = AssistantQuestion("duration", emptyList(), null)

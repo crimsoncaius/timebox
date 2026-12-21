@@ -15,7 +15,10 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
@@ -387,7 +390,7 @@ class BattlePlanScreenTest {
         compose.onNodeWithContentDescription("Complete task").assertIsNotEnabled()
         compose.onNodeWithText("Close").performClick()
         compose.onNodeWithText("Discard this field edit?").fetchSemanticsNode()
-        compose.onNodeWithText("Discard").performClick()
+        compose.onNode(hasText("Discard field edit") and hasAnyAncestor(isDialog())).performClick()
         compose.runOnIdle {
             check(saves == 1)
             check(discards == 1)

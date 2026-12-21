@@ -1,12 +1,14 @@
 package com.timebox.android.ui.settings
 
+import com.timebox.android.ui.components.TimeboxDialog
+import com.timebox.android.ui.components.DialogTone
+import com.timebox.android.ui.components.SheetPrimary
 import android.content.ActivityNotFoundException
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -33,7 +35,14 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import retrofit2.HttpException
 
-private class Confirmation(val title: String, val explanation: String, val action: suspend () -> Unit)
+/** [label] names the result; [tone] is Destructive only when data is lost for good. */
+private class Confirmation(
+    val title: String,
+    val explanation: String,
+    val label: String = title.removeSuffix("?"),
+    val tone: DialogTone = DialogTone.Neutral,
+    val action: suspend () -> Unit,
+)
 
 @Composable
 internal fun AccountSettings(onSignOut: () -> Unit) {
@@ -117,6 +126,8 @@ internal fun AccountSettings(onSignOut: () -> Unit) {
                     else confirmation = Confirmation(
                         "Discard local Task changes and sign out?",
                         "Stay signed in to let changes sync, or discard the task changes saved on this device.",
+                        label = "Discard and sign out",
+                        tone = DialogTone.Destructive,
                     ) { onSignOut() }
                 }
             }) { Text("Sign out") }
@@ -128,7 +139,7 @@ internal fun AccountSettings(onSignOut: () -> Unit) {
                         message = "Sync or review your task changes before signing out everywhere."
                         return@TextButton
                     }
-                    confirmation = Confirmation("Sign out everywhere?", "This ends all Timebox app and browser sessions for ${identity.email}. It does not revoke assistant access.") {
+                    confirmation = Confirmation("Sign out everywhere?", "This ends all Timebox app and browser sessions for ${identity.email}. It does not revoke assistant access.", label = "Sign out everywhere") {
                         api.signOutAll()
                         if (planner.lease.active) onSignOut()
                     }
@@ -151,7 +162,7 @@ internal fun AccountSettings(onSignOut: () -> Unit) {
                         message = "Sync or review your task changes before deleting your account."
                         return@TextButton
                     }
-                    confirmation = Confirmation("Delete account?", "${identity.email} will lose access to Timebox. Sign in again within 30 days to recover this planner. After that, deletion is permanent.") {
+                    confirmation = Confirmation("Delete account?", "${identity.email} will lose access to Timebox. Sign in again within 30 days to recover this planner. After that, deletion is permanent.", label = "Delete account", tone = DialogTone.Destructive) {
                         api.deleteAccount()
                         if (planner.lease.active) onSignOut()
                     }
@@ -189,7 +200,7 @@ internal fun AccountSettings(onSignOut: () -> Unit) {
                         Text(if (expanded) "Hide connections" else count)
                     }
                     TextButton(enabled = !busy, onClick = {
-                        confirmation = Confirmation("Disconnect $name?", "This removes all listed connections for $name.") {
+                        confirmation = Confirmation("Disconnect $name?", "This removes all listed connections for $name.", label = "Disconnect") {
                             if (first.assistantId == null) api.revokeGrant(first.id) else api.disconnectAssistant(id)
                             grants = api.grants()
                         }
@@ -203,7 +214,7 @@ internal fun AccountSettings(onSignOut: () -> Unit) {
                     }
                     SettingRow(access, "Connected ${grant.createdAt.take(16).replace('T', ' ')} UTC") {
                         TextButton(enabled = !busy, onClick = {
-                            confirmation = Confirmation("Revoke access?", "Remove only this connection for $name.") {
+                            confirmation = Confirmation("Revoke access?", "Remove only this connection for $name.", label = "Revoke access") {
                                 api.revokeGrant(grant.id)
                                 grants = api.grants()
                             }
@@ -214,14 +225,13 @@ internal fun AccountSettings(onSignOut: () -> Unit) {
         }
     }
     confirmation?.let { pending ->
-        AlertDialog(
-            onDismissRequest = { confirmation = null },
-            title = { Text(pending.title) },
-            text = { Text(pending.explanation) },
-            confirmButton = {
-                TextButton(onClick = { confirmation = null; runAction(pending.action) }) { Text(pending.title.removeSuffix("?")) }
-            },
-            dismissButton = { TextButton(onClick = { confirmation = null }) { Text("Cancel") } },
+        TimeboxDialog(
+            title = pending.title,
+            body = pending.explanation,
+            onDismiss = { confirmation = null },
+            kicker = "Account",
+            tone = pending.tone,
+            primary = SheetPrimary.Action(pending.label) { confirmation = null; runAction(pending.action) },
         )
     }
 }

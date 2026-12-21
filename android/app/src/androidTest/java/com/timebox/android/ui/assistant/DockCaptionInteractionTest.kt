@@ -19,7 +19,7 @@ import org.junit.Test
 class DockCaptionInteractionTest {
     @get:Rule val compose = createComposeRule()
 
-    @Test fun liveStepsCollapseIntoAnInspectableReceipt() {
+    @Test fun liveStepsDisappearOnSuccessAndRemainInspectableOnFailure() {
         val steps = listOf(AssistantStep("a", "Check schedule", true), AssistantStep("b", "Prepare plan change"))
         val caption = mutableStateOf(DockCaption("Move Gym", "Working", streaming = true, steps = steps))
         var undone = false
@@ -35,10 +35,28 @@ class DockCaptionInteractionTest {
         compose.onNodeWithText("Today at 6").assertIsDisplayed()
         compose.onNodeWithText("Tomorrow at 6").assertIsDisplayed()
         compose.onNodeWithText("Check schedule").assertDoesNotExist()
+        compose.onNodeWithText("Show steps (2)").assertDoesNotExist()
+        compose.onNodeWithText("Undo").performClick()
+        compose.runOnIdle {
+            assertTrue(undone)
+            caption.value = DockCaption("When?", "At noon", action = "Details", steps = steps)
+        }
+        compose.onNodeWithText("Details").assertIsDisplayed()
+        compose.onNodeWithText("Show steps (2)").assertDoesNotExist()
+        compose.runOnIdle { caption.value = caption.value.copy(error = true, reply = "Interrupted") }
         compose.onNodeWithText("Show steps (2)").performClick()
         compose.onNodeWithText("Check schedule").assertIsDisplayed()
-        compose.onNodeWithText("Undo").performClick()
-        compose.runOnIdle { assertTrue(undone) }
+        compose.onNodeWithText("Prepare plan change — interrupted").assertIsDisplayed()
+    }
+
+    @Test fun conversationSummaryExpandsWithoutChangingTheAnswer() {
+        val steps = listOf(AssistantStep("a", "Checked tasks", true, "read_tasks"))
+        compose.setContent { TimeboxTheme {
+            AssistantSteps(steps, running = false, summary = steps.summary())
+        } }
+        compose.onNodeWithContentDescription("Completed").assertDoesNotExist()
+        compose.onNodeWithText("Checked tasks").performClick()
+        compose.onNodeWithContentDescription("Completed").assertIsDisplayed()
     }
 
     @Test fun partialRecognitionIsOptIn() {

@@ -20,7 +20,12 @@ data class AssistantExchange(val question: String, val answer: String = "", val 
                              val expectedServer: String? = null, val navigation: AssistantNavigation? = null,
                              val internalConversationId: String? = null, val askUser: AssistantQuestion? = null,
                              val selectedRange: AssistantRange? = null,
-                             val steps: List<AssistantStep> = emptyList()) {
+                             val steps: List<AssistantStep> = emptyList(),
+                             val standalone: Boolean = false) {
+    internal val canRetryResponse: Boolean
+        get() = status == "Interrupted" && standalone && !hasProposal && internalConversationId == null &&
+            (if (trackingResult == null) !reviewLater else trackingResult["status"]?.jsonPrimitive?.content == "not_recorded")
+
     internal val isDayChange: Boolean
         get() = trackingResult?.get("action")?.jsonPrimitive?.content == "day"
 
@@ -98,7 +103,8 @@ class AssistantController(
         val continueDayScheduling = ambient && screen?.page == AssistantPage.day && pending?.reviewLater == true &&
             reviewLater && message != "Cancel request"
         val exchange = AssistantExchange(message, reviewLater = if (replyTo == null) reviewLater else continueDayScheduling, runId = runId, screen = screen,
-            voice = voice, expectedServer = expectedServer, selectedRange = selectedRange)
+            voice = voice, expectedServer = expectedServer, selectedRange = selectedRange,
+            standalone = replyTo == null && quick == null && selectedRange == null)
         var pausedDrafts = emptySet<String>()
         fun begin(previous: AssistantState) {
             val drafts = previous.exchanges.mapNotNull { it.taskProposal } + previous.refreshedTaskProposals
@@ -111,6 +117,7 @@ class AssistantController(
         }
         begin(state.value)
         job = scope.launch {
+            var sequence = 0
             var completed = false
             var skippedRetiredCard = false
             var destination: AssistantNavigation? = null
@@ -186,7 +193,6 @@ class AssistantController(
                     if (epoch != generation) return@launch
                     completedRuns.removeAt(0)
                 }
-                var sequence = 0
                 var owner = id
                 val events = if (replyTo != null) api.streamReply(id, runId, message,
                     screen ?: AssistantScreenContext(AssistantPage.assistant), voice, replyTo, continueDayScheduling, selectedRange)
@@ -332,8 +338,9 @@ class AssistantController(
                 if (epoch == generation && run == runId) {
                     state.value.exchanges.last().taskProposal?.let { updateTask(it.operationId, TaskChangeState(status = "invalid")) }
                     if (error is AssistantEndedException) mutableState.value = state.value.copy(ended = error.message)
+                    val rejected = sequence == 0 && error is AssistantHttpException && error.statusCode in setOf(400, 401, 403, 409, 422)
                     updateLast {
-                        it.copy(status = "Interrupted", error = when {
+                        it.copy(status = "Interrupted", reviewLater = it.reviewLater && !rejected, error = when {
                             error is java.io.IOException -> error.message
                             ambient -> "Response interrupted. Refresh the previous response."
                             else -> "Response interrupted. Please retry."
@@ -630,7 +637,7 @@ class AssistantController(
         if (state.value.busy || state.value.ended != null) return
         val last = state.value.exchanges.lastOrNull() ?: return
         if (last.status !in listOf("Stopped", "Interrupted")) return
-        if (!last.reviewLater) send(last.question, false, last.expectedServer, last.screen, last.voice)
+        if (!last.reviewLater || last.canRetryResponse) send(last.question, false, last.expectedServer, last.screen, last.voice)
     }
 
     internal fun resetAmbientAccount() {

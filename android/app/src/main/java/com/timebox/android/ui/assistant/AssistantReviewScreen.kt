@@ -1,5 +1,6 @@
 package com.timebox.android.ui.assistant
 
+import com.timebox.android.ui.theme.TimeboxShapes
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.material.icons.Icons
@@ -550,7 +551,7 @@ private fun ReviewCorrectionSheet(row: JsonObject, types: List<JsonElement>, zon
                 Text("Started ${displayReviewTime(record.reviewText("start_at"), zone)}", style = style.body)
             }
             Text("Times in $zone", style = style.bodySmall, color = colors.onVariant)
-            ActivityTimeField(if (stop) "Stopped at" else "Started at", time, zone, compact = true, enabled = editable) {
+            ActivityTimeField(if (stop) "Stopped at" else "Started at", time, zone, compact = true, actual = true, enabled = editable) {
                 timeLocal = it.local; occurrence = it.occurrence?.name; timeChanged = true; error = null
             }
             if (!available) Text("Reconnect and finish syncing before saving.", style = style.bodySmall)
@@ -558,7 +559,13 @@ private fun ReviewCorrectionSheet(row: JsonObject, types: List<JsonElement>, zon
         }
         error?.let { Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = colors.error, style = style.bodySmall) }
     }
-    if (discard) AlertDialog(onDismissRequest = { discard = false }, title = { Text(if (pendingText != null) "Close before checking the save?" else "Discard correction?") },
-        text = { Text(if (pendingText != null) "The save may have completed. Closing does not cancel it. Return to Review to reload the current result." else "Your unsaved changes will be lost.") },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } }, dismissButton = { TextButton(onClick = { discard = false }) { Text(if (pendingText != null) "Keep checking" else "Keep editing") } })
+    if (discard) TimeboxDialog(
+        title = if (pendingText != null) "Close before checking the save?" else "Discard correction?",
+        body = if (pendingText != null) "The save may have completed. Closing does not cancel it. Return to Review to reload the current result." else "Your unsaved changes will be lost.",
+        onDismiss = { discard = false },
+        kicker = "Correction",
+        tone = DialogTone.Neutral,
+        dismissLabel = if (pendingText != null) "Keep checking" else "Keep editing",
+        primary = SheetPrimary.Action(if (pendingText != null) "Close" else "Discard correction", onDismiss),
+    )
 }

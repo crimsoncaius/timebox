@@ -82,7 +82,7 @@ class TimeGoalCreationTest {
         compose.runOnIdle { assertFalse(dismissed); assertNull(saved) }
         compose.onNodeWithTag("goal-duration").assertTextContains("2h")
         compose.onNodeWithText("Cancel").performClick()
-        compose.onNodeWithText("Discard", substring = false).performClick()
+        compose.onNodeWithText("Discard changes").performClick()
         compose.runOnIdle { assertTrue(dismissed); assertNull(saved) }
     }
 }

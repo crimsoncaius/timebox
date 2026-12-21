@@ -184,7 +184,7 @@ internal fun RunningActualSheet(actual: ActualBlockDto, repository: ActivityRepo
             }
         } else {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Box(Modifier.weight(1f)) { ActivityTimeField("Start", start, zone, compact = true, enabled = enabled) { start = it } }
+                Box(Modifier.weight(1f)) { ActivityTimeField("Start", start, zone, compact = true, actual = true, enabled = enabled) { start = it } }
                 Column(
                     Modifier.weight(1f).clip(TimeboxShapes.field).border(1.dp, colors.outlineVariant, TimeboxShapes.field)
                         .padding(horizontal = 13.dp, vertical = 8.dp),

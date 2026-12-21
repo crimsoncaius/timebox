@@ -123,8 +123,9 @@ public struct AssistantExchange: Identifiable, Sendable {
         return card.merging(["blocks": .array(blocks)])
     }
 
-    public mutating func interrupt(_ message: String?, stopped: Bool = false) {
+    public mutating func interrupt(_ message: String?, stopped: Bool = false, rejected: Bool = false) {
         guard status == "running" else { return }
+        if rejected && sequence == 0 { reviewLater = false }
         status = stopped ? "stopped" : "interrupted"
         problem = message
     }
@@ -161,7 +162,8 @@ public struct AssistantExchange: Identifiable, Sendable {
         case "tool_started": steps.append(data)
         case "tool_completed":
             if let index = steps.firstIndex(where: { $0["step_id"] == data["step_id"] && $0["ok"].isNull }) {
-                steps[index]["ok"] = data["ok"]
+                if data["ok"].bool == nil { steps.remove(at: index) }
+                else { steps[index]["ok"] = data["ok"] }
             }
         case "task_card", "plan_card":
             if data["schema_version"] == 1 { return }

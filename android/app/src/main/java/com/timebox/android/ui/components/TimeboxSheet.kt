@@ -61,6 +61,7 @@ import androidx.compose.ui.window.Dialog
 import com.timebox.android.data.Lane
 import com.timebox.android.ui.theme.BodyFamily
 import com.timebox.android.ui.theme.HeadlineFamily
+import com.timebox.android.ui.theme.TimeboxColors
 import com.timebox.android.ui.theme.TimeboxShapes
 import com.timebox.android.ui.theme.TimeboxTheme
 
@@ -142,43 +143,87 @@ fun TimeboxSheet(
 }
 
 /**
+ * What a confirmation's primary changes, which decides its color (DESIGN.md, Color and meaning):
+ * [Destructive] deletes for good, [Warn] replaces recorded time, [Done] records something real,
+ * [Accent] is the main action (a lane-colored primary when the dialog has a lane), and [Neutral]
+ * confirms without drawing color, such as discarding unsaved input or a restorable move to Trash.
+ */
+enum class DialogTone { Neutral, Accent, Done, Warn, Destructive }
+
+/**
  * A confirmation on the same frame as the sheets: kicker, light title, body and the footer's
- * button order. Red appears only when [destructive].
+ * button order, with Cancel on the left and a filled primary that names its result.
+ *
+ * Day dialogs pass their [lane], which colors the kicker and dot. Other dialogs leave it null and
+ * get a neutral [kicker] naming the subject, or none. The primary's color comes from [tone]; red
+ * appears only for [DialogTone.Destructive]. [note] states what stays unchanged, and [content]
+ * holds fields or details that belong between the body and the footer. [onCancel] runs the left
+ * button when it differs from dismissing (Back or the scrim).
  */
 @Composable
 fun TimeboxDialog(
-    lane: Lane,
-    kicker: String,
     title: String,
-    body: String,
+    body: String?,
     onDismiss: () -> Unit,
     primary: SheetPrimary,
+    lane: Lane? = null,
+    kicker: String? = null,
+    tone: DialogTone = DialogTone.Accent,
     dismissLabel: String = "Cancel",
-    destructive: Boolean = false,
+    onCancel: () -> Unit = onDismiss,
+    note: String? = null,
     busy: Boolean = false,
+    content: (@Composable ColumnScope.() -> Unit)? = null,
 ) {
     val colors = TimeboxTheme.colors
     Dialog(onDismissRequest = { if (!busy) onDismiss() }) {
         Surface(
-            color = colors.sheet.copy(alpha = 1f),
+            color = colors.raised,
             contentColor = colors.on,
             shape = TimeboxShapes.group,
+            border = if (colors.isDark) BorderStroke(1.dp, colors.outline.copy(alpha = .28f)) else null,
             modifier = Modifier.fillMaxWidth(),
         ) {
             Column(Modifier.padding(start = 22.dp, end = 22.dp, top = 22.dp, bottom = 16.dp)) {
-                SheetKicker(kicker, lane)
-                Text(title, Modifier.padding(top = 6.dp).semantics { heading() }, style = SheetTitleStyle.copy(fontSize = 24.sp, lineHeight = 28.sp), color = colors.on)
-                Text(body, Modifier.padding(top = 10.dp), style = TimeboxTheme.type.body, color = colors.onVariant)
+                Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+                    when {
+                        kicker == null -> Unit
+                        lane != null -> SheetKicker(kicker, lane)
+                        else -> Text(kicker.uppercase(), style = KickerStyle, color = colors.onVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    Text(
+                        title,
+                        Modifier.padding(top = if (kicker == null) 0.dp else 6.dp).semantics { heading() },
+                        style = SheetTitleStyle.copy(fontSize = 24.sp, lineHeight = 28.sp), color = colors.on,
+                    )
+                    body?.let { Text(it, Modifier.padding(top = 10.dp), style = TimeboxTheme.type.body, color = colors.onVariant) }
+                    note?.let { DialogNote(it) }
+                    content?.let { Column(Modifier.padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp), content = it) }
+                }
                 Row(
                     Modifier.fillMaxWidth().padding(top = 20.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    GhostButton(dismissLabel, enabled = !busy, onClick = onDismiss)
-                    SheetPrimaryButton(primary, lane, Modifier.weight(1f), destructive = destructive, enabled = !busy)
+                    GhostButton(dismissLabel, enabled = !busy, onClick = onCancel)
+                    SheetPrimaryButton(primary, lane, Modifier.weight(1f), tone = tone, enabled = !busy)
                 }
             }
         }
+    }
+}
+
+/** What a confirmation leaves unchanged: a quiet card with a teal check, never a warning. */
+@Composable
+private fun DialogNote(text: String) {
+    val colors = TimeboxTheme.colors
+    Row(
+        Modifier.padding(top = 12.dp).fillMaxWidth().clip(TimeboxShapes.field).background(colors.card)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text("✓", style = TimeboxTheme.type.bodySmall.copy(fontWeight = FontWeight.SemiBold), color = colors.done)
+        Text(text, style = TimeboxTheme.type.bodySmall, color = colors.onVariant)
     }
 }
 
@@ -501,7 +546,7 @@ internal fun EditorFooter(
 }
 
 @Composable
-private fun SheetFooter(lane: Lane?, primary: SheetPrimary, secondary: SheetSecondary, onCancel: () -> Unit, busy: Boolean) {
+internal fun SheetFooter(lane: Lane?, primary: SheetPrimary, secondary: SheetSecondary, onCancel: () -> Unit, busy: Boolean) {
     val colors = TimeboxTheme.colors
     Column(Modifier.fillMaxWidth()) {
         Box(Modifier.fillMaxWidth().height(1.dp).background(colors.hairline))
@@ -530,24 +575,11 @@ private fun GhostButton(label: String, enabled: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun SheetPrimaryButton(primary: SheetPrimary, lane: Lane?, modifier: Modifier, destructive: Boolean = false, enabled: Boolean = true) {
+private fun SheetPrimaryButton(primary: SheetPrimary, lane: Lane?, modifier: Modifier, tone: DialogTone = DialogTone.Accent, enabled: Boolean = true) {
     val colors = TimeboxTheme.colors
     val action = primary as? SheetPrimary.Action
     val active = action != null && enabled
-    val container = when {
-        !active -> colors.disabledContainer
-        destructive -> colors.error
-        lane == null -> colors.accent
-        lane == Lane.Planned -> colors.planned
-        else -> colors.actual
-    }
-    val content = when {
-        !active -> colors.disabledContent
-        destructive -> colors.onError
-        lane == null -> colors.onAccent
-        lane == Lane.Planned -> colors.onPlanned
-        else -> colors.onActual
-    }
+    val (container, content) = primaryColors(colors, active, tone, lane)
     val label = when (primary) {
         is SheetPrimary.Action -> primary.label
         is SheetPrimary.Disabled -> primary.reason
@@ -561,6 +593,18 @@ private fun SheetPrimaryButton(primary: SheetPrimary, lane: Lane?, modifier: Mod
         Text(label, style = ButtonStyle.copy(fontWeight = FontWeight.SemiBold), color = content, textAlign = TextAlign.Center,
             maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
+}
+
+/** Fill and content of a footer primary: disabled, then the tone's meaning, then the lane. */
+internal fun primaryColors(colors: TimeboxColors, active: Boolean, tone: DialogTone, lane: Lane?): Pair<Color, Color> = when {
+    !active -> colors.disabledContainer to colors.disabledContent
+    tone == DialogTone.Destructive -> colors.error to colors.onError
+    tone == DialogTone.Warn -> colors.warn to colors.onWarn
+    tone == DialogTone.Done -> colors.done to colors.onDone
+    tone == DialogTone.Neutral -> colors.neutralStrong to colors.onNeutralStrong
+    lane == null -> colors.accent to colors.onAccent
+    lane == Lane.Planned -> colors.planned to colors.onPlanned
+    else -> colors.actual to colors.onActual
 }
 
 @Composable

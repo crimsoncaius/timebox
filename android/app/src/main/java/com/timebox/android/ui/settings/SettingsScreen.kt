@@ -2,7 +2,6 @@ package com.timebox.android.ui.settings
 
 import com.timebox.android.ui.components.ContextualHelp
 import com.timebox.android.ui.components.LocalNavigationDockInset
-import android.app.TimePickerDialog
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -66,6 +65,7 @@ import com.timebox.android.ui.components.RoundIconButton
 import com.timebox.android.ui.components.SectionCard
 import com.timebox.android.ui.components.SettingRow
 import com.timebox.android.ui.components.TimeboxSwitch
+import com.timebox.android.ui.components.TimeboxTimePicker
 import com.timebox.android.ui.day.CheckInSettingRows
 import com.timebox.android.ui.focus.FocusWakeSettingRow
 import com.timebox.android.ui.rememberPlannerPreferences
@@ -473,20 +473,20 @@ private fun DailyReminderRow(
     planning: Boolean,
     onChange: (Boolean, Boolean?, LocalTime?) -> Unit,
 ) {
-    val context = LocalContext.current
+    var picking by remember { mutableStateOf(false) }
     SettingRow(title = title, description = "${if (reminder.enabled) "Daily at" else "Off — saved time"} ${reminder.time}") {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(
-                enabled = reminder.enabled,
-                onClick = {
-                    TimePickerDialog(context, { _, hour, minute ->
-                        onChange(planning, null, LocalTime.of(hour, minute))
-                    }, reminder.time.hour, reminder.time.minute, false).show()
-                },
-            ) { Text(reminder.time.toString()) }
+            TextButton(enabled = reminder.enabled, onClick = { picking = true }) { Text(reminder.time.toString()) }
             TimeboxSwitch(checked = reminder.enabled, onCheckedChange = { onChange(planning, it, null) }, label = title)
         }
     }
+    if (picking) TimeboxTimePicker(
+        kicker = title,
+        initial = reminder.time,
+        meta = { "every day" },
+        onConfirm = { time -> picking = false; onChange(planning, null, time) },
+        onDismiss = { picking = false },
+    )
 }
 
 

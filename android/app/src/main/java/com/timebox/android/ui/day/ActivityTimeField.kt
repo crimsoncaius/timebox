@@ -1,10 +1,19 @@
 package com.timebox.android.ui.day
 
 import com.timebox.android.ui.components.HelperText
-import android.app.TimePickerDialog
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import com.timebox.android.data.Lane
+import com.timebox.android.ui.components.TimeChip
+import com.timebox.android.ui.components.TimeboxTimePicker
+import com.timebox.android.ui.components.shortDuration
+import com.timebox.android.ui.elapsedDuration
+import java.time.LocalTime
 import androidx.compose.ui.Modifier
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -19,7 +28,13 @@ import com.timebox.android.ui.theme.TimeboxShapes
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import com.timebox.android.ui.theme.TimeboxTheme
-import com.timebox.android.ui.showMondayDatePicker
+import com.timebox.android.ui.components.TimeboxDatePickerSheet
+import com.timebox.android.ui.components.recentDatePicks
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
+import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import androidx.compose.ui.platform.LocalContext
 import com.timebox.android.data.ReportingTime
@@ -41,20 +56,54 @@ data class ActivityTimeValue(val local: String, val occurrence: ReportingTime.Oc
 }
 
 @Composable
-fun ActivityTimeField(label: String, value: ActivityTimeValue, zone: ZoneId, compact: Boolean = false, enabled: Boolean = true, onChange: (ActivityTimeValue) -> Unit) {
+/**
+ * [actual] marks recorded time: the picker opens at a 1-minute step with Now presets when the date is
+ * today. Calendar event times leave it off.
+ */
+fun ActivityTimeField(label: String, value: ActivityTimeValue, zone: ZoneId, compact: Boolean = false, enabled: Boolean = true, actual: Boolean = false, onChange: (ActivityTimeValue) -> Unit) {
     val context = LocalContext.current
     val local = runCatching { LocalDateTime.parse(value.local) }.getOrNull()
     val candidates = local?.let { ReportingTime.candidates(it, zone) }.orEmpty()
     Column {
-        val chooseDate = {
+        var choosingDate by rememberSaveable { mutableStateOf(false) }
+        val chooseDate = { choosingDate = true }
+        if (choosingDate) {
             val selected = local ?: LocalDateTime.now(zone)
-            showMondayDatePicker(context, selected.toLocalDate()) { date ->
-                onChange(ActivityTimeValue(date.atTime(selected.toLocalTime()).toString()))
-            }
+            TimeboxDatePickerSheet(
+                kicker = label, initial = selected.toLocalDate(), today = LocalDate.now(zone),
+                picks = recentDatePicks(LocalDate.now(zone)),
+                onConfirm = { date -> choosingDate = false; onChange(ActivityTimeValue(date.atTime(selected.toLocalTime()).toString())) },
+                onDismiss = { choosingDate = false },
+            )
         }
-        val chooseTime = {
+        var pickingTime by remember { mutableStateOf(false) }
+        val chooseTime = { pickingTime = true }
+        if (pickingTime) {
             val selected = local ?: LocalDateTime.now(zone)
-            TimePickerDialog(context, { _, hour, minute -> onChange(ActivityTimeValue(selected.withHour(hour).withMinute(minute).withSecond(0).withNano(0).toString())) }, selected.hour, selected.minute, true).show()
+            val now = LocalDateTime.now(zone)
+            val today = actual && selected.toLocalDate() == now.toLocalDate()
+            fun ago(time: LocalTime): String? {
+                val minutes = java.time.Duration.between(time, now.toLocalTime().withSecond(0).withNano(0)).toMinutes()
+                return if (minutes > 0) "${elapsedDuration(minutes)} ago" else null
+            }
+            TimeboxTimePicker(
+                kicker = label,
+                initial = selected.toLocalTime(),
+                lane = if (actual) Lane.Actual else null,
+                subtitle = selected.format(DateTimeFormatter.ofPattern("EEE d MMM")),
+                meta = { if (today) ago(it) else null },
+                chips = if (!today) emptyList() else listOf(0L, 5L, 15L, 30L).mapNotNull { back ->
+                    val at = now.minusMinutes(back)
+                    if (at.toLocalDate() != now.toLocalDate()) null
+                    else TimeChip(if (back == 0L) "Now" else "−${shortDuration(back)}", at.toLocalTime())
+                },
+                preferredStep = if (actual) 1 else 5,
+                onConfirm = { time ->
+                    pickingTime = false
+                    onChange(ActivityTimeValue(selected.with(time).withSecond(0).withNano(0).toString()))
+                },
+                onDismiss = { pickingTime = false },
+            )
         }
         if (compact) {
             val colors = TimeboxTheme.colors

@@ -63,7 +63,7 @@ class TaskComposerDismissTest {
             check(createdDraft?.title == "Prepare launch notes updated")
         }
         swipeComposerDown()
-        compose.onNodeWithText("Discard").performClick()
+        compose.onNodeWithText("Discard task").performClick()
         compose.onNodeWithContentDescription("Task title").assertDoesNotExist()
         compose.onNodeWithText("Tasks action").performTouchInput { click() }
         compose.runOnIdle { check(backgroundTapped) }

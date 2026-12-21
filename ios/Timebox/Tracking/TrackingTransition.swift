@@ -34,7 +34,6 @@ struct TrackingTransitionTimeline: View {
     @State private var window: TrackingTransitionWindow
     @State private var showingTime = false
     @State private var showingHelp = false
-    @State private var draft = Date.now
     @State private var blocks: [Block] = []
     @State private var dragY: CGFloat?
     @GestureState private var dragging = false
@@ -105,7 +104,6 @@ struct TrackingTransitionTimeline: View {
                 }
                 if !typeSize.isAccessibilitySize { Spacer(minLength: 2) }
                 Button {
-                    draft = selected
                     showingTime = true
                 } label: {
                     Text(time == nil ? "Now · " + selectedLabel : axis.label(selected, relativeTo: now))
@@ -130,29 +128,34 @@ struct TrackingTransitionTimeline: View {
         .onChange(of: store.snapshot["server_at"], initial: true) { _, _ in loadBlocks() }
         .onChange(of: store.hasPendingChanges) { _, _ in loadBlocks() }
         .sheet(isPresented: $showingTime) {
-            NavigationStack {
-                VStack {
-                    TrackingDatePicker(title: question, value: $draft, zone: store.timeZone)
-                        .datePickerStyle(.wheel).labelsHidden()
-                    Text(store.timeZone.identifier).foregroundStyle(Color.muted)
-                    if draft > now || draft < earliest {
-                        Text(draft > now ? "Choose a time up to now." : "Choose a time at or after the activity started.")
-                            .foregroundStyle(Color.nowLine)
+            TimePickerDraft(selected) { $draft in
+                TimeboxTimePicker(
+                    kicker: question,
+                    minute: Binding(get: { axis.minute(draft) }, set: { draft = axis.gridTime($0, on: axis.day(draft)) }),
+                    lane: .actual, subtitle: store.timeZone.identifier,
+                    meta: { _ in
+                        let minutes = Int(now.timeIntervalSince(draft) / 60)
+                        return minutes > 0 ? "\(TrackingLabel.elapsed(minutes * 60)) ago" : nil
+                    },
+                    chips: axis.day(draft) == axis.day(now) ? TimeChip.recent(calendar: axis.calendar) { draft = min($0, now) } : [],
+                    preferredStep: 1,
+                    problem: { _ in
+                        draft > now ? "Choose a time up to now" : draft < earliest ? "Choose a time at or after the activity started" : nil
+                    },
+                    onCancel: { showingTime = false },
+                    onConfirm: {
+                        setTime(draft)
+                        window = TrackingTransitionWindow(around: draft)
+                        showingTime = false
                     }
-                }.font(.timeboxBody(13.5)).padding(.horizontal)
-                .navigationTitle(question).navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) { Button("Cancel") { showingTime = false } }
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("Done") {
-                            setTime(draft)
-                            window = TrackingTransitionWindow(around: draft)
-                            showingTime = false
-                        }.disabled(draft > now || draft < earliest)
+                ) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        DatePicker("Date", selection: $draft, in: ...now, displayedComponents: .date)
+                            .font(.timeboxBody(13.5)).environment(\.timeZone, store.timeZone)
+                        TimeOccurrencePicker(title: question, value: $draft, clock: axis.clock)
                     }
                 }
             }
-            .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.medium, .large])
         }
     }
 

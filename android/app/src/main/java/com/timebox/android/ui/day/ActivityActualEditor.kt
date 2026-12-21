@@ -30,6 +30,7 @@ import com.timebox.android.ui.components.SheetField
 import com.timebox.android.ui.components.SheetPrimary
 import com.timebox.android.ui.components.SheetSecondary
 import com.timebox.android.ui.components.SheetTextField
+import com.timebox.android.ui.components.DialogTone
 import com.timebox.android.ui.components.TimeboxDialog
 import com.timebox.android.ui.components.TimeboxSheet
 import com.timebox.android.ui.hhmm
@@ -158,8 +159,8 @@ fun ActivityActualEditor(state: DayUiState, onDismiss: () -> Unit,
     ) {
         ExactInterval(startAt, endAt).label(zone).explanation?.let { HelperText(it) }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Box(Modifier.weight(1f)) { ActivityTimeField("Start", start, zone, compact = true, enabled = !saving, onChange = { start = it }) }
-            Box(Modifier.weight(1f)) { ActivityTimeField("End", end, zone, compact = true, enabled = !saving, onChange = { end = it }) }
+            Box(Modifier.weight(1f)) { ActivityTimeField("Start", start, zone, compact = true, actual = true, enabled = !saving, onChange = { start = it }) }
+            Box(Modifier.weight(1f)) { ActivityTimeField("End", end, zone, compact = true, actual = true, enabled = !saving, onChange = { end = it }) }
         }
         val plan = actual.plannedBlockId?.let { planId ->
             state.sheetDay?.blocks?.firstOrNull { it.lane == Lane.Planned && it.id == planId }
@@ -205,7 +206,7 @@ fun ActivityActualEditor(state: DayUiState, onDismiss: () -> Unit,
         title = "Delete actual block $range?",
         body = "This time will be unrecorded. Adjacent activities stay unchanged.",
         onDismiss = { deleting = false },
-        destructive = true,
+        tone = DialogTone.Destructive,
         busy = saving,
         primary = SheetPrimary.Action("Delete block") {
             scope.launch {

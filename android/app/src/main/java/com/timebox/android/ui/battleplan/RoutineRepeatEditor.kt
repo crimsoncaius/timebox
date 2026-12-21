@@ -1,5 +1,8 @@
 package com.timebox.android.ui.battleplan
 
+import com.timebox.android.ui.components.TimeboxDialog
+import com.timebox.android.ui.components.DialogTone
+import com.timebox.android.ui.components.SheetPrimary
 import com.timebox.android.ui.components.EditorFooter
 import com.timebox.android.ui.components.ContextualHelp
 
@@ -136,7 +139,9 @@ internal fun RoutineRepeatEditor(saved: RecurringEditorUiState, creating: Boolea
             EditorFooter(::dismiss, false, if (creating) "Set repeat" else "Save repeat", validation == null) { onSave(state) }
         }
     }
-    if (discard) AlertDialog(onDismissRequest = { discard = false }, title = { Text("Discard repeat changes?") }, confirmButton = { TextButton(onDismiss) { Text("Discard") } }, dismissButton = { TextButton({ discard = false }) { Text("Keep editing") } })
+    if (discard) TimeboxDialog(title = "Discard repeat changes?", body = "The saved repeat is kept.", onDismiss = { discard = false },
+        kicker = "Repeat", tone = DialogTone.Neutral, dismissLabel = "Keep editing",
+        primary = SheetPrimary.Action("Discard changes", onDismiss))
     dateTarget?.let { target ->
         val start = LocalDate.parse(state.startDate)
         WheelDatePicker(title = if (target == "start") "Start date" else "End date", initialDate = if (target == "start") start else LocalDate.parse(state.endDate), minimumDate = if (target == "end") start else null,

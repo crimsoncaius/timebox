@@ -257,18 +257,26 @@ fun RoutineScreen(
             }
         }
     }
-    if (discardField) AlertDialog(onDismissRequest = { discardField = false }, title = { Text("Discard this edit?") }, confirmButton = { TextButton({ discardField = false; editor = null }) { Text("Discard") } }, dismissButton = { TextButton({ discardField = false }) { Text("Keep editing") } })
+    if (discardField) TimeboxDialog(title = "Discard this edit?", body = "Other saved changes are kept.", onDismiss = { discardField = false },
+        kicker = "Routine", tone = DialogTone.Neutral, dismissLabel = "Keep editing",
+        primary = SheetPrimary.Action("Discard edit") { discardField = false; editor = null })
     afterDiscard?.let { proceed ->
         fun keepEditing() { afterDiscard = null }
-        AlertDialog(onDismissRequest = ::keepEditing, title = { Text("Discard unsaved changes?") },
-            confirmButton = { TextButton({
+        TimeboxDialog(title = "Discard unsaved changes?", body = "The saved routine is kept.", onDismiss = ::keepEditing,
+            kicker = "Routine", tone = DialogTone.Neutral, dismissLabel = "Keep editing",
+            primary = SheetPrimary.Action("Discard changes") {
                 viewModel.discardDraft()
                 proceed()
-            }) { Text("Discard") } },
-            dismissButton = { TextButton(::keepEditing) { Text("Keep editing") } })
+            })
     }
-    state.pendingBackfill?.let { detail -> AlertDialog(onDismissRequest = viewModel::dismissBackfill, title = { Text("Create past occurrences?") }, text = { Text("This change creates ${detail.pastTasks} tasks across ${detail.pastCycles} past cycles.") }, confirmButton = { TextButton({ viewModel.save(confirmBackfill = true) }) { Text("Backfill and save") } }, dismissButton = { TextButton(viewModel::dismissBackfill) { Text("Cancel") } }) }
-    if (confirmEnd) AlertDialog(onDismissRequest = { confirmEnd = false }, title = { Text("End this routine?") }, text = { Text("Today's and future pristine tasks may be removed. Customized and completed tasks are preserved.") }, confirmButton = { TextButton({ confirmEnd = false; lifecycleViewModel?.end() }) { Text("End routine") } }, dismissButton = { TextButton({ confirmEnd = false }) { Text("Cancel") } })
+    state.pendingBackfill?.let { detail ->
+        TimeboxDialog(title = "Create past occurrences?", body = "This change creates ${detail.pastTasks} tasks across ${detail.pastCycles} past cycles.",
+            onDismiss = viewModel::dismissBackfill, kicker = "Routine",
+            primary = SheetPrimary.Action("Backfill and save") { viewModel.save(confirmBackfill = true) })
+    }
+    if (confirmEnd) TimeboxDialog(title = "End this routine?", body = "Today's and future pristine tasks may be removed.", onDismiss = { confirmEnd = false },
+        kicker = "Routine", tone = DialogTone.Destructive, note = "Customized and completed tasks are preserved.",
+        primary = SheetPrimary.Action("End routine") { confirmEnd = false; lifecycleViewModel?.end() })
     lifecycle?.pendingDelete?.let { templateToDelete -> RecurringDeleteDialog(templateToDelete, { lifecycleViewModel?.dismissDelete() }, { lifecycleViewModel?.confirmDelete(onBack) }) }
 }
 

@@ -1,5 +1,8 @@
 package com.timebox.android.ui.battleplan
 
+import com.timebox.android.ui.components.TimeboxDialog
+import com.timebox.android.ui.components.DialogTone
+import com.timebox.android.ui.components.SheetPrimary
 import com.timebox.android.ui.components.LocalNavigationDockInset
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -26,7 +29,6 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.CalendarToday
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Repeat
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -244,12 +246,14 @@ internal fun RecurringDeleteDialog(
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
 ) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Permanently delete ${template.title}?") },
-        text = { Text("Generated tasks are preserved and detached from this template. The template itself cannot be recovered.") },
-        confirmButton = { TextButton(onClick = onConfirm) { Text("Delete permanently", color = TimeboxTheme.colors.error) } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    TimeboxDialog(
+        title = "Permanently delete ${template.title}?",
+        body = "The template itself cannot be recovered.",
+        onDismiss = onDismiss,
+        kicker = "Recurring task",
+        tone = DialogTone.Destructive,
+        note = "Generated tasks are preserved and detached from this template.",
+        primary = SheetPrimary.Action("Delete permanently", onConfirm),
     )
 }
 

@@ -266,14 +266,14 @@ struct TrackingEditor: View {
                     }
                 } else { header }
                 if closedBlock {
-                    BlockTimeRow(start: $start, end: $end, axis: axis, prefix: "tracking")
+                    BlockTimeRow(start: $start, end: $end, axis: axis, prefix: "tracking", lane: .actual)
                     if end <= start {
                         Text("End must be after start.").font(.timeboxBody(12)).foregroundStyle(Color.nowLine)
                     } else if let change = axis.change(DateInterval(start: start, end: end)) {
                         Text(change).font(.timeboxBody(12)).foregroundStyle(Color.muted)
                     }
                 } else if runningEdit {
-                    BlockTimeField(title: "Start", date: $start, axis: axis, id: "tracking.startTime")
+                    BlockTimeField(title: "Start", date: $start, axis: axis, id: "tracking.startTime", lane: .actual)
                 }
                 if action == .edit, let target { planLink(target) }
                 if transition { transitionForm }
@@ -328,7 +328,7 @@ struct TrackingEditor: View {
         .disabled(saving)
         .interactiveDismissDisabled(saving || changedRecording)
         .confirmationDialog("Discard unsaved changes?", isPresented: $discard, titleVisibility: .visible) {
-            Button("Discard changes", role: .destructive) { dismiss() }
+            Button("Discard changes") { dismiss() }
             Button("Keep editing", role: .cancel) {}
         }
         .navigationDestination(isPresented: $choosingTask) {
@@ -719,7 +719,7 @@ struct TrackingDatePicker: View {
     let zone: TimeZone
 
     var body: some View {
-        DatePicker(title, selection: $value, displayedComponents: [.date, .hourAndMinute])
+        TimeboxDateTimeField(title: title, value: $value, zone: zone, actual: true)
         let clock = ReportingClock(timeZone: zone)
         let hour = clock.calendar.component(.hour, from: value)
         let minute = clock.calendar.component(.minute, from: value)
