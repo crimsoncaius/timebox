@@ -260,7 +260,7 @@ struct QuickTrackingView: View {
                         }
                         if voice.recorder.needsSettings { VoicePermissionButton() }
                         if voice.canUndo {
-                            Button("Undo activity change") { Task { await voice.undo() } }
+                            Button(voice.undoLabel) { Task { await voice.undo() } }
                         }
                         if !voice.steps.isEmpty {
                             DisclosureGroup("Show steps") {

@@ -59,7 +59,7 @@ struct QuickAttempt: Codable {
     mutating func noChange(_ result: JSON) {
         let reason = result["message"].string ?? "No tracking change requested."
         let information = result["assistant"] == true || result["clarification"] == true ||
-            reason == "No tracking change requested."
+            result["habit_result"]["status"] == "noop" || reason == "No tracking change requested."
         mark(information ? "information" : "failed", reason: reason, stage: "interpretation")
     }
 
@@ -79,12 +79,13 @@ struct QuickAttempt: Codable {
         }
     }
 
-    mutating func prepare(current: JSON?) -> JSON {
+    mutating func prepare(current: JSON?, quickHabits: Bool = false) -> JSON {
         if let request { return request }
         let key = UUID().uuidString.lowercased()
         var body: JSON = ["request_id": .string(key), "attempt_id": .string(id),
                           "device_id": report["device_id"], "reference_at": report["occurred_at"],
                           "message": report["command"], "source": "app", "ambient_v1": true, "allow_assistant": true]
+        if quickHabits { body["quick_habits_v1"] = true }
         if let current {
             body["current"] = ["task_type_id": current["task_type_id"], "name": current["name"]]
         }

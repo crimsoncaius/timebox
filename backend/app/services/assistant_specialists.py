@@ -68,6 +68,9 @@ TaskOperation = Annotated[
     Field(discriminator="op"),
 ]
 
+# Names the Habit weeks read for a Habits-owned Ambient request before its first model call.
+HABITS_PREREAD = "habits_preread_v1"
+
 SCHEDULING = """Use commit_plan for one to twenty incomplete, unblocked Task placements. Resolve saved IDs first.
 For a single other Task use create_planned_block with its task_id. Use local minutes from midnight;
 1440 is end of day. Never silently split a request or assume a deadline is a booking."""
@@ -149,7 +152,8 @@ Use append_note to add to a Supporting Note, note to replace it. Keep requested 
     "habits": Page(
         scope="Review Habit days and quota progress, tick or untick Habits and Checklist Item Habits.",
         tools=("read_habits", "propose_habit_ticks"),
-        prompt="""Read the week containing each requested date. Distinguish the parent Habit from a tracked
+        prompt=f"""{HABITS_PREREAD} holds current read_habits results for its weeks; use it instead of reading those
+weeks again. Read any other week containing a requested date. Distinguish the parent Habit from a tracked
 Checklist Item and check which was selected. For 'what's left?' separate still-open periods from missed,
 excused and upcoming ones. For quota corrections distinguish a desired total from additional sessions;
 check the recorded count before proposing the difference. Use template_id plus item_id for a Checklist Item.

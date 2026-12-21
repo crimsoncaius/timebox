@@ -9,20 +9,29 @@ from fastapi import HTTPException
 from opentelemetry import trace
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session
 
+from app.ai import providers
 from app.ai.chat import chat_model_ids
 from app.core.config import get_settings
+from app.db.activity_admission import admission
 from app.db.session import get_engine
 from app.models.activity import ActivityOperation, ActivityState
 from app.models.assistant import AssistantAttempt, AssistantConversation, AssistantTrackingReview
+from app.models.assistant_domain import AssistantDomainProposal
 from app.models.task_type import TaskType
 from app.schemas.time_block import ActualBlockRead, LinkedTaskRead
-from app.services import activity_service
+from app.services import activity_service, assistant_domain_reads, assistant_habit_decisions
+from app.services import assistant_domain_proposals as domain
 from app.services import quick_tracking_interpretation as language
 from app.services.activity_reconciliation import instant
 from app.services.assistant_db import assistant_session
+from app.services.assistant_limits import TASK_ADMISSION_SECONDS
 from app.services.assistant_specialists import HANDOFF_DESTINATIONS
+from app.services.change_history import assistant_group
 from app.services.quick_tracking_selection import block_name, linked_task, task_title
+from app.services.recurrence import habits as habit_service
 
 tracer = trace.get_tracer(__name__)
 
@@ -48,6 +57,7 @@ class QuickRequest(BaseModel):
     device_id: UUID | None = None
     allow_assistant: bool = Field(default=False, exclude_if=lambda value: not value)
     ambient_v1: bool = Field(default=False, exclude_if=lambda value: not value)
+    quick_habits_v1: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 def _observe_specialist(task):
@@ -55,12 +65,54 @@ def _observe_specialist(task):
         task.exception()
 
 
-async def _interpret_ambient(state, message, reference):
+def _habit_noop_message(result: assistant_habit_decisions.HabitTickDecision) -> str:
+    day_label = domain.date_label(dt.date.fromisoformat(result.date))
+    if result.reason == "already_met":
+        return f"{result.label} is already Met on {day_label}."
+    if result.reason == "not_ticked":
+        return f"{result.label} is not ticked on {day_label}."
+    return f"{result.label} has no recordable Habit Period on {day_label}."
+
+
+def _habit_saved_message(change: dict) -> str:
+    label = change["label"]
+    quota = "count" in change["after"]
+    if change["action"] == "tick":
+        return f"Added 1 {label} session for today." if quota else f"Ticked {label} for today."
+    return f"Removed 1 {label} session for today." if quota else f"Unticked {label} for today."
+
+
+async def _decide_quick_habit(message: str, reference: dt.datetime) -> assistant_habit_decisions.HabitTickDecision | None:
+    try:
+        weeks = await asyncio.to_thread(
+            assistant_domain_reads.preread_habits, reference, None, timeout=TASK_ADMISSION_SECONDS,
+        )
+    except (TimeoutError, ValueError, SQLAlchemyError):
+        return None
+    if not weeks:
+        return None
+    return await assistant_habit_decisions.decide_habit_tick(
+        message, weeks, {"page": "quick"}, surface="quick", quick_today_only=True,
+    )
+
+
+async def _interpret_ambient(state, message, reference, *, quick_habits: bool = False):
     from app.services import assistant_ambient
 
     specialist = asyncio.create_task(language.interpret_specialist(state, message, reference))
     try:
         destination = await assistant_ambient.decide_quick(message)
+        if destination == "habits" and quick_habits and providers.decisions_ready():
+            habit_decision = await _decide_quick_habit(message, reference)
+            if habit_decision is not None:
+                if habit_decision.status in {"propose", "noop"}:
+                    return language.Decision(action=None), {}, {
+                        "choice": "habit_quick",
+                        "habit_decision": habit_decision,
+                    }
+                if habit_decision.status == "track":
+                    return await specialist
+            return language.Decision(action=None), {}, {"choice": "habits"}
         if destination not in HANDOFF_DESTINATIONS and destination != "clarify":
             return await specialist
         return language.Decision(action=None), {}, {"choice": destination}
@@ -107,8 +159,13 @@ async def _interpret(body: QuickRequest):
     state = {"timezone": timezone, "task_types": list(types.values()),
              "blocks": [current] if current else [],
              "allow_assistant": body.allow_assistant}
-    decision, usage, validation = await _interpret_ambient(state, body.message, reference)
+    decision, usage, validation = await _interpret_ambient(
+        state, body.message, reference, quick_habits=body.quick_habits_v1,
+    )
     choice = validation.get("choice")
+    habit_decision = validation.pop("habit_decision", None)
+    if habit_decision is not None:
+        validation["habit_outcome"] = habit_decision.as_outcome()
     assistant = choice in HANDOFF_DESTINATIONS and (body.ambient_v1 or body.allow_assistant)
     task_type_id = next((i for i, name in types.items() if name == decision.task_type), None)
     end = validation.get("effective_end")
@@ -120,6 +177,10 @@ async def _interpret(body: QuickRequest):
               "timezone": timezone, "timing": validation.get("timing"),
               "message": validation.get("rejection") or ("Ready to record." if decision.action else "No tracking change requested." if validation.get("choice") == "no_change" else "Please describe one activity to track."),
               "usage": usage}
+    if choice == "habit_quick" and habit_decision is not None:
+        return await asyncio.to_thread(
+            _save_quick_habit, body, request, result, validation, habit_decision, reference, received,
+        )
     if assistant:
         result.update(action=None, task_type_id=None, effective_at=None, effective_end=None,
                       block_name=None, assistant=True, message="Continue in Assistant.")
@@ -148,6 +209,201 @@ async def _interpret(body: QuickRequest):
             context_inputs={"request": request, "result": result, "validation": validation}))
         db.commit()
     return result
+
+
+def _save_quick_habit(
+    body: QuickRequest,
+    request: dict,
+    result: dict,
+    validation: dict,
+    habit_decision: assistant_habit_decisions.HabitTickDecision,
+    reference: dt.datetime,
+    received: dt.datetime,
+) -> dict:
+    """Persist and apply a single-habit today-only Quick Access tick atomically with Undo metadata (ADR 0039)."""
+    with (
+        admission(get_engine(), exclusive=True, timeout=TASK_ADMISSION_SECONDS) as connection,
+        assistant_session(connection, autoflush=False) as outer,
+    ):
+        existing = outer.scalar(select(AssistantAttempt).where(AssistantAttempt.run_id == str(body.request_id)))
+        if existing:
+            if existing.tracking_mode != "quick" or existing.context_inputs["request"] != request:
+                raise HTTPException(409, "Request ID already used.")
+            return {**existing.context_inputs["result"], "retry_window_seconds": retry_window_seconds()}
+
+        conversation = str(uuid4())
+        outer.add(AssistantConversation(id=conversation, capabilities=["quick_tracking_v1"], closed_at=received))
+        outer.flush()
+        attempt = AssistantAttempt(
+            run_id=str(body.request_id),
+            conversation_id=conversation,
+            question=body.message,
+            model=chat_model_ids()[0],
+            status="completed",
+            tracking_mode="quick",
+            context_inputs={},
+        )
+        outer.add(attempt)
+        outer.flush()
+
+        if habit_decision.status == "noop":
+            habit_result = {
+                "status": "noop",
+                "label": habit_decision.label,
+                "date": habit_decision.date,
+                "action": habit_decision.action,
+                "undo_available": False,
+            }
+            result.update(action=None, message=_habit_noop_message(habit_decision), habit_result=habit_result, task_id=None, task=None)
+            attempt.context_inputs = {"request": request, "result": result, "validation": validation}
+            outer.commit()
+            return result
+
+        args = domain.ProposeHabitTicksArgs(changes=[{
+            "template_id": habit_decision.template_id,
+            "item_id": habit_decision.item_id,
+            "date": {"kind": "absolute", "date": habit_decision.date},
+            "action": habit_decision.action,
+            "count": habit_decision.count or 1,
+        }])
+        proposal_id = str(uuid4())
+        try:
+            with Session(
+                bind=outer.connection(),
+                join_transaction_mode="create_savepoint",
+                autoflush=False,
+                expire_on_commit=False,
+            ) as db:
+                review, guards = domain.propose_habit_ticks(db, args, reference, received)
+                proposal = AssistantDomainProposal(
+                    id=proposal_id,
+                    conversation_id=conversation,
+                    run_id=str(body.request_id),
+                    kind="habit_ticks",
+                    applier="server",
+                    status="applied",
+                    review=review,
+                    guards=guards,
+                    created_at=received,
+                    expires_at=received + dt.timedelta(seconds=retry_window_seconds()),
+                    decided_at=received,
+                )
+                db.add(proposal)
+                db.flush()
+                with assistant_group(db):
+                    applied = domain.apply_habit_ticks(db, proposal, received)
+                proposal.receipt = {"outcome": "applied", "committed_at": received.isoformat(), **applied}
+                db.commit()
+        except (ValueError, domain.Stale) as error:
+            habit_result = {
+                "status": "noop",
+                "label": habit_decision.label,
+                "date": habit_decision.date,
+                "action": habit_decision.action,
+                "undo_available": False,
+            }
+            result.update(action=None, message=str(error), habit_result=habit_result, task_id=None, task=None)
+            attempt.context_inputs = {"request": request, "result": result, "validation": validation}
+            outer.commit()
+            return result
+
+        change = review["changes"][0]
+        message = _habit_saved_message(change)
+        habit_result = {
+            "status": "recorded",
+            "proposal_id": proposal_id,
+            "label": change["label"],
+            "date": change["date"],
+            "action": change["action"],
+            "summary": change["summary"],
+            "undo_available": True,
+        }
+        result.update(action="habit_tick", message=message, habit_result=habit_result, task_id=None, task=None)
+        attempt.tracking_result = habit_result
+        attempt.context_inputs = {"request": request, "result": result, "validation": validation}
+        outer.commit()
+        return result
+
+
+def undo_habit(request_id: str) -> dict:
+    """Reverse a today-only Quick Access habit tick if it still matches current state (ADR 0039)."""
+    now = dt.datetime.now(dt.UTC)
+    with (
+        admission(get_engine(), exclusive=True, timeout=TASK_ADMISSION_SECONDS) as connection,
+        assistant_session(connection, autoflush=False) as outer,
+    ):
+        attempt = outer.scalar(select(AssistantAttempt).where(
+            AssistantAttempt.run_id == request_id,
+            AssistantAttempt.tracking_mode == "quick",
+        ))
+        proposal = outer.scalar(select(AssistantDomainProposal).where(
+            AssistantDomainProposal.run_id == request_id,
+            AssistantDomainProposal.kind == "habit_ticks",
+        ))
+        if attempt is None or proposal is None:
+            raise HTTPException(404, "Quick Habit tick not found.")
+        if proposal.status == "undone" or (attempt.tracking_result or {}).get("status") == "undone":
+            return {"status": "undone", "message": "Habit tick undone."}
+        if proposal.status != "applied" or len(proposal.review.get("changes", [])) != 1:
+            raise HTTPException(409, "This Habit tick can no longer be undone.")
+
+        change = proposal.review["changes"][0]
+        template_id = change["template_id"]
+        item_id = change["item_id"]
+        action = change["action"]
+        day = dt.date.fromisoformat(change["date"])
+
+        with Session(
+            bind=outer.connection(),
+            join_transaction_mode="create_savepoint",
+            autoflush=False,
+            expire_on_commit=False,
+        ) as db:
+            settings = domain.reporting(db)
+            today = domain.today_for(settings, now)
+            if day != today:
+                raise HTTPException(409, "This Habit tick is from an earlier day. Change it in Habits.")
+            try:
+                habit, title, cell = domain.habit_cell(db, settings, today, template_id, item_id, day)
+            except ValueError:
+                raise HTTPException(409, "This Habit changed since it was ticked. Check it in Habits.") from None
+
+            if item_id is not None:
+                if action == "tick" and cell.state != "met":
+                    raise HTTPException(409, f"{title} changed since it was ticked. Check it in Habits.")
+                if action == "untick" and cell.state != "open":
+                    raise HTTPException(409, f"{title} changed since it was unticked. Check it in Habits.")
+            elif habit.mode.value == "quota":
+                expected_after = change["after"]["count"]
+                if action == "tick" and cell.count < max(1, expected_after):
+                    raise HTTPException(409, f"{title} changed since it was ticked. Check it in Habits.")
+                if action == "untick" and cell.count != expected_after:
+                    raise HTTPException(409, f"{title} changed since it was unticked. Check it in Habits.")
+            else:
+                if action == "tick" and cell.state != "met":
+                    raise HTTPException(409, f"{title} changed since it was ticked. Check it in Habits.")
+                if action == "untick" and cell.state != "open":
+                    raise HTTPException(409, f"{title} changed since it was unticked. Check it in Habits.")
+
+            with assistant_group(db):
+                if item_id is not None:
+                    habit_service.set_item_checked(db, template_id, item_id, day, action == "untick", settings, today=today)
+                elif action == "tick":
+                    habit_service.untick(db, template_id, day, settings, today=today, match_daily_tracker=True)
+                else:
+                    habit_service.tick(db, template_id, day, settings, today=today, now=now)
+            db.commit()
+
+        proposal.status = "undone"
+        proposal.decided_at = now
+        attempt.tracking_result = {
+            **(attempt.tracking_result or {}),
+            "status": "undone",
+            "undo_available": False,
+            "undone_at": now.isoformat(),
+        }
+        outer.commit()
+        return {"status": "undone", "message": "Habit tick undone."}
 
 
 def validate(db, body, timezone):

@@ -167,3 +167,174 @@ def test_missing_explicit_task_link_requires_clarification(client, monkeypatch):
     assert result["clarification"] is True
     assert result["message"] == "Which saved Task should I link to this activity?"
     assert result["action"] is None
+
+
+def test_quick_habit_tick_saves_immediately_replays_idempotently_and_undoes(client, monkeypatch):
+    from app.ai import decisions
+    from app.core.config import get_settings
+    from tests.test_assistant_domain import completions
+    from tests.test_checklist_item_habits import create_routine, items
+    from tests.test_habits import create, row, states, week
+
+    today_iso = dt.date.today().isoformat()
+    this_week = dt.date.today() - dt.timedelta(days=dt.date.today().weekday())
+    scheduled = create(client, title="Meditation", mode="scheduled", frequency="daily", weekdays=[])
+    quota = create(client, title="Gym", mode="quota", frequency="weekly", weekdays=[], quota_count=3)
+    routine = create_routine(client, title="Morning routine")
+    water = items(client, routine)["Stretch"]["id"]
+
+    target_choice = {"habit": f"h_{scheduled}"}
+
+    async def route(message):
+        return "habits"
+
+    async def snap(payload, timeout):
+        choices = {"intent": "tick", "habit": target_choice["habit"], "day": today_iso, "count": "one"}
+        return {"answers": {q: {"type": "choice", "confidence": 0.96, "choice": choices[q]} for q in payload["questions"]}}
+
+    monkeypatch.setattr(get_settings(), "subq_api_key", "fake")
+    monkeypatch.setattr(services, "assistant_ambient", SimpleNamespace(decide_quick=route), raising=False)
+    monkeypatch.setattr(decisions, "send", snap)
+
+    # 1. Scheduled habit tick + idempotent replay + idempotent undo.
+    req_id = str(uuid4())
+    body = {"request_id": req_id, "message": "I meditated", "source": "tile", "ambient_v1": True, "quick_habits_v1": True}
+    first = client.post("/assistant/quick-tracking", json=body)
+    assert first.status_code == 200, first.text
+    result = first.json()
+    assert result["action"] == "habit_tick"
+    assert result["message"] == "Ticked Meditation for today."
+    assert result["habit_result"]["status"] == "recorded" and result["habit_result"]["undo_available"] is True
+    assert completions() == 1
+    assert client.post("/assistant/quick-tracking", json=body).json() == result
+    assert completions() == 1
+
+    # Re-sending the same habit when already met returns noop without handoff or mutation.
+    noop = client.post("/assistant/quick-tracking", json={
+        "request_id": str(uuid4()), "message": "I meditated", "source": "tile", "ambient_v1": True, "quick_habits_v1": True,
+    }).json()
+    assert noop["action"] is None and not noop.get("assistant")
+    assert noop["habit_result"]["status"] == "noop" and noop["habit_result"]["undo_available"] is False
+    assert "Meditation is already Met on " in noop["message"]
+
+    # Undo reverses today's tick and is idempotent on retry.
+    undone = client.post(f"/assistant/quick-tracking/{req_id}/undo")
+    assert undone.status_code == 200 and undone.json()["status"] == "undone"
+    assert completions() == 0
+    assert client.post(f"/assistant/quick-tracking/{req_id}/undo").status_code == 200
+
+    # 2. Quota habit tick + undo.
+    target_choice["habit"] = f"h_{quota}"
+    quota_id = str(uuid4())
+    quota_res = client.post("/assistant/quick-tracking", json={
+        "request_id": quota_id, "message": "Did a gym session", "source": "tile", "ambient_v1": True, "quick_habits_v1": True,
+    }).json()
+    assert quota_res["action"] == "habit_tick"
+    assert quota_res["message"] == "Added 1 Gym session for today."
+    assert row(week(client, this_week), quota)["total"]["done"] == 1
+    assert client.post(f"/assistant/quick-tracking/{quota_id}/undo").status_code == 200
+    assert row(week(client, this_week), quota)["total"]["done"] == 0
+
+    # 3. Checklist Item Habit (subhabit) tick leaves parent open, and undo unchecks it.
+    target_choice["habit"] = f"h_{routine}:{water}"
+    item_id = str(uuid4())
+    item_res = client.post("/assistant/quick-tracking", json={
+        "request_id": item_id, "message": "Check off stretch", "source": "tile", "ambient_v1": True, "quick_habits_v1": True,
+    }).json()
+    assert item_res["action"] == "habit_tick"
+    assert item_res["message"] == "Ticked Morning routine · Stretch for today."
+    today_index = dt.date.today().weekday()
+    routine_row = row(week(client, this_week), routine)
+    assert states(routine_row)[today_index] == "open"
+    assert next(i for i in routine_row["items"] if i["item_id"] == water)["days"][today_index]["state"] == "met"
+    assert client.post(f"/assistant/quick-tracking/{item_id}/undo").status_code == 200
+    routine_row = row(week(client, this_week), routine)
+    assert next(i for i in routine_row["items"] if i["item_id"] == water)["days"][today_index]["state"] == "open"
+
+
+def test_quick_habit_undo_rejects_stale_habit_and_respects_opt_in_and_scope(client, monkeypatch):
+    from app.ai import decisions
+    from app.core.config import get_settings
+    from tests.test_assistant_domain import completions
+    from tests.test_habits import create
+
+    today_iso = dt.date.today().isoformat()
+    yesterday_iso = (dt.date.today() - dt.timedelta(days=1)).isoformat()
+    habit = create(client, title="Meditation", mode="scheduled", frequency="daily", weekdays=[])
+
+    async def route(message):
+        return "habits"
+
+    day_choice = {"day": today_iso, "intent": "tick"}
+
+    async def snap(payload, timeout):
+        choices = {"intent": day_choice["intent"], "habit": f"h_{habit}", "day": day_choice["day"], "count": "one"}
+        return {"answers": {q: {"type": "choice", "confidence": 0.96, "choice": choices[q]} for q in payload["questions"]}}
+
+    monkeypatch.setattr(get_settings(), "subq_api_key", "fake")
+    monkeypatch.setattr(services, "assistant_ambient", SimpleNamespace(decide_quick=route), raising=False)
+    monkeypatch.setattr(decisions, "send", snap)
+
+    # Without quick_habits_v1 (e.g. Always confirm changes or legacy client), hands off without mutating.
+    handoff = client.post("/assistant/quick-tracking", json={
+        "request_id": str(uuid4()), "message": "I meditated", "source": "tile", "ambient_v1": True,
+    }).json()
+    assert handoff["action"] is None and handoff["assistant"] is True and handoff["destination"] == "habits"
+    assert completions() == 0
+
+    # Backdated quick tick hands off to Habits specialist instead of saving with Undo.
+    day_choice["day"] = yesterday_iso
+    backdated = client.post("/assistant/quick-tracking", json={
+        "request_id": str(uuid4()), "message": "I meditated yesterday", "source": "tile",
+        "ambient_v1": True, "quick_habits_v1": True,
+    }).json()
+    assert backdated["action"] is None and backdated["assistant"] is True and backdated["destination"] == "habits"
+    assert completions() == 0
+
+    # Save today, then manually untick in Habits -> Undo must return 409 rather than clobbering.
+    day_choice["day"] = today_iso
+    req_id = str(uuid4())
+    saved = client.post("/assistant/quick-tracking", json={
+        "request_id": req_id, "message": "I meditated", "source": "tile", "ambient_v1": True, "quick_habits_v1": True,
+    }).json()
+    assert saved["action"] == "habit_tick" and completions() == 1
+    assert client.delete(f"/habits/{habit}/days/{today_iso}").status_code == 200
+    assert completions() == 0
+    stale = client.post(f"/assistant/quick-tracking/{req_id}/undo")
+    assert stale.status_code == 409
+
+
+def test_quick_habit_track_decision_falls_through_to_parallel_tracking_specialist(client, monkeypatch):
+    from app.ai import decisions
+    from app.core.config import get_settings
+    from tests.test_habits import create
+
+    create(client, title="Reading", mode="scheduled", frequency="daily", weekdays=[])
+    with Session(get_engine()) as db:
+        db.add(TaskType(name="Reading"))
+        db.commit()
+
+    async def route(message):
+        return "habits"
+
+    async def snap(payload, timeout):
+        choices = {"intent": "track", "habit": "none", "day": "other", "count": "other"}
+        return {"answers": {q: {"type": "choice", "confidence": 0.95, "choice": choices[q]} for q in payload["questions"]}}
+
+    async def specialist(state, message, now):
+        return quick.language.Decision(action="track", task_type="Reading"), {}, {
+            "effective_at": now.isoformat(), "timing": "now",
+        }
+
+    monkeypatch.setattr(get_settings(), "subq_api_key", "fake")
+    monkeypatch.setattr(services, "assistant_ambient", SimpleNamespace(decide_quick=route), raising=False)
+    monkeypatch.setattr(decisions, "send", snap)
+    monkeypatch.setattr(quick.language, "interpret_specialist", specialist)
+
+    res = client.post("/assistant/quick-tracking", json={
+        "request_id": str(uuid4()), "message": "I read for 30 minutes", "source": "tile",
+        "ambient_v1": True, "quick_habits_v1": True,
+    })
+    assert res.status_code == 200, res.text
+    assert res.json()["action"] == "track"
+

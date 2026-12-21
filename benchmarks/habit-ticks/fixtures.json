@@ -1,0 +1,227 @@
+{
+  "standard": {
+    "today": "2026-12-12",
+    "now": "2026-12-12T15:00:00+00:00",
+    "habits": [
+      {
+        "ref": "reading",
+        "title": "Reading",
+        "mode": "scheduled",
+        "frequency": "daily",
+        "start_date": "2026-11-30",
+        "track_as_habit": true,
+        "ticks": ["2026-12-10", "2026-12-12"]
+      },
+      {
+        "ref": "meditation",
+        "title": "Meditation",
+        "mode": "scheduled",
+        "frequency": "daily",
+        "start_date": "2026-11-30",
+        "track_as_habit": true,
+        "ticks": []
+      },
+      {
+        "ref": "exercise",
+        "title": "Exercise",
+        "mode": "scheduled",
+        "frequency": "daily",
+        "start_date": "2026-11-30",
+        "track_as_habit": true,
+        "ticks": []
+      },
+      {
+        "ref": "journaling",
+        "title": "Journaling",
+        "mode": "scheduled",
+        "frequency": "daily",
+        "start_date": "2026-11-30",
+        "track_as_habit": true,
+        "ticks": []
+      },
+      {
+        "ref": "gym",
+        "title": "Gym",
+        "mode": "quota",
+        "frequency": "weekly",
+        "quota_count": 3,
+        "start_date": "2026-11-30",
+        "track_as_habit": true,
+        "ticks": ["2026-12-07"]
+      },
+      {
+        "ref": "morning_routine",
+        "title": "Morning routine",
+        "mode": "scheduled",
+        "frequency": "daily",
+        "start_date": "2026-11-30",
+        "track_as_habit": true,
+        "items": [
+          {"ref": "morning_routine:water", "title": "Water", "tracked": true, "ticks": []},
+          {"ref": "morning_routine:stretch", "title": "Stretch", "tracked": true, "ticks": ["2026-12-12"]}
+        ]
+      }
+    ]
+  },
+  "untick": {
+    "today": "2026-12-12",
+    "now": "2026-12-12T15:00:00+00:00",
+    "habits": [
+      {
+        "ref": "reading",
+        "title": "Reading",
+        "mode": "scheduled",
+        "frequency": "daily",
+        "start_date": "2026-11-30",
+        "track_as_habit": true,
+        "ticks": ["2026-12-12"]
+      },
+      {
+        "ref": "exercise",
+        "title": "Exercise",
+        "mode": "scheduled",
+        "frequency": "daily",
+        "start_date": "2026-11-30",
+        "track_as_habit": true,
+        "ticks": ["2026-12-11", "2026-12-12"]
+      },
+      {
+        "ref": "gym",
+        "title": "Gym",
+        "mode": "quota",
+        "frequency": "weekly",
+        "quota_count": 3,
+        "start_date": "2026-11-30",
+        "track_as_habit": true,
+        "ticks": ["2026-12-11", "2026-12-12", "2026-12-12"]
+      },
+      {
+        "ref": "morning_routine",
+        "title": "Morning routine",
+        "mode": "scheduled",
+        "frequency": "daily",
+        "start_date": "2026-11-30",
+        "track_as_habit": false,
+        "items": [
+          {"ref": "morning_routine:water", "title": "Water", "tracked": true, "ticks": ["2026-12-12"]},
+          {"ref": "morning_routine:stretch", "title": "Stretch", "tracked": true, "ticks": []}
+        ]
+      }
+    ]
+  },
+  "duplicate": {
+    "today": "2026-12-12",
+    "now": "2026-12-12T15:00:00+00:00",
+    "habits": [
+      {
+        "ref": "reading_daily",
+        "title": "Reading",
+        "mode": "scheduled",
+        "frequency": "daily",
+        "start_date": "2026-11-30",
+        "track_as_habit": true,
+        "ticks": []
+      },
+      {
+        "ref": "reading_quota",
+        "title": "Reading",
+        "mode": "quota",
+        "frequency": "weekly",
+        "quota_count": 3,
+        "start_date": "2026-11-30",
+        "track_as_habit": true,
+        "ticks": []
+      },
+      {
+        "ref": "morning_routine",
+        "title": "Morning routine",
+        "mode": "scheduled",
+        "frequency": "daily",
+        "start_date": "2026-11-30",
+        "track_as_habit": true,
+        "items": [
+          {"ref": "morning_routine:stretch", "title": "Stretch", "tracked": true, "ticks": []}
+        ]
+      },
+      {
+        "ref": "evening_routine",
+        "title": "Evening routine",
+        "mode": "scheduled",
+        "frequency": "daily",
+        "start_date": "2026-11-30",
+        "track_as_habit": true,
+        "items": [
+          {"ref": "evening_routine:stretch", "title": "Stretch", "tracked": true, "ticks": []}
+        ]
+      },
+      {
+        "ref": "walk",
+        "title": "Walk",
+        "mode": "scheduled",
+        "frequency": "weekly",
+        "weekdays": [0, 2, 4],
+        "start_date": "2026-11-30",
+        "track_as_habit": true,
+        "ticks": ["2026-12-09"]
+      }
+    ]
+  },
+  "monday": {
+    "today": "2026-12-14",
+    "now": "2026-12-14T10:00:00+00:00",
+    "habits": [
+      {
+        "ref": "reading",
+        "title": "Reading",
+        "mode": "scheduled",
+        "frequency": "daily",
+        "start_date": "2026-11-30",
+        "track_as_habit": true,
+        "ticks": []
+      },
+      {
+        "ref": "meditation",
+        "title": "Meditation",
+        "mode": "scheduled",
+        "frequency": "daily",
+        "start_date": "2026-11-30",
+        "track_as_habit": true,
+        "ticks": ["2026-12-13"]
+      },
+      {
+        "ref": "gym",
+        "title": "Gym",
+        "mode": "quota",
+        "frequency": "weekly",
+        "quota_count": 3,
+        "start_date": "2026-11-30",
+        "track_as_habit": true,
+        "ticks": ["2026-12-07", "2026-12-09", "2026-12-11", "2026-12-12"]
+      }
+    ]
+  },
+  "paused_history": {
+    "today": "2026-12-12",
+    "now": "2026-12-12T15:00:00+00:00",
+    "habits": [
+      {
+        "ref": "walk",
+        "title": "Walk",
+        "mode": "scheduled",
+        "frequency": "daily",
+        "start_date": "2026-12-09",
+        "track_as_habit": true,
+        "ticks": ["2026-12-09", "2026-12-10"]
+      },
+      {
+        "ref": "reading",
+        "title": "Reading",
+        "mode": "scheduled",
+        "frequency": "daily",
+        "start_date": "2026-11-23",
+        "track_as_habit": true,
+        "ticks": ["2026-12-12"]
+      }
+    ]
+  }
+}

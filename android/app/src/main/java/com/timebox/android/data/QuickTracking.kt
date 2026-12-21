@@ -8,6 +8,16 @@ import java.time.ZoneId
 
 internal const val DEFAULT_QUICK_RETRY_WINDOW_SECONDS = 900L
 
+@Serializable data class QuickHabitResult(
+    val status: String,
+    @SerialName("proposal_id") val proposalId: String? = null,
+    val label: String? = null,
+    val date: String? = null,
+    val action: String? = null,
+    val summary: String? = null,
+    @SerialName("undo_available") val undoAvailable: Boolean = false,
+)
+
 @Serializable data class QuickInterpretation(
     @SerialName("request_id") val requestId: String,
     val question: String,
@@ -26,6 +36,7 @@ internal const val DEFAULT_QUICK_RETRY_WINDOW_SECONDS = 900L
     @SerialName("retry_window_seconds") val retryWindowSeconds: Long = DEFAULT_QUICK_RETRY_WINDOW_SECONDS,
     val assistant: Boolean = false,
     val clarification: Boolean = false,
+    @SerialName("habit_result") val habitResult: QuickHabitResult? = null,
 )
 
 data class QuickLocalReview(val interpretation: QuickInterpretation, val rejected: Boolean)

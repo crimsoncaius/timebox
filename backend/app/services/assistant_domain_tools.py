@@ -41,7 +41,8 @@ Reminder and Planned Block Reminder settings. If the device did not report them,
 PROPOSAL_PROMPT = """
 Habit ticks: call propose_habit_ticks with template_id (plus item_id for a Checklist Item Habit) from read_habits,
 action tick or untick, and date as a DateIntent: {"kind":"absolute","date":"YYYY-MM-DD"}, {"kind":"day_offset","days":-1}
-for yesterday, or {"kind":"weekday","weekday":1,"week_offset":0} (Monday=1 to Sunday=7). Read habits first for IDs.
+for yesterday, or {"kind":"weekday","weekday":1,"week_offset":0} (Monday=1 to Sunday=7). Read habits first for IDs unless
+habits_preread_v1 already covers that week.
 For a quota Habit, set count to the number of sessions to add (tick) or remove (untick) on that date. Count defaults
 to 1. "I did three sessions yesterday" is one tick entry with count 3. Use one entry per Habit and date and include
 all requested dates in one proposal. Scheduled and Checklist Item Habits use count 1.

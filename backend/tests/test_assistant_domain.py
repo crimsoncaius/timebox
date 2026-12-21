@@ -31,6 +31,8 @@ from app.services.assistant_domain_proposals import (
 from app.services.assistant_domain_reads import (
     ReadHabitsArgs,
     ReadTimeGoalsArgs,
+    habit_weeks,
+    preread_habits,
     read_habits,
     read_settings,
     read_time_goals,
@@ -88,6 +90,39 @@ def test_read_habits_reports_habit_periods_without_not_due_days(client):
     assert read_habits(ReadHabitsArgs(week=(TODAY + dt.timedelta(days=14)).isoformat()))["error"]
     with pytest.raises(ValidationError):
         ReadHabitsArgs(week="next_week")
+
+
+@pytest.mark.parametrize("today,displayed,expected", [
+    ("2026-12-23", None, ["2026-12-21"]),
+    ("2026-12-21", None, ["2026-12-14", "2026-12-21"]),  # Monday: yesterday is last week.
+    ("2026-12-23", "2026-12-09", ["2026-12-07", "2026-12-21"]),
+    ("2026-12-21", "2026-12-02", ["2026-11-30", "2026-12-14", "2026-12-21"]),
+    ("2026-12-23", "2026-12-28", ["2026-12-21"]),  # A future displayed date has nothing to tick.
+])
+def test_habit_weeks_cover_today_yesterday_and_the_displayed_week(today, displayed, expected):
+    weeks = habit_weeks(dt.date.fromisoformat(today), dt.date.fromisoformat(displayed) if displayed else None)
+    assert [week.isoformat() for week in weeks] == expected
+
+
+def test_preread_matches_read_habits_for_each_week(client):
+    create(client)
+    routine = create_routine(client)
+    stretch = items(client, routine)["Stretch"]["id"]
+    displayed = TODAY - dt.timedelta(days=14)
+    reads = preread_habits(utc_now(), displayed, timeout=5)
+    assert [read["week_start"] for read in reads] == [w.isoformat() for w in habit_weeks(TODAY, displayed)]
+    for read in reads:
+        assert {**read, "read_at": None} == {**read_habits(ReadHabitsArgs(week=read["week_start"])), "read_at": None}
+    routine_row = next(h for h in reads[-1]["habits"] if h["template_id"] == routine)
+    assert any(item["item_id"] == stretch and item["title"] == "Stretch" for item in routine_row["items"])
+
+
+def test_preread_deduplicates_weeks_clamped_to_earliest_week_start(client):
+    create(client, start_date=TODAY.isoformat(), confirm_backfill=False)
+    displayed = TODAY - dt.timedelta(days=21)
+    reads = preread_habits(utc_now(), displayed, timeout=5)
+    current_monday = (TODAY - dt.timedelta(days=TODAY.weekday())).isoformat()
+    assert [read["week_start"] for read in reads] == [current_monday]
 
 
 def test_habit_proposal_completes_during_calendar_request_cleanup(client, monkeypatch):

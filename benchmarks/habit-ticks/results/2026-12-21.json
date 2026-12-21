@@ -1,0 +1,104 @@
+{
+  "date": "2026-12-21",
+  "model": "subq-snap-1.3",
+  "trials": 1,
+  "confidence_threshold": 0.8,
+  "timeout_seconds": 3,
+  "note": "First live SubQ Snap baseline with zero prompt tuning between development and holdout runs. Only miss on development was hb-tick-voice-typo ('Tuck meditation for today'), which safely fell back (intent confidence 0.55).",
+  "runs": {
+    "cases": {
+      "command": "python -m scripts.habit_tick_benchmark --live --mode fast --dataset cases",
+      "mode": "fast",
+      "run_kind": "live",
+      "dataset": "cases",
+      "surface": "all",
+      "threshold": 0.8,
+      "dataset_sha256": "85e64b6e585ff003bd564e5b7fe783c92b2fadede7d171c56b36e2d5f37252f0",
+      "fixtures_sha256": "89fc719763f2c8ae3f6aad710ac6159a44bfa312713f11c441aa21138664bc2f",
+      "decisions_sha256": "5ee568982d9de0c91d9ffba6f627922ceca3fa91547e3c562ea3b4988fcfdc3e",
+      "count": 52,
+      "p50_ms": 407.51,
+      "p95_ms": 601.91,
+      "correct": 51,
+      "exact_match_rate": 0.9808,
+      "eligible_count": 29,
+      "fast_path_handled": 28,
+      "fast_path_coverage": 0.9655,
+      "confident_wrong": 0,
+      "confident_wrong_rate": 0.0,
+      "safe_fallback": 1,
+      "fallback_count": 20,
+      "fallback_rate": 0.3846,
+      "misrouted_track": 0,
+      "reported_input_tokens": 84991,
+      "by_surface": {
+        "habits": {
+          "count": 39,
+          "correct": 38,
+          "confident_wrong": 0,
+          "safe_fallback": 1,
+          "eligible": 23,
+          "fast_path_coverage": 0.9565
+        },
+        "quick": {
+          "count": 13,
+          "correct": 13,
+          "confident_wrong": 0,
+          "safe_fallback": 0,
+          "eligible": 6,
+          "fast_path_coverage": 1.0
+        }
+      },
+      "confident_wrong_cases": [],
+      "failures": [
+        "hb-tick-voice-typo"
+      ]
+    },
+    "holdout": {
+      "command": "python -m scripts.habit_tick_benchmark --live --mode fast --dataset holdout",
+      "mode": "fast",
+      "run_kind": "live",
+      "dataset": "holdout",
+      "surface": "all",
+      "threshold": 0.8,
+      "dataset_sha256": "065fce5f4f6d51bed17a346c235066beaa9c699c797326156d764be8326311e9",
+      "fixtures_sha256": "89fc719763f2c8ae3f6aad710ac6159a44bfa312713f11c441aa21138664bc2f",
+      "decisions_sha256": "5ee568982d9de0c91d9ffba6f627922ceca3fa91547e3c562ea3b4988fcfdc3e",
+      "count": 42,
+      "p50_ms": 388.72,
+      "p95_ms": 433.71,
+      "correct": 42,
+      "exact_match_rate": 1.0,
+      "eligible_count": 25,
+      "fast_path_handled": 25,
+      "fast_path_coverage": 1.0,
+      "confident_wrong": 0,
+      "confident_wrong_rate": 0.0,
+      "safe_fallback": 0,
+      "fallback_count": 14,
+      "fallback_rate": 0.3333,
+      "misrouted_track": 0,
+      "reported_input_tokens": 68325,
+      "by_surface": {
+        "habits": {
+          "count": 32,
+          "correct": 32,
+          "confident_wrong": 0,
+          "safe_fallback": 0,
+          "eligible": 20,
+          "fast_path_coverage": 1.0
+        },
+        "quick": {
+          "count": 10,
+          "correct": 10,
+          "confident_wrong": 0,
+          "safe_fallback": 0,
+          "eligible": 5,
+          "fast_path_coverage": 1.0
+        }
+      },
+      "confident_wrong_cases": [],
+      "failures": []
+    }
+  }
+}
