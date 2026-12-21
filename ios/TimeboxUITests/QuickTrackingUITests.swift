@@ -1,6 +1,21 @@
 import XCTest
 
 final class QuickTrackingUITests: XCTestCase {
+    @MainActor func testSignedOutQuickTrackingLaunchShowsFloatingPaperNoticeAndDismisses() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["TIMEBOX_TEST_RUN"] = UUID().uuidString
+        app.launchArguments = ["-account-ui-tests", "-quick-tracking-denied"]
+        app.launch()
+
+        let notice = app.staticTexts["Sign in to track activity."]
+        XCTAssertTrue(notice.waitForExistence(timeout: 10))
+        let dismiss = app.buttons["Dismiss"]
+        XCTAssertTrue(dismiss.exists)
+        dismiss.tap()
+        XCTAssertTrue(notice.waitForNonExistence(timeout: 5))
+    }
+
     @MainActor func testColdLaunchRequiresAnExistingAccountAndDenialAllowsTypedHandoff() throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["TIMEBOX_DAY_ASSISTANT_FIXTURE"] == "1")
         continueAfterFailure = false
@@ -19,8 +34,9 @@ final class QuickTrackingUITests: XCTestCase {
         let question = "What is next?"
         let answer = "Review the change if needed."
 
-        // No saved identity. This launch must not capture after fresh sign-in.
+        // No saved identity. This launch shows sign-in feedback and must not capture after fresh sign-in.
         app.launch()
+        XCTAssertTrue(app.staticTexts["Sign in to track activity."].waitForExistence(timeout: 10))
         tap("signin.alice")
         XCTAssertTrue(app.buttons["assistant.open"].waitForExistence(timeout: 10))
         XCTAssertFalse(sheet.exists)

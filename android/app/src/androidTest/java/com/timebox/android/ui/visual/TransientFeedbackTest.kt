@@ -4,8 +4,19 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -13,6 +24,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
 import com.timebox.android.ui.components.TransientFeedback
+import com.timebox.android.ui.components.TransientSnackbarVisuals
 import com.timebox.android.ui.theme.TimeboxTheme
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -44,5 +56,33 @@ class TransientFeedbackTest {
         compose.onNodeWithText("Undo").performClick()
         compose.onNodeWithContentDescription("Dismiss").performClick()
         compose.runOnIdle { assertEquals(1, actions); assertEquals(1, dismisses) }
+    }
+
+    @Test fun errorSnackbarVisualsUsesAssertiveLiveRegionAndRetries() {
+        var result: SnackbarResult? = null
+        compose.setContent {
+            TimeboxTheme(darkTheme = true) {
+                val hostState = remember { SnackbarHostState() }
+                LaunchedEffect(Unit) {
+                    result = hostState.showSnackbar(
+                        TransientSnackbarVisuals(
+                            message = "Couldn’t update shortcuts.",
+                            actionLabel = "Retry",
+                            withDismissAction = true,
+                            duration = SnackbarDuration.Long,
+                            isError = true,
+                        ),
+                    )
+                }
+                Surface(Modifier.fillMaxSize(), color = TimeboxTheme.colors.bg) {
+                    SnackbarHost(hostState) { data -> TransientFeedback(data) }
+                }
+            }
+        }
+        compose.onNode(SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Assertive)).assertIsDisplayed()
+        compose.onNodeWithText("Couldn’t update shortcuts.").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Dismiss").assertIsDisplayed()
+        compose.onNodeWithText("Retry").performClick()
+        compose.runOnIdle { assertEquals(SnackbarResult.ActionPerformed, result) }
     }
 }

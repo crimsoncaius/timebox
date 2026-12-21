@@ -43,6 +43,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -135,6 +136,7 @@ import com.timebox.android.ui.chronicle.TimeGoalsViewModel
 import com.timebox.android.ui.chronicle.TrendSelection
 import com.timebox.android.ui.chronicle.trendSelection
 import com.timebox.android.ui.components.TransientFeedback
+import com.timebox.android.ui.components.TransientSnackbarVisuals
 import com.timebox.android.ui.day.DayViewModel
 import com.timebox.android.ui.focus.FocusMode
 import com.timebox.android.ui.readiness.LocalReadyToPlanRetry
@@ -531,10 +533,27 @@ fun TimeboxApp(
     }
     var shortcutEditorOpen by rememberSaveable { mutableStateOf(false) }
     val shortcutScope = rememberCoroutineScope()
+    var shortcutFailureId by remember { mutableLongStateOf(0L) }
+    var shortcutFailure by remember { mutableStateOf<Pair<Long, List<String>>?>(null) }
     val shortcutChanges = remember(repository) {
-        ShortcutChanges(shortcutScope, repository::setNavigationShortcuts) {
-            android.widget.Toast.makeText(context, "Couldn't update shortcuts. Try again.", android.widget.Toast.LENGTH_SHORT).show()
+        ShortcutChanges(shortcutScope, repository::setNavigationShortcuts) { failedOrder ->
+            shortcutFailureId += 1
+            shortcutFailure = shortcutFailureId to failedOrder
         }
+    }
+    LaunchedEffect(shortcutFailure?.first) {
+        val (id, failedOrder) = shortcutFailure ?: return@LaunchedEffect
+        val result = snackbarHostState.showSnackbar(
+            TransientSnackbarVisuals(
+                message = "Couldn’t update shortcuts.",
+                actionLabel = "Retry",
+                withDismissAction = true,
+                duration = SnackbarDuration.Long,
+                isError = true,
+            ),
+        )
+        if (shortcutFailure?.first == id) shortcutFailure = null
+        if (result == SnackbarResult.ActionPerformed) shortcutChanges.update(failedOrder)
     }
     val savedShortcuts by remember(repository) { repository.navigationShortcuts.map(NavigationLayout::decode) }.collectAsState(initial = null)
     val shortcuts = shortcutChanges.pending?.let(NavigationLayout::decode) ?: savedShortcuts
@@ -1101,16 +1120,7 @@ fun TimeboxApp(
         if (route != AppRoutes.TaskDetailPattern) {
             SnackbarHost(snackbarHostState, Modifier.align(Alignment.BottomCenter).padding(horizontal = 16.dp)
                 .padding(bottom = if (undoNotice == null) feedbackBottom else feedbackBottom + 80.dp)) { data ->
-                TransientFeedback(
-                    message = data.visuals.message,
-                    modifier = Modifier.semantics {
-                        paneTitle = "Feedback"
-                        dismiss { data.dismiss(); true }
-                    },
-                    actionLabel = data.visuals.actionLabel,
-                    onAction = data::performAction,
-                    onDismiss = if (data.visuals.withDismissAction) data::dismiss else null,
-                )
+                TransientFeedback(data)
             }
         }
 
@@ -1153,7 +1163,7 @@ fun TimeboxApp(
         }
         if (shortcutEditorOpen && !focused) shortcuts?.let { pins ->
             NavigationShortcutEditor(pins, onBack = { shortcutEditorOpen = false },
-                onChange = { shortcutChanges.update(it.encode()); shortcutEditorOpen = false })
+                onChange = { shortcutFailure = null; shortcutChanges.update(it.encode()); shortcutEditorOpen = false })
         }
 
     }

@@ -8,6 +8,7 @@ struct PlannerShell: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showingMore = false
     @State private var editingShortcuts = false
+    @State private var shortcutChanges = ShortcutChanges()
     @State private var date = SampleDay.clock.now
     @State private var scenario = DayScenario.populated
     @State private var dayPositions: [Date: CGFloat] = [:]
@@ -16,7 +17,7 @@ struct PlannerShell: View {
         Binding {
             (try? JSONDecoder().decode(ShortcutLayout.self, from: savedLayout)) ?? ShortcutLayout()
         } set: { updated in
-            if let data = try? JSONEncoder().encode(updated) { savedLayout = data }
+            shortcutChanges.update(updated) { savedLayout = $0 }
         }
     }
 
@@ -33,8 +34,23 @@ struct PlannerShell: View {
         .allowsHitTesting(!showingMore)
         .accessibilityHidden(showingMore)
         .overlay {
-            if showingMore { ShortcutMenu(selection: $selection, layout: layout, presented: $showingMore) }
+            if showingMore {
+                ShortcutMenu(selection: $selection, layout: layout, presented: $showingMore,
+                             shortcutChanges: shortcutChanges,
+                             persistShortcuts: { savedLayout = $0 })
+            }
         }
+        .overlay(alignment: .bottom) {
+            if !showingMore {
+                ShortcutFailureFeedback(changes: shortcutChanges) { savedLayout = $0 }
+                    .padding(.bottom, 84)
+            }
+        }
+        .transientFeedbackAutoDismiss(
+            id: shortcutChanges.failureID,
+            duration: .seconds(10),
+            onExpire: { shortcutChanges.dismissFailure() }
+        )
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: showingMore)
         .sheet(isPresented: $editingShortcuts) { ShortcutEditor(layout: layout) }
         .preferredColorScheme(appearance.scheme)

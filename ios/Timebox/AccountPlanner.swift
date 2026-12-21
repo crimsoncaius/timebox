@@ -32,6 +32,7 @@ struct AccountPlanner: View {
     @State private var more = false
     @State private var accountLabel: String?
     @State private var customizing = false
+    @State private var shortcutChanges = ShortcutChanges()
     @State private var reviewing = false
     @State private var quick = false
     @State private var quickActivation = UUID()
@@ -138,7 +139,7 @@ struct AccountPlanner: View {
         Binding {
             (try? JSONDecoder().decode(ShortcutLayout.self, from: savedLayout)) ?? ShortcutLayout()
         } set: { updated in
-            if let data = try? JSONEncoder().encode(updated) { savedLayout = data }
+            shortcutChanges.update(updated) { savedLayout = $0 }
         }
     }
 
@@ -192,7 +193,9 @@ struct AccountPlanner: View {
             if more {
                 ShortcutMenu(selection: $pages.selection, layout: layout, presented: $more,
                              accountLabel: accountLabel,
-                             assistant: pages.selection == .conversation ? nil : { assistant.expanded = true })
+                             assistant: pages.selection == .conversation ? nil : { assistant.expanded = true },
+                             shortcutChanges: shortcutChanges,
+                             persistShortcuts: { savedLayout = $0 })
                     .task {
                         guard accountLabel == nil, let info = try? await planner.account.info(),
                               !Task.isCancelled, session.active === planner.account else { return }
@@ -201,6 +204,17 @@ struct AccountPlanner: View {
                     }
             }
         }
+        .overlay(alignment: .bottom) {
+            if !more {
+                ShortcutFailureFeedback(changes: shortcutChanges) { savedLayout = $0 }
+                    .padding(.bottom, 84)
+            }
+        }
+        .transientFeedbackAutoDismiss(
+            id: shortcutChanges.failureID,
+            duration: .seconds(10),
+            onExpire: { shortcutChanges.dismissFailure() }
+        )
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: more)
         .sheet(isPresented: $customizing) { ShortcutEditor(layout: layout) }
         .sheet(isPresented: $reviewing) { NavigationStack { PlannerSyncView(planner: planner) } }
