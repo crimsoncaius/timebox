@@ -74,6 +74,11 @@ async def quick_track(body: quick_tracking.QuickRequest,
         raise
 
 
+@router.post("/quick-tracking/{request_id}/undo")
+def undo_quick_habit(request_id: UUID):
+    return quick_tracking.undo_habit(str(request_id))
+
+
 @router.post("/quick-failures")
 def upload_quick_failure(body: quick_tracking_failures.FailureReport):
     return quick_tracking_failures.upload(body)

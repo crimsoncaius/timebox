@@ -16,6 +16,7 @@ private final class QuickFixture: AuthenticatedAccountFixture, @unchecked Sendab
         var interrupted = false
         var changed = false
         var dismissals = [String]()
+        var habitUndos = [String]()
 
         func snapshot() -> JSON {
             var value: JSON = [
@@ -73,6 +74,29 @@ private final class QuickFixture: AuthenticatedAccountFixture, @unchecked Sendab
             if body["message"] == "Plan the day" {
                 response["assistant"] = true
                 response["message"] = "Continue in Assistant."
+            } else if body["message"] == "I meditated" && body["quick_habits_v1"] == true {
+                response["action"] = "habit_tick"
+                response["message"] = "Ticked Meditation for today."
+                response["habit_result"] = [
+                    "status": "recorded",
+                    "label": "Meditation",
+                    "date": "2026-12-21",
+                    "action": "tick",
+                    "undo_available": true,
+                ]
+            } else if body["message"] == "I meditated" {
+                response["assistant"] = true
+                response["destination"] = "habits"
+                response["message"] = "Continue in Assistant."
+            } else if body["message"] == "I did reading" && body["quick_habits_v1"] == true {
+                response["message"] = "Reading is already Met on Mon 21 Dec."
+                response["habit_result"] = [
+                    "status": "noop",
+                    "label": "Reading",
+                    "date": "2026-12-21",
+                    "action": "tick",
+                    "undo_available": false,
+                ]
             } else {
                 let live = body["message"] == "Start reading now"
                 response["action"] = "track"
@@ -84,6 +108,9 @@ private final class QuickFixture: AuthenticatedAccountFixture, @unchecked Sendab
                 response["retry_window_seconds"] = 900
             }
             respond(response)
+        case let path where path.hasPrefix("/assistant/quick-tracking/") && path.hasSuffix("/undo"):
+            Self.state.withLock { $0.habitUndos.append(path) }
+            respond(["status": "undone", "message": "Habit tick undone."])
         case "/assistant/quick-failures" where request.httpMethod == "POST":
             Self.state.withLock { $0.reports.append(body) }
             var result = body
@@ -469,5 +496,39 @@ struct VoiceSessionTests {
         voice.submit("Ask Timebox, private question")
         session.signOut()
         #expect(voice.handoffs.isEmpty)
+    }
+
+    @Test func quickHabitTickSavesWithUndoAndRespectsAlwaysConfirm() async throws {
+        try await withSession { voice in
+            voice.submit("I meditated")
+            try await finish(voice)
+            #expect(voice.status == "Ticked Meditation for today.")
+            #expect(voice.canUndo)
+            #expect(voice.undoLabel == "Undo habit tick")
+            #expect(voice.preview == nil)
+            #expect(voice.handoffs.isEmpty)
+            #expect(QuickFixture.state.withLock { $0.operations.isEmpty })
+            let savedID = try #require(QuickFixture.state.withLock { $0.requests.last?["request_id"].string })
+            #expect(QuickFixture.state.withLock { $0.requests.last?["quick_habits_v1"] } == true)
+
+            await voice.undo()
+            #expect(voice.status == "Habit tick undone.")
+            #expect(!voice.canUndo)
+            #expect(QuickFixture.state.withLock { $0.habitUndos } == ["/assistant/quick-tracking/\(savedID)/undo"])
+
+            // Already-met habit returns clean informational status with no failure or Undo.
+            voice.submit("I did reading")
+            try await finish(voice)
+            #expect(voice.status == "Reading is already Met on Mon 21 Dec.")
+            #expect(!voice.canUndo)
+            #expect(voice.failures.isEmpty)
+
+            // Always confirm omits quick_habits_v1 and hands off to Habits confirmation instead.
+            voice.planner.account.reviewPreferences.alwaysConfirmChanges = true
+            voice.submit("I meditated")
+            try await finish(voice)
+            #expect(QuickFixture.state.withLock { $0.requests.last?["quick_habits_v1"].isNull } == true)
+            #expect(voice.handoffs.count == 1)
+        }
     }
 }

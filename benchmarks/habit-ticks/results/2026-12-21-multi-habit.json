@@ -1,0 +1,115 @@
+{
+  "date": "2026-12-21",
+  "model": "subq-snap-1.3",
+  "trials": 1,
+  "confidence_threshold": 0.8,
+  "timeout_seconds": 3,
+  "allow_multi": true,
+  "note": "Step 6 live evaluation adding two-stage per-habit include/exclude selection for multi-habit and exclusion requests on the Habits surface (Quick Access remains single-habit today-only). Zero prompt tuning between development and holdout splits. All 10 multi-habit/exclusion cases (5 dev, 5 holdout) matched exactly with 0 confident wrong across all 102 live requests.",
+  "runs": {
+    "cases": {
+      "command": "python -m scripts.habit_tick_benchmark --live --mode fast --dataset cases",
+      "mode": "fast",
+      "run_kind": "live",
+      "dataset": "cases",
+      "surface": "all",
+      "threshold": 0.8,
+      "dataset_sha256": "e4d1109df38201501b76676497c6626e32e3424843869642baf34e71eefd451a",
+      "fixtures_sha256": "89fc719763f2c8ae3f6aad710ac6159a44bfa312713f11c441aa21138664bc2f",
+      "decisions_sha256": "2321c849153ce14145d9d30bcef5c18d3d7b9de3ccee5e6479c2d413ebff3740",
+      "count": 56,
+      "p50_ms": 929.3,
+      "p95_ms": 1952.55,
+      "correct": 55,
+      "exact_match_rate": 0.9821,
+      "eligible_count": 34,
+      "fast_path_handled": 33,
+      "fast_path_coverage": 0.9706,
+      "confident_wrong": 0,
+      "confident_wrong_rate": 0.0,
+      "safe_fallback": 1,
+      "fallback_count": 19,
+      "fallback_rate": 0.3393,
+      "misrouted_track": 0,
+      "reported_input_tokens": 111625,
+      "by_surface": {
+        "habits": {
+          "count": 43,
+          "correct": 42,
+          "confident_wrong": 0,
+          "safe_fallback": 1,
+          "eligible": 28,
+          "fast_path_coverage": 0.9643
+        },
+        "quick": {
+          "count": 13,
+          "correct": 13,
+          "confident_wrong": 0,
+          "safe_fallback": 0,
+          "eligible": 6,
+          "fast_path_coverage": 1.0
+        }
+      },
+      "multi_habit": {
+        "count": 5,
+        "correct": 5,
+        "confident_wrong": 0
+      },
+      "confident_wrong_cases": [],
+      "failures": [
+        "hb-tick-voice-typo"
+      ]
+    },
+    "holdout": {
+      "command": "python -m scripts.habit_tick_benchmark --live --mode fast --dataset holdout",
+      "mode": "fast",
+      "run_kind": "live",
+      "dataset": "holdout",
+      "surface": "all",
+      "threshold": 0.8,
+      "dataset_sha256": "5d87eda1c678db9b491c17bab8f14126ef9e1bf664baf5546b0895568a71eda2",
+      "fixtures_sha256": "89fc719763f2c8ae3f6aad710ac6159a44bfa312713f11c441aa21138664bc2f",
+      "decisions_sha256": "2321c849153ce14145d9d30bcef5c18d3d7b9de3ccee5e6479c2d413ebff3740",
+      "count": 46,
+      "p50_ms": 898.16,
+      "p95_ms": 2010.72,
+      "correct": 46,
+      "exact_match_rate": 1.0,
+      "eligible_count": 30,
+      "fast_path_handled": 30,
+      "fast_path_coverage": 1.0,
+      "confident_wrong": 0,
+      "confident_wrong_rate": 0.0,
+      "safe_fallback": 0,
+      "fallback_count": 13,
+      "fallback_rate": 0.2826,
+      "misrouted_track": 0,
+      "reported_input_tokens": 92895,
+      "by_surface": {
+        "habits": {
+          "count": 36,
+          "correct": 36,
+          "confident_wrong": 0,
+          "safe_fallback": 0,
+          "eligible": 25,
+          "fast_path_coverage": 1.0
+        },
+        "quick": {
+          "count": 10,
+          "correct": 10,
+          "confident_wrong": 0,
+          "safe_fallback": 0,
+          "eligible": 5,
+          "fast_path_coverage": 1.0
+        }
+      },
+      "multi_habit": {
+        "count": 5,
+        "correct": 5,
+        "confident_wrong": 0
+      },
+      "confident_wrong_cases": [],
+      "failures": []
+    }
+  }
+}

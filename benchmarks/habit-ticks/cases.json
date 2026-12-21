@@ -1,0 +1,506 @@
+[
+  {
+    "id": "hb-tick-today-basic",
+    "surface": "habits",
+    "category": "single_tick",
+    "fixture": "standard",
+    "screen": {"page": "habits", "date": "2026-12-12"},
+    "message": "Tick Meditation",
+    "expected": {"status": "propose", "habit": "meditation", "date": "2026-12-12", "action": "tick", "count": 1}
+  },
+  {
+    "id": "hb-tick-today-explicit",
+    "surface": "habits",
+    "category": "single_tick",
+    "fixture": "standard",
+    "screen": {"page": "habits", "date": "2026-12-12"},
+    "message": "Check off exercise for today",
+    "expected": {"status": "propose", "habit": "exercise", "date": "2026-12-12", "action": "tick", "count": 1}
+  },
+  {
+    "id": "hb-tick-conversational",
+    "surface": "habits",
+    "category": "single_tick",
+    "fixture": "standard",
+    "screen": {"page": "habits", "date": "2026-12-12"},
+    "message": "I did journaling",
+    "expected": {"status": "propose", "habit": "journaling", "date": "2026-12-12", "action": "tick", "count": 1}
+  },
+  {
+    "id": "hb-tick-yesterday",
+    "surface": "habits",
+    "category": "backdate",
+    "fixture": "standard",
+    "screen": {"page": "habits", "date": "2026-12-12"},
+    "message": "Tick reading yesterday",
+    "expected": {"status": "propose", "habit": "reading", "date": "2026-12-11", "action": "tick", "count": 1}
+  },
+  {
+    "id": "hb-tick-weekday",
+    "surface": "habits",
+    "category": "backdate",
+    "fixture": "standard",
+    "screen": {"page": "habits", "date": "2026-12-12"},
+    "message": "Mark exercise done for Thursday",
+    "expected": {"status": "propose", "habit": "exercise", "date": "2026-12-10", "action": "tick", "count": 1}
+  },
+  {
+    "id": "hb-tick-ha4-displayed-day",
+    "surface": "habits",
+    "category": "displayed_date",
+    "fixture": "standard",
+    "screen": {"page": "habits", "date": "2026-12-11"},
+    "message": "Tick reading for the day I'm looking at.",
+    "expected": {"status": "propose", "habit": "reading", "date": "2026-12-11", "action": "tick", "count": 1}
+  },
+  {
+    "id": "hb-tick-default-displayed-friday",
+    "surface": "habits",
+    "category": "displayed_date",
+    "fixture": "standard",
+    "screen": {"page": "habits", "date": "2026-12-11"},
+    "message": "Tick meditation",
+    "expected": {"status": "propose", "habit": "meditation", "date": "2026-12-11", "action": "tick", "count": 1}
+  },
+  {
+    "id": "hb-tick-today-overrides-displayed",
+    "surface": "habits",
+    "category": "displayed_date",
+    "fixture": "standard",
+    "screen": {"page": "habits", "date": "2026-12-11"},
+    "message": "Tick exercise for today",
+    "expected": {"status": "propose", "habit": "exercise", "date": "2026-12-12", "action": "tick", "count": 1}
+  },
+  {
+    "id": "hb-tick-from-day-page",
+    "surface": "habits",
+    "category": "cross_page",
+    "fixture": "standard",
+    "screen": {"page": "day", "date": "2026-12-12"},
+    "message": "Tick journaling for today",
+    "expected": {"status": "propose", "habit": "journaling", "date": "2026-12-12", "action": "tick", "count": 1}
+  },
+  {
+    "id": "hb-tick-monday-yesterday",
+    "surface": "habits",
+    "category": "backdate",
+    "fixture": "monday",
+    "screen": {"page": "habits", "date": "2026-12-14"},
+    "message": "Mark reading done for yesterday",
+    "expected": {"status": "propose", "habit": "reading", "date": "2026-12-13", "action": "tick", "count": 1}
+  },
+  {
+    "id": "hb-tick-older-displayed-week",
+    "surface": "habits",
+    "category": "backdate",
+    "fixture": "paused_history",
+    "screen": {"page": "habits", "date": "2026-12-02"},
+    "message": "Tick reading for December 2",
+    "expected": {"status": "propose", "habit": "reading", "date": "2026-12-02", "action": "tick", "count": 1}
+  },
+  {
+    "id": "hb-untick-ha5-today",
+    "surface": "habits",
+    "category": "single_untick",
+    "fixture": "untick",
+    "screen": {"page": "habits", "date": "2026-12-12"},
+    "message": "Oops, untick exercise for today.",
+    "expected": {"status": "propose", "habit": "exercise", "date": "2026-12-12", "action": "untick", "count": 1}
+  },
+  {
+    "id": "hb-untick-yesterday",
+    "surface": "habits",
+    "category": "single_untick",
+    "fixture": "untick",
+    "screen": {"page": "habits", "date": "2026-12-12"},
+    "message": "Uncheck exercise yesterday",
+    "expected": {"status": "propose", "habit": "exercise", "date": "2026-12-11", "action": "untick", "count": 1}
+  },
+  {
+    "id": "hb-tick-quota-single",
+    "surface": "habits",
+    "category": "quota_single",
+    "fixture": "standard",
+    "screen": {"page": "habits", "date": "2026-12-12"},
+    "message": "Tick gym today",
+    "expected": {"status": "propose", "habit": "gym", "date": "2026-12-12", "action": "tick", "count": 1}
+  },
+  {
+    "id": "hb-untick-quota-single",
+    "surface": "habits",
+    "category": "quota_single",
+    "fixture": "untick",
+    "screen": {"page": "habits", "date": "2026-12-12"},
+    "message": "Remove one gym session today",
+    "expected": {"status": "propose", "habit": "gym", "date": "2026-12-12", "action": "untick", "count": 1}
+  },
+  {
+    "id": "hb-tick-ha8-checklist-item",
+    "surface": "habits",
+    "category": "checklist_item",
+    "fixture": "standard",
+    "screen": {"page": "habits", "date": "2026-12-12"},
+    "message": "Just tick water for today.",
+    "expected": {"status": "propose", "habit": "morning_routine:water", "date": "2026-12-12", "action": "tick", "count": 1}
+  },
+  {
+    "id": "hb-untick-checklist-item-untracked-parent",
+    "surface": "habits",
+    "category": "checklist_item",
+    "fixture": "untick",
+    "screen": {"page": "habits", "date": "2026-12-12"},
+    "message": "Untick water for today",
+    "expected": {"status": "propose", "habit": "morning_routine:water", "date": "2026-12-12", "action": "untick", "count": 1}
+  },
+  {
+    "id": "hb-tick-parent-not-subhabit",
+    "surface": "habits",
+    "category": "checklist_item",
+    "fixture": "standard",
+    "screen": {"page": "habits", "date": "2026-12-12"},
+    "message": "Tick morning routine for today",
+    "expected": {"status": "propose", "habit": "morning_routine", "date": "2026-12-12", "action": "tick", "count": 1}
+  },
+  {
+    "id": "hb-tick-disambiguated-subhabit",
+    "surface": "habits",
+    "category": "checklist_item",
+    "fixture": "duplicate",
+    "screen": {"page": "habits", "date": "2026-12-12"},
+    "message": "Tick morning routine stretch today",
+    "expected": {"status": "propose", "habit": "morning_routine:stretch", "date": "2026-12-12", "action": "tick", "count": 1}
+  },
+  {
+    "id": "hb-tick-voice-typo",
+    "surface": "habits",
+    "category": "voice_noise",
+    "fixture": "standard",
+    "screen": {"page": "habits", "date": "2026-12-12"},
+    "message": "Tuck meditation for today",
+    "expected": {"status": "propose", "habit": "meditation", "date": "2026-12-12", "action": "tick", "count": 1}
+  },
+  {
+    "id": "hb-noop-ha10-already-met",
+    "surface": "habits",
+    "category": "noop",
+    "fixture": "standard",
+    "screen": {"page": "habits", "date": "2026-12-12"},
+    "message": "Tick reading for today.",
+    "expected": {"status": "noop", "reason": "already_met", "habit": "reading", "date": "2026-12-12", "action": "tick"}
+  },
+  {
+    "id": "hb-noop-untick-not-ticked",
+    "surface": "habits",
+    "category": "noop",
+    "fixture": "standard",
+    "screen": {"page": "habits", "date": "2026-12-12"},
+    "message": "Untick meditation for today",
+    "expected": {"status": "noop", "reason": "not_ticked", "habit": "meditation", "date": "2026-12-12", "action": "untick"}
+  },
+  {
+    "id": "hb-noop-not-due-day",
+    "surface": "habits",
+    "category": "noop",
+    "fixture": "duplicate",
+    "screen": {"page": "habits", "date": "2026-12-12"},
+    "message": "Tick walk for today",
+    "expected": {"status": "noop", "reason": "not_recordable", "habit": "walk", "date": "2026-12-12", "action": "tick"}
+  },
+  {
+    "id": "hb-fallback-ha1-exclusion",
+    "surface": "habits",
+    "category": "multi_habit",
+    "fixture": "standard",
+    "screen": {"page": "habits", "date": "2026-12-12", "habits": ["reading", "meditation", "exercise", "journaling"]},
+    "message": "I did all of these today except meditation.",
+    "expected": {"status": "propose_many", "habits": ["exercise", "journaling"], "date": "2026-12-12", "action": "tick", "count": 1}
+  },
+  {
+    "id": "hb-fallback-ha2-exclusion-friday",
+    "surface": "habits",
+    "category": "multi_habit",
+    "fixture": "standard",
+    "screen": {"page": "habits", "date": "2026-12-11", "habits": ["reading", "meditation", "exercise", "journaling"]},
+    "message": "Check off everything today except meditation",
+    "expected": {"status": "propose_many", "habits": ["exercise", "journaling"], "date": "2026-12-12", "action": "tick", "count": 1}
+  },
+  {
+    "id": "hb-fallback-two-habits",
+    "surface": "habits",
+    "category": "multi_habit",
+    "fixture": "standard",
+    "screen": {"page": "habits", "date": "2026-12-12"},
+    "message": "Tick meditation and journaling today",
+    "expected": {"status": "propose_many", "habits": ["journaling", "meditation"], "date": "2026-12-12", "action": "tick", "count": 1}
+  },
+  {
+    "id": "hb-multi-filtered-visible",
+    "surface": "habits",
+    "category": "multi_habit",
+    "fixture": "standard",
+    "screen": {"page": "habits", "date": "2026-12-12", "habits": ["exercise", "journaling"]},
+    "message": "I did all of these today",
+    "expected": {"status": "propose_many", "habits": ["exercise", "journaling"], "date": "2026-12-12", "action": "tick", "count": 1}
+  },
+  {
+    "id": "hb-multi-untick-two",
+    "surface": "habits",
+    "category": "multi_habit",
+    "fixture": "untick",
+    "screen": {"page": "habits", "date": "2026-12-12"},
+    "message": "Untick reading and exercise for today",
+    "expected": {"status": "propose_many", "habits": ["exercise", "reading"], "date": "2026-12-12", "action": "untick", "count": 1}
+  },
+  {
+    "id": "hb-fallback-multi-ambiguous-dup",
+    "surface": "habits",
+    "category": "ambiguous",
+    "fixture": "duplicate",
+    "screen": {"page": "habits", "date": "2026-12-12"},
+    "message": "Tick reading and walk for Friday",
+    "expected": {"status": "fallback"}
+  },
+  {
+    "id": "hb-fallback-multi-no-visible-list",
+    "surface": "habits",
+    "category": "ambiguous",
+    "fixture": "standard",
+    "screen": {"page": "habits", "date": "2026-12-12"},
+    "message": "Check off all of these today except exercise",
+    "expected": {"status": "fallback"}
+  },
+  {
+    "id": "hb-fallback-multi-day",
+    "surface": "habits",
+    "category": "multi_day",
+    "fixture": "standard",
+    "screen": {"page": "habits", "date": "2026-12-12"},
+    "message": "Tick exercise for yesterday and today",
+    "expected": {"status": "fallback"}
+  },
+  {
+    "id": "hb-fallback-ha6-multi-session",
+    "surface": "habits",
+    "category": "quota_multi",
+    "fixture": "standard",
+    "screen": {"page": "habits", "date": "2026-12-12"},
+    "message": "I went twice today. Count both gym sessions.",
+    "expected": {"status": "fallback"}
+  },
+  {
+    "id": "hb-fallback-quota-desired-total",
+    "surface": "habits",
+    "category": "quota_multi",
+    "fixture": "untick",
+    "screen": {"page": "habits", "date": "2026-12-12"},
+    "message": "Make gym three sessions today",
+    "expected": {"status": "fallback"}
+  },
+  {
+    "id": "hb-fallback-duplicate-name",
+    "surface": "habits",
+    "category": "ambiguous",
+    "fixture": "duplicate",
+    "screen": {"page": "habits", "date": "2026-12-12"},
+    "message": "Tick reading today",
+    "expected": {"status": "fallback"}
+  },
+  {
+    "id": "hb-fallback-colliding-subhabit",
+    "surface": "habits",
+    "category": "ambiguous",
+    "fixture": "duplicate",
+    "screen": {"page": "habits", "date": "2026-12-12"},
+    "message": "Tick stretch today",
+    "expected": {"status": "fallback"}
+  },
+  {
+    "id": "hb-fallback-ordinal",
+    "surface": "habits",
+    "category": "ordinal",
+    "fixture": "standard",
+    "screen": {"page": "habits", "date": "2026-12-12"},
+    "message": "Tick the second one for today",
+    "expected": {"status": "fallback"}
+  },
+  {
+    "id": "hb-fallback-future-day",
+    "surface": "habits",
+    "category": "future_day",
+    "fixture": "standard",
+    "screen": {"page": "habits", "date": "2026-12-12"},
+    "message": "Tick meditation for tomorrow",
+    "expected": {"status": "fallback"}
+  },
+  {
+    "id": "hb-fallback-lookalike-question",
+    "surface": "habits",
+    "category": "question",
+    "fixture": "standard",
+    "screen": {"page": "habits", "date": "2026-12-12"},
+    "message": "Did I tick reading today?",
+    "expected": {"status": "fallback"}
+  },
+  {
+    "id": "hb-fallback-ha7-quota-question",
+    "surface": "habits",
+    "category": "question",
+    "fixture": "monday",
+    "screen": {"page": "habits", "date": "2026-12-14"},
+    "message": "Did that extra gym session count for this week?",
+    "expected": {"status": "fallback"}
+  },
+  {
+    "id": "hb-fallback-ha9-missed-question",
+    "surface": "habits",
+    "category": "question",
+    "fixture": "paused_history",
+    "screen": {"page": "habits", "date": "2026-12-12"},
+    "message": "How many days did I miss my walk this week?",
+    "expected": {"status": "fallback"}
+  },
+  {
+    "id": "hb-fallback-nv3-progress-question",
+    "surface": "habits",
+    "category": "question",
+    "fixture": "standard",
+    "screen": {"page": "habits", "date": "2026-12-12"},
+    "message": "How many have I done today?",
+    "expected": {"status": "fallback"}
+  },
+  {
+    "id": "hb-fallback-ha3-bare-name",
+    "surface": "habits",
+    "category": "ambiguous",
+    "fixture": "standard",
+    "screen": {"page": "habits", "date": "2026-12-12"},
+    "message": "Reading.",
+    "expected": {"status": "fallback"}
+  },
+  {
+    "id": "hb-fallback-routine-edit",
+    "surface": "habits",
+    "category": "out_of_scope",
+    "fixture": "standard",
+    "screen": {"page": "habits", "date": "2026-12-12"},
+    "message": "Change gym to four times a week",
+    "expected": {"status": "fallback"}
+  },
+  {
+    "id": "qk-tick-meditated",
+    "surface": "quick",
+    "category": "quick_tick",
+    "fixture": "standard",
+    "screen": {"page": "quick"},
+    "message": "I meditated",
+    "expected": {"status": "propose", "habit": "meditation", "date": "2026-12-12", "action": "tick", "count": 1}
+  },
+  {
+    "id": "qk-tick-finished-journaling",
+    "surface": "quick",
+    "category": "quick_tick",
+    "fixture": "standard",
+    "screen": {"page": "quick"},
+    "message": "Finished journaling",
+    "expected": {"status": "propose", "habit": "journaling", "date": "2026-12-12", "action": "tick", "count": 1}
+  },
+  {
+    "id": "qk-tick-exercise",
+    "surface": "quick",
+    "category": "quick_tick",
+    "fixture": "standard",
+    "screen": {"page": "quick"},
+    "message": "Tick exercise",
+    "expected": {"status": "propose", "habit": "exercise", "date": "2026-12-12", "action": "tick", "count": 1}
+  },
+  {
+    "id": "qk-tick-subhabit-water",
+    "surface": "quick",
+    "category": "quick_tick",
+    "fixture": "standard",
+    "screen": {"page": "quick"},
+    "message": "Check off water",
+    "expected": {"status": "propose", "habit": "morning_routine:water", "date": "2026-12-12", "action": "tick", "count": 1}
+  },
+  {
+    "id": "qk-tick-quota-gym",
+    "surface": "quick",
+    "category": "quick_tick",
+    "fixture": "standard",
+    "screen": {"page": "quick"},
+    "message": "Did a gym session",
+    "expected": {"status": "propose", "habit": "gym", "date": "2026-12-12", "action": "tick", "count": 1}
+  },
+  {
+    "id": "qk-noop-already-met",
+    "surface": "quick",
+    "category": "quick_noop",
+    "fixture": "standard",
+    "screen": {"page": "quick"},
+    "message": "I did reading",
+    "expected": {"status": "noop", "reason": "already_met", "habit": "reading", "date": "2026-12-12", "action": "tick"}
+  },
+  {
+    "id": "qk-track-start-reading",
+    "surface": "quick",
+    "category": "tracking_or_ticking",
+    "fixture": "standard",
+    "screen": {"page": "quick"},
+    "message": "Start reading",
+    "expected": {"status": "track"}
+  },
+  {
+    "id": "qk-track-gym",
+    "surface": "quick",
+    "category": "tracking_or_ticking",
+    "fixture": "standard",
+    "screen": {"page": "quick"},
+    "message": "Track gym",
+    "expected": {"status": "track"}
+  },
+  {
+    "id": "qk-track-stop",
+    "surface": "quick",
+    "category": "tracking_or_ticking",
+    "fixture": "standard",
+    "screen": {"page": "quick"},
+    "message": "Stop tracking",
+    "expected": {"status": "track"}
+  },
+  {
+    "id": "qk-track-duration-reading",
+    "surface": "quick",
+    "category": "tracking_or_ticking",
+    "fixture": "standard",
+    "screen": {"page": "quick"},
+    "message": "I read for 30 minutes",
+    "expected": {"status": "track"}
+  },
+  {
+    "id": "qk-fallback-ha3-bare-name",
+    "surface": "quick",
+    "category": "tracking_or_ticking",
+    "fixture": "standard",
+    "screen": {"page": "quick"},
+    "message": "Meditation.",
+    "expected": {"status": "fallback"}
+  },
+  {
+    "id": "qk-fallback-backdated-quick",
+    "surface": "quick",
+    "category": "quick_scope",
+    "fixture": "standard",
+    "screen": {"page": "quick"},
+    "message": "I meditated yesterday",
+    "expected": {"status": "fallback"}
+  },
+  {
+    "id": "qk-fallback-multi-quick",
+    "surface": "quick",
+    "category": "quick_scope",
+    "fixture": "standard",
+    "screen": {"page": "quick"},
+    "message": "I meditated and journaled",
+    "expected": {"status": "fallback"}
+  }
+]

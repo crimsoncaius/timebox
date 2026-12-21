@@ -19,7 +19,8 @@ import java.util.UUID
 
 data class QuickCaptureState(
     val text: String = "", val busy: Boolean = false, val message: String? = null, val saved: Boolean = false,
-    val recorded: Boolean = false, val failureId: String? = null, val undoId: String? = null, val undoFeedback: Boolean = false,
+    val recorded: Boolean = false, val failureId: String? = null, val undoId: String? = null,
+    val undoIsHabit: Boolean = false, val undoFeedback: Boolean = false,
     val assistantRequest: VoiceAssistantRequest? = null,
     val canStop: Boolean = false,
     val steps: List<AssistantStep> = emptyList(),
@@ -229,18 +230,40 @@ class QuickTrackingController(context: Context, private val repository: TimeboxR
             }
             val record = create(text, source); save(record); active = record.id
             val (result, fingerprint) = interpret(record.id, ambient = true)
-            if (result.action == null) noAction(record.id, result) else apply(record.id, result, fingerprint)
+            when (result.action) {
+                null -> noAction(record.id, result)
+                "habit_tick" -> recordHabit(record.id, result)
+                else -> apply(record.id, result, fingerprint)
+            }
         }
     }
 
     private fun clearUndo(id: String) {
-        if (state.value.undoId == id) mutableState.value = state.value.copy(undoId = null)
+        if (state.value.undoId == id) mutableState.value = state.value.copy(undoId = null, undoIsHabit = false)
     }
 
     fun undo() {
         val previous = state.value
         val id = previous.undoId ?: return
         if (previous.busy) return
+        if (previous.undoIsHabit) {
+            mutableState.value = QuickCaptureState(busy = true, message = "Undoing habit tick…", undoFeedback = true)
+            scope.launch {
+                val result = runCatching {
+                    val settings = repository.settings.first()
+                    transport(settings).reviewRequest("quick-tracking/$id/undo", buildJsonObject {})
+                }
+                val message = result.fold(
+                    onSuccess = { it["message"]?.jsonPrimitive?.contentOrNull ?: "Habit tick undone." },
+                    onFailure = { it.message ?: "Could not undo this Habit tick. Check it in Habits." },
+                )
+                val feedback = QuickCaptureState(message = message, saved = result.isSuccess, undoFeedback = true)
+                mutableState.value = feedback
+                delay(undoTimeoutMillis)
+                if (state.value === feedback) mutableState.value = QuickCaptureState()
+            }
+            return
+        }
         mutableState.value = QuickCaptureState(busy = true, message = "Undoing activity change…", undoFeedback = true)
         scope.launch {
             var undoOperation: String? = null
@@ -274,7 +297,10 @@ class QuickTrackingController(context: Context, private val repository: TimeboxR
             put("device_id", deviceId)
             put("message", record.command); put("source", record.source); put("reference_at", record.occurredAt)
             put("allow_assistant", true)
-            if (ambient) put("ambient_v1", true)
+            if (ambient) {
+                put("ambient_v1", true)
+                if (settings.allowAmbientTracking) put("quick_habits_v1", true)
+            }
             activity.state.value.snapshot?.current?.let { current ->
                 putJsonObject("current") { put("task_type_id", current.taskTypeId); put("name", current.name) }
             }
@@ -296,11 +322,28 @@ class QuickTrackingController(context: Context, private val repository: TimeboxR
     private fun noAction(id: String, result: QuickInterpretation) {
         val record = entry(id)
         val message = if (result.assistant) "Continue in Assistant." else result.message
-        val information = result.assistant || result.clarification || message == "No tracking change requested."
+        val information = result.assistant || result.clarification || result.habitResult?.status == "noop" ||
+            message == "No tracking change requested."
         update(id) { it.copy(status = if (information) "information" else "failed", reason = message, retryable = false) }
         val command = record.command.orEmpty()
         val request = if (result.assistant && command.isNotBlank()) VoiceAssistantRequest.handoff(command, record.endpoint, result.requestId) else null
         mutableState.value = QuickCaptureState(command, message = message, failureId = if (information) null else id, assistantRequest = request)
+    }
+
+    private fun recordHabit(id: String, result: QuickInterpretation) {
+        val command = entry(id).command.orEmpty()
+        val undoId = result.requestId.takeIf { result.habitResult?.undoAvailable == true }
+        val steps = state.value.steps.filter { it.ok == true } + listOf(
+            AssistantStep("interpret", "Interpreted request", true),
+            AssistantStep("record", "Saved Habit tick", true),
+        )
+        update(id) { it.copy(stage = "recording", status = "recorded", reason = result.message, retryable = false) }
+        mutableState.value = QuickCaptureState(
+            command, message = result.message, saved = true, recorded = true,
+            undoId = undoId, undoIsHabit = undoId != null, steps = steps,
+        )
+        if (undoId != null) scope.launch { delay(undoTimeoutMillis); clearUndo(undoId) }
+        mutablePreview.value = null
     }
     private suspend fun apply(id: String, result: QuickInterpretation, fingerprint: String, confirmed: Boolean = false) {
         val settings = repository.settings.first()
@@ -366,10 +409,14 @@ class QuickTrackingController(context: Context, private val repository: TimeboxR
             if (resultInvalid) update(id) { it.copy(request = null, result = null) }
             else update(id) { it.copy(result = it.result?.copy(retryWindowSeconds = window)) }
             val (result, fingerprint) = interpret(id, ambient)
-            if (result.action == null) noAction(id, result) else {
-                val snapshot = checkNotNull(activity.state.value.snapshot)
-                quickTrackingKind(result, snapshot, activity.now())
-                prepareReview(id, result, fingerprint, snapshot, retry = true)
+            when (result.action) {
+                null -> noAction(id, result)
+                "habit_tick" -> recordHabit(id, result)
+                else -> {
+                    val snapshot = checkNotNull(activity.state.value.snapshot)
+                    quickTrackingKind(result, snapshot, activity.now())
+                    prepareReview(id, result, fingerprint, snapshot, retry = true)
+                }
             }
         }
     }

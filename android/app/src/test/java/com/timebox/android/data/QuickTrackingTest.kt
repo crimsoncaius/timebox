@@ -150,4 +150,57 @@ class QuickTrackingTest {
         assertFalse(repository.canUndoQuick(command.requestId))
         assertTrue(repository.hasQuickOperation(command.requestId))
     }
+
+    @Test fun quickHabitResultDecodesSavedTickAndNoop() {
+        val saved = ApiFactory.json.decodeFromString<QuickInterpretation>(
+            """
+            {
+              "request_id": "11111111-1111-1111-1111-111111111111",
+              "question": "I meditated",
+              "source": "tile",
+              "action": "habit_tick",
+              "received_at": "2026-12-21T10:00:00Z",
+              "timezone": "UTC",
+              "message": "Ticked Meditation for today.",
+              "habit_result": {
+                "status": "recorded",
+                "proposal_id": "22222222-2222-2222-2222-222222222222",
+                "label": "Meditation",
+                "date": "2026-12-21",
+                "action": "tick",
+                "summary": "Meditation · Mon 21 Dec: Open → Met",
+                "undo_available": true
+              }
+            }
+            """.trimIndent(),
+        )
+        assertEquals("habit_tick", saved.action)
+        assertEquals("recorded", saved.habitResult?.status)
+        assertEquals(true, saved.habitResult?.undoAvailable)
+        assertEquals("Meditation", saved.habitResult?.label)
+
+        val noop = ApiFactory.json.decodeFromString<QuickInterpretation>(
+            """
+            {
+              "request_id": "33333333-3333-3333-3333-333333333333",
+              "question": "I did reading",
+              "source": "tile",
+              "action": null,
+              "received_at": "2026-12-21T10:00:00Z",
+              "timezone": "UTC",
+              "message": "Reading is already Met on Mon 21 Dec.",
+              "habit_result": {
+                "status": "noop",
+                "label": "Reading",
+                "date": "2026-12-21",
+                "action": "tick",
+                "undo_available": false
+              }
+            }
+            """.trimIndent(),
+        )
+        assertNull(noop.action)
+        assertEquals("noop", noop.habitResult?.status)
+        assertEquals(false, noop.habitResult?.undoAvailable)
+    }
 }

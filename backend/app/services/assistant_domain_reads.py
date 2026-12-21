@@ -123,11 +123,41 @@ def read_habits(args: ReadHabitsArgs) -> dict:
     week = resolve_week(args.week, today)
     if week > today + dt.timedelta(days=6 - today.weekday()):
         return {"error": "Choose this week or an earlier week."}
-    with admission(get_engine()) as connection, assistant_session(connection, autoflush=False) as db:
-        result = habits.read_week(db, week, settings, today=today)
+    return _read_weeks(settings, today, [week])[0]
+
+
+def habit_weeks(today: dt.date, displayed: dt.date | None = None) -> list[dt.date]:
+    """Mondays of the weeks a Habits request names most often: today's, yesterday's and the displayed week."""
+    days = [today, today - dt.timedelta(days=1), *([displayed] if displayed and displayed <= today else [])]
+    return sorted({day - dt.timedelta(days=day.weekday()) for day in days})
+
+
+def preread_habits(now: dt.datetime, displayed: dt.date | None, *, timeout: float) -> list[dict]:
+    """read_habits results for habit_weeks, anchored at the request's send time, in one admission."""
+    settings = reporting_settings_now()
+    today = now.astimezone(ZoneInfo(settings.app_timezone)).date()
+    return _read_weeks(settings, today, habit_weeks(today, displayed), timeout=timeout)
+
+
+def _read_weeks(settings, today: dt.date, weeks: list[dt.date], *, timeout: float | None = None) -> list[dict]:
+    with admission(get_engine(), timeout=timeout) as connection, assistant_session(connection, autoflush=False) as db:
+        results = {}
+        earliest = None
+        for week in reversed(weeks):
+            target = max(week, earliest) if earliest is not None else week
+            if target in results:
+                continue
+            result = habits.read_week(db, target, settings, today=today)
+            earliest = result.earliest_week_start
+            results[result.week_start] = result
         db.commit()
+    read_at = utc_now().isoformat()
+    return [_habits_view(settings, results[start], read_at) for start in sorted(results)]
+
+
+def _habits_view(settings, result, read_at: str) -> dict:
     return {
-        "kind": "habits", "read_at": utc_now().isoformat(), "reporting_timezone": settings.app_timezone,
+        "kind": "habits", "read_at": read_at, "reporting_timezone": settings.app_timezone,
         "today": result.today.isoformat(), "week_start": result.week_start.isoformat(),
         "earliest_week_start": result.earliest_week_start.isoformat(),
         "habits": [{

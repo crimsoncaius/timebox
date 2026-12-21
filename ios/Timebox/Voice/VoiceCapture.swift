@@ -32,6 +32,7 @@ final class VoiceCapture {
     private(set) var preview: QuickPreview?
     private(set) var steps = [String]()
     private(set) var undoID: String?
+    private(set) var habitUndoID: String?
     private(set) var status: String?
     private(set) var progress: String?
     private(set) var currentFailure: JSON?
@@ -40,7 +41,8 @@ final class VoiceCapture {
     var hasPendingChanges: Bool {
         !stored || busy || attempts.values.contains { $0.uploaded < $0.revision }
     }
-    var canUndo: Bool { undoID != nil && undoID == tracking.undoID }
+    var canUndo: Bool { (undoID != nil && undoID == tracking.undoID) || habitUndoID != nil }
+    var undoLabel: String { habitUndoID != nil ? "Undo habit tick" : "Undo activity change" }
     private var endpoint: String { planner.account.origin.absoluteString }
     private let slot = "quick.attempts.v1"
 
@@ -150,6 +152,7 @@ final class VoiceCapture {
         preview = nil
         showingRetry = false
         undoID = nil
+        habitUndoID = nil
         steps = []
         currentFailure = nil
         if stored { status = nil }
@@ -347,6 +350,7 @@ final class VoiceCapture {
         status = nil
         currentFailure = nil
         undoID = nil
+        habitUndoID = nil
         progress = retry ? "Checking the previous attempt…" : "Checking activity…"
         if confirming == nil { steps = [] }
         operation = Task { [self] in
@@ -416,7 +420,8 @@ final class VoiceCapture {
         }
         let records = tracking.records
         let zone = tracking.timeZone
-        let request = local.prepare(current: tracking.current)
+        let allowQuickHabits = !retry && allowedAtSend && planner.account.reviewPreferences.allowAmbientTracking
+        let request = local.prepare(current: tracking.current, quickHabits: allowQuickHabits)
         local.mark("uncertain", reason: "Checking command.", stage: "interpretation")
         try save(local)
         progress = "Interpreting request…"
@@ -445,6 +450,15 @@ final class VoiceCapture {
             if result["assistant"] == true, let message = request["message"].string {
                 handoff(message, request: result["request_id"].string, spoken: spoken)
             }
+            return
+        }
+        if result["action"] == "habit_tick" {
+            let message = result["message"].string ?? "Habit tick saved."
+            local.mark("recorded", reason: message, stage: "recording")
+            try save(local)
+            status = message
+            steps.append("Saved Habit tick")
+            habitUndoID = result["habit_result"]["undo_available"] == true ? result["request_id"].string : nil
             return
         }
         guard records == tracking.records, zone == tracking.timeZone else { throw TrackingError("Activity changed. Review again.") }
@@ -507,6 +521,19 @@ final class VoiceCapture {
 
     func undo() async {
         guard canUndo else { return }
+        if let id = habitUndoID {
+            habitUndoID = nil
+            progress = "Undoing habit tick…"
+            defer { progress = nil }
+            do {
+                let reply = try await api(.post, "quick-tracking/\(id)/undo", body: [:])
+                status = reply["message"].string ?? "Habit tick undone."
+            } catch {
+                status = (error as? HTTPFailure)?.detail ?? (error as? TrackingError)?.localizedDescription
+                    ?? "Could not undo this Habit tick. Check it in Habits."
+            }
+            return
+        }
         undoID = nil
         await tracking.undo()
         status = tracking.feedback ?? tracking.issue ?? "Check the updated activity in Day."
