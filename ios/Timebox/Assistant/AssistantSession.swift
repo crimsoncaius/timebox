@@ -216,6 +216,7 @@ final class AssistantSession {
         let run = quick?["run_id"].string ?? UUID().uuidString.lowercased()
         let token = UUID()
         generation = token
+        day.answerVisit = nil
         sending = true
         issue = nil
         draft = ""
@@ -275,6 +276,10 @@ final class AssistantSession {
                 do { try await acknowledgePending(last.owner) }
                 catch { if generation == token { issue = Self.message(error) } }
                 if generation != token { return }
+                if dayRun, ambient, expanded, issue == nil, day.range == nil, day.result == nil,
+                   let answer = DayAnswer(last, axis: day.axis) {
+                    day.answerVisit = DayAnswerVisit(answer)
+                }
                 if !last.result.isNull { await planner.refresh(); await tracking.refresh() }
                 if let page = last.navigation["page"].string { navigate?(page, last.navigation["date"].string) }
                 if last.handoff != nil { expanded = true }

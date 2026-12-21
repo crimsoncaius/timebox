@@ -4,10 +4,12 @@ Timebox has a React web app, native Android (Kotlin/Compose) and iOS (Swift/Swif
 
 ## Mobile parity
 
-- **Mobile means both Android and iOS.** Implement features, fixes and UI improvements on both platforms in the same change. A report or screenshot from one platform is a starting point for checking both. Honor explicit requests to limit work to one platform.
-- Trace the same user action in both apps before editing. Keep behavior, saved results, wording and visual hierarchy aligned. Match layout, typography, colors and spacing while preserving native controls, gestures, safe areas and accessibility.
-- Add or update relevant tests for both apps. Verify the same scenario on an Android emulator and an iPhone simulator using equivalent data. For UI changes, compare screenshots side by side.
-- Report what changed and what you verified on each platform. If one app already behaves correctly, a platform limitation applies or a check is blocked, explain why and identify any remaining gap.
+- **Every change affecting mobile behavior, UI or wording must ship on Android and iOS together.** This includes changes through shared APIs, Assistant responses and defaults. “Implement this in the Android app”, an iPhone screenshot, a platform bug report or a device assignment does **not** limit scope. Only an explicit restriction such as “Android only” or “leave iOS unchanged” does.
+- Before editing, trace the same action in both apps and identify the implementation and tests for each. Keep saved results, wording, visual hierarchy, typography, colors and spacing aligned while preserving native controls, gestures, safe areas and accessibility.
+- Add or update relevant tests. Verify the same scenario on an Android emulator and an iPhone simulator with equivalent data. For UI changes compare screenshots side by side. Report implementation and verification separately for each app, including any gaps. A missing simulator limits verification only.
+- A one-sided change requires explicit user scope, evidence that the other app already matches, a genuinely platform-specific capability, or a concrete technical blocker with a follow-up. Time pressure, convenience and an unexamined client are insufficient. Never make token edits to satisfy the check. Do not call a blocked implementation complete.
+- Before handoff or merge, run `python3 scripts/check_mobile_parity.py "$(git merge-base HEAD origin/master)"`. The [parity workflow](.github/workflows/mobile-parity.yml) checks native source paths on PRs and pushes to master. Review shared changes and actual behavior manually even when the check passes.
+- For an exception include a line such as `Mobile-parity: already-aligned - Android DayAnswer.kt already handles both lanes.` in the commit message or PR body. Use `user-only`, `already-aligned`, `platform-specific` or `blocked` with a concrete explanation of at least four words. For uncommitted work pass the same line via `MOBILE_PARITY_NOTE`. Include the reason and evidence in the handoff.
 
 ## Before changing behavior
 

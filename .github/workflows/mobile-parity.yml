@@ -1,0 +1,27 @@
+name: Mobile parity
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited, ready_for_review]
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+jobs:
+  parity:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check both native apps or a documented exception
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          MOBILE_PARITY_NOTE: ${{ github.event.pull_request.body }}
+        run: |
+          python3 scripts/test_mobile_parity.py
+          python3 scripts/check_mobile_parity.py "$(git merge-base "$BASE" "$HEAD_SHA")" "$HEAD_SHA"

@@ -103,7 +103,12 @@ struct AccountPlanner: View {
 
     @ViewBuilder private var bottom: some View {
         if pages.selection != .conversation && assistant.expanded {
-            AmbientAssistant(session: assistant, voice: voice)
+            if pages.selection == .day, !dayModel.planning, let visit = assistant.day.answerVisit,
+               let exchange = assistant.exchanges.last {
+                DayAnswerDock(visit: visit, exchange: exchange)
+            } else {
+                AmbientAssistant(session: assistant, voice: voice)
+            }
         } else {
             HStack(spacing: 12) {
                 ShortcutBar(selection: $pages.selection, pinned: layout.wrappedValue.pinned) { more = true }
@@ -161,6 +166,11 @@ struct AccountPlanner: View {
                         .navigationBarBackButtonHidden(dayModel.planning)
                 }
         }
+        .overlay {
+            if let visit = assistant.day.answerVisit, let flight = visit.flight {
+                DayAnswerFlight(visit: visit, flight: flight).id(flight.id)
+            }
+        }
         .disabled(session.endingAccount)
         .environment(dayModel)
         .environment(pages)
@@ -209,6 +219,7 @@ struct AccountPlanner: View {
             Task { @MainActor in extras = value; updateContext() }
         }
         .onChange(of: pages.selection, initial: true) {
+            if pages.selection != .day { assistant.day.answerVisit = nil }
             if pages.selection != anchorDestination { pages.assistantAnchor = nil; anchorDestination = nil }
             if pages.selection == .conversation { assistant.expanded = false }
             extras = [:]

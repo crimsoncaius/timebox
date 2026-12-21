@@ -4,6 +4,7 @@ import TimeboxCore
 
 @MainActor @Observable
 final class DayAssistant {
+    var answerVisit: DayAnswerVisit?
     let planner: PlannerStore
     var onReply: ((String, JSON) -> Void)?
     var onDismiss: (() -> Void)?
