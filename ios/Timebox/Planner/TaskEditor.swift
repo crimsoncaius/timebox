@@ -377,7 +377,9 @@ struct TaskEditor: View {
                 }
             }
             if deadline == "Date and time" {
-                DatePicker("Time", selection: $due, displayedComponents: .hourAndMinute)
+                TimeboxTimeRow(title: "Time", kicker: "Deadline time", value: $due, zone: planner.clock.calendar.timeZone,
+                               subtitle: due.formatted(Date.FormatStyle(date: .abbreviated, time: .omitted, timeZone: planner.clock.calendar.timeZone)),
+                               presets: [9 * 60, 12 * 60, 17 * 60])
             }
         }
         if draft["recurrence_kind"] != "quota_parent" {

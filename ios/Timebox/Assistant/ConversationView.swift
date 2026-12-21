@@ -325,12 +325,18 @@ private struct AnswerControls: View {
     let question: JSON
     let reply: (String) -> Void
     @State private var selected = [String]()
-    @State private var date = Date.now
+    @State private var pickingTime = false
     @State private var choosingDate = false
     @State private var duration = 30
     @Environment(\.timeZone) private var zone
 
     private var kind: String { question["kind"].string ?? "" }
+    /// The next five-minute mark, so a fresh answer is never in the past.
+    private var nextFiveMinutes: Int {
+        let calendar = ReportingClock(timeZone: zone).calendar
+        let now = calendar.component(.hour, from: .now) * 60 + calendar.component(.minute, from: .now)
+        return (now + (5 - now % 5) % 5) % 1440
+    }
     private var options: [String] { question["options"].array.compactMap(\.string) }
     var body: some View {
         VStack(alignment: .leading) {
@@ -363,11 +369,13 @@ private struct AnswerControls: View {
                     }
             }
             if kind == "time" {
-                DatePicker("Choose", selection: $date, displayedComponents: .hourAndMinute)
-                Button("Send selection") {
-                    let clock = ReportingClock(timeZone: zone)
-                    let value = clock.calendar.dateComponents([.hour, .minute], from: date)
-                    reply(String(format: "%02d:%02d", value.hour ?? 0, value.minute ?? 0))
+                Button { pickingTime = true } label: { Label("Choose time", systemImage: "clock") }
+                .sheet(isPresented: $pickingTime) {
+                    TimePickerDraft(nextFiveMinutes) { $timeMinute in
+                        TimeboxTimePicker(kicker: "Assistant question", minute: $timeMinute, confirmVerb: "Send",
+                                          onCancel: { pickingTime = false },
+                                          onConfirm: { pickingTime = false; reply(TimePicking.label(timeMinute)) })
+                    }
                 }
             }
             if kind == "duration" {

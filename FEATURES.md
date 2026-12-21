@@ -12,7 +12,7 @@ For external clients, the [MCP tool catalog](plugins/timebox/README.md) lists re
 
 ## iPhone
 
-The [native SwiftUI app](ios/README.md) targets the configured Android account build. Its [shared colors, type and icons](ios/Timebox/Design.swift) follow Android. Sheets, time pickers, VoiceOver and Dynamic Type use iPhone controls. Task deadlines and Assistant date questions use the [Timebox date sheet](ios/Timebox/TimeboxDatePicker.swift), which matches Android's. Use the [disposable Dev accounts](ios/Testing/README.md) for shared data. The [parity ledger](docs/ios/parity.md) records evidence and outstanding checks. The web and Android tables below link to the same services.
+The [native SwiftUI app](ios/README.md) targets the configured Android account build. Its [shared colors, type and icons](ios/Timebox/Design.swift) follow Android. Sheets, VoiceOver and Dynamic Type use iPhone controls. Task deadlines and Assistant date questions use the [Timebox date sheet](ios/Timebox/TimeboxDatePicker.swift), which matches Android's. Times use one 24-hour Timebox picker sheet on both apps, with hour and minute wheels, a minute step and context presets. See the [Android picker](android/app/src/main/java/com/timebox/android/ui/components/TimeboxTimePicker.kt) and [iPhone picker](ios/Timebox/TimeboxTimePicker.swift). Use the [disposable Dev accounts](ios/Testing/README.md) for shared data. The [parity ledger](docs/ios/parity.md) records evidence and outstanding checks. The web and Android tables below link to the same services.
 
 | Action | Implementation | What to verify |
 | --- | --- | --- |

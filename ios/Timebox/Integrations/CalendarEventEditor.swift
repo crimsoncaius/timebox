@@ -206,6 +206,7 @@ private struct CalendarConflictRow: View {
     @Binding var edit: JSON?
     @State private var start: Date
     @State private var end: Date
+    @Environment(\.timeZone) private var zone
 
     init(plan: JSON, edit: Binding<JSON?>) {
         self.plan = plan
@@ -233,8 +234,10 @@ private struct CalendarConflictRow: View {
                 Text(plan["occurrence_id"].isNull ? "Remove" : "Leave out").tag("remove")
             }
             if edit?["action"] == "move" {
-                DatePicker("Start", selection: $start).onChange(of: start) { move() }
-                DatePicker("End", selection: $end, in: start.addingTimeInterval(60)...)
+                TimeboxDateTimeField(title: "Start", value: $start, zone: zone)
+                    .onChange(of: start) { move() }
+                TimeboxDateTimeField(title: "End", value: $end, zone: zone,
+                                     range: start.addingTimeInterval(60)...)
                     .onChange(of: end) { move() }
             }
         }
@@ -278,9 +281,10 @@ struct GooglePlanMoveButton: View {
                             Button("Move in Google Calendar") { submit() }
                             Button("Change time") { self.review = nil }
                         } else {
-                            DatePicker("New start", selection: $start, in: planner.clock.now...)
+                            TimeboxDateTimeField(title: "New start", value: $start, zone: planner.clock.calendar.timeZone,
+                                                 range: planner.clock.now...)
                             Text(planner.clock.calendar.timeZone.identifier).font(.footnote)
-                            Button("Review move") { submit() }.disabled(start == current)
+                            Button("Review move") { submit() }.disabled(start == current || start < planner.clock.now)
                         }
                         if busy { ProgressView() }
                         if let error { Text(error).foregroundStyle(.red) }
