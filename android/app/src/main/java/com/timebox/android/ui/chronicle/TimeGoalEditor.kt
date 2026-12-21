@@ -240,7 +240,8 @@ internal fun TimeGoalEditor(original: TimeGoal?, today: LocalDate, timezone: Str
     }
     if (chooseDate) WheelDatePicker("Goal start date", start,
         onConfirm = { startText = it.toString(); datePicked = true; touched = true; chooseDate = false },
-        onDismiss = { chooseDate = false })
+        onDismiss = { chooseDate = false },
+        today = today)
     if (discard) TimeboxDialog(title = "Discard changes?", body = "Your unsaved changes will be lost.", onDismiss = { discard = false },
         kicker = "Time goal", tone = DialogTone.Neutral, dismissLabel = "Keep editing",
         primary = SheetPrimary.Action("Discard changes") { touched = false; onDismiss() })

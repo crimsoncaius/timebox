@@ -42,10 +42,12 @@ extension RecurringDraft {
 }
 
 struct RecurringRuleEditor: View {
+    private enum DateTarget: String, Identifiable { case start, end; var id: String { rawValue } }
     @Binding private var saved: RecurringDraft
     @State private var draft: RecurringDraft
     @State private var discarding = false
     @State private var showingOverdueHelp = false
+    @State private var dateTarget: DateTarget?
     let planningOnly: Bool
     let creating: Bool
     let axis: DayAxis
@@ -90,6 +92,22 @@ struct RecurringRuleEditor: View {
         .confirmationDialog("Discard repeat changes?", isPresented: $discarding, titleVisibility: .visible) {
             Button("Discard changes") { dismiss() }
             Button("Keep editing", role: .cancel) {}
+        }
+        .sheet(item: $dateTarget) { target in
+            let startDay = CalendarDay(draft.start, clock: axis.clock)
+            let todayDay = CalendarDay(axis.day(axis.clock.now), clock: axis.clock)
+            TimeboxWheelDatePicker(
+                kicker: target == .start ? "Start date" : "End date",
+                initial: target == .start ? startDay : CalendarDay(draft.end, clock: axis.clock),
+                today: todayDay,
+                minimum: target == .end ? startDay : nil,
+                onCancel: { dateTarget = nil },
+                onConfirm: { day in
+                    if target == .start { draft.start = day.start(in: axis.clock) }
+                    else { draft.end = day.start(in: axis.clock) }
+                    dateTarget = nil
+                }
+            )
         }
     }
 
@@ -179,9 +197,31 @@ struct RecurringRuleEditor: View {
         .buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
     }
 
+    private func fullDate(_ date: Date) -> String {
+        "\(axis.routineDate(date)) \(axis.calendar.component(.year, from: date))"
+    }
+
+    private func dateRow(_ label: String, value: String, identifier: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(label).font(.timeboxBody(13.5, weight: .medium)).foregroundStyle(Color.muted)
+                    Text(value).font(.timeboxBody(13.5)).foregroundStyle(Color.ink)
+                }
+                Spacer(minLength: 8)
+                Text("Change").font(.timeboxBody(13.5, weight: .medium)).foregroundStyle(Color.planned)
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, minHeight: 64, alignment: .leading)
+            .background(Color.card, in: RoundedRectangle(cornerRadius: 14))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label).accessibilityValue(value)
+        .accessibilityIdentifier(identifier)
+    }
+
     @ViewBuilder private var dates: some View {
-        DatePicker("Starts", selection: $draft.start, displayedComponents: .date)
-            .padding(14).background(Color.card, in: RoundedRectangle(cornerRadius: 14))
+        dateRow("Starts", value: fullDate(draft.start), identifier: "recurring.startDate") { dateTarget = .start }
         Text("Ends").font(.timeboxBody(13.5, weight: .medium))
         ScrollView(.horizontal) {
             HStack(spacing: 8) {
@@ -192,8 +232,7 @@ struct RecurringRuleEditor: View {
         }
         .scrollIndicators(.hidden)
         if draft.ending == .date {
-            DatePicker("End date", selection: $draft.end, in: draft.start..., displayedComponents: .date)
-                .padding(14).background(Color.card, in: RoundedRectangle(cornerRadius: 14))
+            dateRow("End date", value: fullDate(draft.end), identifier: "recurring.endDate") { dateTarget = .end }
         } else if draft.ending == .count {
             Stepper("Cycles · \(draft.cycles)", value: $draft.cycles, in: 1...10_000)
         }
