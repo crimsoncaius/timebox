@@ -23,7 +23,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -76,6 +75,8 @@ import com.timebox.android.ui.theme.BodyFamily
 import com.timebox.android.ui.theme.HeadlineFamily
 import com.timebox.android.ui.theme.TimeboxShapes
 import com.timebox.android.ui.theme.TimeboxTheme
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import java.time.LocalTime
 import kotlin.math.roundToInt
@@ -153,62 +154,63 @@ fun TimeboxTimePicker(
                 .testTag("timePicker")
                 .semantics { customActions = listOf(CustomAccessibilityAction("Close") { onDismiss(); true }) },
         ) {
-            Column(
-                Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())
-                    .padding(horizontal = Gutter).padding(top = 4.dp, bottom = 12.dp),
-            ) {
-                PickerKicker(kicker, lane)
-                Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.Bottom) {
-                    Text(
-                        pickerLabel(time),
-                        Modifier.weight(1f).testTag("timePicker.value")
-                            .semantics { heading(); liveRegion = LiveRegionMode.Polite },
-                        style = TitleStyle, color = colors.on,
-                    )
-                    meta(time)?.let {
-                        Text(it, Modifier.padding(bottom = 7.dp), style = TimeboxTheme.type.bodySmall.merge(Tabular), color = colors.onVariant, maxLines = 1)
-                    }
-                }
-                subtitle?.let { Text(it, Modifier.padding(top = 2.dp), style = TimeboxTheme.type.bodySmall, color = colors.onVariant) }
-                if (chips.isNotEmpty()) FlowRow(
-                    Modifier.fillMaxWidth().padding(top = 14.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                Column(
+                    Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())
+                        .padding(horizontal = PickerGutter).padding(top = 4.dp, bottom = 12.dp),
                 ) {
-                    chips.forEach { chip ->
-                        val target = LocalTime.of(chip.time.hour, chip.time.minute)
-                        PickerPill(chip.label, selected = target == time, outlined = true) {
-                            time = target
-                            if (target.minute % step != 0) step = 1
+                    PickerKicker(kicker, lane)
+                    Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.Bottom) {
+                        Text(
+                            pickerLabel(time),
+                            Modifier.weight(1f).testTag("timePicker.value")
+                                .semantics { heading(); liveRegion = LiveRegionMode.Polite },
+                            style = PickerTitleStyle, color = colors.on,
+                        )
+                        meta(time)?.let {
+                            Text(it, Modifier.padding(bottom = 7.dp), style = TimeboxTheme.type.bodySmall.merge(PickerTabular), color = colors.onVariant, maxLines = 1)
                         }
                     }
-                }
-                Box(Modifier.fillMaxWidth().padding(top = 14.dp).height(WheelRow * Visible), contentAlignment = Alignment.Center) {
-                    Box(
-                        Modifier.fillMaxWidth().height(WheelRow).clip(TimeboxShapes.field)
-                            .background(colors.accentTint).border(1.dp, colors.accentBorder, TimeboxShapes.field),
-                    )
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        TimeWheel("Hour", Hours, Hours.indexOf(time.hour), "timePicker.hour") { time = time.withHour(Hours[it]) }
-                        Text(":", Modifier.padding(horizontal = 6.dp), style = WheelStyle, color = colors.onVariant)
-                        val minutes = minuteOptions(step)
-                        key(step) {
-                            TimeWheel("Minute", minutes, minutes.indexOf(time.minute).coerceAtLeast(0), "timePicker.minute") { time = time.withMinute(minutes[it]) }
+                    subtitle?.let { Text(it, Modifier.padding(top = 2.dp), style = TimeboxTheme.type.bodySmall, color = colors.onVariant) }
+                    if (chips.isNotEmpty()) FlowRow(
+                        Modifier.fillMaxWidth().padding(top = 14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        chips.forEach { chip ->
+                            val target = LocalTime.of(chip.time.hour, chip.time.minute)
+                            PickerPill(chip.label, selected = target == time, outlined = true) {
+                                time = target
+                                if (target.minute % step != 0) step = 1
+                            }
                         }
                     }
-                }
-                Row(Modifier.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Minute step", Modifier.weight(1f), style = TimeboxTheme.type.bodySmall, color = colors.onVariant)
-                    Row(Modifier.clip(TimeboxShapes.chip).background(colors.low).padding(2.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                        TimePickerSteps.forEach { option ->
-                            PickerPill("$option min", selected = option == step, outlined = false) {
-                                step = option
-                                time = snapToStep(time, option)
+                    Box(Modifier.fillMaxWidth().padding(top = 14.dp).height(PickerWheelRow * PickerWheelVisible), contentAlignment = Alignment.Center) {
+                        Box(
+                            Modifier.fillMaxWidth().height(PickerWheelRow).clip(TimeboxShapes.field)
+                                .background(colors.accentTint).border(1.dp, colors.accentBorder, TimeboxShapes.field),
+                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            TimeboxWheel("Hour", HourLabels, Hours.indexOf(time.hour), "timePicker.hour", Modifier.width(76.dp)) { time = time.withHour(Hours[it]) }
+                            Text(":", Modifier.padding(horizontal = 6.dp), style = PickerWheelStyle, color = colors.onVariant)
+                            val minutes = minuteOptions(step)
+                            val minuteLabels = remember(step) { minutes.map { "%02d".format(it) } }
+                            key(step) {
+                                TimeboxWheel("Minute", minuteLabels, minutes.indexOf(time.minute).coerceAtLeast(0), "timePicker.minute", Modifier.width(76.dp)) { time = time.withMinute(minutes[it]) }
+                            }
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Minute step", Modifier.weight(1f), style = TimeboxTheme.type.bodySmall, color = colors.onVariant)
+                        Row(Modifier.clip(TimeboxShapes.chip).background(colors.low).padding(2.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                            TimePickerSteps.forEach { option ->
+                                PickerPill("$option min", selected = option == step, outlined = false) {
+                                    step = option
+                                    time = snapToStep(time, option)
+                                }
                             }
                         }
                     }
                 }
-            }
             val reason = problem(time)
             SheetFooter(
                 lane = null,
@@ -223,17 +225,17 @@ fun TimeboxTimePicker(
 }
 
 @Composable
-private fun PickerKicker(text: String, lane: Lane?) {
+internal fun PickerKicker(text: String, lane: Lane?) {
     val colors = TimeboxTheme.colors
     if (lane != null) return SheetKicker(text, lane)
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
         Box(Modifier.size(7.dp).clip(CircleShape).background(colors.outline))
-        Text(text.uppercase(), style = KickerStyle, color = colors.onVariant, maxLines = 1)
+        Text(text.uppercase(), style = PickerKickerStyle, color = colors.onVariant, maxLines = 1)
     }
 }
 
 @Composable
-private fun PickerPill(label: String, selected: Boolean, outlined: Boolean, onClick: () -> Unit) {
+internal fun PickerPill(label: String, selected: Boolean, outlined: Boolean, onClick: () -> Unit) {
     val colors = TimeboxTheme.colors
     Box(
         Modifier.heightIn(min = if (outlined) 40.dp else 36.dp).clip(TimeboxShapes.chip)
@@ -248,74 +250,116 @@ private fun PickerPill(label: String, selected: Boolean, outlined: Boolean, onCl
             .padding(horizontal = 12.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Text(label, style = TimeboxTheme.type.bodySmall.merge(Tabular).copy(fontWeight = FontWeight.Medium),
+        Text(label, style = TimeboxTheme.type.bodySmall.merge(PickerTabular).copy(fontWeight = FontWeight.Medium),
             color = if (selected) colors.accent else if (outlined) colors.on else colors.onVariant)
     }
 }
 
 /**
- * One snapping wheel. It reports the centred value while it moves, so the title follows the
- * finger, and jumps when [selectedIndex] changes from outside (a preset or a step change).
- * TalkBack reads it as an adjustable control with Next and Previous actions.
+ * One snapping wheel shared by [TimeboxTimePicker] and [WheelDatePicker]. It reports the centred
+ * value while it moves, so the title follows the finger, and jumps when [selectedIndex] changes
+ * from outside (a preset or a step change). TalkBack reads it as an adjustable control with Next
+ * and Previous actions.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun TimeWheel(label: String, values: List<Int>, selectedIndex: Int, tag: String, onSelect: (Int) -> Unit) {
+internal fun TimeboxWheel(
+    label: String,
+    items: List<String>,
+    selectedIndex: Int,
+    tag: String,
+    modifier: Modifier = Modifier,
+    wrap: Boolean = false,
+    invalid: Boolean = false,
+    jumpToken: Int = 0,
+    spokenValue: (Int) -> String = { items[it] },
+    onSelect: (Int) -> Unit,
+) {
+    if (items.isEmpty()) return
     val colors = TimeboxTheme.colors
-    val state = rememberLazyListState(initialFirstVisibleItemIndex = selectedIndex)
+    val count = items.size
+    val totalCount = if (wrap) count * WrapCycles else count
+    val middleBase = if (wrap) (WrapCycles / 2) * count else 0
+    val safeSelected = selectedIndex.coerceIn(0, count - 1)
+    val state = rememberLazyListState(initialFirstVisibleItemIndex = middleBase + safeSelected)
     val scope = rememberCoroutineScope()
-    val rowPx = with(LocalDensity.current) { WheelRow.toPx() }
-    val centred by remember { derivedStateOf {
-        (state.firstVisibleItemIndex + if (state.firstVisibleItemScrollOffset > rowPx / 2) 1 else 0).coerceIn(values.indices)
+    val rowPx = with(LocalDensity.current) { PickerWheelRow.toPx() }
+    val centredRaw by remember(totalCount, rowPx) { derivedStateOf {
+        val offset = if (rowPx > 0f && state.firstVisibleItemScrollOffset > rowPx / 2f) 1 else 0
+        (state.firstVisibleItemIndex + offset).coerceIn(0, totalCount - 1)
+    } }
+    val centredIndex by remember(count, wrap) { derivedStateOf {
+        if (wrap) centredRaw % count else centredRaw
     } }
     val report by rememberUpdatedState(onSelect)
-    LaunchedEffect(state) { snapshotFlow { centred }.collect { report(it) } }
-    LaunchedEffect(selectedIndex) {
-        if (!state.isScrollInProgress && centred != selectedIndex) state.scrollToItem(selectedIndex)
+    LaunchedEffect(state, count, wrap) {
+        snapshotFlow { centredIndex }.distinctUntilChanged().drop(1).collect { report(it) }
     }
-    fun move(to: Int) { scope.launch { state.animateScrollToItem(to.coerceIn(values.indices)) } }
+    var lastJump by remember { mutableIntStateOf(jumpToken) }
+    LaunchedEffect(safeSelected, jumpToken) {
+        val forced = jumpToken != lastJump
+        lastJump = jumpToken
+        if (centredIndex != safeSelected && (forced || !state.isScrollInProgress)) {
+            state.scrollToItem(middleBase + safeSelected)
+        }
+    }
+    fun moveRaw(to: Int) {
+        scope.launch { state.animateScrollToItem(to.coerceIn(0, totalCount - 1)) }
+    }
     LazyColumn(
         state = state,
         flingBehavior = rememberSnapFlingBehavior(state, SnapPosition.Center),
-        contentPadding = PaddingValues(vertical = WheelRow * (Visible / 2)),
+        contentPadding = PaddingValues(vertical = PickerWheelRow * (PickerWheelVisible / 2)),
         horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier.width(76.dp).height(WheelRow * Visible).testTag(tag)
+        modifier = modifier.height(PickerWheelRow * PickerWheelVisible).testTag(tag)
             .clearAndSetSemantics {
                 contentDescription = label
-                stateDescription = "%02d".format(values[centred])
-                progressBarRangeInfo = ProgressBarRangeInfo(centred.toFloat(), 0f..(values.size - 1).toFloat(), (values.size - 2).coerceAtLeast(0))
-                setProgress { target -> scope.launch { state.scrollToItem(target.roundToInt().coerceIn(values.indices)) }; true }
+                stateDescription = spokenValue(centredIndex)
+                progressBarRangeInfo = ProgressBarRangeInfo(centredIndex.toFloat(), 0f..(count - 1).toFloat(), (count - 2).coerceAtLeast(0))
+                setProgress { target ->
+                    scope.launch { state.scrollToItem(middleBase + target.roundToInt().coerceIn(0, count - 1)) }
+                    true
+                }
                 customActions = listOf(
-                    CustomAccessibilityAction("Next ${label.lowercase()}") { move(centred + 1); true },
-                    CustomAccessibilityAction("Previous ${label.lowercase()}") { move(centred - 1); true },
+                    CustomAccessibilityAction("Next ${label.lowercase()}") { moveRaw(centredRaw + 1); true },
+                    CustomAccessibilityAction("Previous ${label.lowercase()}") { moveRaw(centredRaw - 1); true },
                 )
             },
     ) {
-        itemsIndexed(values) { index, value ->
-            val distance = kotlin.math.abs(index - centred)
+        items(totalCount) { rawIndex ->
+            val logicalIndex = if (wrap) rawIndex % count else rawIndex
+            val distance = kotlin.math.abs(rawIndex - centredRaw)
             Box(
-                Modifier.height(WheelRow).fillMaxWidth().alpha(when (distance) { 0 -> 1f; 1 -> .7f; else -> .35f })
-                    .clickable { move(index) },
+                Modifier.height(PickerWheelRow).fillMaxWidth().alpha(when (distance) { 0 -> 1f; 1 -> .7f; else -> .35f })
+                    .clickable { moveRaw(rawIndex) },
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    "%02d".format(value),
-                    style = WheelStyle.copy(fontWeight = if (distance == 0) FontWeight.Medium else FontWeight.Light),
-                    color = if (distance == 0) colors.accent else colors.onVariant,
+                    items[logicalIndex],
+                    style = PickerWheelStyle.copy(fontWeight = if (distance == 0) FontWeight.Medium else FontWeight.Light),
+                    color = when {
+                        distance != 0 -> colors.onVariant
+                        invalid -> colors.error
+                        else -> colors.accent
+                    },
+                    maxLines = 1,
+                    softWrap = false,
                 )
             }
         }
     }
 }
 
+private const val WrapCycles = 400
 private val Hours = (0..23).toList()
-private val WheelRow = 40.dp
-private const val Visible = 5
-private val Gutter = 22.dp
-private val Tabular = TextStyle(fontFeatureSettings = "tnum")
-private val KickerStyle = TextStyle(fontFamily = BodyFamily, fontWeight = FontWeight.SemiBold, fontSize = 11.5.sp, letterSpacing = 0.14.em)
-private val TitleStyle = TextStyle(
+private val HourLabels = Hours.map { "%02d".format(it) }
+internal val PickerWheelRow = 40.dp
+internal const val PickerWheelVisible = 5
+internal val PickerGutter = 22.dp
+internal val PickerTabular = TextStyle(fontFeatureSettings = "tnum")
+private val PickerKickerStyle = TextStyle(fontFamily = BodyFamily, fontWeight = FontWeight.SemiBold, fontSize = 11.5.sp, letterSpacing = 0.14.em)
+internal val PickerTitleStyle = TextStyle(
     fontFamily = HeadlineFamily, fontWeight = FontWeight.ExtraLight, fontSize = 36.sp, lineHeight = 42.sp,
     letterSpacing = (-0.03).em, fontFeatureSettings = "tnum",
 )
-private val WheelStyle = TextStyle(fontFamily = HeadlineFamily, fontSize = 24.sp, fontFeatureSettings = "tnum")
+internal val PickerWheelStyle = TextStyle(fontFamily = HeadlineFamily, fontSize = 24.sp, fontFeatureSettings = "tnum")

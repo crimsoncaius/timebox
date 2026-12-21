@@ -485,7 +485,22 @@ private struct GoalEditor: View {
         }
         .disabled(saving)
         .interactiveDismissDisabled(saving || dirty)
-        .sheet(item: $field) { fieldEditor($0) }
+        .sheet(item: $field) { selected in
+            if selected == .date {
+                TimeboxWheelDatePicker(
+                    kicker: selected.title,
+                    initial: CalendarDay(start, clock: dates.clock),
+                    today: CalendarDay(dates.today, clock: dates.clock),
+                    onCancel: { field = nil },
+                    onConfirm: { day in
+                        customDate = day.start(in: dates.clock)
+                        field = nil
+                    }
+                )
+            } else {
+                fieldEditor(selected)
+            }
+        }
         .confirmationDialog("Discard unsaved changes?", isPresented: $discard, titleVisibility: .visible) {
             Button("Discard changes") { dismiss() }
             Button("Keep editing", role: .cancel) {}
@@ -546,10 +561,7 @@ private struct GoalEditor: View {
                 switch selected {
                 case .duration: durationFields
                 case .period: periodFields
-                case .date:
-                    DatePicker("First day", selection: Binding(get: { start }, set: { customDate = $0 }),
-                               displayedComponents: .date)
-                        .datePickerStyle(.wheel).labelsHidden().frame(maxWidth: .infinity)
+                case .date: EmptyView()
                 }
                 Button("Done") { field = nil }
                     .buttonStyle(TimeboxPrimaryButton(height: 44, fullWidth: true))
