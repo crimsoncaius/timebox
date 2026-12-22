@@ -2,6 +2,8 @@ import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { StrictMode } from 'react'
+import * as planner from './lib/plannerSession'
 import { AppRoutes } from './App'
 
 function jsonResponse(data: unknown, status = 200) {
@@ -51,6 +53,20 @@ describe('App routing', () => {
   afterEach(() => {
     globalThis.fetch = originalFetch
     vi.restoreAllMocks()
+  })
+
+  it('reports Day once per visit without sending the date or query', async () => {
+    vi.spyOn(planner, 'plannerSession').mockReturnValue({
+      accountId: 'alice', analytics: true, generation: 1, timezone: 'UTC',
+      signal: new AbortController().signal, accessToken: () => 'synthetic',
+      signOut: vi.fn(), recheck: vi.fn(), reauthenticate: vi.fn(),
+    })
+    render(<StrictMode><MemoryRouter initialEntries={['/day/2026-04-13?private=text']}>
+      <AppRoutes />
+    </MemoryRouter></StrictMode>)
+    await screen.findByRole('link', { name: 'Day' })
+    const views = vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes('/analytics/'))
+    expect(views).toEqual([['/api/analytics/screen?page=day', expect.objectContaining({ method: 'POST' })]])
   })
 
   it('puts Settings in the header and removes search and notification placeholders', async () => {

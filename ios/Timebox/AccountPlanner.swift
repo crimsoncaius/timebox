@@ -232,6 +232,9 @@ struct AccountPlanner: View {
         .onPreferenceChange(AssistantScreenKey.self) { value in
             Task { @MainActor in extras = value; updateContext() }
         }
+        .task(id: pages.selection) {
+            await planner.account.screenViewed(pages.selection.assistantPage)
+        }
         .onChange(of: pages.selection, initial: true) {
             if pages.selection != .day { assistant.day.answerVisit = nil }
             if pages.selection != anchorDestination { pages.assistantAnchor = nil; anchorDestination = nil }

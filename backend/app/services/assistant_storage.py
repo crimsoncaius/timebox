@@ -302,6 +302,8 @@ def capture(run_id, answer, reads, card, status="running", error=None, proposal=
                 raise OwnershipLost("This request no longer owns the response.")
             from app.services.assistant_task_operations import finish_source
             finish_source(db, run_id, status)
+            if status != "running" and (record := db.info.get("analytics")):
+                record("assistant_finished", {"run_id": run_id, "answer": answer, "status": status})
             db.commit()
     except (SQLAlchemyError, TimeoutError):
         raise CaptureError("The response could not be saved. Please retry.") from None

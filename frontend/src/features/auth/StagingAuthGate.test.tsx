@@ -102,7 +102,7 @@ it('cleans the PKCE callback and exchanges once under StrictMode before restorin
   await screen.findByText('Logout one')
   expect(account.timezone).toBe('Asia/Singapore')
   expect(post).toHaveBeenCalledWith('/api/auth/session', expect.objectContaining({
-    method: 'POST', headers: { Authorization: 'Bearer alice', 'Content-Type': 'application/json' },
+    method: 'POST', headers: { 'X-Timebox-Platform': 'web', Authorization: 'Bearer alice', 'Content-Type': 'application/json' },
     body: JSON.stringify({ timezone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
   }))
 })

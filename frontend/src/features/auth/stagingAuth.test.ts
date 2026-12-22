@@ -10,14 +10,14 @@ it('restores a persisted Supabase session and removes it on local logout', async
   }))
   vi.stubEnv('VITE_API_BASE_URL', '/test')
   const fetch = vi.fn(async (url: string) => {
-    if (url === '/test/auth/session') return Response.json({ account_id: 'one', timezone: 'UTC' })
+    if (url === '/test/auth/session') return Response.json({ account_id: 'one', analytics: true, timezone: 'UTC' })
     if (url.startsWith(`${origin}/auth/v1/logout`)) return new Response(null, { status: 204 })
     throw new Error('Unexpected request')
   })
   vi.stubGlobal('fetch', fetch)
   const auth = createStagingAuth(origin, 'public-test-key')
   try {
-    await vi.waitFor(() => expect(auth.snapshot()).toMatchObject({ accountId: 'one' }))
+    await vi.waitFor(() => expect(auth.snapshot()).toMatchObject({ accountId: 'one', analytics: true }))
     await auth.signOut()
     expect(localStorage.getItem(key)).toBeNull()
     expect(auth.snapshot()).toBe('signed-out')

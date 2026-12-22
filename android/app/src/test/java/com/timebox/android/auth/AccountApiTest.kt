@@ -65,6 +65,7 @@ class AccountApiTest {
         assertTrue(runCatching { api.account() }.isFailure)
         assertEquals(11, requests.size)
         requests.forEach { request ->
+            assertEquals("android", request.header("X-Timebox-Platform"))
             assertEquals("Bearer session", request.header("Authorization"))
             assertNull(request.header("X-API-Key"))
             assertNull(request.header("apikey"))

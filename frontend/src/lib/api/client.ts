@@ -5,7 +5,7 @@ function apiPrefix(): string {
 }
 
 export function protocolHeaders(): Record<string, string> {
-  if (multiUser) return { 'X-Timebox-Protocol': 'activity-online-v1', Authorization: `Bearer ${plannerSession()!.accessToken()}` }
+  if (multiUser) return { 'X-Timebox-Platform': 'web', 'X-Timebox-Protocol': 'activity-online-v1', Authorization: `Bearer ${plannerSession()!.accessToken()}` }
   const key = sessionStorage.getItem('timebox.api-key')
   return { 'X-Timebox-Protocol': 'activity-online-v1', ...(key ? { 'X-API-Key': key } : {}) }
 }

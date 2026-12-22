@@ -6,6 +6,7 @@ import TimeboxCore
 /// callers access to a later session, even if the same person signs back in.
 @MainActor
 final class ActiveAccount {
+    fileprivate(set) var analytics = false
     let id: UUID
     let api: TimeboxAPI
     let origin: URL
@@ -33,6 +34,12 @@ final class ActiveAccount {
         self.origin = origin
         self.timeZone = timeZone
         self.session = session
+    }
+
+    func screenViewed(_ screen: String) async {
+        guard analytics else { return }
+        let page = URLQueryItem(name: "page", value: screen)
+        _ = try? await data(TimeboxRequest(.post, "analytics/screen", query: [page]))
     }
 
     func data(_ request: TimeboxRequest) async throws -> Data {
@@ -69,6 +76,7 @@ final class ActiveAccount {
             var request = URLRequest(url: endpoint, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 140)
             request.httpShouldHandleCookies = false
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            request.setValue("ios", forHTTPHeaderField: "X-Timebox-Platform")
             request.setValue("activity-online-v1", forHTTPHeaderField: "X-Timebox-Protocol")
             try await operation(request)
         }
@@ -423,7 +431,7 @@ final class AccountSession {
         // already admitted and later rejected never takes this path.
         admissionPending = true
         try store.write(.credential(refresh: value.refresh, id: owner))
-        struct Admission: Decodable { let account_id: UUID; let timezone: String }
+        struct Admission: Decodable { let account_id: UUID; let timezone: String; let analytics: Bool? }
         let body = try JSONEncoder().encode(["timezone": TimeZone.current.identifier])
         let result = try await api.send(TimeboxRequest(.post, "auth/session", body: body),
                                         bearer: value.bearer, as: Admission.self)
@@ -443,6 +451,7 @@ final class AccountSession {
         } else {
             active?.updateTimeZone(zone)
         }
+        active?.analytics = result.analytics == true
         admissionPending = false
         phase = .active
         message = nil

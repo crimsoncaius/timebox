@@ -1,7 +1,7 @@
 import { FocusHost } from './features/activity/FocusMode'
 import { BrowserCheckInHost } from './features/activity/BrowserCheckInHost'
 import { BrowserRouter, Navigate, Route, Routes, useLocation, useSearchParams } from 'react-router-dom'
-import { lazy, Suspense, useLayoutEffect } from 'react'
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef } from 'react'
 import { HistoryPage } from './features/history/HistoryPage'
 import { HomeRedirect } from './features/home/HomeRedirect'
 import { SettingsPage } from './features/settings/SettingsPage'
@@ -15,6 +15,15 @@ import { ActivitySwitchUndoHost } from './features/activity/ActivitySwitchUndoHo
 import { AssistantHost } from './features/assistant/AssistantHost'
 import { ChangeHistoryPage } from './features/assistant/AssistantPage'
 
+import { plannerSession } from './lib/plannerSession'
+import { fetchVoid } from './lib/api/client'
+
+const screens = new Map([
+  ['/history', 'chronicle'], ['/change-history', 'change_history'], ['/task-types', 'task_types'],
+  ['/habits', 'habits'], ['/time-goals', 'goals'], ['/assistant', 'assistant'],
+  ['/battle-plan', 'battle_plan'], ['/settings', 'settings'],
+])
+
 const RecurringPage = lazy(() => import('./features/battle-plan/RecurringPage').then((module) => ({ default: module.RecurringPage })))
 const HabitsPage = lazy(() => import('./features/habits/HabitsPage').then(module => ({ default: module.HabitsPage })))
 const TimeGoalsPage = lazy(() => import('./features/time-goals/TimeGoalsPage').then(module => ({ default: module.TimeGoalsPage })))
@@ -23,6 +32,14 @@ const PlanNowPrototype = lazy(() => import('./features/activity/PlanNowPrototype
 export function AppRoutes() {
   const location = useLocation()
   const view = new URLSearchParams(location.search).get('view')
+  const screen = location.pathname.startsWith('/day/') ? 'day'
+    : location.pathname === '/battle-plan' && view === 'recurring' ? 'recurring' : screens.get(location.pathname)
+  const lastScreen = useRef<string | undefined>(undefined)
+  useEffect(() => {
+    if (!screen || lastScreen.current === screen || !plannerSession()?.analytics) return
+    lastScreen.current = screen
+    void fetchVoid('/analytics/screen?page=' + screen, { method: 'POST' }).catch(() => {})
+  }, [screen])
   useLayoutEffect(() => {
     // Day owns its first-block/Now scroll. Opening details on the same page
     // must not move the background, but changing destinations starts at the top.

@@ -250,7 +250,7 @@ internal class AccountAuth(
             run.credential = credential
             store.write(credential)
         }
-        val account = http.admit(run.calls, grant, timezone())
+        val (account, analytics) = http.admit(run.calls, grant, timezone())
         synchronized(lock) {
             ensureCurrent(run)
             val expected = run.credential?.accountId
@@ -262,10 +262,12 @@ internal class AccountAuth(
             }
             val lease = run.lease
             if (lease != null) {
+                lease.analytics = analytics
                 lease.renew(grant.bearer)
                 mutableState.value = AccountAuthState.Active(lease)
             } else {
                 val admitted = AccountLease(account, http.planner, grant.bearer, now, ::refreshLease, ::denyLease)
+                admitted.analytics = analytics
                 run.lease = admitted
                 mutableState.value = AccountAuthState.Active(admitted)
             }

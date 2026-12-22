@@ -12,6 +12,7 @@ from app.core.time import as_utc, get_zone, utc_now
 from app.db.ownership import PLANNER_ISOLATED
 from app.models.account import Account, Invitation, SecurityEvent
 from app.models.activity import ActivityState
+from app.services.product_analytics import observe
 from app.services.task_type_service import get_or_create_unspecified
 
 
@@ -34,6 +35,7 @@ class GoogleIdentity:
     subject: str
     email: str
     authenticated_at: dt.datetime | None = None
+    name: str | None = None
 
     @classmethod
     def from_authenticated_user(cls, user: dict, token_subject: UUID) -> GoogleIdentity:
@@ -59,7 +61,8 @@ class GoogleIdentity:
         email = normalize_email(claims.get("email"))
         if email != normalize_email(user.get("email")) or not user.get("email_confirmed_at"):
             raise AccessDenied
-        return cls(token_subject, subject, email)
+        name = claims.get("full_name") or claims.get("name")
+        return cls(token_subject, subject, email, name=name if isinstance(name, str) else None)
 
 
 def check_session(account: Account | Row, identity: GoogleIdentity) -> None:
@@ -110,6 +113,8 @@ def bind_planner(connection: Connection, account_id: UUID) -> None:
 
 def planner_session(bind: Engine | Connection, account_id: UUID) -> Session:
     db = Session(bind, autoflush=False, info={"planner_owner": account_id})
+
+    observe(db, account_id)
 
     @event.listens_for(db, "after_begin")
     def scope_transaction(session, transaction, connection):
