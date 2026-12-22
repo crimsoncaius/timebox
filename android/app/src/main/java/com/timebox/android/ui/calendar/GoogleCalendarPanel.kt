@@ -175,7 +175,9 @@ fun GoogleCalendarPanel(date: String? = null, dayLoading: Boolean = false, onCha
     // Update history remains in the calendar data for a future surface outside Day.
     val dayError = if (checking || busy) null else error ?: loadError ?: current?.s("error")
     if (date != null) {
-        if (dayLoading || checking || busy) {
+        // A routine date change checks Calendar independently of the loaded timeline.
+        val retrying = checking && (loadError != null || current?.s("error") != null)
+        if (dayLoading || retrying || busy) {
             ConnectionProgress()
         }
         if (pending.isEmpty() && dayError == null) return

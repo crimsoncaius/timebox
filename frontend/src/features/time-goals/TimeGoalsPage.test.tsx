@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -30,7 +30,7 @@ const goal: TimeGoal = {
   days: { [today]: 2700, '2026-12-09': 900 },
 }
 
-function setup(respond: (url: URL, init?: RequestInit) => Response | undefined) {
+function setup(respond: (url: URL, init?: RequestInit) => Response | Promise<Response> | undefined) {
   const fetch = vi.fn((input: string, init?: RequestInit) => {
     const url = new URL(input, 'http://timebox.test')
     const res = respond(url, init)
@@ -59,6 +59,33 @@ beforeEach(() => {
   HTMLDialogElement.prototype.close = function () { this.removeAttribute('open') }
 })
 afterEach(() => vi.unstubAllGlobals())
+
+it('keeps the current week interactive during a scheduled refresh', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+  try {
+    let finish!: (response: Response) => void
+    const refresh = new Promise<Response>(resolve => { finish = resolve })
+    let reads = 0
+    setup(url => {
+      if (!url.pathname.endsWith('/time-goals')) return
+      if (url.searchParams.has('week')) return week([], previousWeek)
+      return ++reads === 1 ? week([goal]) : refresh
+    })
+    await screen.findByText('45m / 2h')
+    act(() => vi.advanceTimersByTime(60_000))
+    expect(reads).toBe(2)
+    expect(screen.queryByText('Loading Time Goals…')).not.toBeInTheDocument()
+    expect(screen.getByText('45m / 2h')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Previous week' })).toBeEnabled()
+    fireEvent.click(screen.getByRole('button', { name: 'Previous week' }))
+    expect(await screen.findByText('No Time Goals for this week')).toBeInTheDocument()
+    await act(async () => finish(week([goal])))
+    expect(screen.getByRole('button', { name: 'Previous week' })).toBeDisabled()
+    expect(screen.queryByText('45m / 2h')).not.toBeInTheDocument()
+  } finally {
+    vi.useRealTimers()
+  }
+})
 
 it('reads a selected day’s period and preserves the reporting week across a failed request and retry', async () => {
   let periodReads = 0

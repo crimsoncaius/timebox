@@ -1,8 +1,16 @@
 # Battle Plan sync review and rollout
 
-## Account build candidate, December 18, 2026
+## Production status, December 21, 2026
 
-**Account builds default to sync. Production cutover is pending.** The account builds for [#368](https://github.com/crimsoncaius/timebox/issues/368) cover active Battle Plan and a rolling Day window. A verified account and a first snapshot are required. Local stores are [encrypted SQLite on Android](../../android/app/src/main/java/com/timebox/android/data/BattlePlanDatabase.kt) and [IndexedDB on web](../../frontend/src/features/battle-plan/plannerSync.ts). The browser requires secure context APIs, IndexedDB, Web Locks and BroadcastChannel. An origin's scripts can read its IndexedDB data. Browser storage erasure or eviction is outside the durability guarantee.
+**Planner sync is live in owner-only production.** The [account cutover](https://github.com/crimsoncaius/timebox/issues/366) completed December 13. The [owner trial](https://github.com/crimsoncaius/timebox/issues/367) remains open. Invitations require separate approval.
+
+Railway recorded 11 HTTP 200 responses to `POST /sync/battle-plan/commands` on December 20 (Singapore time). A retry can return a saved receipt, so request counts do not measure distinct edits. The production web build loads planner sync, and snapshot and change requests returned 200 on December 21.
+
+When checking traffic, query each Railway API deployment that served the interval. A time filter alone only searches the selected deployment. Snapshots and change checks can run without edits. Activity Tracking uses `/activity/commands` and MCP uses `/mcp`.
+
+## Account build coverage, December 18, 2026
+
+**Account builds default to sync.** The account builds for [#368](https://github.com/crimsoncaius/timebox/issues/368) cover active Battle Plan and a rolling Day window. A verified account and a first snapshot are required. Local stores are [encrypted SQLite on Android](../../android/app/src/main/java/com/timebox/android/data/BattlePlanDatabase.kt) and [IndexedDB on web](../../frontend/src/features/battle-plan/plannerSync.ts). The browser requires secure context APIs, IndexedDB, Web Locks and BroadcastChannel. An origin's scripts can read its IndexedDB data. Browser storage erasure or eviction is outside the durability guarantee.
 
 ### Defaults and emergency controls
 
@@ -56,7 +64,7 @@ For Android, use the harness below on Alice with a fresh fixture and unique titl
 
 ### Latency budgets, December 19, 2026
 
-Synthetic accounts only. **Keep the rollout on hold.** The comparison build is `c944ecd0`. The candidate adds `4db1dbef` on web and `c89deb74` on Android. Targets are p95 per client: input under 50 ms; Task Detail, navigation, filtering and Day swipe under 100 ms; save to a durable, editable result under 100 ms; warm resume under 200 ms; cold local restore under 500 ms; remote commit visible within 2 s.
+Synthetic accounts only. **Recommendation at the time of measurement was to hold rollout.** The comparison build is `c944ecd0`. The candidate adds `4db1dbef` on web and `c89deb74` on Android. Targets are p95 per client: input under 50 ms; Task Detail, navigation, filtering and Day swipe under 100 ms; save to a durable, editable result under 100 ms; warm resume under 200 ms; cold local restore under 500 ms; remote commit visible within 2 s.
 
 **Causes found.** Profiling came before any change. Android used Perfetto app sections, scheduler and frame tracks on the emulator. Chromium used CDP CPU profiles aligned to the measured interactions.
 
@@ -286,7 +294,7 @@ December 17, 2026. Opt-in web and Android account builds use the same authentica
 
 **Cold starts.** Across 50 fresh Android processes, launch including auth was 1,722.2 / 1,782.9 ms and restore after admission was 249.0 / 502.4 ms, slightly over the 500 ms p95 target. The proxy recorded 48 unchanged checks and two full refreshes, totaling 1,802,576 bytes across all routes. Chromium returned 50 unchanged checks on 50 reloads.
 
-**Limits.** Filtering and returning to Battle Plan in Chromium still exceed 600 ms at p95. Android save and return still exceed 100 ms at p95. These benchmarks do not qualify production loads, physical devices or multi-worker cache hit rates. Keep production on hold.
+**Limits.** Filtering and returning to Battle Plan in Chromium still exceed 600 ms at p95. Android save and return still exceed 100 ms at p95. These benchmarks do not qualify production loads, physical devices or multi-worker cache hit rates. These results alone did not qualify the build for production.
 
 **Reproduction.** Run the [shared review](#reproduce-the-shared-review) and use the [device helpers](#run-the-proof). Complete the small-account browser checks before seeding. Run `client seed-large` for Alice. In a synthetic Bob account, run the Chromium harness once with a short sample count to populate Benchmark 17, then `client seed-large --profile bob`. Keep both accounts on the same service. The proxy records window kind, response bytes and receipt counts without logging titles or tokens.
 
@@ -408,7 +416,7 @@ Input missed 50 ms at p95 throughout. Healthy swipe narrowly missed 100 ms. Save
 
 ### Expanded planner measurements
 
-December 16, 2026, synthetic accounts only. **Keep the rollout on hold.** Chromium met the local targets in these runs. These measurements predate the Android optimizations. See [Android input and large accounts](#android-input-and-large-accounts) and the [earlier traffic comparison](#android-performance-and-sync-traffic).
+December 16, 2026, synthetic accounts only. **Recommendation at the time of measurement was to hold rollout.** Chromium met the local targets in these runs. These measurements predate the Android optimizations. See [Android input and large accounts](#android-input-and-large-accounts) and the [earlier traffic comparison](#android-performance-and-sync-traffic).
 
 Each cell shows nearest-rank p50 / p95 in milliseconds. A dash means unmeasured. Each measured cell has 50 samples except Android input and save and Chromium filtering, detail, input, save and date changes, which have 100. Each device used the same account across its builds. These are individual local runs with concurrent development workloads on the host. Timing differences between profiles are descriptive. Client timings used the expanded planner server before the Day lock changes were reloaded. The race tests used the updated server code. The final review reran the three browser journeys against the relaunched API and confirmed the two concurrent Tasks on Android. Use release builds on physical devices before treating these as production estimates.
 
@@ -487,7 +495,7 @@ The harness seeds Bob to 18 Tasks and saves raw samples under `artifacts/planner
 
 ### Rollout order and rollback
 
-1. **Hold production.** [Account initiative #343](https://github.com/crimsoncaius/timebox/issues/343) still has open migration, independent security, two real staging accounts, cutover and owner-trial gates (#363–367). Coordinate with the account integration branch. Require explicit master merge and separate release authorization. No invitations or production migration during this review.
+1. **For a new rollout**, review the [account initiative](https://github.com/crimsoncaius/timebox/issues/343) and require separate release authorization. The steps below describe staging and initial deployment. Do not repeat the completed owner cutover.
 2. On a backed-up, converted staging copy only, use the migration role with `TIMEBOX_SYNC_MIGRATION_URL` and run `python -m scripts.install_battle_plan_sync` once from backend. This is an additive account-only migration after ownership conversion. For an existing title-only pilot use `python -m scripts.install_battle_plan_sync --upgrade-title-sync` instead, with a migration role able to assume the planner role. This adds the calendar trigger, updates invalidation and advances checkpoints without replacing receipts. Repeating the upgrade leaves an upgraded schema unchanged. For any existing window pilot, including one already using hints, reapply the [change history upgrade](#bounded-edit-history-and-android-saves) with `--upgrade-change-hints`. This also installs the deferred trigger fix for account purge. Verify forced RLS, triggers and account purge. Rehearse restore with queues quarantined. A database restore that loses receipts must block replay until affected devices are reconciled.
 3. Deploy the prepared account API first with `TIMEBOX_BATTLE_PLAN_WRITES=0`. Hosted startup validates policies and triggers. Use the drain settings above for both new clients. Exercise reads and existing clients with synthetic data before admitting writes. Drain mode refuses new covered edits. It is unsuitable for a general release.
 4. After approval, qualify one client at a time in an owner-only deployment. Remove the explicit pause on the API and on the qualified client only. Monitor latency, receipt growth, queue age, conflicts, retry rates, database load, background activity and battery without logging planner content. Stop admissions on isolation, duplicate effects, data loss or latency regressions.

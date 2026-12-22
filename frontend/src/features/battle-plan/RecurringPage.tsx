@@ -64,6 +64,7 @@ export function RecurringPage() {
   const [templates, setTemplates] = useState<RecurringTemplate[]>([])
   const [projects, setProjects] = useState<Project[]>([])
   const [taskTypes, setTaskTypes] = useState<TaskType[]>([])
+  const [loadedStatus, setLoadedStatus] = useState<RecurrenceStatus | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [creating, setCreating] = useState(false)
@@ -89,11 +90,13 @@ export function RecurringPage() {
         api.listRecurringTemplates(nextStatus), api.listProjects(), api.listTaskTypes(),
       ])
       if (requestId !== latestLoadRequest.current) return
+      setLoadedStatus(nextStatus)
       setTemplates(rows)
       setProjects(projectRows)
       setTaskTypes(typeRows)
     } catch (cause) {
       if (requestId !== latestLoadRequest.current) return
+      setLoadedStatus(null)
       setError(errorMessage(cause, 'Could not load recurring tasks. Please retry.'))
     } finally {
       if (requestId === latestLoadRequest.current) setLoading(false)
@@ -190,8 +193,8 @@ export function RecurringPage() {
 
           {dateError && <div role="alert" className="mt-4 text-sm text-error dark:text-error-container">{dateError} <button type="button" className="min-h-11 underline" onClick={() => setDateRetry(value => value + 1)}>Retry date</button></div>}
           {error && <div role="alert" className="mt-4 rounded-lg bg-error-container/15 px-4 py-3 text-sm text-on-error-container dark:text-error-container">{error}</div>}
-          {loading && <p role="status" className="mt-5 text-sm text-on-surface-variant">Loading recurring tasks…</p>}
-          {!loading && !error && visibleTemplates.length === 0 && (
+          {loading && loadedStatus !== status && <p role="status" className="mt-5 text-sm text-on-surface-variant">Loading recurring tasks…</p>}
+          {loadedStatus === status && !error && visibleTemplates.length === 0 && (
             <div className="mt-4 rounded-lg border border-dashed border-outline-variant/35 px-4 py-8 text-center dark:border-dark-outline-variant">
               <p className="font-headline text-base font-medium">No {status} recurring tasks</p>
               {status === 'active' && <p className="mt-1 text-sm text-on-surface-variant">Create a schedule or period quota to populate this view.</p>}

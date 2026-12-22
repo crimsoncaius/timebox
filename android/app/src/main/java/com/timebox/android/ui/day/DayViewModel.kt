@@ -178,12 +178,19 @@ class DayViewModel(
                     if (snapshot.tasks == null) return@collect
                     typesLoaded = true
                     if (_state.value.date.toString() in snapshot.days) refreshReadyToPlan()
+                    // The scroll column can expose a date before the reading line selects it.
+                    // Keep the whole synced window ready, including pages still waiting on IO.
+                    val days = snapshot.days.mapKeys { LocalDate.parse(it.key) }
                     _state.update { ui ->
-                        ui.copy(taskTypes = snapshot.taskTypes, pages = ui.pages.mapValues { (date,page) ->
-                            val key = date.toString()
-                            if (page.day == null || key !in snapshot.days || snapshot.days[key] == previousDays[key]) page
-                            else page.copy(day=repository.cachedDay(date))
-                        })
+                        val active = ui.activeDates
+                        val pages = ui.pages.filterKeys { it in days || it in active }.toMutableMap()
+                        for ((date, dto) in days) {
+                            val page = ui.page(date)
+                            if (page.day != null && previousDays[dto.date] == dto) continue
+                            val day = repository.cachedDay(date) ?: continue
+                            pages[date] = DayPageState(day, loading = false, materialized = page.materialized)
+                        }
+                        ui.copy(taskTypes = snapshot.taskTypes, pages = pages)
                     }
                     previousDays = snapshot.days
                 }
@@ -304,6 +311,16 @@ class DayViewModel(
 
     fun load(date: LocalDate = _state.value.date, showSpinner: Boolean = true) {
         val requestVersion = nextRequestVersion(date)
+        val cached = repository.cachedDay(date)
+        if (cached != null) {
+            _state.update { state ->
+                state.copy(date = date, today = cached.today, hasLoadedDay = true).withPage(date) {
+                    DayPageState(cached, loading = false, materialized = true)
+                }
+            }
+            prefetchAdjacent(date)
+            return
+        }
         _state.update { state ->
             state.copy(date = date).withPage(date) { page ->
                 page.copy(loading = showSpinner && page.day == null, error = null, problem = null)
@@ -357,7 +374,8 @@ class DayViewModel(
     private fun prefetchAdjacent(center: LocalDate) {
         _state.update { state ->
             val keep = state.activeDates
-            state.copy(pages = state.pages.filterKeys { it in keep })
+            val synced = repository.battlePlanSync?.view?.value?.days.orEmpty()
+            state.copy(pages = state.pages.filterKeys { it in keep || it.toString() in synced })
         }
         loadPreview(center.minusDays(1))
         loadPreview(center.plusDays(1))
@@ -365,6 +383,10 @@ class DayViewModel(
 
     private fun loadPreview(date: LocalDate) {
         val existing = _state.value.pages[date]
+        if (repository.battlePlanSync?.view?.value?.days?.containsKey(date.toString()) == true) {
+            // The snapshot collector owns these previews, including the first frame.
+            return
+        }
         if (existing?.loading == true) return
         val requestVersion = nextRequestVersion(date)
         _state.update { state ->

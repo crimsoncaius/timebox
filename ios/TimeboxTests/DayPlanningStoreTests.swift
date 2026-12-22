@@ -31,6 +31,18 @@ struct DayPlanningStoreTests {
         ]
     }
 
+    @Test func syncedDaysAreVisibleBeforeAnyNavigationRequest() async throws {
+        try await exercise { model in
+            let today = try #require(model.axis.calendarDate("2026-12-21"))
+            let tomorrow = model.axis.shift(today, by: 1)
+            for date in [today, tomorrow, today] {
+                #expect(model.loaded(date))
+                #expect(model.items(date, now: today).contains { $0.record.id == 5 })
+            }
+            #expect(!model.loaded(model.axis.shift(today, by: 2)))
+        }
+    }
+
     @Test func linkedCompletionUsesThePlannerJournalAndCanBeUndone() async throws {
         try await exercise { model in
             let date = try #require(model.axis.calendarDate("2026-12-21"))

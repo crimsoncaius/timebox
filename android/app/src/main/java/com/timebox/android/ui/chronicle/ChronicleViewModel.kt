@@ -45,6 +45,7 @@ data class ChronicleUiState(
     val archived: Map<LocalDate, ArchivedDay> = emptyMap(),
     val today: LocalDate = LocalDate.now(),
     val loading: Boolean = true,
+    val hasCalendar: Boolean = archived.isNotEmpty(),
     val error: String? = null,
     val trends: TrendsDto? = null,
     val trendsLoading: Boolean = false,
@@ -82,7 +83,11 @@ class ChronicleViewModel(private val repository: TimeboxRepository) : ViewModel(
     fun open(date: LocalDate? = null) {
         if (date != null) {
             calendarInitialized = true
-            _state.update { it.copy(monthStart = date.withDayOfMonth(1)) }
+            val month = date.withDayOfMonth(1)
+            _state.update {
+                if (month == it.monthStart) it
+                else it.copy(monthStart = month, archived = emptyMap(), hasCalendar = false, loading = true, error = null)
+            }
         }
         load()
     }
@@ -91,9 +96,11 @@ class ChronicleViewModel(private val repository: TimeboxRepository) : ViewModel(
         if (_state.value.view == ChronicleView.Trends) loadTrends()
         calendarJob?.cancel()
         val requestedMonth = if (calendarInitialized) YearMonth.from(_state.value.monthStart).toString() else null
-        _state.update { it.copy(loading = true, archived = emptyMap(), error = null) }
+        _state.update { it.copy(loading = !it.hasCalendar || it.error != null, error = null) }
         calendarJob = viewModelScope.launch {
-            repository.chronicleMonth(requestedMonth).fold(
+            val response = repository.chronicleMonth(requestedMonth)
+            ensureActive()
+            response.fold(
                 onSuccess = { result ->
                     calendarInitialized = true
                     _state.update { current ->
@@ -101,6 +108,7 @@ class ChronicleViewModel(private val repository: TimeboxRepository) : ViewModel(
                             monthStart = if (requestedMonth == null) result.today.withDayOfMonth(1) else current.monthStart,
                             today = result.today,
                             archived = result.days.associateBy { it.date },
+                            hasCalendar = true,
                             loading = false,
                             error = null,
                         )
@@ -140,7 +148,7 @@ class ChronicleViewModel(private val repository: TimeboxRepository) : ViewModel(
             _state.update { it.copy(trends = null, trendsLoading = false, trendsError = null, customRangeError = rangeError) }
             return
         }
-        _state.update { it.copy(trendsLoading = true, trendsError = null, customRangeError = null) }
+        _state.update { it.copy(trendsLoading = it.trends == null || it.trendsError != null, trendsError = null, customRangeError = null) }
         trendsJob = viewModelScope.launch {
             val result = repository.trends(selected.period, selected.anchor, selected.customStart, selected.customEnd)
             ensureActive()
@@ -193,8 +201,5 @@ class ChronicleViewModel(private val repository: TimeboxRepository) : ViewModel(
 
     fun clearHighlights() = _state.update { it.copy(highlightedDays = emptyMap(), highlightedType = null, highlightedRange = null) }
 
-    fun goToThisMonth() {
-        _state.update { it.copy(monthStart = it.today.withDayOfMonth(1)) }
-        load()
-    }
+    fun goToThisMonth() = open(_state.value.today)
 }
