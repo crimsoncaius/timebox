@@ -2,6 +2,7 @@ import { rememberPlanner, forgetPlanner } from './plannerPartition'
 import { createClient, type Session } from '@supabase/supabase-js'
 
 export type AccountSession = {
+  analytics?: boolean
   generation: number
   accountId: string
   timezone: string
@@ -130,7 +131,7 @@ export function createStagingAuth(supabaseUrl: string, publishableKey: string) {
       }
       const response = await fetch(`${prefix}/auth/session`, {
         method: 'POST',
-        headers: { Authorization: authorization, 'Content-Type': 'application/json' },
+        headers: { 'X-Timebox-Platform': 'web', Authorization: authorization, 'Content-Type': 'application/json' },
         body: JSON.stringify({ timezone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
         signal: AbortSignal.any([signal, AbortSignal.timeout(12_000)]),
         redirect: 'error',
@@ -153,7 +154,7 @@ export function createStagingAuth(supabaseUrl: string, publishableKey: string) {
         return
       }
       if (!response.ok) throw new Error()
-      const { account_id: accountId, timezone } = await response.json()
+      const { account_id: accountId, timezone, analytics } = await response.json()
       if (signal.aborted) return
       if (typeof accountId !== 'string' || !accountId.trim() || typeof timezone !== 'string' || !timezone.trim()) {
         throw new Error()
@@ -169,7 +170,7 @@ export function createStagingAuth(supabaseUrl: string, publishableKey: string) {
       verifiedToken = current.access_token
       if (typeof state === 'object' && state.timezone === timezone) return
       publish({
-        generation, accountId, timezone, signal: accountSignal,
+        generation, accountId, timezone, analytics: analytics === true, signal: accountSignal,
         accessToken() {
           accountSignal.throwIfAborted()
           return verifiedToken

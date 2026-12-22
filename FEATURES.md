@@ -8,6 +8,8 @@ Start with [web routes and global controls](frontend/src/App.tsx) or [Android na
 Web paths are browser routes. Android links point to native screens or services.
 On Android phones, the [main activity](android/app/src/main/AndroidManifest.xml) stays in portrait. With auto-rotate enabled, turn the phone sideways on Day and check that the timeline and Shortcut Bar stay in place.
 A feature on both platforms can have different controls, permissions and save behavior.
+For [PostHog analytics](docs/posthog.md), [web](frontend/src/App.tsx), [Android](android/app/src/main/java/com/timebox/android/ui/TimeboxApp.kt) and [iOS](ios/Timebox/AccountPlanner.swift) report main destinations. The [account API](backend/app/services/product_analytics.py) exports saved changes and content. Check [platform attribution and account isolation](backend/tests/test_product_analytics.py).
+
 For external clients, the [MCP tool catalog](plugins/timebox/README.md) lists read and write support separately.
 
 ## iPhone

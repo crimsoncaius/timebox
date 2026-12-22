@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from app.ai import providers, transcription
 from app.core.config import get_settings
 from app.db.session import get_engine
+from app.services import product_analytics
 from app.services.account_context import current_owner
 from app.services.accounts import bind_planner
 
@@ -71,4 +72,5 @@ async def transcribe(request: Request) -> dict[str, str]:
         raise HTTPException(502, "No usable transcript.")
     if owner is not None:
         await asyncio.to_thread(check_voice_owner, owner)
+        product_analytics.voice(owner, text.strip(), audio)
     return {"text": text.strip()}

@@ -19,7 +19,7 @@ it('requires a verified session, ignores legacy keys and cancels stale requests'
     accessToken: () => 'verified', signOut: vi.fn(), recheck: vi.fn(), reauthenticate: vi.fn(),
   }
   bindSession(account)
-  expect(protocolHeaders()).toEqual({ Authorization: 'Bearer verified', 'X-Timebox-Protocol': 'activity-online-v1' })
+  expect(protocolHeaders()).toEqual({ Authorization: 'Bearer verified', 'X-Timebox-Platform': 'web', 'X-Timebox-Protocol': 'activity-online-v1' })
   expect(plannerKey('journal')).toBe('planner:first:journal')
   const request = vi.fn().mockResolvedValue(Response.json([]))
   vi.stubGlobal('fetch', request)

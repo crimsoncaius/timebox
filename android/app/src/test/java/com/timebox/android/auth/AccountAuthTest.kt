@@ -75,11 +75,12 @@ class AccountAuthTest {
             val hash = MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray())
             assertEquals(authorize.queryParameter("code_challenge"), Base64.getUrlEncoder().withoutPadding().encodeToString(hash))
         }
-        fixture.admit("first")
+        fixture.admit("first", analytics = true)
         restarted.receiveCallback("$redirect?code=good-code")
         restarted.receiveCallback("$redirect?code=good-code")
         runCurrent()
         assertEquals(account, restarted.lease().accountId)
+        assertTrue(restarted.lease().analytics)
         assertEquals("refresh-first", fixture.saved().refreshToken)
         assertEquals(account, fixture.saved().accountId)
 
@@ -459,14 +460,14 @@ class AccountAuthTest {
             }
         }
 
-        fun admit(label: String, status: Int = 200, admittedAccount: UUID = account) {
+        fun admit(label: String, status: Int = 200, admittedAccount: UUID = account, analytics: Boolean = false) {
             reply { request ->
                 assertEquals(planner.newBuilder().addPathSegments("auth/session").build(), request.url)
                 assertEquals("POST", request.method)
                 assertEquals("Bearer access-$label", request.header("Authorization"))
                 assertNull(request.header("apikey"))
                 assertEquals("Asia/Singapore", Json.parseToJsonElement(request.bodyText()).jsonObject.getValue("timezone").jsonPrimitive.content)
-                if (status == 200) Reply(status, """{"account_id":"$admittedAccount"}""") else Reply(status)
+                if (status == 200) Reply(status, """{"account_id":"$admittedAccount","analytics":$analytics}""") else Reply(status)
             }
         }
 

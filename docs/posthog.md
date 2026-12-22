@@ -1,0 +1,32 @@
+# PostHog analytics
+
+When configured, the hosted account API exports events for every signed-in account, including invited users. Each account has a separate distinct ID in the same project. Exports are off by default and disabled on Dev and Review servers and the legacy API. The app never needs a PostHog token.
+
+## Enable
+
+1. Create a private PostHog project. Limit membership to yourself and choose a retention period. Anyone with event access can read the contents and reconstruct recordings.
+2. Set these process environment variables on the account API and restart it. Use the project token from project settings. Keep personal API keys out of this configuration.
+
+   | Variable | Value |
+   | --- | --- |
+   | `TIMEBOX_POSTHOG_TOKEN` | Project token, typically beginning with `phc_` |
+   | `TIMEBOX_POSTHOG_REGION` | `us` or `eu`, matching the project |
+
+3. Sign in with the updated web, Android and iOS clients. Visit Day and create a different test Task on each client. In PostHog Activity, filter on `screen_viewed` and `task_created`. Check the same distinct ID, the three platform values, the Day screen and each title. Reload Tasks and check that sync does not create another creation event. With invitations enabled, repeat with a second account and verify a different distinct ID.
+4. Remove the token and restart to stop sending. Existing PostHog data requires separate deletion in PostHog, including after deleting planner content or disconnecting Calendar.
+
+## Recorded events
+
+| Event | Data and timing |
+| --- | --- |
+| `session_started` | Successful account admission, including revalidation. Sets Google email and name when available on the person profile. Count unique accounts for active users. |
+| `screen_viewed` | Main planner destination. No raw URLs or search queries. Web reports Chronicle for its combined history page. |
+| `task_*` | Task ID, title, description and status on creation, edits, completion, archiving, trash or deletion. Includes generated Tasks. |
+| `block_planned`, `activity_command` | New Planned Block name and note, or Activity Tracking command and outcome. |
+| `calendar_event_synced` | New or changed eligible Google Calendar events, including title, description, location and times. Background refresh uses platform `server`. Event text may mention other people. |
+| `assistant_submitted`, `assistant_finished`, `quick_tracking` | Submitted prompts and saved responses, linked by run ID. No provider credentials, system prompts or tool traces. |
+| `voice_transcribed`, `voice_recording_part` | Successful cloud transcription and audio. Filter by recording ID, verify the part count, concatenate the WAV base64 strings in ascending numeric index order starting at zero, then decode once. On-device recognition audio stays on the device. |
+
+Events share the internal Timebox account UUID and platform. The service sends [PostHog batches](https://posthog.com/docs/api/capture) asynchronously. Delivery is best effort. A full queue, backend shutdown or network failure can lose events. Screen views require connectivity. Saved planner edits are observed at server commit time, including when local work syncs later. No historical backfill, automatic tap capture or session replay.
+
+Run `uv run --extra dev --extra eval python -m pytest tests/test_product_analytics.py` from the backend directory for synthetic checks with an intercepted PostHog transport.

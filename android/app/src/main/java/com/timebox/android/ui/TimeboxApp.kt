@@ -659,6 +659,11 @@ fun TimeboxApp(
 
     val speech = rememberAssistantSpeech(assistantState.busy || ambientState.busy)
     val page = AssistantPage.entries.firstOrNull { it.route == route }
+    LaunchedEffect(page, accountPlanner) {
+        if (page != null && accountPlanner?.lease?.analytics == true) {
+            runCatching { accountPlanner.repository.accountApi.screenViewed(page.name) }
+        }
+    }
     val preferences = rememberPlannerPreferences()
     val textMode by key(preferences) { preferences.ambientTextMode.collectAsState(initial = null) }
     val collapsedHabitGroups by preferences.collapsedHabitGroups.collectAsState(initial = emptySet())

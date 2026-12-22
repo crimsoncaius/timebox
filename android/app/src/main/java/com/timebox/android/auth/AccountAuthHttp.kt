@@ -78,8 +78,9 @@ internal class AccountAuthHttp(
             put("refresh_token", refreshToken)
         }, now)
 
-    fun admit(calls: AccountAuthCalls, grant: AccountGrant, timezone: String): UUID {
+    fun admit(calls: AccountAuthCalls, grant: AccountGrant, timezone: String): Pair<UUID, Boolean> {
         val request = Request.Builder().url(planner.newBuilder().addPathSegments("auth/session").build())
+            .header("X-Timebox-Platform", "android")
             .header("Authorization", "Bearer ${grant.bearer.token}")
             .post(buildJsonObject { put("timezone", timezone) }.toString().toRequestBody(jsonMediaType))
             .build()
@@ -91,12 +92,13 @@ internal class AccountAuthHttp(
                 throw AccountAuthException(AccountAuthFailure.DENIED)
             }
             if (!response.isSuccessful) throw AccountAuthException(AccountAuthFailure.UNAVAILABLE)
-            val id = response.json()?.string("account_id")
+            val body = response.json()
+            val id = body?.string("account_id")
             val account = id?.let { runCatching { UUID.fromString(it) }.getOrNull() }
             if (account == null || !account.toString().equals(id, ignoreCase = true) || account == UUID(0, 0)) {
                 throw AccountAuthException(AccountAuthFailure.ACCOUNT_CHANGED)
             }
-            account
+            account to (body?.get("analytics") == JsonPrimitive(true))
         }
     }
 

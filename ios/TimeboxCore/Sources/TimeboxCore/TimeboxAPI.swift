@@ -70,6 +70,7 @@ public struct TimeboxAPI: Sendable {
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
         request.httpMethod = input.method.rawValue
         request.httpShouldHandleCookies = false
+        request.setValue("ios", forHTTPHeaderField: "X-Timebox-Platform")
         request.setValue("activity-online-v1", forHTTPHeaderField: "X-Timebox-Protocol")
         if input.voiceAssistant { request.setValue("true", forHTTPHeaderField: "X-Timebox-Voice-Assistant") }
         if input.path.hasPrefix("assistant/") { request.timeoutInterval = 130 }

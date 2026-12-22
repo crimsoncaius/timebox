@@ -19,6 +19,7 @@ internal class AccountLease(
     private val refresh: (AccountLease) -> Unit,
     private val denied: (AccountLease) -> Unit,
 ) {
+    @Volatile var analytics = false
     private val bearer = AtomicReference<AccountBearer?>(initialBearer)
     private val refreshLock = ReentrantLock()
     @Volatile private var paused = false
@@ -50,7 +51,8 @@ internal class AccountLease(
     }
 
     private fun authenticate(chain: Interceptor.Chain): Response {
-        val request = chain.request().newBuilder().removeHeader("X-API-Key").build()
+        val request = chain.request().newBuilder().removeHeader("X-API-Key")
+            .header("X-Timebox-Platform", "android").build()
         val call = chain.call()
         verifyOrigin(request.url)
         val initial = getBearer(call)

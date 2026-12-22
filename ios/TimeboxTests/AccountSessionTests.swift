@@ -106,6 +106,12 @@ private final class AccountFixture: URLProtocol, @unchecked Sendable {
             return send(400)
         }
         switch url.path {
+        case "/analytics/screen":
+            #expect(request.httpMethod == "POST")
+            #expect(url.query == "page=day")
+            #expect(request.value(forHTTPHeaderField: "X-Timebox-Platform") == "ios")
+            #expect(bearer == "Bearer alice")
+            return send(200)
         case "/auth/session":
             guard request.httpMethod == "POST", fields["timezone"] != nil else { return send(400) }
             if bearer == "Bearer unavailable" {
@@ -117,7 +123,7 @@ private final class AccountFixture: URLProtocol, @unchecked Sendable {
                 return send(403, #"{"detail":"Account pending deletion"}"#)
             }
             let id = bearer == "Bearer bob" ? bobID : (["Bearer new", "Bearer new-renewed"].contains(bearer) ? newID : aliceID)
-            send(200, #"{"account_id":"\#(id.uuidString)","timezone":"Asia/Singapore"}"#)
+            send(200, #"{"account_id":"\#(id.uuidString)","timezone":"Asia/Singapore","analytics":\#(id == aliceID)}"#)
         case "/expired": send(bearer == "Bearer renewed" ? 200 : 401)
         case "/rejected": send(401)
         case "/hold": Self.held.continuation.yield()
@@ -170,6 +176,8 @@ struct AccountSessionTests {
             await app.signIn(profile)
             let account = try #require(app.active)
             #expect(account.id == id)
+            #expect(account.analytics == (id == aliceID))
+            await account.screenViewed("day")
             #expect(account.origin.absoluteString == "http://127.0.0.1:18056")
             #expect(account.timeZone.identifier == "Asia/Singapore")
             #expect(!app.canPreview)

@@ -36,6 +36,9 @@ data class ChatGPTModel(val slug: String, val name: String)
 data class ChatGPTPlan(val enabled: Boolean, val model: String? = null, val models: List<ChatGPTModel> = emptyList())
 
 interface TimeboxApi {
+    @POST("analytics/screen")
+    suspend fun screenViewed(@Query("page") page: String): Unit
+
     @GET("settings/chatgpt")
     suspend fun chatGPTPlan(): ChatGPTPlan
 

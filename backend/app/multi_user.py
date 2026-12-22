@@ -44,6 +44,7 @@ from app.db.ownership import PLANNER_ISOLATED, sync_installed
 from app.db.session import get_db, get_engine, request_admission
 from app.models.account import Account
 from app.readiness import expected_alembic_head
+from app.services import product_analytics
 from app.services.account_context import current_owner
 from app.services.account_controls import require_recent
 from app.services.accounts import AccessDenied, GoogleIdentity, active_owner, planner_session, sign_in
@@ -146,7 +147,9 @@ async def maintenance_loop():
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    jobs = [asyncio.create_task(maintenance_loop()), asyncio.create_task(google_calendar.poll_accounts())]
+    jobs = [asyncio.create_task(maintenance_loop())]
+    with product_analytics.calendar_sync(app.state.analytics):
+        jobs.append(asyncio.create_task(google_calendar.poll_accounts()))
     try:
         yield
     finally:
@@ -193,6 +196,7 @@ def create_app(*, review: bool = False) -> FastAPI:
         raise RuntimeError("Planner row security is required")
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=None if review else lifespan)
     app.state.trial_owner = None
+    app.state.analytics = None
     if not review:
         if not re.fullmatch(
             r"https://[a-z0-9]{20}\.supabase\.co/?", settings.supabase_url
@@ -218,6 +222,9 @@ def create_app(*, review: bool = False) -> FastAPI:
                 app.state.trial_owner = admin
             else:
                 include_signup_hook(app, os.getenv("SUPABASE_SIGNUP_HOOK_SECRET", ""))
+        app.state.analytics = product_analytics.Destination.configured()
+        if app.state.analytics:
+            app.add_middleware(product_analytics.PlatformContext, destination=app.state.analytics)
     app.add_middleware(CORSMiddleware, **cors_middleware_options(settings))
     app.dependency_overrides[get_db] = account_db
 
@@ -243,7 +250,7 @@ def create_app(*, review: bool = False) -> FastAPI:
     @app.post("/auth/session")
     def session(
         body: SignIn, identity: GoogleIdentity = Depends(interactive_identity)
-    ) -> dict[str, UUID | str]:
+    ) -> dict[str, UUID | str | bool]:
         try:
             get_zone(body.timezone)
         except (ValueError, ZoneInfoNotFoundError) as error:
@@ -266,7 +273,23 @@ def create_app(*, review: bool = False) -> FastAPI:
             except IntegrityError as error:
                 raise AccessDenied from error
         with planner_session(engine, owner) as db:
-            return {"account_id": owner, "timezone": reporting_settings(db, settings).app_timezone}
+            timezone = reporting_settings(db, settings).app_timezone
+        profile = {"email": identity.email}
+        if identity.name:
+            profile["name"] = identity.name
+        product_analytics.publish(owner, [("session_started", {"$set": profile})])
+        result = {"account_id": owner, "timezone": timezone}
+        if product_analytics.enabled(owner):
+            result["analytics"] = True
+        return result
+
+    @app.post("/analytics/screen")
+    def screen_viewed(page: str, owner: UUID = Depends(interactive_owner)):
+        if page not in {"day", "battle_plan", "chronicle", "trends", "habits", "recurring", "goals",
+                        "assistant", "change_history", "task_types", "settings"}:
+            raise HTTPException(422, "Unknown screen")
+        product_analytics.publish(owner, [("screen_viewed", {"screen": page})])
+        return {"ok": True}
 
     for router in (
         change_history.router,

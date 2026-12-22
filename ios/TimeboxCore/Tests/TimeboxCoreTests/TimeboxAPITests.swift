@@ -27,6 +27,7 @@ private final class Fixture: URLProtocol, @unchecked Sendable {
             guard request.httpMethod == "POST", url.query == nil,
                   header("Authorization") == "Bearer synthetic",
                   header("Content-Type") == "application/json", header("X-API-Key") == nil,
+                  header("X-Timebox-Platform") == "ios",
                   header("X-Timebox-Protocol") == "activity-online-v1" else {
                 return reply(400, "{}")
             }

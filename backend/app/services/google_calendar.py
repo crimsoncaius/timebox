@@ -170,6 +170,11 @@ def ingest(db, fetched, now):
             copies = deepcopy(row.data.get("copies", {}))
             if not copy["start"] and calendar in copies:
                 copy = {**copies[calendar], "eligible": False, "etag": copy["etag"]}
+            if copy["eligible"] and copy != copies.get(calendar) and (record := db.info.get("analytics")):
+                record("calendar_event_synced", {
+                    "title": copy["name"], "start": copy["start"], "end": copy["end"],
+                    "description": raw.get("description"), "location": raw.get("location"),
+                })
             copies[calendar] = copy
             row.data = {**row.data, "copies": copies}
             aliases[(calendar, copy["event_id"])] = row
