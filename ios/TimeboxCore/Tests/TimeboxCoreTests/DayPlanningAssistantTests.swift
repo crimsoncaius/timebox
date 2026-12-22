@@ -24,6 +24,28 @@ struct DayPlanningAssistantTests {
         #expect(changed.shift(.move, by: -1400).start == 0)
     }
 
+    @Test func startFieldMovesTheDraftAndEndFieldResizesIt() throws {
+        let original = try #require(DayAssistantRange(question, axis: axis))
+        let later = original.adjust(.start, by: 120)
+        #expect((later.start, later.end) == (660, 720))
+        #expect(later.adjust(.start, by: -120) == original)
+        #expect(original.adjust(.start, by: 1400).end == 1440)
+        #expect(original.adjust(.start, by: 1400).minutes == 60)
+        let longer = original.adjust(.end, by: 30)
+        #expect((longer.start, longer.end) == (540, 630))
+    }
+
+    @Test func questionNamesTheDayRelativeToToday() throws {
+        let draft = try #require(DayAssistantRange(question, axis: axis))
+        func label(_ days: Int) -> String {
+            draft.dayLabel(now: axis.shift(draft.date, by: days).addingTimeInterval(23 * 3600), axis: axis)
+        }
+        #expect(label(0) == "today")
+        #expect(label(-1) == "tomorrow")
+        #expect(label(1) == "Mon 21 Dec")
+        #expect(label(-2) == "Mon 21 Dec")
+    }
+
     @Test func invalidDatesAndRangesNeverBecomeCards() {
         for (field, value) in [("start_minute", JSON.int(-1)), ("end_minute", 1441), ("end_minute", 540),
                                ("date", "2026-02-30"), ("name", " "), ("start_minute", "540")] {

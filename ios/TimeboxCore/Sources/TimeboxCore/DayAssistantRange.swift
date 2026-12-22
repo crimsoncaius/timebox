@@ -30,6 +30,18 @@ public struct DayAssistantRange: Equatable, Sendable {
         "Schedule \(name) on \(key) from \(DayAxis.time(start)) to \(DayAxis.time(end)). Keep other blocks unchanged."
     }
 
+    /// The day in the question, as in "Gym · tomorrow · What time?".
+    public func dayLabel(now: Date, axis: DayAxis) -> String {
+        let today = axis.day(now)
+        if key == axis.clock.dateKey(for: today) { return "today" }
+        if key == axis.clock.dateKey(for: axis.shift(today, by: 1)) { return "tomorrow" }
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.timeZone = axis.zone
+        format.dateFormat = "EEE d MMM"
+        return format.string(from: date)
+    }
+
     public func card(_ axis: DayAxis) -> DayItem? {
         guard let plan = DayItem.planned(payload, on: date, axis: axis, grid: true) else { return nil }
         return DayItem(kind: .assistant, record: payload, sourceDate: key, interval: plan.interval)
@@ -45,6 +57,11 @@ public struct DayAssistantRange: Equatable, Sendable {
         case .end: result.end = max(start + 1, min(1440, end + delta))
         }
         return result
+    }
+
+    /// The time fields: Start moves the whole draft and End resizes it.
+    public func adjust(_ field: DayItem.Drag, by delta: Int) -> Self {
+        shift(field == .start ? .move : field, by: delta)
     }
 
     public func conflict(_ plans: [DayItem], axis: DayAxis) -> DayItem? {

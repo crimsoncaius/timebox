@@ -500,8 +500,15 @@ struct DaySchedule: View {
                 let height = max(1, min(y(last), y(span.end)) - top)
                 let layout = DayCardLayout(height: height, editable: !item.running && !item.imported,
                                            resizing: active && drag?.edge != .move)
-                DayCard(item: item, axis: axis, interval: span, layout: layout,
-                        dragging: active, planning: model.planning)
+                Group {
+                    if item.kind == .assistant {
+                        AssistantDraftCard(item: item, axis: axis, interval: span, layout: layout,
+                                           conflict: assistant.conflict != nil)
+                    } else {
+                        DayCard(item: item, axis: axis, interval: span, layout: layout,
+                                dragging: active, planning: model.planning)
+                    }
+                }
                     .rotationEffect(.degrees(active && drag?.edge == .move && !reduceMotion ? -1 : 0))
                     .shadow(color: .black.opacity(active ? 0.18 : 0), radius: active ? 8 : 0, y: active ? 4 : 0)
                     .overlay {
@@ -512,8 +519,6 @@ struct DaySchedule: View {
                                 RoundedRectangle(cornerRadius: 6)
                                     .strokeBorder(item.actual ? Color.actual : Color.planned, lineWidth: min(2, height / 2))
                             }
-                        } else if item.kind == .assistant && assistant.conflict != nil {
-                            RoundedRectangle(cornerRadius: 7).stroke(Color.nowLine, lineWidth: 2)
                         }
                     }
                     .modifier(TrackingReveal(started: item.running && assistant.trackingArrival?.id == item.id
@@ -885,6 +890,47 @@ struct DayCardLayout {
     }
 }
 
+/// An unsaved Assistant range. Its handles and dashes set it apart from saved plans.
+private struct AssistantDraftCard: View {
+    let item: DayItem
+    let axis: DayAxis
+    let interval: DateInterval
+    let layout: DayCardLayout
+    let conflict: Bool
+
+    private var tint: Color { conflict ? .error : .planned }
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 8)
+        shape.fill(tint.opacity(0.14))
+            .overlay { shape.strokeBorder(tint, style: StrokeStyle(lineWidth: 1.5, dash: [5, 3])) }
+            .overlay { if layout.height >= 17 { label } }
+            .overlay(alignment: .top) { if layout.grooves { handle.offset(y: -3) } }
+            .overlay(alignment: .bottom) { if layout.grooves { handle.offset(y: 3) } }
+            .frame(height: layout.height)
+    }
+
+    private var label: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 4) {
+                Image(systemName: "sparkles").font(.system(size: 13))
+                Text(item.title).font(.timeboxBody(13.5, weight: .medium)).lineLimit(1)
+                Text(DayAxis.length(interval.duration)).font(.timeboxBody(12)).lineLimit(1).fixedSize()
+            }
+            if layout.innerHeight >= 36, let change = axis.change(interval) {
+                Text(change).font(.timeboxBody(11)).lineLimit(1)
+            }
+        }
+        .foregroundStyle(tint).padding(.horizontal, 6)
+        .frame(maxHeight: layout.height).clipped()
+    }
+
+    private var handle: some View {
+        Capsule().fill(Color.raised).overlay { Capsule().strokeBorder(tint) }
+            .frame(width: 34, height: 7).accessibilityHidden(true)
+    }
+}
+
 private struct DayCard: View {
     let item: DayItem
     let axis: DayAxis
@@ -899,7 +945,7 @@ private struct DayCard: View {
         if dragging { return item.actual ? .actualRaised : .planRaised }
         return item.actual ? .actualTint : .planTint
     }
-    private var draft: Bool { item.kind == .draft || item.kind == .assistant }
+    private var draft: Bool { item.kind == .draft }
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 6, style: .circular)
@@ -945,7 +991,6 @@ private struct DayCard: View {
         let change = axis.change(interval)
         return VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                if item.kind == .assistant { Image(systemName: "sparkles").foregroundStyle(accent) }
                 Text(item.title).lineLimit(min(face.titleLines, available))
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if item.running { Image(systemName: "record.circle").foregroundStyle(accent) }

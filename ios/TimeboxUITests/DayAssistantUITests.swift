@@ -30,10 +30,16 @@ final class DayAssistantUITests: XCTestCase {
         XCTAssertTrue(draft.label.contains("Lunch"))
         let start = app.buttons["assistant.start"]
         let original = try XCTUnwrap(start.value as? String)
-        tap("Choose duration or move draft")
-        tap("5 minutes later")
+        let duration = app.staticTexts["assistant.duration"]
+        XCTAssertTrue(duration.exists)
+        let length = duration.value as? String
+        tap("assistant.start")
+        app.pickerWheels.element(boundBy: 1).adjust(toPickerWheelValue: "05")
+        tap("assistant.start")
         let edited = try XCTUnwrap(start.value as? String)
         XCTAssertNotEqual(original, edited)
+        XCTAssertTrue(edited.hasPrefix("12:05"), edited)
+        XCTAssertEqual(duration.value as? String, length)
         tap("shortcut.battlePlan")
         XCTAssertFalse(draft.exists)
         tap("shortcut.day")

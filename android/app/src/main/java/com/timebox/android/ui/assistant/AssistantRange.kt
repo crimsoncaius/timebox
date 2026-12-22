@@ -142,19 +142,10 @@ internal fun RangeQuestion(
             }
             Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween) {
-                var menu by remember { mutableStateOf(false) }
-                Box {
-                    Surface(onClick = { menu = true }, shape = CircleShape, color = colors.accentTint, contentColor = colors.accent) {
-                        Row(Modifier.heightIn(min = 44.dp).padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text(durationShort(draft.length), style = type.button)
-                            Icon(Icons.Outlined.ExpandMore, "Choose duration", Modifier.size(20.dp))
-                        }
-                    }
-                    DropdownMenu(menu, onDismissRequest = { menu = false }) {
-                        listOf(15, 30, 45, 60, 90, 120, 180).forEach { n ->
-                            DropdownMenuItem(text = { Text(durationShort(n)) }, enabled = draft.start + n <= 1440,
-                                onClick = { menu = false; onChange(draft.copy(end = draft.start + n)) })
-                        }
+                val duration = durationShort(draft.length)
+                Surface(shape = CircleShape, color = colors.accentTint, contentColor = colors.accent) {
+                    Box(Modifier.heightIn(min = 44.dp).padding(horizontal = 18.dp), contentAlignment = Alignment.Center) {
+                        Text(duration, Modifier.semantics { contentDescription = "Duration $duration" }, style = type.button)
                     }
                 }
                 Button(onClick = { if (next != null) onChange(next) else onSchedule() },

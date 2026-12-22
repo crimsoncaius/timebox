@@ -17,7 +17,12 @@ struct DayRangeControls: View {
                     content(range)
                 }
             }
-            .background(Color.paper)
+            .clipShape(RoundedRectangle(cornerRadius: 24))
+            .background {
+                RoundedRectangle(cornerRadius: 24).fill(Color.raised)
+                    .shadow(color: .black.opacity(0.18), radius: 7, y: 3)
+            }
+            .padding(.horizontal, 12).padding(.vertical, 8)
             .task(id: model.runID) { edge = nil; await model.load() }
             .transaction { if reduceMotion { $0.disablesAnimations = true } }
         }
@@ -29,72 +34,76 @@ struct DayRangeControls: View {
     }
 
     private func content(_ range: DayAssistantRange) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
                 Button { visit(range) } label: {
-                    Label("\(range.name) · \(range.key)", systemImage: "sparkles")
-                        .font(.timeboxBody(15, weight: .semibold)).lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+                    HStack(spacing: 10) {
+                        Image(systemName: "sparkles").font(.system(size: 17)).foregroundStyle(Color.planned)
+                        Text("\(range.name) · \(range.dayLabel(now: model.axis.clock.now, axis: model.axis)) · What time?")
+                            .font(.timeboxBody(14, weight: .medium)).foregroundStyle(Color.ink)
+                            .multilineTextAlignment(.leading).lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
                 .accessibilityHint("Show this draft on Day.")
                 .accessibilityIdentifier("assistant.dayDraft")
-                Spacer(minLength: 0)
                 Button("Dismiss draft", systemImage: "xmark") { model.dismissQuestion() }
-                    .labelStyle(.iconOnly).frame(width: 44, height: 44).disabled(!model.canRespond)
+                    .labelStyle(.iconOnly).font(.system(size: 17, weight: .medium)).foregroundStyle(Color.ink)
+                    .frame(width: 44, height: 44).disabled(!model.canRespond)
                     .accessibilityIdentifier("assistant.dismissDraft")
             }
             row {
                 field(.start, minute: range.start)
-                field(.end, minute: range.end)
-                Menu {
-                    Section("Duration") {
-                        ForEach([15, 30, 45, 60, 90, 120, 180], id: \.self) { duration in
-                            Button(DayAxis.length(Double(duration * 60))) {
-                                model.change(range.shift(.end, by: duration - range.minutes))
-                            }.disabled(range.start + duration > 1440)
-                        }
-                    }
-                    Section("Move draft") {
-                        Button("5 minutes earlier") { model.change(range.shift(.move, by: -5)) }
-                            .disabled(range.start < 5)
-                        Button("5 minutes later") { model.change(range.shift(.move, by: 5)) }
-                            .disabled(range.end > 1435)
-                    }
-                } label: {
-                    Label(DayAxis.length(Double(range.minutes * 60)), systemImage: "clock")
-                        .font(.timeboxBody(13, weight: .medium)).frame(minHeight: 44)
+                if !typeSize.isAccessibilitySize {
+                    Text("→").font(.timeboxBody(16)).foregroundStyle(Color.muted).accessibilityHidden(true)
                 }
-                .accessibilityLabel("Choose duration or move draft")
-                .accessibilityValue(DayAxis.length(Double(range.minutes * 60)))
+                field(.end, minute: range.end)
             }
             if let edge { wheels(edge, range: range) }
+            if model.problem == nil, !model.loading {
+                Group {
+                    if !model.valid {
+                        Text("Choose a time outside the skipped hour.")
+                    } else if let conflict = model.conflict {
+                        Text("Overlaps \(conflict.title) · \(model.axis.range(conflict.interval))")
+                            .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+                    }
+                }.font(.timeboxBody(12)).foregroundStyle(Color.error)
+            }
             row {
+                duration(range)
+                if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
                 if let problem = model.problem {
                     Text(problem).font(.footnote)
                     Button("Retry") { Task { await model.load() } }
                 } else if model.loading {
                     ProgressView("Checking Day…")
                 } else if !model.valid || model.conflict != nil {
-                    if !model.valid {
-                        Text("Choose a time outside the skipped hour.").foregroundStyle(Color.nowLine)
-                    } else if let conflict = model.conflict {
-                        Text("Overlaps \(conflict.title) · \(model.axis.range(conflict.interval))")
-                            .foregroundStyle(Color.nowLine).lineLimit(typeSize.isAccessibilitySize ? nil : 2)
-                    }
-                    if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
                     if let next = model.alternative {
                         Button("Find next slot") { model.change(next); visit(next) }
-                            .buttonStyle(.borderedProminent)
+                            .buttonStyle(TimeboxPrimaryButton(height: 44))
                             .accessibilityIdentifier("assistant.nextSlot")
                     } else { Text("No later slot fits.").foregroundStyle(Color.muted) }
                 } else {
-                    if !typeSize.isAccessibilitySize { Text("Draft").foregroundStyle(Color.muted); Spacer() }
                     Button("Schedule") { edge = nil; model.schedule() }
-                        .buttonStyle(.borderedProminent).disabled(!model.canReply)
+                        .buttonStyle(TimeboxPrimaryButton(height: 44)).disabled(!model.canReply)
                         .accessibilityIdentifier("assistant.schedule")
                 }
             }.font(.timeboxBody(13, weight: .medium))
         }
-        .padding(.horizontal, 14).padding(.vertical, 6)
+        .padding(.horizontal, 14).padding(.top, 4).padding(.bottom, 10)
+    }
+
+    /// Read-only. The time fields and the draft's edges change the length.
+    private func duration(_ range: DayAssistantRange) -> some View {
+        let length = DayAxis.length(Double(range.minutes * 60))
+        return Text(length)
+            .font(.timeboxBody(14, weight: .medium)).foregroundStyle(Color.planned).lineLimit(1).fixedSize()
+            .padding(.horizontal, 18).frame(minHeight: 44)
+            .background(Color.planTint, in: Capsule())
+            .accessibilityLabel("Duration").accessibilityValue(length)
+            .accessibilityIdentifier("assistant.duration")
     }
 
     private func visit(_ range: DayAssistantRange) {
@@ -104,21 +113,33 @@ struct DayRangeControls: View {
     }
 
     private func field(_ part: DayItem.Drag, minute: Int) -> some View {
-        Button { edge = part == edge ? nil : part } label: {
+        let selected = part == edge
+        let shape = RoundedRectangle(cornerRadius: 14)
+        return Button { edge = selected ? nil : part } label: {
             HStack(spacing: 4) {
                 VStack(alignment: .leading, spacing: 0) {
-                    Text(part == .start ? "Start" : "End").font(.caption)
-                    Text(DayAxis.time(minute)).monospacedDigit().font(.timeboxBody(16, weight: .semibold))
+                    Text(part == .start ? "Start" : "End").font(.timeboxBody(12))
+                        .foregroundStyle(selected ? Color.planned : .muted)
+                    Text(DayAxis.time(minute)).monospacedDigit().font(.timeboxBody(19, weight: .medium))
+                        .foregroundStyle(selected ? Color.planned : .ink)
                 }
-                Image(systemName: part == edge ? "chevron.up" : "chevron.down").font(.caption)
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.down").font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(selected ? Color.planned : .muted)
+                    .rotationEffect(.degrees(selected ? 180 : 0))
             }
-            .frame(maxWidth: .infinity, minHeight: 44).background(Color.planTint, in: RoundedRectangle(cornerRadius: 9))
+            .padding(.horizontal, 12).padding(.vertical, 7)
+            .frame(maxWidth: .infinity, minHeight: 44).fixedSize(horizontal: false, vertical: true)
+            .background(selected ? Color.planTint : .paper, in: shape)
+            .overlay { if selected { shape.strokeBorder(Color.planned) } }
+            .contentShape(shape)
         }
+        .buttonStyle(.plain)
         .accessibilityLabel(part == .start ? "Start" : "End")
         .accessibilityValue("\(DayAxis.time(minute)), \(part == edge ? "expanded" : "collapsed")")
         .accessibilityAdjustableAction { direction in
             if let range = model.range {
-                model.change(range.shift(part, by: direction == .increment ? 1 : -1))
+                model.change(range.adjust(part, by: direction == .increment ? 1 : -1))
             }
         }
         .accessibilityIdentifier(part == .start ? "assistant.start" : "assistant.end")
@@ -127,22 +148,30 @@ struct DayRangeControls: View {
     private func wheels(_ part: DayItem.Drag, range: DayAssistantRange) -> some View {
         let minute = part == .start ? range.start : range.end
         let lower = part == .start ? 0 : range.start + 1
-        let upper = part == .start ? range.end - 1 : 1440
+        let upper = part == .start ? 1440 - range.minutes : 1440
         let hours = (lower / 60)...(upper / 60)
         let minutes = max(lower - minute / 60 * 60, 0)...min(upper - minute / 60 * 60, 59)
-        return HStack {
+        return HStack(spacing: 0) {
             Picker("Hour", selection: Binding(get: { minute / 60 }, set: {
-                model.change(range.shift(part, by: ($0 - minute / 60) * 60))
+                model.change(range.adjust(part, by: ($0 - minute / 60) * 60))
             })) {
-                ForEach(hours, id: \.self) { Text(String(format: "%02d", $0)).tag($0) }
+                ForEach(hours, id: \.self) { digits($0, selected: $0 == minute / 60) }
             }
+            Text(":").font(.timeboxBody(20, weight: .medium)).foregroundStyle(Color.planned)
+                .accessibilityHidden(true)
             Picker("Minute", selection: Binding(get: { minute % 60 }, set: {
-                model.change(range.shift(part, by: $0 - minute % 60))
+                model.change(range.adjust(part, by: $0 - minute % 60))
             })) {
-                ForEach(minutes, id: \.self) { Text(String(format: "%02d", $0)).tag($0) }
+                ForEach(minutes, id: \.self) { digits($0, selected: $0 == minute % 60) }
             }
         }
-        .pickerStyle(.wheel).frame(height: 116).clipped().id(part == .start)
+        .pickerStyle(.wheel).frame(height: 126).clipped()
+        .id(part == .start)
+    }
+
+    private func digits(_ value: Int, selected: Bool) -> some View {
+        Text(String(format: "%02d", value)).font(.timeboxBody(selected ? 22 : 18, weight: selected ? .semibold : .regular))
+            .foregroundStyle(selected ? Color.planned : .muted).tag(value)
     }
 }
 

@@ -192,7 +192,8 @@ Tap Start or End to expand the hour and minute wheels inside the question.
 Swipe or tap an adjacent number to adjust by an hour or five minutes.
 Start moves the range while preserving its duration. End resizes it.
 Tap the active field or use Android Back to collapse the picker.
-The time fields and duration menu also work from another date. A persistent
+A read-only pill shows the duration, which follows the chosen times.
+The time fields also work from another date. A persistent
 cue above or below the visible timeline, on the week strip or beside the date
 jumps to the proposed interval. Conflicts use the target day's plan. **Find next
 slot** changes the preview only. **Schedule** sends the chosen `selected_range`
