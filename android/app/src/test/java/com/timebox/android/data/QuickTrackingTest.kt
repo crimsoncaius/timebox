@@ -1,5 +1,6 @@
 package com.timebox.android.data
 
+import android.os.SystemClock
 import com.timebox.android.data.remote.*
 import com.timebox.android.quicktracking.VoiceAssistantRequest
 import com.timebox.android.quicktracking.needsQuickConfirmation
@@ -107,6 +108,35 @@ class QuickTrackingTest {
             effectiveEnd = "2026-10-23T16:30:00Z")
         assertEquals("23 Oct · 23:30–24 Oct · 00:30", quickTrackingTime(command))
         assertEquals("23 Oct · 23:30", quickTrackingTime(command.copy(effectiveEnd = null)))
+    }
+
+    @Test fun quickSwitchAfterDeepSleepUsesWakeTimeForBothBlocks() = runTest {
+        val transport = object : ActivityTransport {
+            override suspend fun read() = snapshot
+            override suspend fun execute(command: ActivityCommandDto): ActivitySnapshotDto = throw java.io.IOException("Offline")
+        }
+        val storage = object : ActivityStorage {
+            override fun load(): String? = null
+            override fun save(value: String) = Unit
+        }
+        val repository = ActivityRepository(transport, storage)
+        val elapsed = SystemClock.simulatedElapsedNanos
+        try {
+            elapsed.set(60_000_000_000L)
+            repository.refresh()
+            // Only the sleep-inclusive clock advances while the phone is asleep.
+            elapsed.set(14 * 60_000_000_000L)
+            val reference = repository.freshQuickReference().toString()
+            val expected = now.plusSeconds(13 * 60L).toString()
+            assertEquals(expected, reference)
+            val command = result(at = reference, timing = "now").copy(receivedAt = reference, blockName = "Timebox")
+            repository.applyQuick(command, repository.quickFingerprint())
+            val saved = repository.state.value.snapshot!!
+            assertEquals(expected, saved.records.single { it.id == row.id }.endAt)
+            assertEquals(expected, saved.current!!.startAt)
+        } finally {
+            elapsed.remove()
+        }
     }
 
     @Test fun offlineSaveAndReceiptSurviveRestartWithoutRepeatingOperation() = runTest {

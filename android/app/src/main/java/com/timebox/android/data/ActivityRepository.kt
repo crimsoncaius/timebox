@@ -1,6 +1,7 @@
 package com.timebox.android.data
 
 import android.content.Context
+import android.os.SystemClock
 import com.timebox.android.data.remote.*
 import java.time.Instant
 import java.util.UUID
@@ -86,7 +87,8 @@ data class ActivityUiState(
 /** Confirmed history plus durable local intent. Acknowledgements never restamp intent. */
 class ActivityRepository(private val transport: ActivityTransport, private val storage: ActivityStorage,
                          private val wallTime: () -> Long = System::currentTimeMillis,
-                         private val monotonicTime: () -> Long = System::nanoTime,
+                         // Keep server time advancing through deep sleep between syncs.
+                         private val monotonicTime: () -> Long = SystemClock::elapsedRealtimeNanos,
                          private val retainSnapshot: Boolean = true) {
     var taskRecoveryBlocked: suspend () -> Boolean = { false }
     private var taskReservation: String? = null
