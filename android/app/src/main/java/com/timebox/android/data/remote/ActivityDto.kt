@@ -98,6 +98,7 @@ import kotlinx.serialization.Serializable
 @Serializable data class ActivityOperationOutcomeDto(
     @SerialName("device_id") val deviceId: String,
     val outcome: ActivityOutcome,
+    @SerialName("superseded_by") val supersededBy: String? = null,
 )
 
 @Serializable data class ActivityPlanDto(

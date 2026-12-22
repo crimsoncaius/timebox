@@ -323,3 +323,25 @@ def test_predecessor_late_transition_cannot_rewrite_before_current_start(trackin
         invalid = make(initial, kind, 9, action_at=at(13), sequence=2, predecessor_id=start['operation_id'], target_id=None)
         assert tracking.post('/activity/commands', json=invalid).status_code == 422
     assert tracking.get('/activity').json()['records'] == started['records']
+
+
+@pytest.mark.parametrize("device", ["assistant-online", "timebox-mcp", "assistant-review:example"])
+def test_assistant_switch_preserves_undo_guard_and_later_device_notice(tracking, device):
+    start = make(tracking.get('/activity').json(), 'start', 8, device='phone', name='Routine')
+    base = send(tracking, start)
+    switched = send(tracking, make(base, 'switch', 9, device=device, name='Breakfast'))
+    assert switched['records'][0]['end_at'] == switched['current']['start_at']
+    assert tracking.get('/activity').json()['operation_outcomes'][start['operation_id']] == {
+        'device_id': 'phone', 'outcome': 'superseded', 'superseded_by': 'assistant'}
+    stopped = send(tracking, make(switched, 'stop', 10, device='tablet'))
+    assert stopped['operation_outcomes'][start['operation_id']] == {
+        'device_id': 'phone', 'outcome': 'superseded'}
+
+
+def test_assistant_cannot_silence_unseen_offline_change(tracking):
+    base = tracking.get('/activity').json()
+    start = make(base, 'start', 8, device='phone', name='Routine')
+    send(tracking, make(base, 'start', 9, device='timebox-mcp', name='Breakfast'))
+    result = send(tracking, start)
+    assert result['operation_outcomes'][start['operation_id']] == {
+        'device_id': 'phone', 'outcome': 'superseded'}

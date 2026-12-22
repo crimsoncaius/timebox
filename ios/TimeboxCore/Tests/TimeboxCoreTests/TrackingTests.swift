@@ -24,6 +24,11 @@ private func journal(_ rows: [JSON] = []) throws -> TrackingJournal {
     var session = try journal()
     let ours: JSON = ["device_id": .string(session.device), "outcome": "superseded"]
     var update = snapshot([row(1, 5, 15)], cursor: 1)
+    var automated = ours
+    automated["superseded_by"] = "assistant"
+    update["operation_outcomes"] = ["first": automated]
+    #expect(try !session.accept(update))
+    #expect(session.pendingCorrection == nil)
     update["operation_outcomes"] = ["first": ours, "second": ["device_id": "another", "outcome": "superseded"]]
     #expect(try session.accept(update))
     #expect(try !session.accept(update))

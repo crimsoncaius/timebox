@@ -135,7 +135,11 @@ class ActivityTrackingTest {
         compose.onAllNodesWithText(name, useUnmergedTree = true).onLast().performScrollTo().performClick()
     }
 
-    @Test fun newerRemoteChangeShowsCanonicalActivityAndTransientFeedback() {
+    @Test fun newerRemoteChangeShowsCanonicalActivityAndTransientFeedback() = verifySyncNotice(false)
+
+    @Test fun assistantSwitchShowsCanonicalActivityWithoutDeviceNotice() = verifySyncNotice(true)
+
+    private fun verifySyncNotice(assistant: Boolean) {
         var journal: String? = null
         val storage = object : ActivityStorage {
             override fun load() = journal
@@ -149,7 +153,8 @@ class ActivityTrackingTest {
                 val reading = ActualBlockDto(9, 2, TaskTypeDto(2, "Reading"), startAt = "2026-09-11T12:10:00Z",
                     createdAt = saved.serverAt, updatedAt = saved.serverAt)
                 saved = saved.copy(cursor = 2, current = reading, records = listOf(reading),
-                    operationOutcomes = mapOf(command.operationId to ActivityOperationOutcomeDto(command.deviceId, ActivityOutcome.Superseded)),
+                    operationOutcomes = mapOf(command.operationId to ActivityOperationOutcomeDto(
+                        command.deviceId, ActivityOutcome.Superseded, if (assistant) "assistant" else null)),
                     acknowledgement = ActivityAcknowledgementDto(command.operationId, ActivityOutcome.Superseded))
                 return saved
             }
@@ -169,9 +174,14 @@ class ActivityTrackingTest {
         compose.onNodeWithContentDescription("Start tracking").performClick()
         chooseTaskType("read", "Reading")
         compose.onNode(hasText("Start now") and hasClickAction()).performClick()
-        compose.waitUntil(5000) { repository.state.value.syncNoticeId != null }
+        compose.waitUntil(5000) { repository.state.value.snapshot?.cursor == 2 }
         compose.onNodeWithText("Reading").assertIsDisplayed()
         val notice = compose.onNodeWithText("Time updated on another device")
+        if (assistant) {
+            notice.assertDoesNotExist()
+            assertNull(repository.state.value.syncNoticeId)
+            return
+        }
         notice.assertIsDisplayed()
         val stop = compose.onNodeWithText("Stop")
         val position = stop.getUnclippedBoundsInRoot()

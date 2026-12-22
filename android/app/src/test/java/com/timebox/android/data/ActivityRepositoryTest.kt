@@ -521,6 +521,11 @@ class ActivityRepositoryTest {
         }
         fun restart() = ActivityRepository(transport, storage, retainSnapshot = false)
         val phone = restart()
+        val remoteUpdate = snapshot
+        snapshot = snapshot.copy(operationOutcomes = mapOf("first" to conflict.copy(supersededBy = "assistant")))
+        phone.refresh()
+        assertNull(phone.state.value.syncNoticeId)
+        snapshot = remoteUpdate
         phone.refresh()
         assertEquals("first", phone.state.value.syncNoticeId)
         phone.dismissSyncNotice("first")
