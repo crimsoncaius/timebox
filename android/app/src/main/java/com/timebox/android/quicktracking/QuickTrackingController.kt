@@ -229,6 +229,8 @@ class QuickTrackingController(context: Context, private val repository: TimeboxR
                 return@run
             }
             val record = create(text, source); save(record); active = record.id
+            val reference = activity.freshQuickReference()
+            update(record.id) { it.copy(occurredAt = reference.toString()) }
             val (result, fingerprint) = interpret(record.id, ambient = true)
             when (result.action) {
                 null -> noAction(record.id, result)
@@ -383,7 +385,7 @@ class QuickTrackingController(context: Context, private val repository: TimeboxR
             val hasOperation = old.requestIds.any(activity::hasQuickOperation)
             val readable = if (hasOperation) "Saved on this device. Waiting to check recording." else reason
             update(id) { it.copy(status = if (hasOperation) "uncertain" else "failed", reason = readable,
-                retryable = !hasOperation && it.command != null, diagnostics = it.diagnostics + diagnostic(error, it.stage, it.requestIds.lastOrNull()),
+                retryable = !hasOperation && it.command != null && it.request != null, diagnostics = it.diagnostics + diagnostic(error, it.stage, it.requestIds.lastOrNull()),
                 history = it.history + QuickFailureEvent(Instant.now().toString(), it.command, readable)) }
         }
         mutableState.value = QuickCaptureState(id?.let { entry(it).command }.orEmpty(), message = reason, failureId = id)
@@ -477,7 +479,7 @@ class QuickTrackingController(context: Context, private val repository: TimeboxR
                     if (record.status != status || record.reason != reason) update(record.id) { it.copy(status = status, reason = reason, retryable = false,
                         stage = "sync", diagnostics = if (status == "failed") it.diagnostics + diagnostic(IllegalStateException("Activity sync rejected"), "sync", operation) else it.diagnostics) }
                 } else if (record.status == "uncertain" && activity.bootstrappedThisRun && !activity.state.value.offline && activity.state.value.error == null) {
-                    update(record.id) { it.copy(status = "failed", reason = "The previous attempt stopped before recording.", retryable = it.command != null) }
+                    update(record.id) { it.copy(status = "failed", reason = "The previous attempt stopped before recording.", retryable = it.command != null && it.request != null) }
                 }
                 record = entry(record.id)
                 if (record.uploadedRevision < record.revision) {

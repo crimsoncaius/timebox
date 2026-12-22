@@ -278,7 +278,7 @@ def test_retry_window_uses_setting_and_keeps_reporting_day_boundary(monkeypatch)
     settings = quick.get_settings()
     monkeypatch.setattr(settings, "quick_tracking_retry_window_minutes", 1)
     received = dt.datetime.now(dt.UTC)
-    with pytest.raises(HTTPException, match="too old"):
+    with pytest.raises(HTTPException, match="command has expired"):
         interpreted(monkeypatch, reference_at=received - dt.timedelta(minutes=2))
     monkeypatch.setattr(settings, "quick_tracking_retry_window_minutes", 1440)
     previous_day = received.replace(hour=23, minute=59, second=59) - dt.timedelta(days=1)

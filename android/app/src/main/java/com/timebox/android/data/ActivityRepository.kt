@@ -453,6 +453,15 @@ class ActivityRepository(private val transport: ActivityTransport, private val s
     fun now(): Instant = serverAnchor?.let { Instant.ofEpochMilli(it + (monotonicTime() - monotonicAnchor) / 1_000_000) }
         ?: Instant.ofEpochMilli(wallTime() + (journal.calibration?.offsetMs ?: 0))
 
+    // Only a new submission may acquire a reference. Retries keep the saved one.
+    suspend fun freshQuickReference(): Instant {
+        if (serverAnchor != null) return now()
+        val started = monotonicTime()
+        refresh()
+        val server = checkNotNull(serverAnchor) { "Connect to sync the time, then send the command again." }
+        return Instant.ofEpochMilli(server).minusNanos(monotonicAnchor - started)
+    }
+
     fun quickFingerprint(): String = project()?.let { snapshot ->
         snapshot.reportingTimezone + ApiFactory.json.encodeToString(snapshot.records)
     }.orEmpty()

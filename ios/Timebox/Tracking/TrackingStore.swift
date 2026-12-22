@@ -60,9 +60,13 @@ final class TrackingStore {
         }
     }
 
-    var now: Date {
-        guard let (server, origin) = anchor else { return .now }
-        let delta = origin.duration(to: .now).components
+    var hasServerTime: Bool { anchor != nil }
+
+    var now: Date { serverTime(at: .now) ?? .now }
+
+    func serverTime(at instant: ContinuousClock.Instant) -> Date? {
+        guard let (server, origin) = anchor else { return nil }
+        let delta = origin.duration(to: instant).components
         return server.addingTimeInterval(Double(delta.seconds) + Double(delta.attoseconds) / 1e18)
     }
     var timeZone: TimeZone {

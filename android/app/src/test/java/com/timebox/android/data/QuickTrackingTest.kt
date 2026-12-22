@@ -29,6 +29,28 @@ class QuickTrackingTest {
     private val snapshot = ActivitySnapshotDto(cursor = 0, serverAt = now.toString(), reportingTimezone = "UTC", current = row, records = listOf(row), taskTypes = listOf(type), offlineReady = true)
     private fun result(action: String = "track", at: String = "2026-10-24T09:30:00Z", timing: String = "extract") = QuickInterpretation(UUID.randomUUID().toString(), "working", "tile", action, if (action == "stop") null else 1, at, now.toString(), "UTC", timing, "No change")
 
+    @Test fun firstQuickCommandUsesServerTimeAndExcludesSyncDelay() = runTest {
+        var elapsed = 0L
+        var reads = 0
+        var durable: String? = null
+        val transport = object : ActivityTransport {
+            override suspend fun read(): ActivitySnapshotDto {
+                if (reads++ == 0) throw java.io.IOException("Offline")
+                elapsed += 2_000_000_000L
+                return snapshot
+            }
+            override suspend fun execute(command: ActivityCommandDto): ActivitySnapshotDto = error("Unexpected write")
+        }
+        val storage = object : ActivityStorage { override fun load() = durable; override fun save(value: String) { durable = value } }
+        val repository = ActivityRepository(transport, storage, { now.plusSeconds(30).toEpochMilli() }, { elapsed })
+        val failure = runCatching { repository.freshQuickReference() }.exceptionOrNull()
+        assertEquals("Connect to sync the time, then send the command again.", failure?.message)
+        assertEquals(now.minusSeconds(2), repository.freshQuickReference())
+        elapsed += 1_000_000_000L
+        assertEquals(now.plusSeconds(1), repository.freshQuickReference())
+        assertEquals(2, reads)
+    }
+
     @Test fun continuationAndExplicitCorrectionHaveDifferentSemantics() {
         assertNull(quickTrackingKind(result(timing = "now"), snapshot, now))
         assertEquals(ActivityKind.Edit, quickTrackingKind(result(), snapshot, now))

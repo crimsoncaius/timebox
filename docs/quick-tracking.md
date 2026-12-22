@@ -119,6 +119,12 @@ has one clear numeric duration such as
 “10 minutes ago”, Timebox calculates the seconds from the transcript.
 Multiple durations, dated requests and intervals use the normal interpreter.
 
+On Android and iOS, the first command after launch uses server time, adjusted
+for the time spent waiting for the initial sync. If the phone cannot sync,
+it keeps the words for review. Reconnect and send a new command. Retrying a
+submitted command keeps its original time. If the server reports that the
+command time is ahead, check the device clock before sending a new command.
+
 Results live in Assistant → Review alongside conversation results.
 Unsynced local actions appear separately until the
 canonical journal transaction creates their account-level receipt. Rejected and

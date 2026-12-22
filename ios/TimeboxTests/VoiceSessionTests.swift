@@ -13,6 +13,7 @@ private final class QuickFixture: AuthenticatedAccountFixture, @unchecked Sendab
         var messages = [JSON]()
         var operations = [JSON]()
         var reports = [JSON]()
+        var offline = false
         var interrupted = false
         var changed = false
         var dismissals = [String]()
@@ -46,6 +47,7 @@ private final class QuickFixture: AuthenticatedAccountFixture, @unchecked Sendab
     override func receive(_ url: URL, body: JSON) {
         switch url.path {
         case "/activity":
+            if Self.state.withLock({ $0.offline }) { return respond(["detail": "Offline"], 503) }
             respond(Self.state.withLock { $0.snapshot() })
         case "/assistant/current", "/assistant/conversations":
             respond(["conversation_id": .string(UUID().uuidString), "capabilities": body["capabilities"]])
@@ -142,7 +144,7 @@ private final class QuickFixture: AuthenticatedAccountFixture, @unchecked Sendab
 
 @MainActor @Suite(.serialized)
 struct VoiceSessionTests {
-    private func withSession(_ body: (VoiceCapture) async throws -> Void) async throws {
+    private func withSession(coldStart: Bool = false, _ body: (VoiceCapture) async throws -> Void) async throws {
         QuickFixture.state.withLock { $0 = .init() }
         let session = await syntheticAccountSession(protocolClass: QuickFixture.self)
         let account = try #require(session.active)
@@ -156,8 +158,10 @@ struct VoiceSessionTests {
         let tracking = TrackingStore(account: account, storage: storage)
         planner.tracking = tracking
         tracking.planner = planner
-        await tracking.refresh()
-        try #require(tracking.ready)
+        if !coldStart {
+            await tracking.refresh()
+            try #require(tracking.ready)
+        }
         try await body(VoiceCapture(planner: planner, tracking: tracking))
     }
 
@@ -318,6 +322,31 @@ struct VoiceSessionTests {
         #expect(try JSONDecoder().decode(JSON.self, from: bytes)["text"] == "Start reading")
         session.signOut()
         await #expect(throws: CancellationError.self) { try await account.data(request) }
+    }
+
+    @Test func failedClockSyncKeepsWordsWithoutSendingOrRetryingAnUntrustedTime() async throws {
+        try await withSession(coldStart: true) { voice in
+            QuickFixture.state.withLock { $0.offline = true }
+            voice.submit("Start reading now")
+            try await finish(voice)
+            let log = QuickFixture.state.withLock { $0 }
+            #expect(log.requests.isEmpty)
+            let failure = try #require(log.reports.last)
+            #expect(failure["command"] == "Start reading now")
+            #expect(failure["retryable"] == false)
+        }
+    }
+
+    @Test func firstCommandUsesServerTimeForRequestAndRecovery() async throws {
+        try await withSession(coldStart: true) { voice in
+            voice.submit("Start reading one minute ago")
+            try await finish(voice)
+            let log = QuickFixture.state.withLock { $0 }
+            let request = try #require(log.requests.first)
+            let reference = try #require(TrackingTime.parse(request["reference_at"]))
+            #expect(abs(reference.timeIntervalSince(QuickFixture.now)) < 5)
+            #expect(log.reports.last?["occurred_at"] == request["reference_at"])
+        }
     }
 
     @Test func retryReusesInterpretationAndLostReceiptReplaysOnlyJournalEntry() async throws {

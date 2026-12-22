@@ -59,7 +59,7 @@ class QuickFailureRecoveryTest {
         val context = object : ContextWrapper(app) {
             override fun getSharedPreferences(name: String, mode: Int) = app.getSharedPreferences("$prefix-$name", mode)
         }
-        val now = Instant.now()
+        val now = Instant.ofEpochMilli(System.currentTimeMillis())
         var sends = 0
         var snapshot = ActivitySnapshotDto(cursor = 0, serverAt = now.toString(), reportingTimezone = "UTC", current = null,
             taskTypes = listOf(TaskTypeDto(1, "Work"), TaskTypeDto(2, "Meals")), records = emptyList(), offlineReady = true)
@@ -69,7 +69,8 @@ class QuickFailureRecoveryTest {
         }
         var durable: String? = null
         val storage = object : ActivityStorage { override fun load() = durable; override fun save(value: String) { durable = value } }
-        val activity = ActivityRepository(activityTransport, storage)
+        // Cold launch with the phone clock ahead of the server's five-second tolerance.
+        val activity = ActivityRepository(activityTransport, storage, wallTime = { now.plusSeconds(30).toEpochMilli() }, monotonicTime = { 0L })
         val api = Api()
         var controller: QuickTrackingController? = null
         suspend fun idle() { withTimeout(10_000) { while (controller!!.state.value.busy) delay(20) } }
@@ -82,6 +83,8 @@ class QuickFailureRecoveryTest {
             val failed = controller!!.failures.value.single()
             assertEquals("failed", failed.status)
             assertEquals("Track work", failed.command)
+            assertEquals(now.toString(), failed.occurredAt)
+            assertEquals(failed.occurredAt, failed.request!!["reference_at"]!!.jsonPrimitive.content)
             assertFalse(failed.diagnostics.toString().contains("private transport detail"))
             withContext(Dispatchers.Main) {
                 controller!!.close()

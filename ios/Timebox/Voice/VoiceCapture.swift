@@ -243,7 +243,7 @@ final class VoiceCapture {
                 reconcile(&local, operation: key)
             } else if local.report["status"] == "uncertain", tracking.ready, tracking.issue == nil {
                 local.mark("failed", reason: "The attempt stopped before recording.", stage: "recording",
-                           retryable: !local.report["command"].isNull)
+                           retryable: local.request != nil && !local.report["command"].isNull)
             }
             do {
                 if attempts[id]?.revision != local.revision { try save(local) }
@@ -345,6 +345,7 @@ final class VoiceCapture {
         guard planner.account.canCapture, !busy else { return }
         observeClosure()
         let run = generation
+        let captured = ContinuousClock.now
         let allowedAtSend = planner.account.reviewPreferences.allowAmbientTracking
         activeID = initial.id
         status = nil
@@ -364,7 +365,7 @@ final class VoiceCapture {
                     if confirming.retry, try await verifiedRetry(initial.id) == nil { return }
                     try await apply(initial, review: confirming)
                 } else {
-                    try await interpret(initial, retry: retry, spoken: spoken, allowedAtSend: allowedAtSend)
+                    try await interpret(initial, captured: captured, retry: retry, spoken: spoken, allowedAtSend: allowedAtSend)
                 }
             } catch is CancellationError {
                 return
@@ -375,7 +376,7 @@ final class VoiceCapture {
                 if let id = record.requestIDs.first(where: tracking.hasOperation) { reconcile(&record, operation: id) }
                 else {
                     record.mark("failed", reason: reason, stage: record.report["stage"].string ?? "interpretation",
-                                retryable: true, history: true)
+                                retryable: record.request != nil, history: true)
                 }
                 preview = nil
                 try? save(record)
@@ -404,12 +405,18 @@ final class VoiceCapture {
         return local
     }
 
-    private func interpret(_ initial: QuickAttempt, retry: Bool, spoken: Bool, allowedAtSend: Bool) async throws {
+    private func interpret(_ initial: QuickAttempt, captured: ContinuousClock.Instant, retry: Bool, spoken: Bool, allowedAtSend: Bool) async throws {
         var local = initial
-        if !tracking.ready || retry { await tracking.refresh() }
+        if !tracking.hasServerTime || !tracking.ready || retry { await tracking.refresh() }
         try Task.checkCancellation()
+        guard let reference = tracking.serverTime(at: captured) else {
+            throw TrackingError("Connect to sync the time, then send the command again.")
+        }
         guard tracking.ready else { throw TrackingError("Sync Activity Tracking before using Quick Tracking.") }
-        if retry {
+        if !retry {
+            // Map capture time through the server clock, excluding any wait for initial sync.
+            local.report["occurred_at"] = TrackingTime.stamp(reference)
+        } else {
             guard let verified = try await verifiedRetry(local.id) else { return }
             local = verified
             if let result = local.result, result["timezone"].string != tracking.timeZone.identifier ||

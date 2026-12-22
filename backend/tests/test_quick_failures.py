@@ -79,6 +79,16 @@ def test_diagnostics_expire_without_deleting_history_and_duplicate_upload_cannot
         assert db.scalar(select(func.count()).select_from(QuickTrackingDiagnostic)) == 0
 
 
+def test_fresh_command_ahead_of_server_explains_clock_error(client):
+    body = {"request_id": str(uuid4()), "message": "Start reading", "source": "assistant",
+            "reference_at": (dt.datetime.now(dt.UTC) + dt.timedelta(seconds=10)).isoformat()}
+    response = client.post("/assistant/quick-tracking", json=body)
+    assert response.status_code == 409
+    detail = response.json()["detail"]
+    assert "ahead of the server" in detail
+    assert "retry" not in detail and "Day" not in detail
+
+
 def test_retry_preserves_original_reference_and_rejects_expired_command(client, monkeypatch):
     original = dt.datetime.now(dt.UTC) - dt.timedelta(minutes=3)
     observed = []

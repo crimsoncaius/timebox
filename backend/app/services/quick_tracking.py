@@ -136,8 +136,10 @@ async def interpret(body: QuickRequest):
 async def _interpret(body: QuickRequest):
     received = dt.datetime.now(dt.UTC)
     reference = body.reference_at or received
-    if not received - dt.timedelta(seconds=retry_window_seconds()) <= reference <= received + dt.timedelta(seconds=5):
-        raise HTTPException(409, "This command is too old to retry. Correct the activity in Day.")
+    if reference > received + dt.timedelta(seconds=5):
+        raise HTTPException(409, "The command time is ahead of the server. Check your device’s time and send a new command.")
+    if reference < received - dt.timedelta(seconds=retry_window_seconds()):
+        raise HTTPException(409, "This command has expired. Check Day before entering the activity again.")
     request = body.model_dump(mode="json")
     with assistant_session(get_engine()) as db:
         existing = db.scalar(select(AssistantAttempt).where(AssistantAttempt.run_id == str(body.request_id)))
