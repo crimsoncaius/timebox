@@ -49,6 +49,10 @@ Before running a benchmark, check the [catalog](benchmarks/README.md) for paid p
 2. Leave changes on their branch. Report the review URL or device serial, checks run and any gaps. Create a PR, including a draft, only on explicit request. Wait for explicit instructions to merge into `master`. An implementation or merge request alone never authorizes creating a PR.
 3. When the user finishes reviewing or the requested merge succeeds, [stop review emulators and simulators and confirm shutdown](docs/agents/t3-devices.md#lifecycle) before removing the worktree. Only stop devices this chat opened. For a helper reservation, follow the helper's release instructions.
 
+## Production configuration reminders
+
+When handling a merge or push, check the full set of incoming changes for new API keys or external services. If any are introduced, remind the user in the handoff to configure them in production. Name the affected service, the environment variable names and any provider setup needed. Never include secret values. If production setup is already verified, report what was confirmed and any remaining steps.
+
 ## Keeping the map current
 
 When adding, removing or materially changing a capability, update [FEATURES.md](FEATURES.md) in the same change. Keep platform limits, implementation links and verification steps accurate. Update linked recipes when a workflow changes.
