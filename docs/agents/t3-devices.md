@@ -2,20 +2,22 @@
 
 Use T3's Device panel for interactive Android work. For instrumentation tests,
 use the [isolated emulator helper](android-emulators.md). Its disposable devices
-are separate from the Pixel 9 emulators used for review.
+are separate from the emulators used for review.
 
 ## Emulators
 
-Check `device_list` on the target host. Choose the Pixel 9 with the highest
-installed API level. Compare the number after `API_` in the name. For example,
-`Pixel_9_API_37_2` is a second API 37 device.
+Check `device_list` on the target host. Use one interactive emulator per chat.
+Reuse this chat's suitable device under `open` or choose an unbooted emulator.
+Leave other chats' booted or reserved devices alone. Physical devices require
+explicit user assignment.
 
-- Reuse this chat's matching device under `open`, otherwise choose an unbooted
-  device at that API level. Use one interactive emulator per chat.
-- Leave booted devices outside this chat's `open` list alone. On macOS wait in the queue
-  below when all matching devices are busy. Ask before changing API, model or
-  physical device if no matching device exists.
-- Reinstalling can preserve app data. Check the signed-in account before testing.
+- On Windows, use [any available emulator](#windows-device-panel).
+- On macOS, choose the Pixel 9 with the highest installed API level. Compare
+  the number after `API_` in the name. For example, `Pixel_9_API_37_2` is a
+  second API 37 device. Wait in the queue below if all matching devices are
+  busy. Ask before changing API or model if no matching device exists.
+
+Reinstalling can preserve app data. Check the signed-in account before testing.
 
 ## Steps
 
@@ -55,8 +57,8 @@ only at the user's explicit request.
 ## Windows Device panel
 
 For a Windows review, use the linked Windows T3 environment's Device panel.
-Run `device_list` there and use an available user-assigned emulator such as
-`Pixel_9a`. Confirm the assignment before substituting a different model.
+Run `device_list` there and choose any available emulator, including `Pixel_9a`.
+No user assignment or confirmation is needed for the model or API level.
 Follow the same [steps](#steps) and [shutdown checks](#lifecycle) in that
 environment. Identify devices by host, AVD and serial since serials can
 repeat across machines. Verify the build matches the work under review and

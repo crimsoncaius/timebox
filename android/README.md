@@ -126,7 +126,8 @@ Use Timebox Review for the Google browser handoff and callback.
 ## Google sign-in review (#353)
 
 To test Google login against a disposable local planner, use
-**Timebox Review** (`com.timebox.android.issue353`) on an assigned Android emulator.
+**Timebox Review** (`com.timebox.android.issue353`) on an emulator selected through the
+[T3 device workflow](../docs/agents/t3-devices.md#emulators).
 It installs beside the ordinary app. It cannot connect to a production planner.
 
 1. Start the [disposable planner](../scripts/auth-proof/README.md#integrated-planner-review-346349-352)
