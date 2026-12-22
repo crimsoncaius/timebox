@@ -25,6 +25,7 @@ from app.core.config import get_settings
 from app.services import (
     assistant_change_tools,
     assistant_changes,
+    assistant_day_options,
     assistant_detail_reads,
     assistant_domain_tools,
     assistant_proposal_policy,
@@ -399,7 +400,11 @@ Timebox checks all effects at the end and either saves with Undo or presents a r
 second approval or claim success before a receipt. If the action fails, explain what needs resolving."""
     question_schema = assistant_questions.Question
     if context and context.get("questions_v1"):
-        if context.get("day_ranges") and specialist and specialist.page == "day":
+        if context.get("day_option_actions") and specialist and specialist.page == "day":
+            question_schema = assistant_day_options.DayActionQuestion
+            prompt += assistant_questions.RANGE_PROMPT
+            prompt += assistant_day_options.OPTION_ACTIONS_PROMPT
+        elif context.get("day_ranges") and specialist and specialist.page == "day":
             question_schema = assistant_questions.DayQuestion
             prompt += assistant_questions.RANGE_PROMPT
         tools["ask_user"] = assistant_questions.ask_user.model_copy(update={"args_schema": question_schema})
@@ -487,12 +492,30 @@ second approval or claim success before a receipt. If the action fails, explain 
         if len(calls) == 1 and calls[0]["name"] == "ask_user" and "ask_user" in allowed:
             try:
                 question = question_schema.model_validate(calls[0]["args"])
-            except ValueError:
-                results = [await read_error(calls[0], "Invalid question. Use distinct options and a valid recommendation.")]
+                if isinstance(question, assistant_day_options.DayActionQuestion):
+                    bound = await asyncio.to_thread(
+                        assistant_day_options.validate_and_bind,
+                        question,
+                        context["sent_at"],
+                        tracking["context"] if tracking else None,
+                    )
+                    payload = bound.public_payload
+                    bindings = bound.private_bindings
+                else:
+                    payload = question.model_dump(mode="json")
+                    if not payload.get("draft"):
+                        payload.pop("draft", None)
+                    bindings = None
+            except ValueError as error:
+                message = (
+                    f"Invalid question: {error}"
+                    if context and context.get("day_option_actions")
+                    else "Invalid question. Use distinct options and a valid recommendation."
+                )
+                results = [await read_error(calls[0], message)]
             else:
-                payload = question.model_dump(mode="json")
-                if not payload.get("draft"):
-                    payload.pop("draft", None)
+                if bindings is not None and context is not None:
+                    context["day_option_bindings"] = bindings
                 await adispatch_custom_event("ask_user", payload)
                 return {"waiting": True}
         elif any(call["name"] == "ask_user" for call in calls) or assistant_proposal_policy.rejected(calls, allowed):

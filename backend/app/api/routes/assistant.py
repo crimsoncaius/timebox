@@ -23,6 +23,7 @@ from app.services import (
     assistant_changes,
     assistant_commands,
     assistant_day,
+    assistant_day_options,
     assistant_domain_proposals,
     assistant_reviews,
     assistant_storage,
@@ -324,6 +325,13 @@ async def send(conversation_id: str, body: MessageRequest, request: Request = No
                 destination = reply["page"]
             # A reply can retain the original Day permission, never grant it retroactively.
             eligible = reply and reply.pop("day_scheduling", False) and destination == "day"
+            day_option_bindings = reply.pop("day_option_bindings", None) if reply else None
+            bound_reads = reply.pop("seen_reads", {}) if reply else {}
+            bound_action = (
+                assistant_day_options.find_matching_bound_action(day_option_bindings, body.message, body.selected_range)
+                if day_client and destination == "day" and not body.cancels_question
+                else None
+            )
             mode = "review_later" if continue_schedule and eligible else body.tracking_mode
             await write(assistant_reviews.configure, run_id, mode)
         except asyncio.CancelledError:
@@ -333,7 +341,7 @@ async def send(conversation_id: str, body: MessageRequest, request: Request = No
         if navigation_only:
             destination = None
         can_route = ambient and not quick and providers.decisions_ready()
-        if not (body.cancels_question or navigation_only or can_route or providers.chat_ready()):
+        if not (body.cancels_question or navigation_only or bound_action or can_route or providers.chat_ready()):
             message = assistant_ambient.MissingChatProvider.public_message
             await write(assistant_storage.capture, run_id, "", {}, None, "interrupted", message)
             raise HTTPException(503, message)
@@ -392,6 +400,7 @@ async def send(conversation_id: str, body: MessageRequest, request: Request = No
                     read_context[assistant_changes.CAPABILITY] = assistant_changes.CAPABILITY in capabilities
                     read_context["day_actions"] = day_client
                     read_context["day_ranges"] = day_client and "day_ranges_v1" in body.capabilities
+                    read_context["day_option_actions"] = day_client and "day_option_actions_v1" in body.capabilities
                     task_read_context.set(read_context)
                     try:
                         async with asyncio.timeout(TASK_READ_TIMEOUT):
@@ -496,6 +505,100 @@ async def send(conversation_id: str, body: MessageRequest, request: Request = No
                     captured_inputs = {"task_refresh_v1": task_refresh, "task_outcomes_v1": outcomes,
                         "historical_snapshot_ids": list(conversation.snapshots),
                         "messages": [m.model_dump(mode="json") for m in [*context, HumanMessage(body.message)]], "read_errors": []}
+                    if bound_action:
+                        tracking_ctx = tracking["context"] if tracking else None
+                        stale_error = await asyncio.to_thread(
+                            assistant_day_options.bound_action_validation_error, bound_action, sent_at, tracking_ctx
+                        )
+                        if stale_error is None:
+                            span.set_attribute("assistant.day_option_direct", bound_action["kind"])
+                            captured_inputs["routing"] = {
+                                "page": "day", "origin_page": screen["page"], "run_id": run_id, "direct_option": True,
+                            }
+                            active_id = await write(assistant_storage.select_owner, conversation_id, run_id,
+                                                    conversations.worker_id, "day", captured_inputs)
+                            read_context["conversation_id"] = active_id
+                            span.set_attribute("assistant.destination", "day")
+                            day_actions = day_client and review_later
+                            try:
+                                if bound_action["kind"] == "keep_unchanged":
+                                    output = "Kept your schedule unchanged."
+                                    queue.put_nowait(("text_delta", {"text": output}))
+                                    await write(assistant_storage.capture, run_id, output, bound_reads, [], "completed", terminal=True)
+                                elif bound_action["kind"] == "plan":
+                                    proposal_payload = await write(
+                                        assistant_changes.propose_command, bound_action["command"], active_id, run_id
+                                    )
+                                    result = None
+                                    if day_actions:
+                                        result = await write(
+                                            assistant_day.finish, run_id, bound_reads, None, protocol, cursor,
+                                            body.selected_range, seen_screen_tasks=reply["screen"].get("tasks", []),
+                                            terminal=True,
+                                        )
+                                    if result:
+                                        output = result["message"]
+                                        queue.put_nowait(("tracking_result", result))
+                                    else:
+                                        if day_actions:
+                                            await write(assistant_reviews.configure, run_id, "confirm")
+                                            queue.put_nowait(("confirmation_required", {}))
+                                        queue.put_nowait((assistant_changes.EVENT, proposal_payload))
+                                        output = "Review the changes before saving."
+                                        queue.put_nowait(("text_delta", {"text": output}))
+                                        await write(assistant_storage.capture, run_id, output, bound_reads, [], "completed", terminal=True)
+                                elif bound_action["kind"] == "tracking":
+                                    proposal = validate_proposal(await asyncio.to_thread(
+                                        assistant_day_options.build_tracking_proposal, bound_action, sent_at, tracking_ctx,
+                                    ))
+                                    live_day = (
+                                        day_actions
+                                        and proposal["action"] in ("track", "stop")
+                                        and not proposal.get("task")
+                                        and not proposal.get("planned_block")
+                                        and len(proposal["task_types"]) <= 1
+                                    )
+                                    if live_day:
+                                        await write(assistant_storage.capture, run_id, "", bound_reads, [], "completed",
+                                                    proposal=proposal, terminal=True)
+                                        result = await write(assistant_reviews.execute_run, run_id, terminal=True,
+                                                             expected_cursor=cursor, day=True, protocol=protocol)
+                                        queue.put_nowait(("tracking_result", result))
+                                    else:
+                                        result = None
+                                        if day_actions:
+                                            await write(assistant_storage.capture, run_id, "", bound_reads, [], "running",
+                                                        proposal=proposal)
+                                            result = await write(assistant_day.finish, run_id, bound_reads, proposal,
+                                                                 protocol, cursor, terminal=True)
+                                        if result:
+                                            output = result["message"]
+                                            queue.put_nowait(("tracking_result", result))
+                                        else:
+                                            if day_actions:
+                                                await write(assistant_reviews.configure, run_id, "confirm")
+                                                queue.put_nowait(("confirmation_required", {}))
+                                            queue.put_nowait(("tracking_proposal", proposal))
+                                            output = "Review the changes before saving."
+                                            queue.put_nowait(("text_delta", {"text": output}))
+                                            await write(assistant_storage.capture, run_id, output, bound_reads, [],
+                                                        "completed", proposal=proposal, terminal=True)
+                            except ValueError as error:
+                                span.set_attribute("assistant.day_option_conflict", str(error))
+                                output = "That option is no longer available because the schedule changed. Please try again."
+                                await write(assistant_storage.capture, run_id, output, bound_reads, [], "completed", terminal=True)
+                                queue.put_nowait(("text_delta", {"text": output}))
+                            outcome = "completed"
+                            span.set_status(trace.Status(trace.StatusCode.OK))
+                            queue.put_nowait(("completed", completion))
+                            return
+                        span.set_attribute("assistant.day_option_fallback", "stale")
+                        stale_note = SystemMessage(
+                            "The previously offered option is no longer valid against live records "
+                            f"({stale_error}). Re-read Day before proposing or offering new slots."
+                        )
+                        context.append(stale_note)
+                        handoff_context.append(stale_note)
                     if not ambient:
                         await write(assistant_storage.capture_inputs, run_id, captured_inputs)
                     async for kind, data in response_events(body, conversation_id, context, conversation,
@@ -533,6 +636,8 @@ async def send(conversation_id: str, body: MessageRequest, request: Request = No
                             continue
                         if kind == "text_delta" and data.get("ask_user"):
                             captured_inputs["ask_user"] = data["ask_user"]
+                            if read_context.get("day_option_bindings"):
+                                captured_inputs["day_option_bindings"] = read_context["day_option_bindings"]
                             captured_inputs["question_origin"] = (
                                 {"request": reply["request"], "screen": reply["screen"], "asked_at": reply["asked_at"]}
                                 if reply else {"request": body.message, "screen": screen, "asked_at": sent_at.isoformat()}

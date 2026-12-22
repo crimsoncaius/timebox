@@ -212,6 +212,9 @@ def begin(key, run_id, question, model, owner=None, capabilities=None, *, screen
                 inputs = previous.context_inputs
                 reply = {**inputs["question_origin"], "question": inputs["ask_user"],
                          "page": inputs.get("routing", {}).get("page")}
+                if inputs.get("day_option_bindings"):
+                    reply["day_option_bindings"] = inputs["day_option_bindings"]
+                    reply["seen_reads"] = previous.snapshots or {}
             if capabilities:
                 row.capabilities = list(dict.fromkeys([*row.capabilities, *capabilities]))
             db.add(AssistantAttempt(conversation_id=key, run_id=run_id, question=question, model=model, **lease))

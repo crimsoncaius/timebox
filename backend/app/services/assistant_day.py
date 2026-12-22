@@ -295,7 +295,7 @@ def apply_recording(db, proposal, cursor, now, seen_blocks):
     return {"recording": op.operation_id}, "Updated recorded time." if block else "Recorded activity.", targets
 
 
-def finish(run_id, reads, proposal, protocol, cursor, selected_range=None):
+def finish(run_id, reads, proposal, protocol, cursor, selected_range=None, *, seen_screen_tasks=None):
     """Publish neither a review nor a success claim until the entire action has been checked."""
     try:
         with assistant_changes.transaction() as db:
@@ -320,7 +320,9 @@ def finish(run_id, reads, proposal, protocol, cursor, selected_range=None):
             require(sum(item is not None for item in (plan, task, proposal)) == 1)
             seen_blocks = {b["id"]: b for read in reads.values() for b in read.get("blocks", [])}
             seen_tasks = {
-                int(t["id"]): t["label"] for t in turn.screen.get("tasks", []) if str(t["id"]).isdigit()
+                int(t["id"]): t["label"]
+                for t in [*turn.screen.get("tasks", []), *(seen_screen_tasks or [])]
+                if str(t["id"]).isdigit()
             }
             for read in reads.values():
                 if read.get("kind") == "tasks":

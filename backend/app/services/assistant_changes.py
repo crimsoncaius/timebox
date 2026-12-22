@@ -110,8 +110,7 @@ def source(db, run_id):
     return db.scalar(select(AssistantAttempt).where(AssistantAttempt.run_id == run_id))
 
 
-def propose(intent, conversation_id, run_id, anchor, zone, *, review_type=False):
-    command = canonical(intent, anchor, zone)
+def propose_command(command, conversation_id, run_id, *, review_type=False):
     now = utc_now()
     with transaction() as db:
         attempt = source(db, run_id)
@@ -133,6 +132,10 @@ def propose(intent, conversation_id, run_id, anchor, zone, *, review_type=False)
         db.add(AssistantChange(id=proposal_id, run_id=run_id, proposal=payload, command=command,
                                guard=google_calendar.digest(review.guard)))
         return payload
+
+
+def propose(intent, conversation_id, run_id, anchor, zone, *, review_type=False):
+    return propose_command(canonical(intent, anchor, zone), conversation_id, run_id, review_type=review_type)
 
 
 def validate_event(value, conversation_id, run_id):
