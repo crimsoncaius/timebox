@@ -4,6 +4,7 @@ import com.timebox.android.data.Day
 import com.timebox.android.data.Lane
 import com.timebox.android.data.TimeBlock
 import java.time.LocalDate
+import kotlinx.serialization.json.*
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -14,6 +15,21 @@ class AssistantRangeTest {
         TimeBlock(start, lane, 1, "Reading", null, null, null, null, startMinute = start, endMinute = end)
     private val day = Day(date, listOf(block(630, 645), block(600, 630), block(540, 600, Lane.Actual)),
         timezone = "Asia/Singapore", today = date, serverNowMinute = null, capturedAtElapsedMillis = 0L)
+
+    @Test fun `question parses direct actions with or without a time range draft`() {
+        val wireDraft = Json.parseToJsonElement(
+            """{"name":"Gym","date":"2026-12-20","start_minute":540,"end_minute":600}""")
+        for (kind in listOf("single", "time_range")) for (flag in listOf(true, false, null)) {
+            val question = AssistantQuestion.parse(buildJsonObject {
+                put("kind", kind)
+                putJsonArray("options") { if (kind == "single") add("Gym") }
+                if (kind == "time_range") put("draft", wireDraft)
+                flag?.let { put("direct_actions", it) }
+            })
+            assertEquals("$kind, direct_actions=$flag", flag == true, question.directActions)
+            assertEquals(draft.takeIf { kind == "time_range" }, question.draft)
+        }
+    }
 
     @Test fun movingAndResizingRespectDayBoundaries() {
         assertEquals(0, draft.shift(RangePart.Move, -900).start)

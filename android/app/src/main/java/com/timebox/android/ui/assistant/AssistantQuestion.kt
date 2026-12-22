@@ -22,6 +22,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -36,7 +37,7 @@ import java.time.LocalTime
 import kotlinx.serialization.json.*
 
 data class AssistantQuestion(val kind: String, val options: List<String>, val recommended: String?,
-                             val draft: AssistantRange? = null) {
+                             val draft: AssistantRange? = null, val directActions: Boolean = false) {
     companion object {
         fun parse(data: JsonObject) = AssistantQuestion(
             data.getValue("kind").jsonPrimitive.content,
@@ -44,9 +45,13 @@ data class AssistantQuestion(val kind: String, val options: List<String>, val re
             data["recommended"]?.jsonPrimitive?.contentOrNull,
             if (data["kind"]?.jsonPrimitive?.content == "time_range")
                 (data["draft"] as? JsonObject)?.let(AssistantRange::parse) else null,
+            directActions = data["direct_actions"]?.jsonPrimitive?.booleanOrNull == true,
         )
     }
 }
+
+private val AssistantQuestion.optionClickLabel: String
+    get() = if (directActions) "Apply option" else "Send answer"
 
 internal val AssistantQuestion.inlineOptions: List<String>
     get() = if (kind == "duration" && options.isEmpty()) listOf("15 min", "30 min", "1 hour") else options
@@ -71,8 +76,14 @@ private fun InlineAnswers(question: AssistantQuestion, send: (String) -> Unit) {
             options.chunked(columns).forEach { group ->
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     group.forEach { option ->
-                        Surface(onClick = { send(option) }, modifier = Modifier.weight(1f).semantics { role = Role.Button },
-                            color = colors.accentTint, contentColor = colors.accent, shape = RoundedCornerShape(14.dp)) {
+                        Surface(
+                            onClick = { send(option) },
+                            modifier = Modifier.weight(1f).semantics {
+                                role = Role.Button
+                                onClick(label = question.optionClickLabel, action = null)
+                            },
+                            color = colors.accentTint, contentColor = colors.accent, shape = RoundedCornerShape(14.dp),
+                        ) {
                             Row(Modifier.heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.Center) {
@@ -130,7 +141,7 @@ internal fun QuestionControls(question: AssistantQuestion, inline: Boolean = fal
                         Modifier.toggleable(chosen, role = Role.Checkbox) {
                             selected = if (chosen) selected - option else selected + option
                         }
-                    } else Modifier.clickable(role = Role.Button, onClickLabel = "Send answer") { send(option) }
+                    } else Modifier.clickable(role = Role.Button, onClickLabel = question.optionClickLabel) { send(option) }
                     Row(
                         Modifier.fillMaxWidth().background(if (chosen) colors.accentTint else colors.raised)
                             .then(action).heightIn(min = 54.dp).padding(horizontal = 16.dp, vertical = 10.dp),

@@ -5,13 +5,20 @@ import com.timebox.android.VoiceResult
 import com.timebox.android.data.*
 import com.timebox.android.data.remote.*
 import com.timebox.android.quicktracking.explicitAssistantRequest
+import com.timebox.android.ui.day.ArrivalTarget
 import com.timebox.android.ui.day.TrackingHandoff
+import com.timebox.android.ui.day.arrivalTargets
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.test.*
 import kotlinx.serialization.json.*
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.*
 import org.junit.Test
+import okio.Buffer
 import okio.buffer
 import okio.source
 import java.net.InetAddress
@@ -284,6 +291,77 @@ class AssistantControllerTest {
         assertTrue(saved.copy(exchanges = listOf(undone)).dayChangedSince(saved))
         assertEquals("Day change undone.", undone.trackingFeedback())
         assertTrue(undone.savedPlanIds().isEmpty())
+    }
+
+    @Test fun `Day option applies through a linked reply and completes with a receipt alone`() = runBlocking {
+        val id = "00000000-0000-0000-0000-000000000001"
+        val messages = CopyOnWriteArrayList<JsonObject>()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val path = request.url.encodedPath
+            val response = when {
+                path == "/assistant/conversations" ->
+                    """{"conversation_id":"$id","capabilities":["ambient_v1"]}"""
+                path == "/assistant/conversations/$id" ->
+                    """{"conversation_id":"$id","capabilities":["ambient_v1"],"attempts":[]}"""
+                path.endsWith("/ack") -> ""
+                path == "/assistant/conversations/$id/messages" -> {
+                    val body = Buffer().also { checkNotNull(request.body).writeTo(it) }.readUtf8()
+                    val message = Json.parseToJsonElement(body).jsonObject
+                    messages += message
+                    val run = message.getValue("run_id").jsonPrimitive.content
+                    fun event(kind: String, sequence: Int, fields: String = "") =
+                        "event: $kind\ndata: {\"run_id\":\"$run\",\"sequence\":$sequence$fields}\n\n"
+                    val output = when (message.getValue("message").jsonPrimitive.content) {
+                        "Move my workout" -> event("text_delta", 2,
+                            ""","text":"Which workout?","ask_user":{"kind":"single","options":["Run","Gym"],"direct_actions":true}""")
+                        "Gym" -> event("tracking_result", 2,
+                            ""","action":"day","status":"recorded","message":"Moved Gym.","undo_available":true,"block_targets":[""" +
+                                """{"id":23,"lane":"planned","date":"2026-12-12","start_minute":540,"end_minute":600,"name":"Gym"}]""")
+                        else -> event("text_delta", 2, ",\"text\":\"Settings answer.\"")
+                    }
+                    event("started", 1) + output + event("completed", 3)
+                }
+                else -> null
+            }
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                .code(if (response == null) 404 else 200).message("Fixture response")
+                .body(response.orEmpty().toResponseBody()).build()
+        }.build()
+        val api = HttpAssistantTransport(AppSettings("https://assistant.test/", "", null, "account"), accountClient = client)
+        val controller = AssistantController(this, ambient = true) { api }
+        val date = LocalDate.of(2026, 12, 12)
+        val day = AssistantScreenContext(AssistantPage.day, date.toString())
+        suspend fun send(message: String, screen: AssistantScreenContext): AssistantState {
+            val run = checkNotNull(controller.send(message, screen = screen, reviewLater = true))
+            return withTimeout(5_000) { controller.state.first { !it.busy && it.exchanges.lastOrNull()?.runId == run } }
+        }
+
+        val asked = send("Move my workout", day)
+        val pending = checkNotNull(asked.pendingQuestion)
+        val question = checkNotNull(pending.askUser)
+        assertTrue(question.directActions)
+        val saved = send(question.options.last(), day)
+        val reply = saved.exchanges.last()
+        assertEquals("Complete", reply.status)
+        assertEquals("", reply.answer)
+        assertFalse(reply.hasProposal)
+        assertEquals("Moved Gym.", reply.trackingFeedback())
+        assertTrue(saved.dayChangedSince(asked))
+        val receipt = checkNotNull(reply.trackingResult)
+        assertEquals("day", receipt.getValue("action").jsonPrimitive.content)
+        assertTrue(receipt.getValue("undo_available").jsonPrimitive.boolean)
+        assertEquals(listOf(ArrivalTarget(23, Lane.Planned, date, 540, 600, "Gym")), receipt.arrivalTargets())
+
+        assertEquals("Complete", send("Explain this setting", AssistantScreenContext(AssistantPage.settings)).exchanges.last().status)
+        assertEquals(3, messages.size)
+        val (initial, selection, settings) = messages
+        val dayCapabilities = listOf("day_actions_v1", "day_ranges_v1", "day_option_actions_v1").map(::JsonPrimitive)
+        assertTrue(initial.getValue("capabilities").jsonArray.containsAll(dayCapabilities))
+        assertTrue(selection.getValue("capabilities").jsonArray.containsAll(dayCapabilities))
+        assertFalse(JsonPrimitive("day_option_actions_v1") in settings.getValue("capabilities").jsonArray)
+        assertEquals(pending.runId, selection.getValue("reply_to").jsonPrimitive.content)
+        assertTrue(selection.getValue("continue_day_scheduling").jsonPrimitive.boolean)
     }
 
     @Test fun `review later is per command and a lost completion preserves its saved receipt`() = runTest {

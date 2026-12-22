@@ -36,6 +36,9 @@ private final class AssistantFixture: AuthenticatedAccountFixture, @unchecked Se
             send(200, bytes, type: "text/event-stream")
         }
         let ask: JSON = ["kind": "single", "options": ["Tea", "Coffee"]]
+        let dayResult: JSON = ["action": "day", "status": "recorded", "undo_available": true, "planned_block_ids": [8],
+            "block_targets": [["id": 8, "lane": "planned", "name": "Lunch", "date": "2026-12-21",
+                               "start_minute": 720, "end_minute": 750]]]
         let route = url.path
         switch route {
         case "/days/2026-12-21":
@@ -44,9 +47,7 @@ private final class AssistantFixture: AuthenticatedAccountFixture, @unchecked Se
             let run = url.lastPathComponent
             guard let state = Self.dayRuns.withLock({ $0[run] }) else { return respond([:], 404) }
             if state == "undone" { return respond(["action": "day", "status": "undone"]) }
-            respond(["action": "day", "status": "recorded", "undo_available": true,
-                     "block_targets": [["id": 8, "lane": "planned", "name": "Lunch", "date": "2026-12-21",
-                                        "start_minute": 720, "end_minute": 750]]])
+            respond(dayResult)
         case let path where path.hasPrefix("/assistant/runs/") && path.hasSuffix("/undo"):
             let run = url.deletingLastPathComponent().lastPathComponent
             if Self.dayRuns.withLock({ $0[run] }) == "stale" {
@@ -170,8 +171,34 @@ private final class AssistantFixture: AuthenticatedAccountFixture, @unchecked Se
                 stream([("started", [:]), ("domain_proposal", proposal), ("completed", [:])])
             case "Check settings":
                 stream([("started", [:]), ("text_delta", ["text": body["tracking_mode"]]), ("completed", [:])])
+            case "Check capabilities":
+                let reported = body["capabilities"].array.compactMap(\.string).joined(separator: ",")
+                stream([("started", [:]), ("text_delta", ["text": .string(reported)]), ("completed", [:])])
             case "Schedule my break":
                 stream([("started", [:]), ("text_delta", ["text": "Tea or coffee?", "ask_user": ask]), ("completed", [:])])
+            case "Offer lunch times", "Offer lunch times with lost reply":
+                guard let run = body["run_id"].string, body["screen"]["page"] == "day",
+                      body["tracking_mode"] == "review_later",
+                      body["capabilities"].array.contains("day_option_actions_v1") else {
+                    return respond(["detail": "Direct options require a Day request"], 422)
+                }
+                Self.dayRuns.withLock { $0[run] = body["message"] == "Offer lunch times" ? "direct" : "direct-lost" }
+                let question: JSON = ["kind": "single", "options": ["Move lunch to noon", "Keep lunch unchanged"],
+                                      "direct_actions": true]
+                stream([("started", [:]), ("text_delta", ["text": "Which option?", "ask_user": question]), ("completed", [:])])
+            case "Move lunch to noon":
+                guard path == "/assistant/conversations/\(ambientID)/messages", body["screen"]["page"] == "day",
+                      body["tracking_mode"] == "confirm", body["continue_day_scheduling"] == true,
+                      body.object["selected_range"] == nil, body["capabilities"].array.contains("day_option_actions_v1"),
+                      let question = body["reply_to"].string, let run = body["run_id"].string,
+                      let mode = Self.dayRuns.withLock({ $0[question] }), mode == "direct" || mode == "direct-lost" else {
+                    return respond(["detail": "Unexpected direct option reply"], 422)
+                }
+                if mode == "direct-lost" {
+                    Self.dayRuns.withLock { $0[run] = mode }
+                    return send(200, Data(), type: "text/event-stream")
+                }
+                stream([("started", [:]), ("tracking_result", dayResult), ("completed", [:])])
             case "Choose tea":
                 guard body["reply_to"].string != nil, body["tracking_mode"] == "confirm" else {
                     return respond(["detail": "Question replies require confirmation"], 422)
@@ -347,6 +374,47 @@ struct AssistantSessionTests {
             try await waitForSend(session)
             #expect(session.issue == nil)
             #expect(session.exchanges.last?.answer == (initially && stillAllowed ? "continue" : "confirm"))
+        }
+    }
+
+    @Test(arguments: [Destination.day, .habits, .conversation])
+    func onlyDayTurnsSendDirectOptionCapability(_ destination: Destination) async throws {
+        try await run { session in
+            session.updateScreen(destination, date: .now, extras: [:])
+            session.send("Check capabilities")
+            try await waitForSend(session)
+            try #require(session.issue == nil && session.exchanges.last?.status == "completed")
+            let capabilities = try #require(session.exchanges.last?.answer).split(separator: ",")
+            #expect(capabilities.contains("day_option_actions_v1") == (destination == .day))
+            if destination == .day {
+                #expect(capabilities.contains("day_actions_v1") && capabilities.contains("day_ranges_v1"))
+            }
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func directDayChoiceShowsSavedResultAndCollapses(lostReply: Bool) async throws {
+        try await run { session in
+            session.planner.account.reviewPreferences.ambientReviewLater = true
+            session.updateScreen(.day, date: try #require(session.day.axis.calendarDate("2026-12-21")), extras: [:])
+            session.send(lostReply ? "Offer lunch times with lost reply" : "Offer lunch times")
+            try await waitForSend(session)
+            let question = try #require(session.exchanges.last)
+            try #require(question.ask["kind"] == "single" && question.ask["direct_actions"] == true)
+            try #require(session.expanded && session.day.range == nil && session.day.result == nil)
+            let option = try #require(question.ask["options"].array.first?.string)
+            session.send(option)
+            try await waitForSend(session)
+
+            try #require(session.issue == nil && session.exchanges.count == 2)
+            let saved = try #require(session.exchanges.last)
+            let result = try #require(session.day.result)
+            #expect(saved.status == "completed" && saved.answer.isEmpty)
+            #expect(session.day.runID == saved.id && saved.id != question.id)
+            #expect(saved.result == result && result["status"] == "recorded" && result["action"] == "day")
+            #expect(result["undo_available"] == true && result["planned_block_ids"].array == [8])
+            #expect(session.day.arrivals.map(\.id) == ["plan.8"])
+            #expect(session.day.range == nil && !session.expanded)
         }
     }
 

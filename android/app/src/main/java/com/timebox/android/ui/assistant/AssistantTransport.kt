@@ -340,6 +340,7 @@ class HttpAssistantTransport(
             if (capability == "ambient_v1" && screen?.page == AssistantPage.day) {
                 requested.add(JsonPrimitive("day_actions_v1"))
                 requested.add(JsonPrimitive("day_ranges_v1"))
+                requested.add(JsonPrimitive("day_option_actions_v1"))
             }
             put("capabilities", JsonArray(requested))
             replyTo?.let { put("reply_to", it) }

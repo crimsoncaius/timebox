@@ -328,6 +328,7 @@ private struct AnswerControls: View {
     @Environment(\.timeZone) private var zone
 
     private var kind: String { question["kind"].string ?? "" }
+    private var directActions: Bool { question["direct_actions"] == true }
     /// The next five-minute mark, so a fresh answer is never in the past.
     private var nextFiveMinutes: Int {
         let calendar = ReportingClock(timeZone: zone).calendar
@@ -339,7 +340,7 @@ private struct AnswerControls: View {
         VStack(alignment: .leading) {
             let multi = kind == "multiple" || kind == "rank"
             ForEach(options, id: \.self) { option in
-                Button {
+                let button = Button {
                     if !multi { reply(option) }
                     else if let index = selected.firstIndex(of: option) { selected.remove(at: index) }
                     else { selected.append(option) }
@@ -350,6 +351,8 @@ private struct AnswerControls: View {
                         if question["recommended"].string == option { Text("Recommended").font(.caption) }
                     }
                 }.buttonStyle(.bordered)
+                if multi { button }
+                else { button.accessibilityHint(directActions ? "Applies this option" : "Sends this answer") }
             }
             if multi {
                 Button("Send choices") { reply(selected.joined(separator: kind == "rank" ? " > " : ", ")) }

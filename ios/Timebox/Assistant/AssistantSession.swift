@@ -202,7 +202,8 @@ final class AssistantSession {
         let screen: JSON = retryScreen ?? (inlineHandoff ? ["page": "assistant"] : context)
         let origin = quick == nil ? (waitingContext ?? screen) : ["page": "quick"]
         let useAmbient = origin["page"] != "assistant"
-        let reply = waitingContext == nil || quick != nil ? nil : exchanges.last?.id
+        let question = waitingContext == nil || quick != nil ? nil : exchanges.last
+        let reply = question?.id
         let dayRun = origin["page"] == "day"
         let selection = selected == nil ? nil : day.range
         if let selected {
@@ -212,7 +213,8 @@ final class AssistantSession {
         if dayRun, reply != nil, selected == nil { day.cancel() }
         let preferences = planner.account.reviewPreferences
         let allowedAtSend = useAmbient ? preferences.allowAmbientTracking : preferences.allowInternalTracking
-        let dayReply = dayRun && reply != nil && exchanges.last?.reviewLater == true && text != "Cancel request"
+        let dayReply = dayRun && question?.reviewLater == true && text != "Cancel request"
+        let directDayOption = dayReply && question?.ask["direct_actions"] == true
         let run = quick?["run_id"].string ?? UUID().uuidString.lowercased()
         let token = UUID()
         generation = token
@@ -251,7 +253,7 @@ final class AssistantSession {
                 retrySource = reply == nil && quick == nil && selected == nil ? (run, origin, voice) : nil
                 exchanges.append(AssistantExchange(id: run, conversation: conversation, question: text, reviewLater: auto))
                 var requested = capabilities + [useAmbient ? JSON.string("ambient_v1") : .string("internal_v1")]
-                if dayRun { requested += ["day_actions_v1", "day_ranges_v1"] }
+                if dayRun { requested += ["day_actions_v1", "day_ranges_v1", "day_option_actions_v1"] }
                 var body: JSON = ["message": .string(text), "run_id": .string(run), "capabilities": .array(requested),
                     "tracking_mode": auto && reply == nil ? "review_later" : "confirm", "screen": origin,
                     "input_mode": voice ? "voice" : "text"]
@@ -260,7 +262,7 @@ final class AssistantSession {
                 if dayReply && auto { body["continue_day_scheduling"] = true }
                 if let quick { body = body.merging(.object(quick.object.filter { ["direct_internal", "quick_request_id", "input_mode"].contains($0.key) })) }
                 let receive: @Sendable (String, JSON) async throws -> Void = { [weak self] kind, data in
-                    try await self?.receive(kind, data, run: run, token: token, origin: origin)
+                    try await self?.receive(kind, data, run: run, token: token, origin: origin, directDayOption: directDayOption)
                 }
                 let handled = try await planner.account.phonePlan.turn(body: body, conversation: conversation, onEvent: receive)
                 if !handled {
@@ -305,6 +307,7 @@ final class AssistantSession {
                     if mayHaveSaved, let saved = try? await day.recover(runID: run),
                        generation == token, exchanges.last?.id == run {
                         try? exchanges[exchanges.count - 1].recoverResult(saved)
+                        if directDayOption, saved["action"] == "day", saved["status"] == "recorded" { expanded = false }
                         if saved["status"] == "recorded" || saved["status"] == "undone" {
                             issue = nil
                             return
@@ -321,7 +324,7 @@ final class AssistantSession {
         }
     }
 
-    private func receive(_ kind: String, _ data: JSON, run: String, token: UUID, origin: JSON) throws {
+    private func receive(_ kind: String, _ data: JSON, run: String, token: UUID, origin: JSON, directDayOption: Bool) throws {
         guard generation == token, exchanges.last?.id == run else { throw CancellationError() }
         guard data["run_id"].string == run else { return }
         if kind == "handoff" && !ambient { throw AssistantFailure.invalid }
@@ -336,7 +339,8 @@ final class AssistantSession {
         }
         if origin["page"] == "day" && ambient {
             day.receive(kind: kind, data: data, runID: run)
-            if kind == "tracking_result", day.trackingArrival != nil { expanded = false }
+            if kind == "tracking_result", day.trackingArrival != nil ||
+                (directDayOption && data["action"] == "day" && data["status"] == "recorded") { expanded = false }
         }
         guard kind == "completed", let last = exchanges.last else { return }
         receipts[run] = last.owner
