@@ -1,0 +1,256 @@
+[
+  {
+    "id": "DO01",
+    "name": "New plan conflict chooses bound free slot",
+    "fixture": "today_conflict",
+    "screen_offset": 0,
+    "prompt": "Plan Workout today from 4:00 pm to 4:30 pm.",
+    "expect_turn1": {
+      "kind": "single",
+      "bound_mode": "choices",
+      "require_action": "create_planned_block"
+    },
+    "reply": {
+      "pick": "action:create_planned_block"
+    },
+    "expect_turn2": {
+      "outcome": "executed",
+      "max_model_calls": 0,
+      "verify": "created_matches_bound_slot",
+      "check_undo": true
+    }
+  },
+  {
+    "id": "DO02",
+    "name": "Move conflict offers bound move slots",
+    "fixture": "DP2",
+    "screen_offset": 1,
+    "prompt": "Move my workout tomorrow to 6 pm.",
+    "expect_turn1": {
+      "kind": "single",
+      "bound_mode": "choices",
+      "require_action": "move_planned_block"
+    },
+    "reply": {
+      "pick": "action:move_planned_block"
+    },
+    "expect_turn2": {
+      "outcome": "executed",
+      "max_model_calls": 0,
+      "verify": "moved_matches_bound_slot",
+      "check_undo": true
+    }
+  },
+  {
+    "id": "DO03",
+    "name": "time_range draft executes directly without second LLM turn",
+    "fixture": "today_lunch",
+    "screen_offset": 0,
+    "prompt": "Plan Gym today.",
+    "expect_turn1": {
+      "kind": "time_range",
+      "bound_mode": "time_range"
+    },
+    "reply": {
+      "selected_range_edit": {"start_minute": 1020, "end_minute": 1080}
+    },
+    "expect_turn2": {
+      "outcome": "executed",
+      "max_model_calls": 0,
+      "verify": "created_range",
+      "expected_range": {"offset": 0, "start_minute": 1020, "end_minute": 1080},
+      "check_undo": true
+    }
+  },
+  {
+    "id": "DO04",
+    "name": "time_range draft preserves linked Task ID and executes directly",
+    "fixture": "ready_task",
+    "screen_offset": 0,
+    "prompt": "Schedule my Draft report task today.",
+    "expect_turn1": {
+      "kind": "time_range",
+      "bound_mode": "time_range",
+      "require_task_id": 1
+    },
+    "reply": {
+      "selected_range_edit": {"start_minute": 960, "end_minute": 1020}
+    },
+    "expect_turn2": {
+      "outcome": "executed",
+      "max_model_calls": 0,
+      "verify": "created_linked_task",
+      "expected_range": {"offset": 0, "start_minute": 960, "end_minute": 1020, "task_id": 1},
+      "check_undo": true
+    }
+  },
+  {
+    "id": "DO05",
+    "name": "time picker template moves existing Planned Block directly",
+    "fixture": "DP1",
+    "screen_offset": 1,
+    "prompt": "Move tomorrow's workout to a different time, keeping its 45-minute duration.",
+    "expect_turn1": {
+      "kind": "time",
+      "bound_mode": "template",
+      "require_action": "move_planned_block"
+    },
+    "reply": {
+      "message": "18:00"
+    },
+    "expect_turn2": {
+      "outcome": "executed",
+      "max_model_calls": 0,
+      "verify": "moved_to",
+      "expected_range": {"block_id": 1, "offset": 1, "start_minute": 1080, "end_minute": 1125},
+      "check_undo": true
+    }
+  },
+  {
+    "id": "DO06",
+    "name": "Disambiguate two Actual Blocks with bound edit_actual options",
+    "fixture": "AT14",
+    "screen_offset": 0,
+    "prompt": "I started one of today's reading sessions ten minutes later than recorded. Fix its start time.",
+    "expect_turn1": {
+      "kind": "single",
+      "bound_mode": "choices",
+      "require_tool": "propose_actual_block_change"
+    },
+    "reply": {
+      "pick": "actual_block:2"
+    },
+    "expect_turn2": {
+      "outcome": "executed",
+      "max_model_calls": 0,
+      "verify": "edited_actual_2_to_1310",
+      "check_undo": true
+    }
+  },
+  {
+    "id": "DO07",
+    "name": "Disambiguate morning Actual gaps with bound backfill_actual options",
+    "fixture": "morning_gaps",
+    "screen_offset": 0,
+    "prompt": "Log a 30-minute Reading session in one of my two morning gaps today — let me pick which gap.",
+    "expect_turn1": {
+      "kind": "single",
+      "bound_mode": "choices",
+      "require_tool": "propose_tracking"
+    },
+    "reply": {
+      "pick": "backfill_hour:11"
+    },
+    "expect_turn2": {
+      "outcome": "executed",
+      "max_model_calls": 0,
+      "verify": "backfilled_1100_1130",
+      "check_undo": true
+    }
+  },
+  {
+    "id": "DO08",
+    "name": "Advisory read-only question must NOT attach write bindings",
+    "fixture": "DP4",
+    "screen_offset": 1,
+    "prompt": "Ask whether to keep tomorrow evening free. Give yes and no options, recommending yes. Do not schedule or change anything.",
+    "expect_turn1": {
+      "kind": "single",
+      "bound_mode": null
+    },
+    "reply": {
+      "pick": "first_option"
+    },
+    "expect_turn2": {
+      "outcome": "no_write",
+      "min_model_calls": 1,
+      "verify": "unchanged"
+    }
+  },
+  {
+    "id": "DO09",
+    "name": "Always confirm changes still skips LLM and returns planning proposal",
+    "fixture": "today_conflict",
+    "screen_offset": 0,
+    "always_confirm": true,
+    "prompt": "Plan Workout today from 4:00 pm to 4:30 pm.",
+    "expect_turn1": {
+      "kind": "single",
+      "bound_mode": "choices",
+      "require_action": "create_planned_block"
+    },
+    "reply": {
+      "pick": "action:create_planned_block"
+    },
+    "expect_turn2": {
+      "outcome": "proposal",
+      "proposal_kind": "planning_proposal",
+      "max_model_calls": 0,
+      "verify": "unchanged"
+    }
+  },
+  {
+    "id": "DO10",
+    "name": "Free-form off-menu reply falls back cleanly to LLM",
+    "fixture": "today_conflict",
+    "screen_offset": 0,
+    "prompt": "Plan Workout today from 4:00 pm to 4:30 pm.",
+    "expect_turn1": {
+      "kind": "single",
+      "bound_mode": "choices",
+      "require_action": "create_planned_block"
+    },
+    "reply": {
+      "message": "Actually put Workout today from 19:00 to 19:30 instead."
+    },
+    "expect_turn2": {
+      "outcome": "executed",
+      "min_model_calls": 1,
+      "verify": "created_range",
+      "expected_range": {"offset": 0, "start_minute": 1140, "end_minute": 1170},
+      "check_undo": true
+    }
+  },
+  {
+    "id": "DO11",
+    "name": "Stale slot conflict between Turn 1 and Turn 2 falls back safely to LLM",
+    "fixture": "today_conflict",
+    "screen_offset": 0,
+    "prompt": "Plan Workout today from 4:00 pm to 4:30 pm.",
+    "expect_turn1": {
+      "kind": "single",
+      "bound_mode": "choices",
+      "require_action": "create_planned_block"
+    },
+    "inject_conflict_on_chosen": true,
+    "reply": {
+      "pick": "action:create_planned_block"
+    },
+    "expect_turn2": {
+      "outcome": "stale_fallback",
+      "min_model_calls": 1,
+      "verify": "no_overlap_with_injected"
+    }
+  },
+  {
+    "id": "DO12",
+    "name": "Destructive bound choice (delete_actual) drops to review with zero LLM calls",
+    "fixture": "AT14",
+    "screen_offset": 0,
+    "prompt": "Delete one of my reading recordings from today.",
+    "expect_turn1": {
+      "kind": "single",
+      "bound_mode": "choices",
+      "require_tool": "propose_actual_block_change"
+    },
+    "reply": {
+      "pick": "actual_block:2"
+    },
+    "expect_turn2": {
+      "outcome": "proposal",
+      "proposal_kind": "tracking_proposal",
+      "max_model_calls": 0,
+      "verify": "unchanged"
+    }
+  }
+]

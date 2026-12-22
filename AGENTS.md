@@ -32,6 +32,7 @@ Choose checks for the changed behavior and affected clients. Run commands from t
 | Assistant | Start with relevant [backend tests](backend/tests/) and client tests. To inspect traces, run `uv run --locked python -m scripts.playground` from `backend/` and open http://127.0.0.1:8765. |
 
 Before running a benchmark, check the [catalog](benchmarks/README.md) for paid providers. Register new suites there and update entries when commands, datasets or reports move.
+Never use `gpt-6.3-astra` for tests or benchmarks unless the user explicitly requests it. It is expensive.
 
 ## Android devices and builds
 
