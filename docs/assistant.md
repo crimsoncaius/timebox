@@ -73,8 +73,7 @@ message. A lost acknowledgement can be repeated without regenerating an answer.
 The web and Android Internal Agent and Android Ambient specialists can ask one
 question per turn. A question may offer a single choice, several choices, a
 ranking, date, time or duration. Type a custom answer in the composer or use
-Android voice input. Skip asks the agent to continue where safe. Cancel request
-ends the request without invoking the model. A question never authorizes a change.
+Android voice input. Cancel ends the request without invoking the model. A question never authorizes a change.
 
 Clients advertise `questions_v1` on each message. The standalone `ask_user` tool
 ends the run with a `text_delta` containing the prompt and an `ask_user` object
@@ -111,7 +110,7 @@ without taking focus. Suggested answers appear immediately. Short choices share
 a row and long choices wrap. A single choice sends immediately. Multiple choices
 and rankings keep their send button. Duration questions without suggestions offer
 15 minutes, 30 minutes and an hour. Use **Type reply** for a custom answer or
-dismiss the notification and continue planning. Details and Review expand
+**Cancel** to end the request and continue planning. Details and Review expand
 only the current response in place. The Ambient dock has no transcript view.
 
 For reversible Day saves, the server includes the surviving Planned and Actual

@@ -476,6 +476,39 @@ class AssistantControllerTest {
         }
     }
 
+    @Test fun `cancelling a Day question clears pendingQuestion without continuing scheduling`() = runTest {
+        val api = Fake()
+        val controller = AssistantController(backgroundScope, ambient = true) { api }
+        val screen = AssistantScreenContext(AssistantPage.day)
+        val original = controller.send("Schedule Call Sam", screen = screen, reviewLater = true)
+        runCurrent()
+        api.emit("started")
+        api.emitData("text_delta") {
+            put("text", "When should Call Sam go?")
+            putJsonObject("ask_user") {
+                put("kind", "single")
+                putJsonArray("options") { add("13:30–14:00"); add("15:30–16:00") }
+                put("recommended", "15:30–16:00")
+            }
+        }
+        api.emit("completed")
+        api.emit("eof")
+        runCurrent()
+        assertEquals(original, controller.state.value.pendingQuestion?.runId)
+
+        controller.send("Cancel request", screen = screen, reviewLater = true)
+        runCurrent()
+        assertEquals(original, api.replyTo)
+        assertFalse(api.reviewLater)
+        api.emit("started")
+        api.emit("text_delta", "Request cancelled.")
+        api.emit("completed")
+        api.emit("eof")
+        runCurrent()
+        assertNull(controller.state.value.pendingQuestion)
+        assertEquals("Request cancelled.", controller.state.value.exchanges.last().answer)
+    }
+
     private class Fake : AssistantTransport {
         var replyTo: String? = null
         override fun streamReply(conversation: String, run: String, message: String, screen: AssistantScreenContext,

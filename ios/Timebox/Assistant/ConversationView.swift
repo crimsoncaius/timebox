@@ -379,11 +379,8 @@ private struct AnswerControls: View {
                 Stepper("\(duration) minutes", value: $duration, in: 1...1440, step: 5)
                 Button("Send duration") { reply("\(duration) minutes") }
             }
-            HStack {
-                Button("Skip") { reply("Skip this question") }
-                Spacer()
-                Button("Cancel request") { reply("Cancel request") }
-            }
+            Button("Cancel") { reply("Cancel request") }
+                .foregroundStyle(Color.muted)
         }
     }
 }

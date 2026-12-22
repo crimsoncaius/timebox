@@ -42,15 +42,17 @@ internal fun AmbientNotification(
     val colors = TimeboxTheme.colors
     val type = TimeboxTheme.type
     val question = exchange.awaitingAnswer
+    val prompt = exchange.askUser
+    val hasCancel = question && prompt != null && state.canSendMessage
     val screenHeight = LocalConfiguration.current.screenHeightDp.dp
     Surface(
         Modifier.widthIn(max = 560.dp).padding(horizontal = 12.dp, vertical = 8.dp),
         shape = RoundedCornerShape(24.dp), color = colors.raised, contentColor = colors.on, shadowElevation = 6.dp,
     ) {
         Column {
-            Row(Modifier.padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.padding(start = 16.dp, end = if (hasCancel) 16.dp else 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Outlined.AutoAwesome, "Timebox Assistant", Modifier.size(20.dp), tint = colors.accent)
-                Box(Modifier.weight(1f).padding(horizontal = 10.dp, vertical = 10.dp)
+                Box(Modifier.weight(1f).padding(start = 10.dp, end = if (hasCancel) 0.dp else 10.dp, top = 10.dp, bottom = 10.dp)
                     .heightIn(max = screenHeight * .16f).verticalScroll(rememberScrollState())
                     .semantics { liveRegion = LiveRegionMode.Polite }) {
                     when {
@@ -59,9 +61,8 @@ internal fun AmbientNotification(
                         else -> Text(exchange.error ?: "Assistant response", style = type.label)
                     }
                 }
-                IconButton(onClick = onDismiss) { Icon(Icons.Outlined.Close, "Dismiss") }
+                if (!hasCancel) IconButton(onClick = onDismiss) { Icon(Icons.Outlined.Close, "Dismiss") }
             }
-            val prompt = exchange.askUser
             if (question) {
                 if (prompt != null && state.canSendMessage) {
                     Column(Modifier.fillMaxWidth().heightIn(max = screenHeight * .30f)
@@ -84,9 +85,10 @@ internal fun AmbientNotification(
                 horizontalArrangement = Arrangement.SpaceBetween) {
                 if (!question) {
                     TextButton(onClick = onCollapse) { Text("Collapse", color = colors.accent) }
-                } else if (prompt != null && state.canSendMessage) {
-                    TextButton(onClick = { onSend("Skip this question") }) { Text("Skip", color = colors.onVariant) }
-                    TextButton(onClick = { onSend("Cancel request") }) { Text("Cancel request", color = colors.onVariant) }
+                } else if (hasCancel) {
+                    TextButton(onClick = { onSend("Cancel request") }) {
+                        Text("Cancel", style = type.button, color = colors.onVariant)
+                    }
                 }
                 if (state.canSendMessage) TextButton(onClick = onReply) {
                     Text(if (question) "Type reply" else "Reply",

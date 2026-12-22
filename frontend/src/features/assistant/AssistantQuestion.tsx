@@ -37,8 +37,7 @@ export function AssistantQuestion({ question, reply }: { question: Question, rep
       <button disabled={!value}>Send answer</button>
     </form>}
     <div>
-      <button type="button" onClick={() => reply('Skip this question')}>Skip</button>
-      <button type="button" onClick={() => reply('Cancel request')}>Cancel request</button>
+      <button type="button" onClick={() => reply('Cancel request')}>Cancel</button>
     </div>
   </div>
 }

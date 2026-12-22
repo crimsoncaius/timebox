@@ -248,3 +248,21 @@ it('answers a structured question once and includes its run in the follow-up', a
   })
   expect(screen.queryByRole('button', { name: 'Run' })).toBeNull()
 })
+
+it('cancels a structured question with Cancel and omits Skip', async () => {
+  const ask_user = { prompt: 'Which workout?', kind: 'single', options: ['Run', 'Gym'], recommended: 'Gym' }
+  const request = vi.fn(reply(['started'], ['text_delta', { text: 'Request cancelled.' }], ['completed']))
+    .mockImplementationOnce(reply(['started'], ['text_delta', { text: ask_user.prompt, ask_user }], ['completed']))
+  vi.stubGlobal('fetch', request)
+  const { user, send } = view()
+  await send('Move my workout')
+  const cancel = await screen.findByRole('button', { name: 'Cancel' })
+  expect(screen.queryByRole('button', { name: 'Skip' })).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Cancel request' })).toBeNull()
+  await user.click(cancel)
+  expect(await screen.findByText('Request cancelled.')).toBeVisible()
+  expect(JSON.parse(String(request.mock.calls[1][1].body))).toMatchObject({
+    message: 'Cancel request', reply_to: JSON.parse(String(request.mock.calls[0][1].body)).run_id,
+  })
+  expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull()
+})

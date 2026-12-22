@@ -3,7 +3,11 @@ package com.timebox.android.ui.assistant
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import com.timebox.android.ui.theme.TimeboxTheme
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 
@@ -46,5 +50,49 @@ class AssistantQuestionTest {
         compose.onNodeWithText("Yoga").performClick()
         compose.onNodeWithText("Send ranking").performClick()
         compose.runOnIdle { assertEquals(listOf("Gym > Run > Yoga"), replies) }
+    }
+
+    @Test fun cancelSendsWireCancellationWithoutSkip() {
+        show("single")
+        compose.onNodeWithText("Skip").assertDoesNotExist()
+        compose.onNodeWithText("Cancel request").assertDoesNotExist()
+        compose.onNodeWithText("Cancel").performClick()
+        compose.runOnIdle { assertEquals(listOf("Cancel request"), replies) }
+    }
+
+    @Test fun ambientQuestionShowsCancelAndTypeReplyWithoutSkipOrDismiss() {
+        var replied = false
+        val question = AssistantQuestion("single", listOf("13:30–14:00", "15:30–16:00"), "15:30–16:00")
+        val exchange = AssistantExchange(
+            question = "Schedule Call Sam",
+            answer = "When should Call Sam go?",
+            status = "Complete",
+            askUser = question,
+        )
+        val controller = AssistantController(CoroutineScope(SupervisorJob() + Dispatchers.Main)) { error("unused") }
+        compose.setContent {
+            TimeboxTheme {
+                AmbientNotification(
+                    controller = controller,
+                    state = AssistantState(exchanges = listOf(exchange)),
+                    exchange = exchange,
+                    onCollapse = {},
+                    onDismiss = {},
+                    onReply = { replied = true },
+                    onSend = { replies.add(it) },
+                    onOpenTask = {},
+                    onOpenDay = {},
+                    onOpenTrends = { _, _ -> },
+                )
+            }
+        }
+        compose.onNodeWithText("Skip").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Dismiss").assertDoesNotExist()
+        compose.onNodeWithText("Type reply").performClick()
+        compose.onNodeWithText("Cancel").performClick()
+        compose.runOnIdle {
+            assertTrue(replied)
+            assertEquals(listOf("Cancel request"), replies)
+        }
     }
 }

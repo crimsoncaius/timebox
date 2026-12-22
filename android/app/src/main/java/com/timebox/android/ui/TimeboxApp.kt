@@ -1043,6 +1043,13 @@ fun TimeboxApp(
                 val dismiss: () -> Unit = {
                     if (capture != null) speech.cancel() else dismissedVoiceRun = exchange?.runId
                 }
+                val cancelQuestion: () -> Unit = {
+                    if (exchange?.askUser != null && ambientState.canSendMessage && page?.supportsAmbient == true) {
+                        val screen = captureScreen(page)
+                        if (sendAmbient("Cancel request", screen, false, origin(screen.date)) != null) composing = false
+                        else dismiss()
+                    } else dismiss()
+                }
                 val stop = if (exchange != null && exchange.status.isEmpty() && ambientState.busy) ambient::stop else null
                 val notification = exchange != null && !resolved && (exchange.awaitingAnswer || expanded)
                 if (notification && draft != null) {
@@ -1050,7 +1057,7 @@ fun TimeboxApp(
                         onSchedule = {
                             val screen = captureScreen(AssistantPage.day)
                             sendAmbient(draft.reply(), screen, false, origin(screen.date), selectedRange = draft)
-                        }, onDismiss = dismiss, reducedMotion = reducedMotion, modifier = Modifier.onGloballyPositioned {
+                        }, onDismiss = cancelQuestion, reducedMotion = reducedMotion, modifier = Modifier.onGloballyPositioned {
                             arrivalLayout.draftTop = it.boundsInRoot().top
                         })
                 } else if (notification) {

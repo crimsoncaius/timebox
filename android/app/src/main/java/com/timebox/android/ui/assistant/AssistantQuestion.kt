@@ -207,9 +207,8 @@ internal fun QuestionControls(question: AssistantQuestion, inline: Boolean = fal
                     Modifier.fillMaxWidth().padding(top = 12.dp), enabled = (minutes.toIntOrNull() ?: 0) > 0)
             }
         }
-        if (!inline) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            TextButton(onClick = { send("Skip this question") }) { Text("Skip", style = type.button, color = colors.onVariant) }
-            TextButton(onClick = { send("Cancel request") }) { Text("Cancel request", style = type.button, color = colors.onVariant) }
+        if (!inline) Row(Modifier.fillMaxWidth()) {
+            TextButton(onClick = { send("Cancel request") }) { Text("Cancel", style = type.button, color = colors.onVariant) }
         }
     }
 }

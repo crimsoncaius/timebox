@@ -426,6 +426,20 @@ struct AssistantSessionTests {
         }
     }
 
+    @Test func cancellingSingleChoiceQuestionEndsTheRequestWithoutContinuingScheduling() async throws {
+        try await run { session in
+            session.updateScreen(.day, date: .now, extras: [:])
+            session.send("Schedule my break")
+            try await waitForSend(session)
+            try #require(session.exchanges.last?.ask["kind"] == "single")
+            session.send("Cancel request")
+            try await waitForSend(session)
+            #expect(session.issue == nil)
+            #expect(session.exchanges.last?.answer == "Request cancelled.")
+            #expect(session.exchanges.last?.ask.isNull == true)
+        }
+    }
+
     @Test func streamedRetractionAndMissingCompletionRemainDistinct() async throws {
         try await run { session in
             await session.current()
