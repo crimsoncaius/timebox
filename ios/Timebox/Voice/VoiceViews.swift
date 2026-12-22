@@ -53,29 +53,6 @@ private struct VoiceMeter: View {
     }
 }
 
-private struct VoiceConsent: ViewModifier {
-    let voice: VoiceCapture
-    @Binding var presented: Bool
-    let start: () -> Void
-    let type: () -> Void
-
-    func body(content: Content) -> some View {
-        content.alert("Use voice input?", isPresented: $presented) {
-            Button("Continue") {
-                voice.cloud = true
-                start()
-            }
-            Button("Use Apple Speech") {
-                voice.choseSpeechService = true
-                start()
-            }
-            Button("Type instead", role: .cancel, action: type)
-        } message: {
-            Text("For this session, Timebox sends up to 30 seconds of audio to Microsoft via OpenRouter. Charges may apply. Personal hints turn off. Your iPhone tries on-device speech if needed. Apple Speech alone may use Apple’s servers.")
-        }
-    }
-}
-
 struct VoiceFallback: View {
     var body: some View {
         Text("Cloud transcription unavailable. Used on-device speech.")
@@ -88,7 +65,6 @@ struct VoiceButton: View {
     let voice: VoiceCapture
     var screen: JSON = .null
     var draftOnly = false
-    @State private var consent = false
     let onText: (String) -> Void
     @State private var recording = false
     @State private var failure: String?
@@ -103,7 +79,7 @@ struct VoiceButton: View {
                     if voice.recorder.state == .listening { voice.recorder.finish() }
                     else { cancel() }
                 } else {
-                    if voice.choseSpeechService { start() } else { consent = true }
+                    start()
                 }
             } label: {
                 Image(systemName: recording ? "stop.circle.fill" : "mic.fill")
@@ -128,7 +104,6 @@ struct VoiceButton: View {
         }
         .modifier(VoiceLifecycle(recorder: voice.recorder))
         .onDisappear { cancel() }
-        .modifier(VoiceConsent(voice: voice, presented: $consent, start: start, type: { voice.typingRequest = UUID() }))
         .sheet(isPresented: $reviewing, onDismiss: { transcript = "" }) {
             NavigationStack {
                 Form {
@@ -197,8 +172,8 @@ struct VoiceSettingsView: View {
                 Text("The microphone starts when you open Quick Tracking. To open it from Control Center, add the Timebox Quick Tracking control. You can also use Shortcuts or Siri.")
             }
             Section("Speech recognition") {
-                Text("By default Timebox uses Apple speech recognition, on device where supported. Apple may process speech online.")
-                Text("Cloud transcription and personal voice hints reset when you sign out or restart the app. Timebox keeps recordings in memory only.")
+                Text("Cloud transcription is on by default. If it fails, your iPhone tries on-device speech where supported. Turn it off to use Apple Speech, which may process audio online.")
+                Text("Cloud transcription turns on and personal voice hints turn off when you sign out or restart the app.")
             }
         }
         .navigationTitle("Quick Tracking")
@@ -240,7 +215,6 @@ struct QuickTrackingView: View {
     @State private var draft = ""
     @State private var typing = false
     @State private var started = false
-    @State private var consent = false
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -296,7 +270,6 @@ struct QuickTrackingView: View {
         .presentationDetents([.medium, .large])
         .environment(\.timeZone, voice.tracking.timeZone)
         .modifier(VoiceLifecycle(recorder: voice.recorder))
-        .modifier(VoiceConsent(voice: voice, presented: $consent, start: listen, type: typeInstead))
         .onChange(of: phase, initial: true) { _, phase in
             guard !started, phase == .active else { return }
             started = true
@@ -385,7 +358,6 @@ struct QuickTrackingView: View {
 
     private func listen() {
         guard phase == .active, UIApplication.shared.isProtectedDataAvailable else { return }
-        guard voice.choseSpeechService else { consent = true; return }
         focused = false
         typing = false
         if let failure = voice.currentFailure, voice.canReplace(failure) {

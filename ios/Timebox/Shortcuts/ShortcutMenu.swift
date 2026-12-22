@@ -66,7 +66,6 @@ struct ShortcutMenu: View {
                         AssistantDockButton(sending: false) { presented = false; assistant() }
                     } else if selection == .conversation, !textSize.isAccessibilitySize, let session, let voice {
                         ConversationMic(session: session, voice: voice) { presented = false }
-                            .onChange(of: voice.typingRequest) { presented = false }
                     }
                 }
                 .buttonStyle(.plain).foregroundStyle(Color.ink)

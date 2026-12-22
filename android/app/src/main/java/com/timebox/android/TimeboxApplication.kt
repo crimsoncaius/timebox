@@ -40,9 +40,6 @@ class TimeboxApplication : Application() {
     private lateinit var legacyVoiceSettings: MutableStateFlow<AppSettings>
     internal val voiceSettings get() = legacyVoiceSettings.value
 
-    internal suspend fun awaitVoiceConsent() {
-        legacyVoiceSettings.first { it.cloudVoiceConsent }
-    }
     internal lateinit var accountAuth: AccountAuth
         private set
     private val activePlanner = MutableStateFlow<AccountPlanner?>(null)

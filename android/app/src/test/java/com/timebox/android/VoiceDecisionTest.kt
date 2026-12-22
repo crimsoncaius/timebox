@@ -148,18 +148,23 @@ class VoiceDecisionTest {
         { 0L }, { error("Unexpected refresh") }, { error("Unexpected denial") },
     ) else null
 
-    @Test fun freshAndPreviouslyLocalUsersMustConsentBeforeUpload() = runBlocking {
+    @Test fun cloudDefaultsOnAndRespectsSavedPhoneOnlyChoice() = runBlocking {
         val store = SessionPreferences()
         val preferences = AppPreferences(store)
-        assertFalse(preferences.settings.first().cloudVoiceConsent)
+        assertTrue(preferences.settings.first().cloudTranscription)
+        preferences.setPersonalSpeechHints(true)
+        assertTrue(preferences.settings.first().cloudTranscription)
+        store.edit { it.remove(booleanPreferencesKey("cloud_transcription")) }
+        assertFalse(preferences.settings.first().cloudTranscription)
+        assertTrue(preferences.settings.first().personalSpeechHints)
         store.edit {
             it[booleanPreferencesKey("cloud_transcription")] = false
             it[booleanPreferencesKey("personal_speech_hints")] = true
         }
-        assertFalse(preferences.settings.first().cloudVoiceConsent)
-        preferences.acceptCloudVoice()
+        assertFalse(preferences.settings.first().cloudTranscription)
+        preferences.setCloudTranscription(true)
         val accepted = AppPreferences(store).settings.first()
-        assertTrue(accepted.cloudVoiceConsent)
+        assertTrue(accepted.cloudTranscription)
         assertFalse(accepted.personalSpeechHints)
         preferences.setPersonalSpeechHints(true)
         assertTrue(AppPreferences(store).settings.first().personalSpeechHints)
@@ -177,11 +182,11 @@ class VoiceDecisionTest {
         assertEquals(localTranscriptNotice, ambiguous.notice)
     }
 
-    @Test fun uploadRequiresExplicitConsentAndAuthenticatedSecureConnection() = runBlocking {
+    @Test fun uploadRequiresAuthenticatedSecureConnection() = runBlocking {
         val settings = voiceSettings("https://example.org/")
         assertTrue(settings.canUploadVoice())
         assertEquals(BuildConfig.DEBUG, voiceSettings("http://127.0.0.1/").canUploadVoice())
-        assertFalse(settings.cloudVoiceConsent)
+        assertTrue(settings.cloudTranscription)
         assertFalse(settings.personalSpeechHints)
         assertFalse(settings.copy(apiKey = " ", accountPartition = null).canUploadVoice())
         assertFalse(settings.copy(apiKey = "fixture-key", accountPartition = "alice").canUploadVoice())
@@ -190,15 +195,15 @@ class VoiceDecisionTest {
             assertFalse(settings.copy(baseUrl = url).canUploadVoice())
         }
         try {
-            HttpAssistantTransport(settings, accountClient = voiceLease(settings)?.client)
+            HttpAssistantTransport(settings.copy(cloudTranscription = false), accountClient = voiceLease(settings)?.client)
                 .transcribe(byteArrayOf(1, 2), emptyList())
-            fail("Consent required")
+            fail("Disabled cloud transcription must block uploads")
         } catch (_: IllegalStateException) {}
     }
 
     @Test fun sendsOnlyAudioAndHintsToTimeboxAndReadsFinalText() = runBlocking {
         if (BuildConfig.MULTI_USER) {
-            val settings = voiceSettings("https://voice.example.org/").copy(cloudVoiceConsent = true)
+            val settings = voiceSettings("https://voice.example.org/")
             val lease = checkNotNull(voiceLease(settings))
             val requests = java.util.concurrent.ConcurrentLinkedQueue<okhttp3.Request>()
             val client = lease.client.newBuilder().addInterceptor { chain ->
@@ -237,7 +242,7 @@ class VoiceDecisionTest {
                     headers to body
                 }
             }
-            val settings = voiceSettings("http://127.0.0.1:${server.localPort}/").copy(cloudVoiceConsent = true)
+            val settings = voiceSettings("http://127.0.0.1:${server.localPort}/")
             val transport = HttpAssistantTransport(settings)
             assertEquals("Reading.", transport.transcribe(byteArrayOf(1, 2, 3, 4), listOf("Timebox")))
             val (headers, body) = request.await()

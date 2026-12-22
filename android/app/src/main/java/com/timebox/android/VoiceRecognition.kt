@@ -14,10 +14,6 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 private const val maxResults = 5
 private val appTerms = listOf("Timebox", "Ask Timebox", "Tasks", "Chronicle", "Quick Tracking", "Ready to Plan", "Task Types", "Time Goals")
 
-internal fun AppSettings.needsVoiceConsent(context: android.content.Context): Boolean =
-    !cloudVoiceConsent && Build.VERSION.SDK_INT >= 33 && canUploadVoice() &&
-        context.getSystemService(android.net.ConnectivityManager::class.java).activeNetwork != null
-
 internal fun AppSettings.canUploadVoice(): Boolean {
     if (BuildConfig.MULTI_USER) {
         if (accountPartition.isNullOrBlank() || apiKey.isNotBlank()) return false

@@ -91,7 +91,7 @@ internal class VoiceInput(context: Context, private val planner: AccountPlanner?
         } else app.voiceSettings
         hints = app.voiceHints(settings, screen, planner)
         offline = app.getSystemService(ConnectivityManager::class.java).activeNetwork == null
-        if (offline || Build.VERSION.SDK_INT < 33 || !settings.cloudVoiceConsent || !settings.canUploadVoice()) return false
+        if (offline || Build.VERSION.SDK_INT < 33 || !settings.cloudTranscription || !settings.canUploadVoice()) return false
         val capture = CloudVoiceCapture(app, settings, hints, planner)
         cloud = capture
         capture.start(onFinishing, onPartial, onLevel, onFallback, onResult)

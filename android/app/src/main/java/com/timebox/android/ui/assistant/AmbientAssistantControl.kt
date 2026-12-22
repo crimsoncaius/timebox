@@ -47,7 +47,7 @@ internal fun AmbientAssistantControl(
     onOpen: () -> Unit,
     onModeChange: (Boolean) -> Unit,
 ) {
-    val start = rememberVoiceStart(speech, canRecord && !textMode, onOpen, onRecord)
+    val start = rememberVoiceStart(speech, canRecord && !textMode, onRecord)
     val command = speech.command
     BackHandler(enabled = command != null, onBack = speech::cancel)
     DisposableEffect(speech) { onDispose { speech.cancel() } }

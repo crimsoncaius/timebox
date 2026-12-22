@@ -47,7 +47,7 @@ final class QuickTrackingUITests: XCTestCase {
         app.terminate()
         app.launch()
         XCTAssertTrue(sheet.waitForExistence(timeout: 10))
-        tap("Continue")
+        XCTAssertFalse(app.alerts["Use voice input?"].exists)
         XCTAssertTrue(app.buttons["Open iPhone settings"].waitForExistence(timeout: 6))
         tap("Type activity")
         XCTAssertTrue(command.waitForExistence(timeout: 5))

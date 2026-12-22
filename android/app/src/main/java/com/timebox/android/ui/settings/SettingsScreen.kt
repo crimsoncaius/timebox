@@ -211,10 +211,13 @@ fun SettingsScreen(
                 val connection by preferences.settings.collectAsState(initial = null)
                 val available = connection?.canUploadVoice() == true
                 val scope = rememberCoroutineScope()
-                SettingRow(title = "Voice transcription", description = if (available)
-                    "Quick Tracking and Assistant use Microsoft MAI-Transcribe 2.5 via OpenRouter. If transcription fails, your phone tries automatically when supported."
-                else "Cloud transcription requires a secure connection to Timebox. Android handles voice input when available.") {}
-                val recipients = if (available && connection?.cloudVoiceConsent == true) "Android and Microsoft MAI-Transcribe 2.5 via OpenRouter" else "Android’s speech service"
+                SettingRow(title = "Cloud transcription", description = if (available)
+                    "Send up to 30 seconds of English audio through Timebox to Microsoft MAI-Transcribe via OpenRouter. Changing this setting resets personal hints."
+                else "Cloud transcription requires a secure connection to Timebox. Android handles voice input when available.") {
+                    if (available) TimeboxSwitch(checked = connection?.cloudTranscription == true, label = "Cloud transcription",
+                        onCheckedChange = { value -> scope.launch { preferences.setCloudTranscription(value) } })
+                }
+                val recipients = if (available && connection?.cloudTranscription == true) "Android and Microsoft MAI-Transcribe 2.5 via OpenRouter" else "Android’s speech service"
                 SettingRow(title = "Personal voice hints", description = "Share task types, activity names and task and habit titles with $recipients. They may be processed online.") {
                     TimeboxSwitch(checked = connection?.personalSpeechHints == true, label = "Personal voice hints",
                         onCheckedChange = { value -> scope.launch { preferences.setPersonalSpeechHints(value) } })

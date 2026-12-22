@@ -59,7 +59,8 @@ struct QuickFixtureTests {
 
         // Simulate a local recognizer failure. Exercise the same callback as
         // SpeechRecorder, then recover via the authenticated synthetic PCM route.
-        #expect(!capture.cloud && !capture.personalHints)
+        #expect(capture.cloud && !capture.personalHints)
+        capture.cloud = false
         capture.personalHints = true
         capture.cloud = true
         #expect(!capture.personalHints)
@@ -93,7 +94,7 @@ struct QuickFixtureTests {
         let (reopened, voice) = try await open(first)
         defer { voice.planner.close(); reopened.signOut() }
         try #require(voice.tracking.deviceID == device)
-        #expect(!voice.cloud && !voice.personalHints)
+        #expect(voice.cloud && !voice.personalHints)
         await voice.refreshFailures()
         await other.refreshFailures()
         let local = try #require(voice.failures.first)

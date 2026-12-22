@@ -54,9 +54,9 @@ the operation against the stored interpretation; the journal protocol does not
 carry separate proof of the confirmation tap.
 
 Quick Tracking and both Assistant microphones use cloud transcription on
-Android 13+ with a secure, authenticated connection. Before the first upload,
-tap **Continue** to accept voice input or cancel and type instead. A previous
-cloud opt-in still counts. Users who had turned it off must confirm before uploading.
+Android 13+ with a secure, authenticated connection. Recording starts after system permissions.
+Turn off **Cloud transcription** in **Settings → Quick tracking** to use Android speech.
+Saved cloud opt-outs and older phone-only personal vocabularies stay on Android speech.
 Android speech recognition handles older devices and unconfigured connections.
 Android's default service may process audio and vocabulary online. With
 no network, Timebox prefers an installed on-device recognizer where available.
@@ -86,9 +86,11 @@ Timebox suggests built-in terms such as “Timebox” and “Battle Plan” on A
 13+. **Personal voice hints** optionally adds recent activity names, Task Types,
 linked task titles and, for dock commands, visible task or Habit titles. Up to
 40 terms go to the selected services, never notes or descriptions. Personal hints default
-off. In account builds voice consent and hints reset when the app process restarts or the
-planner session changes. In legacy builds they reset on server or key changes. Accepting voice input
-resets personal hints so you can opt in again for the new recipient.
+off. Changing the transcription service clears personal hints. In account builds,
+cloud transcription resets to on and hints to off when the app process restarts or the
+planner session changes. In legacy builds they reset on server or key changes.
+Hosted accounts with [analytics](posthog.md) enabled export successful cloud
+recordings and transcripts to PostHog.
 
 For Android's up to five alternatives, the first transcript wins unless a close-scoring alternative joins
 two words into a known name (such as “time box” → “Timebox”). Personal names

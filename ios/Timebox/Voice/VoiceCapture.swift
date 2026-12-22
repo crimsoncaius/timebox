@@ -7,10 +7,8 @@ final class VoiceCapture {
     let planner: PlannerStore
     let tracking: TrackingStore
     let recorder = SpeechRecorder()
-    var typingRequest = UUID()
-    var choseSpeechService = false
-    var cloud = false {
-        didSet { if oldValue != cloud { choseSpeechService = true; observeClosure(); recorder.cancel(); personalHints = false } }
+    var cloud = true {
+        didSet { if oldValue != cloud { observeClosure(); recorder.cancel(); personalHints = false } }
     }
     var personalHints = false {
         didSet { if oldValue != personalHints { observeClosure(); recorder.cancel() } }
@@ -66,7 +64,6 @@ final class VoiceCapture {
             guard let self else { return }
             self.cancel()
             self.cloud = false
-            self.choseSpeechService = false
             self.personalHints = false
             self.attempts.removeAll()
             self.remote.removeAll()

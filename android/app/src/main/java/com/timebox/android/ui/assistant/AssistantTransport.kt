@@ -96,7 +96,7 @@ class HttpAssistantTransport(
     private val readClient = taskClient.newBuilder().retryOnConnectionFailure(true).build()
     private val quickClient = client.newBuilder().readTimeout(115, TimeUnit.SECONDS).callTimeout(120, TimeUnit.SECONDS).build()
     internal suspend fun transcribe(pcm: ByteArray, hints: List<String>): String = kotlinx.coroutines.withContext(Dispatchers.IO) {
-        check(settings.cloudVoiceConsent && settings.canUploadVoice())
+        check(settings.cloudTranscription && settings.canUploadVoice())
         val body = buildJsonObject {
             put("pcm", java.util.Base64.getEncoder().encodeToString(pcm))
             put("hints", buildJsonArray { hints.forEach { add(it) } })

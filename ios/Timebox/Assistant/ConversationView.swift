@@ -162,7 +162,6 @@ private struct AssistantComposer: View {
     let voice: VoiceCapture
     var conversation = false
     var showMic = true
-    @FocusState private var typing: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -197,8 +196,6 @@ private struct AssistantComposer: View {
                         voice.recorder.cancel()
                         session.draft = $0
                     }), prompt: Text("What’s on your mind?").foregroundStyle(Color.muted), axis: .vertical)
-                        .focused($typing)
-                        .onChange(of: voice.typingRequest) { typing = true }
                         .accessibilityIdentifier("assistant.message")
                         .font(.timeboxBody(14)).lineLimit(1...5)
                         .padding(.vertical, 8).frame(minHeight: 44)

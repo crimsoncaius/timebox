@@ -1,8 +1,6 @@
 package com.timebox.android.quicktracking
 
 import com.timebox.android.ui.components.ContextualHelp
-import com.timebox.android.ui.VoiceConsentDialog
-import com.timebox.android.needsVoiceConsent
 import android.Manifest
 import android.app.KeyguardManager
 import android.app.StatusBarManager
@@ -64,7 +62,6 @@ class QuickTrackingActivity : ComponentActivity() {
     private var assistantAssigned by mutableStateOf(false)
     private var typing by mutableStateOf(false)
     private var deviceLocked by mutableStateOf(false)
-    private var showVoiceConsent by mutableStateOf(false)
     private var started = false
     private var signedOutShown = false
     private var source = "assistant"
@@ -163,11 +160,6 @@ class QuickTrackingActivity : ComponentActivity() {
             }
             TimeboxTheme(darkTheme = settings.darkTheme ?: isSystemInDarkTheme()) {
                 if (!setup) {
-                    if (showVoiceConsent) VoiceConsentDialog(graph?.preferences ?: remember { AppPreferences(app) },
-                        onDismiss = { finish() }, onType = { showVoiceConsent = false; typeActivity() }) {
-                        showVoiceConsent = false
-                        if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) requestListen()
-                    }
                     val confirmation = preview?.takeUnless { it.retry }
                     QuickTrackingOverlay(capture, speech.listening, speech.status, speech.settings != null,
                         voiceNotice = speech.notice, level = speech.level, finishing = speech.finishing,
@@ -297,12 +289,6 @@ class QuickTrackingActivity : ComponentActivity() {
         if (tracking.state.value.busy || planner?.lease?.active == false) return
         if (BuildConfig.MULTI_USER && getSystemService(KeyguardManager::class.java).isDeviceLocked) {
             speech.status = "Unlock your phone to track activity."
-            return
-        }
-        if ((planner?.voiceSettings ?: app.voiceSettings).needsVoiceConsent(this)) {
-            if (getSystemService(KeyguardManager::class.java).isDeviceLocked)
-                speech.status = "Unlock your phone to enable voice input."
-            else showVoiceConsent = true
             return
         }
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) speech.listen(source)

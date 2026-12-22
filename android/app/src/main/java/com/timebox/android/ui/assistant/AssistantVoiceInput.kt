@@ -9,10 +9,6 @@ import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.SpeechRecognizer
 import com.timebox.android.AccountPlanner
-import com.timebox.android.TimeboxApplication
-import com.timebox.android.needsVoiceConsent
-import com.timebox.android.ui.VoiceConsentDialog
-import com.timebox.android.ui.rememberPlannerPreferences
 import com.timebox.android.ui.LocalAccountPlanner
 import com.timebox.android.VoiceInput
 import com.timebox.android.VoiceResult
@@ -250,7 +246,7 @@ internal fun rememberAssistantSpeech(busy: Boolean): AssistantSpeech {
 }
 
 @Composable
-internal fun rememberVoiceStart(speech: AssistantSpeech, enabled: Boolean, onType: () -> Unit, onStart: () -> Unit): () -> Unit {
+internal fun rememberVoiceStart(speech: AssistantSpeech, enabled: Boolean, onStart: () -> Unit): () -> Unit {
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -259,22 +255,10 @@ internal fun rememberVoiceStart(speech: AssistantSpeech, enabled: Boolean, onTyp
             else speech.fail("Allow microphone access to use voice input.")
         }
     }
-    val planner = LocalAccountPlanner.current
-    val preferences = rememberPlannerPreferences()
-    var choosing by remember(speech) { mutableStateOf(false) }
-    fun requestMicrophone() {
+    return {
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
             onStart()
         else permission.launch(Manifest.permission.RECORD_AUDIO)
-    }
-    if (choosing) VoiceConsentDialog(preferences, onDismiss = { choosing = false },
-        onType = { choosing = false; onType() }) {
-        choosing = false
-        if (enabled && owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) requestMicrophone()
-    }
-    return {
-        val settings = planner?.voiceSettings ?: (context.applicationContext as TimeboxApplication).voiceSettings
-        if (settings.needsVoiceConsent(context)) choosing = true else requestMicrophone()
     }
 }
 
@@ -283,9 +267,9 @@ internal data class DictationAction(val listening: Boolean, val enabled: Boolean
 internal val LocalDictationDock = compositionLocalOf<MutableState<DictationAction?>?> { null }
 
 @Composable
-internal fun AssistantMic(speech: AssistantSpeech, enabled: Boolean, onType: () -> Unit = {}, onDictation: (String) -> Unit) {
+internal fun AssistantMic(speech: AssistantSpeech, enabled: Boolean, onDictation: (String) -> Unit) {
     val currentOnDictation by rememberUpdatedState(onDictation)
-    val start = rememberVoiceStart(speech, enabled, onType) {
+    val start = rememberVoiceStart(speech, enabled) {
         speech.listen(null) { currentOnDictation(it) }
     }
     val dock = LocalDictationDock.current

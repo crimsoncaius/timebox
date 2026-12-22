@@ -20,7 +20,7 @@ final class QuickTrackingLaunch {
     }
 }
 
-/// The control launches Timebox. Only the foreground app may ask for consent,
+/// The control launches Timebox. Only the foreground app may request microphone access,
 /// access a signed-in account or start the microphone.
 struct QuickTrackingIntent: AppIntent {
     static let title: LocalizedStringResource = "Quick Tracking"

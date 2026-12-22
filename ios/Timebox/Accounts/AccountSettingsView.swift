@@ -93,36 +93,23 @@ private func preferenceToggle(_ title: String, _ detail: String, _ value: Bindin
 
 private struct VoicePreferences: View {
     let voice: VoiceCapture
-    @State private var consent: Consent?
-
-    private enum Consent: String {
-        case cloud = "Use cloud transcription?"
-        case hints = "Share personal voice hints?"
-    }
+    @State private var confirmHints = false
 
     var body: some View {
         let recipients = voice.cloud ? "Apple and Microsoft MAI-Transcribe via OpenRouter" : "Apple’s speech service"
         VStack(spacing: 8) {
             preferenceToggle("Cloud transcription",
                 "Send up to 30 seconds of English audio through Timebox to Microsoft MAI-Transcribe via OpenRouter. Changing this setting resets personal hints.",
-                Binding(get: { voice.cloud }, set: { if $0 { consent = .cloud } else { voice.cloud = false } }))
+                Binding(get: { voice.cloud }, set: { voice.cloud = $0 }))
             preferenceToggle("Personal voice hints",
                 "Share task types, activity names and task titles with \(recipients). They may be processed online.",
-                Binding(get: { voice.personalHints }, set: { if $0 { consent = .hints } else { voice.personalHints = false } }))
+                Binding(get: { voice.personalHints }, set: { if $0 { confirmHints = true } else { voice.personalHints = false } }))
         }
-        .alert(consent?.rawValue ?? "", isPresented: Binding(
-            get: { consent != nil }, set: { if !$0 { consent = nil } }
-        ), presenting: consent) { chosen in
+        .alert("Share personal voice hints?", isPresented: $confirmHints) {
             Button("Cancel", role: .cancel) {}
-            Button("Allow this session") {
-                if chosen == .cloud { voice.cloud = true } else { voice.personalHints = true }
-            }
-        } message: { chosen in
-            if chosen == .cloud {
-                Text("Timebox will send English audio through its server to Microsoft MAI-Transcribe via OpenRouter. Charges may apply. On-device recognition is the backup when available. Personal hints will turn off.")
-            } else {
-                Text("Send up to 40 terms, including recent activity names, Task Types and Task titles, to the selected speech services. Notes and descriptions stay private.")
-            }
+            Button("Allow this session") { voice.personalHints = true }
+        } message: {
+            Text("Send up to 40 terms, including recent activity names, Task Types and Task titles, to the selected speech services. Notes and descriptions stay private.")
         }
     }
 }

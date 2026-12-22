@@ -13,7 +13,8 @@ MARKER = {"script": "quick-recovery-v1"}
 
 def serve():
     prepare_fixture(PORT)
-    from app.services import assistant_agent, assistant_ambient, voice_transcription
+    from app.ai import transcription
+    from app.services import assistant_agent, assistant_ambient
     from tests.test_assistant_loop import call
     from tests.test_assistant_tracking import scripted
 
@@ -64,7 +65,7 @@ def serve():
         patch.object(dev_accounts, "create_app", create_app),
         patch.object(assistant_ambient, "decide_quick", AsyncMock(return_value="continue")),
         patch.object(assistant_agent, "create_models", models),
-        patch.object(voice_transcription, "httpx", speech),
+        patch.object(transcription, "httpx", speech),
     ):
         dev_accounts.main()
 

@@ -290,7 +290,7 @@ private fun AssistantComposer(draft: String, onDraft: (String) -> Unit, onDictat
                     decorationBox = { field -> Box { if (draft.isEmpty()) Text(placeholder, style = TimeboxTheme.type.body, color = colors.onVariant, maxLines = 1); field() } })
                 if (draft.length >= 3600) Text("${draft.length}/4000", Modifier.padding(bottom = 6.dp), style = TimeboxTheme.type.bodySmall, color = colors.onVariant)
             }
-            AssistantMic(speech, enabled = !busy, onType = { focus.requestFocus() }, onDictation = onDictation)
+            AssistantMic(speech, enabled = !busy, onDictation = onDictation)
             FilledIconButton(onClick = if (busy) onStop else ({ speech.cancel(); onSend() }), enabled = busy || draft.isNotBlank(),
                 modifier = Modifier.padding(bottom = 6.dp).size(36.dp), shape = CircleShape,
                 colors = IconButtonDefaults.filledIconButtonColors(containerColor = colors.on, contentColor = colors.bg, disabledContainerColor = colors.disabledContainer, disabledContentColor = colors.disabledContent)) {

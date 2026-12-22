@@ -70,8 +70,7 @@ final class AccountUITests: XCTestCase {
         tap("signin.new")
         tap("shortcut.more")
         tap("more.conversation")
-        tap("Dictate message")
-        tap("Type instead")
+        XCTAssertTrue(app.buttons["Dictate message"].firstMatch.waitForExistence(timeout: 5))
         let draft = app.descendants(matching: .any)["assistant.message"].firstMatch
         XCTAssertTrue(draft.waitForExistence(timeout: 5))
         draft.tap()
@@ -81,7 +80,7 @@ final class AccountUITests: XCTestCase {
         XCTAssertEqual(draft.value as? String, "An unsent draft")
     }
 
-    @MainActor func testCancellingVoiceOptionsKeepsBothOff() throws {
+    @MainActor func testCloudDefaultsOnAndHintsRequireConfirmation() throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["TIMEBOX_ACCOUNT_FIXTURE"] == "1")
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -98,19 +97,22 @@ final class AccountUITests: XCTestCase {
         tap("shortcut.more")
         tap("more.settings")
         XCTAssertTrue(app.buttons["account.signout"].waitForExistence(timeout: 8))
-        for (title, prompt) in [("Cloud transcription", "Use cloud transcription?"),
-                                ("Personal voice hints", "Share personal voice hints?")] {
-            let toggle = app.switches[title].firstMatch
-            for _ in 0..<5 where !toggle.isHittable { app.swipeUp() }
-            XCTAssertTrue(toggle.isHittable)
-            XCTAssertEqual(toggle.value as? String, "0")
-            toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.91, dy: 0.5)).tap()
-            let alert = app.alerts[prompt]
-            XCTAssertTrue(alert.waitForExistence(timeout: 4))
-            alert.buttons["Cancel"].tap()
-            XCTAssertTrue(alert.waitForNonExistence(timeout: 4))
-            XCTAssertEqual(toggle.value as? String, "0")
-        }
+        let cloud = app.switches["Cloud transcription"].firstMatch
+        let hints = app.switches["Personal voice hints"].firstMatch
+        for _ in 0..<5 where !hints.isHittable { app.swipeUp() }
+        XCTAssertEqual(cloud.value as? String, "1")
+        let control = cloud.coordinate(withNormalizedOffset: CGVector(dx: 0.91, dy: 0.5))
+        control.tap()
+        XCTAssertEqual(cloud.value as? String, "0")
+        control.tap()
+        XCTAssertEqual(cloud.value as? String, "1")
+        XCTAssertEqual(hints.value as? String, "0")
+        hints.coordinate(withNormalizedOffset: CGVector(dx: 0.91, dy: 0.5)).tap()
+        let alert = app.alerts["Share personal voice hints?"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 4))
+        alert.buttons["Cancel"].tap()
+        XCTAssertTrue(alert.waitForNonExistence(timeout: 4))
+        XCTAssertEqual(hints.value as? String, "0")
     }
 
     @MainActor func testFocusRequiresAnActivityAndExitKeepsItRunning() throws {

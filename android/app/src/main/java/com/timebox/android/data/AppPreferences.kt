@@ -26,7 +26,7 @@ data class AppSettings(
     /** null follows the system setting. */
     val darkTheme: Boolean?,
     val accountPartition: String? = null,
-    val cloudVoiceConsent: Boolean = false,
+    val cloudTranscription: Boolean = true,
     val personalSpeechHints: Boolean = false,
     val ambientReviewLater: Boolean = true,
     val alwaysConfirmChanges: Boolean = false,
@@ -178,8 +178,8 @@ class AppPreferences internal constructor(
             apiKey = if (BuildConfig.MULTI_USER) "" else prefs[Keys.apiKey].orEmpty(),
             accountPartition = accountPartition,
             darkTheme = if (prefs[Keys.darkThemeSet] == true) prefs[Keys.darkTheme] else null,
-            // A previous opt-in grants consent. Missing and explicit off both require confirmation.
-            cloudVoiceConsent = prefs[Keys.cloudTranscription] == true,
+            // Keep legacy phone-only vocabulary out of cloud requests.
+            cloudTranscription = prefs[Keys.cloudTranscription] ?: (prefs[Keys.personalSpeechHints] != true),
             personalSpeechHints = prefs[Keys.personalSpeechHints] ?: false,
             ambientReviewLater = prefs[Keys.ambientReviewLater] ?: true,
             internalReviewLater = prefs[Keys.internalReviewLater] ?: false,
@@ -255,15 +255,18 @@ class AppPreferences internal constructor(
         }
     }
 
-    suspend fun acceptCloudVoice() {
+    suspend fun setCloudTranscription(enabled: Boolean) {
         store.edit { prefs ->
-            if (prefs[Keys.cloudTranscription] != true) prefs.remove(Keys.personalSpeechHints)
-            prefs[Keys.cloudTranscription] = true
+            if (readSettings(prefs).cloudTranscription != enabled) prefs.remove(Keys.personalSpeechHints)
+            prefs[Keys.cloudTranscription] = enabled
         }
     }
 
     suspend fun setPersonalSpeechHints(enabled: Boolean) {
-        store.edit { it[Keys.personalSpeechHints] = enabled }
+        store.edit { prefs ->
+            prefs[Keys.cloudTranscription] = readSettings(prefs).cloudTranscription
+            prefs[Keys.personalSpeechHints] = enabled
+        }
     }
 
     suspend fun setAmbientReviewLater(enabled: Boolean) {
