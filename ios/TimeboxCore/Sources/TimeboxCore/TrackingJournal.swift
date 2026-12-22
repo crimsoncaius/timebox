@@ -141,7 +141,8 @@ public struct TrackingJournal: Codable, Sendable {
         if timeline.current == nil { focusing = false }
         if undoID == nil { undo = nil }
         let latest = Set(snapshot["operation_outcomes"].object.compactMap { id, result in
-            result["device_id"].string == device && result["outcome"] == "superseded" ? id : nil
+            result["device_id"].string == device && result["outcome"] == "superseded" &&
+                result["superseded_by"].string != "assistant" ? id : nil
         })
         let newCorrection = latest.subtracting(superseded ?? []).min()
         if let newCorrection { pendingCorrection = newCorrection }

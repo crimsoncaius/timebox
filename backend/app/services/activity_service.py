@@ -56,6 +56,7 @@ def _snapshot(
     current = next((row for row in records if row.end_at is None), None)
     operations = list(db.scalars(select(ActivityOperation)))
     reconciliation_state = state.reconciliation or {}
+    assistant_replacements = set(reconciliation_state.get("assistant_replacements", []))
     return ActivitySnapshot(
         plan_now_revision=revision(db, state, timezone),
         check_in=activity_check_in.synchronize(state, current),
@@ -68,8 +69,10 @@ def _snapshot(
         tombstones=reconciliation_state.get("tombstones", []),
         provenance=reconciliation_state.get("provenance", {}),
         coverage=reconciliation.coverage(state, operations),
-        operation_outcomes={op.operation_id: {"device_id": op.device_id, "outcome": op.outcome}
-                            for op in operations if op.intent},
+        operation_outcomes={op.operation_id: {
+            "device_id": op.device_id, "outcome": op.outcome,
+            **({"superseded_by": "assistant"} if op.operation_id in assistant_replacements else {}),
+        } for op in operations if op.intent},
     )
 
 

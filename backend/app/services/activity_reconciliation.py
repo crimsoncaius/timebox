@@ -337,7 +337,7 @@ def prepare(db, state, body, operations, timezone="UTC"):
 def materialize(db, state, operations):
     invalid_undos = set()
     pieces = replay(state.reconciliation["baseline"], operations, invalid_undos)
-    devices = {op.operation_id: op.device_id for op in operations}
+    by_id = {op.operation_id: op for op in operations}
     desired = {}
     provenance = {}
     for p in pieces:
@@ -382,7 +382,7 @@ def materialize(db, state, operations):
             for cut in cuts:
                 if instant(p["start"]) < instant(cut) < (instant(p["end"]) if p["end"] else INF):
                     removed.add(stable_id(p["data"]["source"] + ":" + cut))
-    state.reconciliation = {**state.reconciliation, "tombstones": sorted(removed - desired.keys()), "provenance": provenance}
+    assistant_replacements = []
     for operation in operations:
         if not operation.intent:
             continue
@@ -397,12 +397,31 @@ def materialize(db, state, operations):
             own = paint(own, instant(part["start"]), instant(part["end"]) if part["end"] else INF,
                         part["data"], operation.operation_id)
         operation.outcome = "applied"
-        for p in own:
-            start, end = instant(p["start"]), instant(p["end"]) if p["end"] else INF
-            if any(devices.get(q["owner"], operation.device_id) != operation.device_id and instant(q["start"]) < end and
-                   (instant(q["end"]) if q["end"] else INF) > start for q in pieces):
-                operation.outcome = "superseded"
+        # Keep superseded for Undo. Silence the notice only if every winner
+        # was an assistant that had already seen the original edit.
+        assistant_only = True
+        for winner in replacements(operation, own, pieces, by_id):
+            operation.outcome = "superseded"
+            assistant = (winner.device_id in {ASSISTANT_ONLINE_DEVICE, "timebox-mcp"}
+                         or winner.device_id.startswith("assistant-review:"))
+            if not assistant or winner.envelope.get("base_cursor", -1) < operation.cursor:
+                assistant_only = False
                 break
+        if assistant_only and operation.outcome == "superseded":
+            assistant_replacements.append(operation.operation_id)
+    state.reconciliation = {**state.reconciliation, "tombstones": sorted(removed - desired.keys()),
+                            "provenance": provenance, "assistant_replacements": sorted(assistant_replacements)}
+
+
+def replacements(operation, own, pieces, by_id):
+    for p in own:
+        start, end = instant(p["start"]), instant(p["end"]) if p["end"] else INF
+        for q in pieces:
+            winner = by_id.get(q["owner"])
+            if winner is None or winner.device_id == operation.device_id:
+                continue
+            if instant(q["start"]) < end and (not q["end"] or instant(q["end"]) > start):
+                yield winner
 
 
 def coverage(state, operations):

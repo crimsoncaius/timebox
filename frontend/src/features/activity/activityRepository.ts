@@ -33,7 +33,7 @@ export interface ActivitySnapshot {
   offline_ready?: boolean
   switch_history_ready?: boolean
   start_history_ready?: boolean
-  operation_outcomes?: Record<string, { device_id: string; outcome: string }>
+  operation_outcomes?: Record<string, { device_id: string; outcome: string; superseded_by?: string }>
   coverage?: { start: string; end: string | null; record_id: number | null; order: [string, string, number, string] }[]
   acknowledgement?: { operation_id: string; outcome: string } | null
 }
@@ -245,8 +245,9 @@ export class ActivityRepository {
   private noteReconciliation(snapshot: ActivitySnapshot) {
     if (!this.newer(snapshot)) return
     if (Object.entries(snapshot.operation_outcomes ?? {}).some(([id, result]) =>
-      result.device_id === this.journal.device && result.outcome === 'superseded' &&
-      this.journal.snapshot?.operation_outcomes?.[id]?.outcome !== 'superseded')) {
+      result.device_id === this.journal.device && result.outcome === 'superseded' && result.superseded_by !== 'assistant' &&
+      (this.journal.snapshot?.operation_outcomes?.[id]?.outcome !== 'superseded' ||
+        this.journal.snapshot.operation_outcomes[id].superseded_by === 'assistant'))) {
       this.feedback = 'A newer change on another device updated this time.'
     }
   }

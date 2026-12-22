@@ -29,7 +29,7 @@ it('keeps the recording and refresh subscription alive while controls are hidden
   expect(command).not.toHaveBeenCalled()
 })
 
-it('reconciles a superseded offline chain without clearing newer remote time, and shows brief feedback', async () => {
+it.each([true, false])('keeps newer time and only warns for another device (assistant=%s)', async assistant => {
   const at = '2026-09-11T10:00:00Z'
   const row = { id: 1, name: 'Writing', task_type_id: 1, task_type: { id: 1, name: 'writing' }, start_at: at, end_at: null }
   const initial = { protocol: 'activity-online-v1', offline_ready: true, cursor: 1, server_at: at, current: row, records: [row] }
@@ -45,7 +45,7 @@ it('reconciles a superseded offline chain without clearing newer remote time, an
     const reading = { ...row, id: 3, name: 'Reading', start_at: '2026-09-11T12:10:00Z' }
     canonical = { ...initial, cursor: command.kind === 'stop' ? 4 : 3, current: reading,
       records: [{ ...row, end_at: '2026-09-11T12:00:00Z' }, { ...row, id: 2, name: 'Lunch', start_at: '2026-09-11T12:00:00Z', end_at: reading.start_at }, reading],
-      operation_outcomes: { [command.operation_id]: { device_id: command.device_id, outcome: 'superseded' } },
+      operation_outcomes: { [command.operation_id]: { device_id: command.device_id, outcome: 'superseded', superseded_by: assistant ? 'assistant' : undefined } },
       coverage: [
         { start: at, end: '2026-09-11T12:00:00Z', record_id: 1, order: ['', '', 0, 'baseline'] },
         { start: '2026-09-11T12:00:00Z', end: reading.start_at, record_id: 2, order: ['2026-09-11T12:00:00Z', command.device_id, 1, 'lunch'] },
@@ -69,7 +69,8 @@ it('reconciles a superseded offline chain without clearing newer remote time, an
   expect(restored.state.snapshot?.current?.name).toBe('Reading')
   expect(restored.state.snapshot?.records.filter(r => r.name === 'Lunch')[0].end_at).toBe('2026-09-11T12:05:00.000Z')
   const view = render(<ActivityTracking repository={restored} taskTypes={[]} onChanged={() => {}} />)
-  await screen.findByText('A newer change on another device updated this time.')
+  if (assistant) expect(screen.queryByText('A newer change on another device updated this time.')).not.toBeInTheDocument()
+  else await screen.findByText('A newer change on another device updated this time.')
   expect(screen.getByRole('button', { name: 'Stop' })).toBeEnabled()
   allowStop = true
   await act(() => restored.refresh())
