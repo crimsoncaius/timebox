@@ -1,10 +1,16 @@
 # Google sign-in rollout (#343)
 
-**December 13, 2026 · hosted sign-in rehearsed, live planner not switched.** The owner authorized the integration commit, merge into `master`, push and coordinated production change when ready. This authorization is specific to the migration. It does not waive the staging, backup or owner verification checks, approve new fixed costs, authorize a PR, or open invitations after the trial.
+**Owner-only production cutover completed December 13, 2026.** See the [migration record](https://github.com/crimsoncaius/timebox/issues/366), [ongoing owner trial](https://github.com/crimsoncaius/timebox/issues/367) and [planner sync status](agents/battle-plan-sync.md#production-status-december-21-2026). Invitations remain subject to separate approval.
+
+## Pre-cutover plan and rehearsal evidence
+
+The following records the starting configuration and migration procedure. Do not repeat the migration on the live planner.
+
+The owner authorized the integration commit, merge into `master`, push and coordinated production change when ready. This authorization is specific to the migration. It does not waive the staging, backup or owner verification checks, approve new fixed costs, authorize a PR, or open invitations after the trial.
 
 The owner accepts downtime at any time and a signed Android reinstall if necessary. Preserve local drafts and settings before reinstalling. Use only free-tier additions and existing models. The one-time exception was up to US$2 for the temporary Railway rehearsal below, not an ongoing staging budget.
 
-The deployed Vercel entry loads the legacy app. Railway runs `app.main:app` with `API_KEY`; its Google client is for Calendar. Removing that key would expose a single planner. Switching just the web build would leave it talking to the wrong API. Do not point the account server at the legacy database.
+Before cutover, the Vercel entry loaded the legacy app. Railway ran `app.main:app` with `API_KEY`; its Google client is for Calendar. Removing that key would expose a single planner. Switching just the web build would leave it talking to the wrong API. Do not point the account server at the legacy database.
 
 ## Evidence and limits
 

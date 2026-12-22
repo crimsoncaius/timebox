@@ -101,11 +101,11 @@ fun ChronicleScreen(
     val canNextMonth = YearMonth.from(state.monthStart) < YearMonth.from(state.today)
 
     when {
-        state.view == ChronicleView.Calendar && state.loading && state.archived.isEmpty() && state.highlightedDays.isEmpty() -> {
+        state.view == ChronicleView.Calendar && state.loading && !state.hasCalendar && state.highlightedDays.isEmpty() -> {
             LoadingState(Modifier.fillMaxSize())
             return
         }
-        state.view == ChronicleView.Calendar && state.error != null && state.archived.isEmpty() && state.highlightedDays.isEmpty() -> {
+        state.view == ChronicleView.Calendar && state.error != null && !state.hasCalendar && state.highlightedDays.isEmpty() -> {
             ErrorState(message = state.error, onRetry = onRetry, modifier = Modifier.fillMaxSize())
             return
         }
@@ -128,6 +128,14 @@ fun ChronicleScreen(
         if (state.view == ChronicleView.TimeGoals) {
             tabState.SaveableStateProvider("time-goals") { timeGoalsContent() }
             return@Column
+        }
+
+        if (state.loading) com.timebox.android.ui.components.ConnectionProgress()
+        state.error?.let { message ->
+            Row(Modifier.padding(horizontal = TimeboxDimens.screenPadding), verticalAlignment = Alignment.CenterVertically) {
+                Text(message, modifier = Modifier.weight(1f), color = colors.error)
+                androidx.compose.material3.TextButton(onClick = onRetry) { Text("Retry") }
+            }
         }
 
         state.highlightedType?.let { name ->

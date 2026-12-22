@@ -12,6 +12,12 @@ import com.timebox.android.data.remote.ProjectDto
 import com.timebox.android.data.remote.SubtaskDto
 import com.timebox.android.data.remote.TimeboxApi
 import com.timebox.android.ui.battleplan.TaskDetailViewModel
+import com.timebox.android.ui.day.DayViewModel
+import com.timebox.android.ui.planning.PlanningSession
+import com.timebox.android.ui.planning.RepositoryPlanningSessionTransport
+import com.timebox.android.ui.readiness.ReadyToPlanCoordinator
+import com.timebox.android.ui.readiness.ReadyToPlanTransport
+import java.time.LocalDate
 import com.timebox.android.ui.taskcompletion.RepositoryTaskCompletionTransport
 import com.timebox.android.ui.taskcompletion.TaskCompletion
 import kotlinx.coroutines.CompletableDeferred
@@ -49,6 +55,37 @@ import javax.crypto.KeyGenerator
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class BattlePlanSyncTest {
+    @Test fun `scrolling tomorrow and back needs no loading frame or day request`() = runTest {
+        val meta = DayMetaDto("UTC", "2026-12-07", at.toString())
+        val today = LocalDate.parse(meta.today)
+        val server = Server()
+        server.days = (-1L..6L).map {
+            DayDto(date = today.plusDays(it).toString(), timeBlocks = emptyList(), meta = meta)
+        }
+        server.remoteTask(1, "Original")
+        val sync = sync(server)
+        val repository = TimeboxRepository(unusedApi(), StandardTestDispatcher(testScheduler), dayElapsedRealtime = { 0L })
+        repository.battlePlanSync = sync
+        val coordinator = ReadyToPlanCoordinator(object : ReadyToPlanTransport {
+            override suspend fun setReady(taskId: Int, ready: Boolean) = error("Unused")
+        }, backgroundScope)
+        val model = DayViewModel(repository, TaskCompletion(RepositoryTaskCompletionTransport(repository)),
+            PlanningSession(RepositoryPlanningSessionTransport(repository, coordinator)), injectedScope = backgroundScope,
+            readinessCoordinator = coordinator)
+        backgroundScope.launch { sync.foreground(MutableStateFlow(true)) }
+        runCurrent()
+        model.load(today)
+        for (date in listOf(today.plusDays(1), today)) {
+            assertEquals(date, model.state.value.page(date).day?.date)
+            model.showDate(date)
+            assertFalse(model.state.value.loading)
+            assertEquals(date, model.state.value.day?.date)
+            assertEquals(today.plusDays(2), model.state.value.page(today.plusDays(2)).day?.date)
+        }
+        assertNull(model.state.value.page(today.minusDays(2)).day)
+        runCurrent()
+    }
+
     @Test fun retryHidesOnlyTheReadFailure() {
         val failed = BattlePlanSyncHealth(readError = true)
         assertTrue(failed.message != null)

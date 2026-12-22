@@ -1,6 +1,8 @@
 package com.timebox.android.ui.chronicle
 
 import com.timebox.android.data.TimeboxRepository
+import com.timebox.android.data.remote.ChronicleDayDto
+import com.timebox.android.data.remote.ChronicleMonthDto
 import com.timebox.android.data.remote.TimeboxApi
 import com.timebox.android.data.remote.TrendsDto
 import java.lang.reflect.Proxy
@@ -32,6 +34,44 @@ class ChronicleTrendsTest {
     @Before fun before() = Dispatchers.setMain(dispatcher)
     @After fun after() = Dispatchers.resetMain()
 
+    @Test fun `calendar keeps loaded and empty months during refresh and clears on navigation`() = runTest(dispatcher) {
+        val date = LocalDate.parse("2026-10-02")
+        var fail = false
+        val api = Proxy.newProxyInstance(TimeboxApi::class.java.classLoader, arrayOf(TimeboxApi::class.java)) { _, method, args ->
+            check(method.name == "chronicleMonth")
+            if (fail) throw java.io.IOException("Offline")
+            val month = args!![0] as String? ?: "2026-10"
+            val rows = if (month == "2026-10") listOf(ChronicleDayDto(date.toString(), 1, 0, false)) else emptyList()
+            ChronicleMonthDto(month, date.toString(), rows)
+        } as TimeboxApi
+        val vm = ChronicleViewModel(TimeboxRepository(api, dispatcher))
+        vm.open()
+        assertTrue(vm.state.value.loading)
+        advanceUntilIdle()
+        fail = true
+        vm.open(date)
+        assertFalse(vm.state.value.loading)
+        assertTrue(date in vm.state.value.archived)
+        advanceUntilIdle()
+        assertNotNull(vm.state.value.error)
+        fail = false
+        vm.load()
+        assertTrue(vm.state.value.loading)
+        assertTrue(date in vm.state.value.archived)
+        advanceUntilIdle()
+        vm.shiftMonth(-1)
+        assertTrue(vm.state.value.loading)
+        assertTrue(vm.state.value.archived.isEmpty())
+        advanceUntilIdle()
+        vm.load()
+        assertFalse(vm.state.value.loading)
+        advanceUntilIdle()
+        vm.goToThisMonth()
+        assertTrue(vm.state.value.loading)
+        advanceUntilIdle()
+        assertTrue(date in vm.state.value.archived)
+    }
+
     @Test fun `uses report dates for navigation and preserves Trends while drilling across months`() = runTest(dispatcher) {
         val calls = mutableListOf<List<Any?>>()
         val api = Proxy.newProxyInstance(TimeboxApi::class.java.classLoader, arrayOf(TimeboxApi::class.java)) { _, method, args ->
@@ -47,7 +87,13 @@ class ChronicleTrendsTest {
         vm.shiftRange(1)
         advanceUntilIdle()
         assertEquals(1, calls.size)
+        vm.loadTrends()
+        assertFalse(vm.state.value.trendsLoading)
+        assertNotNull(vm.state.value.trends)
+        advanceUntilIdle()
         vm.shiftRange(-1)
+        assertTrue(vm.state.value.trendsLoading)
+        assertNull(vm.state.value.trends)
         advanceUntilIdle()
         assertEquals("2026-09-21", calls.last()[1])
         vm.showContributingDays("work", mapOf("2026-09-30" to 600.0, "2026-10-01" to 900.0))

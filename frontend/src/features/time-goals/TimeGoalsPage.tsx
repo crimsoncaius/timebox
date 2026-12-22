@@ -177,12 +177,12 @@ export function TimeGoalsPage() {
   const selectedWeek = params.get('week') || undefined
   const showWeek = (week?: string) => setParams(week ? { week } : {})
 
-  const loadWeek = useCallback(async (week?: string) => {
+  const loadWeek = useCallback(async (week?: string, background?: AbortController) => {
     request.current?.abort()
-    const controller = new AbortController()
+    const controller = background ?? new AbortController()
     request.current = controller
     const signal = controller.signal
-    setPending('week')
+    if (!background) setPending('week')
     setError(null)
     try {
       const next = await api.listTimeGoals(week, signal)
@@ -217,14 +217,23 @@ export function TimeGoalsPage() {
 
   useEffect(() => {
     if (action || error) return
+    let refresh: AbortController | null = null
     const timer = window.setInterval(() => {
-      if (!request.current && document.visibilityState === 'visible') void loadWeek(selectedWeek)
+      if (!request.current && document.visibilityState === 'visible') {
+        refresh = new AbortController()
+        void loadWeek(selectedWeek, refresh)
+      }
     }, 60_000)
-    return () => window.clearInterval(timer)
+    return () => {
+      window.clearInterval(timer)
+      refresh?.abort()
+      if (refresh === request.current) request.current = null
+    }
   }, [action, error, loadWeek, selectedWeek])
 
   const selectPeriod = async (goalId: number, date: string) => {
-    if (!report || request.current) return
+    if (!report || pending !== null) return
+    request.current?.abort()
     const controller = new AbortController()
     request.current = controller
     const signal = controller.signal

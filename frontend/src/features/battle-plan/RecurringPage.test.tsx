@@ -398,6 +398,18 @@ describe('RecurringPage', () => {
     })
   })
 
+  it('keeps a loaded status visible without progress until fresh rows arrive', async () => {
+    render(<MemoryRouter><RecurringPage /></MemoryRouter>)
+    await screen.findByText('3 times per week')
+    const refresh = deferred<Response>()
+    vi.mocked(globalThis.fetch).mockImplementationOnce(() => refresh.promise)
+    fireEvent.click(screen.getByRole('button', { name: 'Active' }))
+    expect(screen.queryByText('Loading recurring tasks…')).not.toBeInTheDocument()
+    expect(screen.getByText('3 times per week')).toBeInTheDocument()
+    await act(async () => refresh.resolve(response([])))
+    expect(await screen.findByText('No active recurring tasks')).toBeInTheDocument()
+  })
+
   it('keeps the latest status results when an older request resolves last', async () => {
     const pausedResponse = deferred<Response>()
     const endedResponse = deferred<Response>()
@@ -414,6 +426,7 @@ describe('RecurringPage', () => {
     await screen.findByText('3 times per week')
 
     await user.click(screen.getByRole('button', { name: 'Paused' }))
+    expect(screen.getByText('Loading recurring tasks…')).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Ended' }))
 
     endedResponse.resolve(response([{ ...template, id: 11, title: 'Finished review', status: 'ended' }]))

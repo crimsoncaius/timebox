@@ -554,6 +554,14 @@ class DayTimelineGestureTest {
         compose.waitForIdle()
         check(kotlin.math.abs(incoming.fetchSemanticsNode().boundsInRoot.top - before.top) < 2f)
         compose.runOnIdle { check(navigated == listOf(tomorrow.date)) }
+        column.performTouchInput {
+            down(Offset(width * .1f, center.y))
+            moveTo(Offset(width * .85f, center.y))
+        }
+        compose.onNodeWithTag("day-block-7").assertIsDisplayed()
+        column.performTouchInput { up() }
+        compose.waitForIdle()
+        compose.onNodeWithTag("day-block-7").assertIsDisplayed()
     }
 
     @Test
