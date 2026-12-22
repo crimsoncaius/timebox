@@ -18,7 +18,20 @@ public struct DayAnswer: Sendable {
 
     public let date: Date
     public let rows: [Row]
+    public let taskType: String?
+    public let recurringNotMaterialized: Bool
     private let morning: Bool
+
+    public var notes: [String] {
+        var result: [String] = []
+        if let taskType, !taskType.isEmpty { result.append("Task Type: \(taskType)") }
+        if recurringNotMaterialized { result.append("Future recurring work isn’t included.") }
+        return result
+    }
+
+    public var countLabel: String? {
+        rows.count > 3 ? "\(rows.count) blocks" : nil
+    }
 
     public init?(_ exchange: AssistantExchange, axis: DayAxis) {
         guard exchange.status == "completed", !exchange.historical, exchange.problem == nil,
@@ -52,8 +65,11 @@ public struct DayAnswer: Sendable {
                             range: range, duration: DayAxis.length(Double(minutes) * 60)))
         }
         guard !rows.isEmpty, Set(rows.map(\.id)).count == rows.count else { return nil }
+        let filter = card["task_type"].string?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.rows = rows
         self.date = date
+        self.taskType = filter?.isEmpty == false ? filter : nil
+        self.recurringNotMaterialized = card["recurring_not_materialized"] == true
         self.morning = morning
     }
 

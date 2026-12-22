@@ -56,4 +56,19 @@ struct DayAnswerTests {
             #expect(try DayAnswer(exchange([plan], extra: [kind]), axis: axis) == nil)
         }
     }
+
+    @Test func surfacesFilterCaveatsAndOverflowCount() throws {
+        let four = (1...4).map { plan.merging(["id": .int($0), "task_title": .string("Block \($0)")]) }
+        let filtered = try #require(DayAnswer(
+            exchange(four, fields: ["task_type": "Engineering/Backend", "recurring_not_materialized": true]),
+            axis: axis
+        ))
+        #expect(filtered.notes == ["Task Type: Engineering/Backend", "Future recurring work isn’t included."])
+        #expect(filtered.countLabel == "4 blocks")
+
+        let three = Array(four.prefix(3))
+        let plain = try #require(DayAnswer(exchange(three), axis: axis))
+        #expect(plain.notes.isEmpty)
+        #expect(plain.countLabel == nil)
+    }
 }

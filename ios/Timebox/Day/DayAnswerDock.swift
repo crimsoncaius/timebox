@@ -38,6 +38,12 @@ struct DayAnswerDock: View {
     @Environment(\.dynamicTypeSize) private var size
     @State private var scrollID: String?
     @State private var contentHeight: CGFloat = 48
+    @State private var canScrollDown = false
+
+    private struct ScrollMetrics: Equatable {
+        let contentHeight: CGFloat
+        let canScrollDown: Bool
+    }
 
     private var axis: DayAxis { session.day.axis }
     private var animate: Bool { !reduced && !voiceOver && !size.isAccessibilitySize }
@@ -69,9 +75,25 @@ struct DayAnswerDock: View {
                     Spacer()
                     dismiss
                 }
-                Text(visit.answer.heading(selected: pages.day, axis: axis))
-                    .font(.heading(16)).foregroundStyle(Color.ink).padding(.bottom, 8)
-                    .accessibilityAddTraits(.isHeader)
+                let notes = visit.answer.notes
+                HStack(alignment: .firstTextBaseline) {
+                    Text(visit.answer.heading(selected: pages.day, axis: axis))
+                        .font(.heading(16)).foregroundStyle(Color.ink)
+                        .accessibilityAddTraits(.isHeader)
+                    Spacer()
+                    if let count = visit.answer.countLabel {
+                        Text(count).font(.timeboxBody(13)).foregroundStyle(Color.muted)
+                    }
+                }
+                .padding(.bottom, notes.isEmpty ? 8 : 4)
+                if !notes.isEmpty {
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(notes, id: \.self) { note in
+                            Text(note).font(.timeboxBody(12)).foregroundStyle(Color.muted)
+                        }
+                    }
+                    .padding(.bottom, 8)
+                }
                 ScrollView {
                     VStack(spacing: 6) {
                         ForEach(visit.answer.rows) { row in
@@ -94,17 +116,27 @@ struct DayAnswerDock: View {
                 }
                 .scrollPosition(id: $scrollID)
                 .scrollBounceBehavior(.basedOnSize)
-                .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { _, height in
-                    contentHeight = height
+                .onScrollGeometryChange(for: ScrollMetrics.self) { geo in
+                    let bottom = geo.contentOffset.y + geo.contentInsets.top + geo.containerSize.height
+                    return ScrollMetrics(
+                        contentHeight: geo.contentSize.height,
+                        canScrollDown: geo.contentSize.height - bottom > 2
+                    )
+                } action: { _, metrics in
+                    contentHeight = metrics.contentHeight
+                    canScrollDown = metrics.canScrollDown
                 }
                 .frame(height: min(size.isAccessibilitySize ? 245 : 198, max(48, contentHeight)))
-                HStack {
-                    Spacer()
-                    Button("Details") { session.day.answerVisit = nil }
-                        .foregroundStyle(Color.muted).frame(minWidth: 64, minHeight: 44)
-                }.font(.timeboxBody(14, weight: .medium)).frame(minHeight: 44)
+                .mask {
+                    VStack(spacing: 0) {
+                        Color.black
+                        LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
+                            .frame(height: canScrollDown ? 28 : 0)
+                    }
+                }
             }
             .padding(.horizontal, 16)
+            .padding(.bottom, 14)
             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 24))
             .overlay(RoundedRectangle(cornerRadius: 24).stroke(Color.grid))
             .padding(.horizontal, 10)

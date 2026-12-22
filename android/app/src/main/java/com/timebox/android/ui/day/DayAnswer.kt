@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -20,6 +21,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.lerp
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -44,12 +47,27 @@ import kotlin.math.roundToInt
 
 internal data class AnswerRow(val target: ArrivalTarget, val range: String, val duration: String)
 
-internal fun AssistantExchange.dayAnswer(): List<AnswerRow>? {
+internal data class DayAnswer(
+    val rows: List<AnswerRow>,
+    val taskType: String? = null,
+    val recurringNotMaterialized: Boolean = false,
+) {
+    val notes: List<String>
+        get() = listOfNotNull(
+            taskType?.trim()?.takeIf { it.isNotEmpty() }?.let { "Task Type: $it" },
+            "Future recurring work isn’t included.".takeIf { recurringNotMaterialized },
+        )
+
+    val countLabel: String?
+        get() = if (rows.size > 3) "${rows.size} blocks" else null
+}
+
+internal fun AssistantExchange.dayAnswer(): DayAnswer? {
     if (status != "Complete" || hasProposal || trackingResult != null || awaitingAnswer ||
         internalConversationId != null || taskCards.isNotEmpty() || selectedRange != null) return null
     val card = cards.singleOrNull() ?: return null
     if (card.blocks.isEmpty() || card.actualUnavailable != null || dayColumnDate(dayColumnIndex(card.date)) != card.date) return null
-    return card.blocks.map { block ->
+    val rows = card.blocks.map { block ->
         val start = block.start.atZone(card.zone)
         val end = block.end.atZone(card.zone)
         val minute = if (start.toLocalDate() < card.date) 0 else start.hour * 60 + start.minute
@@ -59,6 +77,7 @@ internal fun AssistantExchange.dayAnswer(): List<AnswerRow>? {
         val range = hhmm(minute) + "–" + if (block.running) "Now" else hhmm(finish)
         AnswerRow(target, range, durationShort(block.minutesInDate))
     }
+    return DayAnswer(rows, card.filter?.trim()?.takeIf { it.isNotEmpty() }, card.future)
 }
 
 internal class AnswerVisit {
@@ -102,11 +121,12 @@ private fun LocalDate.answerDate() = format(DateTimeFormatter.ofPattern("EEEE ·
 
 @Composable
 internal fun DayAnswerDock(
-    exchange: AssistantExchange, rows: List<AnswerRow>, visit: AnswerVisit, layout: ArrivalLayout,
-    state: DayUiState, reduced: Boolean, onDate: (LocalDate) -> Unit, onDetails: () -> Unit, onDismiss: () -> Unit,
+    exchange: AssistantExchange, answer: DayAnswer, visit: AnswerVisit, layout: ArrivalLayout,
+    state: DayUiState, reduced: Boolean, onDate: (LocalDate) -> Unit, onDismiss: () -> Unit,
 ) {
     val colors = TimeboxTheme.colors
     val type = TimeboxTheme.type
+    val rows = answer.rows
     val selected = visit.selected
     val date = rows.first().target.date
     val scroll = rememberScrollState()
@@ -160,7 +180,7 @@ internal fun DayAnswerDock(
     Surface(Modifier.widthIn(max = 560.dp).fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp),
         shape = RoundedCornerShape(24.dp), color = colors.raised, contentColor = colors.on,
         border = BorderStroke(1.dp, colors.hairline), shadowElevation = 3.dp) {
-        Column(Modifier.padding(horizontal = 16.dp)) {
+        Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(exchange.question, Modifier.weight(1f), style = type.bodySmall,
                     color = colors.onVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -171,44 +191,61 @@ internal fun DayAnswerDock(
                 rows.all { (it.target.end ?: 1440) <= 720 } -> "This morning"
                 else -> "Today"
             }
-            Text(heading, style = type.sectionTitle, modifier = Modifier.padding(bottom = 8.dp))
-            Column(Modifier.heightIn(max = minOf(198.dp, LocalConfiguration.current.screenHeightDp.dp * .32f))
-                .verticalScroll(scroll), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                rows.forEach { row ->
-                    val target = row.target
-                    val planned = target.lane == Lane.Planned
-                    var bounds by remember(row) { mutableStateOf(Rect.Zero) }
-                    Surface(onClick = {
-                        if (visit.flight != null) return@Surface
-                        val minute = visit.readingMinute?.invoke() ?: 0
-                        visit.origin = LandingTarget(UUID.randomUUID().toString(), state.date, minute)
-                        visit.blockBounds = Rect.Zero
-                        visit.selected = row
-                        if (!reduced && date != state.date && !bounds.isEmpty)
-                            visit.flight = AnswerVisit.Flight(row, bounds, false)
-                        land(LandingTarget(UUID.randomUUID().toString(), date, target.start))
-                    }, modifier = Modifier.fillMaxWidth().onGloballyPositioned {
-                        bounds = it.boundsInRoot()
-                        if (visit.flight?.row == row) visit.rowBounds = bounds
-                    }.graphicsLayer { alpha = if (visit.flight?.row == row) 0f else 1f },
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (planned) colors.plannedBlock else colors.actualBlock,
-                        contentColor = if (planned) colors.planned else colors.actual,
-                        border = BorderStroke(1.dp, if (planned) colors.plannedBorder else colors.actualBorder)) {
-                        Row(Modifier.heightIn(min = 48.dp).padding(horizontal = 10.dp, vertical = 8.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text(row.range, style = type.bodySmall)
-                            Text(target.name, Modifier.weight(1f), style = type.button, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            Text(row.duration, style = type.label)
-                            Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, Modifier.size(16.dp))
-                        }
+            val notes = answer.notes
+            Row(Modifier.fillMaxWidth().padding(bottom = if (notes.isEmpty()) 8.dp else 4.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text(heading, Modifier.weight(1f), style = type.sectionTitle)
+                answer.countLabel?.let {
+                    Text(it, style = type.bodySmall, color = colors.onVariant)
+                }
+            }
+            if (notes.isNotEmpty()) {
+                Column(Modifier.padding(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    notes.forEach { note ->
+                        Text(note, style = type.bodySmall, color = colors.onVariant)
                     }
                 }
-                if (exchange.answer.isNotBlank()) AssistantMarkdown(exchange.answer)
             }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Spacer(Modifier.weight(1f))
-                TextButton(onClick = onDetails) { Text("Details") }
+            Box(Modifier.fillMaxWidth()) {
+                Column(Modifier.fillMaxWidth()
+                    .heightIn(max = minOf(198.dp, LocalConfiguration.current.screenHeightDp.dp * .32f))
+                    .verticalScroll(scroll), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    rows.forEach { row ->
+                        val target = row.target
+                        val planned = target.lane == Lane.Planned
+                        var bounds by remember(row) { mutableStateOf(Rect.Zero) }
+                        Surface(onClick = {
+                            if (visit.flight != null) return@Surface
+                            val minute = visit.readingMinute?.invoke() ?: 0
+                            visit.origin = LandingTarget(UUID.randomUUID().toString(), state.date, minute)
+                            visit.blockBounds = Rect.Zero
+                            visit.selected = row
+                            if (!reduced && date != state.date && !bounds.isEmpty)
+                                visit.flight = AnswerVisit.Flight(row, bounds, false)
+                            land(LandingTarget(UUID.randomUUID().toString(), date, target.start))
+                        }, modifier = Modifier.fillMaxWidth().onGloballyPositioned {
+                            bounds = it.boundsInRoot()
+                            if (visit.flight?.row == row) visit.rowBounds = bounds
+                        }.graphicsLayer { alpha = if (visit.flight?.row == row) 0f else 1f },
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (planned) colors.plannedBlock else colors.actualBlock,
+                            contentColor = if (planned) colors.planned else colors.actual,
+                            border = BorderStroke(1.dp, if (planned) colors.plannedBorder else colors.actualBorder)) {
+                            Row(Modifier.heightIn(min = 48.dp).padding(horizontal = 10.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text(row.range, style = type.bodySmall)
+                                Text(target.name, Modifier.weight(1f), style = type.button, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Text(row.duration, style = type.label)
+                                Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, Modifier.size(16.dp))
+                            }
+                        }
+                    }
+                    if (exchange.answer.isNotBlank()) AssistantMarkdown(exchange.answer)
+                }
+                if (scroll.canScrollForward) {
+                    Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(28.dp)
+                        .background(Brush.verticalGradient(listOf(Color.Transparent, colors.raised))))
+                }
             }
         }
     }

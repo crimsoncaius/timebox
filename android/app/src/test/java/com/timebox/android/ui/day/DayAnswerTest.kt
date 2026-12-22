@@ -19,10 +19,33 @@ class DayAnswerTest {
     private val exchange = AssistantExchange("When is my design review?", status = "Complete", cards = listOf(card))
 
     @Test fun usesSavedIdentityAndReportingClock() {
-        val row = exchange.dayAnswer()!!.single()
+        val answer = exchange.dayAnswer()!!
+        val row = answer.rows.single()
         assertEquals(ArrivalTarget(42, Lane.Planned, LocalDate.of(2026, 12, 14), 600, 660, "Design review"), row.target)
         assertEquals("10:00–11:00", row.range)
         assertEquals("1h", row.duration)
+        assertEquals(listOf("Future recurring work isn’t included."), answer.notes)
+        assertNull(answer.countLabel)
+    }
+
+    @Test fun surfacesFilterCaveatsAndOverflowCount() {
+        val block = card.blocks.single()
+        val filtered = card.copy(
+            filter = "Engineering/Backend",
+            future = true,
+            blocks = (1..4).map { index -> block.copy(blockId = index, title = "Block $index") },
+        )
+        val answer = exchange.copy(cards = listOf(filtered)).dayAnswer()!!
+        assertEquals(
+            listOf("Task Type: Engineering/Backend", "Future recurring work isn’t included."),
+            answer.notes,
+        )
+        assertEquals("4 blocks", answer.countLabel)
+
+        val todayCard = card.copy(filter = null, future = false, blocks = (1..3).map { block.copy(blockId = it) })
+        val todayAnswer = exchange.copy(cards = listOf(todayCard)).dayAnswer()!!
+        assertTrue(todayAnswer.notes.isEmpty())
+        assertNull(todayAnswer.countLabel)
     }
 
     @Test fun onlyCompletedUnambiguousBlocksCanNavigate() {

@@ -1071,7 +1071,7 @@ fun TimeboxApp(
                     }
                 } else if (answer != null && visit != null && exchange != null) {
                     DayAnswerDock(exchange, answer, visit, arrivalLayout, dayState, reducedMotion,
-                        onDate = { dayViewModel.goToDate(it) }, onDetails = openReply, onDismiss = dismiss)
+                        onDate = { dayViewModel.goToDate(it) }, onDismiss = dismiss)
                 } else if (exchange != null && caption != null) {
                     key(exchange.runId, caption.streaming, resolved) {
                         if ((caption.steps.isNotEmpty() || caption.error) && !resolved && exchange.selectedRange == null) {
