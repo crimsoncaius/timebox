@@ -13,9 +13,11 @@ explicit user assignment.
 
 - On Windows, use [any available emulator](#windows-device-panel).
 - On macOS, choose the Pixel 9 with the highest installed API level. Compare
-  the number after `API_` in the name. For example, `Pixel_9_API_37_2` is a
-  second API 37 device. Wait in the queue below if all matching devices are
-  busy. Ask before changing API or model if no matching device exists.
+  the number after `API_` in the name. For example, `Pixel_9_API_37` is an
+  API 37 device. Never choose `Pixel_9_API_37_9`, the user's design reference
+  emulator, unless they assign it. Never wipe or delete it. Wait in the queue
+  below if all matching devices are busy. Ask before changing API or model if
+  no matching device exists.
 
 Reinstalling can preserve app data. Check the signed-in account before testing.
 
@@ -78,7 +80,7 @@ exact matching AVD names from `device_list`, including busy candidates so the
 command can wait. For an explicit assignment pass only that AVD.
 
 ```sh
-python3 scripts/android-emulator.py reserve-t3 --owner "task-id: review" Pixel_9_API_37 Pixel_9_API_37_2
+python3 scripts/android-emulator.py reserve-t3 --owner "task-id: review" Pixel_9_API_37
 ```
 
 Keep the [queue command](android-emulators.md#mac-admission) running while
