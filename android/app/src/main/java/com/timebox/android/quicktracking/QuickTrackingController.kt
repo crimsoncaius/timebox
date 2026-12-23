@@ -294,7 +294,13 @@ class QuickTrackingController(context: Context, private val repository: TimeboxR
         checkNotNull(activity.state.value.snapshot) { "Connect once to initialize Activity Tracking, then retry." }
         val fingerprint = activity.quickFingerprint()
         record.result?.let { return it to fingerprint }
+        val current = activity.state.value.snapshot?.current
+        val owner = if (record.request == null && current == null && record.command != null) {
+            PhoneQuickOwner.predict(applicationContext, record.command)
+        } else null
+        currentCoroutineContext().ensureActive()
         val request = record.request ?: buildJsonObject {
+            if (owner != null) put("quick_owner_v1", owner)
             put("request_id", UUID.randomUUID().toString()); put("attempt_id", id)
             put("device_id", deviceId)
             put("message", record.command); put("source", record.source); put("reference_at", record.occurredAt)
@@ -303,7 +309,7 @@ class QuickTrackingController(context: Context, private val repository: TimeboxR
                 put("ambient_v1", true)
                 if (settings.allowAmbientTracking) put("quick_habits_v1", true)
             }
-            activity.state.value.snapshot?.current?.let { current ->
+            current?.let { current ->
                 putJsonObject("current") { put("task_type_id", current.taskTypeId); put("name", current.name) }
             }
         }

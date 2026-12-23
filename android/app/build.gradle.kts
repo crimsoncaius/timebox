@@ -25,7 +25,17 @@ if (accounts) {
 
 androidComponents.beforeVariants(androidComponents.selector().withBuildType("release")) { it.enable = accounts }
 
+val phoneAssets = rootProject.file("../artifacts/phone-router/assets")
+val prepareQuickOwner by tasks.registering(Exec::class) {
+    workingDir(rootProject.file(".."))
+    val python = if (System.getProperty("os.name").startsWith("Windows")) "python" else "python3"
+    commandLine(python, "scripts/prepare_phone_router.py")
+}
+tasks.named("preBuild").configure { dependsOn(prepareQuickOwner) }
+
 android {
+    sourceSets.getByName("main").assets.srcDir(phoneAssets)
+    androidResources.noCompress += "onnx"
     namespace = "com.timebox.android"
     compileSdk = 34
 
@@ -191,7 +201,7 @@ dependencies {
     implementation("org.commonmark:commonmark:0.30.0")
     implementation("org.commonmark:commonmark-ext-gfm-tables:0.30.0")
 
-    if (localRouter && !accounts) debugImplementation("com.microsoft.onnxruntime:onnxruntime-android:1.23.2")
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.23.2")
     debugImplementation(libs.androidx.ui.tooling)
 
     testImplementation(libs.junit)

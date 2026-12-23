@@ -75,6 +75,7 @@ class QuickTrackingActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         if (intent.getBooleanExtra("setup", false)) setTheme(R.style.Theme_Timebox)
         super.onCreate(savedInstanceState)
+        if (!intent.getBooleanExtra("setup", false)) PhoneQuickOwner.warm(applicationContext)
         onBackPressedDispatcher.addCallback(this) { if (!setup && ::speech.isInitialized) speech.finish(); finish() }
         if (BuildConfig.MULTI_USER) {
             if (Build.VERSION.SDK_INT >= 27) setShowWhenLocked(false)

@@ -4,6 +4,9 @@ on:
   pull_request:
     paths:
       - 'ios/**'
+      - 'backend/quick_owner/**'
+      - 'scripts/prepare_phone_router.py'
+      - 'backend/scripts/build_quick_owner.py'
       - 'android/app/src/main/res/font/**'
       - 'android/app/src/main/res/raw/**'
       - 'android/app/src/test/resources/assistant-*.json'
@@ -19,6 +22,7 @@ jobs:
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
       - name: Build variants and test Swift package, Dev app and Review sign-in
         run: ios/verify.sh
       - name: Inspect unsigned Beta archive

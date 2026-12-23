@@ -6,6 +6,10 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		A0430000000000000000C003 /* ONNX-ThirdPartyNotices.txt in Resources */ = {isa = PBXBuildFile; fileRef = A0430000000000000000B003 /* ONNX-ThirdPartyNotices.txt */; };
+		A0430000000000000000C002 /* ONNX-LICENSE in Resources */ = {isa = PBXBuildFile; fileRef = A0430000000000000000B002 /* ONNX-LICENSE */; };
+		A0430000000000000000C001 /* QuickOwner in Resources */ = {isa = PBXBuildFile; fileRef = A0430000000000000000B001 /* QuickOwner */; };
+		A0430000000000000000C000 /* onnxruntime.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = A0430000000000000000B000 /* onnxruntime.xcframework */; };
 		A42459A25509A38214B23342 /* TimeboxCore in Frameworks */ = {
 			isa = PBXBuildFile;
 			productRef = DA87767C1B2AF663FC5CBD6B /* TimeboxCore */;
@@ -61,6 +65,10 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		A0430000000000000000B003 /* ONNX-ThirdPartyNotices.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "../artifacts/phone-router/ONNX-ThirdPartyNotices.txt"; sourceTree = "<group>"; };
+		A0430000000000000000B002 /* ONNX-LICENSE */ = {isa = PBXFileReference; lastKnownFileType = text; path = "../artifacts/phone-router/ONNX-LICENSE"; sourceTree = "<group>"; };
+		A0430000000000000000B001 /* QuickOwner */ = {isa = PBXFileReference; lastKnownFileType = folder; path = "../artifacts/phone-router/assets/QuickOwner"; sourceTree = "<group>"; };
+		A0430000000000000000B000 /* onnxruntime.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; path = "../artifacts/phone-router/onnxruntime.xcframework"; sourceTree = "<group>"; };
 		4C0C6F4A6A957D70507BCABC /* ../android/app/src/main/res/font/inter_variable.ttf */ = {
 			isa = PBXFileReference;
 			lastKnownFileType = file;
@@ -167,6 +175,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				A42459A25509A38214B23342 /* TimeboxCore in Frameworks */,
+				A0430000000000000000C000 /* onnxruntime.xcframework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -224,6 +233,10 @@
 			isa = PBXGroup;
 			children = (
 				D0410A8A76C1302444A22C5B /* Timebox */,
+				A0430000000000000000B003 /* ONNX-ThirdPartyNotices.txt */,
+				A0430000000000000000B002 /* ONNX-LICENSE */,
+				A0430000000000000000B001 /* QuickOwner */,
+				A0430000000000000000B000 /* onnxruntime.xcframework */,
 				CAA000000000000000000005 /* TimeboxControls */,
 				07B5FF71B54EBFFB590092BF /* TimeboxTests */,
 				3463CDDBC70D6864A889B643 /* TimeboxUITests */,
@@ -367,6 +380,9 @@
 			buildActionMask = 2147483647;
 			files = (
 				97849BF81D838F188AE15FDC /* 0 */,
+				A0430000000000000000C003 /* ONNX-ThirdPartyNotices.txt in Resources */,
+				A0430000000000000000C002 /* ONNX-LICENSE in Resources */,
+				A0430000000000000000C001 /* QuickOwner in Resources */,
 				CC0A59C73AA5774AAE321368 /* 1 */,
 				91C99FAD204DAF8C16F25193 /* 2 */,
 				4E3BBE2BF8664E5434F7907A /* 3 */,
@@ -439,6 +455,9 @@
 				CURRENT_PROJECT_VERSION = 1;
 				MARKETING_VERSION = 0.1.0;
 				INFOPLIST_FILE = "Config/Info.plist";
+				SWIFT_OBJC_BRIDGING_HEADER = "Timebox/Voice/QuickOwnerBridge.h";
+				CLANG_CXX_LANGUAGE_STANDARD = "c++17";
+				OTHER_LDFLAGS = "$(inherited) -lc++ -framework CoreML -framework Accelerate";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
@@ -455,6 +474,9 @@
 				CURRENT_PROJECT_VERSION = 1;
 				MARKETING_VERSION = 0.1.0;
 				INFOPLIST_FILE = "Config/Info.plist";
+				SWIFT_OBJC_BRIDGING_HEADER = "Timebox/Voice/QuickOwnerBridge.h";
+				CLANG_CXX_LANGUAGE_STANDARD = "c++17";
+				OTHER_LDFLAGS = "$(inherited) -lc++ -framework CoreML -framework Accelerate";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
@@ -471,6 +493,9 @@
 				CURRENT_PROJECT_VERSION = 1;
 				MARKETING_VERSION = 0.1.0;
 				INFOPLIST_FILE = "Config/Info.plist";
+				SWIFT_OBJC_BRIDGING_HEADER = "Timebox/Voice/QuickOwnerBridge.h";
+				CLANG_CXX_LANGUAGE_STANDARD = "c++17";
+				OTHER_LDFLAGS = "$(inherited) -lc++ -framework CoreML -framework Accelerate";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";

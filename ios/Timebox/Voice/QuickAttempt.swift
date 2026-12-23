@@ -79,12 +79,13 @@ struct QuickAttempt: Codable {
         }
     }
 
-    mutating func prepare(current: JSON?, quickHabits: Bool = false) -> JSON {
+    mutating func prepare(current: JSON?, quickHabits: Bool = false, owner: JSON? = nil) -> JSON {
         if let request { return request }
         let key = UUID().uuidString.lowercased()
         var body: JSON = ["request_id": .string(key), "attempt_id": .string(id),
                           "device_id": report["device_id"], "reference_at": report["occurred_at"],
                           "message": report["command"], "source": "app", "ambient_v1": true, "allow_assistant": true]
+        if current == nil, let owner { body["quick_owner_v1"] = owner }
         if quickHabits { body["quick_habits_v1"] = true }
         if let current {
             body["current"] = ["task_type_id": current["task_type_id"], "name": current["name"]]

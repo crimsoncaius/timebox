@@ -187,7 +187,7 @@ for path in [source, "basic.onnx"]:
 
 ## Android opt-in
 
-The experiment is off by default. Use a single-user debug build on a disposable emulator. Dev accounts intentionally disable providers. Account builds, Dev, release and default builds omit ONNX Runtime. No model or tokenizer is bundled. Use only authorized local files and keep them private. Redistribution rights have not been established.
+The experiment is off by default. Use a single-user debug build on a disposable emulator. Dev accounts intentionally disable providers. Only the debug opt-in loads these experimental Ambient weights. The separate [Quick owner](../quick-tracking.md#quick-routing) bundles its own model and uses ONNX Runtime in all mobile variants. Use only authorized local files and keep them private. Redistribution rights have not been established.
 
 1. Start the ordinary backend with `AMBIENT_LOCAL_ROUTER=true` and the usual SubQ configuration. SubQ and chat calls can cost money. A missing SubQ key preserves existing behavior. Disable the flag and restart to ignore all client scores.
 2. From `android/`, build with the commands below. Set the review API URL to your isolated server. Follow the [device workflow](../agents/t3-devices.md) to install the debug APK as `com.timebox.android.ambientrouter`. Set `ANDROID_SERIAL` to the assigned emulator, `OUT` to the private LoRA run and `WEIGHTS` to the tokenizer bundle.

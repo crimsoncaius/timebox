@@ -19,7 +19,20 @@ affected time, inspect it in **Day**. Undo preserves the original receipt in
 
 ## Quick routing
 
-The API chooses the owner (Q1) before acting on a Quick request. Explicit page
+Android and iOS run Q1 on the phone. Opening Quick starts loading the bundled
+model in the background. Each new eligible request gets up to 150 ms for a
+prediction. Quick sends the owner and confidence or a fallback reason with
+the usual request. Retries reuse the original request. The command still
+travels to the API for interpretation, history or handoff, so Quick needs
+a connection.
+
+The mobile tokenizer handles printable ASCII up to 256 characters and 22
+content tokens. Repeated spaces, special tokens and unsupported text fall
+back without truncation. Android skips inference in a 32-bit process, on a
+low-RAM device or with less than 300 MiB above the low-memory threshold.
+iOS requires at least 3 GB of RAM. Both use one inference at a time.
+
+The API checks the owner before acting on a Quick request. Explicit page
 navigation takes priority over predictions. The API accepts a [phone model](../backend/quick_owner/README.md)
 suggestion (`quick_owner_v1`) only for a known owner with at least 99% calibrated confidence
 and no running timer. Web, older clients and phones without a prediction go directly to
@@ -35,8 +48,9 @@ The owner decision cannot save anything. Tracking interpretation, Habit decision
 confirmation and Undo still use their existing rules.
 
 With the model installed, submit “Only for the next forty minutes” with no
-running timer. Check that Quick asks for clarification and the journal stays
-unchanged. With a running timer, submit “Stop tracking” and check that the
+running timer. Check that Quick asks for clarification, the journal stays
+unchanged and the hosted event shows `source=phone` and `cloud_called=false`.
+Submit “Track café” to check that unsupported input goes to SubQ. With a running timer, submit “Stop tracking” and check that the
 [owner event](posthog.md#recorded-events) reports `active_timer` on a hosted account.
 
 ## Android account with ChatGPT

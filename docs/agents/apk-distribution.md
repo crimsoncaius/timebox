@@ -69,6 +69,9 @@ shasum -a 256 "$apk"
 
 Require a successful build and tests. The final file is `$apk` in the temporary
 output directory. Do not upload the unsigned Gradle output or a signing sidecar.
+Verify the signed APK contains `assets/QuickOwner/owner.onnx` and
+`assets/QuickOwner/tokenizer.json` with the [pinned digests](../../scripts/prepare_phone_router.py),
+and the matching `lib/arm64-v8a/libonnxruntime.so` and JNI library.
 Check the generated release BuildConfig for `MULTI_USER=true`, production
 endpoints and the expected sync settings.
 Confirm the callback host's `/.well-known/assetlinks.json` associates this package

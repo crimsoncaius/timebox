@@ -27,6 +27,7 @@ the quick-log FAB timer, and the lock-screen glance widget.
 - Android Studio (Ladybug or newer) with the Android SDK
 - JDK 17+ — Android Studio's bundled JBR works
 - A running Timebox backend (see the root [README](../README.md))
+- Python 3 and `uv` on PATH for [phone routing](../backend/quick_owner/README.md). Gradle prepares the validated assets before building.
 
 ## First build
 

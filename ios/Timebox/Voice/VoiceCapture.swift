@@ -425,7 +425,15 @@ final class VoiceCapture {
         let records = tracking.records
         let zone = tracking.timeZone
         let allowQuickHabits = !retry && allowedAtSend && planner.account.reviewPreferences.allowAmbientTracking
-        let request = local.prepare(current: tracking.current, quickHabits: allowQuickHabits)
+        let current = tracking.current
+        let owner: JSON?
+        if local.request == nil, current == nil, let message = local.report["command"].string {
+            owner = await PhoneQuickOwner.shared.predict(message)
+            try Task.checkCancellation()
+        } else {
+            owner = nil
+        }
+        let request = local.prepare(current: current, quickHabits: allowQuickHabits, owner: owner)
         local.mark("uncertain", reason: "Checking command.", stage: "interpretation")
         try save(local)
         progress = "Interpreting request…"

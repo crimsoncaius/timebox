@@ -275,6 +275,7 @@ struct QuickTrackingView: View {
             started = true
             if !voice.showingRetry && !voice.busy && !voice.recorder.active && voice.status == nil { listen() }
         }
+        .task { _ = await PhoneQuickOwner.shared.warm() }
         .onChange(of: activation) {
             // A second Control Center request can return to the open sheet.
             // Leave an existing recording, typed draft or preview untouched.

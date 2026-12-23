@@ -2,6 +2,7 @@
 # Run on macOS. Pick an isolated simulator through T3, or let the CI job choose its own.
 set -euo pipefail
 cd "$(dirname "$0")"
+python3 ../scripts/prepare_phone_router.py --ios
 project=Timebox.xcodeproj
 if [[ -z "${SIMULATOR_ID:-}" && "${GITHUB_ACTIONS:-}" == true ]]; then
     SIMULATOR_ID=$(xcodebuild -project "$project" -scheme TimeboxDev -showdestinations |

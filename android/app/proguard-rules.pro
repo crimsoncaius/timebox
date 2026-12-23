@@ -16,3 +16,6 @@
 
 # Optional compile-time annotation referenced by Nimbus.
 -dontwarn com.google.errorprone.annotations.CanIgnoreReturnValue
+
+# ONNX Runtime resolves its Java bindings from JNI by name.
+-keep class ai.onnxruntime.** { *; }

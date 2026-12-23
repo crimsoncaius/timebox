@@ -4,6 +4,10 @@ The native SwiftUI client targets iPhone on iOS 18 and later. It uses the existi
 
 ## Try it
 
+Before opening Xcode in a fresh checkout, run `python3 scripts/prepare_phone_router.py --ios`
+from the repository root with `uv` on PATH. This stages the [Quick model](../backend/quick_owner/README.md)
+and ONNX Runtime for both the simulator and iPhone. `ios/verify.sh` runs this automatically.
+
 Use macOS with Xcode, Docker and the [backend prerequisites](../README.md#tests). Open this project from the entire checkout so Xcode can bundle the shared Android fonts and licenses. From the repository root, start the disposable Dev service in a separate terminal.
 
 ```sh

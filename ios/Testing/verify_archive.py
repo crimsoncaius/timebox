@@ -1,5 +1,6 @@
 """Build and inspect a local, unsigned iPhone archive. No signing or upload."""
 
+import hashlib
 import json
 import os
 import plistlib
@@ -56,6 +57,11 @@ def inspect_archive(archive):
         require(info[key].strip(), key)
     for resource in [*info["UIAppFonts"], "inter_ofl.txt", "manrope_ofl.txt"]:
         require((app / resource).stat().st_size > 0, resource)
+    for name, digest in (
+        ("owner.onnx", "38c2d4015ce58fb0f8f9f4b5bfeca468658485d47123dfd3c5136284a5a9a2d9"),
+        ("tokenizer.json", "858fe1cd418807d6c71c01e24b6d3239a224a1e3c995472fef20841e09eab056"),
+    ):
+        require(hashlib.sha256((app / "QuickOwner" / name).read_bytes()).hexdigest() == digest, name)
     privacy = plistlib.loads((app / "PrivacyInfo.xcprivacy").read_bytes())
     require(any(item["NSPrivacyAccessedAPIType"] == "NSPrivacyAccessedAPICategoryUserDefaults" and
                 "CA92.1" in item["NSPrivacyAccessedAPITypeReasons"] for item in privacy["NSPrivacyAccessedAPITypes"]),
