@@ -46,6 +46,15 @@ class CurrentActivity(BaseModel):
     name: str | None = Field(default=None, max_length=500)
 
 
+class QuickOwnerHint(BaseModel):
+    """An untrusted routing suggestion. Contains no tool arguments or save permissions."""
+    model_config = ConfigDict(extra="forbid", strict=True)
+    choice: str | None = Field(default=None, max_length=32)
+    confidence: float | None = Field(default=None, ge=0, le=1, allow_inf_nan=False)
+    reason: Literal["unsupported", "unavailable", "invalid", "error", "timeout", "busy"] | None = None
+    elapsed_ms: int = Field(ge=0, le=60000)
+
+
 class QuickRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     request_id: UUID
@@ -57,6 +66,7 @@ class QuickRequest(BaseModel):
     device_id: UUID | None = None
     allow_assistant: bool = Field(default=False, exclude_if=lambda value: not value)
     ambient_v1: bool = Field(default=False, exclude_if=lambda value: not value)
+    quick_owner_v1: QuickOwnerHint | None = Field(default=None, exclude_if=lambda v: v is None)
     quick_habits_v1: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
@@ -96,7 +106,7 @@ async def _decide_quick_habit(message: str, reference: dt.datetime) -> assistant
     )
 
 
-async def _interpret_ambient(state, message, reference, *, quick_habits: bool = False, request_id=None):
+async def _interpret_ambient(state, message, reference, *, quick_habits: bool = False, request_id=None, phone=None):
     from app.services import assistant_ambient
 
     specialist = None
@@ -109,7 +119,7 @@ async def _interpret_ambient(state, message, reference, *, quick_habits: bool = 
 
     try:
         current = state["blocks"][0] if state["blocks"] else None
-        destination = await assistant_ambient.decide_quick(message, current, request_id, start_specialist)
+        destination = await assistant_ambient.decide_quick(message, current, request_id, start_specialist, phone)
         if destination == "habits" and quick_habits and providers.decisions_ready():
             habit_decision = await _decide_quick_habit(message, reference)
             if habit_decision is not None:
@@ -172,6 +182,7 @@ async def _interpret(body: QuickRequest):
              "allow_assistant": body.allow_assistant}
     decision, usage, validation = await _interpret_ambient(
         state, body.message, reference, quick_habits=body.quick_habits_v1, request_id=body.request_id,
+        phone=body.quick_owner_v1,
     )
     choice = validation.get("choice")
     habit_decision = validation.pop("habit_decision", None)

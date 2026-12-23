@@ -1,7 +1,7 @@
 # Selective cloud fallback for Q1
 
 The [API](../../../../../backend/app/services/assistant_ambient.py) uses the
-**confidence ≥ 0.99** policy by default. Active timers bypass local inference.
+**confidence ≥ 0.99** policy for phone predictions. The API no longer runs the local model. Active timers bypass local inference.
 See [Quick routing](../../../../../docs/quick-tracking.md#quick-routing) for eligibility and recovery.
 
 ## Protocol
@@ -27,7 +27,7 @@ The selected rule used 106 cloud requests in development, got 288/300 right and 
 | Confidence ≥ 0.99 | 252 | 40.0% | 401 (95.5%) | 2 | 17 | 0 | 0 |
 | Always Snap with tracking gate | 420 | 0% | 396 (94.3%) | 4 | 20 | 2 | 0 |
 
-In the Linux Docker image, the same graph plus recorded Snap answers reproduced
+In the earlier Linux Docker experiment, the same graph plus recorded Snap answers reproduced
 all 720 final destinations from the 0.99 policy. Seven inputs crossed the cutoff
 differently on Linux and macOS. The image used 253 Snap calls on the 420 evaluation
 examples, with the same 401 correct. This replay measures the policy on synthetic

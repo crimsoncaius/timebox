@@ -433,7 +433,7 @@ def test_escalation_without_router_never_publishes_the_page_answer(client, monke
 def test_quick_redirect_is_verified_consumed_once_and_not_routed_twice(client, monkeypatch, destination):
     requests = []
 
-    async def route(message, current, request_id, on_cloud):
+    async def route(message, current, request_id, on_cloud, phone):
         requests.append(message)
         return destination
 

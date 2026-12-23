@@ -109,12 +109,11 @@ def test_benchmark_records_batched_redirect_questions_and_cancellation(monkeypat
     asyncio.run(scenario())
 
 
-def test_local_owner_is_scored_without_counting_a_cloud_request(monkeypatch):
-    async def local(message):
-        return bench.router.quick_owner.Prediction(decisions.Answer("habits", 0.999))
+def test_local_owner_is_scored_without_counting_a_cloud_request():
+    from app.services.quick_tracking import QuickOwnerHint
 
-    monkeypatch.setattr(bench.router.quick_owner, "predict", local)
-    row = asyncio.run(bench.evaluate(["habit", "quick", "Tick reading", "habits", "handoff"], live=True))
+    hint = QuickOwnerHint(choice="habits", confidence=0.999, elapsed_ms=45)
+    row = asyncio.run(bench.evaluate(["habit", "quick", "Tick reading", "habits", "handoff"], live=True, phone=hint))
     summary = bench.summarize([row])
     assert summary["questions"]["owner"]["correct"] == 1
     assert summary["calls"] == 0 and not summary["by_call"]

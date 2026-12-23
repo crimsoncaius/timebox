@@ -15,7 +15,7 @@ from langchain_core.tools import tool
 from opentelemetry import trace
 from sqlalchemy.exc import SQLAlchemyError
 
-from app.ai import decisions, providers, quick_owner
+from app.ai import decisions, providers
 from app.core.config import get_settings
 from app.core.time import utc_now
 from app.services import (
@@ -180,35 +180,37 @@ async def quick_cloud(state):
         return None
 
 
-async def decide_quick(message, current=None, request_id=None, on_cloud=None):
+async def decide_quick(message, current=None, request_id=None, on_cloud=None, phone=None):
     if match := quick_navigation(message):
         target = PAGE_NAMES[match["page"]] if match["page"] else "day"
         return "internal" if target == "assistant" else target
 
     start = perf_counter()
-    fields = {"policy": "q1_confidence_099_v1", "cloud_called": False}
+    fields = {"policy": "q1_phone_099_v1", "cloud_called": False}
     if request_id:
         fields["run_id"] = str(request_id)
     state = {"message": message, "origin": {"page": "quick"}, "references": {}}
+    local = None
+    reason = "no_phone_prediction"
     if current:
         state["current_activity"] = {"label": (current.get("block_name") or current["task_type"])[:100]}
-        prediction = quick_owner.Prediction(reason="active_timer")
-    else:
-        prediction = await quick_owner.predict(message)
-        fields["local_ms"] = round((perf_counter() - start) * 1000, 2)
-
-    local = prediction.answer
+        reason = "active_timer"
+    elif phone is not None:
+        fields["local_ms"] = phone.elapsed_ms
+        reason = phone.reason or "invalid"
+        if phone.reason is None and phone.choice in QUICK_OWNER_CHOICES and phone.confidence is not None:
+            local = decisions.Answer(phone.choice, phone.confidence)
+            reason = "uncertain"
     if local:
         fields.update(local_choice=local.choice, local_confidence=local.confidence)
     if local and local.confidence >= 0.99:
         destination = local.choice
-        fields["source"] = "local"
+        fields["source"] = "phone"
     else:
-        fields["fallback_reason"] = prediction.reason or "uncertain"
+        fields["fallback_reason"] = reason
         answer = None
         if providers.decisions_ready():
-            # Start speculative interpretation only on the slow path. Model setup can
-            # otherwise stall the event loop while the local deadline is running.
+            # Only overlap tracking interpretation with an actual SubQ call.
             if on_cloud:
                 on_cloud()
             fields["cloud_called"] = True

@@ -30,7 +30,9 @@ When configured, the hosted account API exports events for every signed-in accou
 
 Join `quick_owner_decided` to `quick_tracking` by account and `run_id`. Break down
 `latency_ms` by `source` and `fallback_reason`. Use `local_ms` and `cloud_ms` for
-individual stages. Only requests with two valid predictions include `disagreed`.
+individual stages. The phone reports `local_ms` separately from the API's
+`latency_ms`. With policy `q1_phone_099_v1`, `source=phone` indicates a phone
+prediction was accepted. `no_phone_prediction` includes web and older clients. Only requests with two valid predictions include `disagreed`.
 Accepted local requests make no comparison call. Disagreement measures how often
 the two raw choices differ on that subset. It cannot establish accuracy.
 

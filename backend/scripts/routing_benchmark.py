@@ -30,18 +30,12 @@ def expected(origin, page, action):
     return wanted
 
 
-async def evaluate(case, *, live):
+async def evaluate(case, *, live, phone=None):
     name, origin, message, page, action = case
     wanted = expected(origin, page, action)
     steps = {}
     send = decisions.send
     decide = router.decision
-    predict = router.quick_owner.predict
-
-    async def local_owner(text):
-        if not live:
-            return router.quick_owner.Prediction(reason="scripted")
-        return await predict(text)
 
     async def request(payload, timeout):
         row = next(s for s in steps.values() if set(s["questions"]) == set(payload["questions"]))
@@ -88,8 +82,7 @@ async def evaluate(case, *, live):
         if origin == "quick":
             if not router.quick_navigation(message):
                 steps["owner"] = {"call": "owner", "questions": {"owner": {"expected": page}}}
-            with patch.object(router.quick_owner, "predict", local_owner):
-                dest = await router.decide_quick(message)
+            dest = await router.decide_quick(message, phone=phone)
             if steps:
                 steps["owner"]["questions"]["owner"]["choice"] = dest
                 steps["owner"]["ms"] = round(1000 * (perf_counter() - start), 2)
@@ -181,8 +174,6 @@ async def main():
     if args.live and not settings.subq_api_key:
         parser.error("Set SUBQ_API_KEY for --live")
     cases = [c for c in all_cases if not args.case or c[0] in args.case]
-    if args.live and any(case[1] == "quick" for case in cases):
-        router.quick_owner.load()
     mode = "live" if args.live else "scripted"
     out = ROOT / "artifacts/routing" / (datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ") + f"-{args.dataset}-{mode}")
     out.mkdir(parents=True)

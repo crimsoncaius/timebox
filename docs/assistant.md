@@ -353,8 +353,8 @@ Undo while the affected activity revision still matches. See
 
 Quick Tracking uses the same chat provider and retry policy as Assistant.
 The Tracking Agent returns one structured decision for the activity and timing.
-The API first checks for direct navigation and tries the local Quick owner model
-when eligible. If the request needs SubQ, the Tracking Agent can run alongside
+The API checks for direct navigation, then considers a phone's Quick owner
+prediction when available. It never runs the Q1 model itself. If the request needs SubQ, the Tracking Agent can run alongside
 that call. A redirect discards the tracking result. Web keeps the command bar open for clarifications and
 directs broader requests to Assistant without recording an activity. See
 [Quick Tracking](quick-tracking.md) for the journal and recovery checks.

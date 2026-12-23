@@ -31,7 +31,7 @@ def test_redirect_replays_one_result_even_when_the_tracking_attempt_finishes_aft
             cancelled.set()
             return quick.language.Decision(action="stop"), {}, {"effective_at": now.isoformat()}
 
-    async def route(message, current, request_id, on_cloud):
+    async def route(message, current, request_id, on_cloud, phone):
         on_cloud()
         await asyncio.wait_for(started.wait(), timeout=1)
         return destination
@@ -79,7 +79,7 @@ def test_full_tracking_agent_uses_the_existing_journal_and_receipt(client, monke
 
     routes = []
 
-    async def route(message, current, request_id, on_cloud):
+    async def route(message, current, request_id, on_cloud, phone):
         routes.append(message)
         return "continue"
 
@@ -128,7 +128,7 @@ def test_stop_during_routing_leaves_no_interpretation_or_operation(monkeypatch):
             finally:
                 cancelled.set()
 
-        async def route(message, current, request_id, on_cloud):
+        async def route(message, current, request_id, on_cloud, phone):
             on_cloud()
             await asyncio.Future()
 
@@ -187,7 +187,7 @@ def test_quick_habit_tick_saves_immediately_replays_idempotently_and_undoes(clie
 
     target_choice = {"habit": f"h_{scheduled}"}
 
-    async def route(message, current, request_id, on_cloud):
+    async def route(message, current, request_id, on_cloud, phone):
         return "habits"
 
     async def snap(payload, timeout):
@@ -264,7 +264,7 @@ def test_quick_habit_undo_rejects_stale_habit_and_respects_opt_in_and_scope(clie
     yesterday_iso = (dt.date.today() - dt.timedelta(days=1)).isoformat()
     habit = create(client, title="Meditation", mode="scheduled", frequency="daily", weekdays=[])
 
-    async def route(message, current, request_id, on_cloud):
+    async def route(message, current, request_id, on_cloud, phone):
         return "habits"
 
     day_choice = {"day": today_iso, "intent": "tick"}
@@ -316,7 +316,7 @@ def test_quick_habit_track_decision_falls_through_to_parallel_tracking_specialis
         db.add(TaskType(name="Reading"))
         db.commit()
 
-    async def route(message, current, request_id, on_cloud):
+    async def route(message, current, request_id, on_cloud, phone):
         return "habits"
 
     async def snap(payload, timeout):

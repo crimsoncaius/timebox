@@ -20,9 +20,10 @@ affected time, inspect it in **Day**. Undo preserves the original receipt in
 ## Quick routing
 
 The API chooses the owner (Q1) before acting on a Quick request. Explicit page
-navigation skips both models. Otherwise the API uses its [local model](../backend/quick_owner/README.md)
-by default for supported messages of up to 22 content tokens with no running timer.
-It accepts the winning owner at 99% calibrated confidence or above. A local
+navigation takes priority over predictions. The API accepts a [phone model](../backend/quick_owner/README.md)
+suggestion (`quick_owner_v1`) only for a known owner with at least 99% calibrated confidence
+and no running timer. Web, older clients and phones without a prediction go directly to
+SubQ. The API image contains no Q1 model or inference runtime. A local
 clarification or handoff skips the tracking interpreter.
 
 A running timer goes directly to SubQ Snap with the current activity label.
