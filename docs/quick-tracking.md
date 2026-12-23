@@ -7,7 +7,7 @@ its block ID, notes and plan link. An earlier start can replace recorded time. A
 must fit in a gap. Interpretation requires a connection. Once interpreted,
 the activity journal keeps pending changes on this device until they sync.
 
-Web and Android send `ambient_v1`. The same Tracking Agent interprets older
+Web, Android and iOS send `ambient_v1`. The same Tracking Agent interprets older
 requests too. This flag controls whether a handoff can include a destination.
 Web keeps the submitted text available for clarification. If the request
 belongs in Assistant, the command bar tells you where to continue and leaves
@@ -16,6 +16,27 @@ the activity journal unchanged.
 Use **Undo** while the confirmation is visible. If another edit changed the
 affected time, inspect it in **Day**. Undo preserves the original receipt in
 **Assistant → Review**.
+
+## Quick routing
+
+The API chooses the owner (Q1) before acting on a Quick request. Explicit page
+navigation skips both models. Otherwise the API uses its [local model](../backend/quick_owner/README.md)
+by default for supported messages of up to 22 content tokens with no running timer.
+It accepts the winning owner at 99% calibrated confidence or above. A local
+clarification or handoff skips the tracking interpreter.
+
+A running timer goes directly to SubQ Snap with the current activity label.
+SubQ also handles uncertain scores, unsupported input, a busy or unavailable
+model, inference errors and local timeouts (150 ms). If SubQ selects tracking
+below 80% confidence, Quick asks for clarification. Other valid SubQ winners
+stand. If SubQ cannot return a valid answer, the Tracking Agent handles recovery.
+The owner decision cannot save anything. Tracking interpretation, Habit decisions,
+confirmation and Undo still use their existing rules.
+
+With the model installed, submit “Only for the next forty minutes” with no
+running timer. Check that Quick asks for clarification and the journal stays
+unchanged. With a running timer, submit “Stop tracking” and check that the
+[owner event](posthog.md#recorded-events) reports `active_timer` on a hosted account.
 
 ## Android account with ChatGPT
 
@@ -39,10 +60,8 @@ keep an explicit retry/text path. Leaving via Home or Back stops the mic and req
 final result; switching to typing or rotating cancels capture. A retained draft never
 executes automatically after restart or reconnect.
 
-On updated Android clients, Quick Assistant defaults to the Tracking Agent.
-With `ambient_v1`, one full model interprets the command while the optional
-[Ambient router](assistant.md#ambient-and-internal-agents) checks its destination.
-A redirect discards the tracking result. The server verifies the original Quick
+Android uses [Quick routing](#quick-routing). While waiting for SubQ, the API
+can start tracking interpretation in parallel. A redirect discards that result. The server verifies the original Quick
 request ID and text before handing off to a page specialist or Internal. Explicit
 “Ask Timebox” skips tracking and goes directly to a new Internal conversation.
 

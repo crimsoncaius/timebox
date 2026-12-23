@@ -1,0 +1,32 @@
+[
+  {
+    "method": "mean",
+    "seed": 17,
+    "correct": 263
+  },
+  {
+    "method": "mean",
+    "seed": 29,
+    "correct": 266
+  },
+  {
+    "method": "mean",
+    "seed": 53,
+    "correct": 257
+  },
+  {
+    "method": "token",
+    "seed": 17,
+    "correct": 267
+  },
+  {
+    "method": "token",
+    "seed": 29,
+    "correct": 271
+  },
+  {
+    "method": "token",
+    "seed": 53,
+    "correct": 266
+  }
+]

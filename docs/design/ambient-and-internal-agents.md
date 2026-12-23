@@ -143,8 +143,8 @@ On an unavailable service, or an invalid or uncertain stay or destination,
 defer to the original specialist. No page navigation parser overrides a
 decision or supplies a fallback. On an uncertain action or day, keep the chosen
 agent so a request for work cannot silently become navigation. Quick Tracking
-retains its separate explicit navigation shortcut, interpreter and verified
-redirects. Pending review commands retain their existing lifecycle handling.
+uses [separate local-first routing](../quick-tracking.md#quick-routing), an
+explicit navigation shortcut, its own interpreter and verified redirects. Pending review commands retain their existing lifecycle handling.
 
 On a stay or Day date result, cancel the redirect call before returning. Stop
 also cancels in-flight calls. The optimistic redirect call can send bounded

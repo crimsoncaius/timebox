@@ -297,7 +297,7 @@ def test_quick_interpretation_trace_records_specialist_result(monkeypatch):
         "outcome": "stop", "task_type": None, "question": None, "effective_time": None,
     }))
     monkeypatch.setattr(assistant_agent, "create_models", lambda: [model])
-    result = asyncio.run(quick.interpret(quick.QuickRequest(request_id=uuid4(), message="Stop", source="app")))
+    result = asyncio.run(quick.interpret(quick.QuickRequest(request_id=uuid4(), message="Stop tracking", source="app")))
     root, = (span for span in exporter.get_finished_spans() if span.name == "quick_tracking.interpret")
     assert root.attributes["output.value"] == result["action"] == "stop"
     assert result["usage"]["model_calls"] == 1

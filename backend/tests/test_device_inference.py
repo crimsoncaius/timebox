@@ -44,7 +44,7 @@ def test_phone_assistant(phone):
 
 def test_phone_limit_is_terminal(phone):
     with phone.websocket_connect("/assistant/device-turn") as ws:
-        ws.send_json(dict(model="phone", body=dict(message="Stop", ambient_v1=True, source="app",
+        ws.send_json(dict(model="phone", body=dict(message="Stop tracking", ambient_v1=True, source="app",
                                                     request_id=str(uuid4()))))
         request = ws.receive_json()
         assert request["kind"] == "infer"

@@ -96,12 +96,20 @@ async def _decide_quick_habit(message: str, reference: dt.datetime) -> assistant
     )
 
 
-async def _interpret_ambient(state, message, reference, *, quick_habits: bool = False):
+async def _interpret_ambient(state, message, reference, *, quick_habits: bool = False, request_id=None):
     from app.services import assistant_ambient
 
-    specialist = asyncio.create_task(language.interpret_specialist(state, message, reference))
+    specialist = None
+
+    def start_specialist():
+        nonlocal specialist
+        if specialist is None:
+            specialist = asyncio.create_task(language.interpret_specialist(state, message, reference))
+        return specialist
+
     try:
-        destination = await assistant_ambient.decide_quick(message)
+        current = state["blocks"][0] if state["blocks"] else None
+        destination = await assistant_ambient.decide_quick(message, current, request_id, start_specialist)
         if destination == "habits" and quick_habits and providers.decisions_ready():
             habit_decision = await _decide_quick_habit(message, reference)
             if habit_decision is not None:
@@ -111,14 +119,15 @@ async def _interpret_ambient(state, message, reference, *, quick_habits: bool = 
                         "habit_decision": habit_decision,
                     }
                 if habit_decision.status == "track":
-                    return await specialist
+                    return await start_specialist()
             return language.Decision(action=None), {}, {"choice": "habits"}
         if destination not in HANDOFF_DESTINATIONS and destination != "clarify":
-            return await specialist
+            return await start_specialist()
         return language.Decision(action=None), {}, {"choice": destination}
     finally:
-        specialist.cancel()
-        specialist.add_done_callback(_observe_specialist)
+        if specialist is not None:
+            specialist.cancel()
+            specialist.add_done_callback(_observe_specialist)
 
 
 async def interpret(body: QuickRequest):
@@ -162,7 +171,7 @@ async def _interpret(body: QuickRequest):
              "blocks": [current] if current else [],
              "allow_assistant": body.allow_assistant}
     decision, usage, validation = await _interpret_ambient(
-        state, body.message, reference, quick_habits=body.quick_habits_v1,
+        state, body.message, reference, quick_habits=body.quick_habits_v1, request_id=body.request_id,
     )
     choice = validation.get("choice")
     habit_decision = validation.pop("habit_decision", None)

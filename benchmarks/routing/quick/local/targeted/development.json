@@ -1,0 +1,17 @@
+[
+  {
+    "method": "token",
+    "seed": 17,
+    "correct": 270
+  },
+  {
+    "method": "token",
+    "seed": 29,
+    "correct": 262
+  },
+  {
+    "method": "token",
+    "seed": 53,
+    "correct": 271
+  }
+]

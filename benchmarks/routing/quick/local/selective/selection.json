@@ -1,0 +1,15 @@
+{
+  "metric": "margin",
+  "cutoff": 0.95,
+  "calls": 106,
+  "new_wrong": 0,
+  "gained": 20,
+  "lost": 0,
+  "count": 300,
+  "correct": 288,
+  "wrong_route": 4,
+  "extra_question": 8,
+  "questions": 39,
+  "wrong_tracking": 3,
+  "missed_tracking": 2
+}

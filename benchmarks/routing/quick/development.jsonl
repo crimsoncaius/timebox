@@ -1,0 +1,300 @@
+{"id": "start-1", "group": "continue", "message": "Start tracking my commute", "owner": "continue"}
+{"id": "start-2", "group": "continue", "message": "Begin timing ceramics", "owner": "continue"}
+{"id": "start-3", "group": "continue", "message": "Start a timer for tutoring", "owner": "continue"}
+{"id": "start-4", "group": "continue", "message": "Record my run starting now", "owner": "continue"}
+{"id": "start-5", "group": "continue", "message": "Start bookkeeping", "owner": "continue"}
+{"id": "switch-1", "group": "continue", "message": "Switch to filing", "owner": "continue"}
+{"id": "switch-2", "group": "continue", "message": "Change the timer to childcare", "owner": "continue"}
+{"id": "switch-3", "group": "continue", "message": "I'm switching from lunch to calls", "owner": "continue"}
+{"id": "switch-4", "group": "continue", "message": "Track customer support instead", "owner": "continue"}
+{"id": "switch-5", "group": "continue", "message": "Move my running timer to research", "owner": "continue"}
+{"id": "stop-1", "group": "continue", "message": "Stop tracking now", "owner": "continue"}
+{"id": "stop-2", "group": "continue", "message": "End my run timer", "owner": "continue"}
+{"id": "stop-3", "group": "continue", "message": "Stop the clock please", "owner": "continue"}
+{"id": "stop-4", "group": "continue", "message": "Finish recording my commute", "owner": "continue"}
+{"id": "stop-5", "group": "continue", "message": "Turn off time tracking", "owner": "continue"}
+{"id": "duration-1", "group": "continue", "message": "I read for 25 minutes", "owner": "continue"}
+{"id": "duration-2", "group": "continue", "message": "Spent an hour fixing the boiler", "owner": "continue"}
+{"id": "duration-3", "group": "continue", "message": "I did forty minutes of tai chi", "owner": "continue"}
+{"id": "duration-4", "group": "continue", "message": "Half an hour spent weeding", "owner": "continue"}
+{"id": "duration-5", "group": "continue", "message": "Just practiced violin for ten minutes", "owner": "continue"}
+{"id": "interval-1", "group": "continue", "message": "Log lunch from noon to one", "owner": "continue"}
+{"id": "interval-2", "group": "continue", "message": "Record my walk from 8 to 9 this morning", "owner": "continue"}
+{"id": "interval-3", "group": "continue", "message": "I was in class between two and four today", "owner": "continue"}
+{"id": "interval-4", "group": "continue", "message": "Put down 7–8 am as time spent driving", "owner": "continue"}
+{"id": "interval-5", "group": "continue", "message": "I studied from 10 till 11 today", "owner": "continue"}
+{"id": "elapsed-1", "group": "continue", "message": "Started cooking ten minutes ago", "owner": "continue"}
+{"id": "elapsed-2", "group": "continue", "message": "I've been on email for half an hour", "owner": "continue"}
+{"id": "elapsed-3", "group": "continue", "message": "Clock me in for reception as of five minutes ago", "owner": "continue"}
+{"id": "elapsed-4", "group": "continue", "message": "I began cleaning 15 minutes back", "owner": "continue"}
+{"id": "elapsed-5", "group": "continue", "message": "Been doing invoices for an hour now", "owner": "continue"}
+{"id": "present-1", "group": "continue", "message": "I'm coding now", "owner": "continue"}
+{"id": "present-2", "group": "continue", "message": "I'm doing the laundry right now", "owner": "continue"}
+{"id": "present-3", "group": "continue", "message": "Currently in a client meeting", "owner": "continue"}
+{"id": "present-4", "group": "continue", "message": "I'm rehearsing at the moment", "owner": "continue"}
+{"id": "present-5", "group": "continue", "message": "I'm on my lunch break now", "owner": "continue"}
+{"id": "measure-1", "group": "continue", "message": "Time my commute home", "owner": "continue"}
+{"id": "measure-2", "group": "continue", "message": "Keep time while I paint", "owner": "continue"}
+{"id": "measure-3", "group": "continue", "message": "Track how long I spend packing", "owner": "continue"}
+{"id": "measure-4", "group": "continue", "message": "Measure my lunch break", "owner": "continue"}
+{"id": "measure-5", "group": "continue", "message": "Time me while I stretch", "owner": "continue"}
+{"id": "named-1", "group": "continue", "message": "Start a writing timer called Chapter Two", "owner": "continue"}
+{"id": "named-2", "group": "continue", "message": "Log 20 minutes of coding as bug fixes", "owner": "continue"}
+{"id": "named-3", "group": "continue", "message": "Record a workout named Hill repeats", "owner": "continue"}
+{"id": "named-4", "group": "continue", "message": "Start tracking work under client onboarding", "owner": "continue"}
+{"id": "named-5", "group": "continue", "message": "Time this drive as airport pickup", "owner": "continue"}
+{"id": "linked-1", "group": "continue", "message": "Start timing the tax return Task", "owner": "continue"}
+{"id": "linked-2", "group": "continue", "message": "Track time against my saved proofreading Task", "owner": "continue"}
+{"id": "linked-3", "group": "continue", "message": "Log ten minutes on the plumber Task", "owner": "continue"}
+{"id": "linked-4", "group": "continue", "message": "Start a timer linked to the proposal Task", "owner": "continue"}
+{"id": "linked-5", "group": "continue", "message": "Record time working on my mileage Task", "owner": "continue"}
+{"id": "earlier-stop-1", "group": "continue", "message": "Stop my timer as of noon today", "owner": "continue"}
+{"id": "earlier-stop-2", "group": "continue", "message": "End my timer as of 3 pm", "owner": "continue"}
+{"id": "earlier-stop-3", "group": "continue", "message": "Clock me out as of ten minutes ago", "owner": "continue"}
+{"id": "earlier-stop-4", "group": "continue", "message": "Stop recording at the time I left five minutes ago", "owner": "continue"}
+{"id": "earlier-stop-5", "group": "continue", "message": "End my current timer at eleven this morning", "owner": "continue"}
+{"id": "shorthand-1", "group": "continue", "message": "Timer on for sketching", "owner": "continue"}
+{"id": "shorthand-2", "group": "continue", "message": "Track pottery", "owner": "continue"}
+{"id": "shorthand-3", "group": "continue", "message": "Clock in for dispatch", "owner": "continue"}
+{"id": "shorthand-4", "group": "continue", "message": "Begin my shift timer", "owner": "continue"}
+{"id": "shorthand-5", "group": "continue", "message": "Recording on for baking", "owner": "continue"}
+{"id": "tick-1", "group": "habits", "message": "Tick flossing", "owner": "habits"}
+{"id": "tick-2", "group": "habits", "message": "Check off my water Habit", "owner": "habits"}
+{"id": "tick-3", "group": "habits", "message": "Mark meditation done", "owner": "habits"}
+{"id": "tick-4", "group": "habits", "message": "Give me a tick for vitamins", "owner": "habits"}
+{"id": "tick-5", "group": "habits", "message": "Check stretching off for today", "owner": "habits"}
+{"id": "completion-1", "group": "habits", "message": "I meditated", "owner": "habits"}
+{"id": "completion-2", "group": "habits", "message": "Just finished my daily reading", "owner": "habits"}
+{"id": "completion-3", "group": "habits", "message": "I did my breathing exercises", "owner": "habits"}
+{"id": "completion-4", "group": "habits", "message": "I flossed", "owner": "habits"}
+{"id": "completion-5", "group": "habits", "message": "Just finished journaling", "owner": "habits"}
+{"id": "undo-1", "group": "habits", "message": "Untick stretching", "owner": "habits"}
+{"id": "undo-2", "group": "habits", "message": "Uncheck my water Habit", "owner": "habits"}
+{"id": "undo-3", "group": "habits", "message": "Remove one tick for piano", "owner": "habits"}
+{"id": "undo-4", "group": "habits", "message": "Undo my meditation checkmark", "owner": "habits"}
+{"id": "undo-5", "group": "habits", "message": "Take back today's vitamin tick", "owner": "habits"}
+{"id": "past-1", "group": "habits", "message": "Tick yoga yesterday", "owner": "habits"}
+{"id": "past-2", "group": "habits", "message": "Mark last Friday's run Habit complete", "owner": "habits"}
+{"id": "past-3", "group": "habits", "message": "Check off flossing for Tuesday", "owner": "habits"}
+{"id": "past-4", "group": "habits", "message": "I did my gratitude Habit two days ago", "owner": "habits"}
+{"id": "past-5", "group": "habits", "message": "Add a reading tick for last night", "owner": "habits"}
+{"id": "count-1", "group": "habits", "message": "I did my water Habit three times", "owner": "habits"}
+{"id": "count-2", "group": "habits", "message": "Add two ticks for stairs", "owner": "habits"}
+{"id": "count-3", "group": "habits", "message": "Count both gym sessions toward my Habit", "owner": "habits"}
+{"id": "count-4", "group": "habits", "message": "Mark four servings on my fruit Habit", "owner": "habits"}
+{"id": "count-5", "group": "habits", "message": "Give me credit for two piano completions", "owner": "habits"}
+{"id": "paired-1", "group": "habits", "message": "Tick tea and vitamins", "owner": "habits"}
+{"id": "paired-2", "group": "habits", "message": "Check off both my evening Habits", "owner": "habits"}
+{"id": "paired-3", "group": "habits", "message": "Mark running and yoga complete", "owner": "habits"}
+{"id": "paired-4", "group": "habits", "message": "I've done my reading and flossing Habits", "owner": "habits"}
+{"id": "paired-5", "group": "habits", "message": "Tick hydration plus breathing", "owner": "habits"}
+{"id": "progress-1", "group": "habits", "message": "What Habits are left today?", "owner": "habits"}
+{"id": "progress-2", "group": "habits", "message": "Which daily Habits have I missed?", "owner": "habits"}
+{"id": "progress-3", "group": "habits", "message": "Show my outstanding Habit ticks", "owner": "habits"}
+{"id": "progress-4", "group": "habits", "message": "What's still unchecked on my Habit list?", "owner": "habits"}
+{"id": "progress-5", "group": "habits", "message": "List my completed Habits", "owner": "habits"}
+{"id": "streak-1", "group": "habits", "message": "How long is my running streak?", "owner": "habits"}
+{"id": "streak-2", "group": "habits", "message": "Did I break my guitar streak?", "owner": "habits"}
+{"id": "streak-3", "group": "habits", "message": "Show consecutive days of flossing", "owner": "habits"}
+{"id": "streak-4", "group": "habits", "message": "How many days in a row did I meditate?", "owner": "habits"}
+{"id": "streak-5", "group": "habits", "message": "What's my best hydration streak?", "owner": "habits"}
+{"id": "checklist-1", "group": "habits", "message": "Tick sunscreen in my morning Habit", "owner": "habits"}
+{"id": "checklist-2", "group": "habits", "message": "Mark the water item in my bedtime routine done", "owner": "habits"}
+{"id": "checklist-3", "group": "habits", "message": "Check off scales on my piano Habit checklist", "owner": "habits"}
+{"id": "checklist-4", "group": "habits", "message": "Untick lunch prep under my morning checklist Habit", "owner": "habits"}
+{"id": "checklist-5", "group": "habits", "message": "Tick the stretch item of my cooldown Habit", "owner": "habits"}
+{"id": "quota-1", "group": "habits", "message": "How many swims left for my weekly Habit quota?", "owner": "habits"}
+{"id": "quota-2", "group": "habits", "message": "Am I on track for three runs this week?", "owner": "habits"}
+{"id": "quota-3", "group": "habits", "message": "Show reading Habit quota progress", "owner": "habits"}
+{"id": "quota-4", "group": "habits", "message": "How close is my gym Habit to five visits?", "owner": "habits"}
+{"id": "quota-5", "group": "habits", "message": "Did I meet my weekly cycling Habit count?", "owner": "habits"}
+{"id": "check-1", "group": "habits", "message": "Did I take my vitamins today according to Habits?", "owner": "habits"}
+{"id": "check-2", "group": "habits", "message": "Is my meditation Habit ticked?", "owner": "habits"}
+{"id": "check-3", "group": "habits", "message": "Did I already check off lunch prep?", "owner": "habits"}
+{"id": "check-4", "group": "habits", "message": "Has today's reading Habit been marked done?", "owner": "habits"}
+{"id": "check-5", "group": "habits", "message": "Is there a tick for stretching?", "owner": "habits"}
+{"id": "exclusions-1", "group": "habits", "message": "Tick all Habits except swimming", "owner": "habits"}
+{"id": "exclusions-2", "group": "habits", "message": "I did my morning Habits apart from tea", "owner": "habits"}
+{"id": "exclusions-3", "group": "habits", "message": "Check off everything but running in Habits", "owner": "habits"}
+{"id": "exclusions-4", "group": "habits", "message": "Mark every Habit done excluding yoga", "owner": "habits"}
+{"id": "exclusions-5", "group": "habits", "message": "Tick the whole Habit list minus writing", "owner": "habits"}
+{"id": "skips-1", "group": "habits", "message": "Was my reading Habit skipped yesterday?", "owner": "habits"}
+{"id": "skips-2", "group": "habits", "message": "Show skipped Habits this week", "owner": "habits"}
+{"id": "skips-3", "group": "habits", "message": "Which Habit days were marked skipped?", "owner": "habits"}
+{"id": "skips-4", "group": "habits", "message": "Did I skip Wednesday's yoga Habit?", "owner": "habits"}
+{"id": "skips-5", "group": "habits", "message": "List skipped entries for my tea Habit", "owner": "habits"}
+{"id": "capture-1", "group": "battle_plan", "message": "Add a Task to buy rice", "owner": "battle_plan"}
+{"id": "capture-2", "group": "battle_plan", "message": "Put dentist booking on my to-do list", "owner": "battle_plan"}
+{"id": "capture-3", "group": "battle_plan", "message": "Create a Task called renew passport", "owner": "battle_plan"}
+{"id": "capture-4", "group": "battle_plan", "message": "Make a to-do for emailing Pat", "owner": "battle_plan"}
+{"id": "capture-5", "group": "battle_plan", "message": "I need a new Task for laundry", "owner": "battle_plan"}
+{"id": "finish-1", "group": "battle_plan", "message": "Complete the tax Task", "owner": "battle_plan"}
+{"id": "finish-2", "group": "battle_plan", "message": "Close out my packing Task", "owner": "battle_plan"}
+{"id": "finish-3", "group": "battle_plan", "message": "Mark the proposal Task done", "owner": "battle_plan"}
+{"id": "finish-4", "group": "battle_plan", "message": "I finished the reading Task", "owner": "battle_plan"}
+{"id": "finish-5", "group": "battle_plan", "message": "Set the invoice Task to completed", "owner": "battle_plan"}
+{"id": "deadline-1", "group": "battle_plan", "message": "Set the report Task deadline to Friday", "owner": "battle_plan"}
+{"id": "deadline-2", "group": "battle_plan", "message": "When is my rent Task due?", "owner": "battle_plan"}
+{"id": "deadline-3", "group": "battle_plan", "message": "Remove the due date on my packing Task", "owner": "battle_plan"}
+{"id": "deadline-4", "group": "battle_plan", "message": "Make the budget Task due tomorrow", "owner": "battle_plan"}
+{"id": "deadline-5", "group": "battle_plan", "message": "Extend the application deadline by a week", "owner": "battle_plan"}
+{"id": "priority-1", "group": "battle_plan", "message": "Prioritize my open Tasks", "owner": "battle_plan"}
+{"id": "priority-2", "group": "battle_plan", "message": "Which Task should I tackle first?", "owner": "battle_plan"}
+{"id": "priority-3", "group": "battle_plan", "message": "Move the insurance Task to the top", "owner": "battle_plan"}
+{"id": "priority-4", "group": "battle_plan", "message": "Rank my backlog by urgency", "owner": "battle_plan"}
+{"id": "priority-5", "group": "battle_plan", "message": "Show Tasks ready to plan this afternoon", "owner": "battle_plan"}
+{"id": "project-1", "group": "battle_plan", "message": "Create a Project for relocation", "owner": "battle_plan"}
+{"id": "project-2", "group": "battle_plan", "message": "Rename Project Indigo to Sky", "owner": "battle_plan"}
+{"id": "project-3", "group": "battle_plan", "message": "List Tasks in the Atlas Project", "owner": "battle_plan"}
+{"id": "project-4", "group": "battle_plan", "message": "Move the paint Task to Renovation", "owner": "battle_plan"}
+{"id": "project-5", "group": "battle_plan", "message": "Show me my Projects", "owner": "battle_plan"}
+{"id": "plan-1", "group": "day", "message": "Block tomorrow morning for maths", "owner": "day"}
+{"id": "plan-2", "group": "day", "message": "Reserve an hour for pottery after lunch", "owner": "day"}
+{"id": "plan-3", "group": "day", "message": "Plan a swim for 6 pm", "owner": "day"}
+{"id": "plan-4", "group": "day", "message": "Put a call on tomorrow's calendar", "owner": "day"}
+{"id": "plan-5", "group": "day", "message": "Leave space for dinner at eight", "owner": "day"}
+{"id": "move-1", "group": "day", "message": "Shift my lunch block to noon", "owner": "day"}
+{"id": "move-2", "group": "day", "message": "Reschedule my haircut", "owner": "day"}
+{"id": "move-3", "group": "day", "message": "Push tomorrow's standup back an hour", "owner": "day"}
+{"id": "move-4", "group": "day", "message": "Move my morning run to tonight", "owner": "day"}
+{"id": "move-5", "group": "day", "message": "Slide the dentist appointment earlier", "owner": "day"}
+{"id": "timeline-1", "group": "day", "message": "What's on my agenda tomorrow?", "owner": "day"}
+{"id": "timeline-2", "group": "day", "message": "Show today's schedule", "owner": "day"}
+{"id": "timeline-3", "group": "day", "message": "What's after my next meeting?", "owner": "day"}
+{"id": "timeline-4", "group": "day", "message": "Walk me through yesterday's timeline", "owner": "day"}
+{"id": "timeline-5", "group": "day", "message": "What have I planned for Friday?", "owner": "day"}
+{"id": "corrections-1", "group": "day", "message": "Correct my recorded lunch to 12–1", "owner": "day"}
+{"id": "corrections-2", "group": "day", "message": "Split the recording for my shift", "owner": "day"}
+{"id": "corrections-3", "group": "day", "message": "Change the end of my recorded run", "owner": "day"}
+{"id": "corrections-4", "group": "day", "message": "Delete the duplicate time entry for yoga", "owner": "day"}
+{"id": "corrections-5", "group": "day", "message": "Fix yesterday's recorded drive", "owner": "day"}
+{"id": "openings-1", "group": "day", "message": "Am I free at four?", "owner": "day"}
+{"id": "openings-2", "group": "day", "message": "Find an open hour today", "owner": "day"}
+{"id": "openings-3", "group": "day", "message": "When can I fit lunch tomorrow?", "owner": "day"}
+{"id": "openings-4", "group": "day", "message": "Is there space before my next meeting?", "owner": "day"}
+{"id": "openings-5", "group": "day", "message": "Which slots are free on Thursday?", "owner": "day"}
+{"id": "locate-1", "group": "chronicle", "message": "Which dates did I go sailing?", "owner": "chronicle"}
+{"id": "locate-2", "group": "chronicle", "message": "Find days with recorded guitar last month", "owner": "chronicle"}
+{"id": "locate-3", "group": "chronicle", "message": "When did I last log cycling?", "owner": "chronicle"}
+{"id": "locate-4", "group": "chronicle", "message": "Show days with planned rehearsals in May", "owner": "chronicle"}
+{"id": "locate-5", "group": "chronicle", "message": "List days I completed something in March", "owner": "chronicle"}
+{"id": "aggregate-1", "group": "trends", "message": "Total my reading hours this week", "owner": "trends"}
+{"id": "aggregate-2", "group": "trends", "message": "How long did I spend on email in May?", "owner": "trends"}
+{"id": "aggregate-3", "group": "trends", "message": "Show my time breakdown by category", "owner": "trends"}
+{"id": "aggregate-4", "group": "trends", "message": "What share of recorded time went to work?", "owner": "trends"}
+{"id": "aggregate-5", "group": "trends", "message": "Add up actual time for swimming", "owner": "trends"}
+{"id": "setup-1", "group": "recurring", "message": "Create a daily stretching Habit", "owner": "recurring"}
+{"id": "setup-2", "group": "recurring", "message": "Repeat my bills Task every month", "owner": "recurring"}
+{"id": "setup-3", "group": "recurring", "message": "Set up a weekly gardening routine", "owner": "recurring"}
+{"id": "setup-4", "group": "recurring", "message": "Make laundry recur on Sundays", "owner": "recurring"}
+{"id": "setup-5", "group": "recurring", "message": "Add flossing to my bedtime Habit checklist", "owner": "recurring"}
+{"id": "target-1", "group": "goals", "message": "Set a target of three hours of study a week", "owner": "goals"}
+{"id": "target-2", "group": "goals", "message": "Create a monthly yoga Time Goal", "owner": "goals"}
+{"id": "target-3", "group": "goals", "message": "Raise my piano Time Goal to six hours", "owner": "goals"}
+{"id": "target-4", "group": "goals", "message": "Delete my cycling Time Goal", "owner": "goals"}
+{"id": "target-5", "group": "goals", "message": "Replace the daily reading target with two hours a week", "owner": "goals"}
+{"id": "paths-1", "group": "task_types", "message": "Rename the Work Task Type to Office", "owner": "task_types"}
+{"id": "paths-2", "group": "task_types", "message": "Merge the Tea and Coffee Task Types", "owner": "task_types"}
+{"id": "paths-3", "group": "task_types", "message": "List my Task Type paths", "owner": "task_types"}
+{"id": "paths-4", "group": "task_types", "message": "Create a Music category under Leisure", "owner": "task_types"}
+{"id": "paths-5", "group": "task_types", "message": "Delete the obsolete Errands Task Type", "owner": "task_types"}
+{"id": "zone-1", "group": "settings", "message": "Set reporting time zone to Tokyo", "owner": "settings"}
+{"id": "zone-2", "group": "settings", "message": "What time zone do my reports use?", "owner": "settings"}
+{"id": "zone-3", "group": "settings", "message": "Change the reporting timezone to UTC+8", "owner": "settings"}
+{"id": "zone-4", "group": "settings", "message": "Use Lisbon time in my reports", "owner": "settings"}
+{"id": "zone-5", "group": "settings", "message": "Which timezone is configured in Settings?", "owner": "settings"}
+{"id": "audit-1", "group": "change_history", "message": "What did the Assistant change today?", "owner": "change_history"}
+{"id": "audit-2", "group": "change_history", "message": "Show changes made by external agents", "owner": "change_history"}
+{"id": "audit-3", "group": "change_history", "message": "Which edits still need review?", "owner": "change_history"}
+{"id": "audit-4", "group": "change_history", "message": "Find the last saved change to my planner", "owner": "change_history"}
+{"id": "audit-5", "group": "change_history", "message": "Who changed my lunch block?", "owner": "change_history"}
+{"id": "tick-time-1", "group": "internal", "message": "Tick reading and start the reading timer", "owner": "internal"}
+{"id": "tick-time-2", "group": "internal", "message": "Stop tracking lunch and check off vitamins", "owner": "internal"}
+{"id": "tick-time-3", "group": "internal", "message": "Log my run and mark the running Habit complete", "owner": "internal"}
+{"id": "tick-time-4", "group": "internal", "message": "Time my piano practice and tick water", "owner": "internal"}
+{"id": "tick-time-5", "group": "internal", "message": "Check off cycling then record my commute", "owner": "internal"}
+{"id": "general-1", "group": "internal", "message": "Help me decide how to avoid burnout", "owner": "internal"}
+{"id": "general-2", "group": "internal", "message": "Explain timeboxing to a beginner", "owner": "internal"}
+{"id": "general-3", "group": "internal", "message": "Suggest ways to focus better", "owner": "internal"}
+{"id": "general-4", "group": "internal", "message": "How do I estimate effort?", "owner": "internal"}
+{"id": "general-5", "group": "internal", "message": "What makes a good morning routine?", "owner": "internal"}
+{"id": "combined-review-1", "group": "internal", "message": "Compare my goals against my Habit streaks", "owner": "internal"}
+{"id": "combined-review-2", "group": "internal", "message": "Summarize Projects alongside my Time Goals", "owner": "internal"}
+{"id": "combined-review-3", "group": "internal", "message": "Review my missed Habits and overdue Tasks together", "owner": "internal"}
+{"id": "combined-review-4", "group": "internal", "message": "Compare my unplanned hours with my Habit completions", "owner": "internal"}
+{"id": "combined-review-5", "group": "internal", "message": "Relate my Project backlog to last month's Habit ticks", "owner": "internal"}
+{"id": "unsupported-1", "group": "internal", "message": "Tell me a joke about clocks", "owner": "internal"}
+{"id": "unsupported-2", "group": "internal", "message": "Translate lunch into Spanish", "owner": "internal"}
+{"id": "unsupported-3", "group": "internal", "message": "Write a birthday greeting", "owner": "internal"}
+{"id": "unsupported-4", "group": "internal", "message": "Suggest a name for a cafe", "owner": "internal"}
+{"id": "unsupported-5", "group": "internal", "message": "Explain why the sky is blue", "owner": "internal"}
+{"id": "settings-plus-1", "group": "internal", "message": "Set my timezone to Berlin and list my Habits", "owner": "internal"}
+{"id": "settings-plus-2", "group": "internal", "message": "Turn off check-ins and create a grocery Task", "owner": "internal"}
+{"id": "settings-plus-3", "group": "internal", "message": "Show my schedule and change my reporting zone", "owner": "internal"}
+{"id": "settings-plus-4", "group": "internal", "message": "Enable reminders and tick reading", "owner": "internal"}
+{"id": "settings-plus-5", "group": "internal", "message": "Start timing work and turn on Focus keep-awake", "owner": "internal"}
+{"id": "planning-advice-1", "group": "internal", "message": "Help me balance my Tasks and Time Goals this week", "owner": "internal"}
+{"id": "planning-advice-2", "group": "internal", "message": "Build a study plan around my Habit streaks and meetings", "owner": "internal"}
+{"id": "planning-advice-3", "group": "internal", "message": "Suggest which Projects to drop based on my Time Goals", "owner": "internal"}
+{"id": "planning-advice-4", "group": "internal", "message": "Reconcile my recurring routines with my Project deadlines", "owner": "internal"}
+{"id": "planning-advice-5", "group": "internal", "message": "Plan tomorrow around unfinished Habits and deadlines", "owner": "internal"}
+{"id": "bare-1", "group": "clarify", "message": "Bookbinding", "owner": "clarify"}
+{"id": "bare-2", "group": "clarify", "message": "Lunch", "owner": "clarify"}
+{"id": "bare-3", "group": "clarify", "message": "Violin", "owner": "clarify"}
+{"id": "bare-4", "group": "clarify", "message": "Pilates", "owner": "clarify"}
+{"id": "bare-5", "group": "clarify", "message": "Coffee", "owner": "clarify"}
+{"id": "reference-1", "group": "clarify", "message": "Change the other thing", "owner": "clarify"}
+{"id": "reference-2", "group": "clarify", "message": "Do that for me", "owner": "clarify"}
+{"id": "reference-3", "group": "clarify", "message": "Fix this one", "owner": "clarify"}
+{"id": "reference-4", "group": "clarify", "message": "Can you handle it?", "owner": "clarify"}
+{"id": "reference-5", "group": "clarify", "message": "Make that happen", "owner": "clarify"}
+{"id": "incomplete-1", "group": "clarify", "message": "Can you start the", "owner": "clarify"}
+{"id": "incomplete-2", "group": "clarify", "message": "I need to change my", "owner": "clarify"}
+{"id": "incomplete-3", "group": "clarify", "message": "Please add a", "owner": "clarify"}
+{"id": "incomplete-4", "group": "clarify", "message": "Show me the thing about", "owner": "clarify"}
+{"id": "incomplete-5", "group": "clarify", "message": "I want you to", "owner": "clarify"}
+{"id": "number-1", "group": "clarify", "message": "Two more", "owner": "clarify"}
+{"id": "number-2", "group": "clarify", "message": "Set it to twelve", "owner": "clarify"}
+{"id": "number-3", "group": "clarify", "message": "Make that three", "owner": "clarify"}
+{"id": "number-4", "group": "clarify", "message": "Another five please", "owner": "clarify"}
+{"id": "number-5", "group": "clarify", "message": "That's ten now", "owner": "clarify"}
+{"id": "completion-only-1", "group": "clarify", "message": "Done", "owner": "clarify"}
+{"id": "completion-only-2", "group": "clarify", "message": "Finished", "owner": "clarify"}
+{"id": "completion-only-3", "group": "clarify", "message": "All sorted", "owner": "clarify"}
+{"id": "completion-only-4", "group": "clarify", "message": "That's complete", "owner": "clarify"}
+{"id": "completion-only-5", "group": "clarify", "message": "Just wrapped up", "owner": "clarify"}
+{"id": "choice-1", "group": "clarify", "message": "Use the second option", "owner": "clarify"}
+{"id": "choice-2", "group": "clarify", "message": "The one on the left", "owner": "clarify"}
+{"id": "choice-3", "group": "clarify", "message": "Go with the last one", "owner": "clarify"}
+{"id": "choice-4", "group": "clarify", "message": "I'll take option C", "owner": "clarify"}
+{"id": "choice-5", "group": "clarify", "message": "Pick the cheaper one", "owner": "clarify"}
+{"id": "routine-1", "group": "boundary", "message": "I played harp for twenty minutes", "owner": "continue"}
+{"id": "routine-2", "group": "boundary", "message": "I finished my harp practice", "owner": "habits"}
+{"id": "routine-3", "group": "boundary", "message": "Complete the harp practice Task", "owner": "battle_plan"}
+{"id": "routine-4", "group": "boundary", "message": "Reserve tomorrow for harp practice", "owner": "day"}
+{"id": "routine-5", "group": "boundary", "message": "Harp practice", "owner": "clarify"}
+{"id": "title-1", "group": "boundary", "message": "Tick my 10-minute meditation Habit", "owner": "habits"}
+{"id": "title-2", "group": "boundary", "message": "I meditated for ten minutes", "owner": "continue"}
+{"id": "title-3", "group": "boundary", "message": "Create a 10-minute meditation Habit", "owner": "recurring"}
+{"id": "title-4", "group": "boundary", "message": "Set a ten-minute daily meditation Time Goal", "owner": "goals"}
+{"id": "title-5", "group": "boundary", "message": "Schedule ten minutes of meditation tomorrow", "owner": "day"}
+{"id": "saved-1", "group": "boundary", "message": "Schedule my saved budget Task tomorrow", "owner": "battle_plan", "acceptable": ["day"], "reason": "A saved Task is the target. Day can also schedule it if it can resolve the same Task."}
+{"id": "saved-2", "group": "boundary", "message": "Make my budget Task due tomorrow", "owner": "battle_plan"}
+{"id": "saved-3", "group": "boundary", "message": "Move tomorrow's budget block", "owner": "day"}
+{"id": "saved-4", "group": "boundary", "message": "Start the budget Task timer", "owner": "continue"}
+{"id": "saved-5", "group": "boundary", "message": "Budget", "owner": "clarify"}
+{"id": "past-read-1", "group": "boundary", "message": "Which days did I record chess?", "owner": "chronicle"}
+{"id": "past-read-2", "group": "boundary", "message": "How much time went to chess this month?", "owner": "trends"}
+{"id": "past-read-3", "group": "boundary", "message": "Who edited the chess recording?", "owner": "change_history"}
+{"id": "past-read-4", "group": "boundary", "message": "Fix the chess recording", "owner": "day"}
+{"id": "past-read-5", "group": "boundary", "message": "When did I tick the chess Habit?", "owner": "habits"}
+{"id": "water-1", "group": "boundary", "message": "I drank water twice today mark both ticks", "owner": "habits"}
+{"id": "water-2", "group": "boundary", "message": "Change my water Habit quota to twice daily", "owner": "recurring"}
+{"id": "water-3", "group": "boundary", "message": "Time my water break", "owner": "continue"}
+{"id": "water-4", "group": "boundary", "message": "Tick water and start timing my break", "owner": "internal"}
+{"id": "water-5", "group": "boundary", "message": "Water break", "owner": "clarify"}
+{"id": "negation-1", "group": "boundary", "message": "Don't start a timer just tick dancing", "owner": "habits"}
+{"id": "negation-2", "group": "boundary", "message": "Track dancing without ticking a Habit", "owner": "continue"}
+{"id": "negation-3", "group": "boundary", "message": "Add dancing as a Task not a Habit", "owner": "battle_plan"}
+{"id": "negation-4", "group": "boundary", "message": "Create a dance Habit not a Task", "owner": "recurring"}
+{"id": "negation-5", "group": "boundary", "message": "Plan dancing tomorrow don't record it now", "owner": "day"}

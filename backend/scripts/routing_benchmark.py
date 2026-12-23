@@ -36,6 +36,12 @@ async def evaluate(case, *, live):
     steps = {}
     send = decisions.send
     decide = router.decision
+    predict = router.quick_owner.predict
+
+    async def local_owner(text):
+        if not live:
+            return router.quick_owner.Prediction(reason="scripted")
+        return await predict(text)
 
     async def request(payload, timeout):
         row = next(s for s in steps.values() if set(s["questions"]) == set(payload["questions"]))
@@ -80,7 +86,13 @@ async def evaluate(case, *, live):
     ):
         start = perf_counter()
         if origin == "quick":
-            dest = await router.decide_quick(message)
+            if not router.quick_navigation(message):
+                steps["owner"] = {"call": "owner", "questions": {"owner": {"expected": page}}}
+            with patch.object(router.quick_owner, "predict", local_owner):
+                dest = await router.decide_quick(message)
+            if steps:
+                steps["owner"]["questions"]["owner"]["choice"] = dest
+                steps["owner"]["ms"] = round(1000 * (perf_counter() - start), 2)
             outcome = {"continue": "interpret", "clarify": "clarify"}.get(dest, "handoff")
             result = [dest, outcome if steps else "direct"]
         else:
@@ -115,9 +127,11 @@ def metrics(rows):
 
 def summarize(rows):
     steps = [s for row in rows for s in row["steps"]]
+    # A local owner is still a scored question, but has no SubQ request.
+    requests = [s for s in steps if "model" in s]
     calls = {}
-    for call in sorted({s["call"] for s in steps}):
-        seen = [s for s in steps if s["call"] == call]
+    for call in sorted({s["call"] for s in requests}):
+        seen = [s for s in requests if s["call"] == call]
         calls[call] = {**metrics(seen), "cancelled": sum(bool(s.get("cancelled")) for s in seen)}
     questions = {}
     for q in QUESTIONS:
@@ -136,7 +150,7 @@ def summarize(rows):
         **metrics(rows),
         "correct": sum(r["correct"] for r in rows),
         "exact_paths": sum(r["path_correct"] for r in rows),
-        "calls": len(steps),
+        "calls": len(requests),
         "reported_input_tokens": sum(tokens),
         "by_call": calls,
         "questions": questions,
@@ -167,6 +181,8 @@ async def main():
     if args.live and not settings.subq_api_key:
         parser.error("Set SUBQ_API_KEY for --live")
     cases = [c for c in all_cases if not args.case or c[0] in args.case]
+    if args.live and any(case[1] == "quick" for case in cases):
+        router.quick_owner.load()
     mode = "live" if args.live else "scripted"
     out = ROOT / "artifacts/routing" / (datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ") + f"-{args.dataset}-{mode}")
     out.mkdir(parents=True)

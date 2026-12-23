@@ -25,7 +25,14 @@ When configured, the hosted account API exports events for every signed-in accou
 | `block_planned`, `activity_command` | New Planned Block name and note, or Activity Tracking command and outcome. |
 | `calendar_event_synced` | New or changed eligible Google Calendar events, including title, description, location and times. Background refresh uses platform `server`. Event text may mention other people. |
 | `assistant_submitted`, `assistant_finished`, `quick_tracking` | Submitted prompts and saved responses, linked by run ID. No provider credentials, system prompts or tool traces. |
+| `quick_owner_decided` | Quick owner (Q1) routing after the direct navigation shortcut. Includes `run_id`, policy, source, destination, fallback reason, `cloud_called`, timing in ms and available model choices and confidences. No command text or activity label in this event. |
 | `voice_transcribed`, `voice_recording_part` | Successful cloud transcription and audio. Filter by recording ID, verify the part count, concatenate the WAV base64 strings in ascending numeric index order starting at zero, then decode once. On-device recognition audio stays on the device. |
+
+Join `quick_owner_decided` to `quick_tracking` by account and `run_id`. Break down
+`latency_ms` by `source` and `fallback_reason`. Use `local_ms` and `cloud_ms` for
+individual stages. Only requests with two valid predictions include `disagreed`.
+Accepted local requests make no comparison call. Disagreement measures how often
+the two raw choices differ on that subset. It cannot establish accuracy.
 
 Events share the internal Timebox account UUID and platform. The service sends [PostHog batches](https://posthog.com/docs/api/capture) asynchronously. Delivery is best effort. A full queue, backend shutdown or network failure can lose events. Screen views require connectivity. Saved planner edits are observed at server commit time, including when local work syncs later. No historical backfill, automatic tap capture or session replay.
 

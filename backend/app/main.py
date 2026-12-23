@@ -11,7 +11,7 @@ from sqlalchemy import inspect
 from sqlalchemy.orm import Session
 
 import app.models  # noqa: F401 — register models on Base before create_all
-from app.ai import providers
+from app.ai import providers, quick_owner
 from app.api.activity_gate import guard_legacy_actual_writes
 from app.api.deps import require_api_key
 from app.api.routes import (
@@ -45,6 +45,7 @@ from app.services.quick_tracking_failures import retention_loop
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    await asyncio.to_thread(quick_owner.load)
     settings = get_settings()
     validate_timezone(settings.app_timezone)
     engine = get_engine()

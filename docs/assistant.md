@@ -152,7 +152,7 @@ Dates use the Reporting Time Zone at submission. The router cannot grant writes.
 The speculative second call can send bounded prior screen references even when
 the origin wins. It is cancelled locally when unneeded, but SubQ may still bill it.
 
-**Optional hybrid routing** is off by default. A single-user Android debug
+**Optional Ambient page routing on Android** is off by default. [Quick routing](quick-tracking.md#quick-routing) runs separately on the API. A single-user Android debug
 build with `-PambientLocalRouter=true` and local TS-Ettin 150M model files can
 send a score with the request. With both `AMBIENT_LOCAL_ROUTER=true` and
 `SUBQ_API_KEY`, the backend can use a confident, eligible score to skip the
@@ -353,8 +353,9 @@ Undo while the affected activity revision still matches. See
 
 Quick Tracking uses the same chat provider and retry policy as Assistant.
 The Tracking Agent returns one structured decision for the activity and timing.
-When configured, SubQ checks the destination concurrently. A redirect discards
-the tracking result. Web keeps the command bar open for clarifications and
+The API first checks for direct navigation and tries the local Quick owner model
+when eligible. If the request needs SubQ, the Tracking Agent can run alongside
+that call. A redirect discards the tracking result. Web keeps the command bar open for clarifications and
 directs broader requests to Assistant without recording an activity. See
 [Quick Tracking](quick-tracking.md) for the journal and recovery checks.
 

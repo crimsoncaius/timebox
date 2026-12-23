@@ -1,0 +1,31 @@
+split,family,message,label,explicit
+development,ceramics,I'm finished with ceramics,Ceramics,
+development,cello,Cello practice is done,Cello practice,
+development,dusting,Just got done dusting,Dusting,
+development,poetry,I finished my poetry,Poetry,
+development,stocktake,That's the stocktake over,Stocktake,
+development,watering,I'm done watering the plants,Plant care,
+development,knitting,Please stop timing my knitting,Knitting,continue
+development,rowing,Record my 18 minutes of rowing,Rowing,continue
+development,sketches,Switch the clock to sketching,Sketching,continue
+development,tea,Check off herbal tea for today,Herbal tea,habits
+development,squats,Undo today's tick for squats,Squats,habits
+development,ukulele,Did I tick ukulele already?,Ukulele,habits
+development,postage,Complete my postage Task,Postage,battle_plan
+development,packing,Set a deadline on the packing Task,Packing,battle_plan
+development,labels,Add a Subtask under label printing,Label printing,battle_plan
+development,laundry,Block out Thursday morning for laundry,Laundry,day
+development,piano,How many hours went to piano last month?,Piano,trends
+development,breakfast,Write a short poem about breakfast,Breakfast,internal
+holdout,boxing,Boxing wrapped up,Boxing,
+holdout,proofs,I've completed proofreading,Proofreading,
+holdout,basil,The basil watering is finished,Basil watering,
+holdout,recycling,All through taking out the recycling,Waste sorting,
+holdout,climbing,Start the stopwatch for climbing,Climbing,continue
+holdout,report,Log the past hour as report writing,Report writing,continue
+holdout,swim,Give me one swimming Habit completion,Swimming,habits
+holdout,guitar,Remove my guitar checkmark for today,Guitar,habits
+holdout,groceries,Reopen my grocery shopping Task,Grocery shopping,battle_plan
+holdout,weeding,Prioritize the weeding Task,Weeding,battle_plan
+holdout,sailing,Make sailing recur fortnightly,Sailing,recurring
+holdout,violin,Which dates did I record violin practice?,Violin practice,chronicle

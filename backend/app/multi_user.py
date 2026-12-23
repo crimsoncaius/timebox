@@ -16,7 +16,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 from starlette.requests import HTTPConnection
 
-from app.ai import providers
+from app.ai import providers, quick_owner
 from app.api.activity_gate import guard_legacy_actual_writes
 from app.api.routes import (
     activity,
@@ -147,6 +147,10 @@ async def maintenance_loop():
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    await asyncio.to_thread(quick_owner.load)
+    if app.state.review:
+        yield
+        return
     jobs = [asyncio.create_task(maintenance_loop())]
     with product_analytics.calendar_sync(app.state.analytics):
         jobs.append(asyncio.create_task(google_calendar.poll_accounts()))
@@ -194,7 +198,8 @@ def create_app(*, review: bool = False) -> FastAPI:
         raise RuntimeError("Supabase authentication is required")
     if not isolated_database():
         raise RuntimeError("Planner row security is required")
-    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=None if review else lifespan)
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+    app.state.review = review
     app.state.trial_owner = None
     app.state.analytics = None
     if not review:
