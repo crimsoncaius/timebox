@@ -1,30 +1,73 @@
 import Foundation
+import Synchronization
 import TimeboxCore
+
+private func milliseconds(_ duration: Duration) -> Int {
+    let value = duration.components
+    return Int(min(60000, value.seconds * 1000 + value.attoseconds / 1_000_000_000_000_000))
+}
+
+// The caller can stop waiting while the native worker is still running.
+final class OwnerTiming: Sendable {
+    typealias Instant = ContinuousClock.Instant
+    private let times = Mutex<(start: Instant?, end: Instant?)>((nil, nil))
+
+    func start(at now: Instant = .now) { times.withLock { $0.start = now } }
+    func finish(at now: Instant = .now) { times.withLock { $0.end = now } }
+
+    func elapsed(at now: Instant, includePartial: Bool = false) -> Int? {
+        times.withLock {
+            guard let start = $0.start, start <= now else { return nil }
+            if let end = $0.end, end <= now { return milliseconds(end - start) }
+            return includePartial ? milliseconds(now - start) : nil
+        }
+    }
+}
 
 /// The phone suggests a destination. The API applies the confidence and timer gates.
 actor PhoneQuickOwner {
     static let shared = PhoneQuickOwner()
     private var running = false
-    private let model = Task.detached(priority: .userInitiated) { () -> QuickOwnerModel? in
-        guard ProcessInfo.processInfo.physicalMemory >= 3_000_000_000,
-              let model = try? QuickOwnerModel(),
-              model.score("Track reading")["choice"].string != nil else { return nil }
-        return model
+    private let initialization = OwnerTiming()
+    private let model: Task<QuickOwnerModel?, Never>
+
+    init() {
+        model = Task.detached(priority: .userInitiated) { [initialization] in
+            guard ProcessInfo.processInfo.physicalMemory >= 3_000_000_000 else { return nil }
+            initialization.start()
+            guard let model = try? QuickOwnerModel(),
+                  model.score("Track reading")["choice"].string != nil else { return nil }
+            initialization.finish()
+            return model
+        }
     }
 
     func warm() async -> Bool { await model.value != nil }
 
     func predict(_ message: String, budget: Duration = .milliseconds(150)) async -> JSON {
-        guard budget > .zero else { return ["reason": "timeout", "elapsed_ms": 0] }
-        guard !running else { return ["reason": "busy", "elapsed_ms": 0] }
-        running = true
         let start = ContinuousClock.now
+        let wasWarm = initialization.elapsed(at: start) != nil
+        let inference = OwnerTiming()
+        func measured(_ value: JSON) -> JSON {
+            let now = ContinuousClock.now
+            var result = value
+            result["elapsed_ms"] = .int(milliseconds(now - start))
+            result["model_was_warm"] = .bool(wasWarm)
+            if let ms = initialization.elapsed(at: now) { result["model_init_ms"] = .int(ms) }
+            if let ms = inference.elapsed(at: now, includePartial: true) { result["inference_ms"] = .int(ms) }
+            return result
+        }
+        guard budget > .zero else { return measured(["reason": "timeout"]) }
+        guard !running else { return measured(["reason": "busy"]) }
+        running = true
         let cutoff = start + budget
         let (results, continuation) = AsyncStream<JSON>.makeStream()
         // Native calls cannot be cancelled. Keep the slot until the worker actually returns.
         Task.detached(priority: .userInitiated) { [model] in
             let runtime = await model.value
-            let result: JSON = .now >= cutoff ? ["reason": "timeout"] : (runtime?.score(message) ?? ["reason": "unavailable"])
+            let result: JSON = .now >= cutoff
+                ? ["reason": "timeout"]
+                : (runtime?.score(message, inference: inference) ?? ["reason": "unavailable"])
             await self.finished()
             continuation.yield(result)
             continuation.finish()
@@ -35,11 +78,7 @@ actor PhoneQuickOwner {
         }
         defer { deadline.cancel() }
         var iterator = results.makeAsyncIterator()
-        var result: JSON = await iterator.next() ?? ["reason": "timeout"]
-        let elapsed = (ContinuousClock.now - start).components
-        let ms = elapsed.seconds * 1000 + elapsed.attoseconds / 1_000_000_000_000_000
-        result["elapsed_ms"] = .int(Int(min(ms, 60000)))
-        return result
+        return measured(await iterator.next() ?? ["reason": "timeout"])
     }
 
     private func finished() { running = false }
@@ -57,10 +96,13 @@ private struct QuickOwnerModel: Sendable {
         tokenizer = try QuickByteBPE(data: Data(contentsOf: folder.appendingPathComponent("tokenizer.json")))
     }
 
-    func score(_ text: String) -> JSON {
+    func score(_ text: String, inference: OwnerTiming? = nil) -> JSON {
         guard let ids = tokenizer.encode(text) else { return ["reason": "unsupported"] }
         var scores = [Float](repeating: 0, count: labels.count)
-        guard TBQuickOwnerScore(path, ids, &scores),
+        inference?.start()
+        let success = TBQuickOwnerScore(path, ids, &scores)
+        inference?.finish()
+        guard success,
               scores.allSatisfy({ (0...1).contains($0) }),
               abs(scores.reduce(0, +) - 1) < 0.00001,
               let best = scores.indices.max(by: { scores[$0] < scores[$1] }) else {

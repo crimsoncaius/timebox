@@ -17,9 +17,26 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.json.JSONObject
 
+// The caller can stop waiting while the native worker is still running.
+internal class OwnerTiming {
+    @Volatile private var started: Long? = null
+    @Volatile private var finished: Long? = null
+
+    fun start(at: Long = SystemClock.elapsedRealtime()) { started = at }
+    fun finish(at: Long = SystemClock.elapsedRealtime()) { finished = at }
+
+    fun milliseconds(at: Long, includePartial: Boolean = false): Long? {
+        val start = started ?: return null
+        if (start > at) return null
+        val end = finished?.takeIf { it <= at } ?: if (includePartial) at else return null
+        return (end - start).coerceAtMost(60000)
+    }
+}
+
 internal object PhoneQuickOwner {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val running = AtomicBoolean()
+    private val initialization = OwnerTiming()
     private var loading: Deferred<OwnerModel?>? = null
 
     @Synchronized
@@ -33,7 +50,11 @@ internal object PhoneQuickOwner {
                 if (!Process.is64Bit() || manager.isLowRamDevice || memory.lowMemory ||
                     memory.availMem - memory.threshold < 300L * 1024 * 1024
                 ) return@async null
-                OwnerModel(app).also { requireNotNull(it.score("Track reading")) }
+                initialization.start()
+                OwnerModel(app).also {
+                    requireNotNull(it.score("Track reading"))
+                    initialization.finish()
+                }
             } catch (_: Exception) { null }
             catch (_: LinkageError) { null }
             catch (_: OutOfMemoryError) { null }
@@ -42,8 +63,14 @@ internal object PhoneQuickOwner {
 
     suspend fun predict(context: Context, message: String, budgetMs: Long = 150): JsonObject {
         val start = SystemClock.elapsedRealtime()
+        val wasWarm = initialization.milliseconds(start) != null
+        val inference = OwnerTiming()
         fun result(reason: String? = null, winner: Pair<String, Float>? = null) = buildJsonObject {
-            put("elapsed_ms", (SystemClock.elapsedRealtime() - start).coerceIn(0, 60000))
+            val now = SystemClock.elapsedRealtime()
+            put("elapsed_ms", (now - start).coerceIn(0, 60000))
+            put("model_was_warm", wasWarm)
+            initialization.milliseconds(now)?.let { put("model_init_ms", it) }
+            inference.milliseconds(now, includePartial = true)?.let { put("inference_ms", it) }
             if (reason != null) put("reason", reason)
             if (winner != null) {
                 put("choice", winner.first)
@@ -57,7 +84,7 @@ internal object PhoneQuickOwner {
             try {
                 val runtime = model.await() ?: return@async result("unavailable")
                 if (SystemClock.elapsedRealtime() - start >= budgetMs) return@async result("timeout")
-                val winner = runtime.score(message) ?: return@async result("unsupported")
+                val winner = runtime.score(message, inference) ?: return@async result("unsupported")
                 result(winner = winner)
             } catch (_: Exception) { result("error") }
             catch (_: LinkageError) { result("unavailable") }
@@ -86,12 +113,15 @@ internal class OwnerModel(context: Context) {
         }
     }
 
-    fun score(message: String): Pair<String, Float>? {
+    fun score(message: String, inference: OwnerTiming? = null): Pair<String, Float>? {
         val ids = tokenizer.encode(message) ?: return null
         val mask = BooleanArray(ids.size) { ids[it] != 50283L }
         OnnxTensor.createTensor(env, arrayOf(ids)).use { tokens ->
             OnnxTensor.createTensor(env, arrayOf(mask)).use { padding ->
-                session.run(mapOf("ids" to tokens, "pad_mask" to padding)).use { output ->
+                val inputs = mapOf("ids" to tokens, "pad_mask" to padding)
+                inference?.start()
+                val result = try { session.run(inputs) } finally { inference?.finish() }
+                result.use { output ->
                     val buffer = (output[0] as OnnxTensor).floatBuffer
                     require(buffer.remaining() == labels.size)
                     val scores = FloatArray(labels.size)

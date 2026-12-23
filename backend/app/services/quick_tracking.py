@@ -53,6 +53,10 @@ class QuickOwnerHint(BaseModel):
     confidence: float | None = Field(default=None, ge=0, le=1, allow_inf_nan=False)
     reason: Literal["unsupported", "unavailable", "invalid", "error", "timeout", "busy"] | None = None
     elapsed_ms: int = Field(ge=0, le=60000)
+    # Keep stored requests from older apps byte-for-byte compatible on replay.
+    model_was_warm: bool | None = Field(default=None, exclude_if=lambda v: v is None)
+    model_init_ms: int | None = Field(default=None, ge=0, le=60000, exclude_if=lambda v: v is None)
+    inference_ms: int | None = Field(default=None, ge=0, le=60000, exclude_if=lambda v: v is None)
 
 
 class QuickRequest(BaseModel):

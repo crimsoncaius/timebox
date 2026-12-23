@@ -97,8 +97,34 @@ def test_absent_or_invalid_phone_result_uses_snap(hint, models):
     assert events[0][1]["fallback_reason"] == ("invalid" if hint else "no_phone_prediction")
 
 
+def test_legacy_phone_request_keeps_original_shape_for_replay():
+    phone = QuickOwnerHint(reason="unsupported", elapsed_ms=1)
+    assert phone.model_dump(mode="json") == {
+        "reason": "unsupported", "elapsed_ms": 1, "confidence": None, "choice": None,
+    }
+
+
+@pytest.mark.parametrize("timing", [
+    {"model_was_warm": False},
+    {"model_was_warm": False, "model_init_ms": 325, "inference_ms": 0},
+    {"model_was_warm": True, "model_init_ms": 280, "inference_ms": 149},
+])
+def test_timeout_preserves_only_observed_timings(models, timing):
+    send, events = models
+    phone = QuickOwnerHint(reason="timeout", elapsed_ms=150, **timing)
+    assert asyncio.run(router.decide_quick("private words", phone=phone)) == "day"
+    assert set(send.await_args.args[0]["state"]) == {"message", "origin", "references"}
+    _, fields = events[0]
+    assert fields["fallback_reason"] == "timeout" and fields["source"] == "subq"
+    keys = {"model_was_warm", "model_init_ms", "inference_ms"}
+    assert {k: fields[k] for k in keys if k in fields} == timing
+
+
 def test_phone_cannot_supply_action_arguments_or_out_of_range_scores(client):
-    for fields in [{"confidence": 1.2}, {"confidence": True}, {"action": "track"}, {"habit_id": 1}]:
+    for fields in [
+        {"confidence": 1.2}, {"confidence": True}, {"action": "track"}, {"habit_id": 1},
+        {"model_was_warm": 1}, {"inference_ms": -1}, {"model_init_ms": 60001}, {"inference_ms": True},
+    ]:
         body = dict(
             request_id=str(uuid4()),
             message="test",
@@ -110,7 +136,8 @@ def test_phone_cannot_supply_action_arguments_or_out_of_range_scores(client):
 
 def test_posthog_context_and_account_isolation(monkeypatch):
     sent = []
-    phone = QuickOwnerHint(choice="clarify", confidence=1.0, elapsed_ms=22)
+    timing = dict(model_was_warm=False, model_init_ms=155, inference_ms=14)
+    phone = QuickOwnerHint(choice="clarify", confidence=1.0, elapsed_ms=22, **timing)
 
     def intercept(destination, batch):
         sent.extend(batch)
@@ -127,6 +154,7 @@ def test_posthog_context_and_account_isolation(monkeypatch):
         finally:
             current_owner.reset(token)
     assert len(sent) == 1 and sent[0]["distinct_id"] == str(owner)
+    assert timing.items() <= sent[0]["properties"].items()
     assert "secret" not in json.dumps(sent)
 
 
@@ -137,13 +165,15 @@ def test_quick_request_uses_local_before_starting_tracking_and_replays_once(clie
     specialist = AsyncMock()
     monkeypatch.setattr(quick_tracking.language, "interpret_specialist", specialist)
     body = dict(request_id=str(uuid4()), message="Another five please", source="app", ambient_v1=True)
-    body["quick_owner_v1"] = dict(choice="clarify", confidence=0.999, elapsed_ms=21)
+    timing = dict(model_was_warm=True, model_init_ms=390, inference_ms=18)
+    body["quick_owner_v1"] = dict(choice="clarify", confidence=0.999, elapsed_ms=21, **timing)
     response = client.post("/assistant/quick-tracking", json=body).raise_for_status().json()
     assert response["clarification"] and response["action"] is None
     assert client.post("/assistant/quick-tracking", json=body).json() == response
     send.assert_not_awaited()
     specialist.assert_not_called()
     assert len(events) == 1
+    assert timing.items() <= events[0][1].items()
 
 
 def test_quick_cloud_still_overlaps_the_tracking_interpreter(client, models, monkeypatch):

@@ -9,6 +9,18 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PhoneQuickOwnerTest {
+    @Test fun timeoutObservesOnlyWorkBeforeFallback() {
+        val timing = OwnerTiming()
+        assertNull(timing.milliseconds(150, includePartial = true))
+        timing.start(120)
+        assertNull(timing.milliseconds(150))
+        assertEquals(30L, timing.milliseconds(150, includePartial = true))
+        timing.finish(175)
+        assertNull(timing.milliseconds(150))
+        assertEquals(30L, timing.milliseconds(150, includePartial = true))
+        assertEquals(55L, timing.milliseconds(200))
+    }
+
     @Test fun bundledModelAndTokenizer() = runBlocking {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         requireNotNull(PhoneQuickOwner.warm(app).await())
@@ -21,15 +33,27 @@ class PhoneQuickOwnerTest {
             ids.copyOfRange(0, 13))
         assertNull(tokenizer.encode("go ".repeat(24)))
         assertNull(tokenizer.encode("[PAD]"))
+        var setup: Long? = null
         for ((text, label) in listOf("Only for the next forty minutes" to "clarify", "Track a run now" to "continue")) {
             // Test model output independently of emulator speed. Exercise the deadline below.
             val result = PhoneQuickOwner.predict(app, text, budgetMs = 5_000)
             assertEquals(result.toString(), label, result["choice"]?.jsonPrimitive?.content)
             assertTrue(result.getValue("confidence").jsonPrimitive.double >= 0.99)
+            assertTrue(result.getValue("model_was_warm").jsonPrimitive.boolean)
+            val initMs = result.getValue("model_init_ms").jsonPrimitive.long
+            assertTrue(initMs in 1..60000)
+            if (setup != null) assertEquals(setup, initMs)
+            setup = initMs
+            val elapsed = result.getValue("elapsed_ms").jsonPrimitive.long
+            assertTrue(result.getValue("inference_ms").jsonPrimitive.long in 0..elapsed)
         }
-        assertEquals("unsupported", PhoneQuickOwner.predict(app, "Café", budgetMs = 5_000).getValue("reason").jsonPrimitive.content)
+        val unsupported = PhoneQuickOwner.predict(app, "Café", budgetMs = 5_000)
+        assertEquals("unsupported", unsupported.getValue("reason").jsonPrimitive.content)
+        assertFalse(unsupported.containsKey("inference_ms"))
         val late = PhoneQuickOwner.predict(app, "Track a run now", budgetMs = 0)
         assertEquals("timeout", late.getValue("reason").jsonPrimitive.content)
         assertFalse(late.containsKey("choice"))
+        assertTrue(late.getValue("model_was_warm").jsonPrimitive.boolean)
+        assertFalse(late.containsKey("inference_ms"))
     }
 }

@@ -36,6 +36,19 @@ prediction was accepted. `no_phone_prediction` includes web and older clients. O
 Accepted local requests make no comparison call. Disagreement measures how often
 the two raw choices differ on that subset. It cannot establish accuracy.
 
+For phone attempts, use these optional properties on `quick_owner_decided` to investigate `fallback_reason=timeout`.
+
+| Property | Meaning |
+| --- | --- |
+| `model_was_warm` | The bundled model had passed its warm-up probe when prediction started. Missing means unknown. |
+| `model_init_ms` | Setup time for this model instance, including tokenizer loading and the warm-up probe. Repeated on subsequent requests and absent until setup succeeds. Setup may have happened before submission, so do not add this to `local_ms`. |
+| `inference_ms` | Time spent in the native scoring call for this command, excluding tokenization and the warm-up probe. Absent if scoring never started. On timeout this is a lower bound because native work may continue after fallback. |
+
+A timeout with `model_was_warm=false` and no `model_init_ms` means the model was
+still unavailable when the phone stopped waiting. A warm timeout with no
+`inference_ms` happened before scoring began. Filter out timeouts when measuring
+completed inference. Older builds omit all three properties.
+
 Events share the internal Timebox account UUID and platform. The service sends [PostHog batches](https://posthog.com/docs/api/capture) asynchronously. Delivery is best effort. A full queue, backend shutdown or network failure can lose events. Screen views require connectivity. Saved planner edits are observed at server commit time, including when local work syncs later. No historical backfill, automatic tap capture or session replay.
 
 Run `uv run --extra dev --extra eval python -m pytest tests/test_product_analytics.py` from the backend directory for synthetic checks with an intercepted PostHog transport.

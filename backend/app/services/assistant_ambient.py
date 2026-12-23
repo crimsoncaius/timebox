@@ -197,6 +197,7 @@ async def decide_quick(message, current=None, request_id=None, on_cloud=None, ph
         reason = "active_timer"
     elif phone is not None:
         fields["local_ms"] = phone.elapsed_ms
+        fields.update(phone.model_dump(include={"model_was_warm", "model_init_ms", "inference_ms"}, exclude_none=True))
         reason = phone.reason or "invalid"
         if phone.reason is None and phone.choice in QUICK_OWNER_CHOICES and phone.confidence is not None:
             local = decisions.Answer(phone.choice, phone.confidence)

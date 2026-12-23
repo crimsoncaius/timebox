@@ -50,6 +50,10 @@ confirmation and Undo still use their existing rules.
 With the model installed, submit “Only for the next forty minutes” with no
 running timer. Check that Quick asks for clarification, the journal stays
 unchanged and the hosted event shows `source=phone` and `cloud_called=false`.
+Repeat with the model loaded. On Android and iOS check the [PostHog event](posthog.md)
+for `model_was_warm=true`, the same `model_init_ms` and a fresh `inference_ms`.
+A timeout captures only the scoring time observed before fallback. The phone
+does not wait for a late result to collect metrics.
 Submit “Track café” to check that unsupported input goes to SubQ. With a running timer, submit “Stop tracking” and check that the
 [owner event](posthog.md#recorded-events) reports `active_timer` on a hosted account.
 
