@@ -10,6 +10,7 @@ For Quick Tracking, start with [the local Task Type classification findings](tas
 
 | Question | Cases and instructions | Runner and costs |
 | --- | --- | --- |
+| How well does SubQ classify Quick Tracking phrases compared with the Assistant? | [Paired cloud replay](task-types/quick-tracking-cloud.md) on 300 private examples | [Cloud runner](../backend/scripts/quick_type_cloud.py) scores existing logs offline. `--live` sends private phrases and the catalog to paid SubQ and OpenAI services for up to 300 decisions each, plus provider retries. |
 | How well does a personal Task Type model work offline on Android? | [Task Type Lab results and replay](task-types/local/README.md) | [Fit a profile](../backend/scripts/quick_type_fit.py) and [test it on Android](task-types/local/build.sh). Local weights and private examples, no paid providers. |
 | How do instructions, category descriptions, examples, structured state and prompt search affect TS-Ettin? | [Prompt study and phone results](task-types/prompt-study.md) | [Host search](../backend/scripts/quick_type_prompts.py) and [paired phone replay](../backend/scripts/quick_type_prompt_phone.py) use private inputs and local weights. No paid calls. |
 | Can the original TS-Ettin choose a Task Type with explicit instructions? | [Native choice study](task-types/native-choice.md) and [prompts](task-types/native-prompts.json) | [Host replay](../backend/scripts/quick_type_native.py) and [phone comparison](../backend/scripts/quick_type_phone.py) use the original local ONNX graph. No paid calls. |

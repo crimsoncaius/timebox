@@ -58,7 +58,7 @@ The original model could switch from Work to Gym when asked about the current ve
 
 ## Does semantic retrieval help?
 
-The [pilot and replay](embeddings.md) showed why we expanded the benchmark. On the four-path test the custom local scorer got **25/32**, compared with **29/32** for SubQ Snap 1.3. Both declined 13/16 unmatched cases. The local scorer associated buying a saucepan with Cooking at 99% confidence. Median times were 177 ms on the S23 and 369 ms for the provider, excluding the handset network trip. SubQ was never compared on the larger sets.
+The [pilot and replay](embeddings.md) showed why we expanded the benchmark. On the four-path test the custom local scorer got **25/32**, compared with **29/32** for SubQ Snap 1.3. Both declined 13/16 unmatched cases. The local scorer associated buying a saucepan with Cooking at 99% confidence. Median times were 177 ms on the S23 and 369 ms for the provider, excluding the handset network trip. The [follow-up cloud comparison](quick-tracking-cloud.md) tested SubQ against the Quick Tracking specialist on the frozen 300 cases.
 
 MiniLM ranked all 16 positive examples first, yet its exploratory acceptance rule admitted two wrong assignments among eight accepted cases. On 20 new authored positives with the real catalog, BGE Base led with 17, MiniLM got 14, BGE Small got 12 and the pairwise scorer got seven. The two genuinely labeled records were too few to resolve the question. Another eight had analyst-suggested labels. The replay pinned ONNX Runtime 1.23.2 to reproduce all 128 earlier phone pair scores.
 
