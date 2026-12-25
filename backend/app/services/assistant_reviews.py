@@ -237,6 +237,11 @@ def undo_run(run_id: str, protocol=None) -> dict[str, str]:
                 return result
             if result.get("status") != "recorded" or result.get("undo_available") is not True:
                 raise ValueError("Undo is unavailable for this tracking request.")
+            if result.get("action") == "workout":
+                from app.services import workout_tools
+                workout_tools.undo(db, result)
+                attempt.answer = "Workout change undone."
+                return finish_undo(db, attempt)
             if result.get("action") == "day":
                 from app.services import assistant_day
                 operation_id = assistant_day.undo(db, attempt, protocol)

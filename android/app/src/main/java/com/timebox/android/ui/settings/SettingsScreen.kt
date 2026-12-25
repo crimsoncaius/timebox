@@ -98,6 +98,7 @@ fun SettingsScreen(
     onTestConnection: () -> Unit = {},
     onSignOut: (() -> Unit)? = null,
     onChatGPTModel: (String) -> Unit = {},
+    onOpenWorkoutPlugins: (() -> Unit)? = null,
 ) {
     Column(
         modifier = Modifier
@@ -108,6 +109,13 @@ fun SettingsScreen(
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         if (onSignOut != null) AccountSettings(onSignOut)
+        onOpenWorkoutPlugins?.let { open ->
+            SettingsGroup(title = "Plugins", scope = "All devices") {
+                SettingRow(title = "Workouts") {
+                    TextButton(onClick = open) { Text("Manage plugins") }
+                }
+            }
+        }
 
         SettingsGroup(
             title = "Day & time",

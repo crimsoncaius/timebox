@@ -54,7 +54,8 @@ struct ProposalReviewView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Label(source["title"].string ?? "Review Task changes", systemImage: "checklist")
+            Label(source["title"].string ?? (source["kind"] == "workout" ? "Review workout changes" : "Review Task changes"),
+                  systemImage: source["kind"] == "workout" ? "dumbbell" : "checklist")
                 .font(.timeboxBody(17, weight: .semibold))
             if !result["receipt"].isNull {
                 savedChanges

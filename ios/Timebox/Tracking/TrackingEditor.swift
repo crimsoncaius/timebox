@@ -42,6 +42,8 @@ struct TrackingEditor: View {
     private let runningEdit: Bool
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.workoutStore) private var workouts
+    @Environment(\.openWorkout) private var openWorkout
     @State private var start: Date
     @State private var end: Date
     @State private var name: String
@@ -278,7 +280,12 @@ struct TrackingEditor: View {
                 if action == .edit, let target { planLink(target) }
                 if transition { transitionForm }
                 else { details }
-                if action == .edit, let target { taskLinks(target) }
+                if action == .edit, let target {
+                    taskLinks(target)
+                    if let workout = workouts?.snapshot.linked(target.id) {
+                        Button("Open workout", systemImage: "dumbbell") { openWorkout(workout.id) }
+                    }
+                }
                 if action == .edit, !runningEdit {
                     BlockDeleteButton { deleting = true }
                         .accessibilityLabel("Delete Actual Block")

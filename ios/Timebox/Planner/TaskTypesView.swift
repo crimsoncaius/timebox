@@ -265,6 +265,7 @@ struct TypeOutlineRow: Identifiable {
 }
 
 struct TaskTypesView: View {
+    @Environment(\.workoutStore) private var workouts
     let planner: PlannerStore
     @Environment(PlannerPages.self) private var pages
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -441,6 +442,9 @@ struct TaskTypesView: View {
                 Text(String(parts.last ?? ""))
                     .font(.timeboxBody(13.5, weight: node.branch ? .semibold : .regular)).foregroundStyle(Color.ink)
                     .lineLimit(typeSize.isAccessibilitySize || parts.count > 1 ? nil : 2)
+                if workouts?.snapshot.linkedType(node.id) == true {
+                    Label("Workouts", systemImage: "dumbbell").font(.caption).foregroundStyle(Color.planned)
+                }
             }
         }
         .multilineTextAlignment(.leading)
@@ -465,6 +469,7 @@ struct TaskTypesView: View {
 }
 
 private struct TypeDetail: View {
+    @Environment(\.workoutStore) private var workouts
     enum Action { case rename, delete }
     @FocusState private var renaming: Bool
     @State private var expanded = false
@@ -530,6 +535,9 @@ private struct TypeDetail: View {
         return ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 Text("Rename task type").font(.heading(22)).accessibilityAddTraits(.isHeader)
+                if workouts?.snapshot.linkedType(type.id) == true {
+                    Label("Linked to Workouts", systemImage: "dumbbell").foregroundStyle(Color.planned)
+                }
                 if let preview {
                     mergeSummary(preview)
                     Button("Back") { self.preview = nil }

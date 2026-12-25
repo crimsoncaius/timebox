@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
 import { api, ApiHttpError, type TaskType, type TaskTypeMergePreview } from '../../lib/api'
 
-export function RenameTaskTypeSheet({ type, types, mode = 'rename', busy, error, onClose, onSave, onMerged }: {
+export function RenameTaskTypeSheet({ type, types, mode = 'rename', workoutLinked, busy, error, onClose, onSave, onMerged }: {
   type: TaskType; types: TaskType[]; busy: boolean; error: string | null
   mode?: 'rename' | 'merge'
+  workoutLinked?: boolean
   onClose: () => void; onSave: (name: string) => void; onMerged?: () => void
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
@@ -52,6 +53,7 @@ export function RenameTaskTypeSheet({ type, types, mode = 'rename', busy, error,
     <div className="p-6">
       <h2 id="rename-type-title" className="font-headline text-2xl">{preview || mode === 'merge' ? 'Merge task types' : 'Rename task type'}</h2>
       <p className="mt-2 mb-6 break-words text-sm text-on-surface-variant">{preview ? `${preview.source_name} → ${preview.target_name}` : type.name}</p>
+      {workoutLinked && <p className="mb-4 text-sm font-medium text-done dark:text-done-dark">Linked to Workouts</p>}
       {preview ? <div className="space-y-5">
         <div className="rounded-xl bg-surface-container-low p-4"><p className="text-xs uppercase tracking-wider text-on-surface-variant">Category to keep</p><p className="mt-1 break-words text-xl font-medium">{preview.target_name}</p><p className="mt-2 text-sm">All work from {preview.source_name} joins this branch.</p></div>
         <section aria-label="Affected work"><h3 className="mb-3 font-medium">Affected work</h3><dl className="grid grid-cols-2 gap-3">{[['Tasks', preview.task_count], ['Planned Blocks', preview.planned_block_count], ['Actual Blocks', preview.actual_block_count], ['Recurring Task Series', preview.recurring_series_count]].map(([label, count]) => <div key={label} className="rounded-xl bg-surface-container-low p-3"><dd className="text-2xl">{count}</dd><dt className="text-sm text-on-surface-variant">{label}</dt></div>)}</dl><p className="mt-3 text-xs text-on-surface-variant">Includes {preview.completed_task_count} completed, {preview.archived_task_count} archived and {preview.trashed_task_count} trashed Tasks. These counts may overlap.</p></section>

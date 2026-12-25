@@ -54,6 +54,9 @@ def export_planner(db: Session) -> dict:
         statement = select(*(table.c[field] for field in fields.split())).order_by(*table.primary_key)
         records[name] = [dict(row) for row in db.execute(statement).mappings()]
     state = db.get(ActivityState, 1)
+    if state and state.workouts:
+        from app.services import workouts
+        records["workouts"] = workouts.snapshot(db, export=True)
     check_in = state.check_in if state and state.check_in else {}
     calendar = db.scalar(select(GoogleCalendarConnection.data)) or {}
     return {

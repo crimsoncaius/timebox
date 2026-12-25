@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum Destination: String, CaseIterable, Codable, Identifiable {
-    case day, battlePlan, calendar, trends, habits, recurring, goals, conversation, history, types, settings
+    case day, battlePlan, calendar, trends, habits, workouts, recurring, goals, conversation, history, types, settings
 
     var id: String { rawValue }
 
@@ -12,6 +12,7 @@ enum Destination: String, CaseIterable, Codable, Identifiable {
         case .calendar: "Calendar"
         case .trends: "Trends"
         case .habits: "Habits"
+        case .workouts: "Workouts"
         case .recurring: "Recurring Tasks"
         case .goals: "Time Goals"
         case .conversation: "Conversation"
@@ -28,6 +29,7 @@ enum Destination: String, CaseIterable, Codable, Identifiable {
         case .calendar: "calendar"
         case .trends: "chart.xyaxis.line"
         case .habits: "checkmark.circle"
+        case .workouts: "dumbbell"
         case .recurring: "repeat"
         case .goals: "flag"
         case .conversation: "bubble.left.and.bubble.right"
@@ -85,7 +87,7 @@ struct ShortcutLayout: Codable, Equatable {
     init() {
         let defaults: [Destination] = [.day, .battlePlan, .calendar]
         pinned = defaults
-        more = Destination.allCases.filter { $0 != .settings && !defaults.contains($0) }
+        more = Destination.allCases.filter { $0 != .settings && $0 != .workouts && !defaults.contains($0) }
         hidden = []
     }
 
@@ -102,10 +104,39 @@ struct ShortcutLayout: Codable, Equatable {
         pinned = Array(pins.prefix(Self.pinLimit))
         hidden = try unique(.hidden)
         more = Array(pins.dropFirst(Self.pinLimit)) + (try unique(.more))
-        more += Destination.allCases.filter { !assigned.contains($0) }
+        more += Destination.allCases.filter { $0 != .workouts && !assigned.contains($0) }
         while pinned.count < Self.pinLimit {
             pinned.append(more.isEmpty ? hidden.removeFirst() : more.removeFirst())
         }
+    }
+
+    func workoutsEnabled(_ enabled: Bool) -> Self {
+        var updated = self
+        if enabled {
+            if !(pinned + more + hidden).contains(.workouts) {
+                let index = more.firstIndex(of: .habits).map { $0 + 1 } ?? more.count
+                updated.more.insert(.workouts, at: index)
+            }
+        } else {
+            updated.pinned.removeAll { $0 == .workouts }
+            updated.more.removeAll { $0 == .workouts }
+            updated.hidden.removeAll { $0 == .workouts }
+            while updated.pinned.count < Self.pinLimit {
+                updated.pinned.append(updated.more.isEmpty ? updated.hidden.removeFirst() : updated.more.removeFirst())
+            }
+        }
+        return updated
+    }
+
+    func preservingWorkoutShortcut(from previous: Self) -> Self {
+        var updated = self
+        for group in Group.allCases {
+            if let index = previous.items(group).firstIndex(of: .workouts) {
+                updated.move(.workouts, to: group, at: index)
+                break
+            }
+        }
+        return updated
     }
 
     mutating func move(_ destination: Destination, to group: Group, at index: Int = 0) {

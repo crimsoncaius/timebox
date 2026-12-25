@@ -10,6 +10,7 @@ import json
 
 from langchain_core.tools import tool
 
+from app.schemas.workouts import Command
 from app.services import assistant_domain_proposals as proposals
 from app.services.assistant_domain_proposals import (
     ProposeHabitTicksArgs,
@@ -146,7 +147,13 @@ PROPOSAL_TOOLS = (
     proposal_tool("propose_setting", ProposeSettingArgs, "setting",
                   "Propose changing the Reporting Time Zone or one device-local setting. The user must confirm."),
 )
-PROPOSAL_NAMES = frozenset(t.name for t in PROPOSAL_TOOLS)
+WORKOUT = proposal_tool("record_workout", Command, "workout",
+    "Request one workout change. Read first, pass a fresh operation UUID, revision and action. "
+    "Log sets together by workout and exercise ID. Edit replaces one full set by set_id. "
+    "Log with add_if_missing=true to add a known exercise with its first sets. "
+    "Historical accepts offset-aware start, end and optional exercise and sets. "
+    "Ask about unclear references. Settings are user-only. Never guess measurements.")
+PROPOSAL_NAMES = frozenset(t.name for t in (*PROPOSAL_TOOLS, WORKOUT))
 
 
 def prompt(enabled: bool) -> str:

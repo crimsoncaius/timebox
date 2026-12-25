@@ -184,6 +184,7 @@ def test_grant_scope_and_immediate_independent_revocation(api):
     read, tokens, client_id = issue(api)
     write, _, _ = issue(api, write=True)
     assert api.get("/task-types/clarifications", headers=read).status_code == 200
+    assert api.post("/activity/workouts", headers=read, json={}).status_code == 403
     answer = {"name": "Tennis", "task_type_id": None}
     assert api.put("/task-types/clarifications", headers=read, json=answer).status_code == 403
     assert api.put("/task-types/clarifications", headers=write, json=answer).status_code == 409
@@ -399,6 +400,17 @@ def test_postgres_grants_follow_planner_rls_and_never_revive(monkeypatch):
                 return done
 
             monkeypatch.setattr(inference._pool, "submit", submit)
+            enable = dict(operation_id=str(uuid4()), revision=0, action="configure",
+                          settings=dict(enabled=True, create_type="fitness/gym"))
+            assert client.get("/activity/workouts", headers=alice).status_code == 403
+            assert client.post("/activity/workouts", headers=alice, json=enable).status_code == 403
+            for account in (ALICE, BOB):
+                client.post("/activity/workouts", headers=account, json=enable).raise_for_status()
+            custom = dict(operation_id=str(uuid4()), revision=1, action="create",
+                          custom=dict(name="Private curl", equipment="Cable", mode="total"))
+            for _ in range(2):
+                saved = client.post("/activity/workouts", headers=alice, json=custom).raise_for_status().json()
+                assert saved["revision"] == 2
             category = client.post("/task-types", headers=alice, json={"name": "Exercise"}).raise_for_status().json()
             monkeypatch.setattr(inference, "classify", lambda *_: (category["id"], []))
             task = client.post("/tasks", headers=alice, json={"title": "Run"}).raise_for_status().json()
@@ -414,6 +426,7 @@ def test_postgres_grants_follow_planner_rls_and_never_revive(monkeypatch):
                 assert (
                     "Alice's project" not in client.get("/projects", headers=reader).raise_for_status().text
                 )
+                assert "Private curl" not in client.get("/activity/workouts", headers=reader).raise_for_status().text
                 assert client.get(task_path, headers=reader).status_code == 404
                 verifier, params = registration(client)
                 path = review(client, params, BOB)

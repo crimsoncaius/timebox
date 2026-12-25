@@ -8,6 +8,7 @@ import TimeboxCore
 final class ProposalDecisions {
     let planner: PlannerStore
     let tracking: TrackingStore
+    @ObservationIgnored weak var workouts: WorkoutStore?
     private(set) var busy = false
     private(set) var pointer: JSON = .null
     private(set) var results: [String: JSON] = [:]
@@ -195,6 +196,10 @@ final class ProposalDecisions {
                 throw PlannerFailure.waiting
             }
         }
+        if pointer["kind"] == "workout" &&
+            (response["status"] == "applied" || response["status"] == "undone" || !response["receipt"].isNull) {
+            await workouts?.refresh()
+        }
         if let original = pointer["original"].string {
             results[id] = try await taskStatus(id: id, operation: original)
         } else { results[id] = response }
@@ -244,6 +249,10 @@ final class ProposalDecisions {
             var path = base + "/" + action
             var body: JSON = [:]
             var record: JSON = ["family": .string(review.family.rawValue), "proposal_id": .string(id)]
+            if review.proposal["kind"] == "workout" {
+                guard workouts?.pending.isEmpty != false else { throw PlannerFailure.waiting }
+                record["kind"] = "workout"
+            }
             if review.family == .task, let op = review.operation {
                 if action == "confirm" {
                     let checked = try await call(base)

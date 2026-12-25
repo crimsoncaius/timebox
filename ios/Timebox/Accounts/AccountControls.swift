@@ -103,6 +103,7 @@ extension ActiveAccount {
 struct AccountWork {
     let assistant: AssistantSession
     let voice: VoiceCapture
+    var workouts: WorkoutStore? = nil
     var account: ActiveAccount { assistant.planner.account }
     var pending: Bool { instruction != nil }
     var instruction: String? {
@@ -120,6 +121,9 @@ struct AccountWork {
         }
         if !assistant.planner.pendingCorrectionIDs.isEmpty {
             return "Open Change History and choose Needs review to check your recording corrections."
+        }
+        if workouts?.pending.isEmpty == false {
+            return "Sync or review the pending changes in Workouts settings."
         }
         if voice.hasPendingChanges {
             return "Open Change History and choose Needs review to sync your Quick Tracking requests."

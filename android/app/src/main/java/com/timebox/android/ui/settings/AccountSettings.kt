@@ -35,6 +35,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import retrofit2.HttpException
 
+private const val PendingWorkoutSignOut = "Pending workout changes stay on this device. Sign back in to this account to sync or review them."
+
 /** [label] names the result; [tone] is Destructive only when data is lost for good. */
 private class Confirmation(
     val title: String,
@@ -53,6 +55,7 @@ internal fun AccountSettings(onSignOut: () -> Unit) {
     var account by remember { mutableStateOf<AccountInfo?>(null) }
     var grants by remember { mutableStateOf<List<AssistantGrant>?>(null) }
     var confirmation by remember { mutableStateOf<Confirmation?>(null) }
+    var confirmWorkoutSignOut by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     var pickingFile by rememberSaveable { mutableStateOf(false) }
@@ -73,6 +76,24 @@ internal fun AccountSettings(onSignOut: () -> Unit) {
                 else "Could not complete the request. Check your connection and try again."
             } finally {
                 busy = false
+            }
+        }
+    }
+
+    fun signOutDevice() {
+        val sync = planner.battlePlanSync
+        if (sync == null) {
+            onSignOut()
+        } else scope.launch {
+            if (sync.eraseForSignOut(discard = false).isSuccess) {
+                onSignOut()
+            } else {
+                confirmation = Confirmation(
+                    "Discard local Task changes and sign out?",
+                    "Stay signed in to let changes sync, or discard the task changes saved on this device.",
+                    label = "Discard and sign out",
+                    tone = DialogTone.Destructive,
+                ) { onSignOut() }
             }
         }
     }
@@ -120,15 +141,11 @@ internal fun AccountSettings(onSignOut: () -> Unit) {
             (if (it.admin) "Administrator" else "Member") + " · ${it.status} · This device"
         }) {
             TextButton(onClick = {
-                val sync = planner.battlePlanSync
-                if (sync == null) onSignOut() else scope.launch {
-                    if (sync.eraseForSignOut(discard = false).isSuccess) onSignOut()
-                    else confirmation = Confirmation(
-                        "Discard local Task changes and sign out?",
-                        "Stay signed in to let changes sync, or discard the task changes saved on this device.",
-                        label = "Discard and sign out",
-                        tone = DialogTone.Destructive,
-                    ) { onSignOut() }
+                scope.launch {
+                    val pending = planner.workouts.hasPendingChanges()
+                    if (planner.lease.active) {
+                        if (pending) confirmWorkoutSignOut = true else signOutDevice()
+                    }
                 }
             }) { Text("Sign out") }
         }
@@ -139,9 +156,13 @@ internal fun AccountSettings(onSignOut: () -> Unit) {
                         message = "Sync or review your task changes before signing out everywhere."
                         return@TextButton
                     }
-                    confirmation = Confirmation("Sign out everywhere?", "This ends all Timebox app and browser sessions for ${identity.email}. It does not revoke assistant access.", label = "Sign out everywhere") {
-                        api.signOutAll()
-                        if (planner.lease.active) onSignOut()
+                    runAction {
+                        val explanation = "This ends all Timebox app and browser sessions for ${identity.email}. Connected assistants keep their access."
+                        val detail = if (planner.workouts.hasPendingChanges()) "$explanation\n\n$PendingWorkoutSignOut" else explanation
+                        confirmation = Confirmation("Sign out everywhere?", detail, label = "Sign out everywhere") {
+                            api.signOutAll()
+                            if (planner.lease.active) onSignOut()
+                        }
                     }
                 }) { Text("Sign out all") }
             }
@@ -223,6 +244,18 @@ internal fun AccountSettings(onSignOut: () -> Unit) {
                 }
             }
         }
+    }
+    if (confirmWorkoutSignOut) {
+        TimeboxDialog(
+            title = "Sign out?",
+            body = PendingWorkoutSignOut,
+            onDismiss = { confirmWorkoutSignOut = false },
+            kicker = "Account",
+            primary = SheetPrimary.Action("Sign out") {
+                confirmWorkoutSignOut = false
+                signOutDevice()
+            },
+        )
     }
     confirmation?.let { pending ->
         TimeboxDialog(

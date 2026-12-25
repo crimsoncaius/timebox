@@ -130,14 +130,16 @@ private struct PreferenceButton: ButtonStyle {
 struct AccountSettingsView: View {
     let session: AccountSession
     private let work: AccountWork
+    let workouts: WorkoutStore
 
-    init(session: AccountSession, assistant: AssistantSession, voice: VoiceCapture, appearance: Binding<Appearance>,
+    init(session: AccountSession, assistant: AssistantSession, voice: VoiceCapture, workouts: WorkoutStore, appearance: Binding<Appearance>,
          openQuick: @escaping () -> Void, customize: @escaping () -> Void) {
         self._appearance = appearance
         self.openQuick = openQuick
         self.customize = customize
         self.session = session
-        work = AccountWork(assistant: assistant, voice: voice)
+        self.workouts = workouts
+        work = AccountWork(assistant: assistant, voice: voice, workouts: workouts)
     }
 
     @State private var info: AccountInfo?
@@ -178,6 +180,19 @@ struct AccountSettingsView: View {
                     phonePlan
                     account
                     connectedAssistants
+                    NavigationLink {
+                        WorkoutPluginList(store: workouts)
+                    } label: {
+                        HStack {
+                            Label("Plugins", systemImage: "puzzlepiece.extension")
+                            Spacer()
+                            Image(systemName: "chevron.right").accessibilityHidden(true)
+                        }
+                        .padding(.horizontal, 16)
+                        .frame(minHeight: 48)
+                        .background(Color.card, in: RoundedRectangle(cornerRadius: 14))
+                    }
+                    .buttonStyle(.plain)
                     otherPreferences
                 }
                 .padding(.horizontal, 12).padding(.bottom, 24)

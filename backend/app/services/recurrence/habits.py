@@ -386,11 +386,11 @@ def read_week(
     return HabitsWeekRead(today=today, week_start=week_start, earliest_week_start=earliest, habits=habits)
 
 
-def _recordable(db: Session, template_id: int, day: dt.date, settings: Settings, today: dt.date):
+def _recordable(db: Session, template_id: int, day: dt.date, settings: Settings, today: dt.date, *, commit: bool = True):
     template = _load_template(db, template_id)
     if day > today:
         raise ValueError("Future days cannot be recorded")
-    synchronize(db, settings, today=today)
+    synchronize(db, settings, today=today, commit=commit)
     habit = _Habit.load(db, template, max(day, today), settings.app_timezone, today)
     window = habit.window_for(day)
     if habit.scheduled and (window is None or window.start != day):
@@ -412,7 +412,7 @@ def _completion_instant(day: dt.date, tz: str) -> dt.datetime:
     return dt.datetime.combine(day, dt.time(12), tzinfo=get_zone(tz))
 
 
-def _extra_session(db: Session, habit: _Habit, window: Window, tracker: Task) -> Task:
+def _extra_session(db: Session, habit: _Habit, window: Window, tracker: Task, *, commit: bool) -> Task:
     siblings = habit.sessions.get(tracker.id, [])
     index = max([task.session_index or 0 for task in siblings] + [tracker.expected_sessions or 0]) + 1
     extra = Task(
@@ -425,7 +425,7 @@ def _extra_session(db: Session, habit: _Habit, window: Window, tracker: Task) ->
         position=index - 1,
     )
     db.add(extra)
-    db.commit()
+    db.commit() if commit else db.flush()
     return extra
 
 
@@ -437,24 +437,25 @@ def tick(
     *,
     today: dt.date | None = None,
     now: dt.datetime | None = None,
+    commit: bool = True,
 ) -> None:
     """Record the Habit as done on ``day``: one occurrence, or one more session."""
 
     tz = settings.app_timezone
     today = today or today_in_tz(tz)
-    habit, window, root = _recordable(db, template_id, day, settings, today)
+    habit, window, root = _recordable(db, template_id, day, settings, today, commit=commit)
     if habit.scheduled:
         if _done(root):
             return
         target_id = root.id
     else:
         open_sessions = [task for task in habit.sessions.get(root.id, []) if not _done(task)]
-        target_id = (open_sessions[0] if open_sessions else _extra_session(db, habit, window, root)).id
+        target_id = (open_sessions[0] if open_sessions else _extra_session(db, habit, window, root, commit=commit)).id
 
     if day == today:
-        task_completion_service.complete_task(db, target_id, now or utc_now(), settings)
+        task_completion_service.complete_task(db, target_id, now or utc_now(), settings, commit=commit)
     else:
-        task_completion_service.record_dated_completion(db, target_id, _completion_instant(day, tz))
+        task_completion_service.record_dated_completion(db, target_id, _completion_instant(day, tz), commit=commit)
 
     occurrence = habit.ledger[window.key]
     db.refresh(occurrence)
@@ -462,7 +463,7 @@ def tick(
     if occurrence.skipped and _done(tracker):
         # A completion dated inside the period reverses the skip (CONTEXT.md).
         occurrence.skipped = False
-        db.commit()
+        db.commit() if commit else db.flush()
 
 
 def untick(

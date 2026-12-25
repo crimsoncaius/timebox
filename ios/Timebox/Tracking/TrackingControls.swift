@@ -112,6 +112,8 @@ enum TrackingLabel {
 
 struct TrackingBar: View {
     let store: TrackingStore
+    @Environment(\.workoutStore) private var workouts
+    @Environment(\.openWorkout) private var openWorkout
 
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -239,6 +241,9 @@ struct TrackingBar: View {
 
     private var options: some View {
         Menu {
+            if let id = store.current?.id, let workout = workouts?.snapshot.linked(id) {
+                Button("Open workout", systemImage: "dumbbell") { openWorkout(workout.id) }
+            }
             Button("Plan Now", systemImage: "calendar.badge.plus") { store.showPlanNow() }
                 .disabled(store.snapshot["plan_now_revision"].isNull || store.hasPendingChanges)
             Button("Log time", systemImage: "clock.badge.plus") {

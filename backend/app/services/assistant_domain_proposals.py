@@ -26,7 +26,7 @@ from app.models.assistant_domain import AssistantDomainProposal
 from app.models.task_type import TaskType
 from app.models.time_goal import TimeGoal
 from app.schemas.time_goal import TimeGoalCreate
-from app.services import activity_service, time_goals
+from app.services import activity_service, time_goals, workout_tools
 from app.services.assistant_db import assistant_session
 from app.services.assistant_domain_reads import OUTCOMES, PLANNED_BLOCK_LEADS, DeviceSettings, SettingName
 from app.services.assistant_limits import DOMAIN_PROPOSAL_SECONDS, MAX_HABIT_CHANGES, TASK_ADMISSION_SECONDS
@@ -475,7 +475,7 @@ def apply_setting(db, row, now):
     return {"summary": row.review["changes"][0]["summary"], "reporting_timezone": after}
 
 
-APPLY = {"habit_ticks": apply_habit_ticks, "time_goal": apply_time_goal, "setting": apply_setting}
+APPLY = {"workout": workout_tools.apply, "habit_ticks": apply_habit_ticks, "time_goal": apply_time_goal, "setting": apply_setting}
 
 
 # Proposal lifecycle ----------------------------------------------------------------------
@@ -484,7 +484,9 @@ def propose(kind, args, conversation_id, run_id, anchor, *, device=None, now=Non
     """Validate against current state and save an immutable pending proposal."""
     now = now or utc_now()
     with admission(get_engine()) as connection, assistant_session(connection, autoflush=False, expire_on_commit=False) as db:
-        if kind == "habit_ticks":
+        if kind == "workout":
+            applier, (review, guards) = "server", workout_tools.propose(db, args)
+        elif kind == "habit_ticks":
             applier, (review, guards) = "server", propose_habit_ticks(db, args, anchor, now)
         elif kind == "time_goal":
             applier, (review, guards) = "server", propose_time_goal(db, args, anchor, now)

@@ -13,6 +13,7 @@ import { ReadinessProvider } from './features/readiness/ReadinessProvider'
 import { UndoFailureHost } from './components/UndoFailureHost'
 import { ActivitySwitchUndoHost } from './features/activity/ActivitySwitchUndoHost'
 import { AssistantHost } from './features/assistant/AssistantHost'
+import { WorkoutProvider } from './features/workouts/WorkoutProvider'
 import { ChangeHistoryPage } from './features/assistant/AssistantPage'
 
 import { plannerSession } from './lib/plannerSession'
@@ -26,6 +27,7 @@ const screens = new Map([
 
 const RecurringPage = lazy(() => import('./features/battle-plan/RecurringPage').then((module) => ({ default: module.RecurringPage })))
 const HabitsPage = lazy(() => import('./features/habits/HabitsPage').then(module => ({ default: module.HabitsPage })))
+const WorkoutsPage = lazy(() => import('./features/workouts/WorkoutsPage').then(module => ({ default: module.WorkoutsPage })))
 const TimeGoalsPage = lazy(() => import('./features/time-goals/TimeGoalsPage').then(module => ({ default: module.TimeGoalsPage })))
 const PlanNowPrototype = lazy(() => import('./features/activity/PlanNowPrototype'))
 
@@ -49,13 +51,13 @@ export function AppRoutes() {
     return <Suspense fallback={<p className="p-8">Loading prototype…</p>}><PlanNowPrototype /></Suspense>
   }
   return (
-    <ReadinessProvider>
+    <WorkoutProvider><ReadinessProvider>
       <BrowserCheckInHost />
       <UndoFailureHost />
       <ActivitySwitchUndoHost />
       <ReminderWatcher />
       <FocusHost><AppRouteContent /><AssistantHost /></FocusHost>
-    </ReadinessProvider>
+    </ReadinessProvider></WorkoutProvider>
   )
 }
 
@@ -67,6 +69,7 @@ function AppRouteContent() {
         <Route path="/change-history" element={<ChangeHistoryPage plannerOnly={false} />} />
         <Route path="/task-types" element={<TaskTypesPage />} />
         <Route path="/habits" element={<Suspense fallback={<p className="p-8">Loading Habits…</p>}><HabitsPage /></Suspense>} />
+        <Route path="/workouts" element={<Suspense fallback={<p className="p-8">Loading Workouts…</p>}><WorkoutsPage /></Suspense>} />
         <Route path="/time-goals" element={<Suspense fallback={<p className="p-8">Loading Time Goals…</p>}><TimeGoalsPage /></Suspense>} />
         <Route path="/assistant" element={null} />
         <Route path="/battle-plan" element={<BattlePlanRoute />} />

@@ -5,6 +5,7 @@ import TimeboxCore
 /// returns to the exact period and scroll position that opened it.
 struct ReportDay: View {
     @Environment(DayModel.self) private var model
+    @Environment(\.workoutStore) private var workouts
     @State private var date: Date
 
     init(_ date: Date) { _date = State(initialValue: date) }
@@ -14,6 +15,25 @@ struct ReportDay: View {
             .toolbar(.visible, for: .navigationBar)
             .navigationBarTitleDisplayMode(.inline)
             .navigationBarBackButtonHidden(model.planning)
+            .toolbar {
+                if let workouts, workouts.snapshot.enabled {
+                    let snapshot = workouts.snapshot
+                    let linked = snapshot.workouts.filter {
+                        !$0.detached && snapshot.calendar.isDate($0.date, inSameDayAs: date)
+                    }
+                    if !linked.isEmpty {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Menu("Open workout", systemImage: "dumbbell") {
+                                ForEach(linked) { session in
+                                    NavigationLink(session.name) {
+                                        WorkoutLinkedDetail(session: session.id, store: workouts)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
     }
 }
 
