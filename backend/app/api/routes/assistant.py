@@ -75,6 +75,18 @@ async def quick_track(body: quick_tracking.QuickRequest,
         raise
 
 
+class QuickTypeChange(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    operation_id: UUID
+    task_type_id: int = Field(gt=0)
+    task_type_name: str = Field(min_length=1)
+
+
+@router.post("/quick-tracking/{request_id}/type")
+def change_quick_type(request_id: UUID, body: QuickTypeChange):
+    return assistant_reviews.correct(None, body.model_dump(), quick_id=str(request_id))
+
+
 @router.post("/quick-tracking/{request_id}/undo")
 def undo_quick_habit(request_id: UUID):
     return quick_tracking.undo_habit(str(request_id))

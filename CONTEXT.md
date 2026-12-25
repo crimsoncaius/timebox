@@ -104,7 +104,7 @@ The work or non-work activity represented by the running Actual Block, using its
 _Avoid_: Current Task, Activity catalog
 
 **Quick Tracking**:
-A spoken or typed request to record an activity immediately, without a separate confirmation. Its result can be checked and corrected in Change History. An uninterpreted request is not recorded activity.
+A spoken or typed request to record an activity immediately, without a separate confirmation. A synced start or switch shows its Task Type and offers an immediate correction. Its result can also be checked and corrected in Change History. An uninterpreted request is not recorded activity.
 _Avoid_: Tracking Proposal, scheduled activity
 
 **Failed Quick Tracking Attempt**:

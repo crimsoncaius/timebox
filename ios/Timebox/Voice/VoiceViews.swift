@@ -207,12 +207,64 @@ struct SpeakAgainButton: View {
     }
 }
 
+private struct QuickTypePicker: View {
+    let voice: VoiceCapture
+    let offer: VoiceCapture.TypeOffer
+    @Environment(\.dismiss) private var dismiss
+    @State private var search = ""
+    @State private var saving = false
+    @State private var failure: String?
+    @State private var operationID = UUID()
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if let failure { Text(failure).foregroundStyle(Color.nowLine) }
+                ForEach(voice.tracking.snapshot["task_types"].array, id: \.id) { type in
+                    let name = type["name"].string ?? ""
+                    let label = name == "unspecified" ? "No Task Type" : name
+                    if search.isEmpty || label.localizedCaseInsensitiveContains(search) {
+                        Button {
+                            saving = true
+                            Task {
+                                do {
+                                    try await voice.changeType(type, offer: offer, operationID: operationID)
+                                    dismiss()
+                                } catch {
+                                    failure = error.localizedDescription
+                                    saving = false
+                                }
+                            }
+                        } label: {
+                            HStack {
+                                Text(label)
+                                Spacer()
+                                if type.id == offer.selected.id { Image(systemName: "checkmark") }
+                            }
+                        }
+                        .disabled(saving || type.id == offer.selected.id)
+                    }
+                }
+            }
+            .searchable(text: $search, prompt: "Search Task Types")
+            .navigationTitle(offer.label)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(saving) }
+                if saving { ToolbarItem(placement: .confirmationAction) { ProgressView() } }
+            }
+        }
+        .interactiveDismissDisabled(saving)
+    }
+}
+
 struct QuickTrackingView: View {
     let voice: VoiceCapture
     let activation: UUID
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
     @State private var draft = ""
+    @State private var changingType = false
     @State private var typing = false
     @State private var started = false
     @FocusState private var focused: Bool
@@ -233,8 +285,13 @@ struct QuickTrackingView: View {
                             Text(message).font(.timeboxBody(18)).foregroundStyle(Color.ink)
                         }
                         if voice.recorder.needsSettings { VoicePermissionButton() }
-                        if voice.canUndo {
-                            Button(voice.undoLabel) { Task { await voice.undo() } }
+                        HStack(spacing: 20) {
+                            if let offer = voice.typeOffer {
+                                Button(offer.label) { changingType = true }
+                            }
+                            if voice.canUndo {
+                                Button(voice.undoLabel) { Task { await voice.undo() } }
+                            }
                         }
                         if !voice.steps.isEmpty {
                             DisclosureGroup("Show steps") {
@@ -275,6 +332,12 @@ struct QuickTrackingView: View {
             started = true
             if !voice.showingRetry && !voice.busy && !voice.recorder.active && voice.status == nil { listen() }
         }
+        .sheet(isPresented: $changingType) {
+            if let offer = voice.typeOffer {
+                QuickTypePicker(voice: voice, offer: offer)
+            }
+        }
+        .onChange(of: voice.typeOffer?.requestID) { _, _ in changingType = false }
         .task { _ = await PhoneQuickOwner.shared.warm() }
         .onChange(of: activation) {
             // A second Control Center request can return to the open sheet.

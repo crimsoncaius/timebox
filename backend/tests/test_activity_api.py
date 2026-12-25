@@ -225,3 +225,30 @@ def test_removed_describe_is_rejected_without_changing_activity(tracking, mode):
     stopped = tracking.post("/activity/commands", json=command(saved, "stop", sequence=3))
     assert stopped.status_code == 200
     assert stopped.json()["current"] is None
+
+
+def test_named_manual_type_choice_is_distinct_from_inference_or_clear(tracking):
+    from sqlalchemy.orm import Session
+
+    from app.db.session import get_engine
+    from app.models.activity import ActivityOperation
+
+    from app.services.task_type_service import get_or_create_unspecified
+
+    with Session(get_engine()) as db:
+        get_or_create_unspecified(db)
+        db.commit()
+    work = tracking.post("/task-types", json={"name": "Work"}).json()["id"]
+    first = tracking.get("/activity").json()
+    selected = command(first, "start", name="Planning", task_type_id=work)
+    after = tracking.post("/activity/commands", json=selected).json()
+    auto = command(after, "switch", 2, name="Work")
+    after = tracking.post("/activity/commands", json=auto).json()
+    neutral = next(t["id"] for t in after["task_types"] if t["name"] == "unspecified")
+    cleared = command(after, "switch", 3, name="Planning", task_type_id=neutral)
+    assert tracking.post("/activity/commands", json=cleared).status_code == 200
+    with Session(get_engine()) as db:
+        assert db.get(ActivityOperation, selected["operation_id"]).intent["type_choice"] == {
+            "kind": "selection", "source": selected["operation_id"], "previous_id": None, "chosen_id": work}
+        for op in (auto, cleared):
+            assert "type_choice" not in db.get(ActivityOperation, op["operation_id"]).intent

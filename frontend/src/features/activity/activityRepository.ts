@@ -54,7 +54,7 @@ interface Command {
   predecessor_id?: string; kind: 'start' | 'switch' | 'stop' | 'add' | 'edit' | 'delete' | 'check_in' | 'undo_switch'; check_in?: CheckInEvent; target_source?: string; target_start_at?: string; task_type_path?: string; task_type_id?: number; name?: string | null
 }
 interface SwitchRestore { start: string; end?: string; records: ActualBlock[]; provenance: Record<string, string> }
-export interface ActivitySwitchUndo { operationId: string; name: string; at: string; planChange?: boolean; quickLabel?: string }
+export interface ActivitySwitchUndo { operationId: string; name: string; at: string; planChange?: boolean; quickLabel?: string; quickType?: TaskType }
 function affectedRecords(snapshot: ActivitySnapshot, start: string, end?: string) {
   return snapshot.records.filter(row => (!end || Date.parse(row.start_at) < Date.parse(end)) && (!row.end_at || Date.parse(row.end_at) > Date.parse(start)))
 }
@@ -498,9 +498,12 @@ export class ActivityRepository {
       this.save({ ...this.journal, sequence: command.sequence, lastAction: Date.parse(command.action_at), outbox: [...this.journal.outbox, command] })
       this.switchUndo = null
       this.publish()
-      const name = result.block_name || result.task?.title || snapshot.task_types?.find(type => type.id === result.task_type_id)?.name || 'activity'
+      const selected = snapshot.task_types?.find(type => type.id === result.task_type_id)
+      const name = result.block_name || result.task?.title || selected?.name || 'activity'
+      const quickType = kind === 'start' || kind === 'switch' ? selected : undefined
       const label = kind === 'stop' ? 'Stopped tracking' : edit ? 'Corrected activity start' : `${kind === 'add' ? 'Recorded' : 'Tracking'} ${name}`
-      return { command, undo: this.prepareUndo(snapshot, command, name), label }
+      return { command, undo: this.prepareUndo(snapshot, command, name), quickType,
+        label: quickType ? 'Tracking · ' + (quickType.name === 'unspecified' ? 'No Task Type' : quickType.name) : label }
     })
     if (!change) return result.action === 'stop' ? 'Nothing was being tracked at that time.' : 'Already tracking this activity.'
     if (change.command.kind === 'start') this.startListeners.forEach(listener => listener())
@@ -511,11 +514,26 @@ export class ActivityRepository {
     const latest = this.state.snapshot
     if (this.journal.sequence === change.command.sequence && latest && switchScope(latest, change.undo.restore) === change.undo.fingerprint) {
       const pending = this.journal.outbox.some(item => item.operation_id === requestId)
-      this.offerUndo({ ...change.undo, quickLabel: pending ? `${change.label} · Pending sync` : change.label })
+      this.offerUndo({ ...change.undo, quickType: pending ? undefined : change.quickType, quickLabel: pending ? `${change.label} · Pending sync` : change.label })
     } else {
       return 'Activity changed after this command. Check Assistant Review before trying again.'
     }
     return null
+  }
+  async changeQuickType(requestId: string, operationId: string, type: TaskType) {
+    const offer = this.switchUndo
+    if (!offer?.quickType || offer.operationId !== requestId || !this.state.snapshot ||
+        this.state.pending || switchScope(this.state.snapshot, offer.restore) !== offer.fingerprint) {
+      throw new Error('This recording changed. Check the activity in Day.')
+    }
+    const result = await fetchJson<{ record: ActualBlock | null }>(`/assistant/quick-tracking/${requestId}/type`, {
+      method: 'POST', body: JSON.stringify({ operation_id: operationId, task_type_id: type.id, task_type_name: type.name }),
+    })
+    if (this.switchUndo === offer) this.switchUndo = null
+    await this.refresh()
+    if (result.record?.task_type_id !== type.id || result.record.end_at !== null) {
+      throw new Error('This recording changed. Check the activity in Day.')
+    }
   }
   async undoSwitch(operationId: string) {
     if (operationId.startsWith('plan:')) {

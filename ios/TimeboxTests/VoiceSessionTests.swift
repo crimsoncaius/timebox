@@ -18,6 +18,7 @@ private final class QuickFixture: AuthenticatedAccountFixture, @unchecked Sendab
         var changed = false
         var dismissals = [String]()
         var habitUndos = [String]()
+        var typeChanges = [JSON]()
 
         func snapshot() -> JSON {
             var value: JSON = [
@@ -110,6 +111,9 @@ private final class QuickFixture: AuthenticatedAccountFixture, @unchecked Sendab
                 response["retry_window_seconds"] = 900
             }
             respond(response)
+        case let path where path.hasPrefix("/assistant/quick-tracking/") && path.hasSuffix("/type"):
+            Self.state.withLock { $0.typeChanges.append(body) }
+            respond(["record": ["task_type_id": body["task_type_id"], "end_at": .null]])
         case let path where path.hasPrefix("/assistant/quick-tracking/") && path.hasSuffix("/undo"):
             Self.state.withLock { $0.habitUndos.append(path) }
             respond(["status": "undone", "message": "Habit tick undone."])
@@ -400,6 +404,23 @@ struct VoiceSessionTests {
             try await finish(voice)
             #expect((voice.preview == nil) == (mode == "ambient"))
             #expect(QuickFixture.state.withLock { $0.operations.count } == (mode == "ambient" ? 1 : 0))
+        }
+    }
+
+    @Test func quickTypeCorrectionDoesNotStartAnotherRecording() async throws {
+        try await withSession { voice in
+            voice.submit("Start reading now")
+            try await finish(voice)
+            if voice.preview != nil { voice.confirm(); try await finish(voice) }
+            let offer = try #require(voice.typeOffer)
+            #expect(voice.status == "Tracking · Reading")
+            #expect(offer.label == "Change type")
+            let id = UUID()
+            try await voice.changeType(["id": 8, "name": "unspecified"], offer: offer, operationID: id)
+            #expect(voice.status == "Tracking · No Task Type")
+            #expect(voice.typeOffer == nil && !voice.canUndo)
+            #expect(QuickFixture.state.withLock { $0.operations.count } == 1)
+            #expect(QuickFixture.state.withLock { $0.typeChanges.first?["operation_id"].string } == id.uuidString.lowercased())
         }
     }
 
