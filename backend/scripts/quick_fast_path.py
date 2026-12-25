@@ -153,6 +153,37 @@ async def fast(case):
     return {k: [v.choice, v.confidence] for k, v in answers.items()}
 
 
+def split_questions(case):
+    gate = ({"name": case.text, "running_timer": case.timer}, {"action": ACTION, "handling": HANDLING})
+    context = {"name": case.text}
+    prompt, choices = task_type_question(list(enumerate(case.paths)))
+    if case.timer:
+        context["current_task_type"] = case.timer
+        prompt += " Use current_task_type only for a clear reference to the running activity."
+    return gate, (context, {"task_type": (prompt, choices)})
+
+
+async def parallel(case):
+    """Both requests run to completion, including on stops and deferrals."""
+
+    async def timed(stage, request):
+        start = perf_counter()
+        answers = await decisions.choose(*request, timeout=1.5, stage=f"benchmark_quick_{stage}")
+        if not all(answers.values()):
+            raise ValueError("Invalid answer")
+        return {
+            f"{stage}_ms": round(1000 * (perf_counter() - start), 2),
+            **{k: [v.choice, v.confidence] for k, v in answers.items()},
+        }
+
+    gate, category = split_questions(case)
+    parts = await asyncio.gather(timed("gate", gate), timed("type", category), return_exceptions=True)
+    for part in parts:
+        if isinstance(part, BaseException):
+            raise part
+    return {**parts[0], **parts[1]}
+
+
 async def current(case):
     state = {
         "task_types": [*case.paths, "unspecified"],
@@ -174,11 +205,14 @@ async def current(case):
 
 
 async def collect(arm, dataset, dest, workers, limit):
+    predict = {"fast": fast, "current": current, "parallel": parallel}[arm]
     log = dest / f"{arm}.jsonl"
     done = {r["i"] for r in read(log)}
     ids = list(range(len(dataset)))
     random.Random(2512).shuffle(ids)
-    todo = iter(i for i in ids[:limit] if i not in done and (arm == "fast" or dataset[i].group != "routing"))
+    todo = iter(
+        i for i in ids[:limit] if i not in done and (arm != "current" or dataset[i].group != "routing")
+    )
     errors = 0
 
     async def worker():
@@ -186,7 +220,7 @@ async def collect(arm, dataset, dest, workers, limit):
         for i in todo:
             started = perf_counter()
             try:
-                result = await (fast if arm == "fast" else current)(dataset[i])
+                result = await predict(dataset[i])
             except Exception as exc:
                 cause = exc.__cause__ or exc
                 result = {"error": type(cause).__name__, "status": chat.status_code(cause)}
@@ -209,7 +243,26 @@ def digest(dataset):
     return hashlib.sha256(repr((dataset, questions([]))).encode()).hexdigest()
 
 
+def parallel_digest(dataset):
+    return hashlib.sha256(repr([split_questions(c) for c in dataset]).encode()).hexdigest()
+
+
 async def run(args, dataset):
+    if args.parallel:
+        if not providers.decisions_ready():
+            raise ValueError("Configure SubQ")
+        args.output.mkdir(parents=True, exist_ok=True)
+        spec = dict(
+            model=decisions.MODEL,
+            workers=args.workers,
+            digest=digest(dataset),
+            inputs=parallel_digest(dataset),
+        )
+        config = args.output / "parallel.json"
+        if config.exists() and json.loads(config.read_text()) != spec:
+            raise ValueError("New experiment needs a fresh output directory")
+        config.write_text(json.dumps(spec))
+        return await collect("parallel", dataset, args.output, args.workers, args.limit)
     models = chat.chat_model_ids()
     if (
         not providers.decisions_ready()
@@ -331,14 +384,21 @@ def parallel_types(folder, fast_rows, phrases):
     return paired
 
 
-def report(dataset, dest, separate=None):
-    if json.loads((dest / "config.json").read_text())["digest"] != digest(dataset):
+def report(dataset, dest, separate=None, *, use_parallel=False):
+    arm = "parallel" if use_parallel else "fast"
+    config = json.loads((dest / ("parallel.json" if use_parallel else "config.json")).read_text())
+    if config["digest"] != digest(dataset) or (use_parallel and config["inputs"] != parallel_digest(dataset)):
         raise ValueError("The cases or prompts changed. Replay with the original revision.")
-    f, b = ({r["i"]: r for r in read(dest / f"{arm}.jsonl")} for arm in ("fast", "current"))
-    if set(f) != set(range(len(dataset))) or set(b) != {
-        i for i, c in enumerate(dataset) if c.group != "routing"
-    }:
-        raise ValueError("Incomplete logs. Resume with --live.")
+    f = {r["i"]: r for r in read(dest / f"{arm}.jsonl")}
+    if set(f) != set(range(len(dataset))):
+        raise ValueError("Incomplete candidate log. Resume with --live.")
+    b = {}
+    if not use_parallel or (dest / "current.jsonl").exists():
+        if json.loads((dest / "config.json").read_text())["digest"] != digest(dataset):
+            raise ValueError("Baseline snapshot mismatch")
+        b = {r["i"]: r for r in read(dest / "current.jsonl")}
+        if set(b) != {i for i, c in enumerate(dataset) if c.group != "routing"}:
+            raise ValueError("Incomplete baseline log")
     groups = {
         "phrases": lambda c: c.group == "phrases",
         "live_commands": lambda c: c.group != "phrases" and c.expected != "review",
@@ -350,19 +410,33 @@ def report(dataset, dest, separate=None):
             name: score([(i, c) for i, c in enumerate(dataset) if match(c)], f, b, threshold)
             for name, match in groups.items()
         }
-        for threshold in (0.8, 0.99)
+        for threshold in (0.8, 0.99, 0.7, 0.5)
     }
     phrases = [(i, c) for i, c in enumerate(dataset) if c.group == "phrases"]
-    scores["current_routes"] = Counter(b[i].get("choice", "error") for i, _ in phrases)
-    common = [
-        i for i, c in phrases if b[i].get("action") == "track" and b[i].get("live") and accept(c, f[i], 0.8)
-    ]
-    scores["both_track"] = dict(
-        n=len(common), current=timing([b[i]["ms"] for i in common]), fast=timing([f[i]["ms"] for i in common])
+    scores["timing"] = {
+        k: timing([r[k] for r in f.values() if k in r])
+        for k in (("ms", "gate_ms", "type_ms") if use_parallel else ("ms",))
+    }
+    if b:
+        scores["current_routes"] = Counter(b[i].get("choice", "error") for i, _ in phrases)
+        common = [
+            i
+            for i, c in phrases
+            if b[i].get("action") == "track" and b[i].get("live") and accept(c, f[i], 0.8)
+        ]
+        scores["both_track"] = dict(
+            n=len(common),
+            current=timing([b[i]["ms"] for i in common]),
+            fast=timing([f[i]["ms"] for i in common]),
+        )
+    scores["raw_category_correct"] = sum(
+        f[i]["task_type"][0] in ([f"type_{j}" for j in c.targets] or ["none"])
+        for i, c in phrases
+        if "error" not in f[i]
     )
     scores["wrong_on_unmatched"] = sum(bool(accept(c, f[i], 0.8)) for i, c in phrases if not c.targets)
     scores["type_cutoffs"] = {str(t): score(phrases, f, b, 0.8, t) for t in (0.5, 0.7, 0.83)}
-    if separate:
+    if separate and not use_parallel:
         scores["parallel_replay"] = score(phrases, parallel_types(separate, f, phrases), b, 0.8)
     return scores
 
@@ -372,10 +446,15 @@ def main():
     parser.add_argument("snapshot", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--separate", type=Path, help="Optional archived cloud-300 directory")
+    parser.add_argument(
+        "--parallel", action="store_true", help="Only run the two parallel SubQ calls per case"
+    )
     parser.add_argument("--live", action="store_true")
     parser.add_argument("--workers", type=int, default=4, choices=range(1, 9))
     parser.add_argument("--limit", type=int)
     args = parser.parse_args()
+    if args.parallel and args.separate:
+        parser.error("--parallel measures live pairs. Use --separate alone for the archived simulation.")
     dataset = cases(args.snapshot)
     if args.live:
         if args.limit is not None and args.limit < 1:
@@ -383,7 +462,7 @@ def main():
         asyncio.run(run(args, dataset))
         if args.limit is not None:
             return
-    print(json.dumps(report(dataset, args.output, args.separate), indent=2))
+    print(json.dumps(report(dataset, args.output, args.separate, use_parallel=args.parallel), indent=2))
 
 
 if __name__ == "__main__":
