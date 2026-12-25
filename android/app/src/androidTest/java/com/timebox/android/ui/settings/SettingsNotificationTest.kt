@@ -28,6 +28,7 @@ class SettingsNotificationTest {
                     onRequestNotificationPermission = {}, onOpenNotificationSettings = {})
             }
         }
+        compose.onNodeWithText("Advanced").performScrollTo().performClick()
         val key = compose.onNode(hasText("API key") and hasSetTextAction())
         key.performScrollTo().assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Password))
         compose.onNodeWithText("Show").performClick()
@@ -56,6 +57,7 @@ class SettingsNotificationTest {
             }
         }
 
+        compose.onNodeWithText("Reminders").performScrollTo().performClick()
         compose.onNodeWithText("Task reminders still save to the server", substring = true).fetchSemanticsNode()
         compose.onNodeWithText("Daily Reminder preferences stay saved on this device", substring = true).fetchSemanticsNode()
         compose.onNodeWithText("this device cannot display any reminders until notifications are enabled", substring = true)

@@ -63,6 +63,7 @@ final class RecurringUITests: XCTestCase {
         XCTAssertTrue(app.buttons["habits.add"].waitForExistence(timeout: 5))
         tap("shortcut.more")
         tap("more.settings")
+        tap("settings.account")
         tap("account.signout")
         XCTAssertTrue(app.buttons["signin.new"].waitForExistence(timeout: 8))
     }

@@ -80,6 +80,40 @@ final class AccountUITests: XCTestCase {
         XCTAssertEqual(draft.value as? String, "An unsent draft")
     }
 
+    @MainActor func testSettingsConfirmationOverridePreservesChoices() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["TIMEBOX_ACCOUNT_FIXTURE"] == "1")
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["TIMEBOX_DEV_PORT"] = fixturePort
+        app.launchEnvironment["TIMEBOX_TEST_RUN"] = UUID().uuidString
+        app.launchArguments = ["-account-ui-tests"]
+        app.launch()
+        func tap(_ id: String) {
+            let button = app.buttons[id].firstMatch
+            XCTAssertTrue(button.waitForExistence(timeout: 8), id)
+            button.tap()
+        }
+        tap("signin.new")
+        tap("shortcut.more")
+        tap("more.settings")
+        XCTAssertFalse(app.buttons["account.signout"].exists)
+        tap("Assistant confirmations")
+        let always = app.switches["Always ask first"].firstMatch
+        XCTAssertTrue(always.waitForExistence(timeout: 5))
+        let day = app.switches["Day & Quick Tracking"].firstMatch
+        let chat = app.switches["Assistant chat"].firstMatch
+        let control = always.coordinate(withNormalizedOffset: CGVector(dx: 0.91, dy: 0.5))
+        control.tap()
+        XCTAssertEqual(always.value as? String, "1")
+        XCTAssertFalse(day.isEnabled)
+        XCTAssertFalse(chat.isEnabled)
+        control.tap()
+        XCTAssertTrue(day.isEnabled)
+        XCTAssertTrue(chat.isEnabled)
+        XCTAssertEqual(day.value as? String, "1")
+        XCTAssertEqual(chat.value as? String, "0")
+    }
+
     @MainActor func testCloudDefaultsOnAndHintsRequireConfirmation() throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["TIMEBOX_ACCOUNT_FIXTURE"] == "1")
         continueAfterFailure = false
@@ -96,7 +130,8 @@ final class AccountUITests: XCTestCase {
         tap("signin.new")
         tap("shortcut.more")
         tap("more.settings")
-        XCTAssertTrue(app.buttons["account.signout"].waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["account.signout"].exists)
+        tap("Quick Tracking & voice")
         let cloud = app.switches["Cloud transcription"].firstMatch
         let hints = app.switches["Personal voice hints"].firstMatch
         for _ in 0..<5 where !hints.isHittable { app.swipeUp() }
@@ -188,6 +223,7 @@ final class AccountUITests: XCTestCase {
         checkStopped()
         tap("shortcut.more")
         tap("more.settings")
+        tap("settings.account")
         tap("account.signout")
         XCTAssertTrue(app.buttons["signin.bob"].waitForExistence(timeout: 8))
     }
@@ -236,6 +272,7 @@ final class AccountUITests: XCTestCase {
         tap("Chronicle")
         tap("shortcut.more")
         tap("more.settings")
+        tap("settings.account")
         tap("account.signout")
         XCTAssertTrue(app.buttons["signin.bob"].waitForExistence(timeout: 6))
     }
@@ -279,6 +316,9 @@ final class AccountUITests: XCTestCase {
             app.swipeUp()
         }
         settings.tap()
+        let account = app.buttons["settings.account"]
+        XCTAssertTrue(account.waitForExistence(timeout: 5))
+        account.tap()
         let signOut = app.buttons["account.signout"]
         XCTAssertTrue(signOut.waitForExistence(timeout: 5))
         if !signOut.isHittable { app.swipeUp() }
@@ -310,7 +350,8 @@ final class AccountUITests: XCTestCase {
             XCTAssertTrue(header.waitForExistence(timeout: 6), title)
         }
         func leaveAccount() {
-            show("settings", "Preferences")
+            show("settings", "Settings")
+            tap("settings.account")
             tap("account.signout")
             XCTAssertTrue(app.buttons["signin.alice"].waitForExistence(timeout: 8))
         }

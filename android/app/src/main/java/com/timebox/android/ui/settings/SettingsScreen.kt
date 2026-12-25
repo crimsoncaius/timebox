@@ -1,5 +1,10 @@
 package com.timebox.android.ui.settings
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material3.Icon
+import com.timebox.android.ui.LocalAccountPlanner
 import com.timebox.android.ui.components.ContextualHelp
 import com.timebox.android.ui.components.LocalNavigationDockInset
 import androidx.compose.foundation.background
@@ -98,32 +103,67 @@ fun SettingsScreen(
     onTestConnection: () -> Unit = {},
     onSignOut: (() -> Unit)? = null,
     onChatGPTModel: (String) -> Unit = {},
+    onCustomize: () -> Unit = {},
 ) {
+    var page by rememberSaveable { mutableStateOf<SettingsPage?>(null) }
+    val directoryScroll = rememberScrollState()
+    val detailScroll = androidx.compose.runtime.key(page) { rememberScrollState() }
+    val preferences = rememberPlannerPreferences()
+    val settings by preferences.settings.collectAsState(initial = AppSettings("", "", null))
+    val planner = LocalAccountPlanner.current
+    val sync = planner?.battlePlanSync
+    val view = sync?.view?.collectAsState()?.value
+    val health = sync?.health?.collectAsState()?.value
+    val syncStatus = when {
+        view == null -> null
+        health?.message != null || view.conflicts.isNotEmpty() -> "Review"
+        health?.retryingRead == true -> "Syncing…"
+        view.pending > 0 -> "Pending"
+        else -> "Up to date"
+    }
+    BackHandler(page != null) { page = null }
+    val directory: @Composable (String?, Int?) -> Unit = { email, count ->
+        val plan by androidx.compose.runtime.produceState(state.plan, planner, state.plan) {
+            value = if (planner == null) state.plan else kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching { planner.chatGPT.status() }.getOrNull()
+            }
+        }
+        SettingsDirectory(onSignOut != null, email, count, plan, settings, state.timezone, state.saving, isDark, syncStatus) {
+            if (it == SettingsPage.Shortcuts) onCustomize() else page = it
+        }
+    }
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(if (page == null) directoryScroll else detailScroll)
             .padding(horizontal = TimeboxDimens.screenPadding)
             .padding(bottom = TimeboxDimens.bottomInset + LocalNavigationDockInset.current),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        if (onSignOut != null) AccountSettings(onSignOut)
-
-        SettingsGroup(
-            title = "Day & time",
-            scope = "All devices",
-        ) {
-            ReportingZoneRow(
-                current = state.timezone,
-                saving = state.saving,
-                onSave = { zone ->
-                    onReportingZoneChange(zone)
-                    onSaveReportingZone()
-                },
-            )
+        if (page != null) TextButton(onClick = { page = null }) {
+            Icon(Icons.AutoMirrored.Outlined.ArrowBack, null)
+            Text("All settings")
         }
+        if (onSignOut != null) AccountSettings(page, onSignOut, directory)
+        else if (page == null) directory(null, null)
 
-        if (onSignOut == null) state.plan?.let { plan ->
+        if (page == SettingsPage.Sync && syncStatus != null) {
+            SettingsGroup("Sync status", "This device") {
+                SettingRow("Tasks", syncStatus) {}
+                com.timebox.android.ui.battleplan.BattlePlanSyncNotice()
+            }
+        }
+        if (page == SettingsPage.Zone) ReportingZoneDialog(
+            current = state.timezone,
+            onDismiss = { page = null },
+            onSave = { zone ->
+                page = null
+                onReportingZoneChange(zone)
+                onSaveReportingZone()
+            },
+        )
+        if (page == SettingsPage.Plan && planner != null) PhonePlan(planner.chatGPT)
+        if (page == SettingsPage.Plan && onSignOut == null) state.plan?.let { plan ->
             SettingsGroup(title = "ChatGPT plan", scope = "All devices",
                 description = "Assistant and Quick Tracking use the plan connected on your computer.") {
                 if (plan.model == null) {
@@ -151,16 +191,21 @@ fun SettingsScreen(
             }
         }
 
-        SettingsGroup(title = "Google Calendar", scope = "All devices", help = "Calendar access is separate from Google sign-in. Bring commitments into your plan without changing Google events.") {
+        if (page == SettingsPage.Calendar) SettingsGroup(title = "Google Calendar", scope = "All devices", help = "Calendar access is separate from Google sign-in. Bring commitments into your plan without changing Google events.") {
             com.timebox.android.ui.calendar.GoogleCalendarPanel()
         }
 
-        if (onSignOut == null) {
+        if (page == SettingsPage.Focus && onSignOut == null) {
             SettingsGroup(title = "Focus & check-ins", scope = "This device") {
                 FocusWakeSettingRow()
                 CheckInSettingRows()
             }
-
+        }
+        if (page == SettingsPage.Reminders && onSignOut != null) {
+            SettingsGroup("Reminders", "This device", description =
+                "Signed-in accounts can save task reminders, but this phone won’t deliver them. Changing notification permissions won’t enable delivery.") {}
+        }
+        if (page == SettingsPage.Reminders && onSignOut == null) {
             SettingsGroup(
                 title = "Reminders",
                 scope = "This device",
@@ -198,7 +243,7 @@ fun SettingsScreen(
             }
         }
 
-        SettingsGroup(title = "Quick tracking", scope = if (onSignOut == null) "This device" else "This session") {
+        if (page == SettingsPage.Voice) SettingsGroup(title = "Quick Tracking & voice", scope = if (onSignOut == null) "This device" else "This session") {
             val context = LocalContext.current
             SettingRow(title = "Voice entry points") {
                 ContextualHelp("Voice entry points", "Use the Quick Settings tile or default digital assistant to start Quick Tracking.")
@@ -207,49 +252,50 @@ fun SettingsScreen(
                 }) { Text("Set up") }
             }
             if (android.os.Build.VERSION.SDK_INT >= 33) {
-                val preferences = rememberPlannerPreferences()
-                val connection by preferences.settings.collectAsState(initial = null)
-                val available = connection?.canUploadVoice() == true
+                val available = settings.canUploadVoice()
                 val scope = rememberCoroutineScope()
                 SettingRow(title = "Cloud transcription", description = if (available)
                     "Send up to 30 seconds of English audio through Timebox to Microsoft MAI-Transcribe via OpenRouter. Changing this setting resets personal hints."
                 else "Cloud transcription requires a secure connection to Timebox. Android handles voice input when available.") {
-                    if (available) TimeboxSwitch(checked = connection?.cloudTranscription == true, label = "Cloud transcription",
+                    if (available) TimeboxSwitch(checked = settings.cloudTranscription, label = "Cloud transcription",
                         onCheckedChange = { value -> scope.launch { preferences.setCloudTranscription(value) } })
                 }
-                val recipients = if (available && connection?.cloudTranscription == true) "Android and Microsoft MAI-Transcribe 2.5 via OpenRouter" else "Android’s speech service"
+                val recipients = if (available && settings.cloudTranscription) "Android and Microsoft MAI-Transcribe 2.5 via OpenRouter" else "Android’s speech service"
                 SettingRow(title = "Personal voice hints", description = "Share task types, activity names and task and habit titles with $recipients. They may be processed online.") {
-                    TimeboxSwitch(checked = connection?.personalSpeechHints == true, label = "Personal voice hints",
+                    TimeboxSwitch(checked = settings.personalSpeechHints, label = "Personal voice hints",
                         onCheckedChange = { value -> scope.launch { preferences.setPersonalSpeechHints(value) } })
                 }
             }
         }
 
-        SettingsGroup(title = "Assistant changes", scope = "This device") {
-            val preferences = rememberPlannerPreferences()
-            val settings by preferences.settings.collectAsState(initial = AppSettings("", "", null))
+        if (page == SettingsPage.Assistant) SettingsGroup(
+            "Assistant confirmations", if (onSignOut == null) "This device" else "This session",
+            description = if (onSignOut == null) null else "These choices reset when you sign out or restart the app.",
+        ) {
             val scope = rememberCoroutineScope()
-            SettingRow(title = "Review Ambient changes later", description = "Let Day save reversible plan, task and activity changes with Undo. Quick Assistant can start, switch or stop tracking.") {
-                TimeboxSwitch(checked = settings.ambientReviewLater, label = "Review Ambient changes later",
-                    onCheckedChange = { value -> scope.launch { preferences.setAmbientReviewLater(value) } })
+            SettingRow("Always ask first", "Confirm every change, including Quick Tracking.") {
+                TimeboxSwitch(settings.alwaysConfirmChanges, { scope.launch { preferences.setAlwaysConfirmChanges(it) } }, "Always ask first")
             }
-            SettingRow(title = "Review Internal changes later", description = "Let the Assistant chat start, switch or stop live tracking with Undo.") {
-                TimeboxSwitch(checked = settings.internalReviewLater, label = "Review Internal changes later",
-                    onCheckedChange = { value -> scope.launch { preferences.setInternalReviewLater(value) } })
-            }
-            SettingRow(title = "Always confirm changes", description = "Ask before applying an Assistant change, including live Quick Tracking.") {
-                TimeboxSwitch(checked = settings.alwaysConfirmChanges, label = "Always confirm changes",
-                    onCheckedChange = { value -> scope.launch { preferences.setAlwaysConfirmChanges(value) } })
+            val enabled = !settings.alwaysConfirmChanges
+            Column(Modifier.alpha(if (enabled) 1f else .5f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                SettingRow("Day & Quick Tracking", "Allow plan, task and activity edits in Day and live tracking changes with Undo.") {
+                    TimeboxSwitch(settings.ambientReviewLater, { scope.launch { preferences.setAmbientReviewLater(it) } },
+                        "Day & Quick Tracking", enabled = enabled)
+                }
+                SettingRow("Assistant chat", "Allow live tracking changes with Undo.") {
+                    TimeboxSwitch(settings.internalReviewLater, { scope.launch { preferences.setInternalReviewLater(it) } },
+                        "Assistant chat", enabled = enabled)
+                }
             }
         }
 
-        SettingsGroup(title = "Appearance", scope = "This device") {
+        if (page == SettingsPage.Appearance) SettingsGroup(title = "Appearance", scope = "This device") {
             SettingRow(title = "Dark theme") {
                 TimeboxSwitch(checked = isDark, onCheckedChange = { onToggleDark() }, label = "Dark theme")
             }
         }
 
-        if (onSignOut == null) {
+        if (page == SettingsPage.Advanced && onSignOut == null) {
             SettingsGroup(
                 title = "Advanced",
                 scope = "This device",
@@ -343,28 +389,6 @@ internal fun SettingsGroup(
 private val ReportingZones: List<String> by lazy {
     val regions = listOf("Africa/", "America/", "Antarctica/", "Arctic/", "Asia/", "Atlantic/", "Australia/", "Europe/", "Indian/", "Pacific/")
     listOf("UTC") + ZoneId.getAvailableZoneIds().filter { id -> regions.any { id.startsWith(it) } }.sorted()
-}
-
-@Composable
-private fun ReportingZoneRow(current: String?, saving: Boolean, onSave: (String) -> Unit) {
-    var choosing by remember { mutableStateOf(false) }
-    SettingRow(
-        title = "Reporting Time Zone",
-        description = current ?: "Not set",
-    ) {
-        ContextualHelp("Reporting Time Zone", "Daily totals use this shared zone. Travel does not change it.")
-        TextButton(enabled = !saving, onClick = { choosing = true }) { Text("Change") }
-    }
-    if (choosing) {
-        ReportingZoneDialog(
-            current = current,
-            onDismiss = { choosing = false },
-            onSave = { zone ->
-                choosing = false
-                onSave(zone)
-            },
-        )
-    }
 }
 
 @Composable

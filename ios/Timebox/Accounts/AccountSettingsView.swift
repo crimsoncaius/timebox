@@ -70,15 +70,17 @@ private struct AssistantPreferences: View {
     @Bindable var preferences: AssistantReviewPreferences
 
     var body: some View {
-        preferenceToggle("Review Ambient changes later",
-               "Let Day save reversible plan, Task and activity changes with Undo. Quick Tracking can start, switch or stop an activity.",
-               $preferences.ambientReviewLater)
-        preferenceToggle("Review Internal changes later",
-               "Let Assistant chat start, switch or stop live tracking with Undo.",
-               $preferences.internalReviewLater)
-        preferenceToggle("Always confirm changes",
-               "Ask before applying any Assistant change, including Quick Tracking. This overrides both review settings.",
-               $preferences.alwaysConfirmChanges)
+        preferenceToggle("Always ask first", "Confirm every change, including Quick Tracking.",
+                         $preferences.alwaysConfirmChanges)
+        Group {
+            preferenceToggle("Day & Quick Tracking",
+                "Allow plan, task and activity edits in Day and live tracking changes with Undo.",
+                $preferences.ambientReviewLater)
+            preferenceToggle("Assistant chat", "Allow live tracking changes with Undo.",
+                             $preferences.internalReviewLater)
+        }
+        .disabled(preferences.alwaysConfirmChanges)
+        .opacity(preferences.alwaysConfirmChanges ? 0.5 : 1)
     }
 }
 
@@ -172,45 +174,170 @@ struct AccountSettingsView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            TimeboxTopBar("Preferences") {}
+            TimeboxTopBar("Settings") {}
             ScrollView {
-                VStack(spacing: 16) {
-                    phonePlan
-                    account
-                    connectedAssistants
-                    otherPreferences
+                VStack(alignment: .leading, spacing: 20) {
+                    NavigationLink { accountPage(showAssistants: false) } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "person.fill").foregroundStyle(Color.planned)
+                                .frame(width: 44, height: 44)
+                                .background(Color.planned.opacity(0.12), in: Circle())
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("Account").font(.heading(16))
+                                Text(info?.email ?? "Timebox account").foregroundStyle(Color.muted)
+                            }
+                            Spacer()
+                            chevron
+                        }
+                        .padding(14).contentShape(Rectangle())
+                    }
+                    .accessibilityIdentifier("settings.account")
+                    .background(Color.raised, in: RoundedRectangle(cornerRadius: 17))
+                    settingsGroup("Planner") {
+                        entry("Appearance", "circle.lefthalf.filled", appearance.rawValue) {
+                            detailPage("Appearance") { appearanceSettings }
+                        }
+                        Divider()
+                        Button(action: customize) {
+                            summary("Shortcuts", "square.grid.2x2", "\(ShortcutLayout.pinLimit) pinned")
+                        }
+                        Divider()
+                        entry("Reporting time zone", "clock", planner.clock.calendar.timeZone.identifier) {
+                            ReportingZoneView(planner: planner)
+                        }
+                        Divider()
+                        entry("Reminders", "bell", "Unavailable") { ReminderSettingsView(planner: planner) }
+                    }
+                    settingsGroup("Assistant & voice") {
+                        entry("Assistant confirmations", "sparkles", confirmationSummary) {
+                            detailPage("Assistant confirmations") { assistantSettings }
+                        }
+                        Divider()
+                        entry("Quick Tracking & voice", "mic", work.voice.cloud ? "Cloud" : "Device") {
+                            detailPage("Quick Tracking & voice") { voiceSettings }
+                        }
+                        Divider()
+                        entry("ChatGPT plan", "creditcard", planSummary) { PhonePlanSettingsView(planner: planner) }
+                    }
+                    settingsGroup("Connections") {
+                        entry("Google Calendar", "calendar") { CalendarIntegrationView(planner: planner) }
+                        Divider()
+                        entry("Connected assistants", "link", assistants.map { String($0.count) } ?? "") {
+                            accountPage(showAssistants: true)
+                        }
+                        Divider()
+                        entry("Sync status", "arrow.triangle.2.circlepath", syncStatus) { PlannerSyncView(planner: planner) }
+                    }
                 }
-                .padding(.horizontal, 12).padding(.bottom, 24)
+                .buttonStyle(.plain)
+                .padding(.horizontal, 16).padding(.bottom, 24)
             }
         }
         .font(.timeboxBody(13.5)).foregroundStyle(Color.ink)
         .background(Color.paper.ignoresSafeArea())
-        .navigationTitle("Preferences").navigationBarTitleDisplayMode(.inline)
+        .navigationTitle("Settings").navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .navigationBar)
+        .task(id: session.active?.id) {
+            guard let account = session.active, info == nil, !busy else { return }
+            busy = true
+            defer { busy = false }
+            do { try await load(account) } catch { report(error) }
+        }
     }
 
-    private var phonePlan: some View {
+    private var confirmationSummary: String {
+        let choices = planner.account.reviewPreferences
+        if choices.alwaysConfirmChanges { return "Always ask" }
+        return choices.ambientReviewLater || choices.internalReviewLater ? "Custom" : "Ask first"
+    }
+
+    private var planSummary: String {
         let plan = planner.account.phonePlan
-        let detail = plan.enabled || plan.selected != nil
-            ? "Use your ChatGPT allowance for Assistant and Quick Tracking. Your phone sends messages and planner context to OpenAI. Timebox receives answers and tool calls."
-            : "Assistant and Quick Tracking use Timebox AI. Personal ChatGPT plans aren’t enabled for this build."
-        return PreferenceGroup(title: "ChatGPT plan", scope: "This device", description: detail) {
-            NavigationLink {
-                PhonePlanSettingsView(planner: planner).toolbar(.visible, for: .navigationBar)
-            } label: {
-                if let current = plan.selected {
-                    HStack(spacing: 8) {
-                        Text(plan.models.first(where: { $0.id == current })?.name ?? current)
-                        Image(systemName: "chevron.right").accessibilityHidden(true)
-                    }
-                } else if plan.locked || plan.connecting || plan.disconnecting {
-                    Text("Manage ChatGPT plan")
-                } else {
-                    Text(plan.enabled ? "Continue with ChatGPT" : "About Timebox AI")
-                }
-            }
-            .buttonStyle(PreferenceButton())
+        if plan.locked || plan.connecting || plan.disconnecting { return "Manage" }
+        guard let current = plan.selected else { return "Timebox AI" }
+        return plan.models.first(where: { $0.id == current })?.name ?? current
+    }
+
+    private var syncStatus: String {
+        if planner.syncing { return "Syncing…" }
+        if planner.issue != nil || planner.hasPendingChanges { return "Review" }
+        return planner.ready ? "Up to date" : ""
+    }
+
+    private var chevron: some View {
+        Image(systemName: "chevron.right").font(.system(size: 12, weight: .medium))
+            .foregroundStyle(Color.muted).accessibilityHidden(true)
+    }
+
+    private func settingsGroup<Rows: View>(_ title: String, @ViewBuilder rows: () -> Rows) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title.uppercased()).font(.timeboxBody(11, weight: .medium)).tracking(1.2)
+                .foregroundStyle(Color.muted).padding(.leading, 5).accessibilityAddTraits(.isHeader)
+            VStack(spacing: 0) { rows() }
+                .padding(.horizontal, 14)
+                .background(Color.raised, in: RoundedRectangle(cornerRadius: 17))
         }
+    }
+
+    private func summary(_ title: String, _ icon: String, _ value: String) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: icon).font(.system(size: 17)).frame(width: 20).accessibilityHidden(true)
+            ViewThatFits(in: .horizontal) {
+                HStack {
+                    Text(title).fixedSize()
+                    Spacer()
+                    Text(value).foregroundStyle(Color.muted).fixedSize()
+                }
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title)
+                    if !value.isEmpty { Text(value).foregroundStyle(Color.muted) }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }
+            chevron
+        }
+        .font(.timeboxBody(14)).padding(.vertical, 9).frame(minHeight: 51).contentShape(Rectangle())
+    }
+
+    private func entry<Page: View>(_ title: String, _ icon: String, _ value: String = "",
+                                   @ViewBuilder page: () -> Page) -> some View {
+        NavigationLink { page().toolbar(.visible, for: .navigationBar) } label: {
+            summary(title, icon, value)
+        }.accessibilityLabel(title).accessibilityValue(value)
+    }
+
+    private func detailPage<Page: View>(_ title: String, @ViewBuilder content: () -> Page) -> some View {
+        ScrollView { VStack(spacing: 16) { content() }.padding(12) }
+            .background(Color.paper.ignoresSafeArea())
+            .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
+            .toolbar(.visible, for: .navigationBar)
+    }
+
+    private func accountPage(showAssistants: Bool) -> some View {
+        detailPage(showAssistants ? "Connected assistants" : "Account") {
+            if showAssistants {
+                connectedAssistants
+                accountStatus
+            } else {
+                account
+            }
+        }
+        .alert(confirmation?.title ?? "", isPresented: Binding(
+            get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }
+        ), presenting: confirmation) { pending in
+            Button(pending.action, role: pending.destructive ? .destructive : nil) {
+                guard session.active === work.account else { return }
+                if let change = pending.change { apply(change) }
+                else { session.signOut() }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { pending in Text(pending.detail) }
+        .fileExporter(isPresented: $saving, document: document, contentType: .json, defaultFilename: "timebox") { result in
+            document = nil
+            switch result {
+            case .success: message = "Export saved. Keep the file private."
+            case .failure: message = "Couldn’t save the export. Please try again."
+            }
+        }.onChange(of: saving) { _, showing in if !showing { document = nil } }
     }
 
     private var account: some View {
@@ -265,39 +392,17 @@ struct AccountSettingsView: View {
                 Text("\(instruction) Then you can sign out everywhere or delete your account.")
                     .font(.timeboxBody(12)).foregroundStyle(Color.muted).padding(8)
             }
-            if let message { Text(message).font(.timeboxBody(12)).padding(8) }
-            if busy { ProgressView().frame(maxWidth: .infinity) }
-            else if assistants == nil || info == nil {
-                Button("Retry") { run { account in try await load(account) } }
-            }
+            accountStatus
         }
         .buttonStyle(PreferenceButton())
-        .task(id: session.active?.id) {
-            guard let account = session.active else { return }
-            do {
-                busy = true
-                defer { busy = false }
-                try await load(account)
-            } catch { report(error) }
-        }
-        .alert(confirmation?.title ?? "", isPresented: Binding(
-            get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }
-        ), presenting: confirmation) { pending in
-            Button(pending.action, role: pending.destructive ? .destructive : nil) {
-                guard session.active === work.account else { return }
-                if let change = pending.change { apply(change) }
-                else { session.signOut() }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: { pending in Text(pending.detail) }
-        .fileExporter(isPresented: $saving, document: document, contentType: .json, defaultFilename: "timebox") { result in
-            document = nil
-            switch result {
-            case .success: message = "Export saved. Keep the file private."
-            case .failure: message = "Couldn’t save the export. Please try again."
-            }
-        }.onChange(of: saving) { _, showing in if !showing { document = nil } }
+    }
 
+    @ViewBuilder private var accountStatus: some View {
+        if let message { Text(message).font(.timeboxBody(12)).padding(8) }
+        if busy { ProgressView().frame(maxWidth: .infinity) }
+        else if assistants == nil || info == nil {
+            Button("Retry") { run { account in try await load(account) } }
+        }
     }
 
     @ViewBuilder private var connectedAssistants: some View {
@@ -323,20 +428,7 @@ struct AccountSettingsView: View {
         }
     }
 
-    @ViewBuilder private var otherPreferences: some View {
-        PreferenceGroup(title: "Day & time", scope: "All devices") {
-            link("Reporting Time Zone", detail: planner.clock.calendar.timeZone.identifier, action: "Change") {
-                ReportingZoneView(planner: planner)
-            }
-        }
-        PreferenceGroup(title: "Google Calendar", scope: "All devices") {
-            link("Calendar access", detail: "Bring commitments into your plan.", action: "Manage") {
-                CalendarIntegrationView(planner: planner)
-            }
-        }
-        PreferenceGroup(title: "Reminders", scope: "This device") {
-            link("Reminders", action: "Manage") { ReminderSettingsView(planner: planner) }
-        }
+    private var voiceSettings: some View {
         PreferenceGroup(title: "Quick tracking", scope: "This session") {
             link("Voice entry points", action: "Set up") {
                 VoiceSettingsView()
@@ -347,10 +439,16 @@ struct AccountSettingsView: View {
                     .accessibilityLabel("Quick Tracking")
             }
         }
-        PreferenceGroup(title: "Assistant changes", scope: "This session",
+    }
+
+    private var assistantSettings: some View {
+        PreferenceGroup(title: "Assistant confirmations", scope: "This session",
                         description: "These choices reset when you sign out or restart the app.") {
             AssistantPreferences(preferences: planner.account.reviewPreferences)
         }
+    }
+
+    private var appearanceSettings: some View {
         PreferenceGroup(title: "Appearance", scope: "This device") {
             PreferenceRow(title: "Theme") {
                 Picker("Theme", selection: $appearance) {
@@ -358,13 +456,6 @@ struct AccountSettingsView: View {
                 }
                 .labelsHidden().pickerStyle(.menu).accessibilityIdentifier("settings.theme")
             }
-            PreferenceRow(title: "Shortcuts") {
-                Button("Customize", action: customize).buttonStyle(PreferenceButton())
-                    .accessibilityLabel("Customize shortcuts")
-            }
-        }
-        PreferenceGroup(title: "Planner", scope: "This device") {
-            link("Sync status", action: "Review") { PlannerSyncView(planner: planner) }
         }
     }
 

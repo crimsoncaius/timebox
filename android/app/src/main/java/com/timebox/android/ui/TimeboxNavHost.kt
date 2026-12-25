@@ -116,6 +116,7 @@ internal data class TimeboxNavigationOptions(
     val shortcutSlide: ShortcutSlide? = null,
     val onSignOut: (() -> Unit)? = null,
     val agentTransition: AgentTransition? = null,
+    val onCustomize: () -> Unit = {},
 )
 
 /** Mutable collaborators, deliberately without an Immutable/Stable promise.
@@ -658,6 +659,7 @@ private fun NavGraphBuilder.settingsRoute(dependencies: TimeboxNavigationDepende
                     onOpenNotificationSettings = onOpenNotificationSettings,
                     onOpenThemePreview = { navController.navigate(AppRoutes.ThemePreview) },
                     onSignOut = currentOptions.onSignOut,
+                    onCustomize = currentOptions.onCustomize,
                 )
             }
         }

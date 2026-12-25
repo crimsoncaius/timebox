@@ -64,6 +64,7 @@ final class QuickTrackingUITests: XCTestCase {
 
         tap("shortcut.more")
         tap("more.settings")
+        tap("settings.account")
         tap("account.signout")
         XCTAssertTrue(app.buttons["signin.alice"].waitForExistence(timeout: 8))
         XCTAssertFalse(command.exists)

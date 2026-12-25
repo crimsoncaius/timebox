@@ -636,6 +636,7 @@ fun TimeboxApp(
         isDark, onToggleDark, notificationsAllowed, onRequestNotificationPermission,
         onOpenNotificationSettings, exactAlarmsAllowed, onRequestExactAlarms, reducedMotion, shortcutSlide, onSignOut,
         agentTransition = agentTransition,
+        onCustomize = { shortcutEditorOpen = true },
     ))
     val navigation = remember(
         screenModels, navController, snackbarHostState, trackingScope,
@@ -1234,7 +1235,7 @@ internal fun routeTitle(route: String, day: String, chronicle: String): String =
         AppRoutes.RecurringEditPattern -> "Edit recurrence"
         AppRoutes.Types -> "Task Types"
         AppRoutes.Assistant -> "Conversations"
-        AppRoutes.Settings -> "Preferences"
+        AppRoutes.Settings -> "Settings"
         AppRoutes.ThemePreview -> "Theme preview"
         else -> "Timebox"
     }

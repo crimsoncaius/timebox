@@ -45,7 +45,11 @@ private class Confirmation(
 )
 
 @Composable
-internal fun AccountSettings(onSignOut: () -> Unit) {
+internal fun AccountSettings(
+    page: SettingsPage?,
+    onSignOut: () -> Unit,
+    directory: @Composable (String?, Int?) -> Unit,
+) {
     val planner = checkNotNull(LocalAccountPlanner.current)
     val api = planner.repository.accountApi
     val resolver = LocalContext.current.contentResolver
@@ -113,8 +117,8 @@ internal fun AccountSettings(onSignOut: () -> Unit) {
         }
     }
 
-    PhonePlan(planner.chatGPT)
-    SettingsGroup(title = "Account", scope = "Google") {
+    if (page == null) directory(account?.email, grants?.distinctBy { it.assistantId ?: it.id }?.size)
+    if (page == SettingsPage.Account) SettingsGroup(title = "Account", scope = "Google") {
         val identity = account
         SettingRow(identity?.email ?: "Timebox account", identity?.let {
             (if (it.admin) "Administrator" else "Member") + " · ${it.status} · This device"
@@ -169,10 +173,8 @@ internal fun AccountSettings(onSignOut: () -> Unit) {
                 }) { Text("Delete", color = TimeboxTheme.colors.error) }
             }
         }
-        message?.let { Text(it, Modifier.padding(12.dp), style = TimeboxTheme.type.bodySmall, color = TimeboxTheme.colors.on) }
-        if (grants == null && !busy) TextButton(onClick = ::reload) { Text("Retry") }
     }
-    grants?.let { connected ->
+    if (page == SettingsPage.Assistants) grants?.let { connected ->
         SettingsGroup(title = "Connected assistants", scope = "All devices",
             description = if (connected.isEmpty()) "No assistants have access." else null) {
             connected.groupBy { it.assistantId ?: it.id }.forEach { (id, connections) ->
@@ -223,6 +225,10 @@ internal fun AccountSettings(onSignOut: () -> Unit) {
                 }
             }
         }
+    }
+    if (page == SettingsPage.Account || page == SettingsPage.Assistants) {
+        message?.let { Text(it, Modifier.padding(12.dp), style = TimeboxTheme.type.bodySmall, color = TimeboxTheme.colors.on) }
+        if (grants == null && !busy) TextButton(onClick = ::reload) { Text("Retry") }
     }
     confirmation?.let { pending ->
         TimeboxDialog(

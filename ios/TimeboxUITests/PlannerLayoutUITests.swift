@@ -58,6 +58,7 @@ final class PlannerLayoutUITests: XCTestCase {
         // A large-text list creates offscreen rows only as they scroll into view.
         for _ in 0..<5 where !app.buttons["more.settings"].exists { app.swipeUp() }
         tap("more.settings")
+        tap("settings.account")
         for _ in 0..<5 where !app.buttons["account.signout"].exists { app.swipeUp() }
         tap("account.signout")
         XCTAssertTrue(app.buttons["signin.alice"].waitForExistence(timeout: 8))

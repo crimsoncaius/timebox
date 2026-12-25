@@ -139,6 +139,7 @@ final class DayLayoutUITests: XCTestCase {
         XCTAssertLessThan(menu.frame.width, app.frame.width)
         XCTAssertTrue(app.buttons["more.settings"].isHittable)
         tap("more.settings")
+        tap("settings.account")
         tap("account.signout")
         XCTAssertTrue(app.buttons["signin.alice"].waitForExistence(timeout: 8))
     }

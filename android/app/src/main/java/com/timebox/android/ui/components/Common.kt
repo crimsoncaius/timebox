@@ -74,6 +74,7 @@ fun TimeboxSwitch(
     onCheckedChange: (Boolean) -> Unit,
     label: String,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
 ) {
     val colors = TimeboxTheme.colors
     val track by animateColorAsState(
@@ -92,6 +93,7 @@ fun TimeboxSwitch(
             .border(1.dp, colors.hairline, CircleShape)
             .semantics { contentDescription = label; stateDescription = if (checked) "On" else "Off" }
             .toggleable(
+                enabled = enabled,
                 value = checked,
                 role = Role.Switch,
                 onValueChange = onCheckedChange,

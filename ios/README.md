@@ -39,7 +39,7 @@ Use the same synthetic account, date and Reporting Time Zone on both clients. Pi
 
 - Swipe horizontally on Day to preview the adjacent date at the same clock time. In a Google Calendar plan, check the event title, time range and source link. Recording becomes available after the start.
 - In Trends, compare the period, share bar, percentage and recorded time. In Time Goals, expand two goals and select a different day in each. Recorded time crossing midnight contributes only its share on the selected day.
-- In Conversation, the microphone fills the draft. Review the text and tap **Send**. Cloud transcription starts enabled each session. Turn it off in **Settings → Quick tracking** to use Apple Speech. When the cloud service fails and the phone supplies a transcript, an inline message identifies the fallback.
+- In Conversation, the microphone fills the draft. Review the text and tap **Send**. Cloud transcription starts enabled each session. Turn it off in **Settings → Quick Tracking & voice** to use Apple Speech. When the cloud service fails and the phone supplies a transcript, an inline message identifies the fallback.
 
 ## Data and account boundaries
 
