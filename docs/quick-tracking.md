@@ -17,6 +17,29 @@ Use **Undo** while the confirmation is visible. If another edit changed the
 affected time, inspect it in **Day**. Undo preserves the original receipt in
 **Assistant → Review**.
 
+## Task Type selection
+
+Web, Android and iOS use the same API. Once routing selects tracking, SubQ
+Snap 1.3 classifies the request while the Tracking Agent handles the action,
+time and any clarification. SubQ receives the request, up to 254 active saved
+paths and a no-match option. If a timer is running, its Task Type provides
+context for references. A phone routing prediction can skip the cloud routing
+call and still use SubQ for classification.
+
+Only a validated tracking action uses the result. Quick Tracking uses the
+[raw SubQ choice](../benchmarks/task-types/quick-tracking-cloud.md) without
+the picker's lexical match or confidence cutoff. No match selects the saved
+`unspecified` type. If that neutral type is missing, the catalog is empty or
+too large, or SubQ is unconfigured, invalid or exceeds 1.5 seconds, the
+Tracking Agent's saved path is the fallback. No new Task Type is created.
+Stops and clarifications discard any prediction. A retry with the same
+request ID reuses the original result.
+
+To check a start or switch, compare the saved Block with the Task Type shown
+on the confirmation. The stored interpretation's validation includes
+`task_type_source` (`subq` or `specialist`). Manual tracking and picker
+recommendations keep their existing behavior.
+
 ## Quick routing
 
 Android and iOS run Q1 on the phone. Opening Quick starts loading the bundled

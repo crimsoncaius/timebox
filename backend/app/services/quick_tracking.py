@@ -70,7 +70,7 @@ class QuickRequest(BaseModel):
     quick_habits_v1: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
-def _observe_specialist(task):
+def _observe_task(task):
     if not task.cancelled():
         task.exception()
 
@@ -117,6 +117,22 @@ async def _interpret_ambient(state, message, reference, *, quick_habits: bool = 
             specialist = asyncio.create_task(language.interpret_specialist(state, message, reference))
         return specialist
 
+    async def finish_tracking():
+        # Wait for routing before starting the SubQ type call. The agent may already be running.
+        agent = start_specialist()
+        classifier = asyncio.create_task(language.classify_task_type(state, message))
+        try:
+            decision, usage, validation = await agent
+            if decision.action == "track":
+                path = await classifier
+                validation["task_type_source"] = "subq" if path is not None else "specialist"
+                if path is not None:
+                    decision = language.Decision(action="track", task_type=path)
+            return decision, usage, validation
+        finally:
+            classifier.cancel()
+            classifier.add_done_callback(_observe_task)
+
     try:
         current = state["blocks"][0] if state["blocks"] else None
         destination = await assistant_ambient.decide_quick(message, current, request_id, start_specialist, phone)
@@ -129,15 +145,15 @@ async def _interpret_ambient(state, message, reference, *, quick_habits: bool = 
                         "habit_decision": habit_decision,
                     }
                 if habit_decision.status == "track":
-                    return await start_specialist()
+                    return await finish_tracking()
             return language.Decision(action=None), {}, {"choice": "habits"}
         if destination not in HANDOFF_DESTINATIONS and destination != "clarify":
-            return await start_specialist()
+            return await finish_tracking()
         return language.Decision(action=None), {}, {"choice": destination}
     finally:
         if specialist is not None:
             specialist.cancel()
-            specialist.add_done_callback(_observe_specialist)
+            specialist.add_done_callback(_observe_task)
 
 
 async def interpret(body: QuickRequest):

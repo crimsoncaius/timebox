@@ -10,8 +10,10 @@ from zoneinfo import ZoneInfo
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from app.ai import decisions, providers
 from app.ai.chatgpt_plan import PlanError
 from app.services.quick_tracking_selection import ranked_types
+from app.services.task_type_recommendation import MAX_CANDIDATES, task_type_question
 
 
 def stamp(value):
@@ -89,6 +91,31 @@ class TrackingDecision(BaseModel):
     task_type: str | None
     effective_time: ExtractedTime | None
     question: str | None = Field(max_length=240)
+
+
+async def classify_task_type(state, message: str) -> str | None:
+    """Return a saved path, or None to keep the Tracking Agent's fallback."""
+    paths = [path for path in state["task_types"] if path != "unspecified"]
+    if not paths or len(paths) > MAX_CANDIDATES or not providers.decisions_ready():
+        return None
+    instructions, choices = task_type_question(list(enumerate(paths)))
+    context = {"name": message}
+    if state["blocks"]:
+        context["current_task_type"] = state["blocks"][0]["task_type"]
+        instructions += " Use current_task_type only for a clear reference to the running activity."
+    try:
+        answers = await decisions.choose(
+            context, {"task_type": (instructions, choices)}, timeout=1.5, stage="quick_task_type",
+        )
+    except providers.ProviderUnavailable:
+        return None
+    answer = answers["task_type"]
+    if answer is None:
+        return None
+    # A valid no-match is different from an unavailable classifier.
+    if answer.choice == "none":
+        return "unspecified" if "unspecified" in state["task_types"] else None
+    return choices[answer.choice]
 
 
 async def interpret_specialist(state, message, now):
