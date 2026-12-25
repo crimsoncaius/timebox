@@ -65,6 +65,8 @@ The current median on all 300 includes 173 clarifications and 27 handoffs. The p
 
 None of these four policies immediately acted on a negative probe. The last parallel policy also handled 31/34 simple commands correctly on the first pass. These settings were explored after seeing results. Before changing production, compare the single-call type cutoff and the parallel alternatives on fresh, independently labeled commands, especially shorthand, unmatched chores, timer references and overlapping intents.
 
+See the [fresh 500-case comparison](quick-fresh.md) for a follow-up with both policies fixed in advance.
+
 ## Reproduce
 
 From `backend/`, supply the original private snapshot. The first command uses paid SubQ. The second scores offline. A new output directory can run independently. To include fallback projections, use the directory holding the [previous run](quick-fast-path.md#reproduce)'s matching `config.json` and `current.jsonl`. The parallel run writes separate files and resumes missing cases. Keep all per-case logs outside version control.
