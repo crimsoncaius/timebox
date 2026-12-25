@@ -459,6 +459,10 @@ final class AccountUITests: XCTestCase {
                 tap("task-type-done")
                 XCTAssertTrue(app.buttons["goal-task-type"].waitForExistence(timeout: 5))
                 XCTAssertTrue(app.buttons["goal-period"].isHittable)
+                XCTAssertTrue(app.staticTexts["starting"].exists)
+                tap("goal-start-date")
+                tap("wheelDatePicker.cancel")
+                XCTAssertTrue(app.buttons["goal-start-date"].waitForExistence(timeout: 5))
                 let create = app.buttons["Create Time Goal"]
                 XCTAssertTrue(app.frame.contains(create.frame))
                 XCTAssertFalse(create.isEnabled)

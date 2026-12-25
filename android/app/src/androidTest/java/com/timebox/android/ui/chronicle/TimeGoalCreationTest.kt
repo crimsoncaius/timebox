@@ -67,6 +67,15 @@ class TimeGoalCreationTest {
         compose.runOnIdle { assertFalse(dismissed); assertNull(saved) }
     }
 
+    @Test fun startDateOpensWheelAndKeepsDefaultOnCancel() {
+        openEditor()
+        compose.onNodeWithText("starting").assertExists()
+        compose.onNodeWithTag("goal-start-date").performScrollTo().performClick()
+        compose.onNodeWithTag("wheelDatePicker").assertIsDisplayed()
+        pressBack()
+        compose.onNodeWithTag("goal-start-date").assertTextContains(LocalDate.parse("2026-09-21").format(goalDateFormat))
+    }
+
     @Test fun fieldSheetsKeepDraftAndCreateCalendarGoal() {
         openEditor()
         compose.onNodeWithText("Create Time Goal").assertIsNotEnabled()

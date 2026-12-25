@@ -158,11 +158,9 @@ internal fun TimeGoalEditor(original: TimeGoal?, today: LocalDate, timezone: Str
                     GoalSentenceValue(path.ifEmpty { "Choose a Task Type" }.replace("/", " / "),
                         "goal-task-type", "Edit Task Type", !state.goalSaving) { query = ""; entryField = "type" }
                     GoalSentenceValue(goalCadence(unit, every).lowercase(), "goal-period", "Edit period", !state.goalSaving) { entryField = "period" }
-                    Spacer(Modifier.height(8.dp))
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        TextButton({ chooseDate = true }, enabled = !state.goalSaving, modifier = Modifier.weight(1f)) {
-                            Text("Starts ${start.format(goalDateFormat)}", style = type.body)
-                        }
+                    Text("starting", style = type.body, color = colors.onVariant)
+                    GoalSentenceValue(start.format(goalDateFormat), "goal-start-date", "Edit start date", !state.goalSaving) {
+                        chooseDate = true
                     }
                     Text(end?.let { "${goalDuration(target.coerceAtLeast(0))} by ${it.format(goalDateFormat)}" } ?: "Choose an earlier date",
                         style = type.body, color = colors.onVariant)

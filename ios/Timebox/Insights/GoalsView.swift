@@ -520,8 +520,9 @@ private struct GoalEditor: View {
             .accessibilityIdentifier("goal-task-type").accessibilityHint("Edit Task Type")
         Button { field = .period } label: { GoalSentenceValue { Text(cadence) } }
             .buttonStyle(.plain).accessibilityIdentifier("goal-period").accessibilityHint("Edit period")
-        Button("Starts " + startLabel) { field = .date }
-            .frame(maxWidth: .infinity, minHeight: 48).padding(.top, 22)
+        Text("starting").foregroundStyle(Color.muted)
+        Button { field = .date } label: { GoalSentenceValue { Text(startLabel) } }
+            .buttonStyle(.plain).accessibilityIdentifier("goal-start-date").accessibilityHint("Edit start date")
         if validDate {
             if target != nil { Text(duration + " by " + endLabel).foregroundStyle(Color.muted) }
             if dates.key(start) != dates.key(dates.start(start, unit: unit)) {
