@@ -23,6 +23,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.timebox.android.TimeboxApplication
 import com.timebox.android.BuildConfig
+import com.timebox.android.SystemSetting
+import com.timebox.android.openSystemSetting
 import com.timebox.android.ui.plannerActivityRepository
 import com.timebox.android.ui.plannerTrackingHandoff
 import com.timebox.android.ui.rememberRepository
@@ -290,7 +292,13 @@ fun ActivityTracking(
                 HorizontalDivider(color = colors.hairline)
                 Text("Screen-off detection", style = TimeboxTheme.type.sectionTitle, color = colors.on)
                 Text("Allow usage access for optional inactivity check-ins. Recording works without it.", style = TimeboxTheme.type.body, color = colors.onVariant)
-                OutlinedButton(onClick = { context.startActivity(android.content.Intent(android.provider.Settings.ACTION_USAGE_ACCESS_SETTINGS).setData(android.net.Uri.parse("package:${context.packageName}"))) }) { Text("Enable screen-off detection") }
+                var usageUnavailable by remember { mutableStateOf(false) }
+                OutlinedButton(onClick = { usageUnavailable = !context.openSystemSetting(SystemSetting.UsageAccess) }) {
+                    Text("Enable screen-off detection")
+                }
+                if (usageUnavailable) {
+                    Text(SystemSetting.UsageAccess.unavailable, color = colors.error, style = TimeboxTheme.type.bodySmall)
+                }
             }
             TextButton(onClick = { focusOptions = false }, modifier = Modifier.align(Alignment.CenterHorizontally)) { Text("Done") }
         }

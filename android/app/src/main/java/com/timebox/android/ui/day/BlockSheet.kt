@@ -7,7 +7,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowOutward
 import androidx.compose.material3.Icon
 import androidx.compose.material3.TextButton
-import androidx.compose.ui.platform.LocalUriHandler
+import com.timebox.android.ui.calendar.CalendarEventLink
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -231,11 +231,12 @@ private fun GoogleEventSummary(name: String?, url: String?) {
         if (url.isNullOrBlank()) {
             SheetHelp("Google Calendar", Modifier.padding(top = 6.dp), color = colors.onVariant)
         } else {
-            val uriHandler = LocalUriHandler.current
-            TextButton(onClick = { uriHandler.openUri(url) }, contentPadding = PaddingValues(0.dp)) {
-                Text("Google Calendar", style = TimeboxTheme.type.button, color = colors.planned)
-                Icon(Icons.Default.ArrowOutward, contentDescription = "Open source event",
-                    modifier = Modifier.padding(start = 4.dp).size(16.dp), tint = colors.planned)
+            CalendarEventLink(url) { open ->
+                TextButton(onClick = open, contentPadding = PaddingValues(0.dp)) {
+                    Text("Google Calendar", style = TimeboxTheme.type.button, color = colors.planned)
+                    Icon(Icons.Default.ArrowOutward, contentDescription = "Open source event",
+                        modifier = Modifier.padding(start = 4.dp).size(16.dp), tint = colors.planned)
+                }
             }
         }
     }

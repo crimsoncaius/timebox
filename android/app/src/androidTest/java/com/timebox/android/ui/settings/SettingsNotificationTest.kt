@@ -37,6 +37,24 @@ class SettingsNotificationTest {
         key.assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Password))
     }
 
+    @Test fun manageAllowedNotificationsOpensSettingsWithoutRequestingPermission() {
+        var opened = 0
+        compose.setContent {
+            TimeboxTheme(darkTheme = false) {
+                SettingsScreen(
+                    state = SettingsUiState(), isDark = false, onToggleDark = {},
+                    onBaseUrlChange = {}, onApiKeyChange = {}, onSaveConnection = {},
+                    notificationsAllowed = true,
+                    onRequestNotificationPermission = { error("Already allowed") },
+                    onOpenNotificationSettings = { opened++ },
+                )
+            }
+        }
+        compose.onNodeWithText("Reminders").performScrollTo().performClick()
+        compose.onNodeWithText("Manage").performScrollTo().performClick()
+        compose.runOnIdle { assertEquals(1, opened) }
+    }
+
     @Test
     fun deniedPermissionExplainsBothReminderStoresAndOffersBothRecoveryPaths() {
         var requested = 0

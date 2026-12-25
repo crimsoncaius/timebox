@@ -1,7 +1,7 @@
 package com.timebox.android.ui.calendar
 
 import com.timebox.android.ui.components.ConnectionProgress
-import android.content.Intent
+import com.timebox.android.openWebLink
 import android.net.Uri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
@@ -158,8 +158,8 @@ fun GoogleCalendarPanel(date: String? = null, dayLoading: Boolean = false, onCha
                 val result = repository.googleCalendarAction("connect", moves = true.takeIf { enableMoves })
                 val consent = Uri.parse(checkNotNull(result.s("url")))
                 require(consent.scheme == "https" && consent.authority == "accounts.google.com")
-                context.startActivity(Intent(Intent.ACTION_VIEW, consent))
-                awaitingGoogle = true
+                if (context.openWebLink(consent.toString())) awaitingGoogle = true
+                else error = "Couldn’t open Google sign-in. Check your browser."
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { error = calendarFailure(e) }
             finally { operation = null }
@@ -234,8 +234,18 @@ internal fun CalendarDialog(onDismiss: () -> Unit, content: @Composable ColumnSc
 }
 
 @Composable
-private fun CalendarDetails(o: JsonObject, state: JsonObject, busy: Boolean, onAction: (JsonObject) -> Unit, onClose: () -> Unit) {
+internal fun CalendarEventLink(url: String, button: @Composable (open: () -> Unit) -> Unit) {
     val context = LocalContext.current
+    var unavailable by remember(url) { mutableStateOf(false) }
+    button { unavailable = !context.openWebLink(url) }
+    if (unavailable) {
+        Text("Couldn’t open the event. Check your browser or Calendar app.",
+            color = TimeboxTheme.colors.error, style = TimeboxTheme.type.bodySmall)
+    }
+}
+
+@Composable
+private fun CalendarDetails(o: JsonObject, state: JsonObject, busy: Boolean, onAction: (JsonObject) -> Unit, onClose: () -> Unit) {
     val repository = com.timebox.android.ui.rememberRepository()
     val zone = state.s("timezone") ?: "UTC"
     val id = o.s("id")!!
@@ -262,7 +272,11 @@ private fun CalendarDetails(o: JsonObject, state: JsonObject, busy: Boolean, onA
     Text("${stamp(o.s("start"), zone)} – ${stamp(o.s("end"), zone)}")
     o.strings("previous").takeIf { it.size == 2 }?.let { Text("Previously ${stamp(it[0], zone)} – ${stamp(it[1], zone)}", style = TimeboxTheme.type.bodySmall) }
     Text("Google Calendar · ${state.objects("calendars").find { it.s("id") == o.s("calendar_id") }?.s("name") ?: o.s("calendar_id")}", style = TimeboxTheme.type.bodySmall)
-    o.s("url")?.let { url -> TextButton(onClick = { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }) { Text("Open source event") } }
+    o.s("url")?.let { url ->
+        CalendarEventLink(url) { open ->
+            TextButton(onClick = open) { Text("Open source event") }
+        }
+    }
     o.objects("overlaps").forEach { block ->
         val blockId = block.s("id")!!
         var operation by remember(blockId) { mutableStateOf("") }

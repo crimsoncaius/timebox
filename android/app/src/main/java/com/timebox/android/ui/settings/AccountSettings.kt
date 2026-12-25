@@ -3,7 +3,7 @@ package com.timebox.android.ui.settings
 import com.timebox.android.ui.components.TimeboxDialog
 import com.timebox.android.ui.components.DialogTone
 import com.timebox.android.ui.components.SheetPrimary
-import android.content.ActivityNotFoundException
+import com.timebox.android.tryLaunchExternal
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -152,9 +152,7 @@ internal fun AccountSettings(
             SettingRow("Export planner", "Save a private JSON file.") {
                 TextButton(enabled = !busy && !pickingFile, onClick = {
                     pickingFile = true
-                    try {
-                        export.launch("timebox.json")
-                    } catch (_: ActivityNotFoundException) {
+                    if (!tryLaunchExternal { export.launch("timebox.json") }) {
                         pickingFile = false
                         message = "No app is available to save the export."
                     }

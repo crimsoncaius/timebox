@@ -5,7 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.provider.Settings
+import androidx.compose.material3.SnackbarHostState
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -93,6 +93,11 @@ class MainActivity : ComponentActivity() {
             val repository = application.repository
             val scope = rememberCoroutineScope()
 
+            val snackbar = remember { SnackbarHostState() }
+            fun open(setting: SystemSetting) {
+                if (!openSystemSetting(setting)) scope.launch { snackbar.showSnackbar(setting.unavailable) }
+            }
+
             val systemDark = isSystemInDarkTheme()
             val stored by repository.settings.collectAsState(
                 initial = AppSettings(baseUrl = "", apiKey = "", darkTheme = null)
@@ -111,10 +116,17 @@ class MainActivity : ComponentActivity() {
                     isDark = isDark,
                     onToggleDark = { scope.launch { repository.setDarkTheme(!isDark) } },
                     notificationsAllowed = notificationsAllowed,
-                    onRequestNotificationPermission = ::requestNotificationPermission,
-                    onOpenNotificationSettings = ::openNotificationSettings,
+                    snackbarHostState = snackbar,
+                    onRequestNotificationPermission = {
+                        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                            !tryLaunchExternal { notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS) }
+                        ) open(SystemSetting.Notifications)
+                    },
+                    onOpenNotificationSettings = { open(SystemSetting.Notifications) },
                     exactAlarmsAllowed = exactAlarmsAllowed,
-                    onRequestExactAlarms = ::requestExactAlarms,
+                    onRequestExactAlarms = {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) open(SystemSetting.ExactAlarms)
+                    },
                     repository = repository,
                     taskCompletion = application.taskCompletion,
                     readinessCoordinator = application.readinessCoordinator,
@@ -199,11 +211,8 @@ class MainActivity : ComponentActivity() {
                     AccountSignInScreen(state, auth) {
                         auth.beginSignIn { url ->
                             lifecycleScope.launch {
-                                try {
-                                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE))
-                                } catch (_: android.content.ActivityNotFoundException) {
-                                    auth.browserUnavailable()
-                                }
+                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE)
+                                if (!tryLaunchExternal { startActivity(intent) }) auth.browserUnavailable()
                             }
                         }
                     }
@@ -216,29 +225,6 @@ class MainActivity : ComponentActivity() {
         if (intent?.action == Intent.ACTION_VIEW && intent.data?.scheme != BuildConfig.APPLICATION_ID) {
             (application as TimeboxApplication).accountAuth.receiveCallback(intent.dataString)
         }
-    }
-
-    private fun requestExactAlarms() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:$packageName")))
-        }
-    }
-
-    private fun requestNotificationPermission() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
-        } else {
-            openNotificationSettings()
-        }
-    }
-
-    private fun openNotificationSettings() {
-        startActivity(
-            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
-                putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
-                data = Uri.parse("package:$packageName")
-            },
-        )
     }
 
     private fun canDisplayNotifications(): Boolean {

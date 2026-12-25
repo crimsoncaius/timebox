@@ -1,7 +1,7 @@
 package com.timebox.android.ui.settings
 
-import android.content.Intent
-import android.net.Uri
+import com.timebox.android.openWebLink
+import com.timebox.android.auth.ConnectionProblem
 import androidx.lifecycle.withResumed
 import androidx.compose.foundation.layout.Box
 import androidx.compose.material3.*
@@ -38,7 +38,7 @@ internal fun PhonePlan(connection: ChatGPTConnection) {
                 problem = "ChatGPT sign-in timed out. Try again."
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: com.timebox.android.auth.ConnectionProblem) {
+            } catch (e: ConnectionProblem) {
                 problem = e.message
             } catch (_: Exception) {
                 problem = failure
@@ -55,7 +55,9 @@ internal fun PhonePlan(connection: ChatGPTConnection) {
             if (job == null) {
                 TextButton(onClick = {
                     run("Could not connect. Allow ChatGPT plan usage and try again.") {
-                        connection.connect(resume = { lifecycle.withResumed { } }) { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(it))) }
+                        connection.connect(resume = { lifecycle.withResumed { } }) { url ->
+                            if (!context.openWebLink(url)) throw ConnectionProblem("Couldn’t open ChatGPT sign-in. Check your browser.")
+                        }
                     }
                 }) { Text("Continue with ChatGPT") }
             } else TextButton(onClick = { job?.cancel() }) { Text("Cancel sign-in") }
@@ -74,7 +76,9 @@ internal fun PhonePlan(connection: ChatGPTConnection) {
                 }
             }
             TextButton(onClick = {
-                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://chatgpt.com/settings/usage")))
+                if (!context.openWebLink("https://chatgpt.com/settings/usage")) {
+                    problem = "Couldn’t open ChatGPT usage. Check your browser."
+                }
             }) { Text("Manage usage") }
             TextButton(enabled = job == null, onClick = {
                 run("Check access in ChatGPT settings.") { connection.disconnect() }

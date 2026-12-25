@@ -1,6 +1,9 @@
 package com.timebox.android.ui.assistant
 
+import android.content.ActivityNotFoundException
 import androidx.activity.ComponentActivity
+import com.timebox.android.SystemSetting
+import com.timebox.android.openSystemSetting
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -49,6 +52,29 @@ class QuickTrackingOverlayTest {
         compose.onNodeWithText("Interpreting request…").assertIsDisplayed()
         assertEquals(header, compose.onNodeWithText("Assistant").getUnclippedBoundsInRoot())
         assertEquals(footer.top, compose.onNodeWithText("Stop").getUnclippedBoundsInRoot().top)
+    }
+
+    @Test fun missingSettingsKeepsTypingAndRetryAvailable() {
+        val status = mutableStateOf("Microphone permission is off.")
+        val activity = compose.activity
+        var typed = false
+        compose.setContent {
+            TimeboxTheme {
+                QuickTrackingOverlay(QuickCaptureState(), false, status.value, true,
+                    onClose = {}, onRetry = {}, onType = { typed = true },
+                    onSettings = {
+                        val setting = SystemSetting.AppDetails
+                        if (!activity.openSystemSetting(setting) { throw ActivityNotFoundException() }) {
+                            status.value = setting.unavailable
+                        }
+                    })
+            }
+        }
+        compose.onNodeWithText("Settings").performClick()
+        compose.onNodeWithText(SystemSetting.AppDetails.unavailable).assertIsDisplayed()
+        compose.onNodeWithText("Retry").assertIsDisplayed()
+        compose.onNodeWithText("Type activity").performClick()
+        compose.runOnIdle { assertEquals(true, typed) }
     }
 
     @Test fun captureNeverShowsTranscriptionAndFailureOffersRecovery() {

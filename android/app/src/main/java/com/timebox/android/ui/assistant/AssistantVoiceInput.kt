@@ -17,6 +17,7 @@ import com.timebox.android.resolveVoice
 import com.timebox.android.voiceIntent
 import com.timebox.android.voiceTranscript
 import androidx.activity.compose.rememberLauncherForActivityResult
+import com.timebox.android.tryLaunchExternal
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Mic
@@ -258,7 +259,9 @@ internal fun rememberVoiceStart(speech: AssistantSpeech, enabled: Boolean, onSta
     return {
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
             onStart()
-        else permission.launch(Manifest.permission.RECORD_AUDIO)
+        else if (!tryLaunchExternal { permission.launch(Manifest.permission.RECORD_AUDIO) }) {
+            speech.fail("Allow microphone access in Timebox app settings.")
+        }
     }
 }
 

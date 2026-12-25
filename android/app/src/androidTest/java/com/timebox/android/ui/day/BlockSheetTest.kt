@@ -10,6 +10,8 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
@@ -104,6 +106,18 @@ class BlockSheetTest {
             name = "Outline session",
         )
         showSavedBlock(date, block)
+    }
+
+    @Test fun invalidEventLinkLeavesTheSheetOpenWithFeedback() {
+        showSavedBlock(LocalDate.now().plusDays(2), TimeBlock(
+            id = 8, lane = Lane.Planned, taskTypeId = 3, taskTypeName = "Design",
+            taskId = null, task = null, note = "Bring sketches", plannedBlockId = null,
+            startMinute = 750, endMinute = 900, name = "Studio session",
+            googleCalendar = GoogleBlockDto("fixture", url = "invalid"),
+        ))
+        compose.onNodeWithContentDescription("Open source event").performSemanticsAction(SemanticsActions.OnClick)
+        compose.onNodeWithText("Couldn’t open the event.", substring = true).assertExists()
+        compose.onNodeWithText("Bring sketches").assertExists()
     }
 
     @Test

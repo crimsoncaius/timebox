@@ -46,6 +46,13 @@ class AssistantMarkdownTest {
         assertEquals("https://example.com", link.url)
     }
 
+    @Test fun linkWithoutASchemeStaysPlainText() {
+        val paragraph = parseAssistantMarkdown("[docs](//example.com/help)").firstChild as Paragraph
+        val text = markdownInline(paragraph, Color.Blue)
+        assertEquals("docs", text.text)
+        assertTrue(text.getLinkAnnotations(0, text.length).isEmpty())
+    }
+
     @Test fun dictationAppendsToTheDraftWithoutSendingOrExceedingTheInputLimit() {
         assertEquals("Existing text dictated words", appendAssistantDictation("Existing text  ", " dictated words "))
         assertEquals("dictated words", appendAssistantDictation("", "dictated words"))

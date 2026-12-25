@@ -8,6 +8,8 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.timebox.android.TimeboxApplication
+import com.timebox.android.SystemSetting
+import com.timebox.android.openSystemSetting
 import com.timebox.android.data.CheckInPreferences
 import kotlinx.coroutines.launch
 import com.timebox.android.ui.components.*
@@ -59,10 +61,14 @@ internal fun checkInThresholdLabel(minutes: Int): String = when {
             }
         }
     }
+    var usageUnavailable by remember { mutableStateOf(false) }
     SettingRow(title = "Usage access", description = status) {
         if (android.os.Build.VERSION.SDK_INT >= 28) TextButton(onClick = {
-            context.startActivity(android.content.Intent(android.provider.Settings.ACTION_USAGE_ACCESS_SETTINGS).setData(android.net.Uri.parse("package:${context.packageName}")))
+            usageUnavailable = !context.openSystemSetting(SystemSetting.UsageAccess)
         }) { Text("Manage") }
+    }
+    if (usageUnavailable) {
+        Text(SystemSetting.UsageAccess.unavailable, color = TimeboxTheme.colors.error, style = TimeboxTheme.type.bodySmall)
     }
     Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
         Text("How check-ins work", style = TimeboxTheme.type.label)

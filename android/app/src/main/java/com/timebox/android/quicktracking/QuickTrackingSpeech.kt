@@ -1,12 +1,10 @@
 package com.timebox.android.quicktracking
 
 import android.content.Context
-import android.content.Intent
-import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.provider.Settings
+import com.timebox.android.SystemSetting
 import android.speech.RecognitionListener
 import android.speech.SpeechRecognizer
 import com.timebox.android.AccountPlanner
@@ -21,13 +19,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 
 /** Process-owned: leaving capture stops the microphone, but retains its final transcription. */
-class QuickTrackingSpeech internal constructor(private val context: Context, private val capture: QuickTrackingController,
+class QuickTrackingSpeech internal constructor(context: Context, private val capture: QuickTrackingController,
                                               planner: AccountPlanner? = null) : RecognitionListener {
     var listening by mutableStateOf(false)
         private set
     var status by mutableStateOf<String?>(null)
     var notice by mutableStateOf<String?>(null)
-    var settings by mutableStateOf<Intent?>(null)
+    internal var settings by mutableStateOf<SystemSetting?>(null)
     private var recognizer: SpeechRecognizer? = null
     private val input = VoiceInput(context, planner) { notice = com.timebox.android.tryingLocalNotice }
     private var generation = 0
@@ -60,7 +58,7 @@ class QuickTrackingSpeech internal constructor(private val context: Context, pri
             recognizer = input.nativeRecognizer() ?: run {
                 release()
                 status = "Speech recognition is unavailable. Check your voice input settings."
-                settings = Intent(Settings.ACTION_VOICE_INPUT_SETTINGS)
+                settings = SystemSetting.VoiceInput
                 capture.captureFailed(status!!, source)
                 return
             }
@@ -130,7 +128,7 @@ class QuickTrackingSpeech internal constructor(private val context: Context, pri
         if (!listening) return
         release()
         settings = if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS)
-            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")) else null
+            SystemSetting.AppDetails else null
         status = when (error) {
             SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "No speech heard. Try again."
             SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Microphone permission is required. Enable it in app settings."

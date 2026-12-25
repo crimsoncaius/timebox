@@ -13,9 +13,16 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -31,6 +38,7 @@ import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.timebox.android.openWebLink
 import com.timebox.android.ui.theme.TimeboxTheme
 import org.commonmark.ext.gfm.tables.TableBlock
 import org.commonmark.ext.gfm.tables.TableCell
@@ -61,7 +69,7 @@ internal fun markdownInline(container: Node, linkColor: Color): AnnotatedString 
             is HtmlInline -> append(child.literal)
             is Link -> {
                 val uri = runCatching { URI(child.destination) }.getOrNull()
-                if (uri?.host != null && uri.scheme.lowercase() in setOf("https", "http")) {
+                if (uri?.host != null && uri.scheme?.lowercase() in setOf("https", "http")) {
                     val style = TextLinkStyles(SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline))
                     withLink(LinkAnnotation.Url(child.destination, style)) { appendChildren(child) }
                 } else appendChildren(child)
@@ -76,7 +84,24 @@ internal fun markdownInline(container: Node, linkColor: Color): AnnotatedString 
 @Composable
 internal fun AssistantMarkdown(text: String) {
     val document = remember(text) { parseAssistantMarkdown(text) }
-    MarkdownBlocks(document)
+    val context = LocalContext.current
+    var unavailable by remember(text) { mutableStateOf(false) }
+    val links = remember(context, text) {
+        object : UriHandler {
+            override fun openUri(uri: String) {
+                unavailable = !context.openWebLink(uri)
+            }
+        }
+    }
+    CompositionLocalProvider(LocalUriHandler provides links) {
+        Column {
+            MarkdownBlocks(document)
+            if (unavailable) {
+                Text("Couldn’t open the link. Check your browser.", color = TimeboxTheme.colors.error,
+                    style = TimeboxTheme.type.bodySmall)
+            }
+        }
+    }
 }
 
 @Composable

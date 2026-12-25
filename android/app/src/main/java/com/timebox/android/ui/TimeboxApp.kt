@@ -175,6 +175,7 @@ fun TimeboxApp(
     readinessCoordinator: ReadyToPlanCoordinator,
     imeVisibleOverride: Boolean? = null,
     onSignOut: (() -> Unit)? = null,
+    snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
 ) {
     // Read once before creating the graph; subsequent selections must not change its start.
     val launchRoute by produceState<String?>(null, repository) {
@@ -329,7 +330,6 @@ fun TimeboxApp(
             openAssistantPage(target, automatic = true)
         }
     }
-    val snackbarHostState = remember { SnackbarHostState() }
     val openedDayEntryIds = remember { mutableSetOf<String>() }
     val openedBattlePlanEntryIds = remember { mutableSetOf<String>() }
     val openedSettingsEntryIds = remember { mutableSetOf<String>() }
