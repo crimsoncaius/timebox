@@ -24,7 +24,7 @@ class ContextualHelpTest {
                 Dialog(onDismissRequest = { mutations++ }) {
                     var query by remember { mutableStateOf("") }
                     TaskTypePicker(taskTypes = emptyList(), query = query, onQueryChange = { query = it },
-                        selectedTypeId = null, onChoose = { mutations++ }, onCreate = { mutations++ })
+                        onDismiss = { mutations++ }, selectedTypeId = null, onChoose = { mutations++ }, onCreate = { mutations++ })
                 }
             }
         }

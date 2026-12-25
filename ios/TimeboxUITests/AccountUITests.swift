@@ -409,7 +409,14 @@ final class AccountUITests: XCTestCase {
             if key == "goals" {
                 tap("goals.new")
                 XCTAssertTrue(app.buttons["goal-duration"].waitForExistence(timeout: 5))
-                XCTAssertTrue(app.buttons["goal-task-type"].isHittable)
+                tap("goal-task-type")
+                let search = app.textFields["task-type-search"]
+                XCTAssertTrue(search.waitForExistence(timeout: 5))
+                let initial = search.frame
+                app.collectionViews["task-type-results"].swipeDown()
+                XCTAssertEqual(search.frame.minY, initial.minY, accuracy: 1)
+                tap("task-type-done")
+                XCTAssertTrue(app.buttons["goal-task-type"].waitForExistence(timeout: 5))
                 XCTAssertTrue(app.buttons["goal-period"].isHittable)
                 let create = app.buttons["Create Time Goal"]
                 XCTAssertTrue(app.frame.contains(create.frame))

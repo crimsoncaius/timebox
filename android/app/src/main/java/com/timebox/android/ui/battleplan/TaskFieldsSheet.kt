@@ -298,7 +298,25 @@ internal fun TaskFieldsSheet(
             focusDescription = active == TaskSheetField.Description,
             saving = saving, error = validationMessage ?: error,
             onSave = { commit(currentEdit()) }, onBack = ::dismissField,
-        ) else ModalBottomSheet(onDismissRequest = ::dismissField,
+        ) else if (active == TaskSheetField.TaskType) {
+            com.timebox.android.ui.day.TaskTypePicker(
+                recommendationName = if (creating) null else draft.title, recommendationEnabled = !saving && !fieldsLocked && !completed,
+                taskTypes = taskTypes, onDismiss = ::dismissField, busy = saving,
+                extra = {
+                    if (error != null) {
+                        Text(error, color = colors.error)
+                        TextButton(onClick = onRetrySave, enabled = !saving) { Text("Retry save") }
+                    }
+                },
+                query = search,
+                onQueryChange = { search = it },
+                selectedTypeId = draft.taskTypeId.takeUnless { id -> taskTypes.find { it.id == id }?.name == "unspecified" },
+                onChoose = { commit(edited.copy(taskTypeId = it.id, pendingTypePath = null)) },
+                onCreate = { if (creating) commit(edited.copy(taskTypeId = null, typeCleared = false, pendingTypePath = it)) else onCreateTaskType(it) },
+                allowUnset = true,
+                onUnset = { commit(edited.copy(taskTypeId = null, typeCleared = creating, pendingTypePath = null)) },
+            )
+        } else ModalBottomSheet(onDismissRequest = ::dismissField,
             properties = ModalBottomSheetProperties(shouldDismissOnBackPress = false),
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true, confirmValueChange = {
                 if (it == SheetValue.Hidden) { dismissField(); false } else true
@@ -344,19 +362,7 @@ internal fun TaskFieldsSheet(
                                 }
                             }
                         }
-                        TaskSheetField.TaskType -> {
-                            com.timebox.android.ui.day.TaskTypePicker(
-                                recommendationName = if (creating) null else draft.title, recommendationEnabled = !saving && !fieldsLocked && !completed,
-                                taskTypes = taskTypes,
-                                query = search,
-                                onQueryChange = { search = it },
-                                selectedTypeId = draft.taskTypeId.takeUnless { id -> taskTypes.find { it.id == id }?.name == "unspecified" },
-                                onChoose = { commit(edited.copy(taskTypeId = it.id, pendingTypePath = null)) },
-                                onCreate = { if (creating) commit(edited.copy(taskTypeId = null, typeCleared = false, pendingTypePath = it)) else onCreateTaskType(it) },
-                                allowUnset = true,
-                                onUnset = { commit(edited.copy(taskTypeId = null, typeCleared = creating, pendingTypePath = null)) },
-                            )
-                        }
+                        TaskSheetField.TaskType -> Unit // Presented separately above.
                         TaskSheetField.Status -> listOf(TaskStatus.Open, TaskStatus.InProgress).forEach { status ->
                             TextButton(onClick = { commit(edited.copy(status = status)) }, enabled = !saving) { Text(status.label) }
                         }

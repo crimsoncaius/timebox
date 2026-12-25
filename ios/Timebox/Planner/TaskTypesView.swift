@@ -79,6 +79,8 @@ struct TaskTypeField: View {
     var recommendationEnabled = true
     @State private var preview: JSON = .null
     @State private var identifying = false
+    @State private var showingPathHelp = false
+    @GestureState private var pull: CGFloat = 0
     @State private var picking = false
     @State private var query = ""
     @State private var error: String?
@@ -142,66 +144,133 @@ struct TaskTypeField: View {
             } catch {}
             if !Task.isCancelled { identifying = false }
         }
-        .sheet(isPresented: $picking) {
-            NavigationStack {
-                List {
-                    if allowUnset { Button(unsetLabel) { choose(nil) } }
-                    else if automatic && !choices.contains(where: { $0["name"].string == TaskTypeRules.neutral }) {
-                        Button(TaskTypeRules.neutral) { create(TaskTypeRules.neutral) }
-                    }
-                    if let error { Text(error).foregroundStyle(.red) }
-                    if let name = hint { Text(name).foregroundStyle(.secondary) }
-                    if let suggested = choices.first(where: { $0.id == recommendation["task_type_id"].int }),
-                       suggested["name"].string != TaskTypeRules.neutral, suggested.id != selection.map(planner.resolved) {
-                        Section("Suggested Task Type") {
-                            Button(suggested["name"].string ?? "Use suggestion", systemImage: "sparkles") {
-                                choose(suggested.id)
-                            }
-                            Button("Dismiss suggestion") { recommendation = .null }
+        .fullScreenCover(isPresented: $picking) {
+            GeometryReader { geometry in
+                ZStack(alignment: .bottom) {
+                    Color.black.opacity(0.4).ignoresSafeArea()
+                        .onTapGesture { picking = false }
+                        .accessibilityHidden(true)
+                    picker
+                        .frame(height: geometry.size.height * 0.8)
+                        .background {
+                            UnevenRoundedRectangle(topLeadingRadius: 24, topTrailingRadius: 24)
+                                .fill(Color.field).ignoresSafeArea(.container, edges: .bottom)
                         }
-                    }
-                    let alternatives = choices.filter { preview["alternatives"].array.contains($0["id"]) }
-                    if !alternatives.isEmpty {
-                        Section("Alternatives") {
-                            ForEach(alternatives, id: \.id) { row in
-                                Button(row["name"].string ?? "") { choose(row.id) }
-                            }
-                        }
-                    }
-                    let rows = choices.filter { query.isEmpty || $0["name"].string?.localizedCaseInsensitiveContains(query) == true }
-                    ForEach(rows, id: \.id) { row in
-                        Button { choose(row.id) } label: {
-                            HStack {
-                                Text(row["name"].string ?? "")
-                                if recommendation["task_type_id"].int == row.id { Image(systemName: "sparkles") }
-                                Spacer()
-                                if row.id == selection.map(planner.resolved) { Image(systemName: "checkmark") }
-                            }
-                        }
-                    }
-                    if let candidate = try? PlannerStore.normalizedTypePath(query),
-                       !allowUnset || candidate != TaskTypeRules.neutral,
-                       !choices.contains(where: { $0["name"].string == candidate }) {
-                        Button("Create “\(query)”", systemImage: "plus") { create(query) }
-                    }
+                        .offset(y: pull)
                 }
-                .navigationTitle(title)
-                .task(id: context) {
-                    recommendation = .null
-                    guard recommendationEnabled else { return }
-                    let value = context
-                    guard !value.query.isEmpty || (!value.automatic && !value.name.isEmpty) else { return }
-                    do {
-                        try await Task.sleep(for: .milliseconds(500))
-                        let result = try await lookup(value, infer: false)
-                        if result["reason"] == "recommended", (result["confidence"].double ?? 0) >= 0.8 {
-                            recommendation = result
-                        }
-                    } catch {}
-                }
-                .searchable(text: $query, prompt: choices.isEmpty ? "Name this type, e.g. coding/ai" : "Search or create a type")
-                .toolbar { Button("Cancel") { picking = false } }
             }
+            .presentationBackground(.clear)
+            .interactiveDismissDisabled()
+        }
+    }
+
+    private var picker: some View {
+        VStack(spacing: 12) {
+            VStack(spacing: 12) {
+                Capsule().fill(.secondary).frame(width: 34, height: 4)
+                Text("Choose a Task Type").font(.heading(28))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityAddTraits(.isHeader)
+            }
+            .padding(.top, 16)
+            .contentShape(Rectangle())
+            .gesture(DragGesture()
+                .updating($pull) { value, offset, _ in offset = max(0, value.translation.height) }
+                .onEnded { value in
+                    if value.translation.height > 64 { picking = false }
+                })
+            HStack {
+                HStack {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    TextField(choices.isEmpty ? "Name this type, e.g. coding/ai" : "Search or create a type", text: $query)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        .accessibilityIdentifier("task-type-search")
+                    if !query.isEmpty {
+                        Button("Clear search", systemImage: "xmark.circle.fill") { query = "" }
+                            .labelStyle(.iconOnly)
+                    }
+                }
+                .padding(12)
+                .overlay { RoundedRectangle(cornerRadius: 12).stroke(Color.outlineVariant) }
+                Button { showingPathHelp = true } label: {
+                    Image(systemName: "info.circle").font(.title3).frame(width: 44, height: 44)
+                }
+                .foregroundStyle(Color.muted)
+                .accessibilityLabel("Help: Task Type Paths")
+                .popover(isPresented: $showingPathHelp) {
+                    Text("Use / to nest a Task Type Path, such as coding/ai. Creating a nested path also creates any missing parent Task Types.")
+                        .font(.timeboxBody(13.5)).padding(16).frame(maxWidth: 300)
+                        .presentationCompactAdaptation(.popover)
+                }
+            }
+            results
+            Button("Done") { picking = false }
+                .buttonStyle(TimeboxPrimaryButton(height: 44, fullWidth: true))
+                .accessibilityIdentifier("task-type-done")
+        }
+        .padding(.horizontal, 20).padding(.bottom, 12)
+        .accessibilityAction(.escape) { picking = false }
+    }
+
+    private var results: some View {
+        List {
+            if allowUnset { Button(unsetLabel) { choose(nil) } }
+            else if automatic && !choices.contains(where: { $0["name"].string == TaskTypeRules.neutral }) {
+                Button(TaskTypeRules.neutral) { create(TaskTypeRules.neutral) }
+            }
+            if let error { Text(error).foregroundStyle(.red) }
+            if let name = hint { Text(name).foregroundStyle(.secondary) }
+            if let suggested = choices.first(where: { $0.id == recommendation["task_type_id"].int }),
+               suggested["name"].string != TaskTypeRules.neutral, suggested.id != selection.map(planner.resolved) {
+                Section("Suggested Task Type") {
+                    Button(suggested["name"].string ?? "Use suggestion", systemImage: "sparkles") {
+                        choose(suggested.id)
+                    }
+                    Button("Dismiss suggestion") { recommendation = .null }
+                }
+            }
+            let alternatives = choices.filter { preview["alternatives"].array.contains($0["id"]) }
+            if !alternatives.isEmpty {
+                Section("Alternatives") {
+                    ForEach(alternatives, id: \.id) { row in
+                        Button(row["name"].string ?? "") { choose(row.id) }
+                    }
+                }
+            }
+            let rows = choices.filter { query.isEmpty || $0["name"].string?.localizedCaseInsensitiveContains(query) == true }
+            ForEach(rows, id: \.id) { row in
+                Button { choose(row.id) } label: {
+                    HStack {
+                        Text(row["name"].string ?? "")
+                        if recommendation["task_type_id"].int == row.id { Image(systemName: "sparkles") }
+                        Spacer()
+                        if row.id == selection.map(planner.resolved) { Image(systemName: "checkmark") }
+                    }
+                }
+            }
+            if let candidate = try? PlannerStore.normalizedTypePath(query),
+               !allowUnset || candidate != TaskTypeRules.neutral,
+               !choices.contains(where: { $0["name"].string == candidate }) {
+                Button("Create “\(query)”", systemImage: "plus") { create(query) }
+            }
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .clipShape(.rect(cornerRadius: 12))
+        .overlay { RoundedRectangle(cornerRadius: 12).stroke(Color.hairline).allowsHitTesting(false) }
+        .accessibilityIdentifier("task-type-results")
+        .task(id: context) {
+            recommendation = .null
+            guard recommendationEnabled else { return }
+            let value = context
+            guard !value.query.isEmpty || (!value.automatic && !value.name.isEmpty) else { return }
+            do {
+                try await Task.sleep(for: .milliseconds(500))
+                let result = try await lookup(value, infer: false)
+                if result["reason"] == "recommended", (result["confidence"].double ?? 0) >= 0.8 {
+                    recommendation = result
+                }
+            } catch {}
         }
     }
 

@@ -243,7 +243,7 @@ class AssistantReviewTest {
             compose.onNodeWithContentDescription("Block Name").performScrollTo().performTextReplacement("My draft")
             compose.onNodeWithText("Change").performScrollTo().performClick()
             compose.onNodeWithTag("task-type-search").performTextInput("Learning")
-            compose.onNodeWithText("Cancel").performClick()
+            compose.onNodeWithText("Done").performClick()
             compose.onNodeWithContentDescription("Block Name").assertTextEquals("My draft")
             compose.onNodeWithText("Cancel").performClick()
             compose.onNodeWithText("Discard correction?").assertIsDisplayed()

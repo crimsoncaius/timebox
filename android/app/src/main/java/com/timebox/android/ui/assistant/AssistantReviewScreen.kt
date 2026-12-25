@@ -499,65 +499,65 @@ private fun ReviewCorrectionSheet(row: JsonObject, types: List<JsonElement>, zon
     }
     TimeboxSheet(
         lane = Lane.Actual, kicker = "Recorded activity",
-        title = if (chooseCategory) "Task Type" else if (stop) "Adjust stop" else "Adjust activity",
-        onDismiss = { if (chooseCategory) chooseCategory = false else dismiss() },
-        dismissAllowed = !changed && pendingText == null && !chooseCategory,
-        onCancel = { if (chooseCategory) chooseCategory = false else dismiss() },
+        title = if (stop) "Adjust stop" else "Adjust activity",
+        onDismiss = { dismiss() },
+        dismissAllowed = !changed && pendingText == null,
+        onCancel = { dismiss() },
         busy = busy,
         secondary = if (pendingText != null) SheetSecondary.Action("Close", { dismiss() }) else SheetSecondary.Cancel,
         primary = when {
-            busy -> SheetPrimary.Disabled(if (chooseCategory) "Creating…" else "Saving…")
-            chooseCategory -> SheetPrimary.Action("Back", { chooseCategory = false })
+            busy -> SheetPrimary.Disabled("Saving…")
             !available -> SheetPrimary.Disabled("Waiting for sync")
             else -> SheetPrimary.Action(if (pendingText != null) "Retry save" else "Save & mark reviewed", save)
         },
     ) {
-        if (chooseCategory) {
-            if (!busy) TaskTypePicker(
-                taskTypes = taskTypes, query = search, onQueryChange = { search = it }, selectedTypeId = type,
-                onChoose = { type = it.id; chooseCategory = false; error = null },
-                onCreate = { path ->
-                    scope.launch {
-                        busy = true
-                        error = null
-                        try {
-                            val created = repository.createTaskType(path).getOrThrow()
-                            createdTypesText = JsonArray(Json.parseToJsonElement(createdTypesText).jsonArray + buildJsonObject {
-                                put("id", created.id); put("name", created.name); put("usage_count", created.usageCount)
-                            }).toString()
-                            type = created.id
-                            chooseCategory = false
-                        } catch (e: CancellationException) { throw e }
-                        catch (e: Exception) { error = e.message ?: "Could not create Task Type. Try again." }
-                        finally { busy = false }
-                    }
-                },
-            )
-        } else {
-            Text("You said: “${row.getValue("receipt").jsonObject.reviewText("question").orEmpty()}”", style = style.body, color = colors.onVariant)
-            if (!stop) {
-                OutlinedButton(enabled = editable, onClick = { search = ""; chooseCategory = true },
-                    shape = com.timebox.android.ui.theme.TimeboxShapes.field, modifier = Modifier.fillMaxWidth()) {
-                    Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
-                        Text("Task Type", style = style.bodySmall)
-                        Text(taskTypes.find { it.id == type }?.name ?: record.getValue("task_type").jsonObject.reviewText("name").orEmpty(), style = style.label)
-                    }
-                    Text("Change")
+        Text("You said: “${row.getValue("receipt").jsonObject.reviewText("question").orEmpty()}”", style = style.body, color = colors.onVariant)
+        if (!stop) {
+            OutlinedButton(enabled = editable, onClick = { search = ""; chooseCategory = true },
+                shape = com.timebox.android.ui.theme.TimeboxShapes.field, modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
+                    Text("Task Type", style = style.bodySmall)
+                    Text(taskTypes.find { it.id == type }?.name ?: record.getValue("task_type").jsonObject.reviewText("name").orEmpty(), style = style.label)
                 }
-                SheetTextField(name, { name = it; error = null }, "Block Name", optional = true, enabled = editable,
-                    fieldModifier = Modifier.semantics { contentDescription = "Block Name" })
-            } else {
-                ReviewIdentity(record)
-                Text("Started ${displayReviewTime(record.reviewText("start_at"), zone)}", style = style.body)
+                Text("Change")
             }
-            Text("Times in $zone", style = style.bodySmall, color = colors.onVariant)
-            ActivityTimeField(if (stop) "Stopped at" else "Started at", time, zone, compact = true, actual = true, enabled = editable) {
-                timeLocal = it.local; occurrence = it.occurrence?.name; timeChanged = true; error = null
-            }
-            if (!available) Text("Reconnect and finish syncing before saving.", style = style.bodySmall)
-            if (pendingText != null) Text("The save may have completed. Closing does not cancel the submitted change.", style = style.bodySmall)
+            SheetTextField(name, { name = it; error = null }, "Block Name", optional = true, enabled = editable,
+                fieldModifier = Modifier.semantics { contentDescription = "Block Name" })
+        } else {
+            ReviewIdentity(record)
+            Text("Started ${displayReviewTime(record.reviewText("start_at"), zone)}", style = style.body)
         }
+        Text("Times in $zone", style = style.bodySmall, color = colors.onVariant)
+        ActivityTimeField(if (stop) "Stopped at" else "Started at", time, zone, compact = true, actual = true, enabled = editable) {
+            timeLocal = it.local; occurrence = it.occurrence?.name; timeChanged = true; error = null
+        }
+        if (!available) Text("Reconnect and finish syncing before saving.", style = style.bodySmall)
+        if (pendingText != null) Text("The save may have completed. Closing does not cancel the submitted change.", style = style.bodySmall)
         error?.let { Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = colors.error, style = style.bodySmall) }
+    }
+    if (chooseCategory) {
+        TaskTypePicker(
+            onDismiss = { chooseCategory = false }, busy = busy,
+            extra = { error?.let { Text(it, color = colors.error) } },
+            taskTypes = taskTypes, query = search, onQueryChange = { search = it }, selectedTypeId = type,
+            onChoose = { type = it.id; chooseCategory = false; error = null },
+            onCreate = { path ->
+                scope.launch {
+                    busy = true
+                    error = null
+                    try {
+                        val created = repository.createTaskType(path).getOrThrow()
+                        createdTypesText = JsonArray(Json.parseToJsonElement(createdTypesText).jsonArray + buildJsonObject {
+                            put("id", created.id); put("name", created.name); put("usage_count", created.usageCount)
+                        }).toString()
+                        type = created.id
+                        chooseCategory = false
+                    } catch (e: CancellationException) { throw e }
+                    catch (e: Exception) { error = e.message ?: "Could not create Task Type. Try again." }
+                    finally { busy = false }
+                }
+            },
+        )
     }
     if (discard) TimeboxDialog(
         title = if (pendingText != null) "Close before checking the save?" else "Discard correction?",

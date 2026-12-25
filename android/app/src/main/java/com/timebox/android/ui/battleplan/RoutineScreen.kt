@@ -221,7 +221,24 @@ fun RoutineScreen(
         }
     }
     if (editor == "Repeat") RoutineRepeatEditor(state, creating, { editor = null }, ::commit)
-    editor?.takeUnless { it == "Repeat" }?.let { field ->
+    if (editor == "Task Type") {
+        var query by remember { mutableStateOf("") }
+        TaskTypePicker(
+            recommendationName = if (creating) null else recommendationName, recommendationEnabled = !busy,
+            taskTypes = state.taskTypes, query = query, onQueryChange = { query = it },
+            selectedTypeId = draft.taskTypeId, pendingPath = draft.pendingTypePath,
+            onChoose = { draft = draft.copy(taskTypeId = it.id, pendingTypePath = null) },
+            onCreate = { path ->
+                if (creating) draft = draft.copy(taskTypeId = null, typeCleared = false, pendingTypePath = path)
+                else viewModel.createRoutineTaskType(path) { id -> draft = draft.copy(taskTypeId = id) }
+            },
+            allowUnset = true,
+            onUnset = { draft = draft.copy(taskTypeId = null, typeCleared = creating, pendingTypePath = null) },
+            busy = busy, onDismiss = ::closeField, onDone = { commit(draft) },
+            extra = { state.saveError?.let { Text(it, color = colors.error) } },
+        )
+    }
+    editor?.takeUnless { it == "Repeat" || it == "Task Type" }?.let { field ->
         ModalBottomSheet(onDismissRequest = ::closeField,
             properties = ModalBottomSheetProperties(shouldDismissOnBackPress = false),
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true, confirmValueChange = { value -> if (value == SheetValue.Hidden && draft != state) { discardField = true; false } else true }), containerColor = colors.sheet.copy(alpha = 1f)) {
@@ -241,14 +258,8 @@ fun RoutineScreen(
                             val selected = if (field == "Importance") draft.importance else draft.urgency
                             TimeboxChip(value?.label ?: "Not set", selected == value, { draft = if (field == "Importance") draft.copy(importance = value) else draft.copy(urgency = value) })
                         }
-                        "Task Type" -> {
-                            var query by remember { mutableStateOf("") }
-                            TaskTypePicker(recommendationName = if (creating) null else recommendationName, recommendationEnabled = !busy, taskTypes = state.taskTypes, query = query, onQueryChange = { query = it }, selectedTypeId = draft.taskTypeId, pendingPath = draft.pendingTypePath,
-                                onChoose = { draft = draft.copy(taskTypeId = it.id, pendingTypePath = null) }, onCreate = { path -> if (creating) draft = draft.copy(taskTypeId = null, typeCleared = false, pendingTypePath = path) else viewModel.createRoutineTaskType(path) { id -> draft = draft.copy(taskTypeId = id) } }, allowUnset = true, onUnset = { draft = draft.copy(taskTypeId = null, typeCleared = creating, pendingTypePath = null) })
-                        }
                         "Pre-planning" -> RoutinePreplanningFields(draft) { draft = it }
                     }
-                    if (field == "Task Type") state.saveError?.let { Text(it, color = colors.error) }
                     if (error != null) Text(error, color = colors.error)
                 }
                 EditorFooter(::closeField, busy, "Save", error == null && (field != "Title" || draft.title.isNotBlank())) {

@@ -66,7 +66,6 @@ internal fun TimeGoalEditor(original: TimeGoal?, today: LocalDate, timezone: Str
     var every by rememberSaveable { mutableIntStateOf(original?.interval ?: 1) }
     var startText by rememberSaveable { mutableStateOf((original?.startDate ?: defaultGoalStart(today, unit)).toString()) }
     var datePicked by rememberSaveable { mutableStateOf(false) }
-    var chooseType by rememberSaveable { mutableStateOf(false) }
     var chooseDate by remember { mutableStateOf(false) }
     var discard by remember { mutableStateOf(false) }
     var touched by rememberSaveable { mutableStateOf(false) }
@@ -86,11 +85,17 @@ internal fun TimeGoalEditor(original: TimeGoal?, today: LocalDate, timezone: Str
     val typePicker: @Composable () -> Unit = {
         TaskTypePicker(taskTypes = state.taskTypes, query = query, onQueryChange = { query = it }, selectedTypeId = typeId,
             onChoose = { if (!state.goalSaving) {
-                typeId = it.id; path = it.name; touched = true; chooseType = false; closeField()
+                typeId = it.id; path = it.name; touched = true; closeField()
             } },
             onCreate = { name -> viewModel.createGoalType(name) {
-                typeId = it.id; path = it.name; touched = true; chooseType = false; closeField()
-            } }, recommendationEnabled = false)
+                typeId = it.id; path = it.name; touched = true; closeField()
+            } }, recommendationEnabled = false, onDismiss = ::closeField, busy = state.goalSaving,
+            pathHelpSuffix = " Actual Blocks in this Task Type and its descendants count toward the goal.",
+            extra = {
+                state.goalError?.let { Text(it, color = colors.error, style = type.bodySmall) }
+                if (state.goalError != null && !state.goalSaving)
+                    TextButton(viewModel::loadGoalTypes) { Text("Retry Task Types") }
+            })
     }
     val durationFields: @Composable () -> Unit = {
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -132,21 +137,19 @@ internal fun TimeGoalEditor(original: TimeGoal?, today: LocalDate, timezone: Str
             if (it == SheetValue.Hidden && (touched || state.goalSaving)) { if (!state.goalSaving) discard = true; false } else true
         }), containerColor = colors.sheet.copy(alpha = 1f), shape = TimeboxShapes.sheet) {
         GoalSheetStatusBar()
-        TaskSheetBackHandler(state.goalSaving) { if (entryField != null) closeField() else if (chooseType) chooseType = false else dismiss() }
+        TaskSheetBackHandler(state.goalSaving) { if (entryField != null) closeField() else dismiss() }
         Column(Modifier.fillMaxWidth().fillMaxHeight(0.94f).imePadding()) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(if (chooseType) "Task Type" else if (original == null) "New Time Goal" else "Edit Time Goal",
+                Text(if (original == null) "New Time Goal" else "Edit Time Goal",
                     Modifier.weight(1f), style = type.sectionTitle, color = colors.on)
                 ContextualHelp("Goal progress", "Actual Blocks in this Task Type and its descendants count, including existing recorded time. Extra time does not carry forward.")
-                TextButton({ if (chooseType) chooseType = false else dismiss() }, enabled = !state.goalSaving) {
-                    Text(if (chooseType) "Back" else "Cancel")
+                TextButton({ dismiss() }, enabled = !state.goalSaving) {
+                    Text("Cancel")
                 }
             }
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                if (chooseType) {
-                    typePicker()
-                } else if (original == null) {
+                if (original == null) {
                     Spacer(Modifier.height(8.dp))
                     Text("I want to spend", style = type.body, color = colors.onVariant)
                     GoalSentenceValue(if (parsedHours != null && parsedMinutes in 0..59 && target in 1..525600) goalDuration(target) else "Set duration",
@@ -168,7 +171,7 @@ internal fun TimeGoalEditor(original: TimeGoal?, today: LocalDate, timezone: Str
                     Text(end?.let { goalRange(start, it) } ?: "Choose an earlier date", style = type.label)
                     Text("Reporting time zone · $timezone", style = type.bodySmall, color = colors.onVariant)
                 } else {
-                    CreationDateRow("Task Type", path.ifEmpty { "Choose a Task Type" }, !state.goalSaving) { query = ""; chooseType = true }
+                    CreationDateRow("Task Type", path.ifEmpty { "Choose a Task Type" }, !state.goalSaving) { query = ""; entryField = "type" }
                     Text("Target duration", style = type.label, color = colors.on)
                     durationFields()
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -197,7 +200,7 @@ internal fun TimeGoalEditor(original: TimeGoal?, today: LocalDate, timezone: Str
                 }
                 Spacer(Modifier.height(12.dp))
             }
-            if (!chooseType) Button({
+            Button({
                 viewModel.saveGoal(original?.id, replacing,
                     TimeGoalWriteDto(typeId!!, unit, every, target, if (original == null) start.toString() else null)) {
                     touched = false; onDismiss()
@@ -208,7 +211,8 @@ internal fun TimeGoalEditor(original: TimeGoal?, today: LocalDate, timezone: Str
             }
         }
     }
-    if (entryField != null) ModalBottomSheet(onDismissRequest = ::closeField,
+    if (entryField == "type") typePicker()
+    else if (entryField != null) ModalBottomSheet(onDismissRequest = ::closeField,
         properties = ModalBottomSheetProperties(shouldDismissOnBackPress = false),
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true,
             confirmValueChange = { it != SheetValue.Hidden || !state.goalSaving }),
@@ -217,22 +221,16 @@ internal fun TimeGoalEditor(original: TimeGoal?, today: LocalDate, timezone: Str
         TaskSheetBackHandler(state.goalSaving, ::closeField)
         Column(Modifier.fillMaxWidth().heightIn(max = 540.dp).imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            Text(when (entryField) { "duration" -> "How much time?"; "type" -> "Choose a Task Type"; else -> "Over which period?" },
+            Text(when (entryField) { "duration" -> "How much time?"; else -> "Over which period?" },
                 style = type.screenTitle, color = colors.on)
             when (entryField) {
                 "duration" -> durationFields()
-                "type" -> {
-                    typePicker()
-                    ContextualHelp("Task Type time", "Time in this Task Type and its descendants counts.")
-                }
                 "period" -> {
                     ContextualHelp("Goal periods", "Weeks start Monday. Months follow the calendar.")
                     periodFields()
                 }
             }
             state.goalError?.let { Text(it, color = colors.error, style = type.bodySmall) }
-            if (entryField == "type" && state.goalError != null && !state.goalSaving)
-                TextButton(viewModel::loadGoalTypes) { Text("Retry Task Types") }
             Button(::closeField, Modifier.fillMaxWidth().padding(bottom = 20.dp), enabled = !state.goalSaving) {
                 Text(if (state.goalSaving) "Saving…" else "Done")
             }

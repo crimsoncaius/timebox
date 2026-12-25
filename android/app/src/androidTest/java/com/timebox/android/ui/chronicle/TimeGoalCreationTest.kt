@@ -3,6 +3,7 @@ package com.timebox.android.ui.chronicle
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.test.*
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.test.espresso.Espresso.pressBack
 import com.timebox.android.data.TimeboxRepository
@@ -26,7 +27,7 @@ class TimeGoalCreationTest {
             days = emptyMap())
         val api = Proxy.newProxyInstance(TimeboxApi::class.java.classLoader, arrayOf(TimeboxApi::class.java)) { _, method, args ->
             when (method.name) {
-                "listTaskTypes" -> listOf(TaskTypeDto(2, "exercise"))
+                "listTaskTypes" -> listOf(TaskTypeDto(2, "exercise")) + (3..40).map { TaskTypeDto(it, "work $it") }
                 "createTimeGoal" -> { saved = args!![0] as TimeGoalWriteDto; goal }
                 "timeGoals" -> TimeGoalsWeekDto("2026-09-23", "2026-09-21", "2026-09-21", "Asia/Singapore",
                     "2026-09-23T12:00:00Z", listOf(goal))
@@ -40,6 +41,30 @@ class TimeGoalCreationTest {
                 TimeGoalEditor(null, LocalDate.parse("2026-09-23"), "Asia/Singapore", state, vm) { dismissed = true }
             }
         }
+    }
+
+    @Test fun onlyHeaderDragDismissesTaskTypePicker() {
+        openEditor()
+        compose.onNodeWithTag("goal-task-type").performClick()
+        compose.waitUntil(10_000) { compose.onAllNodesWithText("exercise").fetchSemanticsNodes().isNotEmpty() }
+        val results = compose.onNodeWithTag("task-type-results")
+        val search = compose.onNodeWithTag("task-type-search")
+        val done = compose.onNodeWithText("Done")
+        val top = search.fetchSemanticsNode().boundsInWindow.top
+        val bottom = done.fetchSemanticsNode().boundsInWindow.bottom
+        results.performTouchInput { swipeDown() }
+        results.performTouchInput { swipeUp() }
+        compose.onNodeWithText("exercise").assertIsNotDisplayed()
+        repeat(3) { results.performTouchInput { swipeDown() } }
+        compose.onNodeWithText("exercise").assertIsDisplayed()
+        assertEquals(top, search.fetchSemanticsNode().boundsInWindow.top, 1f)
+        assertEquals(bottom, done.fetchSemanticsNode().boundsInWindow.bottom, 1f)
+        compose.onNodeWithTag("task-type-header").performTouchInput {
+            swipe(center, center.copy(y = center.y + 120.dp.toPx()))
+        }
+        search.assertDoesNotExist()
+        compose.onNodeWithTag("goal-task-type").assertIsDisplayed()
+        compose.runOnIdle { assertFalse(dismissed); assertNull(saved) }
     }
 
     @Test fun fieldSheetsKeepDraftAndCreateCalendarGoal() {

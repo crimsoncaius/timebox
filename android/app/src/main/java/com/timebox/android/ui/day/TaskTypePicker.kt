@@ -1,5 +1,16 @@
 package com.timebox.android.ui.day
 
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
+import androidx.compose.material3.Button
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.BorderStroke
@@ -105,70 +116,69 @@ fun TaskTypePicker(
     recommendationName: String? = null,
     recommendationEnabled: Boolean = true,
     recommendationLinkedTaskName: String? = null,
-    initiallyCollapsed: Boolean = false,
+    // Editors with their own trigger control visibility until save or dismissal.
+    onDismiss: (() -> Unit)? = null,
+    busy: Boolean = false,
+    onDone: (() -> Unit)? = null,
+    extra: @Composable () -> Unit = {},
+    pathHelpSuffix: String = "",
     rowLabel: String? = null,
     automatic: Boolean = false,
     pendingPath: String? = null,
     propertyLabel: String? = null,
 ) {
-    var pickerOpen by remember { mutableStateOf(rowLabel == null && !initiallyCollapsed && !automatic) }
+    var expanded by remember { mutableStateOf(false) }
+    val pickerOpen = onDismiss != null || expanded
     var typed by remember { mutableStateOf(false) }
     val currentName = pendingPath ?: taskTypes.find { it.id == selectedTypeId }?.name
     val searchQuery = if (!typed && query == currentName) "" else query
     val previewVisible = automatic && pendingPath == null && selectedTypeId == null &&
         recommendationEnabled && recommendationLinkedTaskName == null && !recommendationName.isNullOrBlank()
-    if (propertyLabel != null && (previewVisible || pickerOpen)) {
+    fun openPicker() {
+        typed = false
+        onQueryChange("")
+        expanded = true
+    }
+    if (propertyLabel != null && previewVisible) {
         Text(propertyLabel, Modifier.padding(top = 10.dp), style = TimeboxTheme.type.label, color = TimeboxTheme.colors.onVariant)
     }
     if (previewVisible) {
         AutomaticTaskType(recommendationName.orEmpty(), taskTypes, onChoose, {
             if (allowUnset) onUnset()
             else taskTypes.find { it.name == UnspecifiedName }?.let(onChoose) ?: onCreate(UnspecifiedName)
-        }, rowLabel = rowLabel, emptyLabel = if (rowLabel == null || allowUnset) "Unset" else UnspecifiedName) { pickerOpen = !pickerOpen }
+        }, rowLabel = rowLabel, emptyLabel = if (rowLabel == null || allowUnset) "Unset" else UnspecifiedName) { openPicker() }
     }
     val (localRecommendationState, prediction) = rememberTaskTypeRecommendation(
         recommendationName, taskTypes, selectedTypeId, recommendationEnabled && pickerOpen && (!automatic || searchQuery.isNotBlank()), searchQuery, recommendationLinkedTaskName)
     // Typing the suggested path exactly makes the card a duplicate of the matching row.
     val recommendation = prediction?.takeUnless { isSameTaskTypePath(searchQuery, it.name) }
-    if (!pickerOpen && previewVisible) return
-    if (!pickerOpen && rowLabel != null) {
-        com.timebox.android.ui.components.SheetRowLink(rowLabel, {
-            typed = false
-            onQueryChange("")
-            pickerOpen = true
-        }, modifier, value = currentName ?: UnspecifiedName)
-        return
-    }
-    if (pickerOpen && rowLabel != null && !previewVisible) com.timebox.android.ui.components.SheetLabel(rowLabel)
-    if (!pickerOpen) {
+    if (!previewVisible && rowLabel != null) {
+        com.timebox.android.ui.components.SheetRowLink(rowLabel, ::openPicker, modifier, value = currentName ?: UnspecifiedName)
+    } else if (!previewVisible && onDismiss == null) {
         if (propertyLabel != null) {
-            com.timebox.android.ui.components.SheetProperty(propertyLabel, currentName ?: "Unset", enabled = recommendationEnabled) {
-                typed = false
-                onQueryChange("")
-                pickerOpen = true
-            }
-            return
-        }
-        val colors = TimeboxTheme.colors
-        Surface(
-            onClick = { typed = false; onQueryChange(""); pickerOpen = true },
-            modifier = modifier.fillMaxWidth(),
-            shape = TimeboxShapes.field,
-            color = colors.field,
-            border = BorderStroke(1.dp, colors.outline),
-        ) {
-            Row(
-                Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            com.timebox.android.ui.components.SheetProperty(propertyLabel, currentName ?: "Unset", enabled = recommendationEnabled, onClick = ::openPicker)
+        } else {
+            val colors = TimeboxTheme.colors
+            Surface(
+                onClick = ::openPicker,
+                modifier = modifier.fillMaxWidth(),
+                shape = TimeboxShapes.field,
+                color = colors.field,
+                border = BorderStroke(1.dp, colors.outline),
             ) {
-                Text(currentName ?: "Unset", style = TimeboxTheme.type.body, color = colors.on,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                Text("Change", style = TimeboxTheme.type.button, color = colors.onVariant)
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(currentName ?: "Unset", style = TimeboxTheme.type.body, color = colors.on,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    Text("Change", style = TimeboxTheme.type.button, color = colors.onVariant)
+                }
             }
         }
-        return
     }
+    if (!pickerOpen) return
     val colors = TimeboxTheme.colors
     val haptics = LocalHapticFeedback.current
 
@@ -197,20 +207,16 @@ fun TaskTypePicker(
     // haptic, so it sets the selection feel for everything that follows.
     fun tick() = haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
 
-    val choose: (TaskType) -> Unit = { type ->
-        pickerOpen = false
+    fun select(action: () -> Unit) {
+        if (busy) return
+        expanded = false
         tick()
-        onChoose(type)
+        action()
     }
-    val create: () -> Unit = {
-        canonical?.let {
-            pickerOpen = false
-            tick()
-            onCreate(it)
-        }
-    }
+    val choose: (TaskType) -> Unit = { type -> select { onChoose(type) } }
+    val create: () -> Unit = { if (canonical != null) select { onCreate(canonical) } }
 
-    Column(modifier = modifier.fillMaxWidth()) {
+    TaskTypeSheet(busy, onDone, onDismiss = { if (onDismiss != null) onDismiss() else expanded = false }) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.weight(1f)) {
                 SearchField(
@@ -228,24 +234,23 @@ fun TaskTypePicker(
                     },
                 )
             }
-            ContextualHelp("Task Type Paths", "Use / to nest a Task Type Path, such as coding/ai. Creating a nested path also creates any missing parent Task Types.")
+            ContextualHelp("Task Type Paths", "Use / to nest a Task Type Path, such as coding/ai. Creating a nested path also creates any missing parent Task Types.$pathHelpSuffix")
         }
 
         Spacer(Modifier.height(8.dp))
-        TaskTypeRecommendation(recommendation, choose, { localRecommendationState.dismiss() }, recommendationEnabled)
-        if (recommendation != null) Spacer(Modifier.height(8.dp))
-
-        if (pickerTypes.isEmpty() && canonical == null && !allowUnset) {
-            EmptyPanel()
-        } else {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = ListMaxHeight)
-                    .clip(TimeboxShapes.field)
-                    .border(1.dp, colors.hairline, TimeboxShapes.field)
-                    .verticalScroll(rememberScrollState()),
-            ) {
+        val scroll = rememberScrollState()
+        LaunchedEffect(searchQuery) { scroll.scrollTo(0) }
+        Column(
+            Modifier.fillMaxWidth().weight(1f).testTag("task-type-results")
+                .clip(TimeboxShapes.field)
+                .border(1.dp, colors.hairline, TimeboxShapes.field)
+                .verticalScroll(scroll),
+        ) {
+            extra()
+            TaskTypeRecommendation(recommendation, choose, { localRecommendationState.dismiss() }, recommendationEnabled)
+            if (pickerTypes.isEmpty() && canonical == null && !allowUnset) {
+                EmptyPanel()
+            } else {
                 if (results.isEmpty() && !showUnset) {
                     Text(
                         text = "No type matches that path.",
@@ -255,11 +260,7 @@ fun TaskTypePicker(
                     )
                 }
                 if (showUnset && unsetSelected) {
-                    UnsetRow(selected = true, onClick = {
-                        pickerOpen = false
-                        tick()
-                        onUnset()
-                    })
+                    UnsetRow(selected = true, onClick = { select(onUnset) })
                     if (results.isNotEmpty()) RowDivider()
                 }
                 results.forEachIndexed { index, type ->
@@ -272,38 +273,77 @@ fun TaskTypePicker(
                 }
                 if (showUnset && !unsetSelected) {
                     if (results.isNotEmpty()) RowDivider()
-                    UnsetRow(selected = false, onClick = {
-                        pickerOpen = false
-                        tick()
-                        onUnset()
-                    })
+                    UnsetRow(selected = false, onClick = { select(onUnset) })
                 }
                 if (showCreate && canonical != null) {
                     if (results.isNotEmpty()) RowDivider()
                     CreateRow(path = canonical, onClick = create)
                 }
             }
-        }
-
-        if (showCreate && hint != null) {
-            Spacer(Modifier.height(7.dp))
-            Text(
-                text = buildAnnotatedString {
-                    append(hint.lead)
-                    withStyle(SpanStyle(fontFamily = MonoFamily, fontSize = 11.sp)) {
-                        append(hint.path)
-                    }
-                    append(hint.tail)
-                },
-                style = TimeboxTheme.type.bodySmall.copy(fontSize = 11.sp, lineHeight = 16.5.sp),
-                color = colors.onVariant,
-            )
+            if (showCreate && hint != null) {
+                Spacer(Modifier.height(7.dp))
+                Text(
+                    text = buildAnnotatedString {
+                        append(hint.lead)
+                        withStyle(SpanStyle(fontFamily = MonoFamily, fontSize = 11.sp)) {
+                            append(hint.path)
+                        }
+                        append(hint.tail)
+                    },
+                    style = TimeboxTheme.type.bodySmall.copy(fontSize = 11.sp, lineHeight = 16.5.sp),
+                    color = colors.onVariant,
+                )
+            }
         }
     }
 }
 
-/** Four rows of results before the list starts scrolling inside itself. */
-private val ListMaxHeight = 176.dp
+// The dialog has no draggable ancestor. A fling that reaches either list edge
+// therefore cannot transfer its remaining velocity to the sheet.
+@Composable
+private fun TaskTypeSheet(
+    busy: Boolean,
+    onDone: (() -> Unit)?,
+    onDismiss: () -> Unit,
+    content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit,
+) {
+    val colors = TimeboxTheme.colors
+    val dismiss = { if (!busy) onDismiss() }
+    Dialog(onDismissRequest = dismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        Box(Modifier.fillMaxSize().imePadding(), contentAlignment = Alignment.BottomCenter) {
+            Spacer(Modifier.fillMaxSize().clickable(
+                interactionSource = remember { MutableInteractionSource() }, indication = null,
+                onClickLabel = "Dismiss", onClick = dismiss,
+            ))
+            var pull by remember { mutableStateOf(0f) }
+            val latestDismiss by androidx.compose.runtime.rememberUpdatedState(dismiss)
+            Surface(
+                Modifier.fillMaxWidth().fillMaxHeight(0.8f).offset { IntOffset(0, pull.toInt()) },
+                shape = TimeboxShapes.sheet, color = colors.sheet.copy(alpha = 1f), contentColor = colors.on,
+            ) {
+                Column(Modifier.navigationBarsPadding().padding(horizontal = 20.dp)) {
+                    Column(Modifier.fillMaxWidth().testTag("task-type-header").pointerInput(busy) {
+                        detectVerticalDragGestures(
+                            onDragCancel = { pull = 0f },
+                            onDragEnd = {
+                                if (pull > 64.dp.toPx()) latestDismiss()
+                                pull = 0f
+                            },
+                        ) { _, dy -> if (!busy) pull = (pull + dy).coerceAtLeast(0f) }
+                    }.padding(vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Spacer(Modifier.align(Alignment.CenterHorizontally).size(34.dp, 4.dp)
+                            .background(colors.onVariant, TimeboxShapes.field))
+                        Text("Choose a Task Type", style = TimeboxTheme.type.screenTitle)
+                    }
+                    content()
+                    Button(onDone ?: dismiss, Modifier.fillMaxWidth().padding(vertical = 12.dp), enabled = !busy) {
+                        Text(if (busy) "Saving…" else "Done")
+                    }
+                }
+            }
+        }
+    }
+}
 
 private const val UnspecifiedName = "unspecified"
 

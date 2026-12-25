@@ -31,7 +31,7 @@ class LogTimeFormTest {
         }
         compose.onNodeWithText("Selected: gym").assertDoesNotExist()
         compose.onNodeWithText("unspecified").performScrollTo().performClick()
-        compose.onNodeWithTag("task-type-search").performScrollTo().performTextInput("gy")
+        compose.onNodeWithTag("task-type-search").performTextInput("gy")
         compose.onNodeWithText("gym", useUnmergedTree = true).performClick()
         compose.onNodeWithTag("log-name-input").performScrollTo().performTextInput("Training")
         compose.onNodeWithContentDescription("Help: Recording time").performScrollTo().performClick()
@@ -43,7 +43,7 @@ class LogTimeFormTest {
         assertEquals(2, savedType)
         assertEquals("Training", savedName)
         compose.onNodeWithText("Task Type").performScrollTo().performClick()
-        compose.onNodeWithTag("task-type-search").performScrollTo().performTextReplacement("coding/ai")
+        compose.onNodeWithTag("task-type-search").performTextReplacement("coding/ai")
         compose.onNodeWithTag("task-type-search").performImeAction()
         assertEquals("coding/ai", createdPath)
     }

@@ -314,7 +314,7 @@ private fun CalendarDetails(o: JsonObject, state: JsonObject, busy: Boolean, onA
                 catch (e: Exception) { error = e.apiError.message }
                 finally { creatingType = false }
             }
-        }, recommendationEnabled = false, initiallyCollapsed = true)
+        }, recommendationEnabled = false)
     CalendarTaskPicker(tasks, taskId?.toIntOrNull(), enabled = !busy) { taskId = it?.toString() }
     OutlinedTextField(note, { note = it }, label = { Text("Supporting Note") }, modifier = Modifier.fillMaxWidth())
     TextButton(enabled = !busy && !creatingType, onClick = { onAction(command("metadata", id) { put("task_type_id", typeId?.toInt()?.let(::JsonPrimitive) ?: JsonNull); put("task_id", taskId?.toInt()?.let(::JsonPrimitive) ?: JsonNull); put("note", note) }) }) { Text("Preview local changes") }
