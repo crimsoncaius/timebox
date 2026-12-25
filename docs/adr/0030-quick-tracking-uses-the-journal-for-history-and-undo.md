@@ -1,5 +1,15 @@
 # Quick Tracking uses the activity journal for history and Undo
 
+## Task Type classification (2026-12-25)
+
+[Quick Tracking](../quick-tracking.md#task-type-selection) uses a separate
+SubQ choice for the Task Type once routing selects tracking. The Tracking
+Agent still decides the action and timing, and supplies a fallback path.
+Only a validated tracking action can use a classification. Resolve the
+path before storing the interpretation so retries, journal validation and
+corrections all refer to the same selection. The [paired replay](../../benchmarks/task-types/quick-tracking-cloud.md)
+supports using the raw winner here. The picker policy in ADR 0033 stays unchanged.
+
 ## Shared interpretation (2026-12-20)
 
 Web and Android now use the Ambient Tracking Agent for one structured activity

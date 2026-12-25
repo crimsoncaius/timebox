@@ -301,3 +301,73 @@ def test_quick_interpretation_trace_records_specialist_result(monkeypatch):
     root, = (span for span in exporter.get_finished_spans() if span.name == "quick_tracking.interpret")
     assert root.attributes["output.value"] == result["action"] == "stop"
     assert result["usage"]["model_calls"] == 1
+
+
+@pytest.mark.parametrize("switch", [False, True])
+def test_quick_change_type_is_a_guarded_edit_with_one_explicit_choice(client, monkeypatch, switch):
+    if switch:
+        execute(interpreted(monkeypatch, minutes=30, task_type="Meals"), "start", 1)
+    result = interpreted(monkeypatch, message='Track work block named "Lunch"')
+    before, _ = execute(result, "switch" if switch else "start", 2)
+    source = str(result["request_id"])
+    url = f"/assistant/quick-tracking/{source}/type"
+    meals = next(t.id for t in before.task_types if t.name == "Meals")
+    body = {"operation_id": str(uuid4()), "task_type_id": meals, "task_type_name": "Meals"}
+    assert client.post(url, json={**body, "task_type_name": "Stale"}).status_code == 409
+    assert client.post(url, json={**body, "name": "overwrite"}).status_code == 422
+    response = client.post(url, json=body)
+    assert response.status_code == 200, response.text
+    assert response.json()["receipt"]["record"]["task_type_id"] == result["task_type_id"]
+    assert response.json()["record"]["task_type_id"] == meals
+    assert client.post(url, json=body).status_code == 200
+    assert client.post(url, json={**body, "operation_id": str(uuid4())}).status_code == 409
+    assert client.post(url, json={**body, "task_type_name": "Work", "task_type_id": result["task_type_id"]}).status_code == 409
+    with Session(get_engine()) as db:
+        after = activity_service.read(db, "UTC")
+        assert after.cursor == before.cursor + 1
+        assert after.current.task_type_id == meals
+        assert after.current.id == before.current.id and after.current.name == before.current.name == "Lunch"
+        assert after.current.start_at == before.current.start_at and after.current.end_at is None
+        assert len(after.records) == len(before.records)
+        assert "type_choice" not in db.get(ActivityOperation, source).intent
+        assert db.get(ActivityOperation, body["operation_id"]).intent["type_choice"] == {
+            "kind": "correction", "source": source, "previous_id": result["task_type_id"], "chosen_id": meals}
+
+
+def test_quick_type_rejects_replaced_recording(client, monkeypatch):
+    first = interpreted(monkeypatch, minutes=20)
+    execute(first, "start", 1)
+    second = interpreted(monkeypatch, task_type="Meals")
+    final, _ = execute(second, "switch", 2)
+    response = client.post(f"/assistant/quick-tracking/{first['request_id']}/type", json={
+        "operation_id": str(uuid4()), "task_type_id": second["task_type_id"], "task_type_name": "Meals"})
+    assert response.status_code == 409
+    with Session(get_engine()) as db:
+        assert activity_service.read(db, "UTC").cursor == final.cursor
+
+
+def test_quick_type_change_preserves_link_and_rejects_undo_of_old_selection(client, monkeypatch):
+    with Session(get_engine()) as db:
+        task = Task(title="Write release notes")
+        db.add(task)
+        db.commit()
+        task_id = task.id
+    result = interpreted(monkeypatch, message='Working on "Write release notes" in a block named "Draft"')
+    before, command = execute(result, "start", 1)
+    choice = next(t for t in before.task_types if t.name == "Meals")
+    body = {"operation_id": str(uuid4()), "task_type_id": choice.id, "task_type_name": choice.name}
+    reply = client.post(f"/assistant/quick-tracking/{result['request_id']}/type", json=body)
+    assert reply.status_code == 200, reply.text
+    assert reply.json()["record"]["task_id"] == task_id
+    with pytest.raises(ValueError, match="Undo"):
+        undo(command, 2)
+
+
+def test_quick_type_cannot_restore_an_undone_recording(client, monkeypatch):
+    result = interpreted(monkeypatch)
+    before, command = execute(result, "start", 1)
+    undo(command, 2)
+    choice = next(t for t in before.task_types if t.name == "Meals")
+    response = client.post(f"/assistant/quick-tracking/{result['request_id']}/type", json={
+        "operation_id": str(uuid4()), "task_type_id": choice.id, "task_type_name": choice.name})
+    assert response.status_code == 409

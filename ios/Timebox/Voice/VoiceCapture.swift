@@ -29,6 +29,12 @@ final class VoiceCapture {
     private var refreshing = false
     private(set) var preview: QuickPreview?
     private(set) var steps = [String]()
+    struct TypeOffer {
+        let requestID: String
+        let selected: JSON
+        var label: String { selected["name"] == "unspecified" ? "Add type" : "Change type" }
+    }
+    private(set) var typeOffer: TypeOffer?
     private(set) var undoID: String?
     private(set) var habitUndoID: String?
     private(set) var status: String?
@@ -148,6 +154,7 @@ final class VoiceCapture {
         progress = nil
         preview = nil
         showingRetry = false
+        typeOffer = nil
         undoID = nil
         habitUndoID = nil
         steps = []
@@ -347,6 +354,7 @@ final class VoiceCapture {
         activeID = initial.id
         status = nil
         currentFailure = nil
+        typeOffer = nil
         undoID = nil
         habitUndoID = nil
         progress = retry ? "Checking the previous attempt…" : "Checking activity…"
@@ -529,6 +537,36 @@ final class VoiceCapture {
         status = local.report["reason"].string
         if local.report["status"] == "recorded" { steps.append("Synced activity") }
         if tracking.undoID == operation { undoID = operation }
+        if (kind == .start || kind == .switch), local.report["status"] == "recorded",
+           let selected = tracking.snapshot["task_types"].array.first(where: { $0["id"] == fields["task_type_id"] }) {
+            status = Self.typeStatus(selected)
+            typeOffer = TypeOffer(requestID: operation, selected: selected)
+        }
+    }
+
+    static func typeStatus(_ type: JSON) -> String {
+        let path = type["name"].string ?? "unspecified"
+        return "Tracking · " + (path == "unspecified" ? "No Task Type" : path)
+    }
+
+    func changeType(_ choice: JSON, offer: TypeOffer, operationID: UUID) async throws {
+        guard !busy, typeOffer?.requestID == offer.requestID,
+              !tracking.hasPendingChanges, !tracking.needsReview else {
+            throw TrackingError("Sync and check this activity in Day.")
+        }
+        let run = generation
+        let response = try await api(.post, "quick-tracking/\(offer.requestID)/type", body: [
+            "operation_id": .string(operationID.uuidString.lowercased()),
+            "task_type_id": choice["id"], "task_type_name": choice["name"]
+        ])
+        await tracking.refresh()
+        guard run == generation, typeOffer?.requestID == offer.requestID else { throw CancellationError() }
+        guard response["record"]["task_type_id"] == choice["id"], response["record"]["end_at"].isNull else {
+            throw TrackingError("This recording changed. Check the activity in Day.")
+        }
+        typeOffer = nil
+        undoID = nil
+        status = Self.typeStatus(choice)
     }
 
     func undo() async {
@@ -546,6 +584,7 @@ final class VoiceCapture {
             }
             return
         }
+        typeOffer = nil
         undoID = nil
         await tracking.undo()
         status = tracking.feedback ?? tracking.issue ?? "Check the updated activity in Day."

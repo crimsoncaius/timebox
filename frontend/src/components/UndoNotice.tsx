@@ -4,7 +4,9 @@ import { errorMessage } from '../lib/errors'
 import { TransientFeedback } from './TransientFeedback'
 import type { UndoOpportunity } from './useUndoNotice'
 
-export function UndoNotice({ notice, onDismiss, onFailure }: {
+export function UndoNotice({ notice, onDismiss, onFailure, paused, edit }: {
+  paused?: boolean
+  edit?: { label: string; open: () => void }
   notice: UndoOpportunity
   onDismiss: (id: number) => void
   onFailure: (message: string) => void
@@ -14,7 +16,7 @@ export function UndoNotice({ notice, onDismiss, onFailure }: {
   const [hovered, setHovered] = useState(false)
   const [focused, setFocused] = useState(false)
   const [visible, setVisible] = useState(document.visibilityState !== 'hidden')
-  const remaining = useRef(3_000)
+  const remaining = useRef(edit ? 8_000 : 3_000)
   const started = useRef<number | null>(null)
   const inFlight = useRef(false)
   const mounted = useRef(true)
@@ -28,7 +30,7 @@ export function UndoNotice({ notice, onDismiss, onFailure }: {
     return () => { mounted.current = false; document.removeEventListener('visibilitychange', changed) }
   }, [])
 
-  const counting = visible && !hovered && !focused && phase === 'ready'
+  const counting = !paused && visible && !hovered && !focused && phase === 'ready'
   useEffect(() => {
     if (!counting) return
     started.current = Date.now()
@@ -72,7 +74,9 @@ export function UndoNotice({ notice, onDismiss, onFailure }: {
   const disabled = phase === 'undoing' || phase === 'expiring'
   return <TransientFeedback floating error={phase === 'failed' || phase === 'unavailable'}
     title={phase === 'undoing' ? `${notice.progressLabel ?? `Undoing ${notice.title}`}…` : phase === 'failed' ? notice.failureLabel ?? `Could not undo ${notice.title}` : phase === 'unavailable' ? `Undo unavailable for ${notice.title}` : notice.label}
-    detail={failure || notice.detail} onDismiss={() => onDismiss(notice.id)} disabled={disabled}
+    detail={failure || (edit && phase === 'ready'
+      ? <button type="button" className="min-h-11 text-sm underline underline-offset-4" onClick={edit.open}>{edit.label}</button>
+      : notice.detail)} onDismiss={() => onDismiss(notice.id)} disabled={disabled}
     aria-label={phase === 'failed' || phase === 'unavailable' ? `${notice.ariaLabel} failed` : notice.ariaLabel}
     onMouseEnter={() => setHovered(true)} onMouseLeave={() => setHovered(false)}
     onFocusCapture={() => setFocused(true)}

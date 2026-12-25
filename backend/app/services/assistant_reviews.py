@@ -316,23 +316,47 @@ def acknowledge(items):
     return {"reviewed": len(items)}
 
 
-def correct(review_id, body):
+def _quick_type_edit(db, row, view, body):
+    # Only a freshly synced, untouched Quick start/switch can be edited from its result.
+    # Use the original receipt as the observed revision, never a new current activity.
+    record = view["record"]
+    if (row.receipt["action"] not in {"start", "switch"} or row.receipt["record_source"] != row.run_id
+            or view["outcome"] != "applied" or not record or record["end_at"] is not None
+            or record != row.receipt["record"] or record.get("planned_block_id") is not None):
+        raise HTTPException(409, "This recording changed. Check the activity in Day.")
+    choice = db.get(TaskType, body["task_type_id"])
+    if not choice or choice.is_merged or choice.name != body["task_type_name"]:
+        raise HTTPException(409, "Task Types changed. Refresh and try again.")
+    if choice.id == record["task_type_id"]:
+        raise HTTPException(422, "Choose a different Task Type.")
+    return {**body, "effective_at": record["start_at"], "name": record.get("name")}
+
+
+def correct(review_id, body, *, quick_id=None):
     with assistant_session(get_engine()) as db:
         state = activity_service._lock(db)
-        row = db.get(AssistantTrackingReview, review_id)
+        if quick_id:
+            row = db.scalar(select(AssistantTrackingReview).join(AssistantAttempt)
+                            .where(AssistantTrackingReview.run_id == quick_id, AssistantAttempt.tracking_mode == "quick"))
+        else:
+            row = db.get(AssistantTrackingReview, review_id)
         if not row:
             raise HTTPException(404, "Review not found")
+        expected = {"review_id": row.id, **{k: str(v) if isinstance(v, (dt.datetime, UUID)) else v for k, v in body.items()}}
+        device = "assistant-review:" + hashlib.sha256(json.dumps(expected, sort_keys=True).encode()).hexdigest()
         operation_id = str(body["operation_id"])
         previous = db.get(ActivityOperation, operation_id)
         if previous:
             # Retry identity is scoped to this receipt and exact edit, not merely a UUID.
-            expected = {"review_id": review_id, **{k: str(v) if isinstance(v, (dt.datetime, UUID)) else v for k, v in body.items()}}
-            if previous.envelope.get("device_id") != "assistant-review:" + hashlib.sha256(json.dumps(expected, sort_keys=True).encode()).hexdigest():
+            if previous.envelope.get("device_id") != device:
                 raise HTTPException(409, "Correction operation ID was already used.")
             return _view(db, state, row)
-        if _view(db, state, row)["revision"] != body["revision"]:
+        view = _view(db, state, row)
+        if quick_id:
+            body = _quick_type_edit(db, row, view, body)
+        elif view["revision"] != body["revision"]:
             raise HTTPException(409, "This activity changed. Refresh before correcting it.")
-        if "effective_at" in body and not _view(db, state, row)["correction_available"]:
+        if "effective_at" in body and not view["correction_available"]:
             raise HTTPException(409, "This tracking event no longer has one editable record. Open Day to inspect it.")
         target = _record(db, state, row)
         if target is None:
@@ -364,8 +388,6 @@ def correct(review_id, body):
         # Review does not restart a stopped activity or stop a running one through an edit.
         if (target.end_at is None) != (end is None):
             raise HTTPException(422, "Use tracking controls to stop or restart an activity.")
-        expected = {"review_id": review_id, **{k: str(v) if isinstance(v, (dt.datetime, UUID)) else v for k, v in body.items()}}
-        device = "assistant-review:" + hashlib.sha256(json.dumps(expected, sort_keys=True).encode()).hexdigest()
         now = dt.datetime.now(dt.UTC)
         command = ActivityCommand(operation_id=operation_id, device_id=device, sequence=1, action_at=now,
             calibration={"server_at": now, "offset_ms": 0}, base_cursor=state.cursor, kind="edit",

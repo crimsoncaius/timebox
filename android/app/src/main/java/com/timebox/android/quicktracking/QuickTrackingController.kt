@@ -8,6 +8,7 @@ import com.timebox.android.data.*
 import com.timebox.android.data.remote.ActivityKind
 import com.timebox.android.data.remote.ActivitySnapshotDto
 import com.timebox.android.data.remote.ApiFactory
+import com.timebox.android.data.remote.TaskTypeDto
 import com.timebox.android.ui.assistant.HttpAssistantTransport
 import com.timebox.android.ui.assistant.AssistantStep
 import kotlinx.coroutines.*
@@ -17,6 +18,15 @@ import kotlinx.serialization.json.*
 import java.time.Instant
 import java.util.UUID
 
+data class QuickTypeOffer(
+    val requestId: String, val selected: TaskTypeDto, val choices: List<TaskTypeDto>,
+    val operationId: String = UUID.randomUUID().toString(),
+) {
+    val action get() = if (selected.name == "unspecified") "Add type" else "Change type"
+}
+
+internal fun TaskTypeDto.quickLabel() = if (name == "unspecified") "No Task Type" else name
+
 data class QuickCaptureState(
     val text: String = "", val busy: Boolean = false, val message: String? = null, val saved: Boolean = false,
     val recorded: Boolean = false, val failureId: String? = null, val undoId: String? = null,
@@ -24,6 +34,8 @@ data class QuickCaptureState(
     val assistantRequest: VoiceAssistantRequest? = null,
     val canStop: Boolean = false,
     val steps: List<AssistantStep> = emptyList(),
+    val typeOffer: QuickTypeOffer? = null,
+    val typeError: String? = null,
 )
 
 data class VoiceAssistantRequest(
@@ -103,7 +115,7 @@ class QuickTrackingController(context: Context, private val repository: TimeboxR
                 if (mutableEndpoint.value.isNotEmpty() && mutableEndpoint.value != identity) {
                     stop()
                     cancelPreview()
-                    edit("")
+                    if (state.value.typeOffer != null) mutableState.value = QuickCaptureState() else edit("")
                 }
                 mutableEndpoint.value = identity
                 if (accountHistory == null && legacy.contains("text")) {
@@ -236,6 +248,37 @@ class QuickTrackingController(context: Context, private val repository: TimeboxR
                 null -> noAction(record.id, result)
                 "habit_tick" -> recordHabit(record.id, result)
                 else -> apply(record.id, result, fingerprint)
+            }
+        }
+    }
+
+    fun changeType(offer: QuickTypeOffer, choice: TaskTypeDto) {
+        val saved = state.value
+        if (saved.busy || saved.typeOffer != offer || choice.id == offer.selected.id || choice !in offer.choices) return
+        val origin = endpoint.value
+        mutableState.value = saved.copy(busy = true, typeError = null)
+        scope.launch {
+            try {
+                val settings = repository.settings.first()
+                check(settings.assistantIdentity() == origin && !activity.state.value.pending &&
+                    activity.canUndoQuick(offer.requestId)) { "This recording changed. Check the activity in Day." }
+                val reply = transport(settings).reviewRequest("quick-tracking/${offer.requestId}/type", buildJsonObject {
+                    put("operation_id", offer.operationId)
+                    put("task_type_id", choice.id)
+                    put("task_type_name", choice.name)
+                })
+                activity.refresh()
+                val record = reply["record"]?.jsonObject
+                check(record?.get("task_type_id")?.jsonPrimitive?.intOrNull == choice.id && record?.get("end_at") == JsonNull) {
+                    "This recording changed. Check the activity in Day."
+                }
+                if (state.value.typeOffer == offer && endpoint.value == origin)
+                    mutableState.value = saved.copy(message = "Tracking · ${choice.quickLabel()}", typeOffer = null, undoId = null)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                if (state.value.typeOffer == offer && endpoint.value == origin)
+                    mutableState.value = state.value.copy(busy = false, typeError = error.message ?: "Check the activity in Day.")
             }
         }
     }
@@ -373,13 +416,24 @@ class QuickTrackingController(context: Context, private val repository: TimeboxR
         )
         mutableState.value = state.value.copy(canStop = false, steps = steps)
         update(id) { it.copy(stage = "recording", status = "uncertain", reason = "Checking whether this was recorded", retryable = false) }
+        val before = activity.state.value.snapshot
+        val transition = before != null && !activity.hasQuickOperation(result.requestId) &&
+            quickTrackingKind(result, before, activity.now()) in setOf(ActivityKind.Start, ActivityKind.Switch)
         val message = activity.applyQuick(result, fingerprint)
         val recorded = activity.hasQuickOperation(result.requestId)
         val pending = recorded && activity.state.value.quickReviews.any { it.interpretation.requestId == result.requestId }
         update(id) { it.copy(status = if (pending) "uncertain" else if (recorded) "recorded" else "information",
             reason = if (pending) "Saved on this device. Waiting to check recording." else message, stage = if (pending) "sync" else it.stage, retryable = false) }
         val undoId = result.requestId.takeIf(activity::canUndoQuick)
-        mutableState.value = QuickCaptureState(entry(id).command.orEmpty(), message = message, saved = true, recorded = recorded, undoId = undoId,
+        val snapshot = activity.state.value.snapshot
+        val selected = snapshot?.taskTypes?.find { it.id == result.taskTypeId }
+        val offer = if (transition && !pending && undoId != null && selected != null && snapshot != null)
+            QuickTypeOffer(result.requestId, selected, snapshot.taskTypes) else null
+        val label = if (transition && recorded && selected != null) {
+            "Tracking · ${selected.quickLabel()}" + (if (pending) " · Pending sync" else "")
+        } else message
+        mutableState.value = QuickCaptureState(entry(id).command.orEmpty(), message = label, saved = true, recorded = recorded,
+            undoId = undoId, typeOffer = offer,
             steps = if (recorded) steps.dropLast(1) + AssistantStep("record", "Recorded on this device", true) else emptyList())
         if (undoId != null) scope.launch { delay(undoTimeoutMillis); clearUndo(undoId) }
         mutablePreview.value = null

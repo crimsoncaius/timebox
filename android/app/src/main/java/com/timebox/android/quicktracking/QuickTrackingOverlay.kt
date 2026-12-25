@@ -4,6 +4,9 @@ import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import com.timebox.android.data.remote.TaskTypeDto
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -29,6 +32,8 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import com.timebox.android.ui.theme.TimeboxShapes
 import com.timebox.android.ui.assistant.AssistantSteps
 import com.timebox.android.ui.theme.TimeboxTheme
 import kotlin.math.PI
@@ -71,6 +76,7 @@ internal fun QuickTrackingOverlay(
     onSpeak: () -> Unit = {},
     onSubmitText: (String) -> Unit = {},
     onUndo: () -> Unit = {},
+    onChangeType: () -> Unit = {},
     onAssistant: () -> Unit = {},
     onStop: () -> Unit = {},
     onReview: (() -> Unit)? = null,
@@ -162,6 +168,7 @@ internal fun QuickTrackingOverlay(
                             }
                             capture.busy -> if (capture.canStop) FilledTonalButton(onClick = onStop) { Text("Stop") }
                             capture.saved -> {
+                                capture.typeOffer?.let { TextButton(onClick = onChangeType) { Text(it.action) } }
                                 if (capture.undoId != null) TextButton(onClick = onUndo) { Text("Undo") }
                                 Spacer(Modifier.weight(1f))
                                 Button(onClick = onClose) { Text("Done") }
@@ -191,6 +198,36 @@ internal fun QuickTrackingOverlay(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun QuickTypePicker(
+    offer: QuickTypeOffer, busy: Boolean, error: String?, close: () -> Unit, choose: (TaskTypeDto) -> Unit,
+) {
+    var search by remember { mutableStateOf("") }
+    val matches = offer.choices.filter { it.quickLabel().contains(search.trim(), ignoreCase = true) }
+    Dialog(onDismissRequest = { if (!busy) close() }) {
+        Surface(shape = TimeboxShapes.group, color = TimeboxTheme.colors.raised, contentColor = TimeboxTheme.colors.on) {
+            Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(offer.action, style = TimeboxTheme.type.sectionTitle)
+                OutlinedTextField(search, { search = it }, enabled = !busy, singleLine = true,
+                    modifier = Modifier.fillMaxWidth(), label = { Text("Search Task Types") })
+                if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (error != null) Text(error, color = TimeboxTheme.colors.error)
+                if (matches.isEmpty()) Text("No matching Task Types")
+                LazyColumn(Modifier.weight(1f, fill = false).heightIn(max = 340.dp)) {
+                    items(matches, key = { it.id }) { item ->
+                        TextButton(onClick = { choose(item) }, enabled = !busy && item.id != offer.selected.id,
+                            modifier = Modifier.fillMaxWidth()) {
+                            Text(item.quickLabel(), Modifier.weight(1f))
+                            if (item.id == offer.selected.id) Text("Selected")
+                        }
+                    }
+                }
+                TextButton(onClick = close, enabled = !busy) { Text("Cancel") }
             }
         }
     }

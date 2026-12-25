@@ -143,6 +143,29 @@ def boundary_intent(db, state, body, operations, known, at, timezone):
     return {"ranges": ranges, "undo_guard": dict(start=start, end=end, digest=scope_digest(known, start, end))}
 
 
+def _explicit_type_choice(db, body, target, data):
+    """Reference the planner's receipt or named operation without copying private text."""
+    from app.models.task_type import TaskType
+    from app.services.task_type_inference import agent
+    from app.services.task_type_service import UNSPECIFIED_TASK_TYPE
+
+    if (body.quick_tracking_id or body.assistant_proposal_id or body.device_id == ASSISTANT_ONLINE_DEVICE
+            or agent(db) or db.info.get("tracking_capture") or not (body.task_type_id or body.task_type_path)):
+        return None
+    chosen = data["task_type_id"]
+    previous = None
+    if body.kind == "edit":
+        previous = target["data"]["task_type_id"]
+        if previous == chosen or data.get("task_id") != target["data"].get("task_id"):
+            return None
+    elif not body.name or not body.name.strip() or data.get("task_id") or data.get("planned_block_id"):
+        return None
+    if db.get(TaskType, chosen).name == UNSPECIFIED_TASK_TYPE:
+        return None
+    return {"kind": "correction" if previous is not None else "selection", "source": data["source"],
+            "previous_id": previous, "chosen_id": chosen}
+
+
 def prepare(db, state, body, operations, timezone="UTC"):
     if body.base_cursor > state.cursor:
         raise ValueError("Observed revision is ahead of the server")
@@ -301,6 +324,10 @@ def prepare(db, state, body, operations, timezone="UTC"):
         ranges.append({"start": target["start"], "end": target["end"], "data": None})
     ranges.append({"start": stamp(start), "end": None if end == INF else stamp(end), "data": data})
     intent = {"ranges": ranges}
+    if data:
+        choice = _explicit_type_choice(db, body, target, data)
+        if choice:
+            intent["type_choice"] = choice
     if body.quick_tracking_id and body.kind == "edit":
         # A running correction moves the whole observed block. Reuse its ID
         # only while replay still sees the same block and preceding gap.

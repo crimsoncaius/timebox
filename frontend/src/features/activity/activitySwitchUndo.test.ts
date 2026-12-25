@@ -186,3 +186,42 @@ it.each([
   expect(offers).toEqual([])
   expect(repository.state.snapshot?.records).toEqual(initial.records)
 })
+
+it.each(['Work', 'unspecified'])('offers a type-only correction for synced Quick starts (%s)', async name => {
+  const repository = new ActivityRepository(localStorage, work => work())
+  const selected = { ...type, name }
+  const meals = { ...type, id: 3, name: 'Meals' }
+  const offers: ActivitySwitchUndo[] = []
+  repository.subscribeSwitch(value => offers.push(value))
+  let snapshot: ActivitySnapshot = { ...initial, records: [], current: null, task_types: [selected, meals] }
+  const writes: string[] = []
+  const operation = crypto.randomUUID()
+  vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
+    if (path.endsWith('/activity')) return Response.json(snapshot)
+    const body = JSON.parse(String(init?.body))
+    if (path.endsWith('/quick-tracking')) return Response.json({ request_id: body.request_id,
+      action: 'track', task_type_id: 1, block_name: 'Lunch', task_id: null, received_at: body.reference_at,
+      effective_at: body.reference_at, timezone: 'UTC' })
+    writes.push(path)
+    if (path.endsWith('/activity/commands')) {
+      const current = { ...b, name: 'Lunch', note: null, task_type: selected, start_at: body.effective.at }
+      snapshot = { ...snapshot, cursor: 2, current, records: [current], provenance: { 2: body.operation_id },
+        acknowledgement: { operation_id: body.operation_id, outcome: 'applied' } }
+      return Response.json(snapshot)
+    }
+    expect(path).toContain('/quick-tracking/' + offers[0].operationId + '/type')
+    expect(body).toEqual({ operation_id: operation, task_type_id: 3, task_type_name: 'Meals' })
+    const record = { ...snapshot.current!, task_type_id: 3, task_type: meals }
+    snapshot = { ...snapshot, cursor: 3, records: [record], current: record }
+    return Response.json({ record })
+  }))
+  await repository.refresh()
+  expect(await repository.quickTrack('Lunch')).toBeNull()
+  expect(offers[0].quickLabel).toBe(name === 'Work' ? 'Tracking · Work' : 'Tracking · No Task Type')
+  expect(offers[0].quickType).toEqual(selected)
+  const start = snapshot.current?.start_at
+  await repository.changeQuickType(offers[0].operationId, operation, meals)
+  expect(repository.state.snapshot?.current).toMatchObject({ name: 'Lunch', task_type_id: 3, start_at: start })
+  await expect(repository.undoSwitch(offers[0].operationId)).rejects.toThrow('Undo is no longer available')
+  expect(writes).toHaveLength(2)
+})

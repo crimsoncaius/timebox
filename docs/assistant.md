@@ -19,7 +19,7 @@ The account build can run Assistant and Quick Tracking with the phone’s own Ch
 2. Choose a model on this phone. Sign-in and the model choice are separate for each Timebox account and installation. Encrypted credentials live in the app's no-backup storage protected by Android Keystore. Signing out of Timebox closes access to that account's local storage. To remove the connection use **Disconnect and use Timebox AI** before signing out. Review the grant in ChatGPT if revocation fails.
 3. Ask Assistant to read a saved Task. Check a typed Quick Tracking entry, then confirm it and verify the activity appears once. A plan error interrupts the request. Disconnecting explicitly restores the server’s ordinary AI provider for future requests.
 
-Timebox still processes and saves conversations, planner data and change history. Each user request opens one authenticated socket. The server prepares prompts, permissions and tools, and Android sends the necessary context directly to OpenAI using the selected model. Only text and tool calls return over the socket. The server checks tool arguments and owns planner reads, confirmations, writes and undo. When the server has `SUBQ_API_KEY`, Ambient and Quick Tracking routing still use SubQ. Routing sends the request and relevant screen context to SubQ and is billed to the server key. Chat and summaries use the phone plan. The configured presentation policy and transient retry limits still apply. Plan errors never switch the turn to a server chat key. The Android connection does not pay for transcription or unrelated server features.
+Timebox still processes and saves conversations, planner data and change history. Each user request opens one authenticated socket. The server prepares prompts, permissions and tools, and Android sends the necessary context directly to OpenAI using the selected model. Only text and tool calls return over the socket. The server checks tool arguments and owns planner reads, confirmations, writes and undo. When the server has `SUBQ_API_KEY`, Ambient routing and Quick Tracking still use SubQ. The server key pays for these calls. Quick Tracking can send the message, running Task Type and saved Task Type choices to SubQ and resolve a simple timer command without using the phone plan. Chat and summaries use the phone plan. The configured presentation policy and transient retry limits still apply. Plan errors never switch the turn to a server chat key. The Android connection does not pay for transcription or unrelated server features.
 
 Use the [local ChatGPT plan protocol](https://developers.openai.com/siwc/token-sharing-open-source) for personal use. Confirm eligibility with OpenAI before distributing a paid or hosted integration.
 
@@ -36,13 +36,13 @@ The connection is shared by local Timebox sessions under the same OS user. The f
 
 The separate Android single-user build shares the computer’s connection. In the emulator use the host alias `http://10.0.2.2:8001/` (adjust the port to match your API). For a USB-connected Android device with debugging enabled, forward the port with `adb -s SERIAL reverse tcp:8001 tcp:8001` and use `http://127.0.0.1:8001/` in Settings → Advanced. Keep the computer running. Only use a trusted device. Sign in and disconnect on the computer. In Android Settings → ChatGPT plan, select the model for both clients. Android never receives the ChatGPT credentials.
 
-[Quick Tracking](quick-tracking.md) uses the selected model for typed or already transcribed commands. Voice transcription and automatic classification do not use the subscription. See [OpenAI's local integration guide](https://developers.openai.com/siwc/token-sharing-open-source).
+[Quick Tracking](quick-tracking.md) uses the selected model when a typed or transcribed command needs the full interpreter. Voice transcription and automatic classification do not use the subscription. See [OpenAI's local integration guide](https://developers.openai.com/siwc/token-sharing-open-source).
 
 ## API key providers
 
 All provider choice and calls live in [`backend/app/ai`](../backend/app/ai/). See [ADR 0038](adr/0038-ai-provider-boundary.md) before adding a model call.
 
-With `OPENAI_API_KEY`, Assistant and Quick Tracking use direct OpenAI chat
+With `OPENAI_API_KEY`, Assistant and the Quick Tracking fallback use direct OpenAI chat
 completions. `OPENAI_ASSISTANT_MODEL` defaults to `gpt-6.1-terra`. Quick Tracking
 uses structured choices. With only `OPENROUTER_API_KEY`, LangChain's OpenRouter adapter uses `ASSISTANT_CHAT_MODEL` (default
 `z-ai/glm-5.3-flash`), then the comma-separated `ASSISTANT_CHAT_FALLBACK_MODELS`
@@ -351,11 +351,12 @@ single effective time can reach back to Today. The success feedback offers
 Undo while the affected activity revision still matches. See
 [ADR 0030](adr/0030-quick-tracking-uses-the-journal-for-history-and-undo.md).
 
-Quick Tracking uses the same chat provider and retry policy as Assistant.
-The Tracking Agent returns one structured decision for the activity and timing.
-The API checks for direct navigation, then considers a phone's Quick owner
-prediction when available. It never runs the Q1 model itself. If the request needs SubQ, the Tracking Agent can run alongside
-that call. A redirect discards the tracking result. Web keeps the command bar open for clarifications and
+The API checks direct navigation and eligible phone predictions first.
+For a simple live start, switch or stop, one SubQ call can choose the action
+and Task Type without invoking the Tracking Agent. If more interpretation
+is needed, the agent uses Assistant's chat provider and retry policy. It can
+run alongside cloud routing and returns a structured activity and timing
+decision. A redirect discards the tracking result. Web keeps the command bar open for clarifications and
 directs broader requests to Assistant without recording an activity. See
 [Quick Tracking](quick-tracking.md) for the journal and recovery checks.
 
