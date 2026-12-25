@@ -5,6 +5,26 @@ import TimeboxCore
 
 @MainActor
 struct PlannerPagesTests {
+    @Test func battleViewCountsFilterCategoriesAndPreservesManualPositions() {
+        var filter = TaskFilter(urgency: ["high", "medium"], paths: ["work"])
+        #expect(filter.activeCount == 2)
+        filter.importance.insert("low")
+        #expect(filter.activeCount == 3)
+        #expect(TaskFilter().activeCount == 0)
+        let rows: [JSON] = [
+            ["id": 1, "position": 0, "urgency": "low", "importance": "high", "deadline_date": "2026-09-01"],
+            ["id": 2, "position": 1, "urgency": "high", "deadline_at": "2026-09-01T15:00:00Z"],
+            ["id": 3, "position": 2, "urgency": "high", "importance": "medium", "deadline_at": "2026-09-01T16:30:00Z"],
+            ["id": 4, "position": 3]
+        ]
+        let clock = ReportingClock(timeZone: TimeZone(identifier: "Asia/Singapore")!)
+        #expect(BattleSort.deadline.ordered(rows, clock: clock).map(\.id) == [2, 1, 3, 4])
+        #expect(BattleSort.urgency.ordered(rows, clock: clock).map(\.id) == [2, 3, 1, 4])
+        let sorted = BattleSort.importance.ordered(rows, clock: clock)
+        #expect(sorted.map(\.id) == [1, 3, 2, 4])
+        #expect(BattleSort.manual.ordered(sorted, clock: clock) == rows)
+    }
+
     @Test func typeFilterCountsIncludeChildrenWithoutMatchingSiblingNames() {
         let tasks: [JSON] = [
             ["task_type": ["name": "work"]],

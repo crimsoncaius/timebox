@@ -350,7 +350,7 @@ private fun NavGraphBuilder.battlePlanRoute(dependencies: TimeboxNavigationDepen
                         toggleImportance = battlePlanViewModel::toggleImportance,
                         toggleTaskType = battlePlanViewModel::toggleTaskType,
                         clearFilters = battlePlanViewModel::clearFilters,
-                        setHideCompleted = battlePlanViewModel::setHideCompleted,
+                        setDisplay = battlePlanViewModel::setDisplay,
                     ),
                     taskActions = BattlePlanTaskActions(
                         open = { taskId ->
