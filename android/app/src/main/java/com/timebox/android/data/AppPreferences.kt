@@ -69,8 +69,13 @@ enum class BattlePlanSort(val wire: String) {
     }
 }
 
-data class DayViewPreferences(val calendar: Boolean = true, val tracking: Boolean = true, val untrackedGaps: Boolean = true)
-enum class DayViewSection { Calendar, Tracking, UntrackedGaps }
+data class DayViewPreferences(
+    val calendar: Boolean = true,
+    val tracking: Boolean = true,
+    val untrackedGaps: Boolean = true,
+    val appActivity: Boolean = false,
+)
+enum class DayViewSection { Calendar, Tracking, UntrackedGaps, AppActivity }
 
 class AppPreferences internal constructor(
     private val deviceStore: DataStore<Preferences>,
@@ -96,6 +101,7 @@ class AppPreferences internal constructor(
             calendar = prefs[dayVisibilityKey(DayViewSection.Calendar)] ?: true,
             tracking = prefs[dayVisibilityKey(DayViewSection.Tracking)] ?: true,
             untrackedGaps = prefs[dayVisibilityKey(DayViewSection.UntrackedGaps)] ?: true,
+            appActivity = prefs[dayVisibilityKey(DayViewSection.AppActivity)] ?: false,
         )
     }
 

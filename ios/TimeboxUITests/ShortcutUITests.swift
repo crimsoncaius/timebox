@@ -66,6 +66,31 @@ final class ShortcutUITests: XCTestCase {
     }
 
     @MainActor
+    func testAppActivityOpensDirectlyAndCanBePinned() {
+        let app = launch()
+        tap(app.buttons["shortcut.more"])
+        tap(app.buttons["more.appActivity"])
+        XCTAssertTrue(app.buttons["appActivity.request"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "See time spent in other apps")).firstMatch.exists)
+        tap(app.buttons["appActivity.settings"])
+        let exclusions = app.buttons["appActivity.exclusions"]
+        XCTAssertTrue(exclusions.waitForExistence(timeout: 5))
+        XCTAssertTrue(exclusions.label.contains("None"))
+        tap(exclusions)
+        XCTAssertTrue(app.navigationBars["Excluded apps"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Screen Time access required"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Save"].isEnabled)
+        tap(app.buttons["Cancel"])
+        tap(app.buttons["Customize shortcuts"])
+        tap(app.descendants(matching: .any)["shortcut.options.appActivity"].firstMatch)
+        tap(app.buttons["Pin"])
+        tap(app.buttons["Save"])
+        tap(app.buttons["shortcut.day"])
+        tap(app.buttons["shortcut.appActivity"])
+        XCTAssertTrue(app.buttons["appActivity.request"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
     func testThemeAndSettingsDestinationSurviveRelaunch() {
         let app = launch()
         tap(app.buttons["shortcut.more"])

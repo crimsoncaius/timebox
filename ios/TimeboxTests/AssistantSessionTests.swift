@@ -284,6 +284,14 @@ struct AssistantSessionTests {
         }
     }
 
+    @Test func appActivityDoesNotForwardReportContext() async throws {
+        try await run { session in
+            session.updateScreen(.day, date: .now, extras: ["selected": ["previous"]])
+            session.updateScreen(.appActivity, date: .now, extras: ["rows": [["label": "Private app"]]])
+            #expect(session.context == ["page": "assistant"])
+        }
+    }
+
     private func waitForSend(_ session: AssistantSession) async throws {
         let deadline = ContinuousClock.now.advanced(by: .seconds(8))
         while session.sending && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }

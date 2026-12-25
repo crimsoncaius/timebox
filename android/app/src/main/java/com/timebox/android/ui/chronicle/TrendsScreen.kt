@@ -58,7 +58,7 @@ internal fun trendDuration(seconds: Double): String {
 }
 
 @Composable
-fun TrendsScreen(state: ChronicleUiState, viewModel: ChronicleViewModel, onOpenDay: () -> Unit, onOpenCalendar: () -> Unit) {
+fun TrendsScreen(state: ChronicleUiState, viewModel: ChronicleViewModel, onOpenDay: () -> Unit, onOpenCalendar: () -> Unit, onOpenAppActivity: () -> Unit) {
     val colors = TimeboxTheme.colors
     val report = state.trends
     var choosingDays by rememberSaveable { mutableStateOf(false) }
@@ -113,6 +113,7 @@ fun TrendsScreen(state: ChronicleUiState, viewModel: ChronicleViewModel, onOpenD
                 }
             }
         }
+        TextButton(onClick = onOpenAppActivity) { Text("App Activity") }
         if (choosingDays && state.period == "custom") {
             CustomRangeSheet(
                 start = customStart,

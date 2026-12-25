@@ -58,7 +58,7 @@ internal fun AssistantDraft(
     val view = layout.viewport.copy(bottom = minOf(layout.viewport.bottom, layout.draftTop))
     if (view.isEmpty || layout.timeline.isEmpty) return
     val bounds = ArrivalTarget(0, Lane.Planned, draft.date, draft.start, draft.end, draft.name)
-        .bounds(layout.timeline, density)
+        .bounds(layout.timeline, density, layout.hasAppLane)
     if (saving) {
         if (draft.date == date && bounds.overlaps(view)) {
             DraftBlock(bounds.intersect(view), bounds, draft, layout.timeline.height, false, onChange, saving = true)

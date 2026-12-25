@@ -31,7 +31,9 @@
 			fileRef = 1BFEBB47D0DF69A7F1DAFA67 /* ../android/app/src/main/res/raw/manrope_ofl.txt */;
 		};
 		CAA000000000000000000001 /* Embed TimeboxControls */ = {isa = PBXBuildFile; fileRef = CAA000000000000000000003; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		CAB000000000000000000001 /* Embed ActivityReport */ = {isa = PBXBuildFile; fileRef = CAB000000000000000000003; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		CAA000000000000000000002 /* QuickTrackingIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = CAA000000000000000000004; };
+		CAB000000000000000000002 /* UsageSummary.swift in Sources */ = {isa = PBXBuildFile; fileRef = CAB000000000000000000004; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -50,6 +52,7 @@
 			remoteInfo = Timebox;
 		};
 		CAA000000000000000000007 /* Proxy */ = {isa = PBXContainerItemProxy; containerPortal = A2C37EF125A7E9061C28E18E; proxyType = 1; remoteGlobalIDString = CAA000000000000000000008; remoteInfo = TimeboxControls; };
+		CAB000000000000000000007 /* Proxy */ = {isa = PBXContainerItemProxy; containerPortal = A2C37EF125A7E9061C28E18E; proxyType = 1; remoteGlobalIDString = CAB000000000000000000008; remoteInfo = ActivityReport; };
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -60,6 +63,15 @@
 			dstSubfolderSpec = 13;
 			files = (CAA000000000000000000001, );
 			name = "Embed App Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		CAB000000000000000000014 /* Embed Activity Report */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "$(BUNDLE_EXTENSIONS_FOLDER_PATH)";
+			dstSubfolderSpec = 1;
+			files = (CAB000000000000000000001, );
+			name = "Embed Activity Report";
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXCopyFilesBuildPhase section */
@@ -147,7 +159,9 @@
 			sourceTree = BUILT_PRODUCTS_DIR;
 		};
 		CAA000000000000000000003 /* TimeboxControls.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = TimeboxControls.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		CAB000000000000000000003 /* ActivityReport.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = ActivityReport.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		CAA000000000000000000004 /* QuickTrackingIntent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Timebox/Voice/QuickTrackingIntent.swift; sourceTree = SOURCE_ROOT; };
+		CAB000000000000000000004 /* UsageSummary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Timebox/Insights/UsageSummary.swift; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -167,6 +181,7 @@
 			sourceTree = "<group>";
 		};
 		CAA000000000000000000005 /* TimeboxControls */ = {isa = PBXFileSystemSynchronizedRootGroup; path = TimeboxControls; sourceTree = "<group>"; };
+		CAB000000000000000000005 /* ActivityReport */ = {isa = PBXFileSystemSynchronizedRootGroup; path = ActivityReport; sourceTree = "<group>"; };
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -212,6 +227,7 @@
 			children = (
 				4868435A8ED89C96AC6CBDF9 /* Timebox.app */,
 				CAA000000000000000000003 /* TimeboxControls.appex */,
+				CAB000000000000000000003 /* ActivityReport.appex */,
 				6F3A5C16A690E7943066922F /* TimeboxTests.xctest */,
 				464BF1094EB4FD2ACFD78198 /* TimeboxUITests.xctest */,
 			);
@@ -238,6 +254,7 @@
 				A0430000000000000000B001 /* QuickOwner */,
 				A0430000000000000000B000 /* onnxruntime.xcframework */,
 				CAA000000000000000000005 /* TimeboxControls */,
+				CAB000000000000000000005 /* ActivityReport */,
 				07B5FF71B54EBFFB590092BF /* TimeboxTests */,
 				3463CDDBC70D6864A889B643 /* TimeboxUITests */,
 				754164850F38C1ECDAF6B8ED /* Configuration */,
@@ -258,11 +275,13 @@
 				DEEE4308A325BB79721FDD11 /* Frameworks */,
 				29EB515662768DA96E192590 /* Resources */,
 				CAA000000000000000000014 /* Embed App Extensions */,
+				CAB000000000000000000014 /* Embed Activity Report */,
 			);
 			buildRules = (
 			);
 			dependencies = (
 				CAA000000000000000000009 /* TimeboxControls */,
+				CAB000000000000000000009 /* ActivityReport */,
 			);
 			fileSystemSynchronizedGroups = (
 				D0410A8A76C1302444A22C5B /* Timebox */,
@@ -333,6 +352,18 @@
 			productReference = CAA000000000000000000003;
 			productType = "com.apple.product-type.app-extension";
 		};
+		CAB000000000000000000008 /* ActivityReport */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = CAB000000000000000000010;
+			buildPhases = (CAB000000000000000000006, );
+			buildRules = ();
+			dependencies = ();
+			fileSystemSynchronizedGroups = (CAB000000000000000000005, );
+			name = ActivityReport;
+			productName = ActivityReport;
+			productReference = CAB000000000000000000003;
+			productType = "com.apple.product-type.extensionkit-extension";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -368,6 +399,7 @@
 			targets = (
 				8E349E86354E555606F681B5 /* Timebox */,
 				CAA000000000000000000008 /* TimeboxControls */,
+				CAB000000000000000000008 /* ActivityReport */,
 				1C55ED3A1AE81972C3A8358C /* TimeboxTests */,
 				639DDD5EEDFDAC2D7C1397BC /* TimeboxUITests */,
 			);
@@ -428,6 +460,7 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		CAA000000000000000000006 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (CAA000000000000000000002, ); runOnlyForDeploymentPostprocessing = 0; };
+		CAB000000000000000000006 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (CAB000000000000000000002, ); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -442,6 +475,7 @@
 			targetProxy = 1AF84A4D4604BB0673F88219 /* Proxy */;
 		};
 		CAA000000000000000000009 /* TimeboxControls */ = {isa = PBXTargetDependency; target = CAA000000000000000000008; targetProxy = CAA000000000000000000007; };
+		CAB000000000000000000009 /* ActivityReport */ = {isa = PBXTargetDependency; target = CAB000000000000000000008; targetProxy = CAB000000000000000000007; };
 /* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
@@ -455,6 +489,7 @@
 				CURRENT_PROJECT_VERSION = 1;
 				MARKETING_VERSION = 0.1.0;
 				INFOPLIST_FILE = "Config/Info.plist";
+				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = Config/SimulatorActivityGroup.entitlements;
 				SWIFT_OBJC_BRIDGING_HEADER = "Timebox/Voice/QuickOwnerBridge.h";
 				CLANG_CXX_LANGUAGE_STANDARD = "c++17";
 				OTHER_LDFLAGS = "$(inherited) -lc++ -framework CoreML -framework Accelerate";
@@ -474,6 +509,7 @@
 				CURRENT_PROJECT_VERSION = 1;
 				MARKETING_VERSION = 0.1.0;
 				INFOPLIST_FILE = "Config/Info.plist";
+				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = Config/SimulatorActivityGroup.entitlements;
 				SWIFT_OBJC_BRIDGING_HEADER = "Timebox/Voice/QuickOwnerBridge.h";
 				CLANG_CXX_LANGUAGE_STANDARD = "c++17";
 				OTHER_LDFLAGS = "$(inherited) -lc++ -framework CoreML -framework Accelerate";
@@ -493,6 +529,7 @@
 				CURRENT_PROJECT_VERSION = 1;
 				MARKETING_VERSION = 0.1.0;
 				INFOPLIST_FILE = "Config/Info.plist";
+				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = Config/SimulatorActivityGroup.entitlements;
 				SWIFT_OBJC_BRIDGING_HEADER = "Timebox/Voice/QuickOwnerBridge.h";
 				CLANG_CXX_LANGUAGE_STANDARD = "c++17";
 				OTHER_LDFLAGS = "$(inherited) -lc++ -framework CoreML -framework Accelerate";
@@ -569,6 +606,7 @@
 		6FA4785D730D27E873B7FD7B /* Dev */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				TIMEBOX_ACTIVITY_GROUP = group.com.timebox.ios.dev.activity;
 				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
 				CLANG_ENABLE_MODULES = YES;
 				CLANG_ENABLE_OBJC_ARC = YES;
@@ -591,6 +629,7 @@
 		142533BF7B2FEA6F58B49A1E /* Review */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				TIMEBOX_ACTIVITY_GROUP = group.com.timebox.ios.review.activity;
 				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
 				CLANG_ENABLE_MODULES = YES;
 				CLANG_ENABLE_OBJC_ARC = YES;
@@ -613,6 +652,7 @@
 		88B514C231D9D6A92E61E6E4 /* Beta */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				TIMEBOX_ACTIVITY_GROUP = group.com.timebox.ios.activity;
 				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
 				CLANG_ENABLE_MODULES = YES;
 				CLANG_ENABLE_OBJC_ARC = YES;
@@ -646,6 +686,23 @@
 			};
 			name = Dev;
 		};
+		CAB000000000000000000011 /* Dev */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Config/ActivityReport.plist;
+				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = Config/SimulatorActivityGroup.entitlements;
+				"CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]" = Config/ActivityReport.entitlements;
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.timebox.ios.dev.activity;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+			};
+			name = Dev;
+		};
 		CAA000000000000000000012 /* Review */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -661,6 +718,23 @@
 			};
 			name = Review;
 		};
+		CAB000000000000000000012 /* Review */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Config/ActivityReport.plist;
+				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = Config/SimulatorActivityGroup.entitlements;
+				"CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]" = Config/ActivityReport.entitlements;
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.timebox.ios.review.activity;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+			};
+			name = Review;
+		};
 		CAA000000000000000000013 /* Beta */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -671,6 +745,23 @@
 				INFOPLIST_FILE = Config/Controls.plist;
 				MARKETING_VERSION = 0.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.timebox.ios.controls;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+			};
+			name = Beta;
+		};
+		CAB000000000000000000013 /* Beta */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Config/ActivityReport.plist;
+				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = Config/SimulatorActivityGroup.entitlements;
+				"CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]" = Config/ActivityReport.entitlements;
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.timebox.ios.activity;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
 			};
@@ -722,6 +813,12 @@
 		CAA000000000000000000010 /* Controls configurations */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (CAA000000000000000000011, CAA000000000000000000012, CAA000000000000000000013, );
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Beta;
+		};
+		CAB000000000000000000010 /* Report configurations */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (CAB000000000000000000011, CAB000000000000000000012, CAB000000000000000000013, );
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Beta;
 		};

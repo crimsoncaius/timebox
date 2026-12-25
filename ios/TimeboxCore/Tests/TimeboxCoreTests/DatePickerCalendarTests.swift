@@ -3,6 +3,14 @@ import Testing
 @testable import TimeboxCore
 
 struct DatePickerCalendarTests {
+    @Test func recentPicksStayOnCivilDaysAcrossNewYear() {
+        let picks = DatePickerCalendar.recentPicks(today: CalendarDay(year: 2027, month: 1, day: 2))
+        #expect(picks.map(\.day) == [CalendarDay(year: 2027, month: 1, day: 2),
+                                    CalendarDay(year: 2027, month: 1, day: 1),
+                                    CalendarDay(year: 2026, month: 12, day: 31)])
+        #expect(picks.last?.label == Calendar.current.weekdaySymbols[4])
+    }
+
     @Test func weeksStartOnMondayWhateverTheMonth() {
         let weeks = DatePickerCalendar.weeks(CalendarMonth(year: 2026, month: 12))
         // 1 December 2026 is a Tuesday, so Monday's cell is empty and Sunday the 20th closes week three.

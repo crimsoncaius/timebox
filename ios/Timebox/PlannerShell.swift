@@ -6,6 +6,7 @@ struct PlannerShell: View {
     @AppStorage("shortcuts") private var savedLayout = Data()
     @AppStorage("appearance") private var appearance = Appearance.system
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var appActivity = AppActivitySelection()
     @State private var showingMore = false
     @State private var editingShortcuts = false
     @State private var shortcutChanges = ShortcutChanges()
@@ -62,6 +63,11 @@ struct PlannerShell: View {
         switch selection {
         case .day:
             SampleDayView(date: $date, scenario: $scenario, dayPositions: $dayPositions)
+        case .appActivity:
+            AppActivityView(clock: SampleDay.clock, tracking: nil, selection: $appActivity) {
+                editingShortcuts = true
+            }
+            .environment(\.openPlannerDay, DayNavigation { target in date = target; selection = .day })
         case .settings:
             Form {
                 Section("Appearance") {

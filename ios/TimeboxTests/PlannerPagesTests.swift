@@ -266,6 +266,8 @@ struct PlannerPagesTests {
         pages.calendarMonth = east.calendarDate("2026-11-01")
         pages.goalsWeek = east.calendarDate("2026-11-02")
         pages.habitsWeek = east.calendarDate("2026-10-26")
+        pages.appActivity.date = east.calendarDate("2026-11-04")
+        pages.appActivity.tab = .timeline
         pages.trends.period = "custom"
         pages.trends.start = east.calendarDate("2026-10-27")
         pages.trends.end = east.calendarDate("2026-11-02")
@@ -277,6 +279,8 @@ struct PlannerPagesTests {
         #expect(pages.calendarMonth == west.calendarDate("2026-11-01"))
         #expect(pages.goalsWeek == west.calendarDate("2026-11-02"))
         #expect(pages.habitsWeek == west.calendarDate("2026-10-26"))
+        #expect(pages.appActivity.date == west.calendarDate("2026-11-04"))
+        #expect(pages.appActivity.tab == .timeline)
         #expect(pages.trends.period == "custom")
         #expect(pages.trends.anchor == nil)
         #expect(pages.trends.start == west.calendarDate("2026-10-27"))

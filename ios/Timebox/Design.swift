@@ -116,7 +116,7 @@ struct TimeboxIcon: View {
     var body: some View {
         Group {
             switch destination {
-            case .day, .calendar, .habits, .battlePlan, .trends, .types, .history, .conversation, .goals, .recurring:
+            case .day, .calendar, .habits, .battlePlan, .trends, .appActivity, .types, .history, .conversation, .goals, .recurring:
                 marks.stroke(style: StrokeStyle(lineWidth: 2, lineJoin: .miter))
                     .frame(width: 24, height: 24).scaleEffect(size / 24)
             default:
@@ -155,6 +155,12 @@ struct TimeboxIcon: View {
                 line((10.5, 12.5), (17.5, 5.5))
             case .trends:
                 line((2, 18), (9, 11), (13, 15), (22, 5))
+            case .appActivity:
+                path.addRoundedRect(in: CGRect(x: 5, y: 2, width: 14, height: 20), cornerSize: CGSize(width: 3, height: 3))
+                line((9, 13), (9, 10))
+                line((12, 13), (12, 6))
+                line((15, 13), (15, 8))
+                line((10, 18), (14, 18))
             case .conversation:
                 line((3, 21), (3, 4), (21, 4), (21, 17), (7, 17), (3, 21))
             case .recurring:

@@ -119,6 +119,12 @@ public enum DatePickerCalendar {
                 DatePick(label: "Next Monday", day: today.adding(days: untilMonday))]
     }
 
+    public static func recentPicks(today: CalendarDay) -> [DatePick] {
+        let earlier = today.adding(days: -2)
+        return [DatePick(label: "Today", day: today), DatePick(label: "Yesterday", day: today.adding(days: -1)),
+                DatePick(label: Calendar.current.weekdaySymbols[earlier.isoWeekday % 7], day: earlier)]
+    }
+
     /// "Today", "Tomorrow", "In 3 days", "2 days ago".
     public static func relativeLabel(_ day: CalendarDay, today: CalendarDay) -> String {
         let days = arithmetic.dateComponents([.day], from: arithmetic.date(from: today.components)!,

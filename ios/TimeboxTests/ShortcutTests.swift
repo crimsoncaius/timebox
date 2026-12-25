@@ -16,6 +16,31 @@ struct ShortcutTests {
         #expect(!restored.more.contains(.settings))
     }
 
+    @Test func appActivityAppearsBesideTrendsAndCanBePinned() throws {
+        let original = ShortcutLayout()
+        #expect(original.more.prefix(2) == [.trends, .appActivity])
+        let old = Data(#"{"pinned":["calendar","day","goals"],"more":["habits","trends","battlePlan"],"hidden":["history"]}"#.utf8)
+        var migrated = try JSONDecoder().decode(ShortcutLayout.self, from: old)
+        #expect(migrated.pinned == [.calendar, .day, .goals])
+        #expect(migrated.more.prefix(4) == [.habits, .trends, .appActivity, .battlePlan])
+        migrated.move(.appActivity, to: .pinned, at: 2)
+        let restored = try JSONDecoder().decode(ShortcutLayout.self, from: JSONEncoder().encode(migrated))
+        #expect(restored.pinned == [.calendar, .day, .appActivity])
+        #expect(restored.more.first == .goals)
+        #expect(!restored.more.contains(.appActivity))
+    }
+
+    @Test func appActivityMigrationPreservesOptionalWorkoutShortcut() throws {
+        let old = Data(#"{"pinned":["day","workouts","battlePlan"],"more":["trends","habits","calendar"],"hidden":[]}"#.utf8)
+        let migrated = try JSONDecoder().decode(ShortcutLayout.self, from: old)
+        #expect(migrated.workoutsEnabled(true).pinned == [.day, .workouts, .battlePlan])
+        #expect(migrated.more.prefix(3) == [.trends, .appActivity, .habits])
+        let disabled = migrated.workoutsEnabled(false)
+        #expect(disabled.pinned == [.day, .battlePlan, .trends])
+        #expect(disabled.more.first == .appActivity)
+        #expect(disabled.preservingWorkoutShortcut(from: migrated) == migrated)
+    }
+
     @Test func dragAcrossSectionsKeepsThreePins() throws {
         var layout = ShortcutLayout()
         let start = try #require(layout.rows.firstIndex(of: .destination(.goals)))
@@ -53,7 +78,7 @@ struct ShortcutTests {
             """.utf8)
         let layout = try JSONDecoder().decode(ShortcutLayout.self, from: data)
         #expect(layout.pinned == [.calendar, .habits, .day])
-        #expect(layout.more == [.trends, .conversation, .battlePlan, .recurring, .goals, .history])
+        #expect(layout.more == [.trends, .appActivity, .conversation, .battlePlan, .recurring, .goals, .history])
         #expect(layout.hidden == [.types])
     }
 
@@ -64,11 +89,11 @@ struct ShortcutTests {
         layout.move(.day, to: .more)
         layout.move(.settings, to: .pinned)
         #expect(layout == before)
-        let data = Data(#"{"pinned":[],"more":[],"hidden":["habits","day","calendar","trends","goals","battlePlan","types","history","conversation","recurring"]}"#.utf8)
+        let data = Data(#"{"pinned":[],"more":[],"hidden":["habits","day","calendar","trends","appActivity","goals","battlePlan","types","history","conversation","recurring"]}"#.utf8)
         let restored = try JSONDecoder().decode(ShortcutLayout.self, from: data)
         #expect(restored.pinned == [.habits, .day, .calendar])
         #expect(restored.more.isEmpty)
-        #expect(restored.hidden.count == 7)
+        #expect(restored.hidden.count == 8)
     }
 
     @Test @MainActor func failedShortcutSaveRetainsPreviousLayoutAndRetriesFailedOrder() throws {

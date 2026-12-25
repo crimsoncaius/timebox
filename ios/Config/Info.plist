@@ -6,6 +6,8 @@
     <string>$(TIMEBOX_DISPLAY_NAME)</string>
     <key>TimeboxEnvironment</key>
     <string>$(CONFIGURATION)</string>
+    <key>TimeboxActivityGroup</key>
+    <string>$(TIMEBOX_ACTIVITY_GROUP)</string>
     <key>TimeboxAPIOrigin</key>
     <string>$(TIMEBOX_API_ORIGIN)</string>
     <key>TimeboxSupabaseProject</key>

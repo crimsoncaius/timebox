@@ -97,7 +97,9 @@ internal class ArrivalLayout {
     var receipt = Rect.Zero
     var highlight = Rect.Zero
 
-    fun measure(coordinates: LayoutCoordinates) {
+    var hasAppLane by mutableStateOf(false)
+    fun measure(coordinates: LayoutCoordinates, apps: Boolean = false) {
+        hasAppLane = apps
         timeline = coordinates.findRootCoordinates().localBoundingBoxOf(coordinates, clipBounds = false)
         viewport = coordinates.boundsInRoot()
     }
@@ -142,10 +144,11 @@ internal fun Modifier.holdArrival(layout: ArrivalLayout, undo: UndoLifecycle, id
         } finally { undo.hold(id, false) }
     }
 
-internal fun ArrivalTarget.bounds(timeline: Rect, density: Density): Rect = with(density) {
+internal fun ArrivalTarget.bounds(timeline: Rect, density: Density, apps: Boolean = false): Rect = with(density) {
     val gap = TimeboxDimens.laneGap.toPx()
     val first = timeline.left + TimeboxDimens.gutterWidth.toPx() + gap
-    val width = (timeline.right - first - gap) / 2
+    val width = if (apps) (timeline.right - first - 2 * gap) / (2 + APP_LANE_WEIGHT)
+        else (timeline.right - first - gap) / 2
     val x = if (lane == Lane.Planned) first else first + width + gap
     val top = timeline.top + timeline.height * start / 1440f
     val height = timeline.height * ((end ?: start) - start) / 1440f
@@ -193,7 +196,7 @@ internal fun AssistantArrival(
         val age = elapsed - flight
         if (target != null && !view.isEmpty) {
             val card = layout.card.takeIf { layout.target == target }
-            val bounds = card ?: target.bounds(layout.timeline, density)
+            val bounds = card ?: target.bounds(layout.timeline, density, layout.hasAppLane)
             val marker = target.useStartMarker(with(density) { bounds.height.toDp() })
             val place = arrivalPlace(target.date != date, bounds, view)
             val initial = remember(notice.id) { place }

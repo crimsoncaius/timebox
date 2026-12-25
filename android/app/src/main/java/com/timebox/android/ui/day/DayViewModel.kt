@@ -54,6 +54,7 @@ data class Draft(
     val taskId: Int? = null,
     val taskTypeId: Int? = null,
     val pendingTypePath: String? = null,
+    val fromAppActivity: Boolean = false,
 )
 
 data class DayPageState(
@@ -65,6 +66,8 @@ data class DayPageState(
     /** False for a read-only preview; true once the normal day endpoint has opened it. */
     val materialized: Boolean = false,
 )
+
+data class AppActivityRequest(val id: Long, val date: LocalDate, val minute: Int, val reviewGap: Boolean)
 
 data class DayUiState(
     /** The device's date until the backend's is known; see [DayViewModel.start]. */
@@ -97,6 +100,7 @@ data class DayUiState(
     val activeActualAvailable: Boolean = false,
     val scrollToNowRequest: Int = 0,
     val skipScrollToNow: Boolean = false,
+    val appActivityRequest: AppActivityRequest? = null,
 ) {
     fun page(date: LocalDate): DayPageState = pages[date] ?: DayPageState()
 
@@ -166,6 +170,7 @@ class DayViewModel(
     val state: StateFlow<DayUiState> = _state.asStateFlow()
     private var typesLoaded = false
     private var todayResolved = false
+    private var appActivityRequestId = 0L
     private val pageRequestVersions = mutableMapOf<LocalDate, Int>()
     // Keep pending manual moves visible while the activity journal catches up: each card and its whole new span.
     private val pendingActualMoves = mutableMapOf<Int, Pair<TimeBlock, ColumnSpan>>()
@@ -258,13 +263,16 @@ class DayViewModel(
             val active = repository.getActiveActualBlock().getOrNull()
             _state.update { it.copy(activeActualAvailable = active != null) }
         }
-        if (todayResolved) {
+        if (todayResolved || _state.value.appActivityRequest != null) {
             load()
             return
         }
+        val priorActivityRequest = appActivityRequestId
         launchScope.launch {
             if (repository.cachedDay(_state.value.date) == null) runCatching { repository.getActivity() }
             val today = repository.reportingToday(_state.value.date).getOrNull()
+            // A session link may have opened a historical date while Today was resolving.
+            if (appActivityRequestId != priorActivityRequest) return@launch
             todayResolved = today != null
             if (today != null) _state.update { it.copy(today = today) }
             load(today ?: _state.value.date)
@@ -439,6 +447,40 @@ class DayViewModel(
         }
     }
 
+    /** A contextual link carries a clock position, never app identity or a saved recording. */
+    fun openAppActivity(date: LocalDate, minute: Int, reviewGap: Boolean = false) {
+        val request = AppActivityRequest(++appActivityRequestId, date, minute.coerceIn(0, 1439), reviewGap)
+        _state.update { it.copy(appActivityRequest = request) }
+        goToDate(date)
+    }
+
+    /** Recheck the current Actual Blocks before opening the ordinary, unsaved Log time form. */
+    fun consumeAppActivityRequest() {
+        val request = _state.value.appActivityRequest ?: return
+        _state.update { it.copy(appActivityRequest = null) }
+        val state = _state.value
+        val loaded = state.day ?: return
+        if (request.date != loaded.date || !state.currentPage.materialized) return
+        todayResolved = true
+        if (!request.reviewGap || state.sheetOpen || state.saving || state.isPlanningMode) return
+        // A newly materialized page may still be waiting for the journal overlay.
+        val day = activityRepository?.state?.value?.snapshot?.projectDay(request.date, loaded) ?: loaded
+        val draft = untrackedGaps(day, day.timelineNowMinute())
+            .firstOrNull { request.minute in it.startMinute until it.endMinute }
+            ?.let { gap ->
+                // Rounding up could exclude the brief session that prompted this review.
+                val offset = request.minute - gap.startMinute
+                val nearSession = request.minute - offset % BLOCK_INTERACTION_STEP_MINUTES
+                val start = minOf(nearSession, gap.endMinute - SLOT_MINUTES).coerceAtLeast(gap.startMinute)
+                UntrackedGap(start, minOf(start + SLOT_MINUTES, gap.endMinute))
+            }
+        if (draft == null) {
+            _state.update { it.copy(message = "This time is no longer untracked.") }
+            return
+        }
+        startActualDraft(day.date, draft.startMinute, draft.endMinute, fromAppActivity = true)
+    }
+
     fun goToDate(date: LocalDate, scrollToNow: Boolean = false) {
         if (date == _state.value.date) {
             if (scrollToNow && date == _state.value.today) {
@@ -549,11 +591,14 @@ class DayViewModel(
     }
 
     /** Opens a new Actual Block prefilled with an Untracked Gap's times. */
-    fun startActualDraft(date: LocalDate, startMinute: Int, endMinute: Int) {
+    fun startActualDraft(date: LocalDate, startMinute: Int, endMinute: Int) =
+        startActualDraft(date, startMinute, endMinute, fromAppActivity = false)
+
+    private fun startActualDraft(date: LocalDate, startMinute: Int, endMinute: Int, fromAppActivity: Boolean) {
         if (_state.value.saving || _state.value.page(date).day == null || endMinute <= startMinute) return
         _state.update { state ->
             state.copy(
-                draft = Draft(date = date, lane = Lane.Actual, startMinute = startMinute, endMinute = endMinute),
+                draft = Draft(date, Lane.Actual, startMinute, endMinute, fromAppActivity = fromAppActivity),
                 selected = null,
                 nameInput = "",
                 noteInput = "",

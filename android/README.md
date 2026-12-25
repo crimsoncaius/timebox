@@ -280,6 +280,24 @@ webfont; the glyph names map one-to-one.
 - **Overlaps are rejected by the server.** Dragging a block onto another in the same
   lane returns 422 and the timeline snaps back with a message.
 
+## App Activity
+
+Open **More → App Activity** or use the link in Trends. Allow Android usage access for this installation of Timebox. If you already granted access for check-ins, the report can use it. Overview shows estimated foreground time in your planner’s reporting timezone. Tap an hour or an app to explore it. Timeline lists sessions, and Apps lets you compare app totals and session counts.
+
+App usage always excludes all Timebox builds, Settings, Home launchers and Android System UI. Opening any of these ends the previous app’s session. Camera, Maps, Phone, Photos and other everyday apps count by default. Timebox checks exact package IDs and asks Android which apps provide Home and system Settings. An uninstalled launcher with an unknown ID may still appear in old history.
+
+In **App Activity → settings → Excluded apps**, search by app name or package ID. Check individual apps and choose **Save**. The list includes launchable apps, apps from the displayed week and saved choices, including uninstalled apps. **Cancel** discards edits. Uncheck an app or choose **Clear all** and save to include it again.
+
+Choices apply to past and future reports across planners in this Android profile. Timebox keeps previously saved sessions and stops saving new sessions for excluded apps. Including an app again restores whatever is available from saved history and Android’s recent activity. Deleting the archive leaves these choices intact. The choices stay on this device and are excluded from backups.
+
+The same filter applies to saved sessions, the Apps lane and suggestions when reviewing a gap. Older summaries that mixed excluded apps into hourly totals show only daily totals for the remaining apps. You can still log time manually.
+
+**Save usage history** is off by default. Turning it on archives the sessions Android still has and schedules a background refresh about every six hours. Android can delay this work, so older days may have gaps. Timebox stores app identifiers and times in this Android profile’s private, backup-excluded storage. Anyone using Timebox in this profile can see the history. Revoking usage access hides reports and stops collection. To erase the archive, turn off saving and confirm **Stop and delete**. Android’s own recent usage can still appear when access is allowed.
+
+**View in Day** previews the read-only Apps lane. Turn on **Show apps in Day** to keep it visible. Review a gap to see overlapping usage in the Log time editor. An app’s optional Suggested Task Type is local to the planner and appears when the app accounts for more than half the phone use in the draft. Choosing the suggestion still requires saving the log. Recorded time and these preferences survive archive deletion.
+
+To verify, open Clock, go Home, visit Settings and open Phone. Return to Timebox. Check that the hour and individual sessions include Clock and Phone and exclude Home, Settings and Timebox. Open and cancel a gap review. Confirm that Actual is unchanged. Enable history, exclude Clock and cancel, then repeat and save. Check the Apps list, totals, Day and a gap after relaunch. Clear the selection, save and confirm Clock returns. Compare a saved day. Revoke usage access and check that the Apps lane disappears. Delete the archive in App Activity settings.
+
 ## Logging past time
 
 Tap unused time in the Actual lane to open **Log time**. The sheet shows start/end
