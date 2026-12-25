@@ -10,6 +10,7 @@ import com.timebox.android.ui.components.LocalNavigationBackdrop
 import com.timebox.android.ui.components.navigationSource
 import com.timebox.android.ui.components.rememberNavigationBackdrop
 import com.timebox.android.ui.components.NavigationDock
+import com.timebox.android.ui.components.OpenAssistantButton
 import com.timebox.android.ui.components.NavigationShortcutEditor
 import com.timebox.android.ui.components.ShortcutChanges
 import com.timebox.android.ui.components.NavigationLayout
@@ -983,6 +984,9 @@ fun TimeboxApp(
         val conversationDock = route == AppRoutes.Assistant && dockAvailable && dockUndo == null
         val dockAction: (@Composable () -> Unit)? = if (conversationDock) {
             { DictationButton(dictation.value, inDock = true) }
+        } else if (route == AppRoutes.AppActivity && dockAvailable && dockUndo == null) {
+            // Opening Conversation from this private report carries no screen context.
+            { OpenAssistantButton { selectDestination(AppRoutes.Assistant) } }
         } else assistantAction
         val feedbackBottom = if (showDock || caption != null || capture != null) navigationHeight + 12.dp else 24.dp
         LaunchedEffect(showNavigation) { if (!showNavigation) menuOpen = false }
@@ -1223,6 +1227,7 @@ internal fun routeTitle(route: String, day: String, chronicle: String): String =
         AppRoutes.DayPattern -> day
         AppRoutes.Chronicle -> chronicle
         AppRoutes.Trends -> "Trends"
+        AppRoutes.AppActivity -> "App Activity"
         AppRoutes.Habits -> "Habits"
         AppRoutes.TimeGoals -> "Time Goals"
         AppRoutes.Review -> "Change History"

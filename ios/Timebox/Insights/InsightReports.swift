@@ -6,11 +6,15 @@ import TimeboxCore
 struct ReportDay: View {
     @Environment(DayModel.self) private var model
     @State private var date: Date
+    private let previewApps: Bool
 
-    init(_ date: Date) { _date = State(initialValue: date) }
+    init(_ date: Date, previewApps: Bool = false) {
+        _date = State(initialValue: date)
+        self.previewApps = previewApps
+    }
 
     var body: some View {
-        PlannerDayView(model: model, date: $date)
+        PlannerDayView(model: model, date: $date, previewApps: previewApps)
             .toolbar(.visible, for: .navigationBar)
             .navigationBarTitleDisplayMode(.inline)
             .navigationBarBackButtonHidden(model.planning)

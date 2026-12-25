@@ -162,6 +162,7 @@ fun DayTimeline(
     onReturnPlanningDraft: (Int) -> Unit = {},
     onLogGap: ((Int, Int) -> Unit)? = null,
     modifier: Modifier = Modifier,
+    apps: (@Composable (Modifier) -> Unit)? = null,
 ) {
     val colors = TimeboxTheme.colors
     val slotHeight = timelineSlotHeight()
@@ -223,8 +224,10 @@ fun DayTimeline(
                     onTapSlot = onTapSlot,
                     onSelectBlock = onSelectBlock,
                     onLogGap = onLogGap,
+                    compactGaps = apps != null,
                     modifier = Modifier.weight(1f).fillMaxSize(),
                 )
+                apps?.invoke(Modifier.weight(APP_LANE_WEIGHT).fillMaxSize())
             }
         }
 
@@ -373,6 +376,7 @@ private fun LaneColumn(
     onPlanningDraftResize: (Int, Int, Int) -> Unit = { _, _, _ -> },
     onReturnPlanningDraft: (Int) -> Unit = {},
     onLogGap: ((Int, Int) -> Unit)? = null,
+    compactGaps: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val colors = TimeboxTheme.colors
@@ -432,7 +436,7 @@ private fun LaneColumn(
         val nowMinute = rememberNowMinute(day)
         if (lane == Lane.Actual && onLogGap != null && heldBlockId == null) {
             untrackedGaps(day, nowMinute).forEach { gap ->
-                UntrackedGapRegion(gap, day.visibleStart, slotHeight, onLogGap)
+                UntrackedGapRegion(gap, day.visibleStart, slotHeight, onLogGap, compactGaps)
             }
         }
         day.lane(lane).forEach { block ->

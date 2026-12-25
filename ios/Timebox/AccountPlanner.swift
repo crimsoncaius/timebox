@@ -233,6 +233,7 @@ struct AccountPlanner: View {
             Task { @MainActor in extras = value; updateContext() }
         }
         .task(id: pages.selection) {
+            guard pages.selection != .appActivity else { return }
             await planner.account.screenViewed(pages.selection.assistantPage)
         }
         .onChange(of: pages.selection, initial: true) {
@@ -302,6 +303,10 @@ struct AccountPlanner: View {
             case .battlePlan: BattlePlanView(planner: planner, tracking: tracking)
             case .calendar: ChronicleView(planner: planner)
             case .trends: TrendsView(planner: planner)
+            case .appActivity:
+                AppActivityView(clock: planner.clock, tracking: tracking, selection: $pages.appActivity) {
+                    customizing = true
+                }
             case .goals: GoalsView(planner: planner)
             case .history: HistoryView(planner: planner, tracking: tracking, openDay: openDay)
             case .conversation: ConversationView(session: assistant, voice: voice, keyboardVisible: keyboardVisible)

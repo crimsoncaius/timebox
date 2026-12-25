@@ -123,6 +123,7 @@ fun ActivityActualEditor(state: DayUiState, onDismiss: () -> Unit,
             onChooseType = { if (!saving) { pendingPath = null; type = it.id; typeQuery = it.name } },
             pendingPath = pendingPath, onCreateType = { pendingPath = it; type = null; typeQuery = it }, onName = { name = it.take(500) }, onNote = { note = it },
             onSave = save, onDismiss = onDismiss,
+            fromAppActivity = state.draft?.fromAppActivity == true,
         )
         return
     }

@@ -269,6 +269,9 @@ struct TrendsView: View {
                     HStack(spacing: 0) { rangeControls }
                 }
                 periods
+                Button("App Activity") { pages.selection = .appActivity }
+                    .font(.timeboxBody(13.5, weight: .medium)).foregroundStyle(Color.planned)
+                    .frame(minHeight: 44).accessibilityIdentifier("trends.appActivity")
                 InsightStatus(report: report, planner: planner, retry: load)
                 if !report.value.isNull {
                     if report.value["types"].array.isEmpty, report.issue == nil { empty }

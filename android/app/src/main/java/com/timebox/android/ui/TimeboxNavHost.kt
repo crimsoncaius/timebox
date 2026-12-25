@@ -66,6 +66,7 @@ import com.timebox.android.ui.chronicle.ChronicleView
 import com.timebox.android.ui.chronicle.ChronicleScreen
 import com.timebox.android.ui.chronicle.ChronicleViewModel
 import com.timebox.android.ui.chronicle.TrendsScreen
+import com.timebox.android.ui.chronicle.AppActivityScreen
 import com.timebox.android.ui.chronicle.HabitsScreen
 import com.timebox.android.ui.chronicle.TimeGoalsViewModel
 import com.timebox.android.ui.chronicle.TimeGoalsScreen
@@ -164,6 +165,16 @@ internal fun TimeboxNavHost(dependencies: TimeboxNavigationDependencies, startDe
     ) {
         dayRoute(dependencies)
         chronicleRoute(dependencies)
+        screen(dependencies, AppRoutes.AppActivity) {
+            val day = dependencies.models.dayViewModel
+            AppActivityScreen(
+                onOpenDay = { date, minute, reviewGap ->
+                    day.openAppActivity(date, minute, reviewGap)
+                    dependencies.navController.navigate(AppRoutes.day(date))
+                },
+                onCustomize = dependencies.options.value.onCustomize,
+            )
+        }
         battlePlanRoute(dependencies)
         taskDetailRoute(dependencies)
         recurringRoute(dependencies)
@@ -223,6 +234,7 @@ private fun NavGraphBuilder.dayRoute(dependencies: TimeboxNavigationDependencies
                     onRetry = dayViewModel::retryPage,
                     onTapSlot = dayViewModel::startDraft,
                     onLogGap = dayViewModel::startActualDraft,
+                    onAppActivityOpened = dayViewModel::consumeAppActivityRequest,
                     onSelectBlock = dayViewModel::selectBlock,
                     onCommitMove = dayViewModel::moveBlock,
                     onDismissSheet = dayViewModel::closeSheet,
@@ -287,6 +299,7 @@ private fun NavGraphBuilder.chronicleRoute(dependencies: TimeboxNavigationDepend
                         trendsContent = {
                             TrendsScreen(
                                 chronicleState, chronicleViewModel,
+                                onOpenAppActivity = { navController.navigate(AppRoutes.AppActivity) },
                                 onOpenDay = { navController.navigate(AppRoutes.day(chronicleState.today)) },
                                 onOpenCalendar = { navController.navigate(AppRoutes.Chronicle) },
                             )
@@ -687,7 +700,7 @@ private fun NavGraphBuilder.screen(
     composable(route, arguments = arguments, deepLinks = deepLinks) { entry ->
         Column(Modifier.fillMaxSize().background(TimeboxTheme.colors.bg)) {
             if (route !in listOf(AppRoutes.DayPattern, AppRoutes.Assistant, AppRoutes.RecurringNew,
-                    AppRoutes.RecurringEditPattern, AppRoutes.RecurringDetailPattern)) {
+                    AppRoutes.AppActivity, AppRoutes.RecurringEditPattern, AppRoutes.RecurringDetailPattern)) {
                 val chronicle by dependencies.models.chronicleViewModel.state.collectAsState()
                 TimeboxTopBar(routeTitle(route, "", formatMonthTitle(chronicle.monthStart)))
                 if (route in listOf(AppRoutes.BattlePlan, AppRoutes.Recurring, AppRoutes.TimeGoals)) {

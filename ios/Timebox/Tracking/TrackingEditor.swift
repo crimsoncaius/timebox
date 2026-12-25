@@ -265,6 +265,9 @@ struct TrackingEditor: View {
                         .accessibilityIdentifier("tracking.extras")
                     }
                 } else { header }
+                if action == .add, end > start, end.timeIntervalSince(start) <= 25 * 3600 {
+                    AppActivityEvidence(interval: DateInterval(start: start, end: end), axis: axis)
+                }
                 if closedBlock {
                     BlockTimeRow(start: $start, end: $end, axis: axis, prefix: "tracking", lane: .actual)
                     if end <= start {

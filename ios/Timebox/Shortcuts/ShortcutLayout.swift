@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum Destination: String, CaseIterable, Codable, Identifiable {
-    case day, battlePlan, calendar, trends, habits, recurring, goals, conversation, history, types, settings
+    case day, battlePlan, calendar, trends, appActivity, habits, recurring, goals, conversation, history, types, settings
 
     var id: String { rawValue }
 
@@ -11,6 +11,7 @@ enum Destination: String, CaseIterable, Codable, Identifiable {
         case .battlePlan: "Tasks"
         case .calendar: "Calendar"
         case .trends: "Trends"
+        case .appActivity: "App Activity"
         case .habits: "Habits"
         case .recurring: "Recurring Tasks"
         case .goals: "Time Goals"
@@ -27,6 +28,7 @@ enum Destination: String, CaseIterable, Codable, Identifiable {
         case .battlePlan: "checklist"
         case .calendar: "calendar"
         case .trends: "chart.xyaxis.line"
+        case .appActivity: "iphone"
         case .habits: "checkmark.circle"
         case .recurring: "repeat"
         case .goals: "flag"
@@ -102,6 +104,10 @@ struct ShortcutLayout: Codable, Equatable {
         pinned = Array(pins.prefix(Self.pinLimit))
         hidden = try unique(.hidden)
         more = Array(pins.dropFirst(Self.pinLimit)) + (try unique(.more))
+        // Existing shortcut layouts keep their order. Introduce the new page beside Trends.
+        if let index = more.firstIndex(of: .trends), assigned.insert(.appActivity).inserted {
+            more.insert(.appActivity, at: index + 1)
+        }
         more += Destination.allCases.filter { !assigned.contains($0) }
         while pinned.count < Self.pinLimit {
             pinned.append(more.isEmpty ? hidden.removeFirst() : more.removeFirst())

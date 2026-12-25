@@ -68,6 +68,11 @@ final class AssistantSession {
     }
 
     func updateScreen(_ page: Destination, date: Date, extras: JSON) {
+        // Screen Time stays on device. Don't forward local report dates or rows.
+        if page == .appActivity {
+            context = ["page": "assistant"]
+            return
+        }
         var screen: JSON = ["page": .string(page.assistantPage)]
         if [.day, .habits, .calendar, .trends, .goals].contains(page) {
             screen["date"] = .string(planner.clock.dateKey(for: date))

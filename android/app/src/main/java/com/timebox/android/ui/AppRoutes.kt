@@ -14,6 +14,7 @@ object AppRoutes {
     const val DayPattern = "day/{$DateArg}?blockId={$BlockIdArg}"
     const val Chronicle = "chronicle"
     const val Trends = "trends"
+    const val AppActivity = "app-activity"
     const val Habits = "habits"
     const val TimeGoals = "time-goals"
     const val Review = "assistant/review"

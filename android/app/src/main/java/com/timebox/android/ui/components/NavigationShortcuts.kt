@@ -54,6 +54,13 @@ internal fun Modifier.dockSurface(): Modifier = shadow(6.dp, CircleShape)
     .border(1.dp, TimeboxTheme.colors.hairline, CircleShape)
 
 @Composable
+internal fun OpenAssistantButton(onOpen: () -> Unit) {
+    IconButton(onClick = onOpen, modifier = Modifier.size(dockSlotSize).dockSurface()) {
+        Icon(Icons.Outlined.Mic, "Open Assistant", Modifier.size(dockIconSize), tint = TimeboxTheme.colors.on)
+    }
+}
+
+@Composable
 internal fun NavigationDock(
     shortcuts: List<String>, currentRoute: String, onSelect: (String) -> Unit,
     modifier: Modifier = Modifier,

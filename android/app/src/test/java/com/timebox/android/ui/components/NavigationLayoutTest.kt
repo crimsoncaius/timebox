@@ -11,6 +11,19 @@ class NavigationLayoutTest {
         assertEquals(NavigationLayout.decode(null), NavigationLayout.decode(emptyList()))
     }
 
+    @Test fun appActivityIsDiscoverableAndPreservesExistingShortcuts() {
+        val layout = NavigationLayout.decode(null)
+        assertEquals(listOf(AppRoutes.Trends, AppRoutes.AppActivity), layout.more.take(2))
+        val old = layout.move(AppRoutes.Habits, 0).encode() - AppRoutes.AppActivity
+        val upgraded = NavigationLayout.decode(old)
+        assertEquals(old, upgraded.encode() - AppRoutes.AppActivity)
+        assertTrue(AppRoutes.AppActivity in upgraded.more)
+        val pinned = upgraded.move(AppRoutes.AppActivity, 0)
+        assertEquals(AppRoutes.AppActivity, NavigationLayout.decode(pinned.encode()).pinned.first())
+        val hidden = pinned.move(AppRoutes.AppActivity, 2)
+        assertEquals(listOf(AppRoutes.AppActivity), NavigationLayout.decode(hidden.encode()).hidden)
+    }
+
     @Test fun legacyOverflowKeepsItsOrderAndSettingsStaysAccessible() {
         val routes = listOf(AppRoutes.Habits, AppRoutes.DayPattern, AppRoutes.Trends, AppRoutes.Types, AppRoutes.BattlePlan)
         val layout = NavigationLayout.decode(listOf("obsolete", AppRoutes.Settings) + routes + routes)

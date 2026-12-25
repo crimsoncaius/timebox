@@ -31,11 +31,17 @@ for variant in Review Beta Dev; do
     plist="$derived/Build/Products/$variant-iphonesimulator/Timebox.app/Info.plist"
     [[ "$(plutil -extract TimeboxEnvironment raw "$plist")" == "$variant" ]]
     [[ "$(plutil -extract CFBundleIdentifier raw "$plist")" == "$identifier" ]]
+    activity="${plist%/Info.plist}/Extensions/ActivityReport.appex/Info.plist"
+    [[ "$(plutil -extract CFBundleIdentifier raw "$activity")" == "$identifier.activity" ]]
+    for metadata in "$plist" "$activity"; do
+        [[ "$(plutil -extract TimeboxActivityGroup raw "$metadata")" == "group.$identifier.activity" ]]
+    done
+    [[ "$(plutil -extract EXAppExtensionAttributes.EXExtensionPointIdentifier raw "$activity")" == "com.apple.deviceactivityui.report-extension" ]]
     controls="${plist%/Info.plist}/PlugIns/TimeboxControls.appex/Info.plist"
     [[ "$(plutil -extract CFBundleIdentifier raw "$controls")" == "$identifier.controls" ]]
     [[ "$(plutil -extract NSExtension.NSExtensionPointIdentifier raw "$controls")" == "com.apple.widgetkit-extension" ]]
     [[ -z "$(plutil -extract TimeboxPhonePlanEnabled raw "$plist")" ]]
-    echo "$variant simulator build checked ($identifier and Quick Tracking control)"
+    echo "$variant simulator build checked ($identifier, App Activity and Quick Tracking control)"
 done
 
 # Review uses a separate simulator build folder so the synthetic settings
