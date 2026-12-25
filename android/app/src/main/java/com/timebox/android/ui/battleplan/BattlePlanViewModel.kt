@@ -142,6 +142,7 @@ data class BattlePlanUiState(
     val selectedStatus: TaskStatus = TaskStatus.Open,
     val sort: BattlePlanSort = BattlePlanSort.Manual,
     val hideCompleted: Boolean = false,
+    val showDetails: Boolean = true,
     val urgencyFilter: Set<String> = emptySet(),
     val importanceFilter: Set<String> = emptySet(),
     val taskTypeFilter: Set<String> = emptySet(),
@@ -168,16 +169,22 @@ data class BattlePlanUiState(
     val scopes: List<BattlePlanScope>
         get() = listOf(BattlePlanScope.All, BattlePlanScope.Admin) + projects.map(BattlePlanScope::project)
 
-    // Each immutable state serves lane headers, cards, drag targets and filters.
-    // A state copy gets its own result when any input changes.
+    val activeFilterCount: Int
+        get() = listOf(urgencyFilter, importanceFilter, taskTypeFilter).count { it.isNotEmpty() }
+
+    val visibleStatuses: List<TaskStatus>
+        get() = if (hideCompleted) battlePlanStatuses - TaskStatus.Completed else battlePlanStatuses
+
+    // A state copy recalculates the shared rows for headers, cards, drag targets and filters.
     val filteredTasks: List<BattleTask> by lazy {
+        val ordering = if (collection == TaskCollection.Active) sort else BattlePlanSort.Manual
         val taskTypeCoverage = taskTypeFilterCoverage(taskTypeFilter, taskTypes)
         tasks.inScope(selectedScope).filter { task ->
             (!hideCompleted || task.status != TaskStatus.Completed) &&
                 urgencyFilter.matches(task.urgency?.wire) &&
                 importanceFilter.matches(task.importance?.wire) &&
                 taskTypeCoverage.matches(task.taskTypeId?.toString())
-        }.sortedBy { it.position }
+        }.sortedWith(taskComparator(ordering, ZoneId.of(timezone)))
     }
 
     val visibleTasks: List<BattleTask>
@@ -192,20 +199,20 @@ data class BattlePlanUiState(
 
 internal fun Set<String>.matches(value: String?): Boolean = isEmpty() || (value ?: "unset") in this
 
-internal fun taskComparator(sort: BattlePlanSort): Comparator<BattleTask> = Comparator { left, right ->
+internal fun taskComparator(sort: BattlePlanSort, zone: ZoneId = ZoneId.of("UTC")): Comparator<BattleTask> = Comparator<BattleTask> { left, right ->
     when (sort) {
         BattlePlanSort.Manual -> compareValues(left.position, right.position)
-        BattlePlanSort.Deadline -> compareValues(deadlineRank(left), deadlineRank(right))
+        BattlePlanSort.Deadline -> compareValues(deadlineRank(left, zone), deadlineRank(right, zone))
             .takeIf { it != 0 } ?: compareValues(left.position, right.position)
         BattlePlanSort.Urgency -> compareValues(priorityRank(right.urgency), priorityRank(left.urgency))
             .takeIf { it != 0 } ?: compareValues(left.position, right.position)
         BattlePlanSort.Importance -> compareValues(priorityRank(right.importance), priorityRank(left.importance))
             .takeIf { it != 0 } ?: compareValues(left.position, right.position)
     }
-}
+}.thenBy { it.id }
 
-private fun deadlineRank(task: BattleTask): Long = task.deadlineAt?.toEpochMilli()
-    ?: task.deadlineDate?.toEpochDay()?.times(86_400_000L)
+private fun deadlineRank(task: BattleTask, zone: ZoneId): Long = task.deadlineAt?.toEpochMilli()
+    ?: task.deadlineDate?.plusDays(1)?.atStartOfDay(zone)?.toInstant()?.minusSeconds(1)?.toEpochMilli()
     ?: Long.MAX_VALUE
 
 private fun priorityRank(priority: PriorityLevel?): Int = when (priority) {
@@ -333,7 +340,8 @@ class BattlePlanViewModel internal constructor(
                     selectedScope = scope,
                     selectedStatus = (saved?.status ?: current.selectedStatus)
                         .takeIf { it in battlePlanStatuses } ?: TaskStatus.Open,
-                    sort = BattlePlanSort.Manual,
+                    sort = saved?.sort ?: current.sort,
+                    showDetails = saved?.showDetails ?: current.showDetails,
                     hideCompleted = saved?.hideCompleted ?: current.hideCompleted,
                     urgencyFilter = saved?.urgency ?: current.urgencyFilter,
                     importanceFilter = saved?.importance ?: current.importanceFilter,
@@ -367,6 +375,8 @@ class BattlePlanViewModel internal constructor(
                 projects = snapshot.projects, taskTypes = snapshot.taskTypes, tasks = projectReadiness(list.items),
                 syncPendingTaskIds = snapshot.pendingTaskIds,
                 selectedScope = selectedScope, selectedStatus = saved?.status ?: current.selectedStatus,
+                sort = saved?.sort ?: current.sort,
+                showDetails = saved?.showDetails ?: current.showDetails,
                 hideCompleted = saved?.hideCompleted ?: current.hideCompleted,
                 urgencyFilter = saved?.urgency ?: current.urgencyFilter,
                 importanceFilter = saved?.importance ?: current.importanceFilter,
@@ -495,7 +505,15 @@ class BattlePlanViewModel internal constructor(
 
     fun selectScope(scope: BattlePlanScope) { _state.update { it.copy(selectedScope = scope) }; persistView() }
     fun selectStatus(status: TaskStatus) { _state.update { it.copy(selectedStatus = status) }; persistView() }
-    fun setHideCompleted(value: Boolean) { _state.update { it.copy(hideCompleted = value) }; persistView() }
+    fun setDisplay(sort: BattlePlanSort, showDetails: Boolean, hideCompleted: Boolean) {
+        _state.update {
+            it.copy(
+                sort = sort, showDetails = showDetails, hideCompleted = hideCompleted,
+                selectedStatus = if (hideCompleted && it.selectedStatus == TaskStatus.Completed) TaskStatus.Open else it.selectedStatus,
+            )
+        }
+        persistView()
+    }
     fun toggleUrgency(value: String) { _state.update { it.copy(urgencyFilter = it.urgencyFilter.toggle(value)) }; persistView() }
     fun toggleImportance(value: String) { _state.update { it.copy(importanceFilter = it.importanceFilter.toggle(value)) }; persistView() }
     fun toggleTaskType(value: String) { _state.update { it.copy(taskTypeFilter = toggleTaskTypeFilter(it.taskTypeFilter, value, it.taskTypes)) }; persistView() }
@@ -888,7 +906,13 @@ class BattlePlanViewModel internal constructor(
     private fun persistView() {
         val current = _state.value
         viewModelScope.launch {
-            repository.setBattlePlanView(BattlePlanPreferences(current.selectedScope.preferenceKey, current.selectedStatus, current.sort, current.hideCompleted, current.urgencyFilter, current.importanceFilter, current.taskTypeFilter))
+            repository.setBattlePlanView(
+                BattlePlanPreferences(
+                    scope = current.selectedScope.preferenceKey, status = current.selectedStatus,
+                    sort = current.sort, hideCompleted = current.hideCompleted, showDetails = current.showDetails,
+                    urgency = current.urgencyFilter, importance = current.importanceFilter, taskTypes = current.taskTypeFilter,
+                ),
+            )
         }
     }
 
