@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { useWorkouts } from '../workouts/useWorkouts'
 import { getActivityRepository } from '../activity/activityRepository'
 import { requestProposal, type ServerProposal } from './serverProposals'
 import './proposals.css'
@@ -21,6 +22,7 @@ export function ServerProposalCard({ proposal, sourceStatus, readOnly }: {
   sourceStatus: 'running' | 'complete' | 'stopped' | 'interrupted'
   readOnly: boolean
 }) {
+  const { context: workouts } = useWorkouts()
   const [busy, setBusy] = useState(false)
   const [updated, setUpdated] = useState<typeof proposal.state>()
   const state = updated ?? proposal.state
@@ -35,7 +37,7 @@ export function ServerProposalCard({ proposal, sourceStatus, readOnly }: {
     ? now >= proposal.expiresAt ? 'expired' : sourceStatus === 'running' ? 'draft' : sourceStatus !== 'complete' ? 'invalid' : 'pending'
     : state.status
   const canAct = sourceStatus === 'complete' && !readOnly && !proposal.appliesOnDevice
-  const label = proposal.kind === 'planning' ? 'Planning proposal' : 'Habit, Goal or Setting proposal'
+  const label = proposal.kind === 'planning' ? 'Planning proposal' : proposal.domainKind === 'workout' ? 'Workout proposal' : 'Habit, Goal or Setting proposal'
 
   async function act(action: 'confirm' | 'dismiss' | 'check') {
     if (busy || !canAct) return
@@ -43,7 +45,10 @@ export function ServerProposalCard({ proposal, sourceStatus, readOnly }: {
     try {
       const result = await requestProposal(proposal, action)
       setUpdated(result)
-      if (result.status === 'applied') void getActivityRepository().refresh()
+      if (result.status === 'applied') {
+        void getActivityRepository().refresh()
+        if (proposal.domainKind === 'workout') void workouts?.store.refresh()
+      }
     }
     catch { setUpdated({ status: 'checking' }) }
     finally { setBusy(false) }

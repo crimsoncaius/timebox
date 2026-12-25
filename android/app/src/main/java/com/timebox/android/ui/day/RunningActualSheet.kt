@@ -170,6 +170,7 @@ internal fun RunningActualSheet(actual: ActualBlockDto, repository: ActivityRepo
         },
     ) {
         if (!editing) {
+            com.timebox.android.ui.workouts.WorkoutLink(actual.id, onDismiss)
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(title, style = TimeboxTheme.type.sectionTitle.copy(fontSize = 20.sp), color = colors.on)
                 actual.secondaryIdentity()?.let { Text(it, color = colors.onVariant, style = TimeboxTheme.type.bodySmall) }

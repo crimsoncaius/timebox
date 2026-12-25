@@ -47,6 +47,28 @@ def grant_runtime(connection: sa.Connection) -> None:
 
 
 def snapshot(connection: sa.Connection, now: dt.datetime, *, legacy_049: bool = False):
+    if not legacy_049:
+        return _snapshot(connection, now, legacy_049=False)
+
+    # Only the restore rehearsal reads a 049 dump. Present the nullable columns
+    # added in 054 and 056 to both the row digests and the current Trends ORM.
+    # Roll back the temporary views before the connection is reused.
+    savepoint = connection.begin_nested()
+    try:
+        connection.exec_driver_sql(
+            "CREATE TEMP VIEW activity_state AS SELECT *, NULL::json AS type_preferences, "
+            "NULL::json AS workouts FROM public.activity_state"
+        )
+        for table in ("tasks", "recurring_templates", "time_blocks"):
+            connection.exec_driver_sql(
+                f"CREATE TEMP VIEW {table} AS SELECT *, NULL::text AS inference_token FROM public.{table}"
+            )
+        return _snapshot(connection, now, legacy_049=True)
+    finally:
+        savepoint.rollback()
+
+
+def _snapshot(connection: sa.Connection, now: dt.datetime, *, legacy_049: bool):
     inventory = {}
     for table in PLANNER_TABLES:
         digest = hashlib.sha256()
@@ -85,7 +107,7 @@ def rehearse(
         connection.exec_driver_sql("SET LOCAL search_path = public, pg_catalog")
         connection.exec_driver_sql("SET LOCAL lock_timeout = '5s'")
         connection.exec_driver_sql("SET LOCAL TIME ZONE 'UTC'")
-        if connection.scalars(sa.text("SELECT version_num FROM alembic_version")).all() != ["055_assistant_access"]:
+        if connection.scalars(sa.text("SELECT version_num FROM alembic_version")).all() != ["056_workouts"]:
             raise ValueError("Unexpected migration revision")
         inspector = sa.inspect(connection)
         if set(inspector.get_table_names()) != {

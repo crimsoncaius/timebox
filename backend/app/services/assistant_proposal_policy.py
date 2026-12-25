@@ -17,6 +17,7 @@ PROPOSAL_KINDS = {
     "propose_habit_ticks": "domain",
     "propose_time_goal": "domain",
     "propose_setting": "domain",
+    "record_workout": "domain",
 }
 DAY_ACTIONS = {
     "change_plan": "propose_planning_change",

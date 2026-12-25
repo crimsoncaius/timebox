@@ -140,6 +140,9 @@ class TimeboxRepository private constructor(
             com.timebox.android.data.remote.ReportingTimezoneDto(java.time.ZoneId.systemDefault().id)) else response
     }
     suspend fun setReportingTimezone(zone: String) = confirmedChange { api().setReportingTimezone(com.timebox.android.data.remote.ReportingTimezoneDto(zone)) }
+    internal suspend fun getWorkouts() = api().workouts()
+    internal suspend fun changeWorkouts(command: JsonObject) = api().workout(command)
+
     suspend fun activityCommand(body: com.timebox.android.data.remote.ActivityCommandDto) = api().activityCommand(body)
     suspend fun planNow(body: com.timebox.android.data.remote.PlanNowRequestDto) = api().planNow(body)
     suspend fun undoPlanNow(id: String) = api().undoPlanNow(id)

@@ -33,7 +33,7 @@ class ChromeTest {
         compose.setContent {
             TimeboxTheme {
                 Box(Modifier.width(320.dp)) {
-                    NavigationDirectory(AppRoutes.DayPattern, { selected = it })
+                    NavigationDirectory(AppRoutes.DayPattern, { selected = it }, layout = NavigationLayout.decode(null, workoutsEnabled = true))
                 }
             }
         }

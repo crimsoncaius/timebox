@@ -8,6 +8,8 @@ import { SwitchActivityTimeline } from './SwitchActivityTimeline'
 import { ActivitySwitchDialog } from './ActivitySwitchDialog'
 import { activityTimeValue, resolveActivityTime, type ActivityTimeValue } from './activityTime'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { Link } from 'react-router-dom'
+import { useWorkouts, workoutHref } from '../workouts/useWorkouts'
 import { api, type TaskType } from '../../lib/api'
 import { ActivityRepository, getActivityRepository, matchesPlan } from './activityRepository'
 import { ActivityTrackingStatus } from './ActivityTrackingStatus'
@@ -16,6 +18,7 @@ import { TaskTypePathCombobox } from '../../components/TaskTypePathCombobox'
 export function ActivityTracking({ taskTypes, onChanged, repository = getActivityRepository(), focus = false, controlsVisible = true }: {
   taskTypes: TaskType[]; onChanged: () => void; repository?: ActivityRepository; focus?: boolean; controlsVisible?: boolean
 }) {
+  const { active: workout } = useWorkouts()
   const focusController = getFocusController()
   const focusState = useSyncExternalStore(focusController.subscribe, focusController.getSnapshot)
   const state = useSyncExternalStore(repository.subscribe, repository.getSnapshot)
@@ -82,6 +85,7 @@ export function ActivityTracking({ taskTypes, onChanged, repository = getActivit
   const retryStatus = () => { void (state.pending ? repository.retry() : repository.refresh()) }
   const statusMark = <ActivityTrackingStatus flags={statusFlags} retryDisabled={statusFlags.busy} onRetry={retryStatus} />
   const controls = <>
+    {!focus && workout && <Link className="min-h-10 content-center text-done underline underline-offset-2 dark:text-done-dark" to={workoutHref(workout.id)}>Open workout</Link>}
     {current ? <>
       <span className={focus ? "text-4xl font-semibold text-on-surface dark:text-dark-on-surface" : "max-w-64 truncate text-on-surface dark:text-dark-on-surface"}>{blockPrimaryIdentity(current)}</span>
       {!focus && planNowAvailable && <button className="py-2 underline" disabled={disabled} onClick={() => { setEditingCurrent(true); setTypeId(String(current.task_type_id)); setName(current.name ?? ''); setTargetId(current.id); setSwitching(true) }}>Adjust current plan</button>}

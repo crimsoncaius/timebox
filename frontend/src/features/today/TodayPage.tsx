@@ -21,6 +21,7 @@ import { api, type BattleTask, type BlockDraftPlacement, type BlockLane, type Da
 import { actualPlacementEnd, nearestBlockStart, NO_NEARBY_BLOCK_SPACE, blockRangeAvailable } from '../../lib/blockPlacement'
 import { formatBlockDuration } from '../../lib/duration'
 import { captureTimelineCentre, needsElapsedDayView } from '../../lib/dayView'
+import { linkedWorkout, useWorkouts, workoutHref } from '../workouts/useWorkouts'
 import { ActivityTracking } from '../activity/ActivityTracking'
 import { getActivityRepository, type ActivityCorrection } from '../activity/activityRepository'
 import { useReadinessCoordinator } from '../readiness/readinessCoordinator'
@@ -83,6 +84,7 @@ export function TodayPage() {
   const { date } = useParams<{ date: string }>()
   const navigate = useNavigate()
   const [searchParams] = useSearchParams()
+  const { snapshot: workouts } = useWorkouts()
   const sync = useSyncExternalStore(plannerSync?.subscribe ?? (() => () => {}), plannerSync?.current ?? (() => undefined))
   const cache = sync?.data?.days?.find(d => d.date === date)
   const [remoteDay, storeDay] = useState<DayRead | null>(null)
@@ -264,6 +266,7 @@ export function TodayPage() {
     }
   }, [day, selectedBlockRef])
 
+  const selectedWorkout = selectedBlock?.lane === 'actual' ? linkedWorkout(workouts, selectedBlock.id) : undefined
   const inspectorOpen = selectedBlock != null || draft != null
   useEffect(() => {
     if (inspectorOpen && !inspectorIsRail) inspectorRef.current?.focus({ preventScroll: true })
@@ -1088,6 +1091,8 @@ export function TodayPage() {
               : 'fixed inset-x-0 bottom-0 z-80 max-h-[min(80dvh,44rem)] overflow-y-auto rounded-t-xl border border-outline-variant/35 shadow-lg dark:border-dark-outline-variant'} ${inspectorIsRail && inspectorOpen ? 'flex h-[calc(100dvh-var(--app-header-height,52px)-var(--day-toolbar-height,46px))]' : ''} bg-white dark:bg-[#151413]${blockDragActive ? ' pointer-events-none' : ''}`}
           >
             {inspectorOpen && <div className={inspectorIsRail ? 'min-h-0 flex-1 overflow-y-auto' : undefined}>
+              {selectedWorkout && <Link className="mx-3 mt-3 inline-block rounded-lg bg-done-tint px-3 py-2 text-sm font-medium text-done dark:bg-done-dark-tint dark:text-done-dark"
+                to={workoutHref(selectedWorkout.id)}>Open workout · {selectedWorkout.name}</Link>}
               <TimeBlockInspectorContent
                 key={selectedBlock ? `block-${selectedBlock.lane}-${selectedBlock.id}` : `draft-${draft?.lane}-${draft?.start_minute}-${draft?.end_minute}`}
                 variant={inspectorIsRail ? 'rail' : 'sheet'}

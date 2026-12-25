@@ -48,6 +48,7 @@ READ = {
     "GET /time-goals",
     "GET /time-goals/{goal_id}/period",
     "GET /activity",
+    "GET /activity/workouts",
     "GET /google-calendar/status",
     "POST /recurring-templates/preview",
     "POST /task-types/{task_type_id}/merge-preview",
@@ -88,6 +89,7 @@ WRITE = {
     "POST /time-goals/{goal_id}/replace",
     "DELETE /time-goals/{goal_id}",
     "POST /mcp/activity/commands",
+    "POST /activity/workouts",
     "PUT /activity/reporting-timezone",
 }
 NO_STORE = {"Cache-Control": "no-store", "Pragma": "no-cache"}

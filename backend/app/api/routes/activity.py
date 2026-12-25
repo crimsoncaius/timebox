@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -10,7 +10,7 @@ from app.core.config import Settings, get_settings
 from app.db.session import get_db
 from app.models.activity import ActivityState
 from app.schemas.activity import ActivityCommand, ActivitySnapshot, PlanNowRequest, ReportingTimezone
-from app.services import activity_service, plan_now
+from app.services import activity_service, plan_now, workouts
 
 
 def require_activity(
@@ -95,3 +95,39 @@ def update_timezone(
     settings: Settings = Depends(get_settings),
 ) -> ActivitySnapshot:
     return _save_zone(body, db, settings, initialize=False)
+
+
+def _external(request: Request) -> bool:
+    return bool(getattr(request.state, "mcp", False) or request.headers.get("X-Timebox-Source") == "mcp")
+
+
+@router.get("/workouts")
+def workout_history(request: Request, response: Response, db: Session = Depends(get_db),
+                    settings: Settings = Depends(get_settings)):
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return workouts.snapshot(db, settings.app_timezone, external=_external(request))
+    except workouts.Disabled as exc:
+        raise HTTPException(403, str(exc)) from exc
+
+
+@router.get("/workouts/export.csv")
+def workout_csv(db: Session = Depends(get_db), settings: Settings = Depends(get_settings)):
+    result = workouts.snapshot(db, settings.app_timezone)
+    if not result["enabled"]:
+        raise HTTPException(403, str(workouts.Disabled()))
+    return Response(workouts.export_csv(result), media_type="text/csv",
+                    headers={"Content-Disposition": "attachment; filename=workouts.csv", "Cache-Control": "no-store"})
+
+
+@router.post("/workouts")
+def workout_command(request: Request, body: workouts.Command, db: Session = Depends(get_db),
+                    settings: Settings = Depends(get_settings)):
+    try:
+        return workouts.execute(db, body, settings.app_timezone, external=_external(request))
+    except workouts.Disabled as exc:
+        db.rollback()
+        raise HTTPException(403, str(exc)) from exc
+    except (ValueError, IntegrityError) as exc:
+        db.rollback()
+        raise HTTPException(409, str(exc) if isinstance(exc, ValueError) else "Activity changed") from exc

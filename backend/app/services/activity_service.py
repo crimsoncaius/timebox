@@ -83,7 +83,7 @@ def read(db: Session, timezone: str) -> ActivitySnapshot:
     return result
 
 
-def execute(db: Session, body: ActivityCommand, timezone: str, *, commit: bool = True) -> ActivitySnapshot:
+def execute(db: Session, body: ActivityCommand, timezone: str, *, commit: bool = True, credit_workout: bool = True) -> ActivitySnapshot:
     state = _lock(db)
     timezone = state.reporting_timezone or timezone
     envelope = body.model_dump(mode="json")
@@ -110,6 +110,14 @@ def execute(db: Session, body: ActivityCommand, timezone: str, *, commit: bool =
         else:
             db.flush()
         return result
+    stopped_source = None
+    if (credit_workout and body.kind in {"switch", "stop"}
+            and (state.workouts or {}).get("settings", {}).get("habit_id")):
+        from app.services.workout_activity import source
+        current = actuals.get_active_actual_block(db)
+        if current:
+            stopped_source = source(db.get(TimeBlock, current.id))
+
     quick_attempt = None
     if body.kind == "move_boundary" and (
         body.effective.mode != "instant" or body.clear_fields or body.selection_snapshot or
@@ -167,6 +175,10 @@ def execute(db: Session, body: ActivityCommand, timezone: str, *, commit: bool =
             row = db.scalar(select(TimeBlock).where(TimeBlock.activity_source == operation.operation_id))
             if row and not row.task_id and not row.planned_block_id:
                 enqueue(db, row, body)
+        if stopped_source and operation.outcome == "applied":
+            from app.services.workouts import credit_habit
+            db.flush()
+            credit_habit(db, state, stopped_source, timezone)
         if body.kind == "move_boundary" and operation.outcome != "applied":
             raise ValueError("Activity changed. Refresh before moving the boundary.")
         db.flush()
@@ -226,6 +238,9 @@ def execute(db: Session, body: ActivityCommand, timezone: str, *, commit: bool =
                              sequence=body.sequence, envelope=envelope, cursor=state.cursor,
                              outcome=outcome, effective_at=effective_at))
     db.flush()
+    if stopped_source and outcome == "applied":
+        from app.services.workouts import credit_habit
+        credit_habit(db, state, stopped_source, timezone)
     result = _snapshot(db, state, timezone, ActivityAcknowledgement(
         operation_id=str(body.operation_id), outcome=outcome, effective_at=effective_at,
     ))

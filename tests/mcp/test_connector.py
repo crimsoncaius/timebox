@@ -126,6 +126,18 @@ class HostedConnectorTests(unittest.TestCase):
     def call(self, tool_name, **arguments):
         return self.rpc("tools/call", {"name": tool_name, "arguments": arguments}).json()["result"]
 
+    def test_workout_correction_replays_same_identity(self):
+        self.backend_response = httpx.Response(200, json={"revision": 4})
+        self.call("read_workouts")
+        self.assertEqual(self.backend_calls[-1].url.path, "/activity/workouts")
+        body = dict(operation_id="85643c66-e6c0-4e65-99c8-c05436864791", revision=4, action="edit",
+                    workout="push", exercise="bench", set_id="second", sets=[dict(weight=70, reps=10)])
+        for _ in range(2):
+            self.call("record_workout", **body)
+            req = self.backend_calls[-1]
+            self.assertEqual((req.method, req.url.path), ("POST", "/activity/workouts"))
+            self.assertEqual(json.loads(req.content), body)
+
     def test_sparse_series_patch_and_week_defaults(self):
         self.backend_response = httpx.Response(200, json={"id": 7, "description": "private"})
         result = self.call(

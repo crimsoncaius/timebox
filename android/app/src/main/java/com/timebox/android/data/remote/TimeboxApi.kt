@@ -142,6 +142,12 @@ interface TimeboxApi {
     @GET("activity")
     suspend fun getActivity(): ActivitySnapshotDto
 
+    @GET("activity/workouts")
+    suspend fun workouts(): JsonObject
+
+    @POST("activity/workouts")
+    suspend fun workout(@Body command: JsonObject): JsonObject
+
     @POST("activity/commands")
     suspend fun activityCommand(@Body body: ActivityCommandDto): ActivitySnapshotDto
 

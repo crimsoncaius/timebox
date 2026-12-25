@@ -57,7 +57,7 @@ fun DomainProposalCard(
     val colors = TimeboxTheme.colors
     val type = TimeboxTheme.type
     val pending = state.status == DomainProposalStatus.Pending
-    val kicker = when (proposal.kind) { "habit_ticks" -> "HABITS"; "time_goal" -> "TIME GOAL"; else -> "SETTING" }
+    val kicker = when (proposal.kind) { "habit_ticks" -> "HABITS"; "time_goal" -> "TIME GOAL"; "workout" -> "WORKOUTS"; else -> "SETTING" }
     Surface(color = colors.field, shape = TimeboxShapes.card, border = BorderStroke(1.dp, if (pending) colors.actualBorder else colors.hairline)) {
         Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {

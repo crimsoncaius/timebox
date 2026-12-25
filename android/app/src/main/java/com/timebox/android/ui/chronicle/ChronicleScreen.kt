@@ -188,6 +188,7 @@ fun ChronicleScreen(
             )
         }
 
+        com.timebox.android.ui.workouts.WorkoutChronicleLink(state.monthStart)
         ChronicleMonthPager(
             state = state,
             onPrevMonth = onPrevMonth,

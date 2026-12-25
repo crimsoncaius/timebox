@@ -56,6 +56,9 @@ internal class AccountPlanner(context: TimeboxApplication, val lease: AccountLea
     val voiceSettings get() = preferences.readSettings(sessionPreferences.data.value)
     val chatGPT = com.timebox.android.auth.ChatGPTConnection(storage.chatGPT) { lease.active }
     val repository = TimeboxRepository(preferences, lease.client)
+    val workouts = com.timebox.android.data.workouts.WorkoutStore(
+        repository::getWorkouts, repository::changeWorkouts, storage.workouts, storage.legacyWorkoutCommand,
+    )
     val activityRepository = ActivityRepository(RepositoryActivityTransport(repository), storage.activity, retainSnapshot = false)
     val taskCompletion = TaskCompletion(RepositoryTaskCompletionTransport(repository))
     val readinessCoordinator = createReadyToPlanCoordinator(repository, scope)

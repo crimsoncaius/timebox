@@ -249,6 +249,8 @@ private fun TypeRow(
     onRename: () -> Unit,
 ) {
     val colors = TimeboxTheme.colors
+    val workoutSnapshot = com.timebox.android.ui.workouts.LocalWorkouts.current.snapshot?.takeIf { it.enabled }
+    val linkedWorkoutType = type.id in workoutSnapshot?.settings?.taskTypeIds.orEmpty()
     val parts = taskTypePathParts(type.name)
     Row(
         modifier = Modifier
@@ -290,6 +292,9 @@ private fun TypeRow(
                         }
                     }
                     append(parts.leaf)
+                    if (linkedWorkoutType) {
+                        withStyle(SpanStyle(color = colors.accent, fontSize = 11.sp)) { append(" · Workouts") }
+                    }
                 },
                 style = TimeboxTheme.type.label,
                 color = colors.on,

@@ -15,6 +15,9 @@ object AppRoutes {
     const val Chronicle = "chronicle"
     const val Trends = "trends"
     const val Habits = "habits"
+    const val WorkoutIdArg = "workoutId"
+    const val Workouts = "workouts?$WorkoutIdArg={$WorkoutIdArg}"
+    const val WorkoutPlugins = "settings/workouts"
     const val TimeGoals = "time-goals"
     const val Review = "assistant/review"
     const val TaskChangeHistoryPattern = "$Review/task/{$TaskIdArg}"
@@ -39,6 +42,7 @@ object AppRoutes {
 
     fun day(date: LocalDate, blockId: Int? = null): String =
         "day/$date" + (blockId?.let { "?blockId=$it" } ?: "")
+    fun workouts(id: String? = null) = "workouts" + (id?.let { "?$WorkoutIdArg=${android.net.Uri.encode(it)}" } ?: "")
     fun taskDetail(taskId: Int): String = "battle-plan/task/$taskId"
     fun taskChangeHistory(taskId: Int): String = "$Review/task/$taskId"
     fun recurringDetail(templateId: Int): String = "battle-plan/recurring/$templateId"

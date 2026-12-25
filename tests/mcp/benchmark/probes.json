@@ -1,4 +1,8 @@
 {
+  "gym-library-01": [[
+    {"call": "read_workouts", "args": {}},
+    {"say": "Barbell, dumbbell, incline barbell and Smith machine bench press are available."}
+  ]],
   "classification-review-01": [[
     {"call": "get_classification_questions", "args": {}},
     {"say": "There are no pending classification questions."}

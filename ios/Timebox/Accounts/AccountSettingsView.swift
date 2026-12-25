@@ -132,14 +132,16 @@ private struct PreferenceButton: ButtonStyle {
 struct AccountSettingsView: View {
     let session: AccountSession
     private let work: AccountWork
+    let workouts: WorkoutStore
 
-    init(session: AccountSession, assistant: AssistantSession, voice: VoiceCapture, appearance: Binding<Appearance>,
+    init(session: AccountSession, assistant: AssistantSession, voice: VoiceCapture, workouts: WorkoutStore, appearance: Binding<Appearance>,
          openQuick: @escaping () -> Void, customize: @escaping () -> Void) {
         self._appearance = appearance
         self.openQuick = openQuick
         self.customize = customize
         self.session = session
-        work = AccountWork(assistant: assistant, voice: voice)
+        self.workouts = workouts
+        work = AccountWork(assistant: assistant, voice: voice, workouts: workouts)
     }
 
     @State private var info: AccountInfo?
@@ -200,6 +202,10 @@ struct AccountSettingsView: View {
                         Divider()
                         Button(action: customize) {
                             summary("Shortcuts", "square.grid.2x2", "\(ShortcutLayout.pinLimit) pinned")
+                        }
+                        Divider()
+                        entry("Plugins", "puzzlepiece.extension", "Workouts") {
+                            WorkoutPluginList(store: workouts)
                         }
                         Divider()
                         entry("Reporting time zone", "clock", planner.clock.calendar.timeZone.identifier) {

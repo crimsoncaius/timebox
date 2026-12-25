@@ -11,6 +11,19 @@ class NavigationLayoutTest {
         assertEquals(NavigationLayout.decode(null), NavigationLayout.decode(emptyList()))
     }
 
+    @Test fun workoutsAppearOnlyWhenEnabledAndKeepDefaultPins() {
+        val disabled = NavigationLayout.decode(null)
+        val enabled = NavigationLayout.decode(null, workoutsEnabled = true)
+        assertEquals(disabled.pinned, enabled.pinned)
+        assertFalse(AppRoutes.Workouts in disabled.sections.flatten())
+        assertTrue(AppRoutes.Workouts in enabled.more)
+        val pinned = enabled.move(AppRoutes.Workouts, 0).encode()
+        assertTrue(AppRoutes.Workouts in NavigationLayout.decode(pinned, workoutsEnabled = true).pinned)
+        assertFalse(AppRoutes.Workouts in NavigationLayout.decode(pinned).sections.flatten())
+        val hidden = enabled.move(AppRoutes.Workouts, 2).encode()
+        assertTrue(AppRoutes.Workouts in NavigationLayout.decode(hidden, workoutsEnabled = true).hidden)
+    }
+
     @Test fun legacyOverflowKeepsItsOrderAndSettingsStaysAccessible() {
         val routes = listOf(AppRoutes.Habits, AppRoutes.DayPattern, AppRoutes.Trends, AppRoutes.Types, AppRoutes.BattlePlan)
         val layout = NavigationLayout.decode(listOf("obsolete", AppRoutes.Settings) + routes + routes)

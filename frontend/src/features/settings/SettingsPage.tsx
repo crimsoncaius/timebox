@@ -9,11 +9,13 @@ import { SettingsSection } from '../../components/SettingsControls'
 import { ApiKeySetting, GoogleCalendar } from '../calendar/GoogleCalendar'
 import { multiUser } from '../../lib/plannerSession'
 import { AccountSettings } from './AccountSettings'
+import { WorkoutPluginSettings } from '../workouts/WorkoutSettings'
 import { LocalReminderSettings } from './LocalReminderSettings'
 
 export function SettingsPage() {
   const { hash, search, key } = useLocation()
   const sections: ComponentProps<typeof SettingsSection>[] = [
+    { id: 'settings-plugins', title: 'Plugins', scope: 'shared', children: <WorkoutPluginSettings /> },
     { id: 'settings-google', title: 'Google Calendar', scope: 'shared', description: multiUser ? 'Connecting Calendar is separate from signing in to Timebox.' : undefined, children: <GoogleCalendar /> },
     { id: 'settings-day', title: 'Day & time', scope: 'shared', children: <ReportingTimezoneSettings /> },
     { id: 'settings-focus', title: 'Focus & check-ins', scope: 'device', children: <><FocusWakeSettings /><CheckInSettings /></> },

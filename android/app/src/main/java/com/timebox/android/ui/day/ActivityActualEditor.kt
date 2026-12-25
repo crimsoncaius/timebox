@@ -157,6 +157,7 @@ fun ActivityActualEditor(state: DayUiState, onDismiss: () -> Unit,
             else -> SheetPrimary.Action("Save changes", save)
         },
     ) {
+        com.timebox.android.ui.workouts.WorkoutLink(actual.id, onDismiss)
         ExactInterval(startAt, endAt).label(zone).explanation?.let { HelperText(it) }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Box(Modifier.weight(1f)) { ActivityTimeField("Start", start, zone, compact = true, actual = true, enabled = !saving, onChange = { start = it }) }

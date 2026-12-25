@@ -29,6 +29,7 @@ final class TrackingStore {
     let account: ActiveAccount
     private let storage: AccountStorage
     @ObservationIgnored weak var planner: PlannerStore?
+    @ObservationIgnored weak var workouts: WorkoutStore?
     private var journal: TrackingJournal
     private var anchor: (Date, ContinuousClock.Instant)?
     private var worker: Task<Void, Never>?
@@ -97,6 +98,7 @@ final class TrackingStore {
     }
 
     func close() {
+        workouts?.close()
         closed = true
         worker?.cancel()
         panel = nil

@@ -1,3 +1,4 @@
+import { useWorkouts } from '../workouts/useWorkouts'
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { plannerSync } from '../battle-plan/plannerSync'
 import { ContextualHelp } from '../../components/ContextualHelp'
@@ -119,6 +120,7 @@ function needsDeleteResolution(error: unknown) {
 }
 
 export function TaskTypesPage() {
+  const { snapshot: workouts } = useWorkouts()
   const [usage, setTypes] = useState<TaskType[]>([])
   const synced = useSyncExternalStore(plannerSync?.subscribe ?? (() => () => {}), plannerSync?.current ?? (() => undefined))
   const types = useMemo(() => {
@@ -353,6 +355,7 @@ export function TaskTypesPage() {
                               </button>
                             ) : <span aria-hidden="true" className="w-7 shrink-0" />}
                             <span className={`wrap-anywhere ${children.size ? 'font-semibold' : 'font-normal'}`}>{leafLabel}</span>
+                            {type && workouts?.enabled && workouts.settings.task_type_ids.includes(type.id) && <span className="shrink-0 rounded bg-done-tint px-1 text-[10px] font-medium text-done dark:bg-done-dark-tint dark:text-done-dark">Workouts</span>}
                           </div>
                         </th>
                         {[tasks, blocks, goals].map((count, index) => (
@@ -376,6 +379,7 @@ export function TaskTypesPage() {
         {editing && editingType && <RenameTaskTypeSheet
           key={editing.id}
           type={editingType}
+          workoutLinked={workouts?.enabled && workouts.settings.task_type_ids.includes(editingType.id)}
           mode={editing.mode}
           types={types}
           busy={saveState === 'saving'}

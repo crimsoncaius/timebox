@@ -45,6 +45,8 @@ internal class AccountStorage(
     private val lock = Any()
     private var closed = false
 
+    val workouts: ActivityStorage = encryptedFile("workouts")
+    val legacyWorkoutCommand: ActivityStorage = encryptedFile("gym-command")
     val activity: ActivityStorage = encryptedFile("activity")
     val composerDraft: DraftStorage = encryptedFile("task-composer")
     val taskDetailDraft: DraftStorage = encryptedFile("task-detail")

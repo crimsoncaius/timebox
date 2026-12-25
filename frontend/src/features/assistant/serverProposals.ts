@@ -6,6 +6,7 @@ export type ProposalState = { status: string; message?: string }
 export type ServerProposal = {
   id: string
   kind: ProposalKind
+  domainKind?: string
   title: string
   details: string[]
   confirmLabel: string
@@ -37,13 +38,13 @@ export function parseServerProposal(kind: ProposalKind, data: Record<string, unk
       throw new Error('Invalid Planning Proposal.')
     return { id, kind, title, details: data.details, confirmLabel: data.confirm_label, appliesOnDevice: false, expiresAt, state: { status: 'pending' } }
   }
-  if (!['habit_ticks', 'time_goal', 'setting'].includes(String(data.kind)) || (data.applier !== 'server' && data.applier !== 'device')
+  if (!['habit_ticks', 'time_goal', 'setting', 'workout'].includes(String(data.kind)) || (data.applier !== 'server' && data.applier !== 'device')
     || !Array.isArray(data.changes) || !data.changes.length
     || !data.changes.every(change => change && typeof change.summary === 'string')
     || (data.notes != null && (!Array.isArray(data.notes) || !data.notes.every(note => typeof note === 'string'))))
-    throw new Error('Invalid Habit, Goal or Setting Proposal.')
+    throw new Error('Invalid domain proposal.')
   return {
-    id, kind, title, details: [...data.changes.map(change => change.summary), ...(data.notes ?? [])],
+    id, kind, domainKind: String(data.kind), title, details: [...data.changes.map(change => change.summary), ...(data.notes ?? [])],
     confirmLabel: 'Confirm', appliesOnDevice: data.applier === 'device', expiresAt, state: proposalState(data),
   }
 }
