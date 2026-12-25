@@ -12,6 +12,8 @@ For [PostHog analytics](docs/posthog.md), [web](frontend/src/App.tsx), [Android]
 
 For external clients, the [MCP tool catalog](plugins/timebox/README.md) lists read and write support separately.
 
+For production releases, see [automatic schema upgrades and verification](docs/DEPLOYMENT.md#automatic-account-schema-upgrades), the [migration job](backend/app/release_schema.py) and its [tests](backend/tests/test_release_schema.py).
+
 ## iPhone
 
 The [native SwiftUI app](ios/README.md) targets the configured Android account build. Its [shared colors, type and icons](ios/Timebox/Design.swift) follow Android. Sheets, VoiceOver and Dynamic Type use iPhone controls. Task deadlines and Assistant date questions use the [Timebox date sheet](ios/Timebox/TimeboxDatePicker.swift), which matches Android's. Time Goal start dates and Routine repeat dates use the wheel date sheet on both apps, matching the time picker sheet; see [WheelDatePicker](android/app/src/main/java/com/timebox/android/ui/components/WheelDatePicker.kt) and [TimeboxWheelDatePicker](ios/Timebox/TimeboxWheelDatePicker.swift). Times use one 24-hour Timebox picker sheet on both apps, with hour and minute wheels, a minute step and context presets. See the [Android picker](android/app/src/main/java/com/timebox/android/ui/components/TimeboxTimePicker.kt) and [iPhone picker](ios/Timebox/TimeboxTimePicker.swift). Use the [disposable Dev accounts](ios/Testing/README.md) for shared data. On a [wired iPhone](ios/README.md#physical-usb-iphone), launch signed Dev through the [USB relay](ios/Testing/usb_fixture.py) and verify Alice’s Day. The [parity ledger](docs/ios/parity.md) records evidence and outstanding checks. The web and Android tables below link to the same services.
