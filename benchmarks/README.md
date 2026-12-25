@@ -6,8 +6,14 @@ Never use `gpt-6.3-astra` for tests or benchmarks unless the user explicitly req
 
 ## Agent and Assistant
 
+For Quick Tracking, start with [the local Task Type classification findings](task-types/quick-tracking-findings.md). They connect the experiments, their limitations and the open product decisions.
+
 | Question | Cases and instructions | Runner and costs |
 | --- | --- | --- |
+| How well does a personal Task Type model work offline on Android? | [Task Type Lab results and replay](task-types/local/README.md) | [Fit a profile](../backend/scripts/quick_type_fit.py) and [test it on Android](task-types/local/build.sh). Local weights and private examples, no paid providers. |
+| How do instructions, category descriptions, examples, structured state and prompt search affect TS-Ettin? | [Prompt study and phone results](task-types/prompt-study.md) | [Host search](../backend/scripts/quick_type_prompts.py) and [paired phone replay](../backend/scripts/quick_type_prompt_phone.py) use private inputs and local weights. No paid calls. |
+| Can the original TS-Ettin choose a Task Type with explicit instructions? | [Native choice study](task-types/native-choice.md) and [prompts](task-types/native-prompts.json) | [Host replay](../backend/scripts/quick_type_native.py) and [phone comparison](../backend/scripts/quick_type_phone.py) use the original local ONNX graph. No paid calls. |
+| Can embeddings retrieve a saved Quick Tracking category? | [MiniLM replay](task-types/embeddings.md) and [300-case Samsung comparison](task-types/samsung/README.md) | [Embedding runner](../backend/scripts/quick_type_embeddings.py) and [TS-Ettin comparison](../backend/scripts/quick_type_compare.py) use local ONNX weights. No paid calls. |
 | When should classification ask the user? | [Four architectures](task-types/README.md#selective-clarification) and [planner preferences](task-types/clarification.json) | [Evolution](../backend/scripts/task_type_evolution.py) with --compare or --hybrid calls paid OpenAI. [Comparison](../backend/scripts/task_type_compare.py) scores the saved histories offline under artifacts/task-types/. |
 | Can paraphrases qualify for periodic review together? | [Paired comparison](task-types/README.md#semantic-clustering), [grouping probes](task-types/clustering.json) and [additional families](task-types/clustering-transfer.json) | [Clustering](../backend/scripts/task_type_clustering.py) uses paid OpenAI for clusters, changed inputs and optional probes. Outputs under `artifacts/task-types/*-clustered-*/` and `probes-*.json`. |
 | Can a planner build a useful Task Type hierarchy from scratch? | [Guide](task-types/README.md) and [synthetic histories](task-types/cases.json) | [task_type_benchmark](../backend/scripts/task_type_benchmark.py) defaults to offline. Joint, split and optional [semantic grading](../backend/scripts/task_type_grade.py) call paid OpenAI endpoints. Saved rubrics replay offline. Reports go to `artifacts/task-types/`. |

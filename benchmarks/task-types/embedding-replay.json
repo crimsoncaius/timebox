@@ -1,0 +1,140 @@
+{
+    "paths": [
+        "Music/Piano",
+        "Exercise/Swimming",
+        "Home/Cooking",
+        "Study/Spanish"
+    ],
+    "groups": {
+        "original": [
+            [
+                "Rehearse a sonata on the grand piano",
+                "Music/Piano"
+            ],
+            [
+                "Practise chords on my upright",
+                "Music/Piano"
+            ],
+            [
+                "Play piano scales with both hands",
+                "Music/Piano"
+            ],
+            [
+                "Keyboard lesson on the piano",
+                "Music/Piano"
+            ],
+            [
+                "Front crawl laps at the pool",
+                "Exercise/Swimming"
+            ],
+            [
+                "Do a butterfly stroke workout",
+                "Exercise/Swimming"
+            ],
+            [
+                "Freestyle laps in the shallow end",
+                "Exercise/Swimming"
+            ],
+            [
+                "Train for my open water swim",
+                "Exercise/Swimming"
+            ],
+            [
+                "Saute mushrooms for supper",
+                "Home/Cooking"
+            ],
+            [
+                "Prepare homemade pasta sauce",
+                "Home/Cooking"
+            ],
+            [
+                "Roast a chicken for lunch",
+                "Home/Cooking"
+            ],
+            [
+                "Bake bread for dinner",
+                "Home/Cooking"
+            ],
+            [
+                "Memorize Spanish verbs",
+                "Study/Spanish"
+            ],
+            [
+                "Study Castilian grammar",
+                "Study/Spanish"
+            ],
+            [
+                "Practice Spanish conversation",
+                "Study/Spanish"
+            ],
+            [
+                "Revise my Spanish vocabulary",
+                "Study/Spanish"
+            ],
+            [
+                "Tune the piano strings",
+                null
+            ],
+            [
+                "Repair the swimming pool filter",
+                null
+            ],
+            [
+                "Clean the oven after dinner",
+                null
+            ],
+            [
+                "Book a flight to Madrid",
+                null
+            ],
+            [
+                "Watch a concert",
+                null
+            ],
+            [
+                "Wash the exercise towels",
+                null
+            ],
+            [
+                "Buy a new saucepan",
+                null
+            ],
+            [
+                "Research hotels in Spain",
+                null
+            ],
+            [
+                "Rehearse the flute part",
+                null
+            ],
+            [
+                "Go for a jog",
+                null
+            ],
+            [
+                "Tidy the guest room",
+                null
+            ],
+            [
+                "French grammar lesson",
+                null
+            ],
+            [
+                "Read the bus timetable",
+                null
+            ],
+            [
+                "Back up family photos",
+                null
+            ],
+            [
+                "Paint a landscape",
+                null
+            ],
+            [
+                "Phone the dentist",
+                null
+            ]
+        ]
+    }
+}
