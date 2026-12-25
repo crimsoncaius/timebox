@@ -180,6 +180,15 @@ async def quick_cloud(state):
         return None
 
 
+def quick_phone_destination(phone, current):
+    """A trusted non-tracking hint must still bypass cloud interpretation."""
+    if (not current and phone is not None and phone.reason is None
+            and phone.choice in QUICK_OWNER_CHOICES and phone.confidence is not None
+            and phone.confidence >= 0.99):
+        return phone.choice
+    return None
+
+
 async def decide_quick(message, current=None, request_id=None, on_cloud=None, phone=None):
     if match := quick_navigation(message):
         target = PAGE_NAMES[match["page"]] if match["page"] else "day"
@@ -203,8 +212,7 @@ async def decide_quick(message, current=None, request_id=None, on_cloud=None, ph
             reason = "uncertain"
     if local:
         fields.update(local_choice=local.choice, local_confidence=local.confidence)
-    if local and local.confidence >= 0.99:
-        destination = local.choice
+    if destination := quick_phone_destination(phone, current):
         fields["source"] = "phone"
     else:
         fields["fallback_reason"] = reason

@@ -22,7 +22,12 @@ from app.models.assistant import AssistantAttempt, AssistantConversation, Assist
 from app.models.assistant_domain import AssistantDomainProposal
 from app.models.task_type import TaskType
 from app.schemas.time_block import ActualBlockRead, LinkedTaskRead
-from app.services import activity_service, assistant_domain_reads, assistant_habit_decisions
+from app.services import (
+    activity_service,
+    assistant_domain_reads,
+    assistant_habit_decisions,
+    quick_tracking_fast,
+)
 from app.services import assistant_domain_proposals as domain
 from app.services import quick_tracking_interpretation as language
 from app.services.activity_reconciliation import instant
@@ -196,10 +201,15 @@ async def _interpret(body: QuickRequest):
     state = {"timezone": timezone, "task_types": list(types.values()),
              "blocks": [current] if current else [],
              "allow_assistant": body.allow_assistant}
-    decision, usage, validation = await _interpret_ambient(
-        state, body.message, reference, quick_habits=body.quick_habits_v1, request_id=body.request_id,
-        phone=body.quick_owner_v1,
+    interpretation = await quick_tracking_fast.interpret(
+        state, body.message, reference, body.quick_owner_v1, body.request_id,
     )
+    if interpretation is None:
+        interpretation = await _interpret_ambient(
+            state, body.message, reference, quick_habits=body.quick_habits_v1, request_id=body.request_id,
+            phone=body.quick_owner_v1,
+        )
+    decision, usage, validation = interpretation
     choice = validation.get("choice")
     habit_decision = validation.pop("habit_decision", None)
     if habit_decision is not None:
@@ -243,7 +253,7 @@ async def _interpret(body: QuickRequest):
         db.add(AssistantConversation(id=conversation, capabilities=["quick_tracking_v1"], closed_at=received))
         db.flush()
         db.add(AssistantAttempt(run_id=str(body.request_id), conversation_id=conversation, question=body.message,
-            model=chat_model_ids()[0], status="completed", tracking_mode="quick",
+            model=validation.get("interpreter") or chat_model_ids()[0], status="completed", tracking_mode="quick",
             context_inputs={"request": request, "result": result, "validation": validation}))
         db.commit()
     return result

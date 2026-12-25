@@ -28,6 +28,11 @@ When configured, the hosted account API exports events for every signed-in accou
 | `quick_owner_decided` | Quick owner (Q1) routing after the direct navigation shortcut. Includes `run_id`, policy, source, destination, fallback reason, `cloud_called`, timing in ms and available model choices and confidences. No command text or activity label in this event. |
 | `voice_transcribed`, `voice_recording_part` | Successful cloud transcription and audio. Filter by recording ID, verify the part count, concatenate the WAV base64 strings in ascending numeric index order starting at zero, then decode once. On-device recognition audio stays on the device. |
 
+Policy `quick_fast_v1` records accepted single-call Quick Tracking decisions.
+Here `cloud_ms` covers action, handling and Task Type together. If the call
+defers, only the final owner policy emits an event. Its latency excludes the
+earlier attempt, which appears in the `quick_fast` SubQ trace.
+
 Join `quick_owner_decided` to `quick_tracking` by account and `run_id`. Break down
 `latency_ms` by `source` and `fallback_reason`. Use `local_ms` and `cloud_ms` for
 individual stages. The phone reports `local_ms` separately from the API's

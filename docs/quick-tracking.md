@@ -7,8 +7,8 @@ its block ID, notes and plan link. An earlier start can replace recorded time. A
 must fit in a gap. Interpretation requires a connection. Once interpreted,
 the activity journal keeps pending changes on this device until they sync.
 
-Web, Android and iOS send `ambient_v1`. The same Tracking Agent interprets older
-requests too. This flag controls whether a handoff can include a destination.
+Web, Android and iOS send `ambient_v1`. Older requests use the same
+interpretation policy. This flag controls whether a handoff can include a destination.
 Web keeps the submitted text available for clarification. If the request
 belongs in Assistant, the command bar tells you where to continue and leaves
 the activity journal unchanged.
@@ -19,26 +19,33 @@ affected time, inspect it in **Day**. Undo preserves the original receipt in
 
 ## Task Type selection
 
-Web, Android and iOS use the same API. Once routing selects tracking, SubQ
-Snap 1.3 classifies the request while the Tracking Agent handles the action,
-time and any clarification. SubQ receives the request, up to 254 active saved
-paths and a no-match option. If a timer is running, its Task Type provides
-context for references. A phone routing prediction can skip the cloud routing
-call and still use SubQ for classification.
+With `SUBQ_API_KEY` configured, a [single SubQ Snap 1.3 call](../backend/app/services/quick_tracking_fast.py)
+can handle an immediate start, switch or stop on web, Android and iOS. It
+receives the message, the running Task Type if present, and all active saved
+paths except `unspecified` (1–254 choices plus a no-match option). It decides
+the action, whether it can be applied immediately and which Task Type fits.
 
-Only a validated tracking action uses the result. Quick Tracking uses the
-[raw SubQ choice](../benchmarks/task-types/quick-tracking-cloud.md) without
-the picker's lexical match or confidence cutoff. No match selects the saved
-`unspecified` type. If that neutral type is missing, the catalog is empty or
-too large, or SubQ is unconfigured, invalid or exceeds 1.5 seconds, the
-Tracking Agent's saved path is the fallback. No new Task Type is created.
-Stops and clarifications discard any prediction. A retry with the same
-request ID reuses the original result.
+The action and simple handling each need at least 80% confidence. Starts and
+switches also need a saved path at 50% or higher. A stop requires a running
+timer and ignores the type score. Accepted commands use the original command
+time and skip both the separate cloud owner call and the Tracking Agent.
+The client still applies the result through the activity journal. Retrying
+the same request ID reuses the stored interpretation.
 
-To check a start or switch, compare the saved Block with the Task Type shown
-on the confirmation. The stored interpretation's validation includes
-`task_type_source` (`subq` or `specialist`). Manual tracking and picker
-recommendations keep their existing behavior.
+Explicit naming, Task links and edits go to the full interpreter. A missing
+or oversized catalog, low score, no match on a start, invalid reply or timeout
+(1.5 seconds) also falls back. A declined call adds its latency to that path.
+Once routing selects tracking, a separate [SubQ classification](../benchmarks/task-types/quick-tracking-cloud.md)
+runs alongside the Tracking Agent. That classification uses the raw choice
+without a cutoff. No match uses the saved `unspecified` type. If classification
+is unavailable or the neutral type is missing on a no-match, the agent's
+saved path stands. This flow never creates a Task Type.
+
+To verify, start a workout, switch to lunch and stop. Compare the confirmation
+with the saved Blocks. A direct result has `validation.interpreter=subq-snap-1.3`
+and one model call. For starts and switches, `validation.task_type_source`
+records `subq` or `specialist`. Repeat with a named block to check the full
+interpreter. Manual tracking and picker recommendations are unchanged.
 
 ## Quick routing
 
@@ -55,16 +62,15 @@ back without truncation. Android skips inference in a 32-bit process, on a
 low-RAM device or with less than 300 MiB above the low-memory threshold.
 iOS requires at least 3 GB of RAM. Both use one inference at a time.
 
-The API checks the owner before acting on a Quick request. Explicit page
-navigation takes priority over predictions. The API accepts a [phone model](../backend/quick_owner/README.md)
-suggestion (`quick_owner_v1`) only for a known owner with at least 99% calibrated confidence
-and no running timer. Web, older clients and phones without a prediction go directly to
-SubQ. The API image contains no Q1 model or inference runtime. A local
-clarification or handoff skips the tracking interpreter.
+Explicit page navigation takes priority. The API accepts a [phone model](../backend/quick_owner/README.md)
+suggestion (`quick_owner_v1`) only for a known owner with at least 99% calibrated
+confidence and no running timer. A local clarification or handoff skips the
+tracking shortcut and interpreter. A local tracking prediction can still use
+the single SubQ call. The API image contains no Q1 model or inference runtime.
 
-A running timer goes directly to SubQ Snap with the current activity label.
-SubQ also handles uncertain scores, unsupported input, a busy or unavailable
-model, inference errors and local timeouts (150 ms). If SubQ selects tracking
+When the shortcut defers, the usual owner policy applies. Without an accepted
+phone prediction, SubQ routes the request using the current activity label
+if a timer is running. If SubQ selects tracking
 below 80% confidence, Quick asks for clarification. Other valid SubQ winners
 stand. If SubQ cannot return a valid answer, the Tracking Agent handles recovery.
 The owner decision cannot save anything. Tracking interpretation, Habit decisions,
@@ -73,16 +79,17 @@ confirmation and Undo still use their existing rules.
 With the model installed, submit “Only for the next forty minutes” with no
 running timer. Check that Quick asks for clarification, the journal stays
 unchanged and the hosted event shows `source=phone` and `cloud_called=false`.
-Submit “Track café” to check that unsupported input goes to SubQ. With a running timer, submit “Stop tracking” and check that the
-[owner event](posthog.md#recorded-events) reports `active_timer` on a hosted account.
+Submit “Track café” to check that unsupported input goes to SubQ. With a running timer, submit “Stop tracking” and check the
+[owner event](posthog.md#recorded-events) on a hosted account. A direct stop
+reports `policy=quick_fast_v1`. The fallback router reports `active_timer`.
 
 ## Android account with ChatGPT
 
-[Connect on the phone](assistant.md#use-a-chatgpt-plan-on-an-android-account). Timebox sends the activity context to this phone for interpretation, validates the result and saves confirmed entries through the normal journal. The ChatGPT connection does not transcribe audio.
+[Connect on the phone](assistant.md#use-a-chatgpt-plan-on-an-android-account). When the full interpreter is needed, Timebox sends the activity context to this phone, validates the result and saves confirmed entries through the normal journal. The ChatGPT connection does not transcribe audio.
 
 ## Local ChatGPT plan
 
-With [local ChatGPT mode](assistant.md#use-a-chatgpt-plan-locally), both clients use the selected model to interpret the activity and timing in one structured tool call. Activity Tracking must already be enabled. For an isolated development database only, use `ACTIVITY_TRACKING_DEV=true` when launching the API. The plan does not transcribe audio. On Android use **Type activity** or Android speech recognition.
+With [local ChatGPT mode](assistant.md#use-a-chatgpt-plan-locally), the full interpreter uses the selected model to interpret the activity and timing in one structured tool call. Activity Tracking must already be enabled. For an isolated development database only, use `ACTIVITY_TRACKING_DEV=true` when launching the API. The plan does not transcribe audio. On Android use **Type activity** or Android speech recognition.
 
 ## Android capture
 
