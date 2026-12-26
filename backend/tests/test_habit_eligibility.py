@@ -197,11 +197,15 @@ def test_preplanned_tick_does_not_lock_the_day_ahead_of_the_task(client, postgre
         assert tick.result(timeout=10).is_success
 
 
-def test_two_concurrent_quota_edits_each_change_one_session(client, postgres):
-    key, root = routine(client, quota=3)
+@pytest.mark.parametrize("quota", [1, 3])
+def test_two_concurrent_quota_edits_each_change_one_session(client, postgres, quota):
+    key, root = routine(client, quota=quota)
     path = f"/habits/{key}/days/{TODAY}"
+    baseline = 1 if quota == 1 else 0
+    if baseline:
+        client.post(path).raise_for_status()
     with ThreadPoolExecutor(2) as pool:
-        for method, expected in [(client.post, 2), (client.delete, 0)]:
+        for method, expected in [(client.post, baseline + 2), (client.delete, baseline)]:
             with postgres.begin() as writer:
                 writer.scalar(select(RecurringTemplate.id).where(RecurringTemplate.id == key).with_for_update())
                 requests = [pool.submit(method, path) for _ in range(2)]
@@ -211,3 +215,7 @@ def test_two_concurrent_quota_edits_each_change_one_session(client, postgres):
             saved = task(client, root)
             assert saved["quota_completed"] == expected
             assert sum(s["status"] == "completed" for s in saved["session_tasks"]) == expected
+            if expected == 3:
+                sessions = saved["session_tasks"]
+                assert [s["session_index"] for s in sessions] == [1, 2, 3]
+                assert len({s["title"] for s in sessions}) == 3
