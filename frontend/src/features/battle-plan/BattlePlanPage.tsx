@@ -1,4 +1,5 @@
 import { localCompletion } from './localCompletion'
+import { reviewChange } from './plannerReview'
 import { expectedFields } from './plannerActions'
 import { plannerSync } from './plannerSync'
 import { DragDropProvider, useDroppable, type DragEndEvent } from '@dnd-kit/react'
@@ -41,7 +42,7 @@ import { ProjectEditor } from './ProjectEditor'
 import { TaskComposer } from './TaskComposer'
 import { TaskDetailPanel } from './TaskDetailPanel'
 import { UndoNotice } from '../../components/UndoNotice'
-import { useUndoNotice } from '../../components/useUndoNotice'
+import { retireCompletionUndo, useUndoNotice } from '../../components/useUndoNotice'
 import { useReadinessCoordinator } from '../readiness/readinessCoordinator'
 
 type Scope = BattlePlanScope
@@ -439,12 +440,11 @@ export function BattlePlanPage() {
       if (plannerSync && task && !task.recurring_template_id && !task.recurrence_kind) {
         const undo = await localCompletion(task, completed)
         if (completed) offer({title:task.title,label:task.title+' completed',ariaLabel:'Task completion undo',kind:'completion',targetId:id,undo})
-        else if (notice?.kind === 'completion' && notice.targetId === id) dismiss(notice.id)
         return
       }
       if (!completed) {
         await api.reopenBattleTask(id)
-        if (notice?.kind === 'completion' && notice.targetId === id) dismiss(notice.id)
+        retireCompletionUndo([id])
         await loadActive()
         return
       }
@@ -523,14 +523,20 @@ export function BattlePlanPage() {
           </header>
 
           {synced?.issue && <p role="status">{synced.issue} <button className="underline" onClick={plannerSync?.retry}>Retry</button></p>}
-          {synced?.conflicts.map(edit => <div role="alert" key={edit.operation_id}>
-            Could not save “{edit.title}”. Review the current item before editing again.
-            {edit.action && <details><summary>Attempted change</summary>
+          {synced?.conflicts.map(edit => {
+            const review = reviewChange(edit, synced.data, synced.ids)
+            return <div role="alert" key={edit.operation_id}>
+            Could not save “{review?.title ?? edit.title}”. Review the current item before editing again.
+            {review && <dl>
+              <div><dt className="inline">Your change: </dt><dd className="inline">{review.action} · {review.saved}</dd></div>
+              <div><dt className="inline">In Tasks: </dt><dd className="inline">{review.current}</dd></div>
+            </dl>}
+            {edit.action && !review && <details><summary>Attempted change</summary>
               <pre className="whitespace-pre-wrap">{JSON.stringify(edit.action.values,null,2)}</pre></details>}{' '}
             <button className="underline" onClick={() => {
               if (confirm('Discard rejected changes for this item?')) void plannerSync?.discard(edit.local)
             }}>Discard changes</button>
-          </div>)}
+          </div>})}
           {error && loadedCollection === collection ? <div role="alert" className="mb-5 rounded-xl bg-error-container/20 px-4 py-3 text-sm text-on-error-container">{error}</div> : null}
           {loadedCollection !== collection ? <p className="text-on-surface-variant">Loading Tasks…</p> : collection === 'active' ? (
             <>

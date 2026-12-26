@@ -451,7 +451,7 @@ class TimeboxRepository private constructor(
             val operation = java.util.UUID.randomUUID().toString()
             val data = JsonObject(mapOf("captured_at" to JsonPrimitive(java.time.Instant.now().toString()),
                 "running_id" to JsonPrimitive(running?.id), "keep_id" to JsonPrimitive(running?.plannedBlockId)))
-            localTransition(taskId,"complete",data,operation).map { TaskCompletionResult(it,"local:$operation:${task.status.wire}",emptyList()) }
+            localTransition(taskId,"complete",data,operation).map { TaskCompletionResult(it,task.localUndoToken(operation),emptyList()) }
         } ?: taskCall(listOf(taskId, 0)) {
             api().completeBattleTask(taskId).let { response ->
                 TaskCompletionResult(
@@ -494,8 +494,8 @@ class TimeboxRepository private constructor(
         else taskCall(listOf(taskId)) { api().reopenBattleTask(taskId).toModel() }.onSuccess { onTaskChanged() }
 
     suspend fun undoBattleTaskCompletion(taskId: Int, undoToken: String): Result<BattleTask> =
-        if (undoToken.startsWith("local:")) localTransition(taskId,"undo",JsonObject(mapOf(
-            "operation" to JsonPrimitive(undoToken.split(":")[1]), "previous" to JsonPrimitive(undoToken.substringAfterLast(":")))))
+        if (undoToken.startsWith("local:")) localTransition(taskId,"undo",
+            plannerJson.parseToJsonElement(undoToken.removePrefix("local:")).jsonObject)
         else taskCall(listOf(taskId, 0)) { api().undoBattleTaskCompletion(taskId, TaskCompletionUndoDto(undoToken)).toModel() }.onSuccess { onTaskChanged() }
 
     suspend fun reorderBattleTasks(placements: List<TaskPlacement>): Result<Unit> =

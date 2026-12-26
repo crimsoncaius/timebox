@@ -24,6 +24,17 @@ public extension JSON {
         return expected
     }
 
+    /// Call this on the Task as it was before completion. Completion clears these
+    /// fields, so a waiting Undo carries them to show what the server will restore
+    /// and to give the next edit the right expected values. The server ignores
+    /// the copy and restores its own record.
+    func completionUndo(_ operation: String) -> JSON {
+        let cleared = ["is_blocked", "blocking_reason", "ready_to_plan", "reminder_at"]
+        return ["kind": "undo", "target": self["id"], "values": [
+            "operation": .string(operation), "previous": self["status"],
+            "restored": .object(object.filter { cleared.contains($0.key) })]]
+    }
+
     fileprivate func resolving(_ ids: [Int: Int], key: String = "", missing: inout Set<Int>) -> JSON {
         switch self {
         case let .object(object):
@@ -49,6 +60,9 @@ public struct PlannerOperation: Codable, Identifiable, Sendable {
     public fileprivate(set) var action: JSON
     public let created: [Int]
     public fileprivate(set) var rejection: String?
+    /// The record's name when the change was saved. It stays on this device, so
+    /// a review can still name a Task that has since left the planner.
+    public let title: String?
     public var localID: Int { action["target"].int ?? created.last ?? 0 }
 }
 
@@ -142,7 +156,7 @@ public struct PlannerJournal: Codable, Sendable {
         return keys
     }
 
-    public mutating func append(_ input: JSON, now: Date = Date()) throws -> PlannerOperation {
+    public mutating func append(_ input: JSON, title: String? = nil, now: Date = Date()) throws -> PlannerOperation {
         guard operations.count < 4096 else { throw PlannerFailure.waiting }
         let count: Int
         switch input["kind"].string {
@@ -160,7 +174,8 @@ public struct PlannerJournal: Codable, Sendable {
         else { throw PlannerFailure.invalid }
         let id = UUID().uuidString.lowercased()
         action["operation_id"] = .string(id)
-        let op = PlannerOperation(id: id, accepted: now, action: action, created: (0..<count).map { next - $0 })
+        let op = PlannerOperation(id: id, accepted: now, action: action, created: (0..<count).map { next - $0 },
+                                  title: title)
         next -= count
         operations.append(op)
         return op

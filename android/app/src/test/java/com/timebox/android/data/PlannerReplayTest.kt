@@ -37,6 +37,40 @@ class PlannerReplayTest {
         operations.single { it.operationId == id }.action!!.resolveIds(localIds)
     private fun BattlePlanDiskState.block() = PlannerProjection(this).days.getValue(date).timeBlocks.single()
 
+    @Test fun `Undo of a saved completion shows the state it will restore`() {
+        val before = BattleTaskDto(5, title = "Submit expenses", description = "", readyToPlan = true, isBlocked = true,
+            blockingReason = "Need receipt: March", status = "in_progress", reminderAt = "2026-04-06T02:00:00Z",
+            position = 0, createdAt = at, updatedAt = at, completionGeneration = 3)
+        val undo = data(before.toModel().localUndoToken("saved").removePrefix("local:"))
+        // The completion already left the queue, so only the Undo can say what it restores.
+        val done = before.copy(status = "completed", completedAt = at, readyToPlan = false, isBlocked = false,
+            blockingReason = null, reminderAt = null)
+        fun row(values: kotlinx.serialization.json.JsonObject) = PlannerProjection(relaunch(BattlePlanDiskState(
+            tasks = BattleTaskListDto(listOf(done), "UTC", at),
+            operations = listOf(op("undo", 5, """{"kind":"undo","target":5,"values":$values}""")),
+        ))).rows.getValue(5)
+        assertEquals(before.copy(completionGeneration = 4), row(undo))
+        // An Undo queued by an older version has no restored state.
+        assertEquals(false, row(kotlinx.serialization.json.JsonObject(undo - "restored")).isBlocked)
+    }
+
+    @Test fun `rejected Task changes name the Task with its saved and current state`() {
+        val task = BattleTaskDto(5, title = "Final report", description = "", readyToPlan = false, isBlocked = true,
+            blockingReason = "Need receipt", status = "open", position = 0, createdAt = at, updatedAt = at)
+        fun review(kind: String, values: String = "{}", expected: String = "{}", tasks: List<BattleTaskDto> = listOf(task)) =
+            op("Write report", 5, """{"kind":"$kind","target":5,"values":$values,"expected":$expected}""").review(5, tasks)
+        val current = "In Tasks: To Do · Blocked: Need receipt"
+        assertEquals("Final report\nYour change: Complete Task · Active → Done\n$current",
+            review("complete", expected = """{"status":"in_progress"}"""))
+        assertEquals("Final report\nYour change: Reopen Task · Done → To Do\n$current",
+            review("reopen", expected = """{"status":"completed"}"""))
+        assertEquals("Final report\nYour change: Undo completion · Done → Active\n$current",
+            review("undo", """{"operation":"saved","previous":"in_progress"}"""))
+        assertEquals("Write report\nYour change: Uncheck Subtask · Unchecked\nIn Tasks: No longer in Tasks",
+            review("check", """{"checked":false}""", tasks = emptyList()))
+        assertEquals(null, review("edit", """{"title":"New"}"""))
+    }
+
     @Test fun `stale Project move keeps other work in that Project`() {
         for (project in listOf(8, -1)) {
             val state = relaunch(BattlePlanDiskState(operations = listOfNotNull(

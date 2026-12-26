@@ -42,6 +42,19 @@ Apply [migration 057](../../backend/alembic/versions/057_completion_generation.p
 
 To check [#479](https://github.com/crimsoncaius/timebox/issues/479), pause planner sync on one client and complete a Task. On a connected client, complete it, reopen it and save a new Planned Block with a note and a reminder. Restart the first client and reconnect. Check the attempted change in review, then reload both clients and read the Task and Day through the API. The Task should stay open with the saved block, note and reminder. Repeat with Undo in place of Reopen. The [Postgres tests](../../backend/tests/test_dev_battle_plan_sync.py) cover both paths with a device clock 50 seconds ahead.
 
+### Pending Undo and rejected changes
+
+A completion Undo carries `restored`: the blocked state and reason, Ready to Plan and the reminder from before completion. Web, Android and iOS show these while the Undo waits, so the next edit expects the values the server will restore. The server ignores `restored` and restores its own record. An Undo queued by an older client has no `restored` and still shows an unblocked Task until it syncs. Future Planned Blocks removed by a saved completion reappear after the Undo syncs.
+
+Reopening a Task withdraws its completion Undo. Each client also refuses to queue an Undo when the Task is no longer completed.
+
+Review names the Task, the requested change and its current state for completion, Reopen, Undo, Subtask checks and Trash. The wording is shared by [web](../../frontend/src/features/battle-plan/plannerReview.ts), [Android](../../android/app/src/main/java/com/timebox/android/data/PlannerReview.kt) and [iOS](../../ios/TimeboxCore/Sources/TimeboxCore/PlannerReview.swift). Change them together.
+
+To check [#480](https://github.com/crimsoncaius/timebox/issues/480) and [#508](https://github.com/crimsoncaius/timebox/issues/508):
+
+1. Pause sync on one client and add the first deadline to a Task. Save a different deadline on another client, then reconnect. The server returns 409, the first client asks for review and the saved deadline stays.
+2. Complete a blocked Task with a reason and let it sync. Pause sync, choose Undo and check that the Task is still blocked with its reason. Edit the reason, reconnect and check that both changes save.
+
 ### Follow-ups to new records and edits beside a conflict
 
 A client guesses the position of a new Task and the Task Type a new Task or Planned Block will inherit. The receipt for a create or plan returns the saved values in `result.created`, in the same order as the new IDs. Android and iOS put them into the expected fields of the next queued edit, up to the first edit that sets the field itself. They never copy these values from a snapshot, which could hide another device's change. An older API omits `result.created` and leaves the original expectation, so deploy the API before the apps. Web does not use these values yet.

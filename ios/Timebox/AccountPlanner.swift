@@ -388,9 +388,18 @@ struct PlannerSyncView: View {
     @ViewBuilder private func summary(_ op: PlannerOperation) -> some View {
         let values = op.action["values"]
         let current = task(for: op)
-        let name = current?["title"].string ?? values["title"].string ?? values["name"].string
+        let review = PlannerReview(op, target: planner.resolved(op.localID), tasks: planner.tasks)
+        let name = review?.title ?? current?["title"].string ?? values["title"].string ?? values["name"].string
         Text(name ?? op.action["expected"]["title"].string ?? "Planner change")
             .font(.timeboxBody(weight: .semibold))
+        if op.rejection != nil, let review {
+            ForEach([("Your change", review.action + " · " + review.saved), ("In Tasks", review.current)], id: \.0) { label, text in
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(label).font(.caption).foregroundStyle(Color.muted)
+                    Text(text).textSelection(.enabled)
+                }
+            }
+        }
         if op.rejection != nil, op.action["kind"] == "edit" {
             ForEach(["title", "description", "blocking_reason"], id: \.self) { key in
                 if let saved = values.object[key] {

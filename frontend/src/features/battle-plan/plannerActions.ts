@@ -61,6 +61,16 @@ export function expectedFields(row: object, keys: string[]) {
   return Object.fromEntries([...fields].map((k) => [k, (row as Fields)[k] ?? null]))
 }
 
+// Completion clears these fields. A waiting Undo carries them so the Task shows
+// what the server will restore, and the next edit expects those values.
+const clearedByCompletion = ['is_blocked', 'blocking_reason', 'ready_to_plan', 'reminder_at']
+
+/** Build this from the Task as it was before completion. The server restores its own record. */
+export function completionUndo(task: BattleTask, operation: string): Action {
+  return { kind: 'undo', target: task.id, values: { operation, previous: task.status,
+    restored: Object.fromEntries(clearedByCompletion.map((k) => [k, (task as unknown as Fields)[k] ?? null])) } }
+}
+
 export function planningTasks(view: Snapshot, date: string) {
   return [...view.tasks.items.filter((t) => !t.recurring_template_id), ...(view.recurring?.[date] ?? [])].sort(
     (a, b) => a.position - b.position,
@@ -189,6 +199,7 @@ export function applyAction(view: Snapshot, action: Action, ids: number[], at: s
     if (child) Object.assign(child, values, kind === 'check' ? { effectively_resolved: values.checked } : {})
   } else if (kind === 'complete' || kind === 'reopen' || kind === 'undo') {
     guard(task)
+    if (validate && kind === 'undo' && task?.status !== 'completed') throw Error('This Task is no longer completed.')
     if (task) {
       task.status =
         kind === 'complete' ? 'completed' : kind === 'undo' ? (values.previous as BattleTask['status']) : 'open'
@@ -208,6 +219,7 @@ export function applyAction(view: Snapshot, action: Action, ids: number[], at: s
           )
         }
       }
+      if (kind === 'undo') Object.assign(task, values.restored)
       task.completed_at = kind === 'complete' ? String(values.captured_at) : null
       for (const sub of task.subtasks) sub.effectively_resolved = sub.checked || task.status === 'completed'
     }

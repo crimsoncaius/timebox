@@ -189,7 +189,7 @@ struct BattlePlanView: View {
     @State private var archiving = false
     @State private var showingRecurring = false
     @State private var message: String?
-    @State private var undoAction: UndoAction?
+    @State private var undoAction: PlannerStore.Completion?
     @State private var menuTask: JSON?
     @State private var choosingProject = false
     @State private var trashCandidate: JSON?
@@ -206,9 +206,6 @@ struct BattlePlanView: View {
             case let .collection(state): state
             }
         }
-    }
-    private enum UndoAction {
-        case queued(String), online(Int, JSON)
     }
     private var projectTasks: [JSON] {
         guard let project else { return planner.tasks }
@@ -235,7 +232,7 @@ struct BattlePlanView: View {
         let rows = columns[column] ?? []
         VStack(spacing: 0) {
             boardHeader(columns)
-            if let message { feedback(message) }
+            if let message, undoAction.map(planner.canUndo) ?? true { feedback(message) }
             TabView(selection: $state.battle.column) {
                 ForEach(visibleColumns) { lane in
                     taskList(lane, rows: columns[lane] ?? [])
@@ -775,7 +772,7 @@ struct BattlePlanView: View {
         }
     }
 
-    private func notify(_ text: String, undo: UndoAction? = nil) { message = text; undoAction = undo }
+    private func notify(_ text: String, undo: PlannerStore.Completion? = nil) { message = text; undoAction = undo }
     private func trash(_ row: JSON) {
         attempt { notify("Moved to Trash", undo: .queued(try planner.trash(row))) }
     }
@@ -794,8 +791,8 @@ struct BattlePlanView: View {
         if !row["recurring_template_id"].isNull && (completed || target == .completed) {
             Task {
                 do {
-                    let response = try await planner.request(.post, "tasks/\(row.id)/" + (completed ? "reopen" : "complete"))
-                    if !completed { notify("Task completed", undo: .online(row.id, response["undo_token"])) }
+                    if completed { try await planner.reopenLinkedTask(row) }
+                    else { notify("Task completed", undo: try await planner.completeLinkedTask(row)) }
                 } catch { notify((error as? HTTPFailure)?.detail ?? error.localizedDescription) }
             }
         } else if target == .completed {
@@ -806,13 +803,13 @@ struct BattlePlanView: View {
             attempt { try planner.moveToColumn(row, to: target, visible: scope) }
         }
     }
-    private func undo(_ action: UndoAction) {
+    private func undo(_ action: PlannerStore.Completion) {
         message = nil
         switch action {
         case let .queued(id): attempt { try planner.undo(id) }
-        case let .online(id, token):
+        case .online:
             Task {
-                do { try await planner.request(.post, "tasks/\(id)/undo-completion", body: ["undo_token": token]) }
+                do { try await planner.undoCompletion(action) }
                 catch { notify(error.localizedDescription) }
             }
         }

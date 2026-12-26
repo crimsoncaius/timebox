@@ -355,6 +355,11 @@ final class TrackingStore {
         taskProblem = reason
     }
 
+    /// Hides the Undo of a completion that was reopened on another surface.
+    var availableTaskUndo: PlannerStore.Completion? {
+        taskUndo.flatMap { planner?.canUndo($0) == true ? $0 : nil }
+    }
+
     func dismissTaskFeedback(_ expected: PlannerStore.Completion?) {
         guard !changingTask, taskUndo == expected else { return }
         taskUndo = nil

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { ActivityRepository } from './activityRepository'
 import { FocusController } from './focusController'
 import { FocusHost } from './FocusMode'
+import { retireCompletionUndo } from '../../components/useUndoNotice'
 
 const dependencies = vi.hoisted(() => ({
   repository: undefined as ActivityRepository | undefined,
@@ -142,6 +143,17 @@ it('keeps the completion Undo on Day after completing the Task ends Focus', asyn
   expect(changed).toHaveBeenCalledTimes(1)
   window.removeEventListener('timebox:focus-task-changed', changed)
   expect(screen.queryByRole('main', { name: 'Focus' })).toBeNull()
+})
+
+it('withdraws the completion Undo when the Task is reopened from Tasks', async () => {
+  const { server } = await linkedFocus()
+  fireEvent.click(screen.getByRole('button', { name: 'Complete Task' }))
+  await screen.findByRole('status', { name: 'Task completion undo' })
+  act(() => retireCompletionUndo([40]))
+  expect(screen.getByRole('status', { name: 'Task completion undo' })).toBeVisible()
+  act(() => retireCompletionUndo([18]))
+  expect(screen.queryByRole('status', { name: 'Task completion undo' })).toBeNull()
+  expect(server.undone).toBe(0)
 })
 
 it('shows renamed instructions and remote checks after an activity refresh', async () => {

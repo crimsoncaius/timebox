@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest'
-import { applyAction, resolve } from './plannerActions'
+import { applyAction, completionUndo, expectedFields, resolve } from './plannerActions'
+import { reviewChange } from './plannerReview'
 import { expandWindow, project, reconcile, rejectChain } from './plannerSync'
 
 function queued(): Parameters<typeof reconcile>[0] {
@@ -232,4 +233,48 @@ it('validates every archive selection before changing the projection', () => {
   view.tasks.items.push({ ...row, id: 21, title: 'Other' })
   archive()
   expect(view.tasks.items).toEqual([])
+})
+
+const blocked = { is_blocked: true, blocking_reason: 'Need receipt', ready_to_plan: true, reminder_at: '2026-12-17T09:00:00Z' }
+
+it('shows the state before completion while Undo waits for an already saved completion', () => {
+  const state = queued()
+  const task = project(state)!.tasks.items[0]
+  const before = { ...task, id: 5, completion_generation: 3, ...blocked }
+  const undo = completionUndo(before, 'saved')
+  expect(undo.values).toEqual({ operation: 'saved', previous: 'open', restored: blocked })
+  // The completion already left the queue, so only the Undo can say what it restores.
+  state.snapshot!.tasks.items = [{ ...before, status: 'completed', completed_at: '2026-12-16T00:00:50Z', is_blocked: false,
+    blocking_reason: null, ready_to_plan: false, reminder_at: null }]
+  state.edits = [{ ...state.edits[0], operation_id: 'undo', local: 5, createdIds: [], action: undo }]
+  const row = project(structuredClone(state))!.tasks.items[0]
+  expect(row).toMatchObject({ status: 'open', completed_at: null, completion_generation: 4, ...blocked })
+  expect(expectedFields(row, ['title', 'blocking_reason'])).toEqual({
+    title: row.title, is_blocked: true, blocking_reason: 'Need receipt' })
+})
+
+it('refuses Undo once the Task was reopened', () => {
+  const view = project(queued())!
+  const row = view.tasks.items[0]
+  const undo = completionUndo(row, 'saved')
+  expect(() => applyAction(view, undo, [], row.updated_at, true)).toThrow('This Task is no longer completed.')
+  row.status = 'completed'
+  applyAction(view, undo, [], row.updated_at, true)
+  expect(row.status).toBe('open')
+})
+
+it('describes a rejected Task change with its saved and current state', () => {
+  const state = queued()
+  const task = project(state)!.tasks.items[0]
+  const row = { ...task, id: 5, title: 'Write report', status: 'open' as const }
+  const view = { ...state.snapshot!, tasks: { ...state.snapshot!.tasks, items: [row] } }
+  const edit = { ...state.edits[0], local: 5, title: 'Write report', action: {
+    kind: 'complete' as const, target: 5, values: { captured_at: '2026-12-16T00:00:50Z' }, expected: { status: 'in_progress' } } }
+  expect(reviewChange(edit, view, {})).toEqual({ title: 'Write report', action: 'Complete Task',
+    saved: 'Active → Done', current: 'To Do' })
+  expect(reviewChange(edit, { ...view, tasks: { ...view.tasks, items: [{ ...row, title: 'Final report', ...blocked }] } }, {}))
+    .toMatchObject({ title: 'Final report', current: 'To Do · Blocked: Need receipt' })
+  expect(reviewChange(edit, { ...view, tasks: { ...view.tasks, items: [] } }, {}))
+    .toMatchObject({ title: 'Write report', current: 'No longer in Tasks' })
+  expect(reviewChange({ ...edit, action: { kind: 'edit', target: 5, values: { title: 'New' } } }, view, {})).toBeUndefined()
 })

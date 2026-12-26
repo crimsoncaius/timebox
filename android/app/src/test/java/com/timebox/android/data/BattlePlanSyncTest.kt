@@ -266,8 +266,26 @@ class BattlePlanSyncTest {
         assertEquals(3, server.commands.single().getValue("expected").jsonObject.number("completion_generation"))
         assertEquals(TaskStatus.Open, restarted.row().status)
         assertEquals(reminder, restarted.row().reminderAt)
-        assertTrue(restarted.view.value.conflicts.single().title.contains("complete"))
+        val review = restarted.view.value.conflicts.single().title
+        assertTrue(review.startsWith("Draft\nYour change: Complete Task · To Do → Done\nIn Tasks: To Do"))
         assertEquals(0, restarted.view.value.pending)
+    }
+
+    @Test fun `Undo is not queued after the Task was reopened`() = runTest {
+        val server = Server()
+        val meta = DayMetaDto("UTC", "2026-12-07", at.toString())
+        server.days = listOf(DayDto(date = meta.today, timeBlocks = emptyList(), meta = meta))
+        server.remoteTask(1, "Draft")
+        val sync = sync(server)
+        val foreground = backgroundScope.launch { sync.foreground() }
+        runCurrent()
+        foreground.cancel()
+        val operation = UUID.randomUUID().toString()
+        sync.action("complete", buildJsonObject { put("captured_at", at.toString()) }, 1, operation = operation).getOrThrow()
+        sync.action("reopen", JsonObject(emptyMap()), 1).getOrThrow()
+        val undo = sync.action("undo", buildJsonObject { put("operation", operation); put("previous", "open") }, 1)
+        assertEquals("This Task is no longer completed.", undo.exceptionOrNull()?.message)
+        assertEquals(2, sync.view.value.pending)
     }
 
     @Test fun `queued Focus check keeps the title seen and a remote rename needs review`() = runTest {

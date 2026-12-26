@@ -253,6 +253,70 @@ extension PlannerJournalTests {
     }
 }
 
+struct PlannerCompletionReviewTests {
+    private let blocked: JSON = ["is_blocked": true, "blocking_reason": "Need receipt", "ready_to_plan": true,
+                                 "reminder_at": "2026-04-06T09:00:00Z"]
+    private func snapshot(_ rows: [JSON]) -> JSON { ["tasks": ["items": .array(rows)]] }
+
+    @Test func undoOfASavedCompletionShowsTheStateItWillRestore() throws {
+        let before = blocked.merging(["id": 1, "title": "Review invoice", "status": "in_progress",
+                                      "completion_generation": 3, "subtasks": []])
+        var journal = PlannerJournal()
+        // The completion has already left the queue. Only the Undo can say what it restores.
+        _ = try journal.append(before.completionUndo("saved"))
+        journal = try JSONDecoder().decode(PlannerJournal.self, from: JSONEncoder().encode(journal))
+        let saved = before.merging(["status": "completed", "completed_at": "2026-04-05T02:00:00Z", "is_blocked": false,
+                                    "blocking_reason": .null, "ready_to_plan": false, "reminder_at": .null])
+        let row = try #require(PlannerProjection(snapshot: snapshot([saved]), journal: journal).tasks.first)
+        #expect(row["status"] == "in_progress" && row["completed_at"].isNull)
+        #expect(row.fields(Array(blocked.object.keys)) == blocked)
+        #expect(row["completion_generation"] == 4)
+        // An Undo queued by an older build keeps its previous projection.
+        var older = PlannerJournal()
+        _ = try older.append(["kind": "undo", "target": 1, "values": ["operation": "saved", "previous": "open"]])
+        #expect(PlannerProjection(snapshot: snapshot([saved]), journal: older).tasks.first?["is_blocked"] == false)
+    }
+
+    @Test func rejectedCompletionsNameTheirTaskAndBothStates() throws {
+        var journal = PlannerJournal()
+        for (id, title) in [(1, "Write report"), (2, "Check graphics")] {
+            let op = try journal.append(["kind": "complete", "target": .int(id), "expected": ["status": "in_progress"],
+                                         "values": ["captured_at": "2026-04-05T02:00:00Z"]], title: title)
+            journal.reject(op.id, reason: "The planner changed. Review the saved change.")
+        }
+        journal = try JSONDecoder().decode(PlannerJournal.self, from: JSONEncoder().encode(journal))
+        #expect(journal.operations.allSatisfy { journal.command($0)["title"].isNull })
+        let rows: [JSON] = [["id": 1, "title": "Final report", "status": "open", "is_blocked": true, "blocking_reason": "Need data"]]
+        let reviews = journal.operations.compactMap { PlannerReview($0, target: $0.localID, tasks: rows) }
+        #expect(reviews == [
+            .init(title: "Final report", action: "Complete Task", saved: "Active → Done", current: "To Do · Blocked: Need data"),
+            .init(title: "Check graphics", action: "Complete Task", saved: "Active → Done", current: "No longer in Tasks")
+        ])
+    }
+
+    @Test func otherTaskChangesUseTheSameReview() throws {
+        let rows: [JSON] = [["id": 1, "title": "Report", "status": "completed", "subtasks": [
+            ["id": 7, "title": "Cite sources", "checked": false]]]]
+        let cases: [(JSON, String, String, String, String)] = [
+            (["kind": "reopen", "target": 1, "expected": ["status": "completed"]], "Report", "Reopen Task", "Done → To Do", "Done"),
+            (["kind": "undo", "target": 1, "values": ["operation": "x", "previous": "in_progress"]],
+             "Report", "Undo completion", "Done → Active", "Done"),
+            (["kind": "check", "target": 7, "values": ["checked": true]], "Cite sources", "Check Subtask", "Checked", "Unchecked"),
+            (["kind": "check", "target": 7, "values": ["checked": false]], "Cite sources", "Uncheck Subtask", "Unchecked", "Unchecked"),
+            (["kind": "trash", "target": 1], "Report", "Move to Trash", "In Trash", "Done")
+        ]
+        for (action, title, label, saved, current) in cases {
+            var journal = PlannerJournal()
+            let op = try journal.append(action)
+            #expect(PlannerReview(op, target: op.localID, tasks: rows)
+                == .init(title: title, action: label, saved: saved, current: current))
+        }
+        var journal = PlannerJournal()
+        let edit = try journal.append(["kind": "edit", "target": 1, "values": ["title": "New"]])
+        #expect(PlannerReview(edit, target: 1, tasks: rows) == nil)
+    }
+}
+
 /// Follow-ups to a record created offline, and edits queued beside a conflict.
 struct PlannerReplayTests {
     private let date: JSON = "2026-04-05"

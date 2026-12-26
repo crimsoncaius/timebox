@@ -91,7 +91,7 @@ struct PlannerDayView: View {
                 }
                 .font(.timeboxBody(14)).padding(.horizontal).padding(.vertical, 6)
             }
-            if model.completion != nil {
+            if let completion = model.completion, model.planner.canUndo(completion) {
                 HStack {
                     Text("Task completed")
                     Spacer()

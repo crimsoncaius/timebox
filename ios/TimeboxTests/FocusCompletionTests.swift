@@ -14,6 +14,7 @@ private final class FocusFixture: AuthenticatedAccountFixture, @unchecked Sendab
         var generation = 0
         var failure: Int?
         var offline = false
+        var reopens = false
         var writes: [String] = []
 
         private var task: JSON {
@@ -49,6 +50,10 @@ private final class FocusFixture: AuthenticatedAccountFixture, @unchecked Sendab
                     return (["task": task, "undo_token": "saved-token"], 200)
                 }
                 if path == "/tasks/12/undo-completion", revision == 2, body == ["undo_token": "saved-token"] {
+                    revision = 3
+                    return (task, 200)
+                }
+                if path == "/tasks/12/reopen", reopens, revision == 2 {
                     revision = 3
                     return (task, 200)
                 }
@@ -181,6 +186,37 @@ struct FocusCompletionTests {
             #expect(store.taskUndo == nil && planner.tasks.first?["status"] == "open")
             #expect(planner.operations.map { $0.action["kind"] } == ["complete", "undo"])
             #expect(planner.operations.last?.action["values"]["operation"].string == operation.id)
+        }
+    }
+
+    @Test func reopeningAnywhereRetiresTheCompletionUndoAndKeepsTheNextEdit() async throws {
+        try await run(.ordinary) { planner, store, linked in
+            FocusFixture.server.withLock { $0.offline = true }
+            try await store.completeFocusTask(linked)
+            let undo = try #require(store.availableTaskUndo)
+            #expect(planner.canUndo(undo))
+            // Tasks reopens it. Focus feedback and Day use the same check.
+            try planner.reopen(try #require(planner.tasks.first))
+            #expect(!planner.canUndo(undo) && store.availableTaskUndo == nil)
+            await #expect(throws: PlannerFailure.self) { try await planner.undoCompletion(undo) }
+            try planner.edit(try #require(planner.tasks.first), changes: ["title": "Sort orders by noon"])
+            #expect(planner.operations.map { $0.action["kind"] } == ["complete", "reopen", "edit"])
+            #expect(planner.operations.allSatisfy { $0.title == "Sort orders" })
+            // A newer completion of the same Task offers its own Undo only.
+            let again = PlannerStore.Completion.queued(try planner.complete(try #require(planner.tasks.first)))
+            #expect(planner.canUndo(again) && !planner.canUndo(undo))
+        }
+    }
+
+    @Test func reopeningAnOccurrenceOnlineRetiresItsUndo() async throws {
+        try await run(.scheduled) { planner, store, linked in
+            try await store.completeFocusTask(linked)
+            let undo = try #require(store.availableTaskUndo)
+            _ = try? await planner.request(.post, "tasks/12/reopen")
+            #expect(planner.canUndo(undo)) // The fixture refused that reopen.
+            FocusFixture.server.withLock { $0.reopens = true }
+            try await planner.reopenLinkedTask(try #require(planner.projection.linkedTask(12)))
+            #expect(!planner.canUndo(undo) && store.availableTaskUndo == nil)
         }
     }
 

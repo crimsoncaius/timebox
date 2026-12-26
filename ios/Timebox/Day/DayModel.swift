@@ -160,8 +160,7 @@ final class DayModel {
             throw DayIssue("The linked Task changed. Reopen this block to review it.")
         }
         if current["status"] == "completed" {
-            if planner.projection.canQueueCompletion(current) { try planner.reopen(current) }
-            else { try await planner.request(.post, "tasks/\(current.id)/reopen") }
+            try await planner.reopenLinkedTask(current)
             completion = nil
         } else {
             completion = try await planner.completeLinkedTask(current)

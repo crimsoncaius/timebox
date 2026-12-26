@@ -233,7 +233,9 @@ internal data class BattlePlanDiskState(
         val conflicts = operations.filter(BattlePlanRecord::rejected).groupBy { it.localId }.values.map { records ->
             val latest = records.last()
             BattlePlanConflict(latest.operationId, records.joinToString("\n") {
-                if (it.action == null) it.title else "${it.title} — ${it.action.text("kind")} ${it.action["values"]}"
+                val target = it.action?.number("target") ?: it.localId
+                if (it.action == null) it.title else it.review(serverId(target) ?: target, projection.rows.values)
+                    ?: "${it.title} — ${it.action.text("kind")} ${it.action["values"]}"
             }, records.any { it.action?.text("kind") == "check" && "title" in it.action["expected"]?.jsonObject.orEmpty() }
                 .let { checked -> if (checked) serverId(latest.localId) ?: latest.localId else null })
         }
@@ -491,6 +493,8 @@ internal class BattlePlanSync(
                 val linked = resolved.number("task_id")?.let { task ->
                     projection.rows[task] ?: projection.recurring[date]?.find { it.id == task }
                 }
+                // Another surface may have reopened the Task since its Undo was offered.
+                if (kind == "undo") check(row?.status == "completed") { "This Task is no longer completed." }
                 if (kind == "archive") {
                     for (item in resolved.getValue("placements").jsonArray) {
                         val task = projection.rows[item.jsonObject.number("task_id")]

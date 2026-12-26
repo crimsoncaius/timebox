@@ -136,6 +136,7 @@ public struct PlannerProjection: Sendable {
                 tasks[index] = tasks[index].merging(["status": .string(status), "completed_at": values["captured_at"],
                     "ready_to_plan": false, "is_blocked": false, "blocking_reason": .null,
                     "reminder_at": .null, "subtasks": .array(children)])
+                if kind == "undo" { tasks[index] = tasks[index].merging(values["restored"]) }
             case "plan", "block_create", "block_edit", "block_delete":
                 let items = kind == "plan" ? values["placements"].array : [values]
                 for (i, item) in items.enumerated() {

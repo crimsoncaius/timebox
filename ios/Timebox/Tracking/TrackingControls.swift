@@ -388,8 +388,8 @@ struct TrackingStatus: View {
                 Label(store.hasPendingChanges ? "Saved on iPhone" : "Syncing activity",
                       systemImage: "arrow.triangle.2.circlepath").foregroundStyle(Color.muted)
             }
-            if store.taskUndo != nil || store.taskProblem != nil {
-                let completion = store.taskUndo
+            if store.availableTaskUndo != nil || store.taskProblem != nil {
+                let completion = store.availableTaskUndo
                 HStack {
                     if let problem = store.taskProblem { Text(problem).foregroundStyle(Color.nowLine) }
                     else { Text("Task completed") }
@@ -399,7 +399,7 @@ struct TrackingStatus: View {
                         Button(store.changingTask ? "Undoing…" : action) { Task { await store.undoTaskCompletion(completion) } }
                             .accessibilityIdentifier("tracking.undoCompletion")
                     }
-                    Button("Dismiss", systemImage: "xmark") { store.dismissTaskFeedback(completion) }
+                    Button("Dismiss", systemImage: "xmark") { store.dismissTaskFeedback(store.taskUndo) }
                         .labelStyle(.iconOnly)
                 }
                 .disabled(store.changingTask)

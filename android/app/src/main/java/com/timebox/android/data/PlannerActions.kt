@@ -18,6 +18,15 @@ internal fun JsonObject.resolveIds(ids: Map<Int,Int>): JsonObject {
     return resolve("",this).jsonObject
 }
 
+/** Build this from the Task as it was before completion. The server restores its own record. */
+internal fun BattleTask.localUndoToken(operation: String) = "local:" + buildJsonObject {
+    put("operation", operation); put("previous", status.wire)
+    putJsonObject("restored") {
+        put("is_blocked", isBlocked); put("blocking_reason", blockingReason)
+        put("ready_to_plan", readyToPlan); put("reminder_at", reminderAt?.toString())
+    }
+}
+
 internal fun JsonObject.number(key: String) = get(key)?.jsonPrimitive?.intOrNull
 internal fun JsonObject.text(key: String) = get(key)?.jsonPrimitive?.contentOrNull
 internal fun JsonObject.previous(keys: Set<String>) = JsonObject(keys.associateWith { get(it) ?: JsonNull })
@@ -127,6 +136,8 @@ internal class PlannerProjection(state: BattlePlanDiskState) {
                     rows[id] = row.copy(completionGeneration=generation, status=if (done) "completed" else values.text("previous") ?: "open",
                         readyToPlan=false,isBlocked=false,blockingReason=null,reminderAt=null,
                         completedAt=values.text("captured_at"),subtasks=row.subtasks.map { it.copy(effectivelyResolved=done || it.checked) })
+                        // Show what the server will restore. Undo queued by an older version lacks it.
+                        .let { task -> (values["restored"] as? JsonObject)?.let { task.patch(it) } ?: task }
                 }
                 else -> {
                     val placements = values["placements"]?.jsonArray ?: listOf(values)

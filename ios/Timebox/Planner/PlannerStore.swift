@@ -43,6 +43,8 @@ final class PlannerStore {
     private var again = false
     private var onlineWrite = false
     private var reversals: [String: JSON] = [:]
+    /// The latest unspent Undo token for a Task completed online.
+    private var onlineReversals: [Int: String] = [:]
     private static let draftKey = "new-task.v1"
     private(set) var taskDraft: NewTaskDraft?
     private(set) var unreadableDraft = false
@@ -113,6 +115,7 @@ final class PlannerStore {
         journal = PlannerJournal()
         projection = PlannerProjection(snapshot: .null, journal: journal)
         reversals = [:]
+        onlineReversals = [:]
         taskDraft = nil
         unreadableDraft = false
         pendingCorrectionIDs.removeAll()
@@ -176,10 +179,16 @@ final class PlannerStore {
     private func enqueue(_ action: JSON) throws -> PlannerOperation {
         guard writesEnabled else { throw PlannerFailure.paused }
         var next = journal
-        let op = try next.append(action)
+        let op = try next.append(action, title: title(of: action["target"].int))
         try save(next)
         schedule()
         return op
+    }
+
+    private func title(of target: Int?) -> String? {
+        guard let id = target.map(resolved) else { return nil }
+        let row = tasks.first { $0.id == id } ?? tasks.lazy.flatMap { $0["subtasks"].array }.first { $0.id == id }
+        return row?["title"].string
     }
 
     func discard(_ operation: PlannerOperation) throws {
@@ -244,6 +253,9 @@ final class PlannerStore {
         defer { onlineWrite = false }
         try beforeSend?()
         let result = try await call(method, path, body: body, query: query)
+        if path.hasPrefix("tasks/"), path.hasSuffix("/reopen"), let id = Int(path.split(separator: "/")[1]) {
+            onlineReversals[id] = nil
+        }
         await refresh()
         if path.hasPrefix("tasks/") || path.hasPrefix("days/") || path.hasPrefix("history/") { await tracking?.refresh() }
         return result
@@ -394,23 +406,45 @@ final class PlannerStore {
         let result = try await request(.post, "tasks/\(task.id)/complete", beforeSend: beforeSend)
         guard result["task"].id == task.id, result["task"]["status"] == "completed",
               let token = result["undo_token"].string, !token.isEmpty else { throw PlannerFailure.inconsistent }
+        onlineReversals[task.id] = token
         return .online(task.id, token)
     }
 
     func undoCompletion(_ completion: Completion, beforeSend: (() throws -> Void)? = nil) async throws {
+        guard canUndo(completion) else { throw PlannerFailure.invalid }
         switch completion {
         case let .queued(operation): try undo(operation)
         case let .online(id, token):
             let task = try await request(.post, "tasks/\(id)/undo-completion", body: ["undo_token": .string(token)],
                                          beforeSend: beforeSend)
+            onlineReversals[id] = nil
             guard task.id == id, task["status"] == "open" || task["status"] == "in_progress" else {
                 throw PlannerFailure.inconsistent
             }
         }
     }
 
+    /// Every surface that offers Undo checks this, so reopening a Task anywhere
+    /// retires the notice. A queued completion must also still be in effect.
+    func canUndo(_ completion: Completion) -> Bool {
+        switch completion {
+        case let .online(id, token): return onlineReversals[id] == token
+        case let .queued(operation):
+            guard let action = reversals[operation] else { return false }
+            guard action["kind"] == "undo", let target = action["target"].int else { return true }
+            return tasks.contains { $0.id == resolved(target) && $0["status"] == "completed" }
+        }
+    }
+
+    func reopenLinkedTask(_ task: JSON) async throws {
+        if projection.canQueueCompletion(task) { return try reopen(task) }
+        try await request(.post, "tasks/\(task.id)/reopen")
+    }
+
     @discardableResult func complete(_ task: JSON, keep: Int? = nil) throws -> String {
         guard tracking?.hasPendingChanges != true else { throw PlannerFailure.waiting }
+        // Completion clears fields that the caller's copy may hold an old value of.
+        let before = tasks.first { $0.id == resolved(task.id) } ?? task
         let running = tracking?.current
         let linked = running?["task_id"].int == resolved(task.id) ? running : nil
         let values: JSON = ["captured_at": TrackingTime.stamp(tracking?.now ?? clock.now),
@@ -418,13 +452,16 @@ final class PlannerStore {
                             "keep_id": keep.map(JSON.int) ?? linked?["planned_block_id"] ?? .null]
         let op = try enqueue(["kind": "complete", "target": task["id"], "values": values,
                               "expected": task.completionExpectation])
-        reversals[op.id] = ["kind": "undo", "target": task["id"],
-                            "values": ["operation": .string(op.id), "previous": task["status"]]]
+        reversals[op.id] = before.completionUndo(op.id)
         return op.id
     }
 
     func reopen(_ task: JSON) throws {
         try submit(["kind": "reopen", "target": task["id"], "expected": task.completionExpectation])
+        // An earlier completion of this Task can no longer be undone.
+        reversals = reversals.filter { _, action in
+            action["kind"] != "undo" || action["target"].int.map(resolved) != resolved(task.id)
+        }
     }
 
     func trash(_ task: JSON) throws -> String {
@@ -454,7 +491,7 @@ final class PlannerStore {
     }
 
     func undo(_ operation: String) throws {
-        guard let action = reversals[operation] else { throw PlannerFailure.invalid }
+        guard canUndo(.queued(operation)), let action = reversals[operation] else { throw PlannerFailure.invalid }
         if action["kind"] == "edit" {
             try checkProjectMove(task: action["target"], from: action["expected"]["project_id"],
                                  to: action["values"]["project_id"])
