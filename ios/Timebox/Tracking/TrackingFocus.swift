@@ -81,7 +81,7 @@ struct TrackingFocus: View {
         }
         Text(TrackingLabel.title(activity)).font(.heading(34, weight: .ultraLight)).tracking(-1.19)
             .padding(.top, 16).accessibilityAddTraits(.isHeader)
-        if let title = linked?.task["title"].string, title != TrackingLabel.title(activity) {
+        if let title = linked.map({ DayPlanning.taskLabel($0.task) }), title != TrackingLabel.title(activity) {
             Text(title).font(.heading(15)).foregroundStyle(Color.muted)
         }
         if let start = TrackingTime.parse(activity["start_at"]) {

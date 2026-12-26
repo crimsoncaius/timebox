@@ -149,6 +149,9 @@ data class Subtask(
     val updatedAt: Instant,
 )
 
+/** Names a Session Task with its quota, since sessions share titles across quotas. */
+val BattleTask.label: String get() = parentTitle?.takeIf(String::isNotBlank)?.let { "$it · $title" } ?: title
+
 data class BattleTaskList(
     val items: List<BattleTask>,
     val timezone: String,

@@ -833,7 +833,7 @@ class ActivityRepository(private val transport: ActivityTransport, private val s
         if (state.value.snapshot == null) refresh()
         val type = task.taskTypeId ?: state.value.snapshot?.taskTypes?.find { it.name == "unspecified" }?.id
         val saved = command(if (state.value.snapshot?.current == null) ActivityKind.Start else ActivityKind.Switch, type, task.title, taskId = task.id)
-        if (saved) { feedback = "Tracking ${task.title}"; publish(state.value.error) }
+        if (saved) { feedback = "Tracking ${task.label}"; publish(state.value.error) }
         return saved
     }
     suspend fun retry() = refresh()

@@ -227,6 +227,22 @@ public enum DayPlanning {
         return "\(parent) · \(title)"
     }
 
+    /// Tasks a recording can link to. A finished Task stays available only for time before its completion.
+    /// Session Tasks share titles across quotas, so search also matches the quota.
+    public static func trackable(_ tasks: [JSON], search: String, historicalEnd: Date? = nil,
+                                 pending: (Int) -> Bool = { _ in false }) -> [JSON] {
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        var seen = Set<Int>()
+        return tasks.flatMap { [$0] + $0["session_tasks"].array }.filter { task in
+            guard task.id > 0, !pending(task.id), task["archived_at"].isNull, task["deleted_at"].isNull,
+                  task["recurrence_kind"] != "quota_parent", seen.insert(task.id).inserted else { return false }
+            if task["status"] == "completed" {
+                guard let historicalEnd, let date = TrackingTime.parse(task["completed_at"]), historicalEnd <= date else { return false }
+            }
+            return query.isEmpty || taskLabel(task).localizedCaseInsensitiveContains(query)
+        }
+    }
+
     /// A blank query is the Ready to Plan rail. A nil query is the full eligibility
     /// check used again at placement and commit, including To Do search results.
     public static func picker(_ tasks: [JSON], search: String? = nil) -> [JSON] {

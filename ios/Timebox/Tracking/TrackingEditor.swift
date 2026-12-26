@@ -158,6 +158,20 @@ struct TrackingEditor: View {
         return task
     }
 
+    /// Session Tasks share titles across quotas, so a linked one is named with its quota.
+    private func taskLabel(_ task: JSON) -> String {
+        DayPlanning.taskLabel(planner.projection.linkedTask(planner.resolved(task.id)) ?? task)
+    }
+
+    private var linkedLabel: String? { linkedTask.map(taskLabel) }
+
+    private func activityTitle(_ activity: JSON) -> String {
+        let title = TrackingLabel.title(activity)
+        guard let id = activity["task_id"].int, let task = planner.projection.linkedTask(planner.resolved(id)),
+              title == task["title"].string else { return title }
+        return DayPlanning.taskLabel(task)
+    }
+
     private var automatic: Bool {
         !typeTouched && linkedTask == nil && typeID == nil && pendingPath == nil && sourcePlan == nil && creating
     }
@@ -394,7 +408,7 @@ struct TrackingEditor: View {
                     }
                 }
                 if let target, action != .edit {
-                    let activity = TrackingLabel.title(target)
+                    let activity = activityTitle(target)
                     let elapsed = began.map { max(0, previewTime.timeIntervalSince($0)) } ?? 0
                     let duration = elapsed < 60 ? "0 mins" : BlockTimeSummary.duration(elapsed)
                     let timestamp = began.map { " · started " + axis.label($0) } ?? ""
@@ -524,7 +538,7 @@ struct TrackingEditor: View {
             Button { choosingTask = true } label: {
                 HStack(spacing: 8) {
                     Image(systemName: "link")
-                    if let linkedTask { Text(linkedTask["title"].string ?? "Task") }
+                    if let linkedLabel { Text(linkedLabel) }
                     else if !closedBlock { Text("Choose a Task") }
                 }
                 .padding(.horizontal, 10).frame(minWidth: 44, minHeight: 44)
@@ -532,7 +546,7 @@ struct TrackingEditor: View {
             }
             .foregroundStyle(Color.muted)
             .accessibilityLabel("Choose a Task")
-            .accessibilityValue(linkedTask?["title"].string ?? "No linked Task")
+            .accessibilityValue(linkedLabel ?? "No linked Task")
         }
         if !selected["planned_block_id"].isNull && !planning {
             Text("Counts toward the selected Planned Block.").font(.timeboxBody(12)).foregroundStyle(Color.muted)
@@ -550,7 +564,7 @@ struct TrackingEditor: View {
     }
 
     private var nextTitle: String {
-        if let title = selected["name"].string ?? linkedTask?["title"].string ?? pendingPath { return title }
+        if let title = selected["name"].string ?? linkedLabel ?? pendingPath { return title }
         return planner.types.first { $0.id == typeID }?["name"].string ?? "Unnamed activity"
     }
 
@@ -562,7 +576,7 @@ struct TrackingEditor: View {
             } else if linkedTask != nil || (!planning && !note.isEmpty) {
                 Button { showExtras = true } label: {
                     VStack(alignment: .leading, spacing: 4) {
-                        if let taskName = linkedTask?["title"].string { Label(taskName, systemImage: "link") }
+                        if let linkedLabel { Label(linkedLabel, systemImage: "link") }
                         if !planning && !note.isEmpty { Text(note).lineLimit(2) }
                     }
                     .foregroundStyle(Color.muted)
@@ -611,12 +625,12 @@ struct TrackingEditor: View {
             let style = Date.FormatStyle(timeZone: store.timeZone).day().month(.abbreviated).year()
             let caption = dates ? "Recorded · " + began.formatted(style) : "Recorded"
             BlockLinkCard(axis: axis, interval: DateInterval(start: began, end: instant), actual: true, caption: caption) {
-                Text(TrackingLabel.title(target)).font(.timeboxBody(12)).foregroundStyle(Color.muted)
+                Text(activityTitle(target)).font(.timeboxBody(12)).foregroundStyle(Color.muted)
             }
         } else if action == .switch || (action == .start && earlier) {
             VStack(alignment: .leading, spacing: 6) {
                 Text("AFTER THIS CHANGE · " + label).font(.timeboxBody(11, weight: .medium))
-                let previous = target.map(TrackingLabel.title)
+                let previous = target.map(activityTitle)
                 Text((previous.map { $0 + " → " } ?? "") + nextTitle)
                     .font(.heading(15)).foregroundStyle(Color.ink)
                 if action == .start {
@@ -754,22 +768,14 @@ private struct TrackingTaskList: View {
     @State private var query = ""
 
     private var available: [JSON] {
-        var seen = Set<Int>()
-        return planner.tasks.flatMap { [$0] + $0["session_tasks"].array }.filter { task in
-            guard task.id > 0, !planner.pending(task.id), task["archived_at"].isNull, task["deleted_at"].isNull,
-                  task["recurrence_kind"] != "quota_parent", seen.insert(task.id).inserted else { return false }
-            if task["status"] == "completed" {
-                guard let historicalEnd, let date = TrackingTime.parse(task["completed_at"]), historicalEnd <= date else { return false }
-            }
-            return query.isEmpty || task["title"].string?.localizedCaseInsensitiveContains(query) == true
-        }
+        DayPlanning.trackable(planner.tasks, search: query, historicalEnd: historicalEnd, pending: planner.pending)
     }
 
     var body: some View {
         List {
             Button("No linked Task") { choose(nil) }
             ForEach(available, id: \.id) { item in
-                Button(item["title"].string ?? "Task") { choose(item) }
+                Button(DayPlanning.taskLabel(item)) { choose(item) }
             }
         }
         .navigationTitle("Choose a Task").searchable(text: $query)

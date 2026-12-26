@@ -1,6 +1,7 @@
 package com.timebox.android.ui.focus
 
 import com.timebox.android.ui.components.ContextualHelp
+import com.timebox.android.data.label
 import com.timebox.android.data.primaryIdentity
 import kotlinx.coroutines.launch
 import com.timebox.android.data.TaskStatus
@@ -100,7 +101,7 @@ import com.timebox.android.ui.theme.TimeboxTheme
     task?.takeIf { it.id == taskId }?.let { current ->
         val colors = TimeboxTheme.colors
         val activityTitle = activity.snapshot?.current?.let { it.primaryIdentity() }
-        if (current.title != activityTitle) Text(current.title, style = TimeboxTheme.type.sectionTitle, color = colors.onVariant)
+        if (current.label != activityTitle) Text(current.label, style = TimeboxTheme.type.sectionTitle, color = colors.onVariant)
         elapsed()
         Spacer(Modifier.height(24.dp))
         if (current.subtasks.isNotEmpty()) Text("SUBTASKS · ${current.subtasks.count { it.checked }} / ${current.subtasks.size}", style = TimeboxTheme.type.kicker, color = colors.actual)

@@ -111,6 +111,30 @@ struct DayPlanningTests {
         #expect(DayPlanning.candidates(removed.tasks, search: "").map(\.id) == [12])
     }
 
+    @Test func trackingFindsAndNamesSessionsByTheirQuota() {
+        func quota(_ id: Int, _ title: String) -> JSON {
+            let sessions: [JSON] = (1...2).map {
+                ["id": .int(id + $0), "title": .string("Session \($0)"), "parent_title": .string(title), "status": "open",
+                 "recurrence_kind": "quota_session"]
+            }
+            return ["id": .int(id), "title": .string(title), "status": "open", "recurrence_kind": "quota_parent",
+                    "session_tasks": .array(sessions)]
+        }
+        let tasks: [JSON] = [quota(10, "Practice piano"), quota(20, "Read fiction"),
+                             ["id": 30, "title": "Session planning", "status": "open"],
+                             ["id": 40, "title": "Piano invoice", "status": "completed", "completed_at": "2026-10-03T02:00:00Z"]]
+        func labels(_ search: String) -> [String] {
+            DayPlanning.trackable(tasks, search: search).map(DayPlanning.taskLabel)
+        }
+        #expect(labels(" practice PIANO ") == ["Practice piano · Session 1", "Practice piano · Session 2"])
+        #expect(labels("session") == ["Practice piano · Session 1", "Practice piano · Session 2", "Read fiction · Session 1",
+                                      "Read fiction · Session 2", "Session planning"])
+        #expect(DayPlanning.trackable(tasks, search: "Read fiction · Session 1").map(\.id) == [21])
+        #expect(DayPlanning.trackable(tasks, search: "", pending: { $0 == 11 }).map(\.id) == [12, 21, 22, 30])
+        let earlier = Date(timeIntervalSince1970: 0)
+        #expect(DayPlanning.trackable(tasks, search: "invoice", historicalEnd: earlier).map(\.id) == [40])
+    }
+
     @Test func provisionalBlockTypeIsPartOfCreationAndNeverLeaksToTheCatalog() throws {
         let base: JSON = ["days": [["date": "2026-10-03"]], "task_types": [["id": 7, "name": "work"]],
                           "tasks": ["items": [["id": 2, "task_type_id": 7, "description": "Task notes"]]]]

@@ -67,6 +67,7 @@ import com.timebox.android.data.BattleTask
 import com.timebox.android.data.Day
 import com.timebox.android.data.Lane
 import com.timebox.android.data.SLOT_MINUTES
+import com.timebox.android.data.label
 import com.timebox.android.ui.durationShort
 import com.timebox.android.ui.hhmm
 import com.timebox.android.ui.planning.PlanningDraftPlacement
@@ -578,7 +579,7 @@ private fun PlanningTaskCard(
         verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         Text(
-            text = task.parentTitle?.let { "$it · ${task.title}" } ?: task.title,
+            text = task.label,
             style = TimeboxTheme.type.label,
             color = colors.on,
             maxLines = 2,
