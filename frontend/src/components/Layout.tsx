@@ -48,7 +48,8 @@ function Icon({ name }: { name: string }) {
 }
 
 function ShortcutEditor({ shortcuts, pages, close, save }: { shortcuts: Destination[]; pages: Destination[]; close: () => void; save: (items: Destination[]) => void }) {
-  const [draft, setDraft] = useState(shortcuts)
+  const [opened] = useState(shortcuts)
+  const [draft, setDraft] = useState(opened)
   const [error, setError] = useState(false)
   const dialog = useRef<HTMLDialogElement>(null)
   useEffect(() => { dialog.current?.showModal() }, [])
@@ -58,9 +59,15 @@ function ShortcutEditor({ shortcuts, pages, close, save }: { shortcuts: Destinat
     setDraft(next)
   }
   function commit() {
-    try { localStorage.setItem(plannerKey(shortcutKey), JSON.stringify(draft.map(item => item.to))) }
+    // Keep shortcuts another tab added or removed since opening, and a Workouts shortcut hidden while it is off.
+    const latest = readShortcuts()
+    const items = draft.filter(item => latest.includes(item) || !opened.includes(item))
+    latest.forEach((item, index) => {
+      if (!opened.includes(item) && !items.includes(item)) items.splice(index, 0, item)
+    })
+    try { localStorage.setItem(plannerKey(shortcutKey), JSON.stringify(items.map(item => item.to))) }
     catch { setError(true); return }
-    save(draft)
+    save(items)
     close()
   }
   return <dialog ref={dialog} aria-label="Edit shortcuts" onCancel={close}
@@ -152,7 +159,7 @@ export function Layout({ children, mainClassName }: { children: ReactNode; mainC
         {!(nested && (item.to === '/task-types' || item.to === '/battle-plan?view=recurring')) && link(item, false, compact)}
         {desktop && item.to === '/battle-plan' && <div ref={setRail} hidden={compact} className="ml-5 border-l border-outline-variant/50 pl-1 empty:hidden" />}
       </Fragment>)}
-      <button aria-label="Edit shortcuts" title="Edit shortcuts" className={`mt-2 flex min-h-11 items-center gap-3 text-sm text-on-surface-variant hover:underline ${compact ? 'justify-center' : 'px-3'}`} onClick={() => { menu.current?.close(); setEditing(true) }}><Icon name="tune" />{!compact && 'Edit shortcuts'}</button>
+      <button aria-label="Edit shortcuts" title="Edit shortcuts" className={`mt-2 flex min-h-11 items-center gap-3 text-sm text-on-surface-variant hover:underline ${compact ? 'justify-center' : 'px-3'}`} onClick={() => { menu.current?.close(); setShortcuts(readShortcuts()); setEditing(true) }}><Icon name="tune" />{!compact && 'Edit shortcuts'}</button>
     </nav>
   }
   const toggleLabel = collapsed ? 'Expand navigation' : 'Collapse navigation'

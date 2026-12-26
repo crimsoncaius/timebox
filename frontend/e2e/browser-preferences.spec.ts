@@ -87,6 +87,29 @@ for (const saved of [false, true]) {
   })
 }
 
+for (const width of [1440, 390]) {
+  test(`editing shortcuts in an older tab keeps one saved elsewhere at ${width}px`, async ({ page, context }) => {
+    const edit = async (tab: Page, change: string) => {
+      if (width < 1024) await tab.getByRole('button', { name: 'Open navigation' }).click()
+      await tab.getByRole('button', { name: 'Edit shortcuts' }).click()
+      await tab.getByRole('button', { name: change, exact: true }).click()
+      await tab.getByRole('button', { name: 'Save shortcuts' }).click()
+      await expect(tab.getByRole('dialog', { name: 'Edit shortcuts' })).toHaveCount(0)
+    }
+    const saved = (tab: Page) => tab.evaluate(() => JSON.parse(localStorage.getItem('timebox.shortcuts.v1') ?? 'null'))
+    const other = await context.newPage()
+    for (const tab of [page, other]) await tab.setViewportSize({ width, height: 900 })
+    await page.goto('/settings')
+    await other.goto('/habits')
+    await edit(other, 'Add Habits')
+    await other.reload()
+    await edit(page, 'Remove Chronicle')
+    await page.reload()
+    await expect(page.getByRole('button', { name: 'Ask Assistant' })).toBeVisible()
+    expect(await saved(page)).toEqual(['/', '/battle-plan', '/assistant', '/habits'])
+  })
+}
+
 test('check-in settings follow another tab and changing the delay keeps the saved off choice', async ({ page, context }) => {
   await page.goto(settings)
   await expect(checkIns(page)).toBeChecked()

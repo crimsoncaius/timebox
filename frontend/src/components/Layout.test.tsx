@@ -69,6 +69,42 @@ describe('Layout navigation', () => {
     expect(screen.getByRole('link', { name: 'Day' })).toBeVisible()
   })
 
+  const shortcutPaths = () => JSON.parse(localStorage.getItem('timebox.shortcuts.v1') ?? '[]')
+  const saveInAnotherTab = (paths: string[]) => localStorage.setItem('timebox.shortcuts.v1', JSON.stringify(paths))
+  const press = (name: string) => fireEvent.click(screen.getByRole('button', { name }))
+
+  it('opens the editor with shortcuts saved in another tab', () => {
+    renderAt('/history')
+    saveInAnotherTab(['/', '/history', '/battle-plan', '/assistant', '/habits'])
+    press('Edit shortcuts')
+    expect(screen.getByRole('button', { name: 'Remove Habits' })).toBeInTheDocument()
+    press('Remove Chronicle')
+    press('Save shortcuts')
+    expect(shortcutPaths()).toEqual(['/', '/battle-plan', '/assistant', '/habits'])
+    expect(screen.getByRole('link', { name: 'Habits mobile navigation' })).toBeInTheDocument()
+  })
+
+  it('keeps changes another tab saves while the editor is open', () => {
+    renderAt('/history')
+    press('Edit shortcuts')
+    saveInAnotherTab(['/', '/habits', '/history', '/battle-plan'])
+    press('Remove Chronicle')
+    press('Add Trends')
+    press('Save shortcuts')
+    expect(shortcutPaths()).toEqual(['/', '/habits', '/battle-plan', '/history?view=trends'])
+  })
+
+  it('keeps the saved Workouts shortcut when editing while Workouts is off', () => {
+    saveInAnotherTab(['/', '/workouts', '/history', '/battle-plan'])
+    renderAt('/history')
+    press('Edit shortcuts')
+    expect(screen.queryByRole('button', { name: 'Remove Workouts' })).toBeNull()
+    press('Remove Chronicle')
+    press('Save shortcuts')
+    expect(shortcutPaths()).toEqual(['/', '/workouts', '/battle-plan'])
+    expect(screen.queryByRole('link', { name: 'Workouts' })).toBeNull()
+  })
+
   it('remembers the collapsed rail and keeps destinations named', () => {
     const page = renderAt('/history')
     fireEvent.click(screen.getByRole('button', { name: 'Collapse navigation' }))
