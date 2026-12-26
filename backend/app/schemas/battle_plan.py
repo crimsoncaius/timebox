@@ -139,7 +139,7 @@ class TaskListRead(BaseModel):
     server_now_iso: str
 
 
-class TaskCreate(BaseModel):
+class TaskCreate(DeadlineFields):
     title: str = Field(..., min_length=1, max_length=500)
     description: str = ""
     ready_to_plan: bool = False
@@ -152,18 +152,10 @@ class TaskCreate(BaseModel):
     task_type_path: str | None = None
     urgency: PriorityLevel | None = None
     importance: PriorityLevel | None = None
-    deadline_date: date | None = None
-    deadline_at: datetime | None = None
     reminder_at: datetime | None = None
 
-    @model_validator(mode="after")
-    def validate_deadline(self):
-        if self.deadline_date is not None and self.deadline_at is not None:
-            raise ValueError("Use either deadline_date or deadline_at, not both")
-        return self
 
-
-class TaskPatch(BaseModel):
+class TaskPatch(DeadlineFields):
     title: str | None = Field(None, min_length=1, max_length=500)
     description: str | None = None
     ready_to_plan: bool | None = None
@@ -174,8 +166,6 @@ class TaskPatch(BaseModel):
     task_type_id: int | None = None
     urgency: PriorityLevel | None = None
     importance: PriorityLevel | None = None
-    deadline_date: date | None = None
-    deadline_at: datetime | None = None
     reminder_at: datetime | None = None
 
 
