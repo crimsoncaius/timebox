@@ -71,6 +71,22 @@ production compatibility/cutover, and the remaining #144 features are not enable
 by this development slice. Uncalibrated offline clocks cannot establish exact
 real-world ordering.
 
+## Task Type merges
+
+A [Task Type Merge](../adr/0013-task-type-branch-merge.md) updates the saved
+ranges and their Undo snapshots together. A saved Undo or Quick Tracking start
+correction must still match the affected interval at its turn in replay. An
+Undo awaiting delivery must match the current interval. The original commands
+and receipts keep the IDs the device submitted.
+
+On first use, the server checks older journals for guards left behind by a
+merge. It can repair an applied action only if substituting the captured Task
+Type IDs for their surviving IDs reproduces the exact saved digest. Every
+interval, owner, gap and other field must match. Actions already marked
+`superseded` and mismatches without that evidence stay untouched. If an older
+replay already changed recorded time, compare Day and Change History before
+correcting the affected intervals. See the [merge regressions](../../backend/tests/test_activity_type_merge.py).
+
 ## Validation — 2026-09-11
 
 - Full SQLite backend suite: **269 passed, 2 PostgreSQL-only tests skipped**.

@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from app.ai import providers
 from app.ai.chat import chat_model_ids
 from app.core.config import get_settings
+from app.core.time import utc_now
 from app.db.activity_admission import admission
 from app.db.session import get_engine
 from app.models.activity import ActivityOperation, ActivityState
@@ -178,7 +179,7 @@ async def interpret(body: QuickRequest):
 
 
 async def _interpret(body: QuickRequest):
-    received = dt.datetime.now(dt.UTC)
+    received = utc_now()
     reference = body.reference_at or received
     if reference > received + dt.timedelta(seconds=5):
         raise HTTPException(409, "The command time is ahead of the server. Check your device’s time and send a new command.")

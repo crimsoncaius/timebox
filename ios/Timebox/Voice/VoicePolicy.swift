@@ -173,8 +173,12 @@ struct QuickDecision: Sendable {
             kind = .add
         } else if let current, current["task_type_id"] == result["task_type_id"],
                   current["task_id"] == result["task_id"], current["name"] == result["block_name"],
-                  let old = TrackingTime.parse(current["start_at"]), start >= old {
-            kind = result["timing"] == "extract" && start > old ? .edit : nil
+                  let old = TrackingTime.parse(current["start_at"]) {
+            if start < old && records.contains(where: { TrackingTime.overlaps($0, start: start, end: old) }) {
+                kind = .switch
+            } else {
+                kind = result["timing"] == "extract" && start != old ? .edit : nil
+            }
         } else {
             kind = current == nil ? .start : .switch
         }
