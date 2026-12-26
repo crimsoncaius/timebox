@@ -26,6 +26,17 @@ import Testing
     #expect(try keys("2026-12-20", "2026-12-24") == ["2026-12-20", "2026-12-24"])
 }
 
+@Test func calendarCallsADayEmptyOnlyInTheLoadedMonth() {
+    func status(_ day: String, recorded: Bool = false, month: String? = "2026-08") -> String {
+        InsightDates.recordingStatus(day, recorded: recorded, loadedMonth: month)
+    }
+    #expect(status("2026-07-31", recorded: true) == "Time recorded")
+    #expect(status("2026-07-31") == "Recorded time not loaded")
+    #expect(status("2026-08-01", recorded: true) == "Time recorded")
+    #expect(status("2026-08-02") == "No time recorded")
+    #expect(status("2026-08-02", month: nil) == "Recorded time not loaded")
+}
+
 @Test func goalPeriodsStopAtTheLastActiveReportingDay() throws {
     let zone = try #require(TimeZone(identifier: "Asia/Singapore"))
     let now = try Date.ISO8601FormatStyle().parse("2026-12-19T17:30:00Z")

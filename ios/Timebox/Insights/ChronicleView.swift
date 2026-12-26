@@ -205,7 +205,8 @@ struct ChronicleView: View {
         .accessibilityLabel(date.formatted(Date.FormatStyle(date: .complete, time: .omitted,
                                                            calendar: dates.clock.calendar, timeZone: dates.clock.calendar.timeZone)))
         .accessibilityValue([today ? "Today" : nil, planned > 0 ? "\(planned) planned" : nil,
-                             actual > 0 ? "\(actual) actual" : nil, recorded ? "Time recorded" : "No time recorded",
+                             actual > 0 ? "\(actual) actual" : nil,
+                             InsightDates.recordingStatus(day, recorded: recorded, loadedMonth: report.value["month"].string),
                              item["has_completion"] == true ? "Completed" : nil,
                              highlighted ? "Contributing day" : nil].compactMap { $0 }.joined(separator: ", "))
     }

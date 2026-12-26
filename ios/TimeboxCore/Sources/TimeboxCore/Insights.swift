@@ -41,6 +41,12 @@ public struct InsightDates: Sendable {
         return (0..<42).map { shifted(first, by: $0) }
     }
 
+    /// Only the loaded month can show that a date is empty. Adjacent dates are unknown unless Trends contributed them.
+    public static func recordingStatus(_ day: String, recorded: Bool, loadedMonth: String?) -> String {
+        if recorded { return "Time recorded" }
+        return String(day.prefix(7)) == loadedMonth ? "No time recorded" : "Recorded time not loaded"
+    }
+
     public func canSelectGoalDay(_ day: Date, goal: JSON) -> Bool {
         guard let start = goal["start_date"].string else { return false }
         let key = key(day)

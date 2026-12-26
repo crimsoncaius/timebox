@@ -1,5 +1,6 @@
 package com.timebox.android.ui.chronicle
 
+import com.timebox.android.data.ArchivedDay
 import com.timebox.android.data.TimeboxRepository
 import com.timebox.android.data.remote.ChronicleDayDto
 import com.timebox.android.data.remote.ChronicleMonthDto
@@ -164,6 +165,24 @@ class ChronicleTrendsTest {
         assertEquals("Custom range · 28 Sep – 4 Oct 2026", chronicleHighlightRangeLabel(TrendHighlightRange("custom", LocalDate.of(2026, 9, 28), LocalDate.of(2026, 10, 4))))
         assertEquals(" on 1 of 7 days, 2h 5m in total.", chronicleHighlightSummary(mapOf("2026-09-26" to 7500.0), week))
         assertEquals(" on 2 days, 0h 30m in total.", chronicleHighlightSummary(mapOf("2026-09-22" to 600.0, "2026-09-23" to 1200.0), null))
+    }
+
+    @Test fun `calendar calls a day empty only in the loaded month`() {
+        val recorded = LocalDate.of(2026, 8, 1)
+        val august = ChronicleUiState(
+            monthStart = recorded, today = LocalDate.of(2026, 8, 25), loading = false, hasCalendar = true,
+            archived = mapOf(recorded to ArchivedDay(recorded, plannedCount = 0, actualCount = 1, hasCompletion = false)),
+        )
+        val highlighted = august.copy(highlightedDays = mapOf("2026-07-31" to 2400.0, "2026-08-01" to 1800.0))
+        assertEquals("2026-07-31, time recorded", chronicleDayDescription(highlighted, LocalDate.of(2026, 7, 31)))
+        assertEquals("2026-07-30, recorded time not loaded", chronicleDayDescription(highlighted, LocalDate.of(2026, 7, 30)))
+        assertEquals("2026-07-31, recorded time not loaded", chronicleDayDescription(august, LocalDate.of(2026, 7, 31)))
+        assertEquals("2026-08-01, time recorded", chronicleDayDescription(august, recorded))
+        assertEquals("2026-08-02, no time recorded", chronicleDayDescription(august, LocalDate.of(2026, 8, 2)))
+        assertEquals("2026-08-25, today, no time recorded", chronicleDayDescription(august, august.today))
+        // A failed or pending read says nothing about the displayed month either.
+        val unread = highlighted.copy(archived = emptyMap(), hasCalendar = false)
+        assertEquals("2026-08-02, recorded time not loaded", chronicleDayDescription(unread, LocalDate.of(2026, 8, 2)))
     }
 
     @Test fun `custom range stops at server Today and rejects future dates before requesting`() = runTest(dispatcher) {

@@ -116,6 +116,46 @@ describe('HistoryPage', () => {
     expect(screen.getByText('recorded across 1 active day · 0h 30m planned')).toBeVisible()
   })
 
+  it('announces adjacent dates only from the activity it knows', async () => {
+    const outside = '1980-01-31', inside = '1980-02-01'
+    const known = { [outside]: 2400, [inside]: 1800 }
+    const load = globalThis.fetch
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) =>
+      String(input).includes('/trends?') ? response({ start: outside, end: inside, today: '1980-02-27', timezone: 'Pacific/Kiritimati', captured_at: '1980-02-27T00:00:00Z', duration_seconds: 4200,
+        types: [{ path: 'reading sprint', name: 'reading sprint', duration_seconds: 4200, direct_seconds: 4200, days: known, direct_days: known, children: [] }] }) : load(input, init)) as typeof fetch
+    days = [
+      { date: '1980-01-30', planned_count: 1, planned_minutes: 45, actual_count: 0, has_completion: false, actual_blocks: [] },
+      ...Object.entries(known).map(([date, seconds]) => ({
+        date, planned_count: 0, planned_minutes: 0, actual_count: 1, has_completion: false,
+        actual_blocks: [{ date, start_minute: 0, end_minute: seconds / 60, duration_minutes: seconds / 60,
+          actual_block: { id: 4, task_type_id: 3, task_type: { id: 3, name: 'reading sprint', created_at: '', updated_at: '' }, task_id: null, task: null, name: null, note: null,
+            planned_block_id: null, start_at: '1980-01-31T23:20:00Z', end_at: '1980-02-01T00:30:00Z', created_at: '', updated_at: '' } }],
+      })),
+    ]
+    const user = userEvent.setup()
+    render(<MemoryRouter initialEntries={['/history?view=trends']}><HistoryPage /></MemoryRouter>)
+    await user.click(await screen.findByRole('button', { name: 'Show contributing days for reading sprint' }))
+    const day = (date: string) => screen.getByTestId(`chronicle-day-${date}`)
+
+    expect(await screen.findByTestId('chronicle-month-heading')).toHaveTextContent('February 1980')
+    expect(day(outside)).toHaveAccessibleName('1980-01-31, reading sprint, 0h 40m')
+    expect(day(inside)).toHaveAccessibleName(/1 actual block.*reading sprint, 0h 30m/)
+    expect(day('1980-01-30')).toHaveAccessibleName('1980-01-30, Chronicle activity not loaded')
+    expect(day('1980-02-02')).toHaveAccessibleName('1980-02-02, no Chronicle activity')
+
+    await user.click(screen.getByRole('button', { name: 'Previous month' }))
+    expect(await screen.findByTestId('chronicle-month-heading')).toHaveTextContent('January 1980')
+    expect(day(outside)).toHaveAccessibleName(/1 actual block.*reading sprint, 0h 40m/)
+    expect(day(inside)).toHaveAccessibleName('1980-02-01, reading sprint, 0h 30m')
+    expect(day('1980-01-30')).toHaveAccessibleName(/1 planned block/)
+    expect(day('1980-01-29')).toHaveAccessibleName('1980-01-29, no Chronicle activity')
+
+    await user.click(screen.getByRole('button', { name: 'Clear' }))
+    expect(day(outside)).toHaveAccessibleName(/1 actual block/)
+    expect(day(inside)).toHaveAccessibleName('1980-02-01, Chronicle activity not loaded')
+    expect(day(inside)).toHaveAttribute('href', `/day/${inside}`)
+  })
+
   it('uses the reporting month when the Chronicle has no activity', async () => {
     render(<MemoryRouter initialEntries={['/history']}><HistoryPage /></MemoryRouter>)
 

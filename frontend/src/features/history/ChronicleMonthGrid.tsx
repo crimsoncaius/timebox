@@ -82,7 +82,9 @@ export function ChronicleMonthGrid({
           const firstCategory = blocks[0] ? meaningfulTaskTypeName(blocks[0].actual_block) : null
           if (firstCategory) moreCategories.delete(firstCategory)
           const actualDuration = trendDuration(actual || (blocks.length ? 1 : 0))
-          const label = [iso, item ? `${item.planned_count} planned ${item.planned_count === 1 ? 'block' : 'blocks'}, ${item.actual_count} actual ${item.actual_count === 1 ? 'block' : 'blocks'}` : 'no Chronicle activity',
+          // Only this month's activity is loaded. An adjacent date is unknown, and a contribution already proves activity.
+          const noActivity = contribution === undefined && (inMonth ? 'no Chronicle activity' : 'Chronicle activity not loaded')
+          const label = [iso, item ? `${item.planned_count} planned ${item.planned_count === 1 ? 'block' : 'blocks'}, ${item.actual_count} actual ${item.actual_count === 1 ? 'block' : 'blocks'}` : noActivity,
             item?.has_completion && 'Task completed', actualIdentity, blocks.length > 0 && `${actualDuration} recorded`, planned > 0 && `${trendDuration(planned)} planned`,
             contribution !== undefined && `${highlightedType}, ${trendDuration(contribution)}`].filter(Boolean).join(', ')
 
