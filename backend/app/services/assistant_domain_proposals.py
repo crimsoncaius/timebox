@@ -308,8 +308,21 @@ def task_type_by_path(db, path):
     return row
 
 
+def goal_type_guard(kind: TaskType):
+    return {"id": kind.id, "path": kind.name, "created_at": as_utc(kind.created_at).isoformat()}
+
+
+def require_reviewed_goal_type(db: Session, task_type_id: int, expected: dict | None) -> None:
+    # Ordinary writes can follow merge aliases. A review authorizes only the
+    # original, still-visible Task Type. Older proposals lack this snapshot.
+    kind = db.get(TaskType, task_type_id)
+    if kind is None or kind.is_merged or goal_type_guard(kind) != expected:
+        raise Stale("The Task Type for this Time Goal needs a fresh review.")
+
+
 def goal_guard(goal: TimeGoal):
-    return {"id": goal.id, "task_type_id": goal.task_type_id, "unit": goal.unit, "interval": goal.interval,
+    return {"id": goal.id, "created_at": as_utc(goal.created_at).isoformat(),
+            "task_type_id": goal.task_type_id, "unit": goal.unit, "interval": goal.interval,
             "start_date": goal.start_date.isoformat(), "end_date": goal.end_date.isoformat() if goal.end_date else None,
             "targets": [[t.effective_date.isoformat(), t.minutes] for t in goal.targets]}
 
@@ -335,12 +348,12 @@ def propose_time_goal(db, args: ProposeTimeGoalArgs, anchor, now):
         change = {"action": "create", "summary": summary, "task_type": kind.name, "task_type_id": kind.id,
                   "unit": unit, "interval": interval, "target_minutes": args.target_minutes,
                   "start_date": start.isoformat()}
-        guards |= {"create": body.model_dump(mode="json")}
+        guards |= {"create": body.model_dump(mode="json"), "destination": goal_type_guard(kind)}
         return {"title": "Create Time Goal", "changes": [change], "notes": notes}, guards
     goal = db.get(TimeGoal, args.goal_id)
     if goal is None:
         raise ValueError(f"Time Goal {args.goal_id} was not found. Use read_time_goals for IDs.")
-    guards |= {"goal": goal_guard(goal)}
+    guards |= {"goal": goal_guard(goal), "source": goal_type_guard(goal.task_type)}
     current_start, current_end = time_goals.period_bounds(goal, today)
     current = time_goals.target_at(goal, current_start)
     if args.action == "delete":
@@ -374,7 +387,8 @@ def propose_time_goal(db, args: ProposeTimeGoalArgs, anchor, now):
         "task_type": kind.name, "task_type_id": kind.id, "unit": unit, "interval": interval,
         "target_minutes": target, "start_date": today.isoformat()}
     notes.append("The current goal ends today and stays in past weeks as an Ended Time Goal.")
-    guards |= {"replace": {"task_type_id": kind.id, "unit": unit, "interval": interval, "target_minutes": target}}
+    guards |= {"replace": {"task_type_id": kind.id, "unit": unit, "interval": interval, "target_minutes": target},
+               "destination": goal_type_guard(kind)}
     return {"title": "Replace Time Goal", "changes": [change], "notes": notes}, guards
 
 
@@ -382,19 +396,23 @@ def apply_time_goal(db, row, now):
     settings = reporting(db)
     today = today_for(settings, now)
     guards, change = row.guards, row.review["changes"][0]
+    action = change["action"]
     if guards["today"] != today.isoformat():
         raise Stale("Today changed since this proposal was made.")
-    if change["action"] == "create":
+    if action in ("create", "replace"):
+        require_reviewed_goal_type(db, guards[action]["task_type_id"], guards.get("destination"))
+    if action == "create":
         goal = time_goals.create(db, TimeGoalCreate.model_validate(guards["create"]))
         return {"goal_id": goal.id, "summary": change["summary"]}
+    require_reviewed_goal_type(db, guards["goal"]["task_type_id"], guards.get("source"))
     goal = db.get(TimeGoal, guards["goal"]["id"])
     if goal is None or goal_guard(goal) != guards["goal"]:
         raise Stale("The Time Goal changed since this proposal was made.")
-    if change["action"] == "delete":
+    if action == "delete":
         db.delete(goal)
         db.flush()
         return {"goal_id": goal.id, "summary": change["summary"]}
-    if change["action"] == "change_target":
+    if action == "change_target":
         time_goals.change_target(db, goal, change["target_minutes"], today)
         return {"goal_id": goal.id, "summary": change["summary"], "effective_date": change["effective_date"]}
     time_goals.end_goal(goal, today)
