@@ -3,6 +3,8 @@ from __future__ import annotations
 from collections.abc import Generator
 from functools import lru_cache
 
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
 from fastapi import Request
 from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.engine import Engine
@@ -20,6 +22,63 @@ def _enable_sqlite_foreign_keys(dbapi_connection, _connection_record) -> None:
         cursor.execute("PRAGMA foreign_keys=ON")
     finally:
         cursor.close()
+
+
+def ensure_sqlite_task_autoincrement(engine: Engine) -> None:
+    """Upgrade both create_all and Alembic SQLite stores before accepting writes."""
+    if engine.dialect.name != "sqlite":
+        return
+    with engine.connect() as connection:
+        sql = connection.exec_driver_sql
+        ddl = sql("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'tasks'").scalar()
+        if not ddl or "AUTOINCREMENT" in ddl.upper():
+            return
+
+        def task_foreign_keys():
+            # SQLite can renumber constraints when the table is recreated.
+            return {row[1:] for row in sql("PRAGMA foreign_key_list(tasks)")}
+
+        # SQLite needs a table rebuild. DROP TABLE must not cascade to linked
+        # records, and sqlite3 needs an explicit transaction for atomic DDL.
+        sql("PRAGMA foreign_keys = OFF")
+        try:
+            sql("BEGIN IMMEDIATE")
+            if sql("PRAGMA foreign_keys").scalar_one():
+                raise RuntimeError("Cannot safely rebuild the SQLite tasks table")
+            keys = task_foreign_keys()
+            triggers = list(
+                sql("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'tasks'").scalars()
+            )
+            operations = Operations(MigrationContext.configure(connection))
+            with operations.batch_alter_table(
+                "tasks", recreate="always", table_kwargs={"sqlite_autoincrement": True}
+            ):
+                pass
+            for trigger in triggers:
+                sql(trigger)
+
+            # Copying rows advances the sequence only through the last live ID.
+            # A permanently deleted Task can still have history or a proposal.
+            tables = set(inspect(connection).get_table_names())
+            last_id = 0
+            if "change_history_tasks" in tables:
+                last_id = sql("SELECT max(task_id) FROM change_history_tasks").scalar() or 0
+            if "assistant_task_proposals" in tables:
+                reviewed = sql(
+                    "SELECT max(CAST(task.key AS INTEGER)) FROM assistant_task_proposals AS p, "
+                    "json_each(p.guards, '$.tasks') AS task"
+                ).scalar()
+                last_id = max(last_id, reviewed or 0)
+            sql("UPDATE sqlite_sequence SET seq = max(seq, ?) WHERE name = 'tasks'", (last_id,))
+            broken_link = sql(
+                """SELECT 1 FROM pragma_foreign_key_check WHERE "table" = 'tasks' OR parent = 'tasks'"""
+            ).first()
+            if task_foreign_keys() != keys or broken_link:
+                raise RuntimeError("Foreign key violation during SQLite tasks upgrade")
+            connection.commit()
+        finally:
+            connection.rollback()
+            sql("PRAGMA foreign_keys = ON")
 
 
 def repair_sqlite_actual_record_operation_references(engine: Engine) -> None:
