@@ -157,6 +157,22 @@ describe('RecurringPage', () => {
     expect(screen.getByLabelText('Track as habit')).toBeChecked()
   })
 
+  it.each(['Sun cream', 'Check\r\ninvoice'])('omits untouched checklist %j on a priority edit', async title => {
+    active = [{ ...template, mode: 'scheduled', frequency: 'daily', quota_count: null,
+      checklist_items: [{ id: 31, title, position: 0, track_as_habit: true }] }]
+    const user = userEvent.setup()
+    render(<MemoryRouter><RecurringPage /></MemoryRouter>)
+    await user.click(await screen.findByRole('button', { name: 'Gym' }))
+    await user.click(screen.getByRole('button', { name: 'Edit series' }))
+    const form = within(screen.getByRole('dialog', { name: 'Edit Gym' }))
+    await user.click(within(form.getByRole('radiogroup', { name: 'Importance' })).getByRole('radio', { name: 'High' }))
+    await user.click(form.getByRole('button', { name: 'Save changes' }))
+    const request = vi.mocked(globalThis.fetch).mock.calls.find(([, init]) => init?.method === 'PATCH')
+    const body = JSON.parse(String(request?.[1]?.body))
+    expect(body.importance).toBe('high')
+    expect(body).not.toHaveProperty('checklist_titles')
+  })
+
   it('leaves unsupported legacy items alone when editing a quota', async () => {
     active = [{ ...template, checklist_items: [{ id: 42, title: 'Journal', position: 0 }] }]
     const user = userEvent.setup()

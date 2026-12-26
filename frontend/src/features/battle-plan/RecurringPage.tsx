@@ -683,7 +683,9 @@ export function TemplateForm({ initialMode, template, applicationToday, onClose,
         confirm_backfill: confirmBackfill,
         keep_unfinished_overdue: mode === 'scheduled' && keepUnfinishedOverdue,
         ...(mode === 'scheduled' ? {
-          checklist_titles: checklist.split('\n').map((value) => value.trim()).filter(Boolean),
+          ...(!template || checklist !== initialChecklist ? {
+            checklist_titles: checklist.split('\n').map((value) => value.trim()).filter(Boolean),
+          } : {}),
           preplanning_mode: preplanningMode,
           preplanning_schedule: scheduleSlots.length ? { slots: scheduleSlots } : null,
         } : {}),
