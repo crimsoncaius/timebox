@@ -149,6 +149,10 @@ PROPOSAL_TOOLS = (
 )
 WORKOUT = proposal_tool("record_workout", Command, "workout",
     "Request one workout change. Read first, pass a fresh operation UUID, revision and action. "
+    "Start uses at for a backdated start or switch, otherwise it starts on confirmation. "
+    "Use expected_current when switching. Use exercises only for an add batch. "
+    "Use update with notes to replace workout notes or include exercise for exercise notes. "
+    "Omit notes to preserve them. Empty notes clear them. "
     "Log sets together by workout and exercise ID. Edit replaces one full set by set_id. "
     "Log with add_if_missing=true to add a known exercise with its first sets. "
     "Historical accepts offset-aware start, end and optional exercise and sets. "

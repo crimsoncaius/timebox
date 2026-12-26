@@ -307,7 +307,7 @@ def edit_sets(sets, c, mode, at):
             sets.append(value)
 
 
-def execute(db, c: Command, timezone, *, external=False, commit=True):
+def execute(db, c: Command, timezone, *, external=False, commit=True, confirmed_at=None):
     state = activity_service._lock(db)
     require(not (state.cutover or {}).get("paused"), "Activity updates are paused.")
     if (not enabled(state) and c.action != "configure") or (external and c.action == "configure"):
@@ -331,7 +331,7 @@ def execute(db, c: Command, timezone, *, external=False, commit=True):
             "Workout changed. Refresh and review before retrying.",
         )
     now = datetime.now(UTC)
-    at = instant(c.at) if c.at else now
+    at = instant(c.at) if c.at else (confirmed_at or now)
     require(at <= now + timedelta(seconds=5), "Check your device clock.")
     if c.action == "configure":
         configure(db, data, c.settings)
@@ -342,7 +342,9 @@ def execute(db, c: Command, timezone, *, external=False, commit=True):
         prefs = preferences(db, data)
         allowed = matching_types(task_type_service.list_task_types(db), prefs.task_type_ids)
         timeline = Timeline(db, allowed, data)
-        journal = Journal(db, state, state.reporting_timezone or timezone, c, timeline, at)
+        journal = Journal(
+            db, state, state.reporting_timezone or timezone, c, timeline, at, confirmed_at=confirmed_at
+        )
         if c.action in ("start", "historical"):
             start_session(data, c, key, timeline, journal, prefs)
         else:

@@ -158,20 +158,23 @@ class Timeline:
 class Journal:
     """Run each transition and its workout mutation under the same Activity State lock."""
 
-    def __init__(self, db, state, timezone, command, timeline, at):
+    def __init__(self, db, state, timezone, command, timeline, at, *, confirmed_at=None):
         self.db = db
         self.state = state
         self.timezone = timezone
         self.command = command
         self.timeline = timeline
         self.at = at
+        # A backdated Assistant transition is authored at confirmation. Order it
+        # after the activity it just observed, even if that too was backdated.
+        self.action_at = confirmed_at or at
 
     def apply(self, kind, *, target=None, effective=None, **kwargs):
         op = ActivityCommand(
             operation_id=uuid4(),
             device_id=f"workout-{uuid4()}",
             sequence=1,
-            action_at=self.at,
+            action_at=self.action_at,
             calibration=dict(server_at=datetime.now(UTC), offset_ms=0),
             base_cursor=self.state.cursor,
             effective=effective or dict(mode="instant", at=self.at),
