@@ -265,6 +265,8 @@ describe('TimeBlockInspectorContent', () => {
     fireEvent.change(end, { target: { value: '10:00' } })
     fireEvent.blur(end)
     expect(await screen.findByRole('alert')).toHaveTextContent('overlaps')
+    expect(screen.queryByText('Saved')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Undo' })).not.toBeInTheDocument()
     expect(start).toHaveValue('09:59')
     expect(end).toHaveValue('10:00')
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Retry times' })))

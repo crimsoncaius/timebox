@@ -47,11 +47,39 @@ test('an older Planned Block draft requires review before saving over another ta
     await start.fill('08:45')
     await start.press('Enter')
     await expect.poll(read).toMatchObject({ id, start_minute: 525, end_minute: 630 })
-    await times.getByRole('button', { name: 'Undo' }).click()
+    const inspector = page.getByTestId('day-inspector-rail')
+    await expect(inspector.getByText('Saved', { exact: true })).toBeVisible()
+    await expect(page.getByText('Times saved')).toHaveCount(0)
+    await inspector.getByRole('button', { name: 'Undo' }).click()
     await expect.poll(read).toMatchObject({ id, start_minute: 540, end_minute: 630 })
     await page.reload()
     await expect(start).toHaveValue('09:00')
     await expect(end).toHaveValue('10:30')
+  } finally {
+    await remove()
+  }
+})
+
+test('narrow Planned Block editor keeps Undo beside Saved and offers it after close', async ({ page, request }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const { id, path, read, remove } = await morningPlan(request, '2025-06-18')
+  try {
+    await page.goto(path)
+    const inspector = page.getByTestId('day-inspector-rail')
+    const times = inspector.getByRole('region', { name: 'Block times' })
+    const start = times.getByLabel('Start')
+    await start.fill('09:30')
+    await expect(times.getByText('30m')).toBeVisible()
+    await start.press('Enter')
+    await expect.poll(read).toMatchObject({ id, start_minute: 570, end_minute: 600 })
+    await expect(inspector.getByText('Saved', { exact: true })).toBeVisible()
+    await expect(page.getByText('Times saved')).toHaveCount(0)
+    for (const name of ['Undo', 'Record Actual as planned', 'Delete']) {
+      await inspector.getByRole('button', { name, exact: true }).click({ trial: true })
+    }
+    await inspector.getByRole('button', { name: 'Close', exact: true }).click()
+    await page.getByLabel('Time change undo').getByRole('button', { name: 'Undo' }).click()
+    await expect.poll(read).toMatchObject({ id, start_minute: 540, end_minute: 600 })
   } finally {
     await remove()
   }

@@ -17,6 +17,7 @@ extension CalendarDay {
 struct TimeboxDatePickerSheet: View {
     let kicker: String
     let onConfirm: (CalendarDay) -> Void
+    private let onClose: (() -> Void)?
     var minDay: CalendarDay?
     var maxDay: CalendarDay?
     var picks: [DatePick]?
@@ -34,7 +35,8 @@ struct TimeboxDatePickerSheet: View {
     }
 
     init(kicker: String, initial: CalendarDay, clock: ReportingClock, minDay: CalendarDay? = nil, maxDay: CalendarDay? = nil,
-         picks: [DatePick]? = nil, onConfirm: @escaping (CalendarDay) -> Void) {
+         picks: [DatePick]? = nil, onClose: (() -> Void)? = nil, onConfirm: @escaping (CalendarDay) -> Void) {
+        self.onClose = onClose
         self.kicker = kicker
         self.minDay = minDay
         self.maxDay = maxDay
@@ -44,6 +46,10 @@ struct TimeboxDatePickerSheet: View {
         today = CalendarDay(clock.now, clock: clock)
         _selected = State(initialValue: start)
         _month = State(initialValue: CalendarMonth(start))
+    }
+
+    private func close() {
+        if let onClose { onClose() } else { dismiss() }
     }
 
     private static let weekdays = ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"]
@@ -71,13 +77,13 @@ struct TimeboxDatePickerSheet: View {
             .scrollBounceBehavior(.basedOnSize)
             Color.hairline.frame(height: 1)
             HStack(spacing: 10) {
-                Button("Cancel") { dismiss() }
+                Button("Cancel") { close() }
                     .font(.timeboxBody(14, weight: .medium)).foregroundStyle(Color.muted)
                     .padding(.horizontal, 12).frame(minWidth: 48, minHeight: 48)
                     .accessibilityIdentifier("datePicker.cancel")
                 Button("Set \(selected.label("d MMM"))") {
                     onConfirm(selected)
-                    dismiss()
+                    close()
                 }
                 .buttonStyle(TimeboxPrimaryButton(fullWidth: true))
                 .accessibilityIdentifier("datePicker.set")

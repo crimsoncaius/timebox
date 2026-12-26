@@ -1,5 +1,5 @@
 import { BlockTimeFields } from './BlockTimeFields'
-import { formatBlockMinute, sameBlockTime, type BlockTimePatch, type BlockTimeRange } from './BlockTimeFieldsRange'
+import { changedTimes, formatBlockMinute, sameBlockTime, type BlockTimePatch, type BlockTimeRange } from './BlockTimeFieldsRange'
 import { formatBlockDuration } from '../lib/duration'
 import { ActivityActualEditor } from '../features/activity/ActivityActualEditor'
 import { type ActivityCorrection } from '../features/activity/activityRepository'
@@ -65,6 +65,7 @@ function PlannedBlockInspector({
   onCreateTaskTypePath,
   onDirtyChange,
   onBusyChange,
+  onTimeUndo,
   onCalendarChanged,
 }: {
   block: TimeBlock | null
@@ -83,6 +84,7 @@ function PlannedBlockInspector({
   recordings?: ActualBlock[]
   onCreateTaskTypePath: (path: string) => Promise<TaskType>
   onDirtyChange?: (dirty: boolean) => void
+  onTimeUndo?: (before: BlockTimePatch | null) => void
   onBusyChange?: (busy: boolean) => void
   onCalendarChanged?: (message?: string) => void
 }) {
@@ -104,6 +106,7 @@ function PlannedBlockInspector({
   const [noteEdit, setNoteEdit] = useState<string | null>(null)
   const note = noteEdit ?? block?.note ?? ''
   const [saving, setSaving] = useState(false)
+  const [undoSlot, setUndoSlot] = useState<HTMLSpanElement | null>(null)
   const [timesDirty, setTimesDirty] = useState(false)
   const pendingMutation = useRef<Promise<unknown> | null>(null)
   const currentBlock = useRef(block)
@@ -320,11 +323,7 @@ function PlannedBlockInspector({
     if (!current || current.google_calendar || !sameBlockTime(expected, current)) {
       throw new Error('The saved times changed. Review the latest times before editing.')
     }
-    // Exact intervals travel as a pair. A minute edit only owns the edges that changed.
-    await onSave('start_at' in patch ? patch : {
-      ...(patch.start_minute !== expected.start_minute && { start_minute: patch.start_minute }),
-      ...(patch.end_minute !== expected.end_minute && { end_minute: patch.end_minute }),
-    })
+    await onSave(changedTimes(patch, expected))
   })
 
   if (!block && !draft) return null
@@ -347,6 +346,7 @@ function PlannedBlockInspector({
           {(!isCreateMode || saving) && <p role="status" className="text-xs text-on-surface-variant dark:text-dark-on-surface-variant">
             {saving ? 'Saving…' : saveError ? 'Changes not saved' : dirty || timesDirty ? 'Unsaved changes' : 'Saved'}
           </p>}
+          <span className="contents" ref={setUndoSlot} />
           <button
             type="button"
             className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-on-surface-variant transition-colors hover:bg-surface-container dark:text-dark-on-surface-variant dark:hover:bg-dark-surface-container"
@@ -409,7 +409,7 @@ function PlannedBlockInspector({
       ) : <p className="text-sm font-semibold">{block?.name}</p>}
 
       {block && !block.google_calendar
-        ? <BlockTimeFields block={block} day={{ date: day.date, timezone: day.meta.timezone }} onSave={saveTimes} onDirtyChange={setTimesDirty} />
+        ? <BlockTimeFields block={block} undoSlot={undoSlot} onTimeUndo={onTimeUndo} day={{ date: day.date, timezone: day.meta.timezone }} onSave={saveTimes} onDirtyChange={setTimesDirty} />
         : <p className="flex justify-between gap-2 text-sm tabular-nums">
           <span>{formatBlockMinute(startMinute)} – {formatBlockMinute(endMinute)}</span>
           <strong>{durationLabel}</strong>

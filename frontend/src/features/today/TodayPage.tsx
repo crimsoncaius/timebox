@@ -16,6 +16,7 @@ import {
 } from '../../components/DayTimeline'
 import type { UntrackedGap } from '../../components/DayTimelineGaps'
 import { Layout } from '../../components/Layout'
+import { changedTimes, sameBlockTime, type BlockTimePatch } from '../../components/BlockTimeFieldsRange'
 import { TimeBlockInspectorContent } from '../../components/TimeBlockInspectorContent'
 import { api, ApiHttpError, type BattleTask, type BlockDraftPlacement, type BlockLane, type DayRead, type TaskType } from '../../lib/api'
 import { actualPlacementEnd, nearestBlockStart, NO_NEARBY_BLOCK_SPACE, blockRangeAvailable } from '../../lib/blockPlacement'
@@ -633,13 +634,14 @@ export function TodayPage() {
         const send = () => api.deleteBlock(date,blockId)
         const next = await (plannerSync?.block(date,blockId,null,send) ?? send())
         setDay(next)
+        if (notice?.kind === 'block-time' && notice.targetId === blockId) dismiss(notice.id)
       } catch (e) {
         const msg = errorMessage(e, 'Failed to delete block')
         setError(msg)
         throw e
       }
     },
-    [setDay, date],
+    [setDay, date, notice, dismiss],
   )
 
   async function changeActual(blockId: number, patch: ActivityCorrection | null) {
@@ -881,6 +883,23 @@ export function TodayPage() {
     day,
     taskTypes,
     onClose: tryClosePanel,
+    onTimeUndo: (before: BlockTimePatch | null) => {
+      if (!before || !selectedBlock) {
+        if (notice?.kind === 'block-time') dismiss(notice.id)
+        return
+      }
+      const { id } = selectedBlock
+      offer({ kind: 'block-time', targetId: id, title: 'time change', label: 'Times saved',
+        ariaLabel: 'Time change undo', undo: async () => {
+          const latest = await api.getDay(date)
+          const current = latest.time_blocks.find(b => b.id === id && b.lane === 'planned')
+          if (!current || current.google_calendar || latest.meta.timezone !== day.meta.timezone ||
+              !sameBlockTime(selectedBlock, current)) {
+            throw new Error('The saved times changed. Review the latest times before editing.')
+          }
+          setDay(await patchPlanned(latest, id, changedTimes(before, current)))
+        } })
+    },
     onSave: (patch: ActivityCorrection) => {
       if (!selectedBlock) return Promise.resolve()
       return selectedBlock.lane === 'actual'
@@ -1034,7 +1053,7 @@ export function TodayPage() {
             )}
 
             {dayNotice && !notice ? <TransientFeedback floating title={typeof dayNotice === 'string' ? dayNotice : 'Already recorded'} /> : null}
-            {notice && <UndoNotice key={notice.id} notice={notice}
+            {notice && !(inspectorOpen && notice.kind === 'block-time') && <UndoNotice key={notice.id} notice={notice}
               onDismiss={dismiss} onFailure={setError} />}
 
             {recordPreview && <RecordingPreview plannedBlock={day?.time_blocks.find(block => block.id === recordPreview.blockId && block.lane === 'planned')} preview={recordPreview.result} timezone={day?.meta.timezone ?? 'UTC'} error={error}

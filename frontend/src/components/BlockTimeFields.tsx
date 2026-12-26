@@ -1,4 +1,5 @@
-import { useId, useLayoutEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import { useEffectEvent, useId, useLayoutEffect, useRef, useState } from 'react'
 import { dateAtMinute, instantAtMinute, intervalOnDay, type BlockDay } from '../lib/blockInterval'
 import { formatBlockDuration } from '../lib/duration'
 import { errorMessage } from '../lib/errors'
@@ -7,7 +8,6 @@ import {
   blockTimeEdit, formatBlockMinute, matchesInterval, sameBlockTime, sameMinutes,
   type BlockTimePatch, type BlockTimeRange,
 } from './BlockTimeFieldsRange'
-import { TransientFeedback } from './TransientFeedback'
 
 type TimeDraft = { base: BlockTimeRange; day?: BlockDay; start: string; end: string }
 type TimeUndo = { before: BlockTimePatch; after: BlockTimePatch }
@@ -34,8 +34,10 @@ function canRestoreMinutes(range: BlockTimeRange, day: BlockDay | undefined) {
   }
 }
 
-export function BlockTimeFields({ block, day, onSave, onDirtyChange }: {
+export function BlockTimeFields({ block, day, onSave, onDirtyChange, undoSlot, onTimeUndo }: {
   block: BlockTimeRange
+  undoSlot?: HTMLElement | null
+  onTimeUndo?: (before: BlockTimePatch | null) => void
   day?: BlockDay
   onSave: (patch: BlockTimePatch, expected: BlockTimeRange, undo: boolean) => Promise<void>
   onDirtyChange?: (dirty: boolean) => void
@@ -72,6 +74,11 @@ export function BlockTimeFields({ block, day, onSave, onDirtyChange }: {
 
   useLayoutEffect(() => { onDirtyChange?.(changed || saving) }, [changed, saving, onDirtyChange])
 
+  const publishUndo = useEffectEvent((before: BlockTimePatch | null) => onTimeUndo?.(before))
+  useLayoutEffect(() => {
+    if (undo) publishUndo(canUndo ? undo.before : null)
+  }, [canUndo, undo])
+
   const save = async (next: BlockTimePatch, expected: BlockTimeRange, reversing: boolean) => {
     if (pending.current) return
     pending.current = true
@@ -82,6 +89,7 @@ export function BlockTimeFields({ block, day, onSave, onDirtyChange }: {
       setDraft(null)
       const before = whole?.clipped ? whole.interval : canRestoreMinutes(expected, day)
         ? { start_minute: expected.start_minute, end_minute: expected.end_minute } : null
+      if (reversing) onTimeUndo?.(null)
       setUndo(!reversing && before ? { before, after: next } : null)
     } catch (cause) {
       setError(errorMessage(cause, reversing ? 'Could not undo the time change' : 'Could not save times'))
@@ -101,6 +109,7 @@ export function BlockTimeFields({ block, day, onSave, onDirtyChange }: {
     if (pending.current) return
     setDraft({ base, day: sourceDay, start, end, [edge]: value })
     setError(null)
+    if (undo) onTimeUndo?.(null)
     setUndo(null)
   }
 
@@ -138,8 +147,8 @@ export function BlockTimeFields({ block, day, onSave, onDirtyChange }: {
         setError(null)
       }}>Use saved times</button>
     </div>}
-    {canUndo && <TransientFeedback floating title="Times saved" aria-label="Time change undo"
-      onDismiss={() => setUndo(null)} disabled={saving}
-      action={<button type="button" disabled={saving} onClick={() => void save(undo.before, block, true)}>Undo</button>} />}
+    {canUndo && undoSlot && createPortal(
+      <button type="button" className="min-h-11 px-1 text-sm font-medium underline underline-offset-4"
+        disabled={saving} onClick={() => void save(undo.before, block, true)}>Undo</button>, undoSlot)}
   </section>
 }

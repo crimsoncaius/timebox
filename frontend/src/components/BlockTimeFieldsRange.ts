@@ -21,6 +21,14 @@ export function sameBlockTime(left: BlockTimeRange, right: BlockTimeRange) {
   return sameMinutes(left, right) && left.start_at === right.start_at && left.end_at === right.end_at
 }
 
+// Exact intervals travel as a pair. Minute edits only own the edges that changed.
+export function changedTimes(patch: BlockTimePatch, expected: BlockTimeRange) {
+  return 'start_at' in patch ? patch : {
+    ...(patch.start_minute !== expected.start_minute && { start_minute: patch.start_minute }),
+    ...(patch.end_minute !== expected.end_minute && { end_minute: patch.end_minute }),
+  }
+}
+
 export function matchesInterval(expected: ExactInterval, block: BlockTimeRange) {
   const matches = (a: string, b?: string | null) => !!b && instantMicroseconds(a) === instantMicroseconds(b)
   return matches(expected.start_at, block.start_at) && matches(expected.end_at, block.end_at)

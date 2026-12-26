@@ -126,7 +126,7 @@ struct TaskEditor: View {
     @State private var loaded = false
     @State private var defaultDue = Date.now
     @State private var editedDeadline: TaskDeadlineDraft?
-    @State private var choosingDue = false
+    @State private var editingDeadline = false
     @State private var subtask = ""
     @State private var pendingSubtasks = ""
     @State private var showingDraftSubtask = false
@@ -155,11 +155,6 @@ struct TaskEditor: View {
     // deadline and an explicit picker choice keep the civil day the person selected.
     private var deadline: TaskDeadlineDraft {
         editedDeadline ?? TaskDeadlineDraft(initialDraft, clock: planner.clock, defaultDue: defaultDue)
-    }
-    private var deadlineBinding: Binding<TaskDeadlineDraft> {
-        Binding(get: { deadline }, set: { selection in
-            editedDeadline = selection.changes(from: initialDraft, in: planner.clock) == [:] ? nil : selection
-        })
     }
     private var deadlineChanges: JSON? {
         guard let editedDeadline else { return [:] }
@@ -197,7 +192,7 @@ struct TaskEditor: View {
     // or an accessibility size needs the full height, with actions above the keyboard.
     private static let newTaskHeight = PresentationDetent.height(586)
     private var compact: Bool {
-        !expanded && !blocked && deadline.mode == .none && draftError == nil &&
+        !expanded && !blocked && deadlineChanges != nil && draftError == nil &&
             typeSize <= .large && heightClass != .compact
     }
     private var sheetHeight: Binding<PresentationDetent> {
@@ -308,6 +303,11 @@ struct TaskEditor: View {
             else if !loaded { load() }
         }
         .onChange(of: localDraft) { _, _ in if !finished { persistDraft() } }
+        .sheet(isPresented: $editingDeadline) {
+            DeadlineEditor(selection: deadline, clock: planner.clock) { selection in
+                editedDeadline = selection.changes(from: initialDraft, in: planner.clock) == [:] ? nil : selection
+            }
+        }
         .disabled(saving)
         .interactiveDismissDisabled(dirty || saving || draftError != nil)
         .confirmationDialog(original == nil ? "Discard new task?" : "Discard unsaved changes?", isPresented: $discard, titleVisibility: .visible) {
@@ -385,34 +385,14 @@ struct TaskEditor: View {
                 }
             }
         }
-        fieldMenu("Deadline", value: deadlineLabel) {
-            Picker("Deadline", selection: deadlineBinding.mode) {
-                Text("None").tag(TaskDeadlineDraft.Mode.none)
-                Text("Date").tag(TaskDeadlineDraft.Mode.date)
-                Text("Date and time").tag(TaskDeadlineDraft.Mode.timed)
-            }
+        Button { editingDeadline = true } label: {
+            LabeledContent("Deadline", value: deadlineLabel)
+                .labeledContentStyle(TaskFieldLabelStyle())
         }
-        if deadline.mode != .none && !completed {
-            Button { choosingDue = true } label: {
-                LabeledContent("Due", value: deadline.day.label("EEE d MMM yyyy"))
-                    .labeledContentStyle(TaskFieldLabelStyle())
-            }
-            .accessibilityLabel("Due date")
-            .accessibilityValue(deadline.day.label("EEEE d MMMM yyyy"))
-            .accessibilityIdentifier("task.due")
-            .sheet(isPresented: $choosingDue) {
-                TimeboxDatePickerSheet(kicker: "Deadline", initial: deadline.day, clock: planner.clock) { day in
-                    deadlineBinding.day.wrappedValue = day
-                }
-            }
-            if deadline.mode == .timed {
-                TimeboxTimeRow(title: "Time", kicker: "Deadline time", minute: deadlineBinding.minute,
-                               subtitle: deadline.day.label("EEE d MMM"), presets: [9 * 60, 12 * 60, 17 * 60],
-                               problem: { deadline.instant(at: $0, in: planner.clock) == nil ? "Time unavailable" : nil })
-                if deadlineChanges == nil {
-                    Text(skippedTime).foregroundStyle(Color.nowLine)
-                }
-            }
+        .accessibilityLabel("Deadline")
+        .accessibilityValue(deadlineLabel)
+        if deadlineChanges == nil {
+            Text(skippedTime).foregroundStyle(Color.nowLine)
         }
         if draft["recurrence_kind"] != "quota_parent" {
             fieldMenu("Status", value: statusLabel) {
@@ -921,5 +901,93 @@ private extension View {
         .padding(.horizontal, 14).padding(.vertical, 10).frame(minHeight: 52)
         .background(Color.card, in: RoundedRectangle(cornerRadius: 12))
         .contentShape(Rectangle())
+    }
+}
+
+private struct DeadlineEditor: View {
+    @State var selection: TaskDeadlineDraft
+    let clock: ReportingClock
+    let apply: (TaskDeadlineDraft) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var pickingDate = false
+    @State private var pickingTime = false
+
+    private var invalid: Bool {
+        selection.mode == .timed && selection.instant(at: selection.minute, in: clock) == nil
+    }
+
+    var body: some View {
+        if pickingDate {
+            TimeboxDatePickerSheet(kicker: "Deadline", initial: selection.day, clock: clock, onClose: { pickingDate = false }) { day in
+                selection.day = day
+                if selection.mode == .none { selection.mode = .date }
+            }
+        } else if pickingTime {
+            TimePickerDraft(selection.mode == .timed ? selection.minute : 17 * 60) { $minute in
+                TimeboxTimePicker(
+                    kicker: "Deadline time", minute: $minute, subtitle: selection.day.label("EEE d MMM"),
+                    chips: [540, 720, 1020].map { preset in
+                        TimeChip(label: TimePicking.label(preset), minute: preset) { minute = preset }
+                    },
+                    problem: { selection.instant(at: $0, in: clock) == nil ? "Time unavailable" : nil },
+                    onCancel: { pickingTime = false },
+                    onConfirm: {
+                        selection.minute = minute
+                        selection.mode = .timed
+                        pickingTime = false
+                    })
+            }
+        } else {
+            editor
+        }
+    }
+
+    private var editor: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    Button { pickingDate = true } label: {
+                        Label(selection.mode == .none ? "Choose date" : selection.day.label("EEE d MMM yyyy"),
+                              systemImage: "calendar")
+                            .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityIdentifier("deadline.date")
+                    Divider()
+                    HStack {
+                        Button { pickingTime = true } label: {
+                            Label(selection.mode == .timed ? TimePicking.label(selection.minute) : "Add time",
+                                  systemImage: "clock")
+                                .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                                .contentShape(Rectangle())
+                        }
+                        .disabled(selection.mode == .none)
+                        if selection.mode == .timed {
+                            Button { selection.mode = .date } label: {
+                                Image(systemName: "xmark").frame(width: 44, height: 44)
+                            }.accessibilityLabel("Remove time")
+                        }
+                    }
+                    if invalid { Text("Time unavailable").foregroundStyle(Color.nowLine) }
+                    if selection.mode != .none {
+                        Button("Clear deadline", role: .destructive) { selection.mode = .none }
+                            .frame(minHeight: 44).foregroundStyle(Color.nowLine)
+                    }
+                    Text(clock.calendar.timeZone.identifier).font(.timeboxBody(12)).foregroundStyle(Color.muted)
+                }
+                .buttonStyle(.plain)
+                .font(.timeboxBody(16))
+                .padding(22)
+            }
+            .navigationTitle("Deadline")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { apply(selection); dismiss() }.disabled(invalid)
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
     }
 }

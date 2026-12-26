@@ -6,7 +6,7 @@ export type UndoOpportunity = {
   detail?: string
   label: string
   ariaLabel: string
-  kind: 'trash' | 'completion' | 'recording' | 'switch'
+  kind: 'trash' | 'completion' | 'recording' | 'switch' | 'block-time'
   targetId: number
   progressLabel?: string
   failureLabel?: string

@@ -53,6 +53,55 @@ final class AccountUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["No other projects available"].waitForNonExistence(timeout: 5))
     }
 
+    @MainActor func testDeadlineStagesDateTimeAndClearInOneRow() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["TIMEBOX_ACCOUNT_FIXTURE"] == "1")
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["TIMEBOX_DEV_PORT"] = fixturePort
+        app.launchEnvironment["TIMEBOX_TEST_RUN"] = UUID().uuidString
+        app.launchArguments = ["-account-ui-tests"]
+        app.launch()
+
+        func tap(_ label: String) {
+            let button = app.buttons[label].firstMatch
+            XCTAssertTrue(button.waitForExistence(timeout: 8), label)
+            button.tap()
+        }
+        tap("signin.bob")
+        tap("shortcut.battlePlan")
+        tap("Update reading list")
+        let row = app.buttons["Deadline"].firstMatch
+        tap("Deadline")
+        XCTAssertFalse(app.buttons["Add time"].isEnabled)
+        tap("deadline.date")
+        tap("datePicker.set")
+        tap("Done")
+        let day = try XCTUnwrap(row.value as? String)
+        XCTAssertNotEqual(day, "Add deadline")
+        XCTAssertFalse(app.buttons["Due date"].exists)
+        tap("Deadline")
+        tap("Add time")
+        tap("timePicker.confirm")
+        tap("Done")
+        tap("task.save")
+        tap("Update reading list")
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        XCTAssertEqual(row.value as? String, day + " · 17:00")
+        tap("Deadline")
+        tap("Clear deadline")
+        tap("Cancel")
+        XCTAssertEqual(row.value as? String, day + " · 17:00")
+        tap("Deadline")
+        tap("Remove time")
+        tap("Done")
+        XCTAssertEqual(row.value as? String, day)
+        tap("Deadline")
+        tap("Clear deadline")
+        tap("Done")
+        XCTAssertEqual(row.value as? String, "Add deadline")
+        tap("task.save")
+    }
+
     @MainActor func testTrashConfirmationLeavesNewTaskInHeader() throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["TIMEBOX_ACCOUNT_FIXTURE"] == "1")
         continueAfterFailure = false
