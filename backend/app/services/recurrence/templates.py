@@ -212,6 +212,15 @@ def patch_template(
     row = _load_template(db, template_id)
     _validate_checklist(row.mode, body.checklist_titles, body.habit_checklist_item_ids)
     fields = body.model_fields_set - {"confirm_backfill"}
+    if "track_checklist_item_id" in fields:
+        if fields != {"track_checklist_item_id"} or body.track_checklist_item_id is None:
+            raise ValueError("Track one Checklist Item separately")
+        _validate_checklist(row.mode, None, [body.track_checklist_item_id])
+        item = next((item for item in row.checklist_items if item.id == body.track_checklist_item_id), None)
+        if item is None:
+            raise ValueError("Checklist item not found")
+        item.track_as_habit = True
+        fields.remove("track_checklist_item_id")
     title = _series_title(body.title) if "title" in fields else row.title
     if fields & {"title", "task_type_id"}:
         row.inference_token = None
@@ -264,6 +273,7 @@ def patch_template(
         setattr(row, field, title if field == "title" else getattr(body, field))
     if "weekdays" in fields:
         row.weekdays_json = json.dumps(sorted(set(body.weekdays or [])))
+    previous_items = set(row.checklist_items)
     if "checklist_titles" in fields:
         _replace_checklist(db, row, body.checklist_titles or [])
     if row.mode == RecurrenceMode.scheduled and row.track_as_habit != was_tracked:
@@ -275,7 +285,10 @@ def patch_template(
         if tracked - {item.id for item in row.checklist_items}:
             raise ValueError("Checklist item not found")
         for item in row.checklist_items:
-            item.track_as_habit = item.id in tracked
+            # New checklist lines had no ID in the editor. Their tracking
+            # follows the series, just as it does when appended separately.
+            if item in previous_items:
+                item.track_as_habit = item.id in tracked
     active_schedule = RecurringPreplanningScheduleWrite(slots=[
         RecurringPreplanningSlotWrite(
             key=slot.slot_key,

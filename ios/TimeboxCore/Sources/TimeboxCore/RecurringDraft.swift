@@ -192,6 +192,10 @@ public struct RecurringDraft: Equatable, Sendable {
         return body
     }
 
+    public static func trackChecklistItem(_ id: Int) -> JSON {
+        ["track_checklist_item_id": .int(id)]
+    }
+
     public func patch(_ axis: DayAxis, original: RecurringDraft) -> JSON {
         let old = original.payload(axis)
         var body = JSON.object(payload(axis).object.filter { (key, value) in key != "mode" && old[key] != value })

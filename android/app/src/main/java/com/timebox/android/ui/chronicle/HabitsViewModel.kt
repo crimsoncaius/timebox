@@ -157,8 +157,7 @@ class HabitsViewModel(private val repository: TimeboxRepository) : ViewModel() {
 
     /** Tracks one Checklist Item without changing its series or its other items. */
     fun addHabitItem(template: RecurringTemplate, itemId: Int) {
-        val tracked = template.checklistItems.filter { it.trackAsHabit }.map { it.id } + itemId
-        optIn(template.id, RecurringTemplatePatch(habitChecklistItemIds = PatchField.of(tracked.distinct())))
+        optIn(template.id, RecurringTemplatePatch(trackChecklistItemId = PatchField.of(itemId)))
     }
 
     private fun optIn(templateId: Int, patch: RecurringTemplatePatch) {

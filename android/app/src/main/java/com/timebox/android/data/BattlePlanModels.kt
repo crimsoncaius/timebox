@@ -331,6 +331,7 @@ data class RecurringTemplatePatch(
     val trackAsHabit: PatchField<Boolean> = PatchField.Absent,
     /** The complete set of Checklist Items tracked as Habits. */
     val habitChecklistItemIds: PatchField<List<Int>> = PatchField.Absent,
+    val trackChecklistItemId: PatchField<Int> = PatchField.Absent,
     val preplanningSchedule: PatchField<RecurringPreplanningSchedule> = PatchField.Absent,
     val preplanningMode: PatchField<String> = PatchField.Absent,
 )

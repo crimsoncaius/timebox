@@ -589,6 +589,7 @@ export function TemplateForm({ initialMode, template, applicationToday, onClose,
     cycle_limit: ending === 'cycles' ? cycleLimit : null,
   }), [mode, frequency, interval, weekdays, monthDay, quotaCount, startDate, ending, endDate, cycleLimit])
 
+  const [initialRule] = useState(rule)
   useEffect(() => {
     if (!startDate || (frequency === 'weekly' && mode === 'scheduled' && weekdays.length === 0) || (ending === 'date' && !endDate)) { setPreview(null); return }
     let active = true
@@ -648,7 +649,11 @@ export function TemplateForm({ initialMode, template, applicationToday, onClose,
     && slot.start_minute < other.end_minute
     && other.start_minute < slot.end_minute
   )))
-  const preplanningError = mode === 'scheduled' && preplanningMode === 'planned_time' && scheduleSlots.length === 0
+  const needsSlotEdit = habit && scheduleSlots.some((slot, index) =>
+    slot.weekday !== (preplanningSlots[index].weekday ?? null))
+  const preplanningError = needsSlotEdit
+    ? 'This repeat change moves planned time. Open the habit by name and choose Edit series to adjust its planned blocks.'
+    : mode === 'scheduled' && preplanningMode === 'planned_time' && scheduleSlots.length === 0
     ? 'Add a Planned Block slot.' : invalidSlot
     ? 'A Planned Block must end at least 30 minutes after it starts.'
     : overlappingSlots ? 'Recurring Pre-planning Schedule slots cannot overlap.' : null
@@ -690,8 +695,13 @@ export function TemplateForm({ initialMode, template, applicationToday, onClose,
           preplanning_schedule: scheduleSlots.length ? { slots: scheduleSlots } : null,
         } : {}),
       }
-      const patchBody: Partial<RecurringTemplateWrite> = habit
-        ? { ...rule, title: body.title, confirm_backfill: confirmBackfill, track_as_habit: body.track_as_habit }
+      const patchBody: Partial<RecurringTemplateWrite> = habit && template
+        ? {
+            ...Object.fromEntries(Object.entries(rule).filter(([key, value]) =>
+              JSON.stringify(value) !== JSON.stringify(initialRule[key as keyof RecurrenceRuleWrite]))),
+            ...(body.title !== template.title ? { title: body.title } : {}),
+            track_as_habit: body.track_as_habit,
+          }
         : { ...body }
       if (template && (template.task_type_id ?? null) === body.task_type_id) delete patchBody.task_type_id
       delete patchBody.mode
@@ -896,6 +906,7 @@ export function TemplateForm({ initialMode, template, applicationToday, onClose,
             <span className="material-symbols-outlined mt-0.5 text-[18px] text-[var(--task-detail-muted)]" aria-hidden>event_repeat</span>
             <div>
               <p>{summary}</p>
+              {habit && preplanningError && <p role="alert" className="mt-1 text-xs text-error">{preplanningError}</p>}
               {preview && preview.past_cycles > 0 && <p className="mt-1 text-xs text-[var(--task-detail-muted)]">
                 {template ? 'Earlier tasks won’t be created when you edit a series.'
                   : `${preview.past_cycles} past cycles (${preview.past_tasks} tasks) will be backfilled — you'll be asked to confirm.`}

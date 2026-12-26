@@ -378,6 +378,7 @@ export type RecurringTemplateWrite = RecurrenceRuleWrite & {
   keep_unfinished_overdue?: boolean
   track_as_habit?: boolean
   habit_checklist_item_ids?: number[]
+  track_checklist_item_id?: number
   preplanning_mode?: 'none' | 'ready_to_plan' | 'planned_time'
   preplanning_schedule?: {
     slots: Array<{

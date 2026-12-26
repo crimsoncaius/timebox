@@ -302,3 +302,35 @@ def test_editing_one_duplicate_keeps_each_items_history(client, titles):
     assert [history[item]["title"] for item in (first, second)] == titles
     met = {item: [i for i, state in enumerate(states(history[item])) if state == "met"] for item in history}
     assert met == {first: [1], second: [2]}
+
+
+def test_independent_checklist_opt_ins_dont_replace_newer_choices(client):
+    key = create_routine(client, track_as_habit=False)
+    first, second, third, _ = [item["id"] for item in items(client, key).values()]
+    for item_id in (first, second, first):
+        patch(client, key, track_checklist_item_id=item_id)
+    assert {item["id"] for item in items(client, key).values() if item["track_as_habit"]} == {first, second}
+    patch(client, key, habit_checklist_item_ids=[second])
+    patch(client, key, track_checklist_item_id=third)
+    assert {item["item_id"] for item in row(week(client), key)["items"]} == {second, third}
+    other = create_routine(client, track_as_habit=False)
+    for bad in ({"track_checklist_item_id": first}, {"track_checklist_item_id": None},
+                {"track_checklist_item_id": first, "habit_checklist_item_ids": []}):
+        assert client.patch(f"/recurring-templates/{other}", json=bad).status_code == 422
+    assert not any(item["track_as_habit"] for item in items(client, other).values())
+
+
+@pytest.mark.parametrize("tracking", [True, False])
+def test_new_item_inherits_series_when_an_existing_item_is_toggled(client, tracking):
+    key = create_routine(client, checklist_titles=["Tea", "Read"], track_as_habit=tracking)
+    original = items(client, key)
+    choice = "Read" if tracking else "Tea"
+    patch(client, key, checklist_titles=["Tea", "Read", "Stretch"],
+          habit_checklist_item_ids=[original[choice]["id"]])
+    saved = items(client, key)
+    assert {title: item["track_as_habit"] for title, item in saved.items()} == {
+        "Tea": not tracking, "Read": tracking, "Stretch": tracking,
+    }
+    expected = {choice, "Stretch"} if tracking else {choice}
+    assert {item["title"] for item in row(week(client, THIS_WEEK), key)["items"]} == expected
+    assert {item["title"] for item in row(week(client, LAST_WEEK), key)["items"]} == {choice}

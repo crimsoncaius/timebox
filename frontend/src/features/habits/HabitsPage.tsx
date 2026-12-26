@@ -463,7 +463,7 @@ function AddHabitDialog({ onClose, onSaved }: { onClose: () => void; onSaved: ()
     try {
       await api.patchRecurringTemplate(template.id, itemId === undefined
         ? { track_as_habit: true }
-        : { habit_checklist_item_ids: [...template.checklist_items.filter((item) => item.track_as_habit).map((item) => item.id), itemId] })
+        : { track_checklist_item_id: itemId })
       onSaved()
     } catch (cause) {
       setError(errorMessage(cause, 'Could not add this habit. Try again.'))

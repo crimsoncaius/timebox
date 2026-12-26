@@ -2,6 +2,10 @@ import Foundation
 import Testing
 @testable import TimeboxCore
 
+@Test func addChecklistHabitDoesNotReplaceExistingTracking() {
+    #expect(RecurringDraft.trackChecklistItem(81) == ["track_checklist_item_id": 81])
+}
+
 @Test(arguments: [false, true])
 func quotaProtectsEnteredAndCopiedSubtasks(copied: Bool) throws {
     let axis = DayAxis(clock: ReportingClock(timeZone: .gmt))

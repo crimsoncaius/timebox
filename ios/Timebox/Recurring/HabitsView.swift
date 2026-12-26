@@ -703,8 +703,7 @@ private struct HabitPicker: View {
         .accessibilityHint("Track this recurring task as a habit")
         ForEach(items.filter { $0["track_as_habit"] != true }, id: \.id) { item in
             Button {
-                let ids = items.filter { $0["track_as_habit"] == true || $0.id == item.id }.map { $0["id"] }
-                track(row, values: ["habit_checklist_item_ids": .array(ids)])
+                track(row, values: RecurringDraft.trackChecklistItem(item.id))
             } label: {
                 HStack {
                     Text(item["title"].string ?? "Checklist item").font(.timeboxBody(12))
