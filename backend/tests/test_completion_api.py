@@ -989,3 +989,71 @@ def test_quota_tracker_completion_stays_derived_across_complete_reopen_and_undo(
     refreshed = client.get("/tasks").json()["items"][0]
     assert refreshed["status"] == "open"
     assert refreshed["quota_completed"] == 0
+
+
+def test_undo_checks_restored_plans_against_each_other_after_zone_change(client, captured_instants):
+    from app.models.activity import ActivityState
+
+    kind = _task_type(client)
+    task = _task(client, task_type_id=kind["id"])
+    date = "2027-02-06"
+    exact = _planned_block(client, date, task, kind, start=540)
+    grid = _planned_block(client, date, task, kind, start=1020)
+    client.patch(f"/days/{date}/blocks/{exact['id']}", json={
+        "start_at": f"{date}T09:00:00Z", "end_at": f"{date}T09:30:00Z",
+    }).raise_for_status()
+    captured_instants.append(dt.datetime(2027, 2, 6, 8, tzinfo=UTC))
+    completion = client.post(f"/tasks/{task['id']}/complete").json()
+    undo = f"/tasks/{task['id']}/undo-completion"
+    body = {"undo_token": completion["undo_token"]}
+    with Session(get_engine()) as db:
+        db.get(ActivityState, 1).reporting_timezone = "Asia/Singapore"
+        db.commit()
+    rejected = client.post(undo, json=body)
+    assert rejected.status_code == 422, rejected.text
+    assert client.get(f"/tasks/{task['id']}").json()["status"] == "completed"
+    assert client.get(f"/days/{date}").json()["planned_blocks"] == []
+    with Session(get_engine()) as db:
+        db.get(ActivityState, 1).reporting_timezone = "UTC"
+        db.commit()
+    client.post(undo, json=body).raise_for_status()
+    assert [b["id"] for b in client.get(f"/days/{date}").json()["planned_blocks"]] == [
+        exact["id"], grid["id"],
+    ]
+
+
+@pytest.mark.parametrize("changed_while_completed", [False, True])
+def test_undo_restores_recurring_slot_for_later_moves_and_removal(client, captured_instants, changed_while_completed):
+    today = dt.date.fromisoformat(client.get("/health").json()["today"])
+    series = client.post("/recurring-templates", json={
+        "title": "Stretch", "start_date": str(today), "frequency": "daily",
+        "mode": "scheduled", "interval": 1,
+        "preplanning_schedule": {"slots": [{"start_minute": 1200, "end_minute": 1230}]},
+    }).json()
+    slot = series["preplanning_schedule"]["slots"][0]
+    path = f"/recurring-templates/{series['id']}"
+    block, = client.get(f"/days/{today}").json()["planned_blocks"]
+    task = f"/tasks/{block['task_id']}"
+    captured_instants.append(dt.datetime.combine(today, dt.time(10), UTC))
+    completion = client.post(f"{task}/complete").json()
+    assert completion["removed_planned_block_ids"] == [block["id"]]
+    if changed_while_completed:
+        client.patch(path, json={"preplanning_schedule": None}).raise_for_status()
+        rejected = client.post(f"{task}/undo-completion", json={"undo_token": completion["undo_token"]})
+        assert rejected.status_code == 422, rejected.text
+        assert client.get(task).json()["status"] == "completed"
+        assert client.get(f"/days/{today}").json()["planned_blocks"] == []
+        return
+    client.post(f"{task}/undo-completion", json={"undo_token": completion["undo_token"]}).raise_for_status()
+    client.patch(path, json={"preplanning_schedule": {"slots": [
+        {"key": slot["key"], "start_minute": 1260, "end_minute": 1290},
+    ]}}).raise_for_status()
+    dates = [today, today + dt.timedelta(days=1)]
+    for date in dates:
+        moved, = client.get(f"/days/{date}").json()["planned_blocks"]
+        assert moved["start_minute"] == 1260
+        if date == today:
+            assert moved["id"] == block["id"]
+    client.patch(path, json={"preplanning_schedule": None}).raise_for_status()
+    for date in dates:
+        assert client.get(f"/days/{date}").json()["planned_blocks"] == []
