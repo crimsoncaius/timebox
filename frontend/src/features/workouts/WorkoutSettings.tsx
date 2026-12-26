@@ -6,6 +6,7 @@ import { Field, Sheet, WorkoutSyncStatus } from './WorkoutControls'
 import { button, input, muted, primary } from './workoutStyles'
 import { prepareRestSound } from './restSound'
 import { useWorkouts } from './useWorkouts'
+import { reviewComparison } from './workoutPresentation'
 import type { Settings, Snapshot, Unit } from './workoutModel'
 
 export function WorkoutPluginSettings() {
@@ -20,6 +21,18 @@ export function WorkoutPluginSettings() {
     {open && snapshot && <Sheet title={snapshot.enabled ? 'Workout settings' : 'Enable Workouts'} onClose={() => setOpen(false)}>
       <WorkoutSettingsForm snapshot={snapshot} close={() => setOpen(false)} />
     </Sheet>}
+  </div>
+}
+
+/** The form starts from the pending values, so name what is actually saved while a change is held. */
+function HeldSettings() {
+  const { context, state } = useWorkouts()
+  const held = state?.conflict && state.pending.find(row => row.write.operation_id === state.conflict?.id)?.write
+  const saved = context?.store.getServerSnapshot()
+  if (held?.action !== 'configure' || !saved) return null
+  return <div role="note" className="grid gap-1 rounded-lg bg-warn-surface p-3 text-sm text-warn wrap-anywhere dark:bg-warn-dark-surface dark:text-warn-dark">
+    <p>These settings include a change waiting for review. Latest saved values:</p>
+    <ul>{reviewComparison(held, saved).map(row => <li key={row.label}>{row.label}: {row.latest}</li>)}</ul>
   </div>
 }
 
@@ -42,9 +55,10 @@ export function WorkoutSettingsForm({ snapshot, close }: { snapshot: Snapshot; c
     setSaving(true)
     try {
       if (!snapshot.enabled) {
-        const saved = await store.submit({ action: 'configure', settings: create
-          ? { enabled: true, create_type: 'exercise/gym', unit: settings.unit }
-          : { enabled: true, task_type_ids: settings.task_type_ids, unit: settings.unit } })
+        const saved = await store.submit({ action: 'configure', settings: {
+          enabled: true, ...(create ? { create_type: 'exercise/gym' } : { task_type_ids: settings.task_type_ids }),
+          ...(settings.unit !== initial.unit && { unit: settings.unit }),
+        } }, undefined, baseline)
         if (saved) close()
         return
       }
@@ -69,6 +83,7 @@ export function WorkoutSettingsForm({ snapshot, close }: { snapshot: Snapshot; c
   }
 
   return <form className="grid gap-4" onSubmit={event => { event.preventDefault(); void save() }}>
+    <HeldSettings />
     {!snapshot.enabled && <fieldset className="grid gap-2 text-sm">
       <legend className="mb-2 font-medium">Link recorded time</legend>
       <label className="flex items-center gap-2"><input type="radio" name="workout-type" checked={create} onChange={() => setCreate(true)} />Use exercise/gym</label>
@@ -114,9 +129,9 @@ export function WorkoutSettingsForm({ snapshot, close }: { snapshot: Snapshot; c
         <legend className="px-1 text-sm font-medium">Rest alerts on this device</legend>
         <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={alerts.sound} onChange={event => {
           if (event.target.checked) prepareRestSound()
-          setAlerts({ ...alerts, sound: event.target.checked })
+          setAlerts({ sound: event.target.checked })
         }} />Sound</label>
-        <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={alerts.vibration} onChange={event => setAlerts({ ...alerts, vibration: event.target.checked })} />Vibration</label>
+        <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={alerts.vibration} onChange={event => setAlerts({ vibration: event.target.checked })} />Vibration</label>
       </fieldset>
       <Field label="Log a Habit"><select className={input} value={settings.habit_id ?? ''} onChange={event => update('habit_id', Number(event.target.value) || null)}>
         <option value="">No Habit</option>{snapshot.habits.map(habit => <option key={habit.id} value={habit.id}>{habit.name}</option>)}

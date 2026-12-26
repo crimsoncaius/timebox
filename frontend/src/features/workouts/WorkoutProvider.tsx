@@ -10,20 +10,25 @@ function readLocal<T>(key: string, fallback: T): T {
   try { const value = localStorage.getItem(key); return value ? JSON.parse(value) : fallback } catch { return fallback }
 }
 
+const noAlerts: DeviceAlerts = { sound: false, vibration: false }
+
 export function WorkoutProvider({ children }: { children: ReactNode }) {
   const { pathname } = useLocation()
   const [store] = useState(() => new WorkoutStore(plannerKey('workouts:v1'), () => { void getActivityRepository().refresh() }))
   const restKey = plannerKey('workouts:rest')
   const alertsKey = plannerKey('workouts:alerts')
   const [rest, saveRest] = useState<Rest | null>(() => readLocal(restKey, null))
-  const [alerts, saveAlerts] = useState<DeviceAlerts>(() => readLocal(alertsKey, { sound: false, vibration: false }))
+  const [alerts, saveAlerts] = useState<DeviceAlerts>(() => readLocal(alertsKey, noAlerts))
   const setRest = (next: Rest | null) => {
     saveRest(next)
     try { localStorage.setItem(restKey, JSON.stringify(next)) } catch { /* Rest still runs in this tab. */ }
   }
-  const setAlerts = (next: DeviceAlerts) => {
-    saveAlerts(next)
-    try { localStorage.setItem(alertsKey, JSON.stringify(next)) } catch { /* Alerts still apply in this tab. */ }
+  const setAlerts = (changes: Partial<DeviceAlerts>) => {
+    const next = { ...readLocal(alertsKey, alerts), ...changes }
+    try {
+      localStorage.setItem(alertsKey, JSON.stringify(next))
+      saveAlerts(next)
+    } catch { saveAlerts({ ...alerts, ...changes }) /* Alerts still apply in this tab. */ }
   }
 
   useEffect(() => { void store.refresh() }, [store, pathname])
@@ -49,6 +54,14 @@ export function WorkoutProvider({ children }: { children: ReactNode }) {
       document.removeEventListener('visibilitychange', refresh)
     }
   }, [store])
+
+  useEffect(() => {
+    const changed = (event: StorageEvent) => {
+      if (event.key === alertsKey || event.key === null) saveAlerts(readLocal(alertsKey, noAlerts))
+    }
+    window.addEventListener('storage', changed)
+    return () => window.removeEventListener('storage', changed)
+  }, [alertsKey])
 
   useEffect(() => {
     if (!rest || rest.end <= Date.now()) return

@@ -9,7 +9,8 @@ export const WorkoutContext = createContext<{
   rest: Rest | null
   setRest: (rest: Rest | null) => void
   alerts: DeviceAlerts
-  setAlerts: (alerts: DeviceAlerts) => void
+  /** Change only the given alerts. Another tab may have saved the rest. */
+  setAlerts: (changes: Partial<DeviceAlerts>) => void
 } | null>(null)
 const noSubscribe = () => () => {}
 const noState = () => null

@@ -5,6 +5,7 @@ import { beforeEach, expect, test, vi } from 'vitest'
 import { ApiHttpError, fetchJson } from '../../lib/api/client'
 import { WorkoutSyncStatus } from './WorkoutControls'
 import { WorkoutSession } from './WorkoutSession'
+import { WorkoutPluginSettings } from './WorkoutSettings'
 import { measure, preview, type Command, type Snapshot, type WorkoutSet, type Write } from './workoutModel'
 import { WorkoutStore } from './workoutStore'
 import { useWorkouts, WorkoutContext } from './useWorkouts'
@@ -73,9 +74,9 @@ beforeEach(async () => {
   await store.refresh()
 })
 
-function open() {
+function open(page = <Planner />) {
   render(<MemoryRouter><WorkoutContext.Provider value={{ store, rest: null, setRest: () => {},
-    alerts: { sound: false, vibration: false }, setAlerts: () => {} }}><Planner /></WorkoutContext.Provider></MemoryRouter>)
+    alerts: { sound: false, vibration: false }, setAlerts: () => {} }}>{page}</WorkoutContext.Provider></MemoryRouter>)
   return userEvent.setup()
 }
 type User = ReturnType<typeof open>
@@ -227,4 +228,48 @@ test('a set held while Workouts is disabled is not reported as removed', async (
   await user.click(within(dialog).getByRole('button', { name: 'Retry change' }))
   await synced()
   expect(bench()!.sets[0].notes).toBe('Steady')
+})
+
+test.each([
+  ['Workout shortcuts', /^Workout shortcuts \(/, 'Bench,Run', { names: ['Rows', 'Legs'] }, ['Rows, Legs', 'Bench, Run'], { names: ['Bench', 'Run'] }],
+  ['Rest (seconds)', /^Rest \(seconds\)$/, '125', { rest_seconds: 80 }, ['80', '125'], { rest_seconds: 125 }],
+] as const)('a settings conflict in %s shows the saved and pending values before Retry', async (label, input, text, newer, values, pending) => {
+  const user = open(<WorkoutPluginSettings />)
+  await click(user, 'Configure')
+  const field = screen.getByLabelText(input)
+  await user.clear(field)
+  await user.type(field, text)
+  elsewhere({ action: 'configure', settings: { ...newer, names: 'names' in newer ? [...newer.names] : ['Push'], unit: 'lb' } })
+  await store.refresh()
+  await click(user, 'Save settings')
+
+  await screen.findByRole('button', { name: 'Review pending change' })
+  expect(sent).toHaveLength(0)
+  await click(user, 'Configure')
+  const note = screen.getByRole('note')
+  expect(note).toHaveTextContent('change waiting for review')
+  expect(note).toHaveTextContent(label + ': ' + values[0])
+  await click(user, 'Cancel')
+
+  const dialog = await review(user)
+  const row = within(dialog).getByRole('row', { name: new RegExp('^' + label.replace(/[()]/g, '\\$&')) })
+  expect(within(row).getAllByRole('cell').map(cell => cell.textContent)).toEqual(values)
+  expect(within(dialog).getAllByRole('row')).toHaveLength(2)
+  expect(server.settings).toMatchObject(newer)
+  await user.click(within(dialog).getByRole('button', { name: 'Retry change' }))
+  await synced()
+  expect(server.settings).toMatchObject({ ...pending, unit: 'lb' })
+})
+
+test('enabling keeps a weight unit that another device chose while the form was open', async () => {
+  server = { ...server, enabled: false, revision: 2 }
+  await store.refresh()
+  const user = open(<WorkoutPluginSettings />)
+  await click(user, 'Enable')
+  elsewhere({ action: 'configure', settings: { unit: 'lb' } })
+  await store.refresh()
+  await click(user, 'Enable Workouts')
+  await synced()
+  expect(sent.at(-1)).toMatchObject({ action: 'configure', settings: { enabled: true, task_type_ids: [7] } })
+  expect(server.settings.unit).toBe('lb')
 })

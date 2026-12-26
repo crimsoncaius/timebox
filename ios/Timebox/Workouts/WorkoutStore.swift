@@ -99,7 +99,7 @@ final class WorkoutStore {
                 (first?.enablesWorkouts != true || first?.rejection != nil)
             // An open set editor holds the version it loaded. A sync since then is a conflict to review.
             let expected = command["expected_set"]
-            let baseline = expected.isNull ? (unblocksSync ? source : seen ?? snapshot).guardFor(command) : expected
+            let baseline = expected.isNull ? (seen ?? (unblocksSync ? source : snapshot)).guardFor(command) : expected
             let change = WorkoutChange(command: command, baseline: baseline)
             if unblocksSync { next.pending.insert(change, at: 0) }
             else { next.pending.append(change) }

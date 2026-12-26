@@ -46,102 +46,71 @@ internal fun WorkoutSettingsPane(store: WorkoutStore, state: WorkoutState, close
         }
         return
     }
-    val settings = snapshot.settings
-    var typeIds by remember(settings.taskTypeIds) { mutableStateOf(settings.taskTypeIds) }
-    var create by remember(snapshot.enabled, settings.taskTypeIds) { mutableStateOf(settings.taskTypeIds.isEmpty()) }
-    var unit by remember(settings.unit) { mutableStateOf(settings.unit) }
-    var names by remember(settings.names) { mutableStateOf(settings.names.joinToString(", ")) }
-    var rest by remember(settings.restSeconds) { mutableStateOf(settings.restSeconds.toString()) }
-    var autoRest by remember(settings.autoRest) { mutableStateOf(settings.autoRest) }
-    var increment by remember(settings.increment) { mutableStateOf(workoutNumber(settings.increment)) }
-    var overrides by remember(settings.restOverrides) { mutableStateOf(settings.restOverrides) }
+    var edits by remember { mutableStateOf(WorkoutSettingsDraft(snapshot.settings)) }
+    val draft = edits.following(snapshot.settings)
     var overrideId by remember { mutableStateOf<String?>(null) }
-    var overrideValue by remember(overrideId, overrides) { mutableStateOf(overrides[overrideId]?.toString().orEmpty()) }
-    var habit by remember(settings.habitId) { mutableStateOf(settings.habitId) }
-    var habitMinutes by remember(settings.habitMinutes) { mutableStateOf(settings.habitMinutes.toString()) }
-    var includeTimeOnly by remember(settings.habitTimeOnly) { mutableStateOf(settings.habitTimeOnly) }
-    val minimum = habitMinutes.toIntOrNull()
-    val restSeconds = rest.toIntOrNull()
-    val weightIncrement = increment.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0 && it <= 10000 }
-    val shortcuts = names.split(',').map { it.trim() }.filter { it.isNotBlank() }
-    val saveValid = (create && !snapshot.enabled || typeIds.isNotEmpty()) &&
-        (!snapshot.enabled || (restSeconds != null && restSeconds in 0..86400 && weightIncrement != null &&
-            (habit == null || minimum != null && minimum in 0..1440) && shortcuts.size <= 50 && shortcuts.all { it.length <= 100 }))
+    var overrideValue by remember(overrideId) { mutableStateOf(draft.overrides[overrideId]?.toString().orEmpty()) }
     val save = {
-        val patch = buildJsonObject {
-            if (!snapshot.enabled) put("enabled", true)
-            if (!snapshot.enabled && create) put("create_type", "exercise/gym")
-            else if (typeIds != settings.taskTypeIds || !snapshot.enabled) put("task_type_ids", JsonArray(typeIds.map(::JsonPrimitive)))
-            if (unit != settings.unit || !snapshot.enabled) put("unit", unit)
-            if (snapshot.enabled) {
-                if (shortcuts != settings.names) put("names", JsonArray(shortcuts.map(::JsonPrimitive)))
-                if (restSeconds != null && restSeconds != settings.restSeconds) put("rest_seconds", restSeconds)
-                if (autoRest != settings.autoRest) put("auto_rest", autoRest)
-                if (weightIncrement != null && weightIncrement != settings.increment) put("increment", weightIncrement)
-                if (overrides != settings.restOverrides) put("rest_overrides", JsonObject(overrides.mapValues { JsonPrimitive(it.value) }))
-                if (habit != settings.habitId) put("habit_id", habit?.let(::JsonPrimitive) ?: JsonNull)
-                if (minimum != null && minimum != settings.habitMinutes) put("habit_minutes", minimum)
-                if (includeTimeOnly != settings.habitTimeOnly) put("habit_time_only", includeTimeOnly)
-            }
-        }
-        if (patch.isEmpty()) close() else actions.send("configure", mapOf("settings" to patch)) { close() }
+        val patch = draft.changes(snapshot.enabled)
+        if (patch.isEmpty()) close()
+        else actions.send("configure", mapOf("settings" to patch), seen = draft.baseline(snapshot)) { close() }
     }
     WorkoutSheet("Workouts", close, footer = {
-        WorkoutButton(if (snapshot.enabled) "Save settings" else "Enable Workouts", saveValid, onClick = save)
+        WorkoutButton(if (snapshot.enabled) "Save settings" else "Enable Workouts", draft.valid(snapshot.enabled), onClick = save)
     }) {
         WorkoutSyncNotice(state, store)
         if (!snapshot.enabled) {
             Text("Enable the Workouts plugin to record strength training and link it to your Actual Blocks.",
                 style = TimeboxTheme.type.body)
-            WorkoutToggle("Create exercise/gym", create) { create = it }
+            WorkoutToggle("Create exercise/gym", draft.create) { edits = draft.copy(create = it) }
         }
-        if (!create || snapshot.enabled) {
+        if (!draft.create || snapshot.enabled) {
             WorkoutHeading("Linked Task Types")
             Text("The first linked Task Type is the default. Its child Task Types also count.", style = TimeboxTheme.type.bodySmall)
             snapshot.types.filterNot { it.name == "unspecified" }.forEach { type ->
-                WorkoutToggle(type.name + if (typeIds.firstOrNull() == type.id) " · Default" else "", type.id in typeIds) {
-                    typeIds = if (it) typeIds + type.id else typeIds - type.id
+                WorkoutToggle(type.name + if (draft.typeIds.firstOrNull() == type.id) " · Default" else "", type.id in draft.typeIds) {
+                    edits = draft.copy(typeIds = if (it) draft.typeIds + type.id else draft.typeIds - type.id)
                 }
             }
-            if (typeIds.size > 1) {
-                WorkoutChoiceMenu("Default Task Type", snapshot.types.filter { it.id in typeIds }, { it.name }) {
-                    typeIds = listOf(it.id) + (typeIds - it.id)
+            if (draft.typeIds.size > 1) {
+                WorkoutChoiceMenu("Default Task Type", snapshot.types.filter { it.id in draft.typeIds }, { it.name }) {
+                    edits = draft.copy(typeIds = listOf(it.id) + (draft.typeIds - it.id))
                 }
             }
         }
         TextButton(onClick = { close(); openTypes() }) { Text("Manage Task Types") }
-        WorkoutChoiceMenu("Weight unit · $unit", listOf("kg", "lb"), { it }) { unit = it }
+        WorkoutChoiceMenu("Weight unit · ${draft.unit}", listOf("kg", "lb"), { it }) { edits = draft.copy(unit = it) }
         if (snapshot.enabled) {
-            WorkoutInput("Workout shortcuts (comma separated)", names, { names = it })
-            WorkoutInput("Weight increment", increment, { increment = it }, keyboard = KeyboardType.Decimal)
+            WorkoutInput("Workout shortcuts (comma separated)", draft.names, { edits = draft.copy(names = it) })
+            WorkoutInput("Weight increment", draft.increment, { edits = draft.copy(increment = it) }, keyboard = KeyboardType.Decimal)
             WorkoutHeading("Rest timer")
-            WorkoutToggle("Start rest after logging a set", autoRest) { autoRest = it }
-            WorkoutInput("Default rest (seconds)", rest, { rest = it }, keyboard = KeyboardType.Number)
+            WorkoutToggle("Start rest after logging a set", draft.autoRest) { edits = draft.copy(autoRest = it) }
+            WorkoutInput("Default rest (seconds)", draft.rest, { edits = draft.copy(rest = it) }, keyboard = KeyboardType.Number)
             WorkoutChoiceMenu("Exercise rest overrides", snapshot.library.keys.sortedBy { snapshot.library[it]?.name },
                 { snapshot.library[it]?.name ?: it }) { overrideId = it }
             overrideId?.let { id ->
                 WorkoutInput("Rest for ${snapshot.library[id]?.name ?: id} (seconds)", overrideValue, { overrideValue = it }, keyboard = KeyboardType.Number)
                 Row {
-                    TextButton(enabled = (overrideValue.toIntOrNull() ?: -1) in 0..86400, onClick = {
-                        overrideValue.toIntOrNull()?.let { overrides = overrides + (id to it) }
+                    TextButton(enabled = (overrideValue.toIntOrNull() ?: -1) in workoutRestRange, onClick = {
+                        overrideValue.toIntOrNull()?.let { edits = draft.copy(overrides = draft.overrides + (id to it)) }
                         overrideId = null
                     }) { Text("Set override") }
-                    TextButton(enabled = id in overrides, onClick = { overrides = overrides - id; overrideId = null }) { Text("Use default") }
+                    TextButton(enabled = id in draft.overrides, onClick = { edits = draft.copy(overrides = draft.overrides - id); overrideId = null }) { Text("Use default") }
                 }
             }
-            overrides.entries.sortedBy { snapshot.library[it.key]?.name }.forEach {
+            draft.overrides.entries.sortedBy { snapshot.library[it.key]?.name }.forEach {
                 TextButton(onClick = { overrideId = it.key }) { Text("${snapshot.library[it.key]?.name ?: it.key} · ${it.value}s") }
             }
             WorkoutToggle("Play sound on this device", sound) { sound = it; prefs.edit().putBoolean("sound", it).apply() }
             WorkoutToggle("Vibrate on this device", vibration) { vibration = it; prefs.edit().putBoolean("vibrate", it).apply() }
             WorkoutHeading("Habit")
             val habitOptions = listOf(WorkoutChoice(0, "No habit")) + snapshot.habits
-            WorkoutChoiceMenu(snapshot.habits.find { it.id == habit }?.name ?: "No habit", habitOptions, { it.name }) {
-                habit = it.id.takeIf { id -> id != 0 }
+            WorkoutChoiceMenu(snapshot.habits.find { it.id == draft.habit }?.name ?: "No habit", habitOptions, { it.name }) {
+                edits = draft.copy(habit = it.id.takeIf { id -> id != 0 })
             }
-            if (habit != null) {
-                WorkoutInput("Minimum workout minutes", habitMinutes, { habitMinutes = it }, keyboard = KeyboardType.Number)
-                WorkoutToggle("Include time-only workouts", includeTimeOnly) { includeTimeOnly = it }
+            if (draft.habit != null) {
+                WorkoutInput("Minimum workout minutes", draft.habitMinutes, { edits = draft.copy(habitMinutes = it) }, keyboard = KeyboardType.Number)
+                WorkoutToggle("Include time-only workouts", draft.habitTimeOnly) { edits = draft.copy(habitTimeOnly = it) }
             }
             TextButton(onClick = { exportError = false; export.launch("timebox-workouts.csv") }) { Text("Export CSV") }
             if (exportError) Text("Could not export workouts.", color = TimeboxTheme.colors.error)

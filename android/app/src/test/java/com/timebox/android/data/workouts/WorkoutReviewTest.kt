@@ -183,4 +183,65 @@ class WorkoutReviewTest {
         assertEquals("Enable Workouts to see the latest saved version.", review.notice)
         assertTrue(review.outdatedBy(initial))
     }
+
+    private fun configureElsewhere(change: (WorkoutSettings) -> WorkoutSettings) {
+        service.snapshot = service.snapshot.copy(settings = change(service.snapshot.settings), revision = service.snapshot.revision + 1)
+    }
+
+    @Test fun anOpenSettingsFormKeepsItsDraftAndHoldsNewerChoicesForReview() = runTest {
+        store.refresh()
+        val opened = WorkoutSettingsDraft(store.state.value.snapshot!!.settings)
+        val edited = opened.copy(rest = "105")
+        configureElsewhere { it.copy(restSeconds = 210, unit = "lb") }
+        store.refresh()
+
+        val latest = store.state.value.snapshot!!
+        val draft = edited.following(latest.settings)
+        assertEquals("105", draft.rest)
+        assertEquals("lb", draft.unit)
+        assertEquals("210", opened.following(latest.settings).rest)
+        assertEquals(buildJsonObject { put("rest_seconds", 105) }, draft.changes(enabled = true))
+
+        store.enqueue("configure", mapOf("settings" to draft.changes(enabled = true)), seen = draft.baseline(latest))
+        store.refresh()
+        assertTrue(service.requests.isEmpty())
+        assertEquals(210, service.snapshot.settings.restSeconds)
+        assertEquals(listOf(WorkoutReviewRow("Rest (seconds)", "210", "105")), held().rows)
+        store.resolve(held(), retry = true)
+        assertEquals(105, service.snapshot.settings.restSeconds)
+        assertEquals("lb", service.snapshot.settings.unit)
+    }
+
+    @Test fun anIndependentSettingsEditSavesWithoutReview() = runTest {
+        store.refresh()
+        val edited = WorkoutSettingsDraft(store.state.value.snapshot!!.settings).copy(names = "Bench, Run")
+        configureElsewhere { it.copy(restSeconds = 210) }
+        store.refresh()
+        val latest = store.state.value.snapshot!!
+        val draft = edited.following(latest.settings)
+        store.enqueue("configure", mapOf("settings" to draft.changes(enabled = true)), seen = draft.baseline(latest))
+        store.refresh()
+        assertEquals(0, store.state.value.pending)
+        assertEquals(listOf("Bench", "Run"), service.snapshot.settings.names)
+        assertEquals(210, service.snapshot.settings.restSeconds)
+    }
+
+    @Test fun settingsAcceptTheFullSharedRange() {
+        val saved = WorkoutSettings(taskTypeIds = listOf(7), habitId = 1, habitMinutes = 360, restSeconds = 3615, increment = 10000.0)
+        val draft = WorkoutSettingsDraft(saved)
+        assertTrue(draft.changes(enabled = true).isEmpty())
+        for ((rest, minutes) in listOf("0" to "0", "86400" to "1440")) {
+            assertTrue(draft.copy(rest = rest, habitMinutes = minutes).valid(enabled = true))
+        }
+        for (invalid in listOf(draft.copy(rest = "86401"), draft.copy(habitMinutes = "1441"), draft.copy(rest = ""))) {
+            assertFalse(invalid.valid(enabled = true))
+        }
+        // Untouched values that the form cannot show exactly must not be rewritten.
+        val precise = WorkoutSettingsDraft(saved.copy(increment = 1.125, names = listOf("Push, heavy")))
+        assertEquals("1.125", precise.increment)
+        assertEquals(setOf("unit"), precise.copy(unit = "lb").changes(enabled = true).keys)
+        val hidden = draft.copy(habit = null, habitMinutes = "5000")
+        assertTrue(hidden.valid(enabled = true))
+        assertEquals(setOf("habit_id"), hidden.changes(enabled = true).keys)
+    }
 }

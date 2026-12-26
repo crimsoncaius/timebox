@@ -447,6 +447,90 @@ struct WorkoutStoreTests {
         }
     }
 
+    private func configureElsewhere(_ settings: JSON) {
+        WorkoutFixture.server.withLock { state in
+            for (key, value) in settings.object { state.snapshot["settings"][key] = value }
+            state.snapshot["revision"] = .int((state.snapshot["revision"].int ?? 0) + 1)
+        }
+    }
+
+    @Test func anOpenSettingsFormHoldsNewerChoicesForReviewAfterABackgroundSync() async throws {
+        try await withStore { store in
+            configureElsewhere(["rest_seconds": 90])
+            await store.refresh()
+            var draft = WorkoutSettingsDraft(store.snapshot.settings)
+            draft.rest = "105"
+            configureElsewhere(["rest_seconds": 210, "unit": "lb"])
+            await store.refresh()
+            draft.follow(store.snapshot.settings)
+            #expect(draft.rest == "105")
+            #expect(draft.unit == "lb")
+            #expect(draft.changes == ["rest_seconds": 105])
+
+            store.submit(["action": "configure", "settings": draft.changes], seen: draft.baseline(store.snapshot))
+            await store.refresh()
+            #expect(submissions.isEmpty)
+            let review = try heldReview(store)
+            #expect(review.rows == [.init(label: "Rest (seconds)", latest: "210", pending: "105")])
+            store.retry(review)
+            await store.refresh()
+            #expect(store.pending.isEmpty)
+            #expect(store.snapshot.settings["rest_seconds"] == 105)
+            #expect(store.snapshot.unit == "lb")
+        }
+    }
+
+    @Test func anIndependentSettingsEditSavesWithoutReview() async throws {
+        try await withStore { store in
+            await store.refresh()
+            var draft = WorkoutSettingsDraft(store.snapshot.settings)
+            draft.names = "Bench, Run"
+            configureElsewhere(["rest_seconds": 210])
+            await store.refresh()
+            draft.follow(store.snapshot.settings)
+            store.submit(["action": "configure", "settings": draft.changes], seen: draft.baseline(store.snapshot))
+            await store.refresh()
+            #expect(store.pending.isEmpty)
+            #expect(store.snapshot.settings["names"] == ["Bench", "Run"])
+            #expect(store.snapshot.settings["rest_seconds"] == 210)
+        }
+    }
+
+    @Test func returningToTheSettingsFormKeepsExerciseRestTimesAndOtherEdits() {
+        let saved: JSON = ["task_type_ids": [12], "unit": "lb", "rest_seconds": 30, "rest_overrides": [:]]
+        var draft = WorkoutSettingsDraft(.null)
+        draft.follow(saved)
+        draft.unit = "kg"
+        draft.rest = "45"
+        draft.overrides["bench"] = "45"
+        // The form's task runs again after the exercise list is popped.
+        draft.follow(saved)
+        #expect(draft.valid)
+        #expect(draft.changes == ["unit": "kg", "rest_seconds": 45, "rest_overrides": ["bench": 45]])
+    }
+
+    @Test func settingsStepFromTheSavedValueAcrossTheSharedRange() {
+        let rest = WorkoutSettingsDraft.restRange, habit = WorkoutSettingsDraft.habitRange
+        #expect(WorkoutSettingsDraft.stepped("360", by: -1, in: habit) == "359")
+        #expect(WorkoutSettingsDraft.stepped("0", by: 1, in: habit) == "1")
+        #expect(WorkoutSettingsDraft.stepped("3615", by: -15, in: rest) == "3600")
+        #expect(WorkoutSettingsDraft.stepped("0", by: 15, in: rest) == "15")
+        #expect(WorkoutSettingsDraft.stepped("7", by: -15, in: rest) == "0")
+        #expect(WorkoutSettingsDraft.stepped("0", by: -15, in: rest) == nil)
+        #expect(WorkoutSettingsDraft.stepped("86400", by: 15, in: rest) == nil)
+
+        var draft = WorkoutSettingsDraft(["task_type_ids": [12], "increment": 10000, "habit_id": 1,
+                                          "habit_minutes": 1440, "rest_seconds": 86400])
+        #expect(draft.valid)
+        #expect(draft.changes == [:])
+        draft.unit = "lb"
+        #expect(draft.changes == ["unit": "lb"])
+        for text in ["", "86401", "-1"] {
+            draft.rest = text
+            #expect(!draft.valid)
+        }
+    }
+
     @Test func aDisabledPluginDoesNotReportTheSetAsRemoved() {
         let change = WorkoutChange(command: ["action": "edit", "workout": "push", "exercise": "bench", "set_id": "first",
                                              "sets": [Self.firstSet]], baseline: Self.firstSet)

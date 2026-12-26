@@ -22,20 +22,35 @@ struct WorkoutPluginList: View {
     }
 }
 
+/// A whole number that can be typed exactly or nudged with a stepper.
+private struct WorkoutNumberField: View {
+    let title: String
+    @Binding var text: String
+    let range: ClosedRange<Int>
+    var step = 1
+
+    var body: some View {
+        VStack(alignment: .leading) {
+            HStack {
+                LabeledContent(title) {
+                    TextField(title, text: $text).keyboardType(.numberPad).multilineTextAlignment(.trailing).monospacedDigit()
+                }
+                Stepper(title, onIncrement: action(step), onDecrement: action(-step)).labelsHidden()
+            }
+            if WorkoutSettingsDraft.number(text, in: range) == nil {
+                Text("Enter a number from \(range.lowerBound) to \(range.upperBound).").font(.footnote).foregroundStyle(.red)
+            }
+        }
+    }
+
+    private func action(_ change: Int) -> (() -> Void)? {
+        WorkoutSettingsDraft.stepped(text, by: change, in: range).map { next in { text = next } }
+    }
+}
+
 struct WorkoutSettingsView: View {
     let store: WorkoutStore
-    @State private var originalSettings: JSON = .null
-    @State private var types: [Int] = []
-    @State private var create = true
-    @State private var unit = "kg"
-    @State private var names = ""
-    @State private var increment = "2.5"
-    @State private var rest = 90
-    @State private var autoRest = false
-    @State private var overrides: [String: Int] = [:]
-    @State private var habit: Int?
-    @State private var habitMinutes = 20
-    @State private var habitTimeOnly = true
+    @State private var draft = WorkoutSettingsDraft(.null)
     @State private var disable = false
     @State private var exporting = false
     @State private var document: WorkoutCSV?
@@ -46,8 +61,7 @@ struct WorkoutSettingsView: View {
     @Environment(\.dismiss) private var dismiss
 
     private var snapshot: WorkoutSnapshot { store.snapshot }
-    private var enableAllowed: Bool { store.loaded && (create || !types.isEmpty) }
-    private var parsedIncrement: Double? { Double(increment.replacingOccurrences(of: ",", with: ".")) }
+    private var enableAllowed: Bool { store.loaded && draft.enableAllowed }
 
     var body: some View {
         Form {
@@ -58,23 +72,21 @@ struct WorkoutSettingsView: View {
                 Section {
                     Text("Track strength training and link each workout to its recorded time. You can rename the linked Task Type later.")
                         .font(.subheadline).foregroundStyle(.secondary)
-                    Picker("Task Types", selection: $create) {
+                    Picker("Task Types", selection: $draft.create) {
                         Text("Create exercise/gym").tag(true)
                         Text("Use existing").tag(false)
                     }
-                    Picker("Weight unit", selection: $unit) { unitOptions }
+                    Picker("Weight unit", selection: $draft.unit) { unitOptions }
                     Button("Enable Workouts") {
-                        var settings: JSON = ["enabled": true, "unit": .string(unit)]
-                        if create { settings["create_type"] = "exercise/gym" }
-                        else { settings["task_type_ids"] = .array(types.map(JSON.int)) }
-                        if store.submit(["action": "configure", "settings": settings]) != nil {
-                            Task { await store.refresh(); applySettings() }
+                        if store.submit(["action": "configure", "settings": draft.enabling], seen: draft.baseline(snapshot)) != nil {
+                            draft = WorkoutSettingsDraft(snapshot.settings)
+                            Task { await store.refresh() }
                         }
                     }
                     .disabled(!enableAllowed)
                     .accessibilityIdentifier("workouts.enable")
                 }
-                if !create { typeSection }
+                if !draft.create { typeSection }
             }
             if !store.pending.isEmpty || store.issue != nil {
                 Section { Button("Workout sync status") { reviewing = true } }
@@ -85,12 +97,11 @@ struct WorkoutSettingsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .tint(Color.planned)
         .task {
-            if store.loaded { applySettings() }
-            else {
-                await store.refresh()
-                applySettings()
-            }
+            // This runs again after returning from Exercise Rest Times, so it must keep edits.
+            if !store.loaded { await store.refresh() }
+            draft.follow(snapshot.settings)
         }
+        .onChange(of: snapshot.settings) { draft.follow(snapshot.settings) }
         .confirmationDialog("Disable Workouts?", isPresented: $disable, titleVisibility: .visible) {
             Button("Disable Workouts") {
                 if store.submit(["action": "configure", "settings": ["enabled": false]]) != nil { dismiss() }
@@ -109,28 +120,28 @@ struct WorkoutSettingsView: View {
     @ViewBuilder private var enabledSections: some View {
         typeSection
         Section("Logging") {
-            Picker("Weight unit", selection: $unit) { unitOptions }
-            TextField("Workout names (comma-separated)", text: $names, axis: .vertical)
+            Picker("Weight unit", selection: $draft.unit) { unitOptions }
+            TextField("Workout names (comma-separated)", text: $draft.names, axis: .vertical)
             LabeledContent("Weight increment") {
-                TextField("Increment", text: $increment).keyboardType(.decimalPad).multilineTextAlignment(.trailing)
+                TextField("Increment", text: $draft.increment).keyboardType(.decimalPad).multilineTextAlignment(.trailing)
             }
         }
         Section("Rest timer") {
-            Stepper("Default rest · \(rest) sec", value: $rest, in: 15...3600, step: 15)
-            Toggle("Start automatically after a set", isOn: $autoRest)
+            WorkoutNumberField(title: "Default rest (seconds)", text: $draft.rest, range: WorkoutSettingsDraft.restRange, step: 15)
+            Toggle("Start automatically after a set", isOn: $draft.autoRest)
             Toggle("Sound on this iPhone", isOn: $sound)
             Toggle("Vibration on this iPhone", isOn: $vibration)
             NavigationLink("Exercise rest times") {
                 List(snapshot.library) { definition in
                     VStack(alignment: .leading) {
                         Toggle(definition.name, isOn: Binding(
-                            get: { overrides[definition.id] != nil },
-                            set: { overrides[definition.id] = $0 ? rest : nil }
+                            get: { draft.overrides[definition.id] != nil },
+                            set: { draft.overrides[definition.id] = $0 ? draft.rest : nil }
                         ))
-                        if overrides[definition.id] != nil {
-                            Stepper("\(overrides[definition.id] ?? rest) sec", value: Binding(
-                                get: { overrides[definition.id] ?? rest }, set: { overrides[definition.id] = $0 }
-                            ), in: 15...3600, step: 15)
+                        if draft.overrides[definition.id] != nil {
+                            WorkoutNumberField(title: "Rest (seconds)", text: Binding(
+                                get: { draft.overrides[definition.id] ?? draft.rest }, set: { draft.overrides[definition.id] = $0 }
+                            ), range: WorkoutSettingsDraft.restRange, step: 15)
                         }
                     }
                 }
@@ -138,20 +149,20 @@ struct WorkoutSettingsView: View {
             }
         }
         Section("Habit") {
-            Picker("Complete a habit", selection: $habit) {
+            Picker("Complete a habit", selection: $draft.habit) {
                 Text("None").tag(nil as Int?)
                 ForEach(snapshot.fields["habits"].array, id: \.id) { item in
                     Text(item["name"].string ?? "").tag(Optional(item.id))
                 }
             }
-            if habit != nil {
-                Stepper("Minimum time · \(habitMinutes) min", value: $habitMinutes, in: 1...240)
-                Toggle("Count time-only workouts", isOn: $habitTimeOnly)
+            if draft.habit != nil {
+                WorkoutNumberField(title: "Minimum workout minutes", text: $draft.habitMinutes, range: WorkoutSettingsDraft.habitRange)
+                Toggle("Count time-only workouts", isOn: $draft.habitTimeOnly)
             }
         }
         Section {
             Button("Save settings") { save() }
-                .disabled(types.isEmpty || (parsedIncrement ?? 0) <= 0)
+                .disabled(!draft.valid)
             Button("Export CSV", systemImage: "square.and.arrow.up") {
                 Task {
                     do {
@@ -168,16 +179,16 @@ struct WorkoutSettingsView: View {
         Section {
             ForEach(snapshot.types, id: \.id) { row in
                 Toggle(row["name"].string ?? "", isOn: Binding(
-                    get: { types.contains(row.id) },
-                    set: { if $0 { types.append(row.id) } else { types.removeAll { $0 == row.id } } }
+                    get: { draft.types.contains(row.id) },
+                    set: { if $0 { draft.types.append(row.id) } else { draft.types.removeAll { $0 == row.id } } }
                 ))
             }
-            if types.count > 1 {
+            if draft.types.count > 1 {
                 Picker("Default Task Type", selection: Binding(
-                    get: { types.first ?? 0 },
-                    set: { id in types.removeAll { $0 == id }; types.insert(id, at: 0) }
+                    get: { draft.types.first ?? 0 },
+                    set: { id in draft.types.removeAll { $0 == id }; draft.types.insert(id, at: 0) }
                 )) {
-                    ForEach(snapshot.types.filter { types.contains($0.id) }, id: \.id) {
+                    ForEach(snapshot.types.filter { draft.types.contains($0.id) }, id: \.id) {
                         Text($0["name"].string ?? "").tag($0.id)
                     }
                 }
@@ -191,37 +202,10 @@ struct WorkoutSettingsView: View {
         Text("lb").tag("lb")
     }
 
-    private func applySettings() {
-        let settings = snapshot.settings
-        originalSettings = settings
-        types = settings["task_type_ids"].array.compactMap(\.int)
-        create = types.isEmpty
-        unit = snapshot.unit
-        names = settings["names"].array.compactMap(\.string).joined(separator: ", ")
-        increment = (settings["increment"].double ?? 2.5).formatted(.number.locale(Locale(identifier: "en_US_POSIX")))
-        rest = settings["rest_seconds"].int ?? 90
-        autoRest = settings["auto_rest"].bool ?? false
-        overrides = settings["rest_overrides"].object.compactMapValues(\.int)
-        habit = settings["habit_id"].int
-        habitMinutes = settings["habit_minutes"].int ?? 20
-        habitTimeOnly = settings["habit_time_only"].bool ?? true
-    }
-
     private func save() {
-        let shortcuts = names.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-        let settings: JSON = [
-            "task_type_ids": .array(types.map(JSON.int)), "unit": .string(unit),
-            "names": .array(shortcuts.map(JSON.string)), "rest_seconds": .int(rest), "auto_rest": .bool(autoRest),
-            "rest_overrides": .object(overrides.mapValues(JSON.int)), "increment": .double(parsedIncrement ?? 2.5),
-            "habit_id": habit.map(JSON.int) ?? .null, "habit_minutes": .int(habitMinutes),
-            "habit_time_only": .bool(habitTimeOnly)
-        ]
-        let changed = settings.object.filter { key, value in
-            if key == "increment" { return originalSettings[key].double != value.double }
-            return originalSettings[key] != value
-        }
-        if changed.isEmpty || store.submit(["action": "configure", "settings": .object(changed)]) != nil { dismiss() }
+        let changes = draft.changes
+        if changes.object.isEmpty ||
+            store.submit(["action": "configure", "settings": changes], seen: draft.baseline(snapshot)) != nil { dismiss() }
     }
 
     private func requestAlerts() {
