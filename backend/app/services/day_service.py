@@ -358,7 +358,9 @@ def _day_block_select(day_id: int, block_id: int, *, for_update: bool = False):
         .where(TimeBlock.id == block_id, (TimeBlock.day_id == day_id) | ((TimeBlock.lane == BlockLane.planned) & TimeBlock.start_at.is_not(None)))
         .limit(1)
     )
-    return stmt.with_for_update() if for_update else stmt
+    # An overnight plan can change under the other date's lock after this
+    # Day loaded it. Use the row returned by FOR UPDATE for the time check.
+    return stmt.with_for_update().execution_options(populate_existing=True) if for_update else stmt
 
 
 def get_block(

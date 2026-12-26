@@ -17,7 +17,7 @@ import {
 import type { UntrackedGap } from '../../components/DayTimelineGaps'
 import { Layout } from '../../components/Layout'
 import { TimeBlockInspectorContent } from '../../components/TimeBlockInspectorContent'
-import { api, type BattleTask, type BlockDraftPlacement, type BlockLane, type DayRead, type TaskType } from '../../lib/api'
+import { api, ApiHttpError, type BattleTask, type BlockDraftPlacement, type BlockLane, type DayRead, type TaskType } from '../../lib/api'
 import { actualPlacementEnd, nearestBlockStart, NO_NEARBY_BLOCK_SPACE, blockRangeAvailable } from '../../lib/blockPlacement'
 import { formatBlockDuration } from '../../lib/duration'
 import { captureTimelineCentre, needsElapsedDayView } from '../../lib/dayView'
@@ -536,7 +536,8 @@ export function TodayPage() {
     async (
       blockId: number,
       patch: TimeBlockPatch,
-      lane: BlockLane = 'planned',
+      lane: BlockLane,
+      source: 'timeline' | 'inspector' = 'timeline',
     ) => {
       if (!date) return
       if (lane === 'planned') setPlanningSaves((count) => count + 1)
@@ -581,13 +582,20 @@ export function TodayPage() {
           })) throw new Error(repo.state.error ?? 'Could not save correction')
           return
         }
-        const send = () => api.patchBlock(date, blockId, patch)
-        const next = await (plannerSync?.block(date,blockId,patch,send) ?? send())
-        setDay(next)
+        if (!day) throw new Error('Reload Day before editing this Planned Block.')
+        setDay(await patchPlanned(day, blockId, patch))
       } catch (e) {
-        const msg = errorMessage(e, 'Failed to update block')
-        setError(msg)
-        void api.getDay(date).then(setDay).catch(() => {})
+        if (lane === 'planned' && e instanceof ApiHttpError && e.status === 409) {
+          // Refresh before offering "Use saved times". A still-open editor
+          // reports the conflict beside the draft, so avoid a second alert.
+          if (plannerSync?.day(date)) plannerSync.retry()
+          const latest = await api.getDay(date).catch(() => null)
+          if (latest) setDay(latest)
+          if (source === 'inspector' && latest?.time_blocks.some(b => b.id === blockId)) throw e
+        } else {
+          void api.getDay(date).then(setDay).catch(() => {})
+        }
+        setError(errorMessage(e, 'Failed to update block'))
         throw e
       } finally {
         if (lane === 'planned') setPlanningSaves((count) => count - 1)
@@ -857,7 +865,7 @@ export function TodayPage() {
       if (!selectedBlock) return Promise.resolve()
       return selectedBlock.lane === 'actual'
         ? patchActual(selectedBlock.id, patch)
-        : patchBlock(selectedBlock.id, patch)
+        : patchBlock(selectedBlock.id, patch, 'planned', 'inspector')
     },
     onCreateFromDraft: commitDraft,
     onDelete: () => {
@@ -1113,4 +1121,18 @@ export function TodayPage() {
 function createPlanned(date: string, body: Parameters<typeof api.createBlock>[1]) {
   const send = () => api.createBlock(date,body)
   return plannerSync?.block(date,undefined,body,send) ?? send()
+}
+
+function patchPlanned(day: DayRead, blockId: number, patch: TimeBlockPatch) {
+  const { date, meta } = day
+  const changesTimes = patch.start_minute != null || patch.end_minute != null || patch.start_at != null || patch.end_at != null
+  const send = () => {
+    if (!changesTimes) return api.patchBlock(date, blockId, patch)
+    const block = day.time_blocks.find(b => b.lane === 'planned' && b.id === blockId)
+    if (!block?.start_at || !block.end_at) throw new Error('Reload Day before editing this Planned Block.')
+    return api.patchBlock(date, blockId, {
+      ...patch, expected_times: { timezone: meta.timezone, start_at: block.start_at, end_at: block.end_at },
+    })
+  }
+  return plannerSync?.block(date, blockId, patch, send, changesTimes ? day : undefined) ?? send()
 }

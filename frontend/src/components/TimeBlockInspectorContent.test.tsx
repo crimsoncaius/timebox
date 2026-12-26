@@ -198,7 +198,7 @@ describe('TimeBlockInspectorContent', () => {
     expect(onDirtyChange).toHaveBeenLastCalledWith(true)
     fireEvent.keyDown(end, { key: 'Enter' })
     fireEvent.blur(end)
-    expect(onSave).toHaveBeenCalledExactlyOnceWith({ start_minute: 510, end_minute: 601 })
+    expect(onSave).toHaveBeenCalledExactlyOnceWith({ end_minute: 601 })
     expect(onBusyChange).toHaveBeenLastCalledWith(true)
     expect(screen.getByRole('button', { name: 'Close' })).toBeDisabled()
 
@@ -210,7 +210,7 @@ describe('TimeBlockInspectorContent', () => {
     expect(onDirtyChange).toHaveBeenLastCalledWith(false)
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Undo' })))
     expect(getDay).toHaveBeenCalledWith(emptyDay.date)
-    expect(onSave).toHaveBeenNthCalledWith(2, { start_minute: 510, end_minute: 600 })
+    expect(onSave).toHaveBeenNthCalledWith(2, { end_minute: 600 })
     view.rerender(<TimeBlockInspectorContent block={original} variant="sheet" {...props} />)
     expect(end).toHaveValue('10:00')
     expect(screen.queryByRole('button', { name: 'Undo' })).not.toBeInTheDocument()
@@ -237,7 +237,7 @@ describe('TimeBlockInspectorContent', () => {
     expect(end).toHaveValue('10:00')
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Retry times' })))
     expect(onSave).toHaveBeenCalledTimes(2)
-    expect(onSave).toHaveBeenLastCalledWith({ start_minute: 599, end_minute: 600 })
+    expect(onSave).toHaveBeenLastCalledWith({ start_minute: 599 })
     view.rerender(<TimeBlockInspectorContent block={makeBlock({ start_minute: 599 })} variant="rail" {...props} />)
     expect(screen.getByText('1m')).toBeInTheDocument()
   })
@@ -259,6 +259,24 @@ describe('TimeBlockInspectorContent', () => {
     expect(end).toHaveValue('10:00')
   })
 
+  it('keeps a partial Start through a Note refresh and sends only the completed edit', async () => {
+    const onSave = vi.fn().mockResolvedValue(undefined)
+    const props = { variant: 'rail' as const, draft: null, day: emptyDay, taskTypes, onClose: vi.fn(), onSave,
+      onDelete: vi.fn(), onCreateTaskTypePath: noopCreate }
+    const original = makeBlock({ start_at: '2026-06-01T08:30:00Z', end_at: '2026-06-01T10:00:42.123456Z' })
+    const view = render(<TimeBlockInspectorContent block={original} {...props} />)
+    const start = screen.getByLabelText('Start')
+    fireEvent.change(start, { target: { value: '08:' } })
+    view.rerender(<TimeBlockInspectorContent block={{ ...original, note: 'Newer Note' }} {...props} />)
+    fireEvent.keyDown(start, { key: 'Enter' })
+    expect(start).toHaveValue('08:')
+    expect(screen.getByLabelText('Note')).toHaveValue('Newer Note')
+    expect(onSave).not.toHaveBeenCalled()
+    fireEvent.change(start, { target: { value: '08:45' } })
+    await act(async () => fireEvent.keyDown(start, { key: 'Enter' }))
+    expect(onSave).toHaveBeenCalledExactlyOnceWith({ start_minute: 525 })
+  })
+
   it('checks the server before Undo and leaves a newer saved interval in place', async () => {
     const latest = makeBlock({ start_minute: 525, end_minute: 604 })
     vi.spyOn(api, 'getDay').mockResolvedValue({ ...emptyDay, time_blocks: [latest] })
@@ -271,7 +289,7 @@ describe('TimeBlockInspectorContent', () => {
     view.rerender(<TimeBlockInspectorContent block={makeBlock({ end_minute: 604 })} {...props} />)
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Undo' })))
     expect(screen.getByRole('alert')).toHaveTextContent('The saved times changed')
-    expect(onSave).toHaveBeenCalledExactlyOnceWith({ start_minute: 510, end_minute: 604 })
+    expect(onSave).toHaveBeenCalledExactlyOnceWith({ end_minute: 604 })
   })
 
   it('withholds Undo when the previous time cannot be restored by a minute patch', async () => {
@@ -283,7 +301,7 @@ describe('TimeBlockInspectorContent', () => {
     fireEvent.change(screen.getByLabelText('End'), { target: { value: '10:05' } })
     await act(async () => fireEvent.blur(screen.getByLabelText('End')))
     view.rerender(<TimeBlockInspectorContent block={{ ...original, end_at: '2026-06-01T10:05:00Z', end_minute: 605 }} {...props} />)
-    expect(onSave).toHaveBeenCalledExactlyOnceWith({ start_minute: 510, end_minute: 605 })
+    expect(onSave).toHaveBeenCalledExactlyOnceWith({ end_minute: 605 })
     expect(screen.queryByRole('button', { name: 'Undo' })).not.toBeInTheDocument()
   })
 
@@ -302,7 +320,7 @@ describe('TimeBlockInspectorContent', () => {
     expect(onSave).toHaveBeenCalledExactlyOnceWith({ note: 'Meeting follow-up' })
     await act(async () => finish())
     expect(onSave).toHaveBeenCalledTimes(2)
-    expect(onSave).toHaveBeenLastCalledWith({ start_minute: 510, end_minute: 615 })
+    expect(onSave).toHaveBeenLastCalledWith({ end_minute: 615 })
   })
 
   it('offers a primary Start tracking action and disables it for the running block', async () => {

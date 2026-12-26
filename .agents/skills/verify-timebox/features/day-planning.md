@@ -21,6 +21,11 @@ Preconditions: an open task in Tasks and an empty Planned slot on the server's `
 - **Drag:** use `Drag <task title> to Planned timeline` and the same lane geometry. Capture `[data-testid="planned-placement-preview"]` before releasing. The existing [placement tests](../../../../frontend/e2e/planned-placement.spec.ts) show how to use live bounding boxes for both paths.
 - **Proof:** read `GET /api/days/<today>` and find the `time_blocks` row with `lane: planned` and the task ID. Check `start_minute` and `end_minute` against the intended slot. Reload and check the matching `[data-block]` still shows the title and time.
 
+## Editing times in two web tabs
+
+- Open a 09:00 to 10:00 Planned Block in both tabs. Type 08:45 in Start in the first tab. Save 10:30 in End in the second tab, then press Enter in the first. Check that the first tab keeps the draft and asks for review. Read the Day and confirm 09:00 to 10:30 is still saved.
+- Choose **Use saved times**, enter 08:45 again and save. Check that End stays at 10:30. Undo and reload to confirm 09:00 to 10:30. The [two-tab test](../../../../frontend/e2e/timebox.spec.ts) covers this sequence.
+
 ## Overnight blocks on web
 
 - With an isolated UTC fixture, open the second date of a Planned Block spanning 22:30 to 00:45. Check both dates in Block details. Enter 02:00 and 02:45. Both fields should show the open date. Save, read both dates, then Undo and verify the original instants.
