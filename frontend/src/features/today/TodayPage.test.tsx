@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TodayPage } from './TodayPage'
 import { ReadinessCoordinator } from '../readiness/readinessCoordinator'
 import { ReadinessProvider } from '../readiness/ReadinessProvider'
-import type { DayRead } from '../../lib/api'
+import { api, type BlockLane, type DayRead, type TimeBlock } from '../../lib/api'
 
 /** Where 8 AM sits on the whole-day timeline at the default slot height. */
 const EIGHT_AM_PX = 480 / 30 * 46
@@ -82,7 +82,7 @@ const dayPayload = {
       task_type_id: 1,
       task_type: { id: 1, name: 'alpha', created_at: '', updated_at: '' },
       task_id: 77,
-      task: { id: 77, title: 'Write launch narrative', status: 'open', task_type_id: 1 },
+      task: { id: 77, title: 'Write launch narrative', status: 'open' as const, task_type_id: 1 },
       note: null,
       start_minute: 480,
       end_minute: 510,
@@ -108,6 +108,30 @@ const taskTypes = [
   { id: 1, name: 'alpha', created_at: '', updated_at: '' },
   { id: 2, name: 'beta', created_at: '', updated_at: '' },
 ]
+
+async function openDraft(lane: BlockLane) {
+  render(<MemoryRouter initialEntries={['/day/2026-06-01']}><Routes><Route path="/day/:date" element={<TodayPage />} /></Routes></MemoryRouter>)
+  const timeline = await screen.findByTestId('day-timeline')
+  const column = timeline.querySelector(`[data-day-lane="${lane}"]`)!
+  fireEvent.click(column, { clientY: EIGHT_AM_PX + 185 }) // 10:00
+  const editor = within(screen.getByRole('complementary', { name: 'Block details' }))
+  return {
+    column, editor,
+    name: editor.getByLabelText(lane === 'planned' ? 'Name' : 'Block Name (optional)'),
+    note: editor.getByLabelText('Note'),
+    type: editor.getByRole('combobox', { name: /Task type/i }),
+  }
+}
+
+function dragDraft(control: string, fromMinute: number, toMinute: number) {
+  HTMLElement.prototype.setPointerCapture = vi.fn()
+  HTMLElement.prototype.releasePointerCapture = vi.fn()
+  const start = screen.getByRole('button', { name: control })
+  const pointer = (minute: number) => ({ pointerId: 1, button: 0, clientY: Math.round(minute * 46 / 30) })
+  fireEvent.pointerDown(start, pointer(fromMinute))
+  fireEvent.pointerMove(window, pointer(toMinute))
+  fireEvent.pointerUp(window, pointer(toMinute))
+}
 
 describe('TodayPage inspector rail', () => {
   const originalSetPointerCapture = HTMLElement.prototype.setPointerCapture
@@ -140,9 +164,9 @@ describe('TodayPage inspector rail', () => {
         }, 201))
       }
       if (url.includes('/actual-blocks/40/finish') && method === 'POST') return Promise.resolve(jsonResponse({}))
-      if (url.includes('/tasks/77') && method === 'PATCH') {
+      if (url.includes('/tasks/78') && method === 'PATCH') {
         const body = JSON.parse(String(init?.body)) as { ready_to_plan: boolean }
-        const respond = () => jsonResponse({ id: 77, title: 'Write launch narrative', ready_to_plan: body.ready_to_plan })
+        const respond = () => jsonResponse({ id: 78, title: 'Plan untyped report', ready_to_plan: body.ready_to_plan })
         return readySaveGate ? readySaveGate.then(respond) : Promise.resolve(respond())
       }
       if (url.endsWith('/actual-blocks') && method === 'POST') {
@@ -264,6 +288,181 @@ describe('TodayPage inspector rail', () => {
     HTMLElement.prototype.releasePointerCapture = originalReleasePointerCapture
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
+  })
+
+  it.each(['planned', 'actual'] as const)('keeps the %s draft through a move and both resizes, then creates it at the adjusted time', async lane => {
+    const { editor, name, note, type } = await openDraft(lane)
+    const values = { name: 'Field visit', note: 'Bring the plans' }
+    fireEvent.change(name, { target: { value: values.name } })
+    fireEvent.change(note, { target: { value: values.note } })
+    if (lane === 'planned') {
+      fireEvent.click(editor.getByRole('button', { name: 'Plan untyped report' }))
+      fireEvent.change(type, { target: { value: 'site/visit' } })
+      fireEvent.click(editor.getByRole('option', { name: /Create .*Site.*Visit/i }))
+    } else {
+      fireEvent.click(type)
+      fireEvent.click(editor.getByRole('option', { name: 'beta' }))
+    }
+    const laneLabel = lane === 'planned' ? 'Planned' : 'Actual'
+    dragDraft(`Move draft ${lane} block`, 615, 645)
+    dragDraft(`Resize draft block start (${laneLabel})`, 630, 620)
+    dragDraft(`Resize draft block end (${laneLabel})`, 660, 675)
+    expect(name).toBeInTheDocument()
+    expect(name).toHaveValue(values.name)
+    expect(note).toHaveValue(values.note)
+    expect(type).toHaveValue(lane === 'planned' ? 'site/visit' : 'beta')
+    fireEvent.click(editor.getByRole('button', { name: 'Create block' }))
+    await waitFor(() => expect(screen.queryByTestId('draft-block')).toBeNull())
+    if (lane === 'planned') {
+      const request = vi.mocked(fetch).mock.calls.find(([url, init]) => String(url).endsWith('/blocks') && init?.method === 'POST')
+      expect(JSON.parse(String(request?.[1]?.body))).toEqual({
+        ...values, lane, task_id: 78, task_type_path: 'site/visit', start_minute: 620, end_minute: 675,
+      })
+    } else {
+      expect(activityFake.correct).toHaveBeenCalledExactlyOnceWith('add', null, expect.objectContaining({
+        ...values, task_type_id: 2, start_at: '2026-06-01T10:20:00.000Z', end_at: '2026-06-01T11:15:00.000Z',
+      }))
+    }
+  })
+
+  it.each(['planned', 'actual'] as const)('starts a separate %s draft when a new slot replaces a discarded one', async lane => {
+    const discard = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true)
+    const { column, editor, name, note, type } = await openDraft(lane)
+    fireEvent.change(name, { target: { value: 'First' } })
+    fireEvent.change(note, { target: { value: 'Old notes' } })
+    fireEvent.change(type, { target: { value: 'Design' } })
+    fireEvent.click(editor.getByRole('option', { name: /Create .*Design/i }))
+    fireEvent.click(column, { clientY: EIGHT_AM_PX + 231 })
+    expect(name).toHaveValue('First')
+    fireEvent.click(column, { clientY: EIGHT_AM_PX + 231 })
+    expect(discard).toHaveBeenCalledTimes(2)
+    expect(editor.getByLabelText(lane === 'planned' ? 'Name' : 'Block Name (optional)')).toHaveValue('')
+    expect(editor.getByLabelText('Note')).toHaveValue('')
+    expect(editor.getByRole('combobox', { name: /Task type/i })).toHaveValue('')
+  })
+
+  it.each(['button', 'Task Type'])('saves later typing after slow Planned creation by %s without reporting Saved early', async trigger => {
+    const original = { name: 'Morning routine', note: 'Old note' }
+    const latest = { name: 'Train for race', note: 'New route' }
+    const created = { ...dayPayload.time_blocks[1]!, ...original, id: 12, start_minute: 600, end_minute: 630 }
+    let saved: TimeBlock = created
+    const read = () => ({ ...dayPayload, time_blocks: [...dayPayload.time_blocks, saved] })
+    let finishCreate!: () => void
+    const create = vi.spyOn(api, 'createBlock').mockImplementation(() => new Promise(resolve => { finishCreate = () => resolve(read()) }))
+    let finishPatch!: () => void
+    const gate = new Promise<void>(resolve => { finishPatch = resolve })
+    const patch = vi.spyOn(api, 'patchBlock').mockImplementation(async (_date, _id, values) => {
+      await gate
+      saved = { ...saved, ...values }
+      return read()
+    })
+    const { editor, name, note, type } = await openDraft('planned')
+    fireEvent.change(name, { target: { value: original.name } })
+    fireEvent.change(note, { target: { value: original.note } })
+    if (trigger === 'button') fireEvent.click(editor.getByRole('button', { name: 'Create block' }))
+    else {
+      fireEvent.click(type)
+      fireEvent.click(editor.getByRole('option', { name: 'beta' }))
+    }
+    expect(create).toHaveBeenCalledExactlyOnceWith(dayPayload.date, expect.objectContaining(original))
+    expect(type).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Move draft planned block' })).toBeDisabled()
+    expect(editor.getByText('Saving…')).toBeVisible()
+    fireEvent.change(name, { target: { value: latest.name } })
+    fireEvent.change(note, { target: { value: latest.note } })
+    fireEvent.focus(note)
+    await act(async () => finishCreate())
+    expect(editor.getByLabelText('Name')).toHaveValue(latest.name)
+    expect(editor.getByLabelText('Note')).toHaveValue(latest.note)
+    expect(editor.queryByText('Saved')).toBeNull()
+    await waitFor(() => expect(patch).toHaveBeenCalled())
+    expect(editor.queryByText('Saved')).toBeNull()
+    await act(async () => finishPatch())
+    await editor.findByText('Saved')
+    expect(saved).toMatchObject(latest)
+    expect(create).toHaveBeenCalledTimes(1)
+    expect(patch.mock.calls.every(([date, id]) => date === dayPayload.date && id === 12)).toBe(true)
+    expect(Object.assign({}, ...patch.mock.calls.map(([, , values]) => values))).toEqual(latest)
+  })
+
+  it('keeps editing the created plan when the server shifts a missing daylight-saving time', async () => {
+    const created = { ...dayPayload.time_blocks[1]!, id: 12, name: 'Early train', note: null, start_minute: 660, end_minute: 690 }
+    const next = { ...dayPayload, time_blocks: [...dayPayload.time_blocks, created] }
+    const create = vi.spyOn(api, 'createBlock').mockResolvedValue(next)
+    const { editor, name } = await openDraft('planned')
+    fireEvent.change(name, { target: { value: 'Early train' } })
+    fireEvent.click(editor.getByRole('button', { name: 'Create block' }))
+    await editor.findByText('Saved')
+    expect(screen.queryByTestId('draft-block')).toBeNull()
+    expect(editor.queryByRole('alert')).toBeNull()
+    expect(editor.getByLabelText('Name')).toHaveValue('Early train')
+    expect(create).toHaveBeenCalledTimes(1)
+  })
+
+  it('retries a failed automatic create with the latest text and retries a failed follow-up on the same block', async () => {
+    const { editor, name, note, type } = await openDraft('planned')
+    const plan = { ...dayPayload.time_blocks[1]!, id: 12, start_minute: 630, end_minute: 660, name: 'Race', note: 'Map' }
+    const day = { ...dayPayload, time_blocks: [...dayPayload.time_blocks, plan] }
+    vi.spyOn(api, 'getDay').mockResolvedValue(day)
+    let finishRetry!: () => void
+    const create = vi.spyOn(api, 'createBlock').mockRejectedValueOnce(new Error('Could not create'))
+      .mockImplementationOnce(() => new Promise(resolve => { finishRetry = () => resolve(day) }))
+    const patch = vi.spyOn(api, 'patchBlock').mockRejectedValueOnce(new Error('Could not update'))
+      .mockResolvedValueOnce({ ...day, time_blocks: [{ ...plan, note: null }] })
+    fireEvent.change(name, { target: { value: 'Run' } })
+    fireEvent.click(type)
+    fireEvent.click(editor.getByRole('option', { name: 'beta' }))
+    fireEvent.change(note, { target: { value: 'Map' } })
+    expect(await editor.findByRole('alert')).toHaveTextContent('Could not create')
+    fireEvent.change(name, { target: { value: 'Race' } })
+    dragDraft('Move draft planned block', 615, 645)
+    expect(type).toHaveValue('beta')
+    expect(create).toHaveBeenCalledTimes(1)
+    fireEvent.click(editor.getByRole('button', { name: 'Retry save' }))
+    expect(create).toHaveBeenLastCalledWith(day.date, expect.objectContaining({
+      name: 'Race', note: 'Map', task_type_id: 2, start_minute: 630, end_minute: 660,
+    }))
+    fireEvent.change(note, { target: { value: '' } })
+    await act(async () => finishRetry())
+    expect(await editor.findByRole('alert')).toHaveTextContent('Could not update')
+    expect(editor.getByLabelText('Note')).toHaveValue('')
+    expect(editor.getByText('Changes not saved')).toBeVisible()
+    fireEvent.click(editor.getByRole('button', { name: 'Retry save' }))
+    await editor.findByText('Saved')
+    expect(create).toHaveBeenCalledTimes(2)
+    expect(patch.mock.calls).toEqual([[day.date, 12, { note: null }], [day.date, 12, { note: null }]])
+  })
+
+  it('locks the submitted Actual draft, then keeps it editable after a journal failure', async () => {
+    const { editor, name, note, type } = await openDraft('actual')
+    let fail!: () => void
+    activityFake.correct.mockImplementationOnce(() => new Promise(resolve => { fail = () => resolve(false) }))
+    fireEvent.change(name, { target: { value: 'Bike ride' } })
+    fireEvent.change(note, { target: { value: 'Hill route' } })
+    fireEvent.change(type, { target: { value: 'sport/ride' } })
+    fireEvent.click(editor.getByRole('option', { name: /Create .*sport.*ride/ }))
+    fireEvent.change(editor.getByLabelText('Start time'), { target: { value: '10:05' } })
+    fireEvent.change(editor.getByLabelText('End time'), { target: { value: '10:45' } })
+    const submit = editor.getByRole('button', { name: 'Create block' })
+    fireEvent.click(submit)
+    expect(name).toBeDisabled()
+    expect(note).toBeDisabled()
+    expect(type).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Move draft actual block' })).toBeDisabled()
+    await act(async () => fail())
+    expect(editor.getByRole('alert')).toHaveTextContent('Your changes are kept')
+    expect(name).toBeEnabled()
+    dragDraft('Resize draft block end (Actual)', 630, 660)
+    expect(editor.getByLabelText('Start time')).toHaveValue('10:05')
+    expect(editor.getByLabelText('End time')).toHaveValue('11:00')
+    fireEvent.change(note, { target: { value: 'Return via the river' } })
+    fireEvent.click(submit)
+    await waitFor(() => expect(screen.queryByTestId('draft-block')).toBeNull())
+    expect(activityFake.correct).toHaveBeenCalledTimes(2)
+    expect(activityFake.correct).toHaveBeenLastCalledWith('add', null, expect.objectContaining({
+      name: 'Bike ride', note: 'Return via the river', task_type_path: 'sport/ride',
+      start_at: '2026-06-01T10:05:00.000Z', end_at: '2026-06-01T11:00:00.000Z',
+    }))
   })
 
   it('shows persistent empty rail then block details after selecting a block', async () => {
@@ -836,6 +1035,7 @@ describe('TodayPage inspector rail', () => {
     { state: 'selected task and its unsubmitted draft', clearSelectionFirst: false },
     { state: 'task-linked draft after its selection is cleared', clearSelectionFirst: true },
   ])('discards a $state when readiness removal becomes pending', async ({ clearSelectionFirst }) => {
+    // An untyped Task keeps the draft open until Create block.
     let releaseSave!: () => void
     readySaveGate = new Promise<void>((resolve) => { releaseSave = resolve })
     const coordinator = new ReadinessCoordinator()
@@ -849,31 +1049,31 @@ describe('TodayPage inspector rail', () => {
       </MemoryRouter>,
     )
 
-    await screen.findAllByRole('button', { name: 'Write launch narrative' })
+    await screen.findAllByRole('button', { name: 'Plan untyped report' })
     const plannedLane = screen.getByTestId('day-timeline').querySelector('[data-day-lane="planned"]')
     expect(plannedLane).not.toBeNull()
     fireEvent.click(plannedLane!, { clientY: EIGHT_AM_PX + 47 })
     expect(await screen.findByRole('heading', { name: 'New block' })).toBeInTheDocument()
 
     const readyQueue = screen.getByRole('region', { name: 'Ready to Plan tasks' })
-    const readyChoice = within(readyQueue).getByRole('button', { name: 'Write launch narrative' })
+    const readyChoice = within(readyQueue).getByRole('button', { name: 'Plan untyped report' })
     fireEvent.click(readyChoice)
-    expect(screen.getByRole('button', { name: 'Write launch narrative' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: 'Plan untyped report' })).toHaveAttribute('aria-pressed', 'true')
     expect(screen.getByRole('heading', { name: 'New block' })).toBeInTheDocument()
     expect(screen.getByText('Selected from Ready to Plan')).toBeInTheDocument()
-    expect(screen.getByText(/is selected\. Choose a time/)).toHaveTextContent('Write launch narrative')
+    expect(screen.getByText(/is selected\. Choose a time/)).toHaveTextContent('Plan untyped report')
     if (clearSelectionFirst) {
-      fireEvent.click(screen.getByRole('button', { name: 'Write launch narrative' }))
-      expect(screen.getByRole('button', { name: 'Write launch narrative' })).toHaveAttribute('aria-pressed', 'false')
+      fireEvent.click(screen.getByRole('button', { name: 'Plan untyped report' }))
+      expect(screen.getByRole('button', { name: 'Plan untyped report' })).toHaveAttribute('aria-pressed', 'false')
       expect(screen.queryByText(/is selected\. Choose a time/)).not.toBeInTheDocument()
       expect(screen.getByText('Selected from Ready to Plan')).toBeInTheDocument()
     }
 
     const task = {
-      id: 77,
-      title: 'Write launch narrative',
+      id: 78,
+      title: 'Plan untyped report',
       ready_to_plan: true,
-      task_type_id: 1,
+      task_type_id: null,
       task_type: taskTypes[0],
       status: 'open',
       subtasks: [],

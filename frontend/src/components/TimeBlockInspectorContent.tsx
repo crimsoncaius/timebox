@@ -23,7 +23,7 @@ export function TimeBlockInspectorContent(props: Parameters<typeof PlannedBlockI
     onDelete={props.onDelete} onClose={props.onClose} onDirtyChange={props.onDirtyChange}
     onBusyChange={props.onBusyChange}
     onCreateTaskTypePath={props.onCreateTaskTypePath} />
-  return <PlannedBlockInspector key={props.block?.id ?? 'draft'} {...props} />
+  return <PlannedBlockInspector {...props} />
 }
 function PlannedBlockInspector({
   block,
@@ -65,6 +65,8 @@ function PlannedBlockInspector({
   const [pendingPath, setPendingPath] = useState<string>()
   const [taskTypeEdit, setTaskTypeEdit] = useState<number | null>(null)
   const taskTypeId = pendingPath ? 0 : taskTypeEdit ?? block?.task_type_id ?? draft?.task_type_id ?? 0
+  const availableTypes = useMemo(() => block && !taskTypes.some(type => type.id === block.task_type_id)
+    ? [...taskTypes, block.task_type] : taskTypes, [block, taskTypes])
   const [nameEdit, setNameEdit] = useState<string | null>(null)
   const name = nameEdit ?? block?.name ?? ''
   const [linkedTask, setLinkedTask] = useState<{ id: number; title: string } | null>(null)
@@ -143,7 +145,7 @@ function PlannedBlockInspector({
 
   const dirty = useMemo(() => {
     if (isCreateMode) {
-      return taskTypeId !== 0 || name.trim() !== '' || note.trim() !== ''
+      return taskTypeId !== 0 || !!pendingPath || !!draft.task_id || name.trim() !== '' || note.trim() !== ''
     }
     if (block) {
       const newNote = note.trim() || null
@@ -153,7 +155,7 @@ function PlannedBlockInspector({
       return taskTypeId !== block.task_type_id || newName !== oldName || newNote !== oldNote
     }
     return false
-  }, [block, isCreateMode, name, note, taskTypeId])
+  }, [block, draft, isCreateMode, name, note, pendingPath, taskTypeId])
 
   useLayoutEffect(() => {
     onDirtyChange?.(dirty || timesDirty || saving || !!saveError)
@@ -163,6 +165,13 @@ function PlannedBlockInspector({
     isCreateMode &&
     (isNameEditable || (taskTypeId > 0 && taskTypes.some((t) => t.id === taskTypeId))) &&
     !!onCreateFromDraft
+
+  const releaseText = useCallback((field: 'name' | 'note', value: string) => {
+    if (editedFieldsRef.current[field] !== value) return
+    editedFieldsRef.current[field] = null
+    const update = field === 'name' ? setNameEdit : setNoteEdit
+    update(current => current === value ? null : current)
+  }, [])
 
   const saveText = useCallback(async (field: 'name' | 'note', value: string) => {
     if (!block || (field === 'name' && !isNameEditable)) return true
@@ -175,18 +184,15 @@ function PlannedBlockInspector({
           await onSave({ [field]: next })
           savedText.current[field] = next
         }
-        if (editedFieldsRef.current[field] === value) {
-          editedFieldsRef.current[field] = null
-          const update = field === 'name' ? setNameEdit : setNoteEdit
-          update(current => current === value ? null : current)
-        }
+        releaseText(field, value)
       })
       return true
     } catch (cause) {
+      if (submittedText.current[field] === value) submittedText.current[field] = null
       setSaveError(errorMessage(cause, 'Could not save the block.'))
       return false
     }
-  }, [block, isNameEditable, mutate, onSave])
+  }, [block, isNameEditable, mutate, onSave, releaseText])
 
   const selectTaskType = useCallback((nextTaskTypeId: number) => {
     if (nextTaskTypeId === taskTypeId) return
@@ -218,27 +224,32 @@ function PlannedBlockInspector({
     return () => clearNameDebounce()
   }, [name, block, isCreateMode, isNameEditable, saveError, saveText, clearNameDebounce])
 
-  useEffect(() => {
-    if (saveError) return
-    if (!isCreateMode) {
-      draftCreateAttemptedRef.current = false
-      return
-    }
-    const selectedValidType = taskTypeId > 0 && taskTypes.some((type) => type.id === taskTypeId)
-    if (!canSaveCreate || !onCreateFromDraft || !selectedValidType) {
-      draftCreateAttemptedRef.current = false
-      return
-    }
-    if (draftCreateAttemptedRef.current) return
+  const createBlock = useCallback(async () => {
+    if (!canSaveCreate || !onCreateFromDraft || draftCreateAttemptedRef.current) return
     draftCreateAttemptedRef.current = true
-    const payload = { task_type_id: taskTypeId, name: name.trim() || null, note: note.trim() || null }
+    setSaveError(null)
+    try {
+      await mutate(() => onCreateFromDraft({
+        ...(taskTypeId ? { task_type_id: taskTypeId } : { task_type_path: pendingPath }),
+        name: name.trim() || null, note: note.trim() || null,
+      }))
+      // Only release the submitted values. Later typing stays in this editor
+      // and follows the normal autosave path once the block has an ID.
+      releaseText('name', name)
+      releaseText('note', note)
+      setTaskTypeEdit(null)
+      setPendingPath(undefined)
+    } catch (cause) {
+      draftCreateAttemptedRef.current = false
+      setSaveError(errorMessage(cause, 'Could not create the block.'))
+    }
+  }, [canSaveCreate, onCreateFromDraft, taskTypeId, pendingPath, name, note, mutate, releaseText])
+
+  useEffect(() => {
+    if (saveError || !isCreateMode || taskTypeId < 1 || !taskTypes.some(type => type.id === taskTypeId)) return
     // eslint-disable-next-line react-hooks/set-state-in-effect -- A placement can arrive with a Task Type already selected.
-    void mutate(() => onCreateFromDraft(payload))
-      .catch(cause => {
-        setSaveError(errorMessage(cause, 'Could not create the block.'))
-        draftCreateAttemptedRef.current = false
-      })
-  }, [isCreateMode, canSaveCreate, onCreateFromDraft, taskTypeId, taskTypes, name, note, mutate, saveError])
+    void createBlock()
+  }, [isCreateMode, taskTypeId, taskTypes, createBlock, saveError])
 
   const flushNoteNow = useCallback(async () => {
     clearNoteDebounce()
@@ -310,7 +321,7 @@ function PlannedBlockInspector({
           {isCreateMode ? 'New block' : 'Planned'}
         </h2>
         <div className="ml-auto flex items-center gap-2">
-          {!isCreateMode && <p role="status" className="text-xs text-on-surface-variant dark:text-dark-on-surface-variant">
+          {(!isCreateMode || saving) && <p role="status" className="text-xs text-on-surface-variant dark:text-dark-on-surface-variant">
             {saving ? 'Saving…' : saveError ? 'Changes not saved' : dirty || timesDirty ? 'Unsaved changes' : 'Saved'}
           </p>}
           <button
@@ -329,33 +340,23 @@ function PlannedBlockInspector({
 
       {saveError && <div role="alert" className="text-sm text-error">{saveError} Your changes are kept. <button type="button" disabled={saving} className="min-h-11 underline" onClick={async () => {
         if (pendingMutation.current) return
+        if (isCreateMode) return createBlock()
         clearNameDebounce()
         clearNoteDebounce()
         try {
           const noteValue = note.trim() || null
           const nameValue = name.trim() || null
-          if (isCreateMode) {
-            draftCreateAttemptedRef.current = true
-            await mutate(async () => onCreateFromDraft?.({ task_type_path: pendingPath, ...(taskTypeId ? { task_type_id: taskTypeId } : {}), name: nameValue, note: noteValue }))
-          } else {
-            const patch = {
-              ...(taskTypeId !== block?.task_type_id ? { task_type_id: taskTypeId } : {}),
-              ...(isNameEditable && nameValue !== savedText.current.name ? { name: nameValue } : {}),
-              ...(noteValue !== savedText.current.note ? { note: noteValue } : {}),
-            }
-            if (Object.keys(patch).length) await mutate(() => onSave(patch))
-            if ('task_type_id' in patch) setTaskTypeEdit(current => current === taskTypeId ? null : current)
-            if ('name' in patch) {
-              savedText.current.name = nameValue
-              if (editedFieldsRef.current.name === name) editedFieldsRef.current.name = null
-              setNameEdit(current => current === name ? null : current)
-            }
-            if ('note' in patch) {
-              savedText.current.note = noteValue
-              if (editedFieldsRef.current.note === note) editedFieldsRef.current.note = null
-              setNoteEdit(current => current === note ? null : current)
-            }
+          const patch = {
+            ...(taskTypeId !== block?.task_type_id ? { task_type_id: taskTypeId } : {}),
+            ...(isNameEditable && nameValue !== savedText.current.name ? { name: nameValue } : {}),
+            ...(noteValue !== savedText.current.note ? { note: noteValue } : {}),
           }
+          if (Object.keys(patch).length) await mutate(() => onSave(patch))
+          if ('task_type_id' in patch) setTaskTypeEdit(current => current === taskTypeId ? null : current)
+          if ('name' in patch) savedText.current.name = nameValue
+          if ('note' in patch) savedText.current.note = noteValue
+          releaseText('name', name)
+          releaseText('note', note)
           setSaveError(null)
         }
         catch (cause) { setSaveError(errorMessage(cause, 'Could not save the block.')) }
@@ -377,7 +378,7 @@ function PlannedBlockInspector({
             onChange={(event) => {
               editedFieldsRef.current.name = event.target.value
               submittedText.current.name = null
-              setSaveError(null)
+              if (!isCreateMode) setSaveError(null)
               setNameEdit(event.target.value)
             }}
             onBlur={() => void flushNameNow()}
@@ -411,16 +412,18 @@ function PlannedBlockInspector({
       </div>}
 
       {/* Task type */}
-      <TaskTypePathCombobox
-        pendingPath={pendingPath} onPendingPath={isCreateMode ? setPendingPath : undefined} automatic={isCreateMode && !draft?.task_id} recommendationName={name} recommendationLinkedTaskName={block?.task?.title ?? linkedTaskName}
-        label="Task type"
-        taskTypes={taskTypes}
-        valueTaskTypeId={taskTypeId}
-        onSelectTaskTypeId={(nextTaskTypeId) => {
-          if (nextTaskTypeId !== null) selectTaskType(nextTaskTypeId)
-        }}
-        onCreateTaskTypePath={onCreateTaskTypePath}
-      />
+      <fieldset className="min-w-0" disabled={isCreateMode && saving}>
+        <TaskTypePathCombobox
+          pendingPath={pendingPath} onPendingPath={isCreateMode ? setPendingPath : undefined} automatic={isCreateMode && !draft?.task_id} recommendationName={name} recommendationLinkedTaskName={block?.task?.title ?? linkedTaskName}
+          label="Task type"
+          taskTypes={availableTypes}
+          valueTaskTypeId={taskTypeId}
+          onSelectTaskTypeId={(nextTaskTypeId) => {
+            if (nextTaskTypeId !== null) selectTaskType(nextTaskTypeId)
+          }}
+          onCreateTaskTypePath={onCreateTaskTypePath}
+        />
+      </fieldset>
 
       {!!block?.actual_block_ids?.length && <div className="grid gap-1 text-sm">
         <p className="flex justify-between gap-2"><span className="text-xs text-on-surface-variant dark:text-dark-on-surface-variant">Recorded</span>
@@ -443,7 +446,7 @@ function PlannedBlockInspector({
           onChange={(e) => {
             editedFieldsRef.current.note = e.target.value
             submittedText.current.note = null
-            setSaveError(null)
+            if (!isCreateMode) setSaveError(null)
             setNoteEdit(e.target.value)
           }}
           onBlur={() => void flushNoteNow()}
@@ -475,17 +478,12 @@ function PlannedBlockInspector({
           </button>
         )}
         <div className="flex-1" />
-        {isCreateMode && isNameEditable && taskTypeId === 0 ? (
+        {isCreateMode && isNameEditable && taskTypeId === 0 && !saveError ? (
           <button
             type="button"
             disabled={!canSaveCreate || saving}
             className="rounded-xl bg-primary px-4 py-2.5 text-sm font-medium text-on-primary disabled:opacity-40"
-            onClick={() => {
-              if (!onCreateFromDraft || pendingMutation.current || draftCreateAttemptedRef.current) return
-              draftCreateAttemptedRef.current = true
-              void mutate(() => onCreateFromDraft({ task_type_path: pendingPath, name: name.trim() || null, note: note.trim() || null }))
-                .catch((cause) => { draftCreateAttemptedRef.current = false; setSaveError(errorMessage(cause, 'Could not create the block.')) })
-            }}
+            onClick={() => void createBlock()}
           >
             Create block
           </button>

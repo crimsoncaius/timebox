@@ -26,6 +26,12 @@ Preconditions: an open task in Tasks and an empty Planned slot on the server's `
 - Open a 09:00 to 10:00 Planned Block in both tabs. Type 08:45 in Start in the first tab. Save 10:30 in End in the second tab, then press Enter in the first. Check that the first tab keeps the draft and asks for review. Read the Day and confirm 09:00 to 10:30 is still saved.
 - Choose **Use saved times**, enter 08:45 again and save. Check that End stays at 10:30. Undo and reload to confirm 09:00 to 10:30. The [two-tab test](../../../../frontend/e2e/timebox.spec.ts) covers this sequence.
 
+## Keeping a new web draft while its time changes
+
+- Click an empty slot in either lane, enter a Name and Note, then move the draft and drag both resize handles. The text must stay. In Actual, type a Start and End first. Dragging one edge replaces only that typed time. Create the block, reload and compare the name, note and times. For Actual, start the stack with `ACTIVITY_TRACKING_DEV=True`. The bundled launcher turns it off.
+- Hold the `POST /api/days/<date>/blocks` reply, then change Name and Note while **Saving…** shows. Release the reply. The later text must follow as an update to the same Block ID, and **Saved** must wait for it. Repeat by choosing a Task Type instead of **Create block**.
+- Fail a save, for example with an Actual time that overlaps another recording. Resize the draft and save again. Check that one block was stored with the latest text and times.
+
 ## Correcting an ended Actual Block on web
 
 - With Activity Tracking enabled, open the same 10:15 to 11:15 recording in two tabs. Save 10:45 in End and a new Note in the second tab. Return to the first and verify both values refresh, the duration is 30 minutes and **Save changes** is disabled.

@@ -159,6 +159,25 @@ describe('ActivityActualEditor', () => {
     expect(onCreate).toHaveBeenCalledWith(expect.objectContaining({ start_at: start, end_at: end }))
   })
 
+  it('replaces only the typed time whose draft edge was dragged', () => {
+    const view = (start_minute: number, end_minute: number, timezone = 'UTC') => <ActivityActualEditor
+      {...props} day={{ ...day, meta: { ...day.meta, timezone } }} draft={{ lane: 'actual', start_minute, end_minute }} />
+    const { rerender } = render(view(600, 630))
+    const start = screen.getByLabelText('Start time')
+    const end = screen.getByLabelText('End time')
+    fireEvent.change(start, { target: { value: '10:05' } })
+    fireEvent.change(end, { target: { value: '10:45' } })
+    rerender(view(600, 630, 'Asia/Singapore'))
+    expect(start).toHaveValue('10:05')
+    expect(end).toHaveValue('10:45')
+    rerender(view(600, 660, 'Asia/Singapore'))
+    expect(start).toHaveValue('10:05')
+    expect(end).toHaveValue('11:00')
+    rerender(view(615, 675, 'Asia/Singapore'))
+    expect(start).toHaveValue('10:15')
+    expect(end).toHaveValue('11:15')
+  })
+
   it('saves a Block Name and keeps the existing Note', async () => {
     const user = userEvent.setup()
     const onSave = vi.fn(async () => {})

@@ -38,8 +38,8 @@ export function ActivityActualEditor({ actual, unavailable, draft, day, taskType
   const [observed, setObserved] = useState(actual?.end_at === null ? actual : undefined)
   const running = observed != null
   const saved = observed ?? actual
-  const start = useActualTime(saved?.start_at ?? draft?.start_at, draftLocal(draft?.start_minute ?? 0), zone)
-  const end = useActualTime(saved?.end_at ?? draft?.end_at, draftLocal(draft?.end_minute ?? 0), zone)
+  const start = useActualTime(saved?.start_at ?? draft?.start_at, draftLocal(draft?.start_minute ?? 0), zone, !saved)
+  const end = useActualTime(saved?.end_at ?? draft?.end_at, draftLocal(draft?.end_minute ?? 0), zone, !saved)
   const name = useActualField(saved?.name ?? draft?.name ?? '', sameText)
   const note = useActualField(saved?.note ?? draft?.note ?? '', running ? Object.is : sameText)
   const type = useActualField(saved?.task_type_id ?? draft?.task_type_id ?? 0)
