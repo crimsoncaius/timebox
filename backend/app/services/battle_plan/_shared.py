@@ -193,6 +193,7 @@ def _to_read(
         completion_precision=task.completion_precision,
         completion_local_date=task.completion_local_date,
         completion_timezone=task.completion_timezone,
+        completion_generation=task.completion_generation,
         version=task.version,
         urgency=task.urgency,
         importance=task.importance,

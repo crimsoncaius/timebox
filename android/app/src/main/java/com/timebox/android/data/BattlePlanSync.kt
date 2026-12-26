@@ -438,7 +438,12 @@ internal class BattlePlanSync(
                     "check" -> checkNotNull(child).fields().previous(setOf("checked"))
                     "project_edit" -> checkNotNull(project).fields().previous(setOf("name"))
                     "project_order" -> buildJsonObject { put("ids", JsonArray(projection.projects.map { JsonPrimitive(it.id) })) }
-                    "complete","reopen" -> checkNotNull(row).fields().previous(setOf("status","completed_at"))
+                    "complete", "reopen" -> buildJsonObject {
+                        val task = checkNotNull(row)
+                        put("status", task.status)
+                        put("completed_at", task.completedAt)
+                        task.completionGeneration?.let { put("completion_generation", it) }
+                    }
                     "order" -> buildJsonObject {
                         put("placements",JsonArray(resolved.getValue("placements").jsonArray.map { p ->
                             val old = checkNotNull(projection.rows[p.jsonObject.number("task_id")])

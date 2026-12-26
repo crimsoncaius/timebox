@@ -38,7 +38,7 @@ public struct PlannerProjection: Sendable {
                 } else {
                     let status = values["status"].string ?? "open"
                     let last = tasks.filter { $0["status"].string == status }.compactMap { $0["position"].int }.max() ?? 0
-                    let defaults: JSON = ["description": "", "status": "open", "ready_to_plan": false,
+                    let defaults: JSON = ["description": "", "status": "open", "completion_generation": 0, "ready_to_plan": false,
                         "position": .int(last + 1), "is_blocked": false, "planned_dates": [], "subtasks": []]
                     tasks.append(base.merging(defaults).merging(values))
                 }
@@ -94,7 +94,12 @@ public struct PlannerProjection: Sendable {
                     }
                 }
             case "complete", "reopen", "undo":
-                guard let index, !active.contains(where: { $0.id == values["operation"].string }) else { continue }
+                guard let index else { continue }
+                // A pending complete/Undo pair cancels visually, but both commands still run.
+                if kind != "complete", let generation = tasks[index]["completion_generation"].int {
+                    tasks[index]["completion_generation"] = .int(generation + 1)
+                }
+                guard !active.contains(where: { $0.id == values["operation"].string }) else { continue }
                 pending.insert(id)
                 let done = kind == "complete"
                 if done {

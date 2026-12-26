@@ -170,8 +170,7 @@ final class DayModel {
         let done = current["status"] == "completed"
         if current["recurring_template_id"].isNull, planner.tasks.contains(where: { $0.id == task.id }) {
             if done {
-                try planner.submit(["kind": "reopen", "target": current["id"],
-                                    "expected": current.fields(["status", "completed_at"])])
+                try planner.reopen(current)
                 completion = nil
             } else {
                 // Only an active recording protects its plan during completion.

@@ -219,6 +219,7 @@ def test_date_intents_earlier_completion_and_reopen_metadata():
     assert confirm(reopen)[0] == 200
     with Session(get_engine()) as db:
         assert db.get(Task, tid).completion_precision is None
+        assert db.get(Task, tid).completion_generation == 1
     with pytest.raises(ValueError, match="earlier today"):
         draft([{"op": "complete_at", "target": {"id": tid}, "when": {"kind": "day_offset", "days": 0}}])
 
@@ -325,6 +326,10 @@ def test_earlier_completion_leaves_all_blocks_and_plan_change_stales_now():
     with Session(get_engine()) as db:
         assert db.get(TimeBlock, plan_id) is not None
         assert db.get(TimeBlock, actual_id).end_at is None
+    undo_id = result["receipt"]["undo"]["undo_operation_id"]
+    assert ops.undo(earlier["operation_id"], undo_id, str(uuid4()))[0] == 200
+    with Session(get_engine()) as db:
+        assert db.get(Task, tid).completion_generation == 1
 
 
 @pytest.mark.skipif(get_engine().dialect.name != "postgresql", reason="Real PostgreSQL race")

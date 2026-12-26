@@ -34,6 +34,14 @@ Release operators must explicitly pause admissions for a read-only rehearsal. Bu
 - Browsing Archive or Trash, manual recovery from these collections, permanent deletion, destructive Project actions, recurrence administration, habits, goals, imports, uncached dates and exact interval editing retain online paths. Connected changes that can affect the planner wait for outstanding work to clear or ask the user to resolve it first. Keep Activity Tracking on its journal. A projected completion does not rewrite local Actual history. Server-confirmed effects appear on reconciliation. Offline access still depends on account admission. The web build does not cache the app shell for a cold offline launch.
 - Day edits share the same negative ID allocator and dependency ordering as Tasks. An upload awaiting retry blocks writes sharing its references or date. Unrelated work can continue. Review rejected edits in Battle Plan before discarding. Discarding does not undo any acknowledged server work.
 
+### Queued completion after Reopen or Undo
+
+Web, Android and iOS save the Task's `completion_generation` with the observed status and completion instant. Leaving Done advances this counter even when Undo restores the previous fields. A title or description edit leaves it unchanged. The server checks the original expectation under the Task lock before changing any plans, reminders or tracking. A retry of an accepted operation still returns its receipt.
+
+Apply [migration 057](../../backend/alembic/versions/057_completion_generation.py) and deploy the API before releasing clients. Preserve the expectations in existing queues. An older command without a generation can still apply on a first cycle. Evidence of an intervening cycle sends it to review, including a Reopen or Completion Undo recorded before migration.
+
+To check [#479](https://github.com/crimsoncaius/timebox/issues/479), pause planner sync on one client and complete a Task. On a connected client, complete it, reopen it and save a new Planned Block with a note and a reminder. Restart the first client and reconnect. Check the attempted change in review, then reload both clients and read the Task and Day through the API. The Task should stay open with the saved block, note and reminder. Repeat with Undo in place of Reopen. The [Postgres tests](../../backend/tests/test_dev_battle_plan_sync.py) cover both paths with a device clock 50 seconds ahead.
+
 ### Protocol and writers
 
 - [Account routes](../../backend/app/api/routes/battle_plan_sync.py) require an interactive account. The legacy single-user host has no sync routes. Dev retains the original snapshot and command aliases. Each accepted operation commits the domain mutation, history, receipt and owner revision together. The receipt stores an intent digest, ID mappings and applicable completion results for the lifetime of the account. Account purge cascades to these tables. Never prune receipts while a client could replay them.

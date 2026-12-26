@@ -188,6 +188,39 @@ it('rejects a type creation and its dependent Task without touching unrelated wo
   expect(project(state)?.tasks.items.map(t => t.title)).toEqual(['Other'])
 })
 
+it('advances the completion generation on both reopen and a pending Undo pair', () => {
+  const state = queued()
+  const task = project(state)!.tasks.items[0]
+  expect(task.completion_generation).toBe(0)
+  state.snapshot!.tasks.items = [{ ...task, id: 5, completion_generation: 3 }]
+  const base = { ...state.edits[0], local: 5, createdIds: [] }
+  const complete = { kind: 'complete' as const, target: 5, values: { captured_at: base.created } }
+  state.edits = [
+    { ...base, operation_id: 'first', action: complete },
+    { ...base, operation_id: 'reopen', action: { kind: 'reopen', target: 5, values: {} } },
+    { ...base, operation_id: 'second', action: complete },
+    { ...base, operation_id: 'undo', action: { kind: 'undo', target: 5, values: { operation: 'second', previous: 'open' } } },
+  ]
+  expect(project(state)!.tasks.items[0]).toMatchObject({ status: 'open', completion_generation: 5 })
+  expect(state.snapshot!.tasks.items[0].completion_generation).toBe(3)
+})
+
+it('keeps the queued completion for review across a new snapshot and a restart', () => {
+  const state = queued()
+  const task = project(state)!.tasks.items[0]
+  const reminder_at = '2026-12-17T09:00:00Z'
+  state.snapshot!.tasks.items = [{ ...task, id: 5, completion_generation: 4, reminder_at }]
+  const values = { captured_at: '2026-12-16T00:00:50Z' }
+  const expected = { status: 'open', completed_at: null, completion_generation: 3 }
+  const action = { kind: 'complete' as const, target: 5, values, expected }
+  state.edits = [{ ...state.edits[0], operation_id: 'stale', local: 5, createdIds: [], action }]
+  const restored = structuredClone(state)
+  expect(project(restored)!.tasks.items[0]).toMatchObject({ status: 'completed', reminder_at: null })
+  rejectChain(restored, 'stale')
+  expect(restored.edits).toMatchObject([{ action, rejected: true }])
+  expect(project(restored)!.tasks.items[0]).toMatchObject({ status: 'open', reminder_at, completion_generation: 4 })
+})
+
 it('validates every archive selection before changing the projection', () => {
   const view = project(queued())!
   const row = view.tasks.items[0]

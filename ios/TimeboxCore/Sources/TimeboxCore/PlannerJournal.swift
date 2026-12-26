@@ -18,6 +18,12 @@ public extension JSON {
         .object(Dictionary(uniqueKeysWithValues: Set(keys).map { ($0, self[$0]) }))
     }
 
+    var completionExpectation: JSON {
+        var expected = fields(["status", "completed_at"])
+        if let generation = self["completion_generation"].int { expected["completion_generation"] = .int(generation) }
+        return expected
+    }
+
     fileprivate func resolving(_ ids: [Int: Int], key: String = "", missing: inout Set<Int>) -> JSON {
         switch self {
         case let .object(object):

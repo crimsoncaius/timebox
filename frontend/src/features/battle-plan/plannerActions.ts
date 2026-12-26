@@ -118,6 +118,7 @@ export function applyAction(view: Snapshot, action: Action, ids: number[], at: s
       id,
       title: String(values.title),
       status: 'open',
+      completion_generation: 0,
       description: '',
       position: 1 + Math.max(0, ...tasks.filter((t) => t.status === (values.status ?? 'open')).map((t) => t.position)),
       ready_to_plan: false,

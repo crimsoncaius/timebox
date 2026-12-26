@@ -148,8 +148,13 @@ export function project(state: State) {
   const undone = new Set(state.edits.filter(e => !e.rejected && (e.action?.kind === 'undo' || e.action?.kind === 'undo_trash')).map(e => e.action!.values.operation))
   for (const edit of state.edits) {
     if (edit.rejected || undone.has(edit.operation_id)) continue
-    if (edit.action?.kind === 'undo' && state.edits.some(e => e.operation_id === edit.action!.values.operation)) continue
     const id = serverId(state, edit.local) ?? edit.local
+    if (edit.action?.kind === 'reopen' || edit.action?.kind === 'undo') {
+      // Even a complete/Undo pair that cancels visually starts a new cycle on the server.
+      const task = view.tasks.items.find(t => t.id === id)
+      if (task?.completion_generation != null) task.completion_generation++
+      if (edit.action.kind === 'undo' && state.edits.some(e => e.operation_id === edit.action!.values.operation)) continue
+    }
     const action: Action = edit.action ? resolve(edit.action, state.ids) : edit.expected_title === null
       ? {kind:'create',values:{title:edit.title}} : {kind:'edit',target:id,values:{title:edit.title}}
     applyAction(view, action, edit.createdIds?.map(n => serverId(state,n) ?? n) ?? [id], edit.created)
