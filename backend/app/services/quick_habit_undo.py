@@ -120,7 +120,7 @@ def undo(db, proposal, now):
     habit, _, cell = domain.habit_cell(db, settings, today, change["template_id"], change["item_id"], today)
     guard = proposal.guards["habits"][0]
     after = change["after"]
-    if (not cell.tickable or habit.mode.value != guard["mode"] or cell.target != guard["target"]
+    if (not cell.tickable or habit.template.mode.value != guard["mode"] or cell.target != guard["target"]
             or ("count" in after and cell.count != after["count"])
             or ("state" in after and cell.state != after["state"])):
         raise ValueError("Habit changed")

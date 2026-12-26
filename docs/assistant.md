@@ -691,6 +691,16 @@ minutes old. The whole set applies in one transaction under writer admission, or
 proposal becomes `stale` when its reviewed state changed. Repeats return the saved receipt.
 `GET` returns its status and `POST .../dismiss` dismisses it.
 
+Habit confirmation checks the names of the series, Task Occurrence, Checklist Item
+and its Subtask, and the Session Tasks selected for a quota. Renaming the reviewed
+work or completing and reopening the targeted Task requires a fresh review.
+Reordering a checklist keeps the same Checklist Item.
+The review identifies any Planned Blocks, Supporting Notes and Task Reminders that
+completion will remove and any recording it will stop. It keeps note text private.
+If any of those effects change, the entire proposal becomes stale. Backdated ticks
+keep plans and recordings. Checklist Item ticks only change their Subtask.
+Older pending reviews without these checks need a fresh review.
+
 Time Goal confirmation checks the identity and full path of each reviewed Task Type,
 including both the current and proposed types for a replacement. If a type was renamed,
 moved, merged away or deleted, ask the Assistant for a fresh review. Reusing a path

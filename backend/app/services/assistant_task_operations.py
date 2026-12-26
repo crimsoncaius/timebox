@@ -259,15 +259,16 @@ def effects_for(db, task_id, now, settings, *, dated):
     removable = completion._removable_future_blocks(plans, days, keep_planned_id=keep_id, completed_at=now, settings=settings)
     actuals = list(db.scalars(select(TimeBlock).where(TimeBlock.lane == BlockLane.actual,
                               TimeBlock.planned_block_id.in_([p.id for p in removable])).order_by(TimeBlock.id)))
-    private = [{k: wire(getattr(p, k)) for k in ("id", "day_id", "task_type_id", "task_id", "name", "note", "start_minute", "end_minute", "start_at", "end_at")} for p in removable]
-    for p in private:
-        p["note_hash"] = digest(p.pop("note"))
+    public = [{k: wire(getattr(p, k)) for k in ("id", "day_id", "task_type_id", "task_id", "name", "start_minute", "end_minute", "start_at", "end_at")} for p in removable]
+    for p in public:
         p["day_date"] = days[p["day_id"]].date.isoformat()
-    public = [{k: v for k, v in p.items() if k != "note_hash"} for p in private]
+    private = [{**plan, "created_at": wire(block.created_at), "has_note": bool(block.note), "note_hash": digest(block.note)}
+               for plan, block in zip(public, removable, strict=True)]
+    guarded_running = {**running, "created_at": wire(active.created_at), "name": active.name} if active else None
     guarded_actuals = [{k: wire(getattr(a, k)) for k in ("id", "task_id", "task_type_id", "planned_block_id", "start_at", "end_at")} for a in actuals]
     return {"running_actual": running, "tracking": "stop" if running else "unchanged", "removed_plans": public,
             "removed_plan_count": len(public), "detached_actual_ids": [a.id for a in actuals],
-            "cleared_fields": ["ready_to_plan", "blocked", "blocking_reason", "reminder_at", "reminder_delivery"]}, {"running_actual": running, "plans": private, "actuals": guarded_actuals}
+            "cleared_fields": ["ready_to_plan", "blocked", "blocking_reason", "reminder_at", "reminder_delivery"]}, {"running_actual": guarded_running, "plans": private, "actuals": guarded_actuals}
 
 
 def build_review(db, operations, anchor, now, zone):
