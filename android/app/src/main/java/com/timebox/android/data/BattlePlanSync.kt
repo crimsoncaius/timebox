@@ -167,7 +167,8 @@ internal data class BattlePlanDiskState(
             val latest = records.last()
             BattlePlanConflict(latest.operationId, records.joinToString("\n") {
                 if (it.action == null) it.title else "${it.title} — ${it.action.text("kind")} ${it.action["values"]}"
-            })
+            }, records.any { it.action?.text("kind") == "check" && "title" in it.action["expected"]?.jsonObject.orEmpty() }
+                .let { checked -> if (checked) serverId(latest.localId) ?: latest.localId else null })
         }
         return BattlePlanSyncView(confirmed, projected, projection.projects.map { it.toModel() },
             projection.types.map { it.toModel() }, pending.size, conflicts, acceptedCreate, acceptedRename,
@@ -254,7 +255,11 @@ internal fun BattlePlanSnapshotDto.expand(
     )
 }
 
-internal data class BattlePlanConflict(val operationId: String, val title: String)
+internal data class BattlePlanConflict(
+    val operationId: String, val title: String,
+    /** The Subtask whose Focus check was refused. */
+    val checkedSubtask: Int? = null,
+)
 
 internal data class BattlePlanSyncView(
     val confirmed: List<BattleTask> = emptyList(),
@@ -400,7 +405,8 @@ internal class BattlePlanSync(
     }
 
     suspend fun action(kind: String, values: JsonObject, target: Int? = null, date: String? = null,
-                       operation: String = newOperationId(), composer: List<String>? = null): Result<Int> = attempt {
+                       operation: String = newOperationId(), composer: List<String>? = null,
+                       expectedTitle: String? = null): Result<Int> = attempt {
         val taskIds = listOfNotNull(target, values.number("task_id"), values.number("parent_id")) +
             values["placements"]?.jsonArray.orEmpty().mapNotNull { it.jsonObject.number("task_id") }
         journal.admitLocal(identity, if (kind in setOf("complete","undo")) taskIds + 0 else taskIds) {
@@ -435,7 +441,11 @@ internal class BattlePlanSync(
                     }
                     "trash" -> row?.fields()?.previous(setOf("title", "status"))
                         ?: checkNotNull(child).fields().previous(setOf("title", "checked"))
-                    "check" -> checkNotNull(child).fields().previous(setOf("checked"))
+                    "check" -> {
+                        val seen = checkNotNull(child)
+                        check(expectedTitle == null || seen.title == expectedTitle) { SubtaskChangedMessage }
+                        seen.fields().previous(if (expectedTitle == null) setOf("checked") else setOf("checked", "title"))
+                    }
                     "project_edit" -> checkNotNull(project).fields().previous(setOf("name"))
                     "project_order" -> buildJsonObject { put("ids", JsonArray(projection.projects.map { JsonPrimitive(it.id) })) }
                     "complete", "reopen" -> buildJsonObject {

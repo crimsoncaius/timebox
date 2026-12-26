@@ -268,7 +268,12 @@ def apply(db: Session, body: Action, settings: Settings, now: dt.datetime, owner
         matches(row, expected, fields)
         tasks.patch_task(db, target, TaskPatch(**data), settings, commit=False)
     elif kind == "check":
-        matches(row, expected, {"checked"})
+        # Newer clients also send the title the person saw. Queued checks from
+        # older ones carry only the previous state.
+        fields = {"checked"} | (expected.keys() & {"title"})
+        if isinstance(expected.get("title"), str):
+            expected = expected | {"title": expected["title"].strip()}
+        matches(row, expected, fields)
         require(isinstance(data.get("checked"), bool))
         completion.set_subtask_checked(db, target, checked=data["checked"], commit=False)
     elif kind == "undo":

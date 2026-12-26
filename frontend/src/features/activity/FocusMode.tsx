@@ -85,10 +85,14 @@ function FocusTask({ taskId, refreshedAt, offer }: {
     }
   }
   if (!task || task.id !== taskId) return null
+  const latestTitle = (id: number) => plannerSync?.current().data?.tasks.items.find(t => t.id === taskId)?.subtasks.find(s => s.id === id)?.title
+  // A queued check can be refused after Focus has shown it as saved.
+  const refused = view?.conflicts.some(({ action }) => action?.kind === 'check' && action.expected?.title != null &&
+    task.subtasks.some(s => s.id === (view.ids[action.target!] ?? action.target)))
   const check = (subtask: Subtask) => write(async () => {
     if (plannerSync && local) {
       await plannerSync.action({ kind: 'check', target: subtask.id, values: { checked: !subtask.checked },
-        expected: { checked: subtask.checked } }, subtask.title)
+        expected: { checked: subtask.checked, title: subtask.title } }, subtask.title)
       return
     }
     try {
@@ -98,7 +102,7 @@ function FocusTask({ taskId, refreshedAt, offer }: {
       if (cause instanceof ApiHttpError && cause.status === 409) await load()
       throw cause
     }
-  }, cause => cause instanceof ApiHttpError && cause.status === 409
+  }, cause => (cause instanceof ApiHttpError && cause.status === 409) || (local && latestTitle(subtask.id) !== subtask.title)
     ? 'This Subtask changed. Review it before checking.' : 'Could not update Subtask.')
   const complete = () => write(async () => {
     if (plannerSync && local && !local.recurring_template_id && !local.recurrence_kind) {
@@ -126,6 +130,7 @@ function FocusTask({ taskId, refreshedAt, offer }: {
     window.dispatchEvent(new Event('timebox:focus-task-changed'))
   }, () => 'Could not complete Task. Try again.')
   return <section className="mt-6"><h2>{task.title}</h2>{task.description && <p>{task.description}</p>}{error && <p role="alert">{error}</p>}
+    {refused && <p role="status">A Subtask check wasn’t saved. Review saved changes.</p>}
     {task.subtasks.map(subtask => <label className="block" key={subtask.id}><input type="checkbox" checked={subtask.checked}
       disabled={busy || task.status === 'completed'} onChange={() => void check(subtask)} />{subtask.title}</label>)}
     {task.status !== 'completed' && <button disabled={busy} onClick={() => void complete()}>Complete Task</button>}

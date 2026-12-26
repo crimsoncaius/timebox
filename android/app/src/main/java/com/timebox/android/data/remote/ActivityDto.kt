@@ -59,6 +59,8 @@ import kotlinx.serialization.Serializable
     @SerialName("expected_description") val expectedDescription: String,
     val description: String,
 )
+/** The title the person saw. The server leaves a Subtask renamed since then unchanged. */
+@Serializable data class SubtaskCheckDto(@SerialName("expected_title") val expectedTitle: String? = null)
 @Serializable data class ActivityAcknowledgementDto(
     @SerialName("operation_id") val operationId: String,
     val outcome: ActivityOutcome,

@@ -222,7 +222,7 @@ def set_subtask_checked(
     if row.parent.status == TaskStatus.completed:
         raise ValueError("Completed Tasks and their Subtasks are read-only until reopen")
     if expected_title is not None and row.title != expected_title:
-        raise SubtaskChanged("The Subtask changed. Review it before checking.")
+        raise SubtaskChanged("This Subtask changed. Review it before checking.")
 
     row.checked = checked
     protect_task_occurrence(db, row)

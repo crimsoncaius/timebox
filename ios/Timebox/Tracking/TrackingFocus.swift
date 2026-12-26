@@ -196,7 +196,7 @@ struct TrackingFocus: View {
             ForEach(subtasks, id: \.id) { item in
                 let checked = item["checked"] == true
                 Button {
-                    do { try planner.check(item); problem = nil }
+                    do { try planner.submit(FocusTask.check(item, latest: store.focusTask)); problem = nil }
                     catch { problem = TrackingStore.message(error) }
                 } label: {
                     HStack(spacing: 12) {
@@ -210,6 +210,9 @@ struct TrackingFocus: View {
                 .accessibilityValue(checked ? "Checked" : "Unchecked").disabled(!linked.canComplete || store.changingTask)
                 Color.hairline.frame(height: 1)
             }
+        }
+        if linked.hasRejectedCheck(in: planner.operations, resolving: planner.resolved) {
+            Text("A Subtask check wasn’t saved. Review saved changes.").foregroundStyle(Color.nowLine).padding(.top, 12)
         }
         if linked.canComplete {
             Button("Complete Task") {

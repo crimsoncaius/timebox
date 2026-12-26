@@ -66,6 +66,12 @@ class TimeboxApiContractTest {
 
         val completion = TimeboxApi::class.java.declaredMethods.single { it.name == "completeBattleTask" }
         assertFalse(completion.parameterAnnotations.flatten().any { it is Body })
+        for (name in listOf("checkSubtask", "uncheckSubtask")) {
+            val check = TimeboxApi::class.java.declaredMethods.single { it.name == name }
+            assertEquals(1, check.parameterAnnotations.flatten().count { it is Body })
+        }
+        assertEquals("""{"expected_title":"Check brief"}""",
+            ApiFactory.json.encodeToString(SubtaskCheckDto.serializer(), SubtaskCheckDto("Check brief")))
         assertTrue(actual.values.none { "complete-as-planned" in it || it.endsWith("/completion") })
     }
 }

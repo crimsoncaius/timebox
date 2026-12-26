@@ -50,6 +50,33 @@ struct FocusTaskTests {
         }
     }
 
+    @Test func queuedCheckKeepsTheTitleSeenAndARenameNeedsReview() throws {
+        let child: JSON = ["id": 19, "title": "Check brief", "checked": false]
+        let snapshot: JSON = ["tasks": ["items": [ordinary.merging(["subtasks": [child]])]]]
+        var journal = PlannerJournal()
+        func linked() throws -> FocusTask {
+            try #require(focus(activity, PlannerProjection(snapshot: snapshot, journal: journal)))
+        }
+        let action = try FocusTask.check(child, latest: linked())
+        #expect(action["expected"] == ["checked": false, "title": "Check brief"])
+        let queued = try journal.append(action)
+        #expect(try linked().task["subtasks"].array.first?["checked"] == true)
+        // Restarting must not lose the title, or rewrite it after a local rename.
+        journal = try JSONDecoder().decode(PlannerJournal.self, from: JSONEncoder().encode(journal))
+        _ = try journal.append(["kind": "edit", "target": 19, "values": ["title": "Send signed quote"]])
+        #expect(journal.command(queued)["expected"]["title"] == "Check brief")
+        #expect(throws: TrackingError.self) { try FocusTask.check(child, latest: linked()) }
+        #expect(throws: TrackingError.self) { try FocusTask.check(child, latest: nil) }
+        #expect(try !linked().hasRejectedCheck(in: journal.operations, resolving: journal.resolve))
+        journal.reject(queued.id, reason: "Changed")
+        #expect(try linked().hasRejectedCheck(in: journal.operations, resolving: journal.resolve))
+        // Checks queued by an earlier build carry only the previous state.
+        var older = PlannerJournal()
+        let plain = try older.append(["kind": "check", "target": 19, "expected": ["checked": false], "values": ["checked": true]])
+        older.reject(plain.id, reason: "Changed")
+        #expect(try !linked().hasRejectedCheck(in: older.operations, resolving: older.resolve))
+    }
+
     @Test func onlyTheOriginalPendingStartCanAcquireAServerID() throws {
         var journal = TrackingJournal(account: UUID(), origin: URL(string: "https://example.test")!)
         let start = try #require(TrackingTime.parse(activity["start_at"]))

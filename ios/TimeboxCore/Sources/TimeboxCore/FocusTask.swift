@@ -25,6 +25,25 @@ public struct FocusTask: Sendable {
         self.start = start
     }
 
+    /// Queue the title on screen so a later rename needs review instead of
+    /// applying the check to different instructions.
+    public static func check(_ seen: JSON, latest: FocusTask?) throws -> JSON {
+        guard let row = latest?.task["subtasks"].array.first(where: { $0.id == seen.id }),
+              row["title"] == seen["title"] else {
+            throw TrackingError("This Subtask changed. Review it before checking.")
+        }
+        return ["kind": "check", "target": seen["id"], "expected": seen.fields(["checked", "title"]),
+                "values": ["checked": .bool(seen["checked"].bool != true)]]
+    }
+
+    public func hasRejectedCheck(in operations: [PlannerOperation], resolving id: (Int) -> Int) -> Bool {
+        let children = Set(task["subtasks"].array.map(\.id))
+        return operations.contains {
+            $0.rejection != nil && $0.action["kind"] == "check" && !$0.action["expected"]["title"].isNull
+                && children.contains(id($0.localID))
+        }
+    }
+
     public func matches(_ latest: FocusTask?) -> Bool {
         guard let latest, canComplete, latest.canComplete, start == latest.start,
               task.id == latest.task.id, task["title"] == latest.task["title"],

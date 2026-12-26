@@ -1380,3 +1380,33 @@ def test_trash_undo_requires_the_same_deletion(api):
         send("undo_trash", target, undo, code=409)
         send("undo_trash", target, {"operation": second["operation_id"]})
         assert read_task(snapshot(api, headers).json(), task)["subtasks"][0]["id"] == child
+
+
+def test_check_with_the_title_seen_requires_review_after_a_rename(api):
+    headers, _ = account(api, "alice")
+
+    def send(kind, target=None, values=None, expected=None, code=200, **options):
+        body = dict(operation_id=str(uuid4()), kind=kind, target=target, values=values or {}, expected=expected or {})
+        response = api.post("/sync/battle-plan/commands", headers=headers, json=body | options)
+        assert response.status_code == code, response.text
+        return response.json()
+
+    task = send("create", values={"title": "Draft quote"})["task_id"]
+    child = send("create", values={"title": "Check brief", "parent_id": task})["task_id"]
+
+    def saved():
+        row = read_task(snapshot(api, headers).json(), task)["subtasks"][0]
+        return row["title"], row["checked"]
+
+    seen = {"checked": False, "title": " Check brief "}
+    first = send("check", child, {"checked": True}, seen)
+    assert send("check", child, {"checked": True}, seen, operation_id=first["operation_id"]) == first
+    send("check", child, {"checked": False}, {"checked": True, "title": "Check brief"})
+    send("edit", child, {"title": "Send signed quote"}, {"title": "Check brief"})
+    send("check", child, {"checked": True}, {"checked": False, "title": "Check brief"}, code=409)
+    send("check", child, {"checked": True}, {"checked": False, "title": None}, code=409)
+    send("check", child, {"checked": True}, {"checked": False, "position": 0}, code=409)
+    assert saved() == ("Send signed quote", False)
+    # A check queued by an older client keeps its original contract.
+    send("check", child, {"checked": True}, {"checked": False})
+    assert saved() == ("Send signed quote", True)

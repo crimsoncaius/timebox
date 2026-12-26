@@ -3,9 +3,7 @@ package com.timebox.android.ui.focus
 import com.timebox.android.ui.components.ContextualHelp
 import com.timebox.android.data.primaryIdentity
 import kotlinx.coroutines.launch
-import com.timebox.android.data.BattleTask
 import com.timebox.android.data.TaskStatus
-import com.timebox.android.data.flattenBattleTasks
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.BorderStroke
@@ -90,11 +88,14 @@ import com.timebox.android.ui.theme.TimeboxTheme
     val undoLifecycle = plannerUndoLifecycle()
     val taskId = activity.snapshot?.current?.taskId
     val notice by undoLifecycle.notice.collectAsState()
-    var task by remember(taskId) { mutableStateOf<BattleTask?>(null) }
-    var error by remember(taskId) { mutableStateOf<String?>(null) }
-    var busy by remember(taskId) { mutableStateOf(false) }
+    val focus = remember(taskId, repository) { FocusTaskState(taskId, repository) }
+    val task = focus.task
+    val busy = focus.busy
+    val synced = repository.battlePlanSync?.view?.collectAsState()?.value
     val scope = rememberCoroutineScope()
-    LaunchedEffect(taskId, notice?.id) { if (taskId != null) repository.listBattleTasks().onSuccess { task = it.items.flattenBattleTasks().find { it.id == taskId } } }
+    // Every activity read and local planner change can carry another client's
+    // edits. Launch separately so a slow read is not cancelled by the next one.
+    LaunchedEffect(focus, notice?.id, activity.snapshot?.serverAt, synced?.tasks) { scope.launch { focus.load() } }
     if (task == null || task?.id != taskId) elapsed()
     task?.takeIf { it.id == taskId }?.let { current ->
         val colors = TimeboxTheme.colors
@@ -105,11 +106,7 @@ import com.timebox.android.ui.theme.TimeboxTheme
         if (current.subtasks.isNotEmpty()) Text("SUBTASKS · ${current.subtasks.count { it.checked }} / ${current.subtasks.size}", style = TimeboxTheme.type.kicker, color = colors.actual)
         current.subtasks.forEach { subtask -> Row(Modifier.fillMaxWidth().heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically) {
             Checkbox(checked = subtask.checked, enabled = !busy && current.status != TaskStatus.Completed, onCheckedChange = { checked ->
-                busy = true; scope.launch {
-                    (if (checked) repository.checkSubtask(subtask.id) else repository.uncheckSubtask(subtask.id)).onSuccess { next ->
-                        if (task?.id == current.id) task = task?.copy(subtasks = task!!.subtasks.map { if (it.id == next.id) next else it })
-                    }.onFailure { error = "Could not update Subtask." }; busy = false
-                }
+                scope.launch { focus.check(subtask, checked) }
             }, colors = CheckboxDefaults.colors(checkedColor = colors.actual))
             Text(subtask.title, style = TimeboxTheme.type.body, color = if (subtask.checked) colors.onVariant else colors.on,
                 textDecoration = if (subtask.checked) TextDecoration.LineThrough else TextDecoration.None)
@@ -117,8 +114,8 @@ import com.timebox.android.ui.theme.TimeboxTheme
             HorizontalDivider(color = colors.hairline)
         }
         if (current.status != TaskStatus.Completed) OutlinedButton(modifier = Modifier.fillMaxWidth().padding(top = 16.dp).heightIn(min = 48.dp), border = BorderStroke(1.dp, colors.hairline), enabled = !busy, onClick = {
-            busy = true; scope.launch {
-                taskCompletion.transition(current.id, current.status, TaskStatus.Completed).onSuccess { if (task?.id == current.id) task = it; onTaskChanged() }.onFailure { error = "Could not complete Task." }; busy = false
+            scope.launch {
+                focus.complete { taskCompletion.transition(it.id, it.status, TaskStatus.Completed).onSuccess { onTaskChanged() } }
             }
         }) { Text("Complete Task") }
         notice?.let { saved ->
@@ -129,6 +126,9 @@ import com.timebox.android.ui.theme.TimeboxTheme
                 onExpiryFinished = { undoLifecycle.finishExpiry(saved.id) },
             )
         }
-        error?.let { Text(it) }
+        focus.error?.let { Text(it) }
+        if (synced?.conflicts?.any { conflict -> current.subtasks.any { it.id == conflict.checkedSubtask } } == true) {
+            Text("A Subtask check wasn’t saved. Review saved changes.")
+        }
     }
 }

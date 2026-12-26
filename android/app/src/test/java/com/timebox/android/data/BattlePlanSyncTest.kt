@@ -270,6 +270,42 @@ class BattlePlanSyncTest {
         assertEquals(0, restarted.view.value.pending)
     }
 
+    @Test fun `queued Focus check keeps the title seen and a remote rename needs review`() = runTest {
+        val server = Server()
+        val meta = DayMetaDto("UTC", "2026-12-07", at.toString())
+        server.days = listOf(DayDto(date = meta.today, timeBlocks = emptyList(), meta = meta))
+        fun child(title: String) = SubtaskDto(19, 1, title, false, false, 0, at.toString(), at.toString())
+        server.remoteTask(1, "Draft quote")
+        server.tasks[1] = server.tasks.getValue(1).copy(subtasks = listOf(child("Check brief")))
+        val sync = sync(server)
+        val foreground = backgroundScope.launch { sync.foreground() }
+        runCurrent()
+        foreground.cancel()
+        val checked = buildJsonObject { put("checked", true) }
+        val stale = sync.action("check", checked, 19, expectedTitle = "Old label")
+        assertEquals(SubtaskChangedMessage, stale.exceptionOrNull()?.message)
+        assertEquals(0, sync.view.value.pending)
+        sync.action("check", checked, 19, expectedTitle = "Check brief").getOrThrow()
+        assertTrue(sync.row().subtasks.single().checked)
+        // Task detail checks keep the original request.
+        sync.action("check", buildJsonObject { put("checked", false) }, 19).getOrThrow()
+        val disk = Json.decodeFromString<BattlePlanDiskState>(checkNotNull(storage(alice).battlePlan.load()))
+        val expected = disk.operations.map { it.action!!.getValue("expected").jsonObject }
+        assertEquals("Check brief", expected.first().text("title"))
+        assertEquals(setOf("checked"), expected.last().keys)
+
+        server.tasks[1] = server.tasks.getValue(1).copy(subtasks = listOf(child("Send signed quote")))
+        server.revision++
+        server.beforeCommand = { throw httpFailure(409) }
+        val restarted = sync(server)
+        backgroundScope.launch { restarted.foreground() }
+        runCurrent()
+        assertEquals("Check brief", server.commands.first().getValue("expected").jsonObject.text("title"))
+        assertFalse(restarted.row().subtasks.single().checked)
+        assertEquals("Send signed quote", restarted.row().subtasks.single().title)
+        assertEquals(19, restarted.view.value.conflicts.single().checkedSubtask)
+    }
+
     @Test fun `unchanged snapshot can pause new writes and resume without dropping the queue`() = runTest {
         val server = Server()
         val sync = sync(server)

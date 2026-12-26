@@ -281,10 +281,10 @@ interface TimeboxApi {
     suspend fun completeBattleTask(@Path("taskId") taskId: Int): TaskCompletionResponseDto
 
     @POST("subtasks/{subtaskId}/check")
-    suspend fun checkSubtask(@Path("subtaskId") subtaskId: Int): SubtaskDto
+    suspend fun checkSubtask(@Path("subtaskId") subtaskId: Int, @Body body: SubtaskCheckDto): SubtaskDto
 
     @POST("subtasks/{subtaskId}/uncheck")
-    suspend fun uncheckSubtask(@Path("subtaskId") subtaskId: Int): SubtaskDto
+    suspend fun uncheckSubtask(@Path("subtaskId") subtaskId: Int, @Body body: SubtaskCheckDto): SubtaskDto
 
     @POST("tasks/{taskId}/reopen")
     suspend fun reopenBattleTask(@Path("taskId") taskId: Int): BattleTaskDto

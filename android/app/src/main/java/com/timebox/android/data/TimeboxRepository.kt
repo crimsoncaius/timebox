@@ -1,6 +1,7 @@
 package com.timebox.android.data
 
 import com.timebox.android.BuildConfig
+import com.timebox.android.data.remote.SubtaskCheckDto
 import com.timebox.android.data.remote.ApiFactory
 import com.timebox.android.data.remote.ActualBlockCreateDto
 import com.timebox.android.data.remote.ActualBlockDto
@@ -461,10 +462,11 @@ class TimeboxRepository private constructor(
             }
         }.onSuccess { onTaskChanged() }
 
-    suspend fun checkSubtask(subtaskId: Int) = setSubtaskChecked(subtaskId, true)
-    suspend fun uncheckSubtask(subtaskId: Int) = setSubtaskChecked(subtaskId, false)
+    /** With [expectedTitle], a Subtask renamed since the person saw it stays unchanged. */
+    suspend fun checkSubtask(subtaskId: Int, expectedTitle: String? = null) = setSubtaskChecked(subtaskId, true, expectedTitle)
+    suspend fun uncheckSubtask(subtaskId: Int, expectedTitle: String? = null) = setSubtaskChecked(subtaskId, false, expectedTitle)
 
-    private suspend fun setSubtaskChecked(id: Int, checked: Boolean): Result<Subtask> {
+    private suspend fun setSubtaskChecked(id: Int, checked: Boolean, expectedTitle: String?): Result<Subtask> {
         val sync = battlePlanSync
         fun projected(): Subtask? {
             val view = sync?.view?.value ?: return null
@@ -472,11 +474,18 @@ class TimeboxRepository private constructor(
             return view.tasks?.items?.asSequence()?.flatMap { it.subtasks }?.find { it.id == resolved }
         }
         if (sync != null && projected() != null) return call {
-            sync.action("check", JsonObject(mapOf("checked" to JsonPrimitive(checked))), id).getOrThrow()
+            sync.action("check", JsonObject(mapOf("checked" to JsonPrimitive(checked))), id,
+                expectedTitle = expectedTitle).getOrThrow()
             checkNotNull(projected())
         }
         return taskCall(listOf(id)) {
-            (if (checked) api().checkSubtask(id) else api().uncheckSubtask(id)).toModel()
+            val body = SubtaskCheckDto(expectedTitle)
+            try {
+                (if (checked) api().checkSubtask(id, body) else api().uncheckSubtask(id, body)).toModel()
+            } catch (error: HttpException) {
+                if (expectedTitle == null || error.code() != 409) throw error
+                throw IllegalStateException(SubtaskChangedMessage)
+            }
         }
     }
 
@@ -789,6 +798,8 @@ class TimeboxRepository private constructor(
 
 /** Carries an [ApiError] through `Result.failure`. */
 class ApiErrorException(val error: ApiError) : Exception(error.message)
+
+internal const val SubtaskChangedMessage = "This Subtask changed. Review it before checking."
 
 val Throwable.apiError: ApiError
     get() = (this as? ApiErrorException)?.error ?: ApiError(message ?: "Something went wrong.")
