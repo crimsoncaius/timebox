@@ -1,4 +1,5 @@
 import type { BattleTask, DayRead } from '../../lib/api'
+import { moveObstacles } from '../../lib/blockPlacement'
 import { plannerSync } from '../battle-plan/plannerSync'
 import { fetchJson } from '../../lib/api/client'
 
@@ -17,7 +18,7 @@ export type PlanningSession = {
 
 export function plannedOccupancy(day: DayRead, placements: readonly PlanningPlacement[], exceptTaskId?: number) {
   return [
-    ...day.time_blocks.filter((block) => block.lane === 'planned'),
+    ...moveObstacles(day.time_blocks.filter((block) => block.lane === 'planned')),
     ...placements.filter((placement) => placement.date === day.date && placement.task.id !== exceptTaskId),
   ]
 }

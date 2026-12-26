@@ -419,7 +419,7 @@ export function TodayPage() {
           return
         }
         const range = DAY_MINUTE_RANGE
-        const occupied = lane === 'planned' ? day.time_blocks.filter(b => b.lane === 'planned') : day.actual_blocks
+        const occupied = lane === 'planned' ? plannedOccupancy(day, []) : day.actual_blocks
         const resolved = nearestBlockStart(occupied,
           startMin, SLOT_MINUTES, range.start, lane === 'actual' ? actualPlacementEnd(day) : range.end)
         if (resolved === null) { setError(NO_NEARBY_BLOCK_SPACE); return }

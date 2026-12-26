@@ -63,7 +63,7 @@ export function BlockTimeFields({ block, day, onSave, onDirtyChange }: {
   const dates = edit?.dates ?? (whole?.clipped ? {
     start: dateAtMinute(whole.day.date, whole.start), end: dateAtMinute(whole.day.date, whole.end),
   } : null)
-  const duration = edit?.duration ?? block.duration_minutes ?? block.end_minute - block.start_minute
+  const duration = changed ? edit?.duration : block.duration_minutes ?? block.end_minute - block.start_minute
   const canUndo = undo && !changed && ('start_at' in undo.after
     ? matchesInterval(undo.after, block) : sameMinutes(undo.after, block) && canRestoreMinutes(block, day))
   const message = saving ? null : stale
@@ -126,7 +126,7 @@ export function BlockTimeFields({ block, day, onSave, onDirtyChange }: {
           onChange={event => update(edge, event.target.value)}
         />
       </div>)}
-      <span className="grid min-h-10 shrink-0 place-items-center text-sm font-semibold tabular-nums">{formatBlockDuration(duration)}</span>
+      <span className="grid min-h-10 shrink-0 place-items-center text-sm font-semibold tabular-nums">{duration == null ? '—' : formatBlockDuration(duration)}</span>
     </div>
     {message && <p id={messageId} role="alert" className="text-xs text-error dark:text-error-container">{message}</p>}
     {!saving && changed && (stale || !!error || !range || confirm) && <div className="flex flex-wrap gap-3 text-xs">

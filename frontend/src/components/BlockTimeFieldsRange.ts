@@ -38,9 +38,23 @@ export function blockTimeEdit(block: BlockTimeRange, whole: DayInterval | undefi
   start: number | null, end: number | null): TimeEdit {
   if (!whole && requiresInterval(block)) return { error: 'The full block times are unavailable. Reload Day before editing.' }
   if (!whole?.clipped) {
-    return start != null && end != null && start < end
-      ? { range: { start_minute: start, end_minute: end } }
-      : { error: 'Enter times as HH:mm, with the end after the start.' }
+    if (start == null || end == null || start >= end) {
+      return { error: 'Enter times as HH:mm, with the end after the start.' }
+    }
+    const range = { start_minute: start, end_minute: end }
+    if (!whole) return { range, duration: end - start }
+    // The API keeps untouched instants and shifts both edges together on a move.
+    if (start - whole.start === end - whole.end) return { range, duration: elapsedMinutes(whole.interval) }
+    try {
+      const duration = elapsedMinutes({
+        start_at: start === whole.start ? whole.interval.start_at : instantAtMinute(whole.day, start),
+        end_at: end === whole.end ? whole.interval.end_at : instantAtMinute(whole.day, end),
+      })
+      return { range, duration: duration > 0 ? duration : undefined }
+    } catch {
+      // A skipped or repeated clock minute has no unambiguous preview.
+      return { range }
+    }
   }
   if (start == null || start === MINUTES_PER_DAY || end == null || start === end) {
     return { error: 'Enter two different times as HH:mm. An earlier end time keeps the block overnight.' }

@@ -62,6 +62,38 @@ describe('TimeBlockInspectorContent', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 
+  it('keeps Retry and blocks recording after another field changes', async () => {
+    const save = vi.fn().mockRejectedValueOnce(new Error('Connection lost')).mockResolvedValue(undefined)
+    render(<TimeBlockInspectorContent variant="rail" block={makeBlock({ name: 'Old', note: 'Previous' })}
+      draft={null} day={emptyDay} taskTypes={taskTypes} onRecordActualAsPlanned={vi.fn()}
+      onClose={vi.fn()} onSave={save} onDelete={vi.fn()} onCreateTaskTypePath={noopCreate} />)
+    fireEvent.change(screen.getByLabelText('Note'), { target: { value: 'New note' } })
+    fireEvent.blur(screen.getByLabelText('Note'))
+    await screen.findByRole('alert')
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'New name' } })
+    await act(async () => fireEvent.blur(screen.getByLabelText('Name')))
+    const record = screen.getByRole('button', { name: 'Record Actual as planned' })
+    expect(record).toBeDisabled()
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Retry save' })))
+    expect(save).toHaveBeenLastCalledWith({ name: 'New name', note: 'New note' })
+    expect(record).toBeEnabled()
+  })
+
+  it('shows the draft duration before blur and hides it for incomplete or invalid times', () => {
+    render(<TimeBlockInspectorContent variant="sheet" block={makeBlock({ duration_minutes: 90 })}
+      draft={null} day={emptyDay} taskTypes={taskTypes} onClose={vi.fn()} onSave={vi.fn()}
+      onDelete={vi.fn()} onCreateTaskTypePath={noopCreate} />)
+    const start = screen.getByLabelText('Start')
+    fireEvent.change(start, { target: { value: '09:30' } })
+    expect(screen.getByText('30m')).toBeVisible()
+    for (const value of ['09:', '11:00']) {
+      fireEvent.change(start, { target: { value } })
+      expect(screen.queryByText(/^[0-9]+(h )?([0-9]+)?m$/)).not.toBeInTheDocument()
+    }
+    fireEvent.change(start, { target: { value: '09:15' } })
+    expect(screen.getByText('45m')).toBeVisible()
+  })
+
   it('shows one editable range in whole minutes', () => {
     render(
       <MemoryRouter>

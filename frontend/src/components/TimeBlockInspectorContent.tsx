@@ -197,12 +197,11 @@ function PlannedBlockInspector({
   const selectTaskType = useCallback((nextTaskTypeId: number) => {
     if (nextTaskTypeId === taskTypeId) return
     setTaskTypeEdit(nextTaskTypeId)
-    setSaveError(null)
-    if (!block || isCreateMode || nextTaskTypeId < 1) return
+    if (!block || isCreateMode || saveError || nextTaskTypeId < 1) return
     void mutate(() => onSave({ task_type_id: nextTaskTypeId }))
       .then(() => setTaskTypeEdit(current => current === nextTaskTypeId ? null : current))
       .catch(cause => setSaveError(errorMessage(cause, 'Could not save the Task Type.')))
-  }, [block, isCreateMode, taskTypeId, onSave, mutate])
+  }, [block, isCreateMode, saveError, taskTypeId, onSave, mutate])
 
   useEffect(() => {
     if (!block || isCreateMode || saveError || editedFieldsRef.current.note === null) return
@@ -378,10 +377,9 @@ function PlannedBlockInspector({
             onChange={(event) => {
               editedFieldsRef.current.name = event.target.value
               submittedText.current.name = null
-              if (!isCreateMode) setSaveError(null)
               setNameEdit(event.target.value)
             }}
-            onBlur={() => void flushNameNow()}
+            onBlur={() => { if (!saveError) void flushNameNow() }}
           />
         </div>
       ) : <p className="text-sm font-semibold">{block?.name}</p>}
@@ -446,10 +444,9 @@ function PlannedBlockInspector({
           onChange={(e) => {
             editedFieldsRef.current.note = e.target.value
             submittedText.current.note = null
-            if (!isCreateMode) setSaveError(null)
             setNoteEdit(e.target.value)
           }}
-          onBlur={() => void flushNoteNow()}
+          onBlur={() => { if (!saveError) void flushNoteNow() }}
         />
       </div>
 

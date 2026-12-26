@@ -883,6 +883,21 @@ describe('TodayPage inspector rail', () => {
     expect(screen.getByTestId('draft-block').style.top).toBe(`${EIGHT_AM_PX + 92}px`)
   })
 
+  it('places a Ready to Plan task past the last occupied fraction of a minute', async () => {
+    const user = userEvent.setup()
+    vi.spyOn(api, 'getDay').mockResolvedValue({ ...dayPayload, time_blocks: [{
+      ...dayPayload.time_blocks[0]!, start_at: '2026-06-01T08:00:00Z', end_at: '2026-06-01T08:30:00.000001Z',
+    }] })
+    render(<MemoryRouter initialEntries={['/day/2026-06-01']}><Routes><Route path="/day/:date" element={<TodayPage />} /></Routes></MemoryRouter>)
+    await user.click((await screen.findAllByRole('button', { name: /Write launch narrative/ }))[0]!)
+    fireEvent.click(screen.getByTestId('planned-placement-target'), { clientY: EIGHT_AM_PX + 47 })
+    await waitFor(() => {
+      const request = vi.mocked(globalThis.fetch).mock.calls.find(([input, init]) =>
+        String(input).includes('/days/2026-06-01/blocks') && init?.method === 'POST')
+      expect(JSON.parse(String(request?.[1]?.body))).toMatchObject({ start_minute: 511, end_minute: 541, task_id: 77 })
+    })
+  })
+
   it('places a selected task over an occupied card at the closest available time', async () => {
     const user = userEvent.setup()
     render(<MemoryRouter initialEntries={['/day/2026-06-01']}><Routes><Route path="/day/:date" element={<TodayPage />} /></Routes></MemoryRouter>)
