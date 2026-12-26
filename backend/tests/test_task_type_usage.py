@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from tests.test_task_types_api import delete_type
+
 
 def _tid(client, name: str) -> int:
     r = client.post("/task-types", json={"name": name})
@@ -92,10 +94,10 @@ def test_inactive_usage_and_restoration_after_type_deletion(client):
     assert row["trashed_task_usage_count"] == 2
     assert row["usage_count"] == 0
 
-    assert client.delete(f"/task-types/{tid}").status_code == 409
+    assert delete_type(client, tid).status_code == 409
     with Session(get_engine()) as db:
         assert all(db.get(Task, task_id).task_type_id == tid for task_id in ids)
-    response = client.delete(f"/task-types/{tid}?clear_task_references=true")
+    response = delete_type(client, tid, clear_task_references=True)
     assert response.status_code == 204, response.text
     assert client.post(f"/tasks/{ids[1]}/unarchive").status_code == 204
     for task_id in ids[2:]:

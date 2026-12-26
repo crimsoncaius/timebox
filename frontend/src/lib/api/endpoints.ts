@@ -22,6 +22,7 @@ import type {
   TaskCompletionResult,
   TaskStatus,
   TaskType,
+  TaskTypeDeletePreview,
   TaskTypeMergePreview,
   TimeBlockPatch,
   TimeGoal,
@@ -73,8 +74,11 @@ export const api = {
       body: JSON.stringify(body),
     }),
 
+  previewTaskTypeDeletion: (id: number) =>
+    fetchJson<TaskTypeDeletePreview>(`/task-types/${id}/delete-preview`, { cache: 'no-store' }),
+
   deleteTaskType: (
-    id: number,
+    preview: TaskTypeDeletePreview,
     opts?: {
       cascadeBlocks?: boolean
       migrateBlocksTo?: number
@@ -83,14 +87,13 @@ export const api = {
       deleteGoals?: boolean
     },
   ) => {
-    const params = new URLSearchParams()
+    const params = new URLSearchParams({ preview_token: preview.preview_token })
     if (opts?.cascadeBlocks) params.set('cascade_blocks', 'true')
     if (opts?.migrateBlocksTo != null) params.set('migrate_blocks_to', String(opts.migrateBlocksTo))
     if (opts?.clearTaskReferences) params.set('clear_task_references', 'true')
     if (opts?.migrateGoalsTo != null) params.set('migrate_goals_to', String(opts.migrateGoalsTo))
     if (opts?.deleteGoals) params.set('delete_goals', 'true')
-    const qs = params.toString()
-    return fetchVoid(`/task-types/${id}${qs ? `?${qs}` : ''}`, {
+    return fetchVoid(`/task-types/${preview.task_type.id}?${params}`, {
       method: 'DELETE',
     })
   },

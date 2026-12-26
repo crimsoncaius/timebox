@@ -172,8 +172,12 @@ def request_admission(request: Request, engine: Engine):
     from app.db.activity_admission import admission
 
     path = request.url.path
-    merge = request.method == "POST" and path.startswith("/task-types/") and path.endswith("/merge")
-    return admission(engine, exclusive=path.startswith("/google-calendar") or merge)
+    # Keep the review recheck and commit together, including new references
+    # that a row lock on the existing Time Goals alone could not protect.
+    reviewed_type_write = path.startswith("/task-types/") and (
+        request.method == "DELETE" or (request.method == "POST" and path.endswith("/merge"))
+    )
+    return admission(engine, exclusive=path.startswith("/google-calendar") or reviewed_type_write)
 
 
 def get_db(request: Request) -> Generator[Session, None, None]:

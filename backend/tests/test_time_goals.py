@@ -12,6 +12,7 @@ from app.models.task_type import TaskType
 from app.models.time_block import BlockLane, TimeBlock
 from app.models.time_goal import TimeGoal
 from app.services.time_goals import period_bounds
+from tests.test_task_types_api import delete_type
 
 
 def instant(value):
@@ -129,7 +130,7 @@ def test_type_merge_preserves_separate_goals_and_delete_is_guarded(api):
     goals = api.get('/time-goals').json()["goals"]
     assert len(goals) == 2
     assert all(g["task_type_id"] == target["task_type_id"] for g in goals)
-    assert api.delete(f'/task-types/{target["task_type_id"]}').status_code == 422
+    assert delete_type(api, target["task_type_id"]).status_code == 422
 
 
 def test_failed_replacement_rolls_back_end_and_invalid_inputs(api):
@@ -150,11 +151,9 @@ def test_type_deletion_requires_explicit_goal_resolution_and_is_atomic(api):
     block_id = record("cardio", "2026-09-22T01:00:00Z", "2026-09-22T02:00:00Z")
     assert api.get('/task-types').json()[0]["time_goal_usage_count"] == 1
     # Goal-only authorization does not authorize losing Actual Blocks.
-    assert api.delete(f'/task-types/{source["task_type_id"]}?delete_goals=true').status_code == 409
+    assert delete_type(api, source["task_type_id"], delete_goals=True).status_code == 409
     assert len(api.get('/time-goals').json()["goals"]) == 1
-    response = api.delete(f'/task-types/{source["task_type_id"]}', params={
-        "migrate_goals_to": target, "migrate_blocks_to": target,
-    })
+    response = delete_type(api, source["task_type_id"], migrate_goals_to=target, migrate_blocks_to=target)
     assert response.status_code == 204, response.text
     retained = api.get('/time-goals').json()["goals"][0]
     assert retained["id"] == source["id"]

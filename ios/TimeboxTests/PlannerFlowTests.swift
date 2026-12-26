@@ -153,7 +153,7 @@ struct PlannerFlowTests {
         try planner.edit(current(), changes: ["task_type_id": .null])
         try await planner.flush()
         #expect(try current()["task_type_id"].isNull)
-        try await planner.request(.delete, "task-types/\(destination)")
+        try await checkTypeDeletion(planner, id: destination)
         try planner.complete(current())
         try await planner.flush()
         try planner.submit(["kind": "archive", "values": [
@@ -191,6 +191,30 @@ struct PlannerFlowTests {
         #expect(try await planner.projectTaskCount(project) == 1)
         try await planner.request(.delete, "projects/\(planner.resolved(project))")
         #expect(!planner.tasks.contains { $0.id == extra.id })
+    }
+
+    private func checkTypeDeletion(_ planner: PlannerStore, id: Int) async throws {
+        let type = try #require(planner.types.first { $0.id == id })
+        let goal = try await planner.request(.post, "time-goals", body: [
+            "task_type_id": .int(id), "start_date": "2026-09-21", "target_minutes": 60
+        ])
+        let path = "task-types/\(id)/delete-preview"
+        let before = try TaskTypeDeletionReview(await planner.request(.get, path), expected: type)
+        let first = try #require(before.confirmation(clear: false, blocks: .keep, goals: .delete, destination: nil))
+        let change: JSON = ["target_minutes": 45]
+        _ = try await planner.account.data(.init(.patch, "time-goals/\(goal.id)/target", body: JSONEncoder().encode(change)))
+        do {
+            try await planner.request(.delete, first.path, query: first.query)
+            Issue.record("The previous approval deleted a changed goal")
+        } catch let failure as HTTPFailure {
+            #expect(failure.status == 412)
+        }
+        let fresh = try TaskTypeDeletionReview(await planner.request(.get, path), expected: type, changed: true)
+        let approved = try #require(fresh.confirmation(clear: false, blocks: .keep, goals: .delete, destination: nil))
+        #expect(approved.message.contains("45 min per week"))
+        #expect(approved.query != first.query)
+        try await planner.request(.delete, approved.path, query: approved.query)
+        #expect(!planner.types.contains { $0.id == id })
     }
 
     private func checkColumnMoveReplay(_ planner: PlannerStore, first: Int, second: Int) async throws {

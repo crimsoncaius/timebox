@@ -23,6 +23,8 @@ from tests.test_assistant import decode, isolated_assistant  # noqa: F401
 from tests.test_assistant_loop import answer, call
 from tests.test_assistant_tracking import scripted
 from tests.test_google_calendar import event, sync
+from tests.test_task_type_merge import category
+from tests.test_task_types_api import delete_type
 
 NOW = dt.datetime(2030, 1, 1, tzinfo=dt.UTC)
 DAY = {"kind": "day_offset", "days": 1}
@@ -227,6 +229,26 @@ def test_project_and_task_type_branch_recheck_and_deletion(client):
     assert confirm(client, deletion)["status"] == "applied"
     with Session(get_engine()) as db:
         assert db.scalar(select(Task).where(Task.title == "Another archived task")).task_type_id is None
+
+
+@pytest.mark.parametrize("change", ["new_goal", "replaced_type"])
+def test_assistant_cannot_delete_an_unreviewed_type_or_goal(client, change):
+    source = category(client, "notes")
+    command = dict(action="delete_task_type", task_type_id=source)
+    proposal = stage(command)
+    if change == "new_goal":
+        added = client.post("/time-goals", json={
+            "task_type_id": source, "start_date": "2026-09-21", "target_minutes": 60,
+        })
+        assert added.status_code == 201, added.text
+        with pytest.raises(ValueError, match="Time Goals"):
+            stage(command)
+    else:
+        assert delete_type(client, source).status_code == 204
+        category(client, "notes")
+    before = client.get("/task-types").json()
+    assert confirm(client, proposal)["status"] == "stale"
+    assert client.get("/task-types").json() == before
 
 
 def test_receipt_failure_rolls_back_domain_service_commit(client, monkeypatch):

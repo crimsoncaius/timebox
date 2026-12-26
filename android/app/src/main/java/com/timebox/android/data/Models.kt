@@ -41,6 +41,7 @@ data class TaskType(
     val archivedTaskUsageCount: Int = 0,
     val trashedTaskUsageCount: Int = 0,
     val timeGoalUsageCount: Int = 0,
+    val createdAt: String? = null,
 ) {
     val root: String get() = name.substringBefore('/')
     val leaf: String get() = name.substringAfterLast('/')
@@ -209,6 +210,7 @@ fun TaskTypeDto.toModel() = TaskType(
     trashedTaskUsageCount = trashedTaskUsageCount,
     recurringTemplateUsageCount = recurringTemplateUsageCount,
     timeGoalUsageCount = timeGoalUsageCount,
+    createdAt = createdAt,
 )
 
 data class PlanningCommitPlacement(

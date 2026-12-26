@@ -395,8 +395,12 @@ export type RecurrencePreview = {
   past_tasks: number
 }
 
-/** Matches backend 409 detail when DELETE /task-types/:id has blocks (no cascade/migrate). */
-export const TASK_TYPE_STILL_IN_USE_DETAIL = 'Task type is still used by existing blocks'
+export type TaskTypeDeletePreview = {
+  task_type: TaskType
+  goal_summaries: string[]
+  preview_token: string
+}
+
 export interface PlannedRecordingResult {
   status: 'recorded' | 'already_recorded' | 'confirmation_required'
   start_at: string

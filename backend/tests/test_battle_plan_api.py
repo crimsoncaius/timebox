@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.db.session import get_engine
 from app.models.battle_plan import Task
+from tests.test_task_types_api import delete_type
 
 
 def create_task(client, title="Task", **extra):
@@ -229,12 +230,10 @@ def test_task_type_removal_warns_then_clears_task_reference(client):
     assert selected["usage_count"] == 0
     assert selected["task_usage_count"] == 1
 
-    warned = client.delete(f"/task-types/{task_type['id']}")
+    warned = delete_type(client, task_type["id"])
     assert warned.status_code == 409
     assert "tasks or recurring templates" in warned.json()["detail"]
-    assert client.delete(
-        f"/task-types/{task_type['id']}?clear_task_references=true"
-    ).status_code == 204
+    assert delete_type(client, task_type["id"], clear_task_references=True).status_code == 204
     refreshed = client.get("/tasks").json()["items"]
     assert refreshed[0]["id"] == task["id"]
     assert refreshed[0]["task_type_id"] is None

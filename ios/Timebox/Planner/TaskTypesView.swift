@@ -553,10 +553,12 @@ private struct TypeDetail: View {
     @State private var path = ""
     @State private var target: Int?
     @State private var preview: JSON?
-    @State private var confirming = false
+    @State private var deletion: TaskTypeDeletionReview?
+    @State private var deletionIssue: String?
+    @State private var confirming: TaskTypeDeletionReview.Confirmation?
     @State private var clear = false
-    @State private var blocks = "keep"
-    @State private var goals = "keep"
+    @State private var blocks: TaskTypeDeletionReview.Resolution = .keep
+    @State private var goals: TaskTypeDeletionReview.Resolution = .keep
     @State private var message: String?
     @State private var busy = false
     private var reserved: Bool { type["name"].string == TaskTypeRules.neutral }
@@ -569,8 +571,12 @@ private struct TypeDetail: View {
             renameSheet
         } else {
             ScrollViewReader { scroll in
-                form.onAppear {
+                form.task {
+                    if !reserved && deletion == nil { await reviewDeletion(type) }
                     if initialAction == .delete { scroll.scrollTo("deletion", anchor: .top) }
+                }
+                .onChange(of: deletion?.changed) {
+                    if deletion?.changed == true { scroll.scrollTo("deletion", anchor: .top) }
                 }
             }
             .navigationTitle("Task Type")
@@ -682,14 +688,14 @@ private struct TypeDetail: View {
                 Section("Path") { Text("Timebox reserves unspecified for unclassified Blocks.") }
             } else {
                 Section("Path") {
-                    Text(type["name"].string ?? "")
+                    Text(deletion?.name ?? type["name"].string ?? "")
                     Button("Rename branch") { showRename = true }
                         .sheet(isPresented: $showRename) {
                             TypeDetail(planner: planner, type: type, counts: counts, initialAction: .rename)
                         }
                 }
             }
-            if let counts {
+            if let counts = deletion?.type ?? counts {
                 Section("Usage") {
                     ForEach(counts.object.keys.filter { $0.hasSuffix("count") }.sorted(), id: \.self) { key in
                         LabeledContent(label(key), value: String(counts[key].int ?? 0))
@@ -717,14 +723,89 @@ private struct TypeDetail: View {
             if let preview { mergeSummary(preview) }
         }
         Section("Deletion") {
-            Toggle("Clear Task references", isOn: $clear).id("deletion")
-            resolution("Blocks", value: $blocks)
-            resolution("Time Goals", value: $goals)
-            Button("Delete Task Type", role: .destructive) { confirming = true }
-                .disabled(target == nil && (blocks == "move" || goals == "move"))
+            if let deletion {
+                let decision = deletion.confirmation(clear: clear, blocks: blocks, goals: goals,
+                                                     destination: planner.types.first { $0.id == target })
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(deletion.name).font(.heading(18))
+                    if deletion.changed {
+                        Text("The Task Type or its references changed. Nothing was deleted. Review the updated details before deleting.")
+                            .foregroundStyle(Color.nowLine)
+                    }
+                }.id("deletion")
+                if deletion.hasTasks { Toggle("Clear Task references", isOn: $clear) }
+                if deletion.hasBlocks { resolution("Blocks", value: $blocks) }
+                if !deletion.goalSummaries.isEmpty {
+                    resolution("Time Goals", value: $goals)
+                    let count = deletion.goalSummaries.count
+                    Text(count == 1 ? "1 Time Goal" : "\(count) Time Goals").font(.timeboxBody(14))
+                    ForEach(deletion.goalSummaries.indices, id: \.self) { index in
+                        Text(deletion.goalSummaries[index]).font(.timeboxBody(12))
+                    }
+                }
+                Button("Delete Task Type", role: .destructive) { confirming = decision }
+                    .disabled(decision == nil)
+            } else if let deletionIssue {
+                Text(deletionIssue).foregroundStyle(Color.nowLine).id("deletion")
+                Button("Refresh deletion details") { Task { await reviewDeletion(type) } }
+            } else {
+                ProgressView("Loading deletion details…").id("deletion")
+            }
         }
-        .confirmationDialog("Delete this Task Type and apply the selected changes?", isPresented: $confirming, titleVisibility: .visible) {
-            Button("Delete Task Type", role: .destructive) { perform("delete") }
+        .confirmationDialog(confirming?.title ?? "", isPresented: Binding(
+            get: { confirming != nil }, set: { if !$0 { confirming = nil } }),
+            titleVisibility: .visible, presenting: confirming) { decision in
+            Button("Delete Task Type", role: .destructive) { deleteType(decision) }
+        } message: { decision in
+            Text(decision.message)
+        }
+    }
+
+    private func reviewDeletion(_ expected: JSON, changed: Bool = false) async {
+        deletion = nil
+        deletionIssue = nil
+        do {
+            var source = expected
+            if source.id < 0 {
+                try await planner.flush()
+                guard let saved = planner.types.first(where: { $0.id == planner.resolved(expected.id) }) else {
+                    throw PlannerFailure.waiting
+                }
+                source = saved
+            }
+            let result = try await planner.request(.get, "task-types/\(source.id)/delete-preview")
+            guard result["task_type"]["created_at"] == source["created_at"] else {
+                deletionIssue = "This Task Type was replaced. Choose a Task Type again."
+                await planner.refresh()
+                return
+            }
+            deletion = try TaskTypeDeletionReview(result, expected: source, changed: changed)
+        } catch {
+            deletionIssue = (error as? HTTPFailure)?.detail ?? error.localizedDescription
+            if (error as? HTTPFailure)?.status == 404 { await planner.refresh() }
+        }
+    }
+
+    private func deleteType(_ decision: TaskTypeDeletionReview.Confirmation) {
+        guard let expected = deletion?.type, !busy else { return }
+        busy = true
+        Task {
+            defer { busy = false }
+            do {
+                try await planner.request(.delete, decision.path, query: decision.query)
+                dismiss()
+            } catch let failure as HTTPFailure where failure.status == 412 {
+                clear = false
+                blocks = .keep
+                goals = .keep
+                target = nil
+                await reviewDeletion(expected, changed: true)
+                await planner.refresh()
+            } catch {
+                deletion = nil
+                deletionIssue = (error as? HTTPFailure)?.detail ?? error.localizedDescription
+                await planner.refresh()
+            }
         }
     }
 
@@ -741,11 +822,11 @@ private struct TypeDetail: View {
     private func label(_ key: String) -> String {
         key.replacingOccurrences(of: "_count", with: "").replacingOccurrences(of: "_", with: " ").capitalized
     }
-    private func resolution(_ title: String, value: Binding<String>) -> some View {
+    private func resolution(_ title: String, value: Binding<TaskTypeDeletionReview.Resolution>) -> some View {
         Picker(title, selection: value) {
-            Text("Keep").tag("keep")
-            Text("Move to destination").tag("move")
-            Text("Delete").tag("delete")
+            Text("Choose…").tag(TaskTypeDeletionReview.Resolution.keep)
+            Text("Move to destination").tag(TaskTypeDeletionReview.Resolution.move)
+            Text("Delete").tag(TaskTypeDeletionReview.Resolution.delete)
         }
     }
     private func perform(_ action: String) {
@@ -755,15 +836,7 @@ private struct TypeDetail: View {
             do {
                 try await planner.flush()
                 let base = "task-types/\(planner.resolved(type.id))"
-                if action == "delete" {
-                    var items = [URLQueryItem]()
-                    if clear { items.append(.init(name: "clear_task_references", value: "true")) }
-                    if blocks == "delete" { items.append(.init(name: "cascade_blocks", value: "true")) }
-                    if goals == "delete" { items.append(.init(name: "delete_goals", value: "true")) }
-                    if blocks == "move", let target { items.append(.init(name: "migrate_blocks_to", value: String(target))) }
-                    if goals == "move", let target { items.append(.init(name: "migrate_goals_to", value: String(target))) }
-                    try await planner.request(.delete, base, query: items)
-                } else if let target {
+                if let target {
                     let result = try await planner.request(.post, base + "/" + action,
                         body: ["target_id": .int(target), "preview_token": preview?["preview_token"] ?? .null])
                     if action == "merge-preview" { preview = result; message = nil; return }

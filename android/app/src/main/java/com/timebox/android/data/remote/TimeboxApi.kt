@@ -233,9 +233,13 @@ interface TimeboxApi {
     @POST("task-types/{id}/merge")
     suspend fun mergeTaskType(@Path("id") id: Int, @Body body: TaskTypeMergeRequest): TaskTypeMergePreview
 
+    @GET("task-types/{id}/delete-preview")
+    suspend fun previewTaskTypeDeletion(@Path("id") id: Int): TaskTypeDeletePreview
+
     @DELETE("task-types/{id}")
     suspend fun deleteTaskType(
         @Path("id") id: Int,
+        @Query("preview_token") previewToken: String,
         @Query("cascade_blocks") cascadeBlocks: Boolean? = null,
         @Query("migrate_blocks_to") migrateBlocksTo: Int? = null,
         @Query("clear_task_references") clearTaskReferences: Boolean = false,

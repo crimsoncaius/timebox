@@ -12,6 +12,10 @@ function jsonResponse(data: unknown, status = 200) {
   })
 }
 
+function deletePreview(taskType: unknown, token = 'reviewed', goals: string[] = []) {
+  return jsonResponse({ task_type: taskType, preview_token: token, goal_summaries: goals })
+}
+
 async function rowAction(user: ReturnType<typeof userEvent.setup>, name: string, action: 'Rename' | 'Merge' | 'Delete') {
   await user.click(await screen.findByRole('button', { name: `More actions for ${name}` }))
   await user.click(screen.getByRole('button', { name: `${action} ${name}` }))
@@ -80,12 +84,10 @@ describe('TaskTypesPage', () => {
           ? jsonResponse({ detail: 'Task type still has saved subpaths' }, 409)
           : new Response(null, { status: 204 }))
       }
-      if (url.endsWith('/task-types')) {
-        return Promise.resolve(jsonResponse(deleted ? [] : [{
-          id: 23, name: 'Routine', usage_count: 0, task_usage_count: 0,
-          recurring_template_usage_count: 2, created_at: '', updated_at: '',
-        }]))
-      }
+      const type = { id: 23, name: 'Routine', usage_count: 0, task_usage_count: 0,
+        recurring_template_usage_count: 2, created_at: '', updated_at: '' }
+      if (url.endsWith('/task-types/23/delete-preview')) return Promise.resolve(deletePreview(type))
+      if (url.endsWith('/task-types')) return Promise.resolve(jsonResponse(deleted ? [] : [type]))
       return fallback(input, init)
     })
     renderPage()
@@ -120,11 +122,11 @@ describe('TaskTypesPage', () => {
         deletes.push(url)
         return Promise.resolve(new Response(null, { status: 204 }))
       }
-      if (url.endsWith('/task-types')) return Promise.resolve(jsonResponse([{
-        id: 24, name: 'research', usage_count: 0, task_usage_count: 6,
+      const type = { id: 24, name: 'research', usage_count: 0, task_usage_count: 6,
         active_task_usage_count: 1, archived_task_usage_count: 2, trashed_task_usage_count: 3,
-        recurring_template_usage_count: 0, created_at: '', updated_at: '',
-      }]))
+        recurring_template_usage_count: 0, created_at: '', updated_at: '' }
+      if (url.endsWith('/task-types/24/delete-preview')) return Promise.resolve(deletePreview(type))
+      if (url.endsWith('/task-types')) return Promise.resolve(jsonResponse([type]))
       return fallback(input, init)
     })
     renderPage()
@@ -155,9 +157,13 @@ describe('TaskTypesPage', () => {
         deletes.push(url)
         return Promise.resolve(new Response(null, { status: 204 }))
       }
+      const type = { id: 51, name: 'reading', usage_count: blocks, time_goal_usage_count: 2, created_at: '', updated_at: '' }
+      if (url.pathname.endsWith('/task-types/51/delete-preview')) {
+        return Promise.resolve(deletePreview(type, 'reviewed', ['30 min per day', '1 h per week']))
+      }
       if (url.pathname.endsWith('/task-types')) {
         return Promise.resolve(jsonResponse([
-          ...(!deletes.length ? [{ id: 51, name: 'reading', usage_count: blocks, time_goal_usage_count: 2, created_at: '', updated_at: '' }] : []),
+          ...(!deletes.length ? [type] : []),
           { id: 52, name: 'learning', created_at: '', updated_at: '' },
         ]))
       }
@@ -178,7 +184,7 @@ describe('TaskTypesPage', () => {
     await user.click(button)
     await waitFor(() => expect(screen.queryByRole('button', { name: 'More actions for reading' })).not.toBeInTheDocument())
     expect(deletes).toHaveLength(1)
-    expect(Object.fromEntries(deletes[0].searchParams)).toEqual({ clear_task_references: 'true', ...params })
+    expect(Object.fromEntries(deletes[0].searchParams)).toEqual({ preview_token: 'reviewed', ...params })
   })
 
   it.each([0, 1])('discloses a newly added Time Goal after a deletion with %s existing blocks is rejected', async blocks => {
@@ -190,19 +196,17 @@ describe('TaskTypesPage', () => {
       const url = new URL(String(input), 'http://timebox.test')
       if (url.pathname.endsWith('/task-types/51') && init?.method === 'DELETE') {
         attempts += 1
-        expect(Object.fromEntries(url.searchParams)).toEqual(blocks ? {
-          cascade_blocks: 'true',
-          clear_task_references: 'true',
-        } : {})
-        return Promise.resolve(jsonResponse({
-          detail: "Delete or retarget this Task Type's Time Goals before deleting the Task Type",
-        }, 422))
+        expect(Object.fromEntries(url.searchParams)).toEqual({
+          preview_token: 'reviewed',
+          ...(blocks ? { cascade_blocks: 'true' } : {}),
+        })
+        return Promise.resolve(jsonResponse({ detail: 'Review the updated details.' }, 412))
       }
-      if (url.pathname.endsWith('/task-types')) {
-        return Promise.resolve(jsonResponse([
-          { id: 51, name: 'reading', usage_count: blocks, time_goal_usage_count: attempts, created_at: '', updated_at: '' },
-        ]))
+      const type = { id: 51, name: 'reading', usage_count: blocks, time_goal_usage_count: attempts, created_at: '', updated_at: '' }
+      if (url.pathname.endsWith('/task-types/51/delete-preview')) {
+        return Promise.resolve(attempts ? deletePreview(type, 'updated', ['30 min per week']) : deletePreview(type))
       }
+      if (url.pathname.endsWith('/task-types')) return Promise.resolve(jsonResponse([type]))
       return fallback(input, init)
     })
     renderPage()
@@ -214,6 +218,87 @@ describe('TaskTypesPage', () => {
     expect(await screen.findByRole('button', { name: /and goals/ })).toBeEnabled()
     expect(screen.getByRole('dialog')).toHaveTextContent('1 Time Goal')
     expect(attempts).toBe(1)
+  })
+
+  it.each([
+    ['merged-in goal', 'notes', ['1 h per week', '20 min per day']],
+    ['different target', 'notes', ['1 h per week · 45 min per week from 2026-09-28']],
+    ['identical replacement', 'notes', ['1 h per week']],
+    ['renamed type', 'journal', ['1 h per week']],
+    ['removed goal', 'notes', []],
+  ] as const)('requires a new approval after a %s', async (_, name, goals) => {
+    const user = userEvent.setup()
+    const fallback = globalThis.fetch
+    const deletes: URLSearchParams[] = []
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    globalThis.fetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), 'http://timebox.test')
+      const type = { id: 51, name: deletes.length ? name : 'notes', created_at: 'original',
+        time_goal_usage_count: deletes.length ? goals.length : 1 }
+      if (url.pathname.endsWith('/task-types')) {
+        return Promise.resolve(jsonResponse(deletes.length > 1 ? [] : [type, { id: 52, name: 'other' }]))
+      }
+      if (url.pathname.endsWith('/task-types/51/delete-preview')) {
+        return Promise.resolve(deletes.length
+          ? deletePreview(type, 'refreshed', [...goals])
+          : deletePreview(type, 'original', ['1 h per week']))
+      }
+      if (url.pathname.endsWith('/task-types/51') && init?.method === 'DELETE') {
+        deletes.push(url.searchParams)
+        return Promise.resolve(deletes.length === 1
+          ? jsonResponse({ detail: 'Review changed' }, 412)
+          : new Response(null, { status: 204 }))
+      }
+      return fallback(input, init)
+    })
+    renderPage()
+    await rowAction(user, 'notes', 'Delete')
+    const original = within(await screen.findByRole('dialog'))
+    await user.selectOptions(original.getByLabelText('Target task type'), '52')
+    await user.click(original.getByRole('button', { name: /Delete type and goals/ }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Nothing was deleted')
+    expect(deletes.map(params => params.get('preview_token'))).toEqual(['original'])
+    const review = within(screen.getByRole('dialog'))
+    expect(review.getByText(name)).toBeInTheDocument()
+    if (goals.length) {
+      expect(review.getAllByRole('listitem').map(item => item.textContent)).toEqual(goals)
+      expect(review.getByRole('button', { name: /Retarget goals/ })).toBeDisabled()
+    } else expect(review.queryByText(/and goals/)).not.toBeInTheDocument()
+    expect(confirm).not.toHaveBeenCalled()
+    await user.click(review.getByRole('button', { name: goals.length ? /Delete type and goals/ : /Remove task type/ }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(deletes.map(params => params.get('preview_token'))).toEqual(['original', 'refreshed'])
+    expect(deletes[1].has('delete_goals')).toBe(Boolean(goals.length))
+  })
+
+  it.each(['missing', 'replaced', 'offline', 'incomplete'])('retires the stale review when its type is %s', async failure => {
+    const user = userEvent.setup()
+    const fallback = globalThis.fetch
+    const type = { id: 51, name: 'notes', created_at: 'old', time_goal_usage_count: 1 }
+    let attempts = 0
+    globalThis.fetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), 'http://timebox.test')
+      if (url.pathname.endsWith('/task-types')) {
+        return Promise.resolve(jsonResponse(attempts && failure === 'missing' ? [] : [type]))
+      }
+      if (url.pathname.endsWith('/task-types/51/delete-preview')) {
+        if (attempts && failure === 'offline') return Promise.reject(new TypeError('Offline'))
+        if (attempts && failure === 'incomplete') return Promise.resolve(deletePreview(type, 'updated', []))
+        return Promise.resolve(deletePreview({ ...type, created_at: attempts ? 'new' : 'old' }, 'review', ['1 h per week']))
+      }
+      if (url.pathname.endsWith('/task-types/51') && init?.method === 'DELETE') {
+        attempts++
+        return Promise.resolve(jsonResponse({ detail: 'Task type not found' }, failure === 'missing' ? 404 : 412))
+      }
+      return fallback(input, init)
+    })
+    renderPage()
+    await rowAction(user, 'notes', 'Delete')
+    await user.click(await screen.findByRole('button', { name: /Delete type and goals/ }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(/not found|replaced|Cannot reach|Could not verify/)
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(attempts).toBe(1)
+    if (failure === 'missing') expect(screen.queryByLabelText('Task type notes')).not.toBeInTheDocument()
   })
 
   it('keeps the Task lists and projects beside Task Types', async () => {
@@ -511,6 +596,9 @@ describe('TaskTypesPage', () => {
           jsonResponse({ status: 'ok', today: '2026-04-13', timezone: 'UTC' }),
         )
       }
+      if (url.endsWith('/task-types/2/delete-preview')) return Promise.resolve(deletePreview({
+        id: 2, name: 'Deep work', created_at: '', updated_at: '',
+      }))
       if (url.includes('/task-types') && method === 'GET') {
         return Promise.resolve(
           jsonResponse([
@@ -537,7 +625,7 @@ describe('TaskTypesPage', () => {
       'Permanently delete “Deep work”? This cannot be undone.',
     )
     expect(globalThis.fetch).not.toHaveBeenCalledWith(
-      expect.stringMatching(/\/task-types\/2$/),
+      expect.stringContaining('/task-types/2'),
       expect.objectContaining({ method: 'DELETE' }),
     )
     expect(screen.getByLabelText('Task type Deep work')).toBeInTheDocument()
@@ -564,10 +652,11 @@ describe('TaskTypesPage', () => {
           jsonResponse({ status: 'ok', today: '2026-04-13', timezone: 'UTC' }),
         )
       }
+      if (url.endsWith('/task-types/2/delete-preview')) return Promise.resolve(deletePreview(rows[0]))
       if (url.includes('/task-types') && method === 'GET') {
         return Promise.resolve(jsonResponse(rows))
       }
-      if (url.match(/\/task-types\/2$/) && method === 'DELETE') {
+      if (url.endsWith('/task-types/2?preview_token=reviewed') && method === 'DELETE') {
         rows = []
         return Promise.resolve(new Response(null, { status: 204 }))
       }
@@ -584,7 +673,7 @@ describe('TaskTypesPage', () => {
     )
     await waitFor(() => {
       expect(globalThis.fetch).toHaveBeenCalledWith(
-        expect.stringMatching(/\/task-types\/2$/),
+        expect.stringContaining('/task-types/2?preview_token=reviewed'),
         expect.objectContaining({ method: 'DELETE' }),
       )
       expect(screen.queryByLabelText('Task type Deep work')).not.toBeInTheDocument()

@@ -26,6 +26,12 @@ class TaskTypeListItem(TaskTypeRead):
     time_goal_usage_count: int = 0
 
 
+class TaskTypeDeletePreview(BaseModel):
+    task_type: TaskTypeListItem
+    goal_summaries: list[str]
+    preview_token: str
+
+
 class TaskTypeCreate(BaseModel):
     name: str = Field(..., min_length=1)
 

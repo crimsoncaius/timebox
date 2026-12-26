@@ -35,6 +35,7 @@ from app.services.assistant_task_operations import digest, effects_for, wire
 from app.services.change_history import assistant_group
 from app.services.recurrence import habits
 from app.services.reporting import reporting_settings
+from app.services.time_goal_review import goal_guard, goal_type_guard, minutes_label, period_label
 
 SCHEMA_VERSION = 1
 TERMINAL = {"applied", "dismissed", "stale", "rejected", "expired"}
@@ -134,15 +135,6 @@ class ProposeSettingArgs(BaseModel):
 
 def date_label(day: dt.date) -> str:
     return f"{day:%a} {day.day} {day:%b}"
-
-
-def minutes_label(minutes: int) -> str:
-    hours, rest = divmod(minutes, 60)
-    return f"{hours} h {rest} min" if hours and rest else f"{hours} h" if hours else f"{minutes} min"
-
-
-def period_label(unit: str, interval: int) -> str:
-    return f"per {unit}" if interval == 1 else f"every {interval} {unit}s"
 
 
 def reporting(db):
@@ -399,23 +391,12 @@ def task_type_by_path(db, path):
     return row
 
 
-def goal_type_guard(kind: TaskType):
-    return {"id": kind.id, "path": kind.name, "created_at": as_utc(kind.created_at).isoformat()}
-
-
 def require_reviewed_goal_type(db: Session, task_type_id: int, expected: dict | None) -> None:
     # Ordinary writes can follow merge aliases. A review authorizes only the
     # original, still-visible Task Type. Older proposals lack this snapshot.
     kind = db.get(TaskType, task_type_id)
     if kind is None or kind.is_merged or goal_type_guard(kind) != expected:
         raise Stale("The Task Type for this Time Goal needs a fresh review.")
-
-
-def goal_guard(goal: TimeGoal):
-    return {"id": goal.id, "created_at": as_utc(goal.created_at).isoformat(),
-            "task_type_id": goal.task_type_id, "unit": goal.unit, "interval": goal.interval,
-            "start_date": goal.start_date.isoformat(), "end_date": goal.end_date.isoformat() if goal.end_date else None,
-            "targets": [[t.effective_date.isoformat(), t.minutes] for t in goal.targets]}
 
 
 def goal_label(goal: TimeGoal, minutes: int | None = None):

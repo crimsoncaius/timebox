@@ -6,7 +6,7 @@ import { Layout } from '../../components/Layout'
 import { BattlePlanSidebarFrame } from '../battle-plan/BattlePlanSidebarFrame'
 import { RenameTaskTypeSheet } from './RenameTaskTypeSheet'
 import { DeleteTaskTypeResolutionModal } from '../../components/DeleteTaskTypeResolutionModal'
-import { ApiHttpError, api, TASK_TYPE_STILL_IN_USE_DETAIL, type TaskType } from '../../lib/api'
+import { ApiHttpError, api, type TaskType, type TaskTypeDeletePreview } from '../../lib/api'
 import {
   filterTaskTypesByQuery,
   formatTaskTypePathParts,
@@ -107,16 +107,16 @@ function hasReferences(type: TaskType) {
     .some(count => (count ?? 0) > 0)
 }
 
-function needsDeleteResolution(error: unknown) {
-  if (!(error instanceof ApiHttpError)) return false
-  if (error.status === 422) {
-    return error.detailMessage === "Delete or retarget this Task Type's Time Goals before deleting the Task Type"
+async function deletionPreview(type: TaskType) {
+  if (type.id < 0) throw Error('Wait for this Task Type to sync.')
+  const preview = await api.previewTaskTypeDeletion(type.id)
+  if (preview.task_type.id !== type.id || preview.task_type.created_at !== type.created_at) {
+    throw Error('This Task Type was replaced. Choose a Task Type again.')
   }
-  return error.status === 409 && [
-    TASK_TYPE_STILL_IN_USE_DETAIL,
-    'Task type is still used by tasks or recurring templates',
-    'Task type is still used by Battle Plan tasks or recurring templates',
-  ].includes(error.detailMessage)
+  if (!preview.preview_token || preview.goal_summaries.length !== (preview.task_type.time_goal_usage_count ?? 0)) {
+    throw Error('Could not verify the affected Time Goals. Refresh and try again.')
+  }
+  return preview
 }
 
 export function TaskTypesPage() {
@@ -136,7 +136,7 @@ export function TaskTypesPage() {
   const [collapsed, setCollapsed] = useState(new Set<string>())
   const [editing, setEditing] = useState<{ id: number; observed: string; mode: 'rename' | 'merge' } | null>(null)
   const [renameError, setRenameError] = useState<string | null>(null)
-  const [resolveDelete, setResolveDelete] = useState<TaskType | null>(null)
+  const [resolveDelete, setResolveDelete] = useState<{ preview: TaskTypeDeletePreview; changed: boolean } | null>(null)
   const [resolveBusy, setResolveBusy] = useState(false)
 
   const tree = useMemo(() => taskTypeTree(types), [types])
@@ -144,7 +144,7 @@ export function TaskTypesPage() {
   const rows = visibleRows(tree, visiblePaths, collapsed)
   const editingType = types.find(type => type.id === (editing && (synced?.ids[editing.id] ?? editing.id)))
   const migrateTargets = useMemo(
-    () => (resolveDelete ? types.filter((t) => t.id !== resolveDelete.id) : []),
+    () => (resolveDelete ? types.filter((t) => t.id > 0 && t.id !== resolveDelete.preview.task_type.id) : []),
     [types, resolveDelete],
   )
 
@@ -206,49 +206,24 @@ export function TaskTypesPage() {
     }
   }
 
-  const reloadDeleteResolution = async (error: unknown, id: number) => {
-    if (!needsDeleteResolution(error)) return false
-    const refreshedTypes = await load()
-    const current = refreshedTypes?.find(type => type.id === id)
-    if (!current || !hasReferences(current)) return false
-    setResolveDelete(current)
-    setSaveState('idle')
-    return true
+  const deleteFailed = async (error: unknown) => {
+    setResolveDelete(null)
+    plannerSync?.retry()
+    await load()
+    setSaveState('error')
+    setError(apiErrorMessage(error, 'Failed to delete task type'))
   }
 
-  const attemptRemove = async (id: number) => {
-    const selected = types.find((t) => t.id === id)
-    if (!selected || saveState === 'saving') return
-    if (hasReferences(selected)) {
-      setEditing(null)
-      setResolveDelete(selected)
-      setSaveState('idle')
-      return
-    }
-    if (!window.confirm(`Permanently delete “${selected.name}”? This cannot be undone.`)) return
-    setEditing(null)
-    setSaveState('saving')
-    setError(null)
-    try {
-      await api.deleteTaskType(id)
-      await load()
-      setSaveState('saved')
-    } catch (e) {
-      if (await reloadDeleteResolution(e, id)) return
-      setSaveState('error')
-      setError(apiErrorMessage(e, 'Failed to delete task type'))
-    }
-  }
-
-  const confirmResolvedDelete = async (targetId?: number) => {
-    if (!resolveDelete || resolveBusy) return
-    const hasBlocks = (resolveDelete.usage_count ?? 0) > 0
-    const hasGoals = (resolveDelete.time_goal_usage_count ?? 0) > 0
+  const confirmDelete = async (preview: TaskTypeDeletePreview, targetId?: number) => {
+    if (resolveBusy) return
+    const type = preview.task_type
+    const hasBlocks = (type.usage_count ?? 0) > 0
+    const hasGoals = (type.time_goal_usage_count ?? 0) > 0
     setResolveBusy(true)
     setError(null)
     try {
-      await api.deleteTaskType(resolveDelete.id, {
-        clearTaskReferences: true,
+      await api.deleteTaskType(preview, {
+        clearTaskReferences: Boolean(type.task_usage_count || type.recurring_template_usage_count),
         cascadeBlocks: hasBlocks && targetId === undefined,
         migrateBlocksTo: hasBlocks ? targetId : undefined,
         deleteGoals: hasGoals && targetId === undefined,
@@ -258,10 +233,37 @@ export function TaskTypesPage() {
       await load()
       setSaveState('saved')
     } catch (e) {
-      if (await reloadDeleteResolution(e, resolveDelete.id)) return
-      setResolveDelete(null)
-      setSaveState('error')
-      setError(apiErrorMessage(e, 'Failed to delete task type'))
+      if (e instanceof ApiHttpError && e.status === 412) {
+        try {
+          const refreshed = await deletionPreview(type)
+          setResolveDelete({ preview: refreshed, changed: true })
+          plannerSync?.retry()
+          await load()
+        } catch (refreshError) {
+          await deleteFailed(refreshError)
+        }
+      } else await deleteFailed(e)
+    } finally {
+      setResolveBusy(false)
+    }
+  }
+
+  const attemptRemove = async (type: TaskType) => {
+    if (resolveBusy || saveState === 'saving') return
+    setEditing(null)
+    setResolveBusy(true)
+    setSaveState('idle')
+    setError(null)
+    try {
+      const preview = await deletionPreview(type)
+      const changed = preview.task_type.name !== type.name
+      if (changed || hasReferences(preview.task_type)) {
+        setResolveDelete({ preview, changed })
+      } else if (window.confirm(`Permanently delete “${type.name}”? This cannot be undone.`)) {
+        await confirmDelete(preview)
+      }
+    } catch (e) {
+      await deleteFailed(e)
     } finally {
       setResolveBusy(false)
     }
@@ -363,9 +365,9 @@ export function TaskTypesPage() {
                         ))}
                         <td className="pr-0.5 text-right sm:pr-2">
                           {type && type.name !== 'unspecified' && (
-                            <TaskTypeActions type={type} busy={loading || saveState === 'saving'}
+                            <TaskTypeActions type={type} busy={loading || resolveBusy || saveState === 'saving'}
                               onEdit={mode => { setEditing({ id: type.id, mode, observed: type.name }); setRenameError(null) }}
-                              onDelete={() => void attemptRemove(type.id)} />
+                              onDelete={() => void attemptRemove(type)} />
                           )}
                         </td>
                       </tr>
@@ -389,15 +391,16 @@ export function TaskTypesPage() {
           onMerged={() => { setEditing(null); setSaveState('saved'); void load() }}
         />}
         {resolveDelete && <DeleteTaskTypeResolutionModal
-          key={resolveDelete.id}
-          taskType={resolveDelete}
+          key={resolveDelete.preview.preview_token}
+          preview={resolveDelete.preview}
+          changed={resolveDelete.changed}
           migrateTargets={migrateTargets}
           busy={resolveBusy}
           onClose={() => {
             if (!resolveBusy) setResolveDelete(null)
           }}
-          onCascade={() => void confirmResolvedDelete()}
-          onMigrate={(targetId) => void confirmResolvedDelete(targetId)}
+          onCascade={() => void confirmDelete(resolveDelete.preview)}
+          onMigrate={(targetId) => void confirmDelete(resolveDelete.preview, targetId)}
         />}
       </BattlePlanSidebarFrame>
     </Layout>

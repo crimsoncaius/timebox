@@ -13,6 +13,14 @@ data class TaskTypeDto(
     @SerialName("trashed_task_usage_count") val trashedTaskUsageCount: Int = 0,
     @SerialName("recurring_template_usage_count") val recurringTemplateUsageCount: Int = 0,
     @SerialName("time_goal_usage_count") val timeGoalUsageCount: Int = 0,
+    @SerialName("created_at") val createdAt: String? = null,
+)
+
+@Serializable
+data class TaskTypeDeletePreview(
+    @SerialName("task_type") val taskType: TaskTypeDto,
+    @SerialName("goal_summaries") val goalSummaries: List<String>,
+    @SerialName("preview_token") val previewToken: String,
 )
 
 @Serializable

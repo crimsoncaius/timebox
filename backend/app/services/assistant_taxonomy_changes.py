@@ -6,9 +6,7 @@ from sqlalchemy import func, select
 
 from app.core.config import get_settings
 from app.models.activity import ActivityState
-from app.models.battle_plan import Project, RecurringTemplate, Task
-from app.models.time_block import BlockLane, TimeBlock
-from app.models.time_goal import TimeGoal
+from app.models.battle_plan import Project, Task
 from app.schemas.battle_plan import ProjectCreate, ProjectPatch
 from app.schemas.task_type import TaskTypeCreate, TaskTypePatch
 from app.services import task_type_merge, task_type_service
@@ -17,6 +15,7 @@ from app.services.assistant_tasks import SavedId, Strict
 from app.services.battle_plan import projects
 from app.services.battle_plan._shared import _clean_name
 from app.services.task_type_paths import canonicalize_task_type_path, path_prefixes
+from app.services.time_goal_review import goal_type_guard
 
 ProjectName = Annotated[str, Field(min_length=1, max_length=200)]
 TypePath = Annotated[str, Field(min_length=1, max_length=500)]
@@ -128,16 +127,15 @@ def usage_details(task_counts, planned, actual, series):
 def prepare_type_deletion(db, command, row, rows, *, apply):
     if any(r.name.startswith(row.name + "/") for r in rows):
         raise ValueError("Task Type still has saved subpaths")
-    tasks = list(db.execute(select(Task.id, Task.archived_at, Task.deleted_at).where(Task.task_type_id == row.id).order_by(Task.id)))
-    series = list(db.scalars(select(RecurringTemplate.id).where(RecurringTemplate.task_type_id == row.id).order_by(RecurringTemplate.id)))
-    blocks = list(db.execute(select(TimeBlock.id, TimeBlock.lane).where(TimeBlock.task_type_id == row.id).order_by(TimeBlock.id)))
-    if db.scalar(select(TimeGoal.id).where(TimeGoal.task_type_id == row.id).limit(1)) is not None:
+    review = task_type_service.review_deletion(db, row.id)
+    usage = review.preview.task_type
+    if review.goals:
         raise ValueError("Delete or retarget this Task Type’s Time Goals before deleting it")
     clear = command["clear_task_references"]
-    if (tasks or series) and not clear:
+    if (usage.task_usage_count or usage.recurring_template_usage_count) and not clear:
         raise ValueError("Ask whether referencing Tasks and Recurring Task Series should become Unset")
     resolution = command["block_resolution"]
-    if blocks and resolution is None:
+    if usage.usage_count and resolution is None:
         raise ValueError("Ask whether to delete referencing Blocks or move them to an existing Task Type")
     if resolution:
         activity = db.get(ActivityState, 1)
@@ -146,11 +144,9 @@ def prepare_type_deletion(db, command, row, rows, *, apply):
     destination = saved_type(rows, command["destination_id"]) if resolution == "move" else None
     if destination and destination.id == row.id:
         raise ValueError("Choose another Task Type for these Blocks")
-    inactive = [bool(t.archived_at and not t.deleted_at) for t in tasks]
-    trashed = sum(t.deleted_at is not None for t in tasks)
-    planned = sum(b.lane == BlockLane.planned for b in blocks)
-    counts = (len(tasks) - sum(inactive) - trashed, sum(inactive), trashed)
-    details = [usage_details(counts, planned, len(blocks) - planned, len(series))]
+    counts = (usage.active_task_usage_count, usage.archived_task_usage_count, usage.trashed_task_usage_count)
+    planned = review.planned_count
+    details = [usage_details(counts, planned, usage.usage_count - planned, usage.recurring_template_usage_count)]
     if clear:
         details.append("Referencing Tasks and Recurring Task Series will become Unset, including archived and trashed Tasks. Restoring a Task will not restore its Task Type.")
     if resolution == "delete":
@@ -159,10 +155,11 @@ def prepare_type_deletion(db, command, row, rows, *, apply):
         details.append(f"Referencing Planned Blocks and Actual Blocks will move to {destination.name}. This can detach linked Actual Blocks from their Planned Blocks.")
     if apply:
         task_type_service.delete_with_reference_resolution(
-            db, row.id, clear_task_references=clear, cascade_blocks=resolution == "delete",
+            db, row.id, preview_token=review.preview.preview_token,
+            clear_task_references=clear, cascade_blocks=resolution == "delete",
             migrate_blocks_to=destination.id if destination else None,
         )
-    guard = [row.id, row.name, [tuple(t) for t in tasks], series, [tuple(b) for b in blocks], details]
+    guard = [review.preview.preview_token, goal_type_guard(destination) if destination else None, details]
     return ChangeReview(f"Delete Task Type {row.name}", details, "Delete Task Type", guard)
 
 
