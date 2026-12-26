@@ -56,6 +56,20 @@ def assert_stale(client, proposal):
     assert client.get("/change-history").json()["items"] == history
 
 
+@pytest.mark.parametrize("review_item", [False, True])
+def test_opt_out_invalidates_the_review_even_if_the_series_stays_visible(client, review_item):
+    key, root = routine(client, checklist_titles=["Stretch"])
+    item = items(client, key)["Stretch"]["id"]
+    proposal = review(key, item=item if review_item else None)
+    if review_item:
+        patch(client, key, habit_checklist_item_ids=[])
+    else:
+        patch(client, key, track_as_habit=False, habit_checklist_item_ids=[item])
+    before = task(client, root)
+    assert_stale(client, proposal)
+    assert task(client, root) == before
+
+
 def test_streamed_tick_cannot_remove_a_new_plan_and_stop_tracking(client, kind, monkeypatch):
     key, target = routine(client, task_type_id=kind["id"])
     scripted = model(tool_call("propose_habit_ticks", {"changes": [

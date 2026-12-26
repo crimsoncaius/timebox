@@ -367,6 +367,28 @@ def test_shared_host_exchanges_tokens_and_routes_tools_under_rls(monkeypatch):
             assert "Shared host test" in call(writer, "list_projects").text
             assert "Shared host test" not in call(reader, "list_projects").text
             assert "Read-only" in call(reader, "create_project", name="Not allowed").text
+
+            today = call(writer, "get_habits").json()["result"]["structuredContent"]["today"]
+            series = call(
+                writer, "create_recurring_series", title="Practice",
+                rule={"mode": "scheduled", "frequency": "daily", "start_date": today},
+                options={"track_as_habit": True, "task_type_id": None, "checklist_titles": ["Stretch"]},
+            ).json()["result"]["structuredContent"]
+            tick = {"series_id": series["id"], "day": today, "tick": True}
+            assert "Read-only" in call(reader, "record_habit", **tick).text
+            item = series["checklist_items"][0]["id"]
+            assert not call(writer, "record_habit", **tick, item_id=item).json()["result"]["isError"]
+            edited = call(
+                writer, "update_recurring_series", series_id=series["id"], changes={"track_as_habit": False},
+            )
+            assert not edited.json()["result"]["isError"]
+            for command in (tick, {**tick, "item_id": item, "tick": False}):
+                refused = call(writer, "record_habit", **command).json()["result"]
+                assert refused["isError"] and "Refresh Habits" in refused["content"][0]["text"]
+            saved = call(writer, "get_task", task_id=series["current_tasks"][0]["id"])
+            task = saved.json()["result"]["structuredContent"]
+            assert task["status"] == "open" and task["subtasks"][0]["checked"]
+
             grant = client.get("/account/grants", headers=ALICE).json()[0]
             assert client.delete("/account/grants/" + grant["id"], headers=ALICE).status_code == 204
             assert call(writer, "list_projects").status_code == 401
