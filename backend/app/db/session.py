@@ -24,6 +24,24 @@ def _enable_sqlite_foreign_keys(dbapi_connection, _connection_record) -> None:
         cursor.close()
 
 
+def ensure_sqlite_task_completion_generation(engine: Engine) -> None:
+    """Add the column missed by create_all. Versioned stores use migration 057."""
+    if engine.dialect.name != "sqlite":
+        return
+    with engine.begin() as connection:
+        schema = inspect(connection)
+        if schema.has_table("alembic_version") or any(
+            column["name"] == "completion_generation" for column in schema.get_columns("tasks")
+        ):
+            return
+
+        from app.models.battle_plan import Task
+
+        # ADD COLUMN preserves existing Task IDs and the deleted-ID high-water mark.
+        operations = Operations(MigrationContext.configure(connection))
+        operations.add_column("tasks", Task.__table__.c.completion_generation)
+
+
 def ensure_sqlite_task_autoincrement(engine: Engine) -> None:
     """Upgrade both create_all and Alembic SQLite stores before accepting writes."""
     if engine.dialect.name != "sqlite":

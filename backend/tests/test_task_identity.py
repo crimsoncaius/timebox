@@ -99,6 +99,49 @@ def sqlite_file(tmp_path, monkeypatch):
         get_engine.cache_clear()
 
 
+def test_auto_create_adds_completion_generation_without_resetting_task_ids(client, sqlite_file, monkeypatch):
+    monkeypatch.setenv("AUTO_CREATE_TABLES", "1")
+    Base.metadata.create_all(sqlite_file)
+    parent = _task(client, "Keep")
+    _task(client, "Child", parent_id=parent["id"])
+    _planned_block(client, "2099-05-01", parent, _task_type(client))
+    before = client.get("/tasks").json()["items"]
+    with sqlite_file.begin() as db:
+        # Only sqlite_sequence remembers this ID. Rebuilding from live rows or history would lose it.
+        db.exec_driver_sql("INSERT INTO tasks (id, title, status) VALUES (42, 'Retired', 'open')")
+        db.exec_driver_sql("DELETE FROM tasks WHERE id = 42")
+        db.exec_driver_sql("ALTER TABLE tasks DROP COLUMN completion_generation")
+    sqlite_file.dispose()
+
+    with client:
+        assert client.get("/tasks").json()["items"] == before
+        assert not inspect(sqlite_file).has_table("alembic_version")
+        with sqlite_file.connect() as db:
+            assert db.exec_driver_sql("PRAGMA foreign_key_check").all() == []
+            version = db.exec_driver_sql("PRAGMA schema_version").scalar_one()
+        created = _task(client, "New")
+        assert created["id"] == 43
+        assert created["completion_generation"] == 0
+        path = f"/tasks/{created['id']}"
+        assert client.post(f"{path}/complete").is_success
+        assert client.post(f"{path}/reopen").json()["completion_generation"] == 1
+
+    sqlite_file.dispose()
+    with client, sqlite_file.connect() as db:
+        assert db.exec_driver_sql("PRAGMA schema_version").scalar_one() == version
+        assert client.get(path).json()["completion_generation"] == 1
+
+
+def test_auto_create_leaves_completion_generation_to_alembic(
+    client, sqlite_file, prepare_legacy_schema, monkeypatch
+):
+    monkeypatch.setenv("AUTO_CREATE_TABLES", "1")
+    prepare_legacy_schema(sqlite_file, "056_workouts")
+    with client, sqlite_file.connect() as db:
+        assert db.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one() == "056_workouts"
+        assert "completion_generation" not in {column["name"] for column in inspect(db).get_columns("tasks")}
+
+
 def test_startup_preserves_linked_rows_and_reserves_deleted_history_ids(
     client,
     sqlite_file,
@@ -152,6 +195,8 @@ def test_legacy_auto_create_reserves_deleted_task_across_two_startups(client, le
     delete_permanently(client, retired["id"])
     before = history(client)
 
+    with legacy_auto_create.begin() as db:
+        db.exec_driver_sql("ALTER TABLE tasks DROP COLUMN completion_generation")
     legacy_auto_create.dispose()
     with client, legacy_auto_create.connect() as db:
         version = db.exec_driver_sql("PRAGMA schema_version").scalar_one()
