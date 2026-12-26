@@ -58,6 +58,8 @@ class ActivityCommand(BaseModel):
     assistant_proposal_id: str | None = Field(default=None, min_length=1, max_length=100)
     check_in: CheckInEvent | None = None
     selection_snapshot: bool = False
+    # A Notes save must fail closed on servers that only understand range edits.
+    current_note_only: bool = False
     task_type_id: int | None = None
     task_type_path: str | None = None
     name: str | None = Field(default=None, max_length=500)

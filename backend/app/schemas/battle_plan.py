@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import UTC, date, datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.models.battle_plan import (
     PriorityLevel,
@@ -160,6 +160,14 @@ class TaskCreate(BaseModel):
         if self.deadline_date is not None and self.deadline_at is not None:
             raise ValueError("Use either deadline_date or deadline_at, not both")
         return self
+
+
+class CurrentTaskDescriptionPatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    activity_id: int = Field(gt=0)
+    start_at: AwareDatetime
+    expected_description: str
+    description: str
 
 
 class TaskPatch(BaseModel):

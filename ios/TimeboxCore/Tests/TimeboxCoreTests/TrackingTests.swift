@@ -20,6 +20,79 @@ private func journal(_ rows: [JSON] = []) throws -> TrackingJournal {
     return value
 }
 
+@MainActor
+@Test(arguments: [false, true])
+func focusNotesKeepTheOriginalTextAndTargetAcrossStopSwitchAndRelink(linked: Bool) throws {
+    var original = row(1, 2)
+    original["note"] = "A's note"
+    if linked { original["task_id"] = 12 }
+    let task: JSON = ["id": 12, "description": "A's description", "status": "open"]
+    let editor = TrackingNotesDraft(activity: original, inFocus: true)
+    if linked { editor.task = task }
+    #expect(editor.original == (linked ? "A's description" : "A's note"))
+    #expect(!editor.changed)
+    editor.draft = "Copy this draft"
+    var session = try journal([original])
+    session.focusing = true
+    #expect(editor.conflict(current: session.timeline.current, latestTask: task) == nil)
+    try session.accept(snapshot([original.merging(["end_at": TrackingTime.stamp(at(7))])], cursor: 1))
+    #expect(!session.focusing && editor.inFocus)
+    #expect(editor.conflict(current: session.timeline.current, latestTask: task) == .ended)
+    try session.accept(snapshot([row(2, 7)], cursor: 2))
+    #expect(editor.conflict(current: session.timeline.current, latestTask: task) == .ended)
+    #expect(editor.conflict(current: original.merging(["task_id": 21]), latestTask: task) == .changed)
+    #expect(editor.conflict(current: original.merging(["start_at": TrackingTime.stamp(at(3))]), latestTask: task) == .changed)
+    if linked {
+        #expect(editor.conflict(current: original, latestTask: task.merging(["description": "Newer"])) == .description)
+    } else {
+        #expect(editor.conflict(current: original.merging(["note": "Newer"]), latestTask: nil) == .changed)
+    }
+    #expect(editor.changed && editor.draft == "Copy this draft")
+    #expect(editor.activity == original)
+}
+
+@Test func currentNoteReservesASequenceWithoutProjectingOrQueuingTheDraft() throws {
+    let observed = row(1, 2).merging(["note": "Original", "planned_block_id": 5])
+    var state = try journal([observed])
+    let command = try state.currentNoteCommand(activity: observed, text: "Changed", now: at(5))
+    #expect(!state.hasPending && state.timeline.current == observed)
+    #expect(command["current_note_only"] == true && command["target_id"] == 1 && command["note"] == "Changed")
+    #expect(command["effective"] == ["mode": "range", "at": observed["start_at"]])
+    #expect(command["target_start_at"] == observed["start_at"] && command["target_source"] == "baseline:1")
+    for key in ["name", "task_id", "task_type_id", "planned_block_id"] { #expect(command.object[key] == nil) }
+    var reply = snapshot([observed.merging(["note": "Changed"])], cursor: 1)
+    reply["acknowledgement"] = ["operation_id": command["operation_id"], "outcome": "applied"]
+    #expect(TrackingJournal.noteApplied(command, response: reply))
+    for outcome: JSON in ["superseded", "conflict"] {
+        reply["acknowledgement"]["outcome"] = outcome
+        #expect(!TrackingJournal.noteApplied(command, response: reply))
+    }
+    reply["acknowledgement"]["outcome"] = "applied"
+    reply["current"] = row(2, 3)
+    #expect(!TrackingJournal.noteApplied(command, response: reply))
+    // A lost reply must not make the sequence available for a later Stop.
+    var restarted = try JSONDecoder().decode(TrackingJournal.self, from: JSONEncoder().encode(state))
+    try restarted.accept(snapshot([observed]))
+    let clear = try restarted.currentNoteCommand(activity: observed, text: "  ", now: at(6))
+    #expect(clear["sequence"] == 2 && clear["clear_fields"] == ["note"])
+    #expect(!restarted.hasPending)
+    try restarted.append(.stop, now: at(7), target: observed)
+    #expect(restarted.first?["sequence"] == 3)
+}
+
+@Test func afterRefreshAnOldNoteCannotBeSentOrRetargeted() throws {
+    let observed = row(1, 2)
+    for rows in [[], [row(2, 3)], [row(1, 3)], [observed.merging(["task_id": 12])],
+                 [observed.merging(["name": "Renamed"])], [observed.merging(["note": "Corrected"])]] {
+        var state = try journal([observed])
+        try state.accept(snapshot(rows, cursor: 1))
+        #expect(throws: TrackingError.self) {
+            try state.currentNoteCommand(activity: observed, text: "Do not send", now: at(8))
+        }
+        #expect(state.timeline.records == rows && !state.hasPending)
+    }
+}
+
 @Test func onlyNewSupersededOperationsNotifyAfterRelaunch() throws {
     var session = try journal()
     let ours: JSON = ["device_id": .string(session.device), "outcome": "superseded"]

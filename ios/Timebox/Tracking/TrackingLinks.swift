@@ -33,6 +33,7 @@ enum TrackingLinks {
     static func descriptionPatch(activity: JSON, baseline: JSON, current: JSON?, latest: JSON,
                                  text: String) throws -> JSON {
         guard let current, current.id == activity.id, current["end_at"].isNull,
+              current["start_at"] == activity["start_at"],
               current["task_id"].int == baseline.id, activity["task_id"].int == baseline.id else {
             throw TrackingError("The Current Activity changed. Reopen it before editing the Task.")
         }
@@ -41,31 +42,26 @@ enum TrackingLinks {
               latest["description"].string == original else {
             throw TrackingError("The Task changed. Reopen it to review its latest Description.")
         }
-        return text == original ? [:] : ["description": .string(text)]
+        return text == original ? [:] : ["description": .string(text), "expected_description": .string(original),
+                                         "activity_id": activity["id"], "start_at": activity["start_at"]]
     }
 
     @MainActor
     static func saveDescription(_ text: String, activity: JSON, baseline: JSON,
                                 store: TrackingStore, planner: PlannerStore) async throws {
         guard store.ready, store.issue == nil else { throw TrackingError("Connect to save this Description.") }
-        if let current = planner.tasks.first(where: { $0.id == baseline.id }), current["recurring_template_id"].isNull {
-            let patch = try descriptionPatch(activity: activity, baseline: baseline, current: store.current,
-                                             latest: current, text: text)
-            // The journal also checks the original Description on the server.
-            try planner.edit(current, changes: patch)
-        } else {
-            // A dated occurrence or quota session may be outside the synced Task list.
-            try await planner.flush()
-            let path = "tasks/\(baseline.id)"
-            let latest = try await planner.request(.get, path)
-            let patch = try descriptionPatch(activity: activity, baseline: baseline, current: store.current,
-                                             latest: latest, text: text)
-            guard !patch.object.isEmpty else { return }
-            try await planner.request(.patch, path, body: patch, beforeSend: {
-                _ = try descriptionPatch(activity: activity, baseline: baseline, current: store.current,
-                                         latest: latest, text: text)
-            })
+        // A Task can be relinked or stopped independently of the planner queue.
+        // Check both records in one server transaction, including for occurrences.
+        func patch() throws -> JSON {
+            let latest = planner.tasks.first(where: { $0.id == baseline.id }) ?? baseline
+            return try descriptionPatch(activity: activity, baseline: baseline, current: store.current,
+                                        latest: latest, text: text)
         }
+        let body = try patch()
+        guard !body.object.isEmpty else { return }
+        let saved = try await planner.request(.patch, "tasks/\(baseline.id)/current-description", body: body,
+                                              beforeSend: { _ = try patch() })
+        guard saved.id == baseline.id, saved["description"].string == text else { throw PlannerFailure.inconsistent }
     }
 }
 

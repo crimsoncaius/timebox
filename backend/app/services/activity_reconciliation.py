@@ -85,6 +85,20 @@ def replay(baseline, operations, invalid_undos=None, *, on_valid_guard=None):
         if guard and on_valid_guard:
             on_valid_guard(operation, pieces, guard)
         for part in operation.intent["ranges"]:
+            if owner := operation.intent.get("current_note_owner"):
+                # A delayed Stop, Switch or correction can sort before this
+                # note. Only patch the text on the exact open piece it saw.
+                current = next((p for p in pieces if p["owner"] == owner and p["start"] == part["start"]
+                                and p["end"] is None and p["data"]), None)
+                if current is None:
+                    if invalid_undos is not None:
+                        invalid_undos.add(operation.operation_id)
+                    break
+                data = {**current["data"], "note": part["data"]["note"],
+                        "updated_at": part["data"]["updated_at"]}
+                updated = {**current, "data": data, "owner": operation.operation_id}
+                pieces = [updated if p is current else p for p in pieces]
+                continue
             pieces = paint(pieces, instant(part["start"]), instant(part["end"]) if part["end"] else INF,
                            part["data"], operation.operation_id)
     return pieces
@@ -292,7 +306,10 @@ def prepare(db, state, body, operations, timezone="UTC"):
     start = instant(start)
     if start > dt.datetime.now(dt.UTC) + dt.timedelta(seconds=5):
         raise ValueError("Activity instant is in the future; check the device clock")
-    known = replay(state.reconciliation["baseline"], [op for op in operations if op.cursor <= body.base_cursor or (op.device_id == body.device_id and op.sequence < body.sequence)])
+    known = replay(state.reconciliation["baseline"], [
+        op for op in operations if op.cursor <= body.base_cursor or
+        (not body.current_note_only and op.device_id == body.device_id and op.sequence < body.sequence)
+    ])
     if body.kind == "move_boundary":
         return boundary_intent(db, state, body, operations, known, start, timezone), start
     if body.kind == "undo_switch":
@@ -322,6 +339,9 @@ def prepare(db, state, body, operations, timezone="UTC"):
     target = next((p for p in known if p["data"] and identity(p) == body.target_id), None)
     if body.target_source is not None:
         target = next((p for p in known if p["data"] and p["data"]["source"] == body.target_source and instant(p["start"]) == body.target_start_at), None)
+    if body.current_note_only and (not target or target["end"] is not None or identity(target) != body.target_id or
+            instant(target["start"]) != start or target["data"].get("task_id") is not None):
+        raise ValueError("The Current Activity changed. Reopen its notes to edit.")
     historical = body.kind in {"add", "edit", "delete"}
     if historical:
         running_edit = body.kind == "edit" and target is not None and target["end"] is None and body.effective.end is None
@@ -419,11 +439,30 @@ def prepare(db, state, body, operations, timezone="UTC"):
                 data[field] = getattr(body, field)
             if historical and field in body.clear_fields:
                 data[field] = None
-    ranges = []
-    if body.kind == "edit":
-        ranges.append({"start": target["start"], "end": target["end"], "data": None})
-    ranges.append({"start": stamp(start), "end": None if end == INF else stamp(end), "data": data})
+    ranges = [{"start": stamp(start), "end": None if end == INF else stamp(end), "data": data}]
     intent = {"ranges": ranges}
+    # Older phones and the general editor send a complete selection even for
+    # a note-only edit. Compare the resolved change, keeping explicit timeline
+    # edits on the ordinary range path.
+    if (body.kind == "edit" and running_edit and start == instant(target["start"])
+            and ("note" in body.model_fields_set or "note" in body.clear_fields)
+            and all(data.get(k) == target["data"].get(k) for k in ("name", "task_type_id", "task_id", "planned_block_id"))):
+        # A delayed timeline correction can invalidate a subsequent Undo.
+        # Other changes (including a newer note) must always win over a
+        # stale draft, regardless of either device's clock.
+        latest = operations
+        if not body.current_note_only:
+            authored = (body.action_at, body.device_id, body.sequence, str(body.operation_id))
+            latest = [op for op in operations if not (
+                (op.intent or {}).get("undo_guard") and order(op) > authored and op.cursor > body.base_cursor
+            )]
+        if target not in replay(state.reconciliation["baseline"], latest):
+            raise ValueError("The Current Activity changed. Reopen its notes to edit.")
+        intent["current_note_owner"] = target["owner"]
+    elif body.current_note_only:
+        raise ValueError("Save only the Supporting Note of the observed Current Activity.")
+    elif body.kind == "edit":
+        ranges.insert(0, {"start": target["start"], "end": target["end"], "data": None})
     if data:
         choice = _explicit_type_choice(db, body, target, data)
         if choice:

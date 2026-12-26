@@ -12,6 +12,7 @@ from app.core.config import Settings
 from app.core.time import now_in_tz
 from app.db.session import get_db
 from app.schemas.battle_plan import (
+    CurrentTaskDescriptionPatch,
     ProjectCreate,
     ProjectPatch,
     ProjectRead,
@@ -116,6 +117,21 @@ def create_task(
         return service._to_read(row, settings, now_in_tz(settings.app_timezone))
     except ValueError as exc:
         raise domain_http_error(exc) from exc
+
+
+@router.patch("/tasks/{task_id}/current-description", response_model=TaskRead)
+def patch_current_description(
+    task_id: int,
+    body: CurrentTaskDescriptionPatch,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_reporting_settings),
+) -> TaskRead:
+    try:
+        row = service.patch_task(db, task_id, body, settings)
+        return service._to_read(row, settings, now_in_tz(settings.app_timezone))
+    except ValueError as exc:
+        db.rollback()
+        raise HTTPException(409, str(exc)) from exc
 
 
 @router.patch("/tasks/{task_id}", response_model=TaskRead)

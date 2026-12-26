@@ -6,11 +6,9 @@ import TimeboxCore
 struct TrackingNotesSheet: View {
     let store: TrackingStore
     let planner: PlannerStore
-    let activity: JSON
+    let editor: TrackingNotesDraft
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var textSize
-    @State private var task: JSON?
-    @State private var draft: String?
     @State private var saving = false
     @State private var discard = false
     @State private var problem: String?
@@ -18,17 +16,14 @@ struct TrackingNotesSheet: View {
     @State private var height = compactHeight
     @FocusState private var focused: Bool
 
-    init(store: TrackingStore, planner: PlannerStore, activity: JSON, baseline: JSON? = nil) {
-        self.store = store
-        self.planner = planner
-        self.activity = activity
-        _task = State(initialValue: baseline)
-    }
-
-    private var linked: Bool { activity["task_id"].int != nil }
+    private var activity: JSON { editor.activity }
+    private var linked: Bool { editor.linked }
+    private var task: JSON? { editor.task }
     private var field: String { linked ? "Task description" : "Supporting note" }
-    private var original: String { linked ? (task?["description"].string ?? "") : (activity["note"].string ?? "") }
-    private var changed: Bool { (draft ?? original) != original }
+    private var conflict: TrackingNotesDraft.Conflict? {
+        let latest = linked ? planner.tasks.first { $0.id == activity["task_id"].int } : nil
+        return editor.conflict(current: store.current, latestTask: latest)
+    }
     private var online: Bool { store.ready && store.issue == nil }
     private var readOnly: String? {
         guard let task else { return nil }
@@ -39,10 +34,11 @@ struct TrackingNotesSheet: View {
     }
 
     private var disabledReason: String? {
+        if let conflict { return conflict.rawValue }
         if linked && task == nil { return problem == nil ? "Loading…" : "Unavailable" }
         if readOnly != nil { return "Read-only" }
         if !online { return "Connect to save" }
-        if !changed { return "No changes" }
+        if !editor.changed { return "No changes" }
         return nil
     }
 
@@ -55,19 +51,21 @@ struct TrackingNotesSheet: View {
                     else { Button("Retry") { Task { await loadTask() } }.frame(minHeight: 44) }
                 } else if let readOnly {
                     Text(field).fontWeight(.medium)
-                    Text(original.isEmpty ? "No Task Description." : original).textSelection(.enabled)
+                    Text(editor.original.isEmpty ? "No Task Description." : editor.original).textSelection(.enabled)
                     Text("This linked Task is \(readOnly), so its Task Description is read-only.")
                         .font(.timeboxBody(12)).foregroundStyle(Color.muted)
                 } else {
                     input
-                    Text(linked ? "Replaces this task's whole description." : "Replaces the running block's whole note.")
-                        .font(.timeboxBody(12)).foregroundStyle(Color.outline)
-                    if !online {
-                        Text("Connect to save notes.").font(.timeboxBody(12)).foregroundStyle(Color.nowLine)
+                    if conflict == nil {
+                        Text(linked ? "Replaces this task's whole description." : "Replaces the running block's whole note.")
+                            .font(.timeboxBody(12)).foregroundStyle(Color.outline)
+                        if !online {
+                            Text("Connect to save notes.").font(.timeboxBody(12)).foregroundStyle(Color.nowLine)
+                        }
                     }
                 }
-                if let problem {
-                    Text(problem).font(.timeboxBody(12)).foregroundStyle(Color.nowLine)
+                if let message = conflict?.message ?? problem {
+                    Text(message).font(.timeboxBody(12)).foregroundStyle(Color.nowLine)
                 }
             }
             .font(.timeboxBody(13.5)).foregroundStyle(Color.ink)
@@ -78,7 +76,7 @@ struct TrackingNotesSheet: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             BlockEditorActions(actual: true, title: disabledReason ?? (linked ? "Save description" : "Save note"),
                                enabled: disabledReason == nil, busy: saving,
-                               cancel: { if changed { discard = true } else { dismiss() } },
+                               cancel: { if editor.changed { discard = true } else { dismiss() } },
                                save: { Task { await save() } },
                                saveID: linked ? "tracking.saveDescription" : "tracking.saveNote")
         }
@@ -88,7 +86,7 @@ struct TrackingNotesSheet: View {
         // programmatic resize can interrupt the keyboard transition.
         .presentationDetents(textSize > .xLarge ? [.large] : [Self.compactHeight, .large],
                              selection: textSize > .xLarge ? .constant(.large) : $height)
-        .interactiveDismissDisabled(saving || changed)
+        .interactiveDismissDisabled(saving || editor.changed)
         .disabled(saving)
         .confirmationDialog(linked ? "Discard Task Description changes?" : "Discard Supporting Note changes?",
                             isPresented: $discard, titleVisibility: .visible) {
@@ -102,12 +100,12 @@ struct TrackingNotesSheet: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 7) {
                 Circle().fill(Color.actual).frame(width: 7, height: 7).accessibilityHidden(true)
-                Text("CURRENT ACTIVITY").font(.timeboxBody(11.5, weight: .semibold))
+                Text(conflict == nil ? "CURRENT ACTIVITY" : "ACTIVITY NOTES").font(.timeboxBody(11.5, weight: .semibold))
                     .tracking(1.6).foregroundStyle(Color.actual)
             }
             Text(TrackingLabel.title(activity)).font(.heading(29)).tracking(-0.87)
                 .accessibilityAddTraits(.isHeader)
-            if let start = TrackingTime.parse(activity["start_at"]) {
+            if conflict == nil, let start = TrackingTime.parse(activity["start_at"]) {
                 TimelineView(.periodic(from: .now, by: 30)) { _ in
                     let minutes = max(0, Int(store.now.timeIntervalSince(start)) / 60)
                     let duration = minutes == 0 ? "0 mins" : TrackingLabel.elapsed(minutes * 60)
@@ -120,7 +118,7 @@ struct TrackingNotesSheet: View {
 
     private var input: some View {
         let placeholder = linked ? "Add context for this task" : "What are you working on?"
-        let binding = Binding(get: { draft ?? original }, set: { draft = $0; problem = nil })
+        let binding = Binding(get: { editor.draft ?? editor.original }, set: { editor.draft = $0; problem = nil })
         return VStack(alignment: .leading, spacing: 6) {
             Text(field).fontWeight(.medium).accessibilityHidden(true)
             TextEditor(text: binding)
@@ -145,12 +143,12 @@ struct TrackingNotesSheet: View {
 
     private func loadTask() async {
         problem = nil
-        do { task = try await TrackingLinks.task(for: activity, planner: planner) }
+        do { editor.task = try await TrackingLinks.task(for: activity, planner: planner) }
         catch { problem = DayIssue.explain(error) }
     }
 
     private func save() async {
-        guard !saving, disabledReason == nil, let draft else { return }
+        guard !saving, disabledReason == nil, let draft = editor.draft else { return }
         saving = true
         defer { saving = false }
         do {
@@ -159,22 +157,15 @@ struct TrackingNotesSheet: View {
                 try await TrackingLinks.saveDescription(draft, activity: activity, baseline: task,
                                                         store: store, planner: planner)
             } else {
-                guard let current = store.current, current.id == activity.id, current["task_id"].isNull,
-                      current["note"] == activity["note"], current["start_at"] == activity["start_at"],
-                      let start = TrackingTime.parse(current["start_at"]) else {
-                    throw TrackingError("The Current Activity changed. Reopen it to review its latest note.")
-                }
-                // The journal needs the existing identity for its local projection.
-                // An unchanged selection retains the original plan link on both clients.
-                var fields = current.fields(["task_type_id", "name"])
-                if draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    fields["clear_fields"] = ["note"]
-                } else {
-                    fields["note"] = .string(draft)
-                }
-                try store.submit(.edit, target: current, start: start, fields: fields)
+                try await store.saveCurrentNote(draft, activity: activity)
             }
             dismiss()
+        } catch let failure as HTTPFailure where [409, 422].contains(failure.status) {
+            editor.rejected = linked ? .description : .changed
+            await store.refresh()
+            if linked { await planner.refresh() }
+        } catch is URLError {
+            problem = "Couldn’t confirm the save. Your text is still here. Reconnect and check Day."
         } catch { problem = TrackingStore.message(error) }
     }
 }

@@ -1224,7 +1224,10 @@ fun TimeboxApp(
             }
         }
 
-        if (focused) FocusMode(onTaskChanged = { dayViewModel.refreshAfterTaskCompletion(); battlePlanViewModel.refreshAfterTaskCompletion() })
+        FocusMode(focused, activityRepository) {
+            dayViewModel.refreshAfterTaskCompletion()
+            battlePlanViewModel.refreshAfterTaskCompletion()
+        }
         if (appResumed && (focused || route == AppRoutes.DayPattern) && !menuOpen &&
             !dayState.sheetOpen && undoNotice == null && snackbarHostState.currentSnackbarData == null) {
             currentActivity.syncNoticeId?.let { id ->
