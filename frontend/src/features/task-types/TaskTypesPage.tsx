@@ -206,6 +206,14 @@ export function TaskTypesPage() {
     }
   }
 
+  const reconcileMerge = async (message: string) => {
+    setEditing(null)
+    setSaveState('error')
+    plannerSync?.retry()
+    const saved = await load()
+    setError(saved ? message : 'Could not check the merge. Reconnect and reload Task Types to see what was saved.')
+  }
+
   const deleteFailed = async (error: unknown) => {
     setResolveDelete(null)
     plannerSync?.retry()
@@ -388,6 +396,7 @@ export function TaskTypesPage() {
           error={renameError}
           onClose={() => setEditing(null)}
           onSave={name => void rename(editing.id, name)}
+          onInvalidated={message => void reconcileMerge(message)}
           onMerged={() => { setEditing(null); setSaveState('saved'); void load() }}
         />}
         {resolveDelete && <DeleteTaskTypeResolutionModal

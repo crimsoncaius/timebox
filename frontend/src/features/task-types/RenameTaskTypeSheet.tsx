@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import { api, ApiHttpError, type TaskType, type TaskTypeMergePreview } from '../../lib/api'
 
-export function RenameTaskTypeSheet({ type, types, mode = 'rename', workoutLinked, busy, error, onClose, onSave, onMerged }: {
+export function RenameTaskTypeSheet({ type, types, mode = 'rename', workoutLinked, busy, error, onClose, onSave, onMerged, onInvalidated }: {
   type: TaskType; types: TaskType[]; busy: boolean; error: string | null
   mode?: 'rename' | 'merge'
   workoutLinked?: boolean
+  onInvalidated?: (message: string) => void
   onClose: () => void; onSave: (name: string) => void; onMerged?: () => void
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
@@ -27,11 +28,22 @@ export function RenameTaskTypeSheet({ type, types, mode = 'rename', workoutLinke
     const next = await api.previewTaskTypeMerge(type.id, targetId)
     setPreview(next); setDetails(next.changes.length > 1)
   }
+  const invalidate = (error: unknown) => {
+    setPreview(null)
+    const message = error instanceof ApiHttpError && [404, 422].includes(error.status)
+      ? 'These Task Types can no longer be merged. Check the updated list.'
+      : 'The merge could not be confirmed. Check the saved Task Types before starting another merge.'
+    if (onInvalidated) onInvalidated(message)
+    else setMergeError(message)
+  }
   const review = async () => {
     if (!target || saving) return
     setPending(true); setMergeError(null)
     try { await fetchPreview(target.id) }
-    catch (e) { setMergeError(e instanceof Error ? e.message : 'Unable to load merge. Check your connection and retry.') }
+    catch (e) {
+      if (e instanceof ApiHttpError && [404, 422].includes(e.status)) invalidate(e)
+      else setMergeError(e instanceof Error ? e.message : 'Unable to load merge. Check your connection and retry.')
+    }
     finally { setPending(false) }
   }
   const confirm = async () => {
@@ -39,11 +51,11 @@ export function RenameTaskTypeSheet({ type, types, mode = 'rename', workoutLinke
     setPending(true); setMergeError(null)
     try { await api.mergeTaskType(preview); onMerged?.() }
     catch (e) {
-      setMergeError(e instanceof Error ? e.message : 'Merge failed. Check your connection and retry.')
       if (e instanceof ApiHttpError && e.status === 409) {
+        setMergeError(e.message)
         try { await fetchPreview(preview.target_id) }
-        catch { setPreview(null); setMergeError('The branches are no longer available. Close and reopen Task Types to refresh.') }
-      }
+        catch (refreshError) { invalidate(refreshError) }
+      } else invalidate(e)
     } finally { setPending(false) }
   }
   const button = 'rounded-xl px-4 py-3 text-sm disabled:opacity-50'
