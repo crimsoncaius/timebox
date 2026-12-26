@@ -52,6 +52,69 @@ struct ShortcutTests {
         #expect(layout.hidden == [.goals])
     }
 
+    @Test func droppingAPinIntoMoreKeepsTheDropPosition() throws {
+        let original = ShortcutLayout()
+        // Insertion targets around the first two More rows. Trends leaves More to fill the pin.
+        for (offset, index) in [(0, 0), (1, 0), (2, 1), (3, 2)] {
+            for pin in original.pinned {
+                var layout = original
+                let from = try #require(layout.rows.firstIndex(of: .destination(pin)))
+                let more = try #require(layout.rows.firstIndex(of: .destination(.trends)))
+                layout.drop(from: IndexSet(integer: from), to: more + offset)
+                #expect(layout.pinned == original.pinned.filter { $0 != pin } + [.trends])
+                #expect(layout.more.firstIndex(of: pin) == index)
+                #expect(layout.more.filter { $0 != pin } == Array(original.more.dropFirst()))
+            }
+        }
+        // Hidden does not lose a row, so its drop index is unchanged.
+        var hidden = original
+        hidden.move(.goals, to: .hidden)
+        hidden.move(.types, to: .hidden)
+        let from = try #require(hidden.rows.firstIndex(of: .destination(.day)))
+        let target = try #require(hidden.rows.firstIndex(of: .destination(.goals)))
+        hidden.drop(from: IndexSet(integer: from), to: target)
+        #expect(hidden.hidden == [.types, .day, .goals])
+    }
+
+    private func onlyPinsVisible(workoutsAt index: Int) -> ShortcutLayout {
+        var layout = ShortcutLayout().workoutsEnabled(true)
+        layout.move(.workouts, to: .pinned, at: index)
+        for destination in layout.more.reversed() { layout.move(destination, to: .hidden) }
+        return layout
+    }
+
+    @Test func savingWhileWorkoutsIsOffReturnsItsSubstituteToHidden() throws {
+        for index in 0..<3 {
+            let saved = onlyPinsVisible(workoutsAt: index)
+            let substitute = try #require(saved.hidden.first)
+            let disabled = saved.workoutsEnabled(false)
+            #expect(disabled.pinned.last == substitute)
+            #expect(disabled.preservingWorkoutShortcut(from: saved) == saved)
+
+            var edited = disabled
+            edited.move(.habits, to: .more)
+            let restored = edited.preservingWorkoutShortcut(from: saved)
+            #expect(restored.pinned == saved.pinned)
+            #expect(restored.more == [.habits])
+            #expect(restored.hidden == saved.hidden.filter { $0 != .habits })
+        }
+    }
+
+    @Test func movingTheWorkoutSubstituteKeepsTheChosenPlacement() throws {
+        let saved = onlyPinsVisible(workoutsAt: 0)
+        let substitute = try #require(saved.hidden.first)
+        var pinned = saved.workoutsEnabled(false)
+        pinned.move(substitute, to: .pinned)
+        #expect(pinned.preservingWorkoutShortcut(from: saved).pinned == [.workouts, substitute, saved.pinned[1]])
+        var shown = saved.workoutsEnabled(false)
+        shown.move(.habits, to: .more)
+        shown.move(substitute, to: .more)
+        #expect(shown.preservingWorkoutShortcut(from: saved).more.contains(substitute))
+        // Restoring defaults deliberately shows every destination.
+        #expect(saved.hidden.first == .calendar)
+        #expect(ShortcutLayout().preservingWorkoutShortcut(from: saved).hidden.isEmpty)
+    }
+
     @Test func fourthPinDisplacesTheLastShortcutAndPreservesOrder() throws {
         var draft = ShortcutLayout()
         draft.move(.habits, to: .pinned)

@@ -84,6 +84,49 @@ class NavigationLayoutTest {
         assertEquals(listOf("e", "a"), drag.at(280f).layout.more)
     }
 
+    @Test fun droppingAPinOnTheFirstMoreRowKeepsItFirst() {
+        val layout = NavigationLayout(listOf("a", "b", "c"), listOf("d", "e", "f"), emptyList())
+        val heights = layout.sections.flatten().associateWith { 50 } + (0..2).associate { "header$it" to 40 }
+        val drag = ShortcutDrag(layout, "c", heights, 56)
+        val start = drag.start.top.getValue("c")
+        for ((target, more) in listOf("d" to listOf("c", "e", "f"), "e" to listOf("e", "c", "f"))) {
+            val dropped = drag.at((drag.start.top.getValue(target) - start).toFloat()).layout
+            assertEquals(listOf("a", "b", "d"), dropped.pinned)
+            assertEquals(more, dropped.more)
+        }
+    }
+
+    private fun onlyPinsVisible(index: Int): NavigationLayout {
+        val layout = NavigationLayout.decode(null, workoutsEnabled = true).move(AppRoutes.Workouts, 0, index)
+        return layout.more.reversed().fold(layout) { result, route -> result.move(route, 2) }
+    }
+
+    @Test fun savingWhileWorkoutsIsOffReturnsItsSubstituteToHidden() {
+        for (index in 0..2) {
+            val saved = onlyPinsVisible(index)
+            val disabled = NavigationLayout.decode(saved.encode())
+            assertEquals(saved.hidden.first(), disabled.pinned.last())
+            assertEquals(saved, disabled.retainDisabledWorkout(saved.encode()))
+            val restored = disabled.move(AppRoutes.Habits, 1).retainDisabledWorkout(saved.encode())
+            assertEquals(saved.pinned, restored.pinned)
+            assertEquals(listOf(AppRoutes.Habits), restored.more)
+            assertEquals(saved.hidden - AppRoutes.Habits, restored.hidden)
+        }
+    }
+
+    @Test fun movingTheWorkoutSubstituteKeepsTheChosenPlacement() {
+        val saved = onlyPinsVisible(0)
+        val disabled = NavigationLayout.decode(saved.encode())
+        val substitute = saved.hidden.first()
+        assertEquals(listOf(AppRoutes.Workouts, substitute, saved.pinned[1]),
+            disabled.move(substitute, 0).retainDisabledWorkout(saved.encode()).pinned)
+        val shown = disabled.move(AppRoutes.Habits, 1).move(substitute, 1)
+        assertTrue(substitute in shown.retainDisabledWorkout(saved.encode()).more)
+        // Restoring defaults deliberately shows every destination.
+        assertEquals(NavigationLayout.decode(null).pinned.last(), substitute)
+        assertTrue(NavigationLayout.decode(null).retainDisabledWorkout(saved.encode()).hidden.isEmpty())
+    }
+
     @Test fun movingAPinPromotesFirstMoreAndKeepsTheDropPosition() {
         val layout = NavigationLayout.decode(null)
         val route = layout.pinned.first()

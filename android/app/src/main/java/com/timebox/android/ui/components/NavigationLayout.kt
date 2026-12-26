@@ -21,7 +21,13 @@ internal data class NavigationLayout(val pinned: List<String>, val more: List<St
         if (AppRoutes.Workouts !in saved.orEmpty()) return this
         val previous = decode(saved, workoutsEnabled = true)
         val section = previous.sections.indexOfFirst { AppRoutes.Workouts in it }
-        return move(AppRoutes.Workouts, section, previous.sections[section].indexOf(AppRoutes.Workouts))
+        val restored = move(AppRoutes.Workouts, section, previous.sections[section].indexOf(AppRoutes.Workouts))
+        // With More empty, a hidden destination stands in for the disabled Workouts pin.
+        // Hide it again unless the user moved it or restored defaults.
+        val substitute = decode(saved).pinned.last()
+        return if (section == 0 && substitute in previous.hidden && pinned.last() == substitute && this != decode(null)) {
+            restored.move(substitute, 2)
+        } else restored
     }
 
     // Section boundaries in the existing ordered, device-local shortcut preference.

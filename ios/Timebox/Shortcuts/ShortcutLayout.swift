@@ -78,6 +78,8 @@ struct ShortcutLayout: Codable, Equatable {
             case .empty: break
             }
         }
+        // Moving a pin promotes the first More row, so later rows shift up.
+        if section == .more, pinned.contains(item) { index = max(0, index - 1) }
         move(item, to: section, at: index)
     }
 
@@ -141,6 +143,12 @@ struct ShortcutLayout: Codable, Equatable {
                 updated.move(.workouts, to: group, at: index)
                 break
             }
+        }
+        // With More empty, a hidden destination stands in for the disabled Workouts pin.
+        // Hide it again unless the user moved it or restored defaults.
+        if previous.pinned.contains(.workouts), let substitute = previous.workoutsEnabled(false).pinned.last,
+           previous.hidden.contains(substitute), pinned.last == substitute, self != Self() {
+            updated.move(substitute, to: .hidden)
         }
         return updated
     }
