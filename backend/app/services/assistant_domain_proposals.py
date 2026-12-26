@@ -265,7 +265,7 @@ def propose_habit_ticks(db, args: ProposeHabitTicksArgs, anchor, now):
     return review, {"today": today.isoformat(), "habits": guards}
 
 
-def apply_habit_ticks(db, row, now):
+def apply_habit_ticks(db, row, now, *, mutations: list[habits.HabitMutation] | None = None):
     settings = reporting(db)
     today = today_for(settings, now)
     if row.guards["today"] != today.isoformat():
@@ -281,15 +281,16 @@ def apply_habit_ticks(db, row, now):
         if not cell.tickable or any(current[key] != value for key, value in guard.items()):
             raise Stale(f"{change['label']} changed on {change['date_label']}.")
         tick = change["action"] == "tick"
-        if item_id is not None:
-            habits.set_item_checked(db, template_id, item_id, day, tick, settings, today=today)
-            continue
         # Pending proposals saved before counted ticks represent one write per Habit day.
         for _ in range(change.get("count", 1)):
-            if tick:
-                habits.tick(db, template_id, day, settings, today=today, now=now)
+            if item_id is not None:
+                saved = habits.set_item_checked(db, template_id, item_id, day, tick, settings, today=today)
+            elif tick:
+                saved = habits.tick(db, template_id, day, settings, today=today, now=now)
             else:
-                habits.untick(db, template_id, day, settings, today=today, match_daily_tracker=True)
+                saved = habits.untick(db, template_id, day, settings, today=today, match_daily_tracker=True)
+            if mutations is not None and saved is not None:
+                mutations.append(saved)
         if "count" in change["after"]:
             _, _, updated = habit_cell(db, settings, today, template_id, item_id, day)
             if updated.count != change["after"]["count"]:
