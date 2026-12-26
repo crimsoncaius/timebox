@@ -125,6 +125,23 @@ describe('TaskSubmissionStore', () => {
     expect(store.records().find(r => r.submissionId === 'original')!.result!.undo_result!.status).toBe('applied')
   })
 
+  it('explains a refused Undo on the original result and releases the submission', async () => {
+    storage.setItem(`timebox.assistant.task-submissions.v1:/api`, JSON.stringify([{ operationId: ids.operation, proposalId: ids.proposal, conversationId: ids.conversation,
+      submissionId: 'original', kind: 'confirm', submittedAt: '', affectsTracking: true, resolved: true, result: taskResult() }]))
+    store = new TaskSubmissionStore(storage, { delays: [0], onReceipt })
+    serve({
+      'task-operations/status': () => json({ operations: [taskResult()] }),
+      [`task-operations/${ids.operation}/undo`]: body => json({ operation_id: ids.undo, proposal_id: ids.proposal, status: 'pending', receipt: null, status_events: [],
+        submission: { submission_id: body.submission_id, operation_id: ids.undo, state: 'rejected', reason: 'undo_conflict' } }, 409),
+    })
+    await store.undo(ids.operation)
+    const original = store.records().find(r => r.submissionId === 'original')!
+    expect(original.result!.receipt).toEqual(taskResult().receipt)
+    expect(original.result!.undo_result).toEqual({ operation_id: ids.undo, status: 'conflict', receipt: null })
+    expect(store.records().every(r => r.resolved)).toBe(true)
+    expect(onReceipt).not.toHaveBeenCalled()
+  })
+
   it('refuses Undo when the saved state changed', async () => {
     serve({ 'task-operations/status': () => json({ operations: [taskResult({ undo_result: { operation_id: ids.undo, status: 'conflict', receipt: null } })] }) })
     await expect(store.undo(ids.operation)).rejects.toThrow('Undo is unavailable because the saved state changed.')

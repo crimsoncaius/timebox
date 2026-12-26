@@ -81,13 +81,12 @@ export class TaskSubmissionStore {
       (record.kind === 'confirm' && terminalStatuses.has(result.status))
     if (!terminal) { this.save(record.submissionId, { result }); return false }
     this.resolve(record.submissionId, result)
-    if (result.receipt) {
-      this.onReceipt()
-      if (record.kind === 'undo') {
-        // The original receipt stays historical; its Undo is now saved.
-        for (const original of this.read().filter(r => r.operationId === record.originalOperationId && r.result))
-          this.save(original.submissionId, { result: { ...original.result!, undo_result: { operation_id: record.operationId, status: 'applied', receipt: result.receipt } } })
-      }
+    if (result.receipt) this.onReceipt()
+    if (record.kind === 'undo' && (result.receipt || result.submission?.reason === 'undo_conflict')) {
+      // The original receipt stays historical. Show whether its Undo was saved or refused.
+      const undo_result = { operation_id: record.operationId, status: result.receipt ? 'applied' as const : 'conflict' as const, receipt: result.receipt }
+      for (const original of this.read().filter(r => r.operationId === record.originalOperationId && r.result))
+        this.save(original.submissionId, { result: { ...original.result!, undo_result } })
     }
     return true
   }

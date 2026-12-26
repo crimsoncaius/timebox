@@ -85,6 +85,9 @@ struct ProposalReviewView: View {
                 if let limits = result["receipt"]["undo"]["limitations"].string { Text(limits).font(.footnote) }
                 Button("Undo changes") { act("undo") }
             } else if result["undo_result"]["status"] == "applied" { Text("Undone") }
+            else if result["undo_result"]["status"] == "conflict" {
+                Text("Undo unavailable because the saved state changed.").font(.footnote)
+            }
             if !device { Button("Check saved result") { act("check") }.font(.footnote) }
         }
         .disabled(!enabled || decisions.pending || decisions.busy)
