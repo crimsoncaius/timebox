@@ -115,11 +115,11 @@ def replay(baseline, operations, invalid_undos=None, *, visible=None, on_valid_g
                 invalid_undos.add(operation.operation_id)
             continue
         for part in operation.intent["ranges"]:
-            if owner := operation.intent.get("current_note_owner"):
-                # A delayed Stop, Switch or correction can sort before this
-                # note. Only patch the text on the exact open piece it saw.
+            if owner := operation.intent.get("current_note_owner") or operation.intent.get("ended_note_owner"):
+                # A delayed change can sort before this note. Even with the
+                # same owner and start, a Switch can have shortened the Block.
                 current = next((p for p in pieces if p["owner"] == owner and p["start"] == part["start"]
-                                and p["end"] is None and p["data"]), None)
+                                and p["end"] == part["end"] and p["data"]), None)
                 if current is None:
                     if invalid_undos is not None:
                         invalid_undos.add(operation.operation_id)
@@ -594,7 +594,7 @@ def prepare(db, state, body, operations, timezone="UTC"):
     data = None
     if body.kind not in {"stop", "delete"}:
         data = dict(target["data"]) if target and body.kind == "edit" else {}
-        type_id = resolve_task_type_id(db, body.task_type_id or data.get("task_type_id"))
+        type_id = resolve_task_type_id(db, body.task_type_id if body.task_type_id is not None else data.get("task_type_id"))
         from app.services.task_type_inference import agent
         if historical and agent(db) and not body.planned_block_id:
             if "task_type_id" in body.model_fields_set and body.task_type_id is None:
@@ -621,8 +621,6 @@ def prepare(db, state, body, operations, timezone="UTC"):
         else:
             type_id = type_id or actuals._get_or_create_unspecified_task_type(db).id
             task_id = body.task_id if "task_id" in body.model_fields_set else data.get("task_id")
-            actuals.validate_item(db, type_id, task_id, retrospective_end=end if historical else None,
-                                   allow_completed=body.kind == "edit" and task_id == data.get("task_id"))
             if data and (type_id != data.get("task_type_id") or task_id != data.get("task_id")):
                 data["planned_block_id"] = None
             data["task_id"] = task_id
@@ -637,8 +635,6 @@ def prepare(db, state, body, operations, timezone="UTC"):
                     data["planned_block_id"] = plan.id
                 else:
                     raise ValueError("Explicit relinking is not enabled by this correction command")
-        if task_id is not None:
-            actuals.protect_task_occurrence(db, task_id)
         source = data.get("source", str(body.operation_id))
         # Corrections carry the original provenance through moves and splits.
         # Disjoint concurrent moves cannot both claim the same fragment ID.
@@ -654,24 +650,34 @@ def prepare(db, state, body, operations, timezone="UTC"):
     intent = {"ranges": ranges}
     if body.stop_if_unchanged:
         intent["stop_owner"] = current["owner"]
-    # Older phones and the general editor send a complete selection even for
-    # a note-only edit. Compare the resolved change, keeping explicit timeline
-    # edits on the ordinary range path.
-    if (body.kind == "edit" and running_edit and start == instant(target["start"])
-            and ("note" in body.model_fields_set or "note" in body.clear_fields)
-            and all(data.get(k) == target["data"].get(k) for k in ("name", "task_type_id", "task_id", "planned_block_id"))):
+    # Day sends the full selection even for a Supporting Note. Compare the
+    # resolved type and cleared fields before deciding whether time is changing.
+    note_only = (body.kind == "edit" and start == instant(target["start"])
+                 and (running_edit or end == instant(target["end"]))
+                 and ("note" in body.model_fields_set or "note" in body.clear_fields)
+                 and all(data.get(k) == target["data"].get(k)
+                         for k in ("name", "task_type_id", "task_id", "planned_block_id")))
+    # An ended Block owns its note even after the linked Task leaves the active list.
+    if body.kind == "edit" and (running_edit or not note_only or body.task_type_path is not None):
+        actuals.validate_item(db, type_id, task_id, retrospective_end=None if running_edit else end,
+                              allow_completed=not running_edit and task_id == target["data"].get("task_id"))
+    if data and data.get("task_id") is not None:
+        actuals.protect_task_occurrence(db, data["task_id"])
+    if note_only:
         # A delayed timeline correction can invalidate a subsequent Undo.
         # Other changes (including a newer note) must always win over a
         # stale draft, regardless of either device's clock.
         latest = operations
-        if not body.current_note_only:
+        if running_edit and not body.current_note_only:
             authored = (body.action_at, body.device_id, body.sequence, str(body.operation_id))
             latest = [op for op in operations if not (
                 (op.intent or {}).get("undo_guard") and order(op) > authored and op.cursor > body.base_cursor
             )]
         if target not in replay(state.reconciliation["baseline"], latest):
+            if not running_edit:
+                raise ValueError("The Actual Block changed. Reopen it to edit the note.")
             raise ValueError("The Current Activity changed. Reopen its notes to edit.")
-        intent["current_note_owner"] = target["owner"]
+        intent["current_note_owner" if running_edit else "ended_note_owner"] = target["owner"]
     elif body.current_note_only:
         raise ValueError("Save only the Supporting Note of the observed Current Activity.")
     elif body.kind == "edit":
