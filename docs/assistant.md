@@ -295,16 +295,21 @@ specify the capabilities supported by its sending client.
 a title from the first message, a preview from the latest message, and timestamps.
 `GET /assistant/conversations/{id}` returns the transcript, including for closed
 conversations. `POST /assistant/conversations/{id}/resume` reopens the same
-conversation and returns its transcript. New conversation closes the old one,
-stops its active reply and cancels its pending Task proposals. While a live
-worker is stopping, resume returns 409. Once the worker stops or its lease or
-stop grace period expires, resume keeps the saved partial answer and allows
-a new message. It never restarts the reply or restores cancelled proposals.
+conversation and returns its transcript. **New conversation** and
+`DELETE /assistant/conversations/{id}` close the conversation and stop its
+active reply. While a live worker is stopping, resume returns 409. Once the
+worker stops or its lease or stop grace period expires, resume keeps the saved
+partial answer and allows a new message. It never restarts the reply.
+
+Closing a conversation cancels pending Task and Planning proposals and
+dismisses pending server reviews for Habits, Time Goals, settings and workouts.
+These results survive reopening, so a delayed confirmation cannot save the
+old change. Applied receipts remain available. Selecting an already-open
+conversation keeps its eligible reviews available for confirmation.
 
 Historical Tracking Proposals are read-only. History shows the saved Review later
-execution outcome when available. Android and Web restore Task, Planning, and
-Habit, Goal or Setting proposal reviews and their server results. Eligible
-server-applied proposals can still be confirmed in an open conversation. Saved
+execution outcome when available. Android, iOS and Web restore Task, Planning,
+and Habit, Goal or Setting proposal reviews and their server results. Saved
 device-setting proposals are informational because the server has no device
 execution receipt.
 

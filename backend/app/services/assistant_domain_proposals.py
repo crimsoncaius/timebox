@@ -21,7 +21,7 @@ from app.core.config import get_settings
 from app.core.time import as_utc, utc_now
 from app.db.activity_admission import admission
 from app.db.session import get_engine
-from app.models.assistant import AssistantAttempt
+from app.models.assistant import AssistantAttempt, AssistantConversation
 from app.models.assistant_domain import AssistantDomainProposal
 from app.models.task_type import TaskType
 from app.models.time_goal import TimeGoal
@@ -145,14 +145,38 @@ def today_for(settings, now) -> dt.date:
     return as_utc(now).astimezone(ZoneInfo(settings.app_timezone)).date()
 
 
-def public(row: AssistantDomainProposal) -> dict:
+def _status(row, closed_at):
+    # Conversations closed by older workers can still have pending rows.
+    if closed_at is not None and row.applier == "server" and row.status == "pending":
+        return "dismissed"
+    return row.status
+
+
+def public(row: AssistantDomainProposal, *, closed_at=None) -> dict:
     return {"schema_version": SCHEMA_VERSION, "proposal_id": row.id, "conversation_id": row.conversation_id,
-            "run_id": row.run_id, "kind": row.kind, "applier": row.applier, "status": row.status,
+            "run_id": row.run_id, "kind": row.kind, "applier": row.applier, "status": _status(row, closed_at),
             **row.review, "proposed_at": as_utc(row.created_at).isoformat(),
             "expires_at": as_utc(row.expires_at).isoformat(), "receipt": row.receipt}
 
 
+def close_pending(db, conversation_id, closed_at):
+    # As with a spoken cancellation, dismissal ends review. Device settings
+    # have no server-side decision to cancel (ADR 0028).
+    db.execute(update(AssistantDomainProposal).where(
+        AssistantDomainProposal.conversation_id == conversation_id,
+        AssistantDomainProposal.applier == "server",
+        AssistantDomainProposal.status == "pending",
+    ).values(status="dismissed", decided_at=closed_at))
+
+
 def _save(db, conversation_id, run_id, kind, applier, review, guards, now):
+    # Proposal preparation and close can run under shared admission on different workers.
+    source = db.scalar(select(AssistantAttempt.id).join(AssistantConversation).where(
+        AssistantAttempt.conversation_id == conversation_id, AssistantAttempt.run_id == run_id,
+        AssistantAttempt.status == "running", AssistantConversation.closed_at.is_(None),
+    ).with_for_update(of=AssistantConversation))
+    if source is None:
+        raise ValueError("An active response in an open conversation is required.")
     row = AssistantDomainProposal(id=str(uuid4()), conversation_id=conversation_id, run_id=run_id, kind=kind,
                                   applier=applier, status="pending", review=review, guards=guards,
                                   created_at=now, expires_at=now + dt.timedelta(seconds=DOMAIN_PROPOSAL_SECONDS))
@@ -598,12 +622,18 @@ def validate_event(data, conversation_id, run_id):
         return public(row)
 
 
+def _load(db, proposal_id):
+    review = db.execute(select(AssistantDomainProposal, AssistantConversation.closed_at)
+                        .join(AssistantConversation).where(AssistantDomainProposal.id == proposal_id)).one_or_none()
+    if review is None:
+        raise Refused("missing", "Proposal not found.", 404)
+    return review
+
+
 def get(proposal_id):
     with assistant_session(get_engine()) as db:
-        row = db.get(AssistantDomainProposal, proposal_id)
-        if row is None:
-            raise Refused("missing", "Proposal not found.", 404)
-        return public(row)
+        row, closed_at = _load(db, proposal_id)
+        return public(row, closed_at=closed_at)
 
 
 def _decide(db, proposal_id, status, receipt=None, now=None):
@@ -627,17 +657,15 @@ def confirm(proposal_id, *, now=None):
     now = now or utc_now()
     with (admission(get_engine(), exclusive=True, timeout=TASK_ADMISSION_SECONDS) as connection,
           assistant_session(connection, autoflush=False) as outer):
-        row = outer.get(AssistantDomainProposal, proposal_id)
-        if row is None:
-            raise Refused("missing", "Proposal not found.", 404)
-        attempt = outer.scalar(select(AssistantAttempt.status).where(AssistantAttempt.run_id == row.run_id))
-        snapshot = public(row)
-        if row.status == "applied":
-            return snapshot
-        if row.status in TERMINAL:
-            raise Refused(row.status, "This proposal is no longer pending. Ask the Assistant again.")
+        row, closed_at = _load(outer, proposal_id)
+        status = _status(row, closed_at)
+        if status == "applied":
+            return public(row)
+        if status in TERMINAL:
+            raise Refused(status, "This proposal is no longer pending. Ask the Assistant again.")
         if row.applier != "server":
             raise Refused("pending", "Apply this change on the device that received it.")
+        attempt = outer.scalar(select(AssistantAttempt.status).where(AssistantAttempt.run_id == row.run_id))
         if attempt != "completed":
             raise Refused("pending", "The response that proposed this did not finish. Ask the Assistant again.")
         if as_utc(row.expires_at) <= now:
@@ -648,7 +676,7 @@ def confirm(proposal_id, *, now=None):
                 AssistantDomainProposal.id == proposal_id, AssistantDomainProposal.status == "pending")
                 .values(status="applying")).rowcount
             if claimed != 1:
-                return snapshot
+                return public(row)
             with Session(bind=outer.connection(), join_transaction_mode="create_savepoint", autoflush=False,
                          expire_on_commit=False) as db:
                 fresh = db.get(AssistantDomainProposal, proposal_id)
