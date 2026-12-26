@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import datetime as dt
 
-from sqlalchemy import delete, or_, select
+from sqlalchemy import and_, delete, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
@@ -367,7 +367,11 @@ def _propagate_template_fields(db: Session, template: RecurringTemplate, today: 
     rows = list(db.execute(
         select(Task)
         .where(
-            or_(Task.id.in_(eligible_roots), Task.parent_id.in_(eligible_roots)),
+            or_(
+                Task.id.in_(eligible_roots),
+                # A Subtask added to one Task Occurrence belongs to it, not to the series.
+                and_(Task.parent_id.in_(eligible_roots), Task.recurrence_kind.is_not(None)),
+            ),
             Task.status != TaskStatus.completed,
             Task.deleted_at.is_(None),
         )

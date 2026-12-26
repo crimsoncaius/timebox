@@ -1394,6 +1394,51 @@ def test_quota_series_edit_still_propagates_fields_to_unoverridden_sessions(clie
     assert sessions[inherited["id"]]["urgency"] == "high"
 
 
+@pytest.mark.parametrize("completed", [False, True])
+@pytest.mark.parametrize("change", [
+    {"importance": "high"},
+    {"title": "Pack bag", "description": "Check the weather", "urgency": "high"},
+    {"title": "Pack kit", "description": "", "importance": None},
+])
+def test_series_edit_leaves_manual_subtasks_untouched(client, completed, change):
+    today = client.get("/health").json()["today"]
+    template = client.post("/recurring-templates", json=_daily_body(
+        today, title="Pack kit", checklist_titles=["Pack shoes"],
+    )).json()
+    root = _task_for_planning_date(client, dt.date.fromisoformat(today), template["id"])
+    item = root["subtasks"][0]["id"]
+    assert client.patch(f"/tasks/{item}", json={"title": "Pack blue shoes"}).status_code == 200
+    manual = [
+        client.post("/tasks", json={"title": title, "parent_id": root["id"]}).json()["id"]
+        for title in ("Get gloves", "Find water bottle")
+    ]
+    assert client.post(f"/subtasks/{manual[0]}/check").status_code == 200
+    if completed:
+        response = client.post(f"/tasks/{root['id']}/complete", json={})
+        assert response.status_code == 200, response.text
+
+    def snapshot():
+        with Session(get_engine()) as db:
+            return [
+                (task.id, task.version, task.title, task.checked, task.description, task.task_type_id,
+                 task.urgency, task.importance)
+                for task in (db.get(Task, key) for key in manual)
+            ]
+
+    before = snapshot()
+    assert [(row[2], row[3]) for row in before] == [("Get gloves", True), ("Find water bottle", False)]
+    changed = client.patch(f"/recurring-templates/{template['id']}", json=change)
+
+    assert changed.status_code == 200, changed.text
+    assert snapshot() == before
+    saved = client.get(f"/tasks/{root['id']}").json()
+    assert [child["title"] for child in saved["subtasks"]] == ["Pack blue shoes", "Get gloves", "Find water bottle"]
+    assert saved["status"] == ("completed" if completed else "open")
+    if not completed:
+        for field, value in change.items():
+            assert saved[field] == value
+
+
 def test_template_edit_honors_task_field_override(client):
     today = client.get("/health").json()["today"]
     template = client.post("/recurring-templates", json=_daily_body(today, checklist_titles=[])).json()
