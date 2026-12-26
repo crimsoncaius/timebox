@@ -173,7 +173,7 @@ def task_details(task):
         "urgency": task["urgency"],
         "importance": task["importance"],
         "completed_at": task["completed_at"],
-        "ready_to_plan": not task["is_blocked"] and (
+        "ready_to_plan": task["deleted_at"] is None and task["archived_at"] is None and not task["is_blocked"] and (
             task["status"] == "in_progress"
             or (task["status"] == "open" and bool(task.get("recurrence_kind")) and task["ready_to_plan"])
         ),

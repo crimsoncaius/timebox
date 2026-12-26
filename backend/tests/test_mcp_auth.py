@@ -369,6 +369,23 @@ def test_shared_host_exchanges_tokens_and_routes_tools_under_rls(monkeypatch):
             assert "Read-only" in call(reader, "create_project", name="Not allowed").text
 
             today = call(writer, "get_habits").json()["result"]["structuredContent"]["today"]
+            active = call(writer, "create_task", title="Call pool", fields={
+                "status": "in_progress", "task_type_id": None,
+            }).json()["result"]["structuredContent"]
+            assert active["ready_to_plan"]
+            task_id = active["id"]
+            trashed = call(writer, "trash_task", task_id=task_id).json()["result"]["structuredContent"]
+            detail = call(writer, "get_task", task_id=task_id).json()["result"]["structuredContent"]
+            trash = call(writer, "list_tasks", state="trash").json()["result"]["structuredContent"]["tasks"]
+            for snapshot in (trashed, detail, next(t for t in trash if t["id"] == task_id)):
+                assert snapshot["deleted_at"] and not snapshot["ready_to_plan"]
+            booking = dict(day=today, task_id=task_id, start_minute=300, end_minute=340)
+            assert call(writer, "create_planned_block", **booking).json()["result"]["isError"]
+            assert not call(writer, "restore_task", task_id=task_id).json()["result"]["isError"]
+            restored = call(writer, "get_task", task_id=task_id).json()["result"]["structuredContent"]
+            assert restored["ready_to_plan"] and restored["status"] == "in_progress"
+            assert not call(writer, "create_planned_block", **booking).json()["result"]["isError"]
+
             series = call(
                 writer, "create_recurring_series", title="Practice",
                 rule={"mode": "scheduled", "frequency": "daily", "start_date": today},
