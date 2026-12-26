@@ -61,6 +61,13 @@ from app.services.recurrence.windows import iter_windows
 from app.services.reporting import reporting_settings
 
 
+def _series_title(value: str | None) -> str:
+    title = (value or "").strip()
+    if not title:
+        raise ValueError("Template title is required")
+    return title
+
+
 def _validate_checklist(
     mode: RecurrenceMode, titles: list[str] | None, tracked_ids: list[int] | None = None,
 ) -> None:
@@ -75,9 +82,7 @@ def create_template(
     _validate_checklist(body.mode, body.checklist_titles)
     settings = reporting_settings(db, settings)
     _validate_refs(db, body.task_type_id)
-    title = body.title.strip()
-    if not title:
-        raise ValueError("Template title is required")
+    title = _series_title(body.title)
     today = _date_in_tz(now, settings.app_timezone) if now is not None else today_in_tz(settings.app_timezone)
     past, _ = _windows_for_preview(body, today)
     if past and not body.confirm_backfill:
@@ -207,6 +212,7 @@ def patch_template(
     row = _load_template(db, template_id)
     _validate_checklist(row.mode, body.checklist_titles, body.habit_checklist_item_ids)
     fields = body.model_fields_set - {"confirm_backfill"}
+    title = _series_title(body.title) if "title" in fields else row.title
     if fields & {"title", "task_type_id"}:
         row.inference_token = None
     _validate_refs(
@@ -257,10 +263,7 @@ def patch_template(
         _cleanup_future(db, row, today, suppress=False)
         db.flush()
     for field in fields - {"weekdays", "checklist_titles", "preplanning_schedule", "habit_checklist_item_ids"}:
-        value = getattr(body, field)
-        if field == "title" and value is not None:
-            value = value.strip()
-        setattr(row, field, value)
+        setattr(row, field, title if field == "title" else getattr(body, field))
     if "weekdays" in fields:
         row.weekdays_json = json.dumps(sorted(set(body.weekdays or [])))
     if "checklist_titles" in fields:

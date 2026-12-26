@@ -89,6 +89,21 @@ def _daily_body(today: str, **changes):
     return body
 
 
+@pytest.mark.parametrize("title", ["    ", "\t", None])
+def test_blank_series_rename_preserves_title_and_occurrence(client, title):
+    today = dt.date.fromisoformat(client.get("/health").json()["today"])
+    series = client.post("/recurring-templates", json=_daily_body(today.isoformat())).json()
+    task = _task_for_planning_date(client, today, series["id"])
+    path = f"/recurring-templates/{series['id']}"
+    response = client.patch(path, json={"title": title, "importance": "high"})
+    assert response.status_code == 422
+    saved = client.get(path).json()
+    assert saved["title"] == series["title"]
+    assert saved["importance"] is None
+    assert client.get(f"/tasks/{task['id']}").json()["title"] == series["title"]
+    assert client.patch(path, json={"title": "  Take walk  "}).json()["title"] == "Take walk"
+
+
 def test_queue_preplanning_admits_today_not_future_and_honors_manual_removal(client):
     today = dt.date.fromisoformat(client.get("/health").json()["today"])
     created = client.post("/recurring-templates", json=_daily_body(
