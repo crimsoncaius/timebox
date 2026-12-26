@@ -203,8 +203,10 @@ def _patch_preview(db, row, fields, today, wire, digest):
     if row.mode.value == "quota" and updated["keep_unfinished_overdue"]:
         raise ValueError("Quota shortfalls cannot carry into the next period")
     rule = RecurrencePreviewRequest(mode=row.mode, **{name: updated[name] for name in CADENCE_FIELDS})
-    cadence_changed = any(before[name] != updated[name] for name in CADENCE_FIELDS)
-    generation_start = max(rule.start_date, today) if cadence_changed else row.generation_start_date
+    cadence_changes = {name for name in CADENCE_FIELDS if before[name] != updated[name]}
+    generation_start = row.generation_start_date
+    if cadence_changes - {"cycle_limit", "end_date"}:
+        generation_start = max(rule.start_date, today)
     scheduling_changed = any(before[name] != updated[name] for name in (
         *CADENCE_FIELDS, "preplanning_mode", "preplanning_schedule", "keep_unfinished_overdue"))
     if scheduling_changed and row.status == RecurrenceStatus.active:
@@ -217,12 +219,12 @@ def _patch_preview(db, row, fields, today, wire, digest):
     changed = set(requested) | {name for name in before if before[name] != updated[name]}
     old_values = {name: before[name] for name in sorted(changed)}
     new_values = {name: updated[name] for name in sorted(changed)}
-    if cadence_changed:
+    if cadence_changes:
         old_values["generation_start_date"] = wire(row.generation_start_date)
         new_values["generation_start_date"] = wire(generation_start)
     effect, links, rebuild_guards, affected_ids = {}, [], [], []
     cleanup_guard = None
-    if cadence_changed:
+    if cadence_changes:
         effect, cleanup_guard, affected_ids = _cleanup_preview(db, row, today, wire, digest)
     if "checklist_titles" in requested:
         _, _, removed = _checklist_assignment(row, requested["checklist_titles"])

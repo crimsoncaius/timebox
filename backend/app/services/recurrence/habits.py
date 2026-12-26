@@ -13,7 +13,7 @@ from collections import Counter
 from dataclasses import dataclass
 
 from pydantic import BaseModel
-from sqlalchemy import exists, or_, select
+from sqlalchemy import exists, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings
@@ -106,6 +106,15 @@ class _Habit:
                 select(RecurrenceOccurrence).where(RecurrenceOccurrence.template_id == template.id)
             )
         }
+        # A cadence edit changes future generation, not the dates already issued.
+        # Clip a previous quota at the cutover so it cannot own a new rule's cell.
+        cutover = template.generation_start_date
+        history = [
+            Window(key, row.cycle_start, min(row.cycle_end, cutover - dt.timedelta(days=1)))
+            for key, row in ledger.items()
+            if row.cycle_start < cutover and row.cycle_start <= through
+        ]
+        windows = sorted(history, key=lambda w: w.start) + windows
         tasks = {
             row.id: row
             for row in db.scalars(select(Task).where(Task.recurring_template_id == template.id))
@@ -146,7 +155,7 @@ class _Habit:
     def outside_lifecycle(self, day: dt.date) -> bool:
         template = self.template
         return (
-            day < _habit_start(template)
+            (day < _habit_start(template) and self.window_for(day) is None)
             or (template.end_date is not None and day > template.end_date)
             or (self.paused_on is not None and day >= self.paused_on)
             or (self.ended_on is not None and day > self.ended_on)
@@ -194,17 +203,13 @@ class _Habit:
         parent = self.tasks.get(task.parent_id) if task.parent_id else None
         return (task.session_index or 0) > ((parent.expected_sessions if parent else None) or 0)
 
-    def sessions_to_remove(self, tracker: Task, day: dt.date, match_daily_tracker: bool) -> list[Task]:
-        daily = self.template.frequency == RecurrenceFrequency.daily
-        if daily and match_daily_tracker:
-            completed = self.completed_sessions(tracker)
-        else:
+    def sessions_to_remove(self, tracker: Task, day: dt.date) -> list[Task]:
+        completed = self.completed_sessions(tracker)
+        if self.template.frequency != RecurrenceFrequency.daily:
             completed = [
-                task for children in self.sessions.values() for task in children
-                if _done(task) and task.completed_at is not None and _date_in_tz(task.completed_at, self.tz) == day
+                task for task in completed
+                if task.completed_at is not None and _date_in_tz(task.completed_at, self.tz) == day
             ]
-            if not completed and daily:
-                completed = self.completed_sessions(tracker)
         return sorted(completed, key=lambda task: (self.is_extra(task), task.session_index or 0, task.id), reverse=True)
 
     def review_targets(self, day: dt.date, item_id: int | None, tick: bool, count: int,
@@ -224,7 +229,7 @@ class _Habit:
         # Several dates can use one tracker. Each date appears only once, so
         # earlier changes affect which sessions can be added, never which of
         # this day's completions can be removed. New extras have no prior work.
-        sessions = self.open_sessions(root, availability) if tick else self.sessions_to_remove(root, day, match_daily_tracker=True)
+        sessions = self.open_sessions(root, availability) if tick else self.sessions_to_remove(root, day)
         targets = sessions[:count]
         if availability is not None:
             for task in targets:
@@ -293,7 +298,7 @@ def _quota_row(habit: _Habit, days: list[dt.date]) -> tuple[list[HabitDayRead], 
     frequency = habit.template.frequency
     cells: list[HabitDayRead] = []
     per_day = Counter(
-        _date_in_tz(task.completed_at, habit.tz)
+        (task.parent_id, _date_in_tz(task.completed_at, habit.tz))
         for children in habit.sessions.values()
         for task in children
         if _done(task) and task.completed_at is not None
@@ -322,7 +327,7 @@ def _quota_row(habit: _Habit, days: list[dt.date]) -> tuple[list[HabitDayRead], 
                 state = "missed"
             cells.append(HabitDayRead(date=day, state=state, count=count, target=target, tickable=recordable))
             continue
-        count = per_day[day]
+        count = per_day[tracker.id, day] if tracker else 0
         state = "count" if count else "open" if day == today else "empty"
         cells.append(HabitDayRead(date=day, state=state, count=count, tickable=recordable))
 
@@ -331,6 +336,10 @@ def _quota_row(habit: _Habit, days: list[dt.date]) -> tuple[list[HabitDayRead], 
 
     week_end = days[-1]
     anchor = min(week_end, today) if days[0] <= today else days[0]
+    if frequency == RecurrenceFrequency.monthly:
+        # A split week can extend into a month after the final active period.
+        anchor = next((cell.date for cell in reversed(cells)
+                       if cell.date <= anchor and cell.state != "excused"), anchor)
     window = habit.window_for(anchor)
     tracker = habit.root_task(window) if window else None
     target = habit.target(tracker)
@@ -459,6 +468,14 @@ def read_week(
     ).all()
     current = _monday(today)
     earliest = min([_monday(_habit_start(t)) for t in templates] + [current])
+    first_saved = db.scalar(
+        select(func.min(RecurrenceOccurrence.cycle_start)).where(
+            RecurrenceOccurrence.template_id.in_([t.id for t in templates]),
+            RecurrenceOccurrence.task_id.is_not(None),
+        )
+    )
+    if first_saved:
+        earliest = min(earliest, _monday(first_saved))
     week_start = min(max(_monday(week or today), earliest), current)
     habits = []
     for template in templates:
@@ -590,7 +607,6 @@ def untick(
     settings: Settings,
     *,
     today: dt.date | None = None,
-    match_daily_tracker: bool = False,
 ) -> HabitMutation | None:
     """Remove the Habit's record on ``day``: reopen the occurrence, or one session."""
 
@@ -603,7 +619,7 @@ def untick(
         if _done(root):
             target = root
     else:
-        completed = habit.sessions_to_remove(root, day, match_daily_tracker)
+        completed = habit.sessions_to_remove(root, day)
         if completed:
             target = completed[0]
             extra = habit.is_extra(target)

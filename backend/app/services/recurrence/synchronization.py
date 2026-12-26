@@ -248,7 +248,19 @@ def _materialize(
     if existing is not None:
         if preplanning_eligible and existing.task_id is not None:
             task = db.get(Task, existing.task_id)
-            if task is not None:
+            if task is not None and not existing.suppressed:
+                # A reporting-zone change can make an expired occurrence current again.
+                existing.skipped = False
+                if (task.recurrence_kind == "quota_parent" and existing.cycle_start == window.start
+                        and existing.cycle_end < window.end):
+                    # A protected tracker can share its key with a longer replacement
+                    # period. Keep its linked plans, session identities and custom dates.
+                    existing.cycle_end = window.end
+                    children = db.scalars(select(Task).where(Task.parent_id == task.id))
+                    for member in (task, *children):
+                        member.quota_period_end = window.end
+                        if not {"deadline_date", "deadline_at"}.intersection(_json_list(member.recurrence_overrides_json)):
+                            member.deadline_date = window.end
                 _materialize_preplanning(db, template, existing, task, window)
         return
     try:

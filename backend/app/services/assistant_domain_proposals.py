@@ -395,7 +395,7 @@ def apply_habit_ticks(db, row, now, *, mutations: list[habits.HabitMutation] | N
             elif tick:
                 saved = habits.tick(db, template_id, day, settings, today=today, now=now)
             else:
-                saved = habits.untick(db, template_id, day, settings, today=today, match_daily_tracker=True)
+                saved = habits.untick(db, template_id, day, settings, today=today)
             if mutations is not None and saved is not None:
                 mutations.append(saved)
         if "count" in change["after"]:

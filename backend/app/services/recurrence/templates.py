@@ -253,13 +253,11 @@ def patch_template(
         return getattr(row, field) != getattr(body, field)
 
     cadence_fields = SCHEDULE_FIELDS - {"checklist_titles"}
-    cadence_changed = any(
-        schedule_value_changed(field) for field in fields & cadence_fields
-    )
+    cadence_changes = {field for field in fields & cadence_fields if schedule_value_changed(field)}
     checklist_changed = "checklist_titles" in fields and schedule_value_changed(
         "checklist_titles"
     )
-    if cadence_changed:
+    if cadence_changes:
         _cleanup_future(db, row, today, suppress=False)
         db.flush()
     for field in fields - {"weekdays", "checklist_titles", "preplanning_schedule", "habit_checklist_item_ids"}:
@@ -309,7 +307,7 @@ def patch_template(
     )
     if fields & {"preplanning_schedule", "preplanning_mode"}:
         _replace_preplanning_schedule(db, row, next_preplanning_schedule)
-    if cadence_changed:
+    if cadence_changes - {"cycle_limit", "end_date"}:
         # New cadence starts now. Protected old-cadence occurrences coexist as
         # exceptions; they must never push the new generation window forward.
         row.generation_start_date = max(row.start_date, today)
