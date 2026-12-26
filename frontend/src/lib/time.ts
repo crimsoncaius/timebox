@@ -4,6 +4,12 @@ export const SLOT_MINUTES = 30
 export const TIMELINE_SLOT_HEIGHT_PX = 46
 export const MINUTES_PER_DAY = 24 * 60
 
+/** Keep API precision when comparing instants. Date.parse alone truncates after milliseconds. */
+export function instantMicroseconds(value: string) {
+  const fraction = (value.match(/\.(\d+)/)?.[1] ?? '').padEnd(6, '0')
+  return BigInt(Date.parse(value)) * 1000n + BigInt(fraction.slice(3, 6))
+}
+
 /** Convert an IANA-zone wall-clock minute to an authoritative UTC instant. */
 export function zonedLocalDateTimeToIso(local: string, timezone: string, occurrence?: 'earlier' | 'later'): string {
   const candidates = zonedLocalDateTimeCandidates(local, timezone)

@@ -1,13 +1,16 @@
 import { useId, useLayoutEffect, useRef, useState } from 'react'
-import type { TimeBlock } from '../lib/api'
+import { dateAtMinute, instantAtMinute, intervalOnDay, type BlockDay } from '../lib/blockInterval'
 import { formatBlockDuration } from '../lib/duration'
 import { errorMessage } from '../lib/errors'
-import { zonedLocalDateTimeToIso } from '../lib/time'
-import { formatBlockMinute, sameBlockTime, sameMinutes, type BlockMinutes, type BlockTimeRange } from './BlockTimeFieldsRange'
+import { formatMinuteLabel24 } from '../lib/time'
+import {
+  blockTimeEdit, formatBlockMinute, matchesInterval, sameBlockTime, sameMinutes,
+  type BlockTimePatch, type BlockTimeRange,
+} from './BlockTimeFieldsRange'
 import { TransientFeedback } from './TransientFeedback'
 
-type TimeDraft = { base: BlockTimeRange; start: string; end: string }
-type TimeUndo = { before: BlockMinutes; after: BlockMinutes }
+type TimeDraft = { base: BlockTimeRange; day?: BlockDay; start: string; end: string }
+type TimeUndo = { before: BlockTimePatch; after: BlockTimePatch }
 
 function parseBlockMinute(text: string): number | null {
   const match = /^(\d{1,2}):(\d{2})$/.exec(text.trim())
@@ -18,25 +21,23 @@ function parseBlockMinute(text: string): number | null {
   return hour < 24 && minute < 60 ? hour * 60 + minute : null
 }
 
-function canRestoreMinutes(range: BlockTimeRange, day: { date: string; timezone: string } | undefined) {
+function canRestoreMinutes(range: BlockTimeRange, day: BlockDay | undefined) {
   if (!range.start_at && !range.end_at) return true
   if (!range.start_at || !range.end_at || !day || range.end_minute <= range.start_minute) return false
-  const instant = (minute: number) => {
-    const local = new Date(Date.parse(`${day.date}T00:00:00Z`) + minute * 60_000).toISOString().slice(0, 16)
-    return Date.parse(zonedLocalDateTimeToIso(local, day.timezone, 'earlier'))
-  }
   try {
-    return Date.parse(range.start_at) === instant(range.start_minute)
-      && Date.parse(range.end_at) === instant(range.end_minute)
+    return matchesInterval({
+      start_at: instantAtMinute(day, range.start_minute),
+      end_at: instantAtMinute(day, range.end_minute),
+    }, range)
   } catch {
     return false
   }
 }
 
 export function BlockTimeFields({ block, day, onSave, onDirtyChange }: {
-  block: BlockTimeRange & Pick<TimeBlock, 'duration_minutes'>
-  day?: { date: string; timezone: string }
-  onSave: (patch: BlockMinutes, expected: BlockTimeRange, undo: boolean) => Promise<void>
+  block: BlockTimeRange
+  day?: BlockDay
+  onSave: (patch: BlockTimePatch, expected: BlockTimeRange, undo: boolean) => Promise<void>
   onDirtyChange?: (dirty: boolean) => void
 }) {
   const messageId = useId()
@@ -45,24 +46,33 @@ export function BlockTimeFields({ block, day, onSave, onDirtyChange }: {
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const pending = useRef(false)
-  const start = draft?.start ?? formatBlockMinute(block.start_minute)
-  const end = draft?.end ?? formatBlockMinute(block.end_minute)
+  const base = draft?.base ?? block
+  const sourceDay = draft?.day ?? day
+  const whole = sourceDay && intervalOnDay(sourceDay, base)
+  const savedStart = whole?.clipped ? formatMinuteLabel24(whole.start) : formatBlockMinute(base.start_minute)
+  const savedEnd = whole?.clipped ? formatMinuteLabel24(whole.end) : formatBlockMinute(base.end_minute)
+  const start = draft?.start ?? savedStart
+  const end = draft?.end ?? savedEnd
   const startMinute = parseBlockMinute(start)
   const endMinute = parseBlockMinute(end)
-  const range = startMinute != null && endMinute != null && startMinute < endMinute
-    ? { start_minute: startMinute, end_minute: endMinute }
-    : null
-  const changed = draft != null && (!range || !sameMinutes(range, draft.base))
-  const stale = changed && !sameBlockTime(draft.base, block)
-  const canUndo = undo && !changed && sameMinutes(undo.after, block) && canRestoreMinutes(block, day)
+  const changed = draft != null && (startMinute !== parseBlockMinute(savedStart) || endMinute !== parseBlockMinute(savedEnd))
+  const stale = changed && (!sameBlockTime(base, block) || sourceDay?.date !== day?.date || sourceDay?.timezone !== day?.timezone)
+  const edit = changed && !stale ? blockTimeEdit(base, whole, startMinute, endMinute) : null
+  const range = edit?.range
+  const confirm = edit?.confirm
+  const dates = edit?.dates ?? (whole?.clipped ? {
+    start: dateAtMinute(whole.day.date, whole.start), end: dateAtMinute(whole.day.date, whole.end),
+  } : null)
+  const duration = edit?.duration ?? block.duration_minutes ?? block.end_minute - block.start_minute
+  const canUndo = undo && !changed && ('start_at' in undo.after
+    ? matchesInterval(undo.after, block) : sameMinutes(undo.after, block) && canRestoreMinutes(block, day))
   const message = saving ? null : stale
     ? 'The saved times changed. Use the latest times before editing again.'
-    : changed && !range ? 'Enter times as HH:mm, with the end after the start.' : error
-  const duration = block.duration_minutes ?? block.end_minute - block.start_minute
+    : edit?.error ?? error
 
   useLayoutEffect(() => { onDirtyChange?.(changed || saving) }, [changed, saving, onDirtyChange])
 
-  const save = async (next: BlockMinutes, expected: BlockTimeRange, reversing: boolean) => {
+  const save = async (next: BlockTimePatch, expected: BlockTimeRange, reversing: boolean) => {
     if (pending.current) return
     pending.current = true
     setSaving(true)
@@ -70,9 +80,9 @@ export function BlockTimeFields({ block, day, onSave, onDirtyChange }: {
     try {
       await onSave(next, expected, reversing)
       setDraft(null)
-      setUndo(!reversing && canRestoreMinutes(expected, day)
-        ? { before: { start_minute: expected.start_minute, end_minute: expected.end_minute }, after: next }
-        : null)
+      const before = whole?.clipped ? whole.interval : canRestoreMinutes(expected, day)
+        ? { start_minute: expected.start_minute, end_minute: expected.end_minute } : null
+      setUndo(!reversing && before ? { before, after: next } : null)
     } catch (cause) {
       setError(errorMessage(cause, reversing ? 'Could not undo the time change' : 'Could not save times'))
     } finally {
@@ -84,12 +94,12 @@ export function BlockTimeFields({ block, day, onSave, onDirtyChange }: {
   const commit = () => {
     if (pending.current || !draft || stale) return
     if (!changed) setDraft(null)
-    else if (range) void save(range, draft.base, false)
+    else if (range && !confirm) void save(range, draft.base, false)
   }
 
   const update = (edge: 'start' | 'end', value: string) => {
     if (pending.current) return
-    setDraft({ base: draft?.base ?? block, start, end, [edge]: value })
+    setDraft({ base, day: sourceDay, start, end, [edge]: value })
     setError(null)
     setUndo(null)
   }
@@ -103,22 +113,26 @@ export function BlockTimeFields({ block, day, onSave, onDirtyChange }: {
     }
   }}>
     <div className="flex items-end gap-2">
-      {(['start', 'end'] as const).map(edge => <label key={edge} className="min-w-0 flex-1 text-xs font-medium text-on-surface-variant dark:text-dark-on-surface-variant">
-        {edge === 'start' ? 'Start' : 'End'}
+      {(['start', 'end'] as const).map(edge => <div key={edge} className="min-w-0 flex-1 text-xs font-medium text-on-surface-variant dark:text-dark-on-surface-variant">
+        <label htmlFor={`${messageId}-${edge}`}>{edge === 'start' ? 'Start' : 'End'}</label>
+        {dates && <span id={`${messageId}-${edge}-date`} className="block tabular-nums">{dates[edge]}</span>}
         <input
+          id={`${messageId}-${edge}`}
           className="mt-1 min-h-10 w-full rounded-lg border border-outline-variant/60 bg-surface px-2 text-sm tabular-nums text-on-surface dark:border-dark-outline-variant dark:bg-dark-surface dark:text-dark-on-surface"
           value={edge === 'start' ? start : end}
           readOnly={saving}
           aria-invalid={!saving && changed && (!range || stale) || undefined}
-          aria-describedby={message ? messageId : undefined}
+          aria-describedby={[dates && `${messageId}-${edge}-date`, message && messageId].filter(Boolean).join(' ') || undefined}
           onChange={event => update(edge, event.target.value)}
         />
-      </label>)}
+      </div>)}
       <span className="grid min-h-10 shrink-0 place-items-center text-sm font-semibold tabular-nums">{formatBlockDuration(duration)}</span>
     </div>
     {message && <p id={messageId} role="alert" className="text-xs text-error dark:text-error-container">{message}</p>}
-    {!saving && changed && (stale || !!error || !range) && <div className="flex flex-wrap gap-3 text-xs">
-      {error && !stale && range && <button type="button" className="min-h-8 underline" disabled={saving} onClick={commit}>Retry times</button>}
+    {!saving && changed && (stale || !!error || !range || confirm) && <div className="flex flex-wrap gap-3 text-xs">
+      {confirm && range && <button type="button" className="min-h-8 underline"
+        onClick={() => void save(range, base, false)}>Move {confirm} to {sourceDay?.date} and save</button>}
+      {error && !stale && range && !confirm && <button type="button" className="min-h-8 underline" disabled={saving} onClick={commit}>Retry times</button>}
       <button type="button" className="min-h-8 underline" disabled={saving} onClick={() => {
         setDraft(null)
         setError(null)

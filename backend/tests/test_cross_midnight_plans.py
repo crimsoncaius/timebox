@@ -32,8 +32,13 @@ def shown(client, date, block_id):
 
 
 def planned_rows():
+    # SQLite returns naive UTC. PostgreSQL returns aware values in the session timezone.
+    def instant(value):
+        return value.replace(tzinfo=dt.UTC) if value is not None and value.tzinfo is None else value
+
     with Session(get_engine()) as db:
-        return [(row.id, row.start_at, row.end_at) for row in db.scalars(select(TimeBlock).where(TimeBlock.lane == BlockLane.planned))]
+        rows = db.scalars(select(TimeBlock).where(TimeBlock.lane == BlockLane.planned))
+        return [(row.id, instant(row.start_at), instant(row.end_at)) for row in rows]
 
 
 def test_grid_plan_extends_past_midnight_as_one_exact_record(client):
@@ -67,12 +72,25 @@ def test_exact_plan_moves_back_across_midnight(client):
                          json={"start_at": "2026-11-13T23:45:00Z", "end_at": "2026-11-14T00:30:00Z"})
     assert moved.status_code == 200, moved.text
 
-    assert planned_rows() == [(block, at("2026-11-13T23:45:00"), at("2026-11-14T00:30:00"))]
+    assert planned_rows() == [(block, at("2026-11-13T23:45:00Z"), at("2026-11-14T00:30:00Z"))]
     _, on_friday = shown(client, FRI, block)
     _, on_saturday = shown(client, SAT, block)
     assert (on_friday["start_minute"], on_friday["end_minute"], on_friday["minutes_in_day"]) == (1425, 1440, 15)
     assert (on_saturday["start_minute"], on_saturday["end_minute"], on_saturday["minutes_in_day"]) == (0, 30, 30)
     assert moved.json()["planned_minutes"] == 30
+
+
+def test_second_day_move_keeps_both_exact_endpoints_on_one_record(client):
+    block = plan(client, FRI, 1350, 1410)
+    original = {"start_at": "2026-11-13T22:30:12.123456Z", "end_at": "2026-11-14T00:45:12.123456Z"}
+    assert client.patch(f"/days/{FRI}/blocks/{block}", json=original).status_code == 200
+    moved = {"start_at": "2026-11-13T23:30:12.123456Z", "end_at": "2026-11-14T01:45:12.123456Z"}
+    assert client.patch(f"/days/{SAT}/blocks/{block}", json=moved).status_code == 200
+    assert planned_rows() == [(block, at(moved["start_at"]), at(moved["end_at"]))]
+    for date in (FRI, SAT):
+        _, view = shown(client, date, block)
+        assert view["duration_minutes"] == 135
+        assert all(at(view[key]) == at(value) for key, value in moved.items())
 
 
 def test_overlap_with_a_plan_on_the_next_date_changes_nothing(client):
@@ -117,7 +135,7 @@ def test_spring_forward_interval_is_stored_as_given(client):
                             json={"start_at": "2026-03-28T23:00:00+00:00", "end_at": "2026-03-29T02:30:00+01:00"})
     assert response.status_code == 200, response.text
 
-    assert planned_rows() == [(block, at("2026-03-28T23:00:00"), at("2026-03-29T01:30:00"))]
+    assert planned_rows() == [(block, at("2026-03-28T23:00:00Z"), at("2026-03-29T01:30:00Z"))]
     _, on_saturday = shown(client, saturday, block)
     _, on_sunday = shown(client, sunday, block)
     assert on_saturday["duration_minutes"] == 150

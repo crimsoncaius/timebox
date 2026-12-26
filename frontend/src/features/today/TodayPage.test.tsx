@@ -616,7 +616,39 @@ describe('TodayPage inspector rail', () => {
     fireEvent.pointerDown(handle, { button: 0, pointerId: 1, clientY: EIGHT_AM_PX + 100 })
     fireEvent.pointerMove(window, { pointerId: 1, clientY: EIGHT_AM_PX + Number(y) })
     fireEvent.pointerUp(window, { pointerId: 1, clientY: EIGHT_AM_PX + Number(y) })
-    await waitFor(() => expect(activityFake.correct).toHaveBeenCalledWith('edit', 41, { start_at: expectedStart, end_at: expectedEnd }))
+    await waitFor(() => expect(activityFake.correct).toHaveBeenCalledWith('edit', 41,
+      { start_at: expectedStart, end_at: expectedEnd }, { guard: expect.any(Function) }))
+  })
+
+  it('moves the whole Actual through the journal and keeps the new times for a subsequent note', async () => {
+    const record = { id: 41, task_type_id: 1, task_type: taskTypes[0], task_id: null, task: null, name: 'Writing',
+      note: null, planned_block_id: null, start_at: '2026-05-31T22:00:12.345678Z', end_at: '2026-06-01T01:00:12.345678Z' }
+    const snapshot = { records: [record], reporting_timezone: 'UTC', server_at: dayPayload.meta.server_now_iso }
+    activityFake.snapshot = snapshot
+    HTMLElement.prototype.setPointerCapture = vi.fn()
+    HTMLElement.prototype.releasePointerCapture = vi.fn()
+    render(<MemoryRouter initialEntries={['/day/2026-06-01']}><Routes><Route path="/day/:date" element={<TodayPage />} /></Routes></MemoryRouter>)
+    const body = await screen.findByRole('button', { name: 'Edit actual block' })
+    const down = { button: 0, pointerId: 1, clientY: 46 }
+    fireEvent.pointerDown(body, down)
+    fireEvent.pointerMove(window, { ...down, clientY: 92 })
+    fireEvent.pointerUp(window, { ...down, clientY: 92 })
+    const moved = { start_at: '2026-05-31T22:30:12.345678Z', end_at: '2026-06-01T01:30:12.345678Z' }
+    await waitFor(() => expect(activityFake.correct).toHaveBeenCalledExactlyOnceWith('edit', record.id, moved,
+      { guard: expect.any(Function) }))
+    const { guard } = (activityFake.correct.mock.calls[0] as unknown[])[3] as { guard: (value: typeof snapshot) => boolean }
+    const next = { ...snapshot, records: [{ ...record, ...moved }] }
+    expect(guard(snapshot)).toBe(true)
+    expect(guard(next)).toBe(false)
+    act(() => { activityFake.snapshot = next; activityFake.emit() })
+    const editor = within(screen.getByRole('form', { name: 'Edit Actual Block' }))
+    expect(editor.getByLabelText('Start date')).toHaveValue('2026-05-31')
+    expect(editor.getByLabelText('Start time')).toHaveValue('22:30')
+    expect(editor.getByLabelText('End time')).toHaveValue('01:30')
+    fireEvent.change(editor.getByLabelText('Note'), { target: { value: 'Keep the whole recording' } })
+    fireEvent.click(editor.getByRole('button', { name: 'Save changes' }))
+    await waitFor(() => expect(activityFake.correct).toHaveBeenLastCalledWith('edit', record.id,
+      expect.objectContaining({ ...moved, note: 'Keep the whole recording' })))
   })
 
   it.each(['2026-06-01', '2026-06-02'])('retains no-space feedback for occupied Actual time when today is %s', async (today) => {

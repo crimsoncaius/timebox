@@ -574,7 +574,11 @@ export function TodayPage() {
                 ?? zonedLocalDateTimeToIso(localDateTimeAtMinute(date, patch.end_minute), day.meta.timezone)
           }
           const repo = getActivityRepository()
-          if (!await repo.correct('edit', blockId, actualPatch)) throw new Error(repo.state.error ?? 'Could not save correction')
+          const saved = projection.actual_block
+          if (!await repo.correct('edit', blockId, actualPatch, {
+            guard: snapshot => snapshot.reporting_timezone === day.meta.timezone && snapshot.records.some(row =>
+              row.id === blockId && row.start_at === saved.start_at && row.end_at === saved.end_at),
+          })) throw new Error(repo.state.error ?? 'Could not save correction')
           return
         }
         const send = () => api.patchBlock(date, blockId, patch)
@@ -1080,6 +1084,7 @@ export function TodayPage() {
             aria-modal={!inspectorIsRail || undefined}
             aria-labelledby={inspectorIsRail || (draft?.lane ?? selectedBlock?.lane) === 'actual' ? undefined : 'block-panel-title'}
             data-inspector={inspectorIsRail ? 'rail' : 'sheet'}
+            hidden={!inspectorIsRail && blockDragActive}
             data-testid="day-inspector-rail"
             className={`${inspectorIsRail
               ? 'sticky top-[calc(var(--app-header-height,52px)+var(--day-toolbar-height,46px))] z-30 w-80 shrink-0 flex-col border-l border-outline-variant/30 dark:border-dark-surface-container'

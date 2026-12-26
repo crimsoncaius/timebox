@@ -21,6 +21,12 @@ Preconditions: an open task in Tasks and an empty Planned slot on the server's `
 - **Drag:** use `Drag <task title> to Planned timeline` and the same lane geometry. Capture `[data-testid="planned-placement-preview"]` before releasing. The existing [placement tests](../../../../frontend/e2e/planned-placement.spec.ts) show how to use live bounding boxes for both paths.
 - **Proof:** read `GET /api/days/<today>` and find the `time_blocks` row with `lane: planned` and the task ID. Check `start_minute` and `end_minute` against the intended slot. Reload and check the matching `[data-block]` still shows the title and time.
 
+## Overnight blocks on web
+
+- With an isolated UTC fixture, open the second date of a Planned Block spanning 22:30 to 00:45. Check both dates in Block details. Enter 02:00 and 02:45. Both fields should show the open date. Save, read both dates, then Undo and verify the original instants.
+- Drag the restored card down an hour. The preview should show 23:30 on the first date through 01:45 on the second. Reload and compare `start_at`, `end_at` and `duration_minutes` on both dates. The projected portions are 30 and 105 minutes.
+- With Activity Tracking enabled, move an ended 22:00 to 01:00 recording down 30 minutes from the second date. Check the same three-hour interval in both `actual_blocks[].actual_block` responses. Repeat from the first date with an earlier move. A conflict on the other date must leave the recording unchanged.
+
 ## Gotchas
 
 - Read `today` from `/api/health`; the host and application can disagree around midnight.
