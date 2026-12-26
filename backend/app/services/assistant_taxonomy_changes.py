@@ -137,10 +137,10 @@ def prepare_type_deletion(db, command, row, rows, *, apply):
     resolution = command["block_resolution"]
     if usage.usage_count and resolution is None:
         raise ValueError("Ask whether to delete referencing Blocks or move them to an existing Task Type")
-    if resolution:
+    if resolution and task_type_service.cleanup_affects_actuals(db, row.id):
         activity = db.get(ActivityState, 1)
         if get_settings().activity_tracking_dev or (activity is not None and activity.enabled):
-            raise ValueError("Block deletion and migration through Task Type deletion are unavailable while the activity journal is enabled")
+            raise ValueError("This change would affect recorded time. Review the Actual Blocks in Day first.")
     destination = saved_type(rows, command["destination_id"]) if resolution == "move" else None
     if destination and destination.id == row.id:
         raise ValueError("Choose another Task Type for these Blocks")

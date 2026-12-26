@@ -258,6 +258,18 @@ def review_deletion(db: Session, task_type_id: int) -> DeletionReview:
     return DeletionReview(row, goals, sum(b.lane == BlockLane.planned for b in blocks), preview)
 
 
+def cleanup_affects_actuals(db: Session, task_type_id: int) -> bool:
+    # Moving or removing a plan also detaches Actuals linked to it, even
+    # when the recorded work has since been assigned a different type.
+    plans = select(TimeBlock.id).where(
+        TimeBlock.task_type_id == task_type_id, TimeBlock.lane == BlockLane.planned
+    )
+    return db.scalar(select(TimeBlock.id).where(
+        TimeBlock.lane == BlockLane.actual,
+        or_(TimeBlock.task_type_id == task_type_id, TimeBlock.planned_block_id.in_(plans)),
+    ).limit(1)) is not None
+
+
 def delete_with_reference_resolution(
     db: Session, task_type_id: int, *, preview_token: str | None, clear_task_references: bool,
     cascade_blocks: bool, migrate_blocks_to: int | None,

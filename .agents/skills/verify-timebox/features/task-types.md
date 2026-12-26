@@ -37,3 +37,7 @@ Repeat on Android and iPhone with an edit to a goal target while deletion is ope
 ## Automatic selection
 
 Create a type named reading. Enter Reading in a new Task, recurring series, unlinked plan or tracking form and pause. Verify the editable field shows reading with the inferred indicator. Change the name, choose a different type, then rename again. The choice should persist without the indicator. Repeat with Clear. Save immediately after typing and verify the stored type through the API. Stage a new path, cancel, and check that neither the path nor its parents appear in the catalog. Repeat and save to verify the hierarchy. Use mocked provider responses for ambiguous and proposed paths in the field tests.
+
+## Planned work with Activity Tracking
+
+Give a Task Type a future Planned Block and no recorded time. Move its blocks to another type during deletion, then reload Day and check the same plan has the new type. Repeat on a fresh type with permanent removal. A separate running recording must stay unchanged. A type with recorded time must still reject both operations.

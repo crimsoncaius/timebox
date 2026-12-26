@@ -4,7 +4,9 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.core.config import Settings, get_settings
 from app.db.session import get_db
+from app.models.activity import ActivityState
 from app.models.time_goal import TimeGoal
 from app.schemas.task_type import (
     TaskTypeCreate,
@@ -104,6 +106,7 @@ def delete_task_type(
     clear_task_references: bool = Query(False),
     migrate_goals_to: int | None = Query(None),
     delete_goals: bool = Query(False),
+    settings: Settings = Depends(get_settings),
     db: Session = Depends(get_db),
 ) -> None:
     if cascade_blocks and migrate_blocks_to is not None:
@@ -111,6 +114,14 @@ def delete_task_type(
             status_code=422,
             detail="Cannot use cascade_blocks and migrate_blocks_to together",
         )
+    # DELETE holds exclusive writer admission through the preview recheck
+    # and commit, so a new recording cannot race this decision.
+    if cascade_blocks or migrate_blocks_to is not None:
+        activity = db.get(ActivityState, 1)
+        if (settings.activity_tracking_dev or (activity is not None and activity.enabled)) and (
+            task_type_service.cleanup_affects_actuals(db, task_type_id)
+        ):
+            raise HTTPException(409, "This change would affect recorded time. Review the Actual Blocks in Day first.")
     try:
         task_type_service.delete_with_reference_resolution(
             db,
