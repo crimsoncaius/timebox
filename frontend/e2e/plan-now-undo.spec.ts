@@ -11,12 +11,10 @@ test('starting a timed plan through Focus keeps its Undo in Focus and after exit
   const name = `Replaced ${Date.now()}`
   const kind = await (await request.post('/api/task-types', { data: { name } })).json()
   const minute = start.getUTCHours() * 60 + start.getUTCMinutes()
-  // This suite shares a synthetic database. Clear the slot that this test replaces.
-  for (const plan of state.plans) {
-    if (Date.parse(plan.start_at) < start.getTime() + 15 * 60_000 && Date.parse(plan.end_at) > start.getTime() - 6 * 60_000) {
-      await request.delete(`/api/days/${plan.start_at.slice(0, 10)}/blocks/${plan.id}`)
-    }
-  }
+  // Never clear an existing plan to make space for this fixture.
+  test.skip(state.plans.some((plan: { start_at: string; end_at: string }) =>
+    Date.parse(plan.start_at) < start.getTime() + 15 * 60_000 && Date.parse(plan.end_at) > start.getTime() - 6 * 60_000
+  ), 'Needs an empty interval for the replacement fixture')
   const created = await request.post(`/api/days/${day}/blocks`, {
     data: { lane: 'planned', task_type_id: kind.id, name, note: 'Keep this note', start_minute: minute, end_minute: minute + 5 },
   })
