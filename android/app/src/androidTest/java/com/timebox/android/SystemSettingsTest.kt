@@ -1,10 +1,13 @@
 package com.timebox.android
 
+import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.ContextWrapper
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.provider.Settings
+import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -17,6 +20,13 @@ class SystemSettingsTest {
     private class TestContext(val launch: (Intent) -> Unit) : ContextWrapper(null) {
         override fun getPackageName() = "com.timebox.android.testvariant"
         override fun startActivity(intent: Intent) = launch(intent)
+    }
+
+    @Test fun installedAppCanRequestNotificationPermissionOutsideDev() {
+        val target = InstrumentationRegistry.getInstrumentation().targetContext
+        val permissions = target.packageManager
+            .getPackageInfo(target.packageName, PackageManager.GET_PERMISSIONS).requestedPermissions.orEmpty()
+        assertEquals(BuildConfig.BUILD_TYPE != "dev", Manifest.permission.POST_NOTIFICATIONS in permissions)
     }
 
     @Test fun notificationsMatchTheNoDataFilterAndStopAfterSuccess() {

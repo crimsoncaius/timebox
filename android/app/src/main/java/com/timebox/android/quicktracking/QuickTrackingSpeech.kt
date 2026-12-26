@@ -54,7 +54,7 @@ class QuickTrackingSpeech internal constructor(context: Context, private val cap
             fun updateLevel(value: Float) {
                 if (current == generation && !finishing) level = value.coerceIn(0f, 1f)
             }
-            if (input.startCloud(null, ::awaitResult, {}, ::complete, ::updateLevel)) return
+            if (input.startCloud(null, ::awaitResult, {}, ::complete, ::updateLevel, submitted = { listening })) return
             recognizer = input.nativeRecognizer() ?: run {
                 release()
                 status = "Speech recognition is unavailable. Check your voice input settings."

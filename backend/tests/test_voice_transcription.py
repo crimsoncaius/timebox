@@ -73,3 +73,19 @@ def test_provider_failure_is_generic(client, monkeypatch, failure):
     monkeypatch.setattr(httpx.AsyncClient, "post", post)
     response = client.post(PATH, headers=HEADERS, json=RECORDING)
     assert response.status_code == 502 and "private" not in response.text
+
+
+def test_retained_recording_is_not_copied_to_analytics(client, monkeypatch):
+    from types import SimpleNamespace
+    from uuid import uuid4
+    owner = uuid4()
+    monkeypatch.setattr(voice, "current_owner", SimpleNamespace(get=lambda: owner))
+    monkeypatch.setattr(voice, "check_voice_owner", lambda _: None)
+    monkeypatch.setattr(voice.product_analytics, "voice", lambda *_: pytest.fail("Retained audio was exported"))
+
+    async def transcribe(audio, hints):
+        return "A local command"
+
+    monkeypatch.setattr(voice.transcription, "transcribe", transcribe)
+    result = client.post(PATH, headers=HEADERS, json={**RECORDING, "retained": True})
+    assert result.json() == {"text": "A local command"}

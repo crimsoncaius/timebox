@@ -71,7 +71,7 @@ struct ProposalReviewView: View {
             else if state == "pending" {
                 if needsDetails { Button("Review full descriptions") { act("details") } }
                 HStack {
-                    Button(source["confirm_label"].string ?? "Confirm") { act("confirm") }
+                    Button(source["review_targets"].array.count > 5 ? "Apply all \(source["review_targets"].array.count) changes" : source["confirm_label"].string ?? "Confirm") { act("confirm") }
                         .buttonStyle(.borderedProminent).disabled(needsDetails)
                     Button("Dismiss") { act("dismiss") }.buttonStyle(.bordered)
                 }

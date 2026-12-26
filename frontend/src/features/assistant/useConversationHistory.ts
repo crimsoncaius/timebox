@@ -5,6 +5,11 @@ import { fetchJson, fetchVoid } from '../../lib/api/client'
 
 export type ConversationEntry = {
   conversation_id: string
+  surface?: string
+  active?: boolean
+  attention?: boolean
+  ask_before?: boolean
+  archived?: boolean
   title: string
   preview: string
   created_at: string
@@ -27,6 +32,8 @@ type SavedTrackingProposal = {
 export type SavedAttempt = {
   ask_user?: import('./AssistantQuestion').Question
   run_id: string
+  steps?: string[]
+  queued?: boolean
   question: string
   answer: string
   status: 'completed' | 'interrupted' | 'stopped' | 'running'
@@ -39,7 +46,7 @@ export type SavedAttempt = {
   tracking_proposal: SavedTrackingProposal | null
   tracking_proposal_status: string | null
   tracking_mode: 'review_later' | 'confirm'
-  tracking_result: { status: string; name?: string; message?: string } | null
+  tracking_result: { status: string; name?: string; message?: string; undo_available?: boolean } | null
 }
 
 export type Transcript = ConversationEntry & { attempts: SavedAttempt[] }
@@ -52,12 +59,14 @@ export function useConversationHistory(restore: (attempts: SavedAttempt[], id: s
   const current = useRef<string | null>(null)
   const previous = useRef<string[]>([])
   const [loading, setLoading] = useState(true)
+  const [thread, setThread] = useState<ConversationEntry>()
   const [closed, setClosed] = useState(false)
   const [running, setRunning] = useState(false)
   const [error, setError] = useState('')
   const [restoreFailed, setRestoreFailed] = useState(false)
 
   const show = useCallback((transcript: Transcript) => {
+    setThread(transcript)
     restore(transcript.attempts, transcript.conversation_id)
     current.current = transcript.conversation_id
     previous.current = transcript.attempts.flatMap(a => a.status === 'completed' && !a.acknowledged ? [a.run_id] : [])
@@ -108,14 +117,15 @@ export function useConversationHistory(restore: (attempts: SavedAttempt[], id: s
   async function startNew(onClosed: () => void) {
     setLoading(true); setError('')
     try {
-      if (current.current) await fetchVoid(`${endpoint}/${current.current}`, { method: 'DELETE' })
+      if (current.current && thread?.surface !== 'ambient') await fetchVoid(`${endpoint}/${current.current}`, { method: 'DELETE' })
+      setThread(undefined)
       onClosed()
       current.current = null; previous.current = []; setClosed(false); setRunning(false); setRestoreFailed(false); restore([], null)
     } catch (error) { setError(readableError(error)) }
     finally { setLoading(false) }
   }
 
-  return { current, previous, show, loadCurrent, open, startNew, loading, closed, running, error, restoreFailed }
+  return { current, previous, thread, setThread, show, loadCurrent, open, startNew, loading, closed, running, error, restoreFailed }
 }
 
 export function restoreServerProposals(attempt: SavedAttempt, conversation: string): ServerProposal[] {

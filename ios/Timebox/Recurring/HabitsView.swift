@@ -146,6 +146,7 @@ final class HabitWeekModel {
 
 struct HabitsView: View {
     let planner: PlannerStore
+    let focus: JSON
     @Environment(\.assistantAnchor) private var assistantAnchor
     @AppStorage private var collapsed: Data
     @State private var model: HabitWeekModel
@@ -159,8 +160,9 @@ struct HabitsView: View {
         }
     }
 
-    init(planner: PlannerStore) {
+    init(planner: PlannerStore, focus: JSON = .null) {
         self.planner = planner
+        self.focus = focus
         _model = State(initialValue: HabitWeekModel(fetch: { week in
             let query = week.map { [URLQueryItem(name: "week", value: $0)] } ?? []
             return try await planner.request(.get, "habits", query: query)
@@ -203,23 +205,28 @@ struct HabitsView: View {
             if let first { navigation(first) }
             GeometryReader { size in
                 let stacked = textSize > .xLarge || size.size.width < 350
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 0, pinnedViews: .sectionHeaders) {
-                        RoutineReadStatus(read: read, retry: load)
-                        if let first {
-                            week(first, stacked: stacked)
+                ScrollViewReader { reader in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 0, pinnedViews: .sectionHeaders) {
+                            RoutineReadStatus(read: read, retry: load)
+                            if let first {
+                                week(first, stacked: stacked)
+                            }
                         }
+                        .padding(.horizontal, 12).padding(.bottom, 24)
+                        .frame(minHeight: size.size.height, alignment: .top)
+                        .contentShape(Rectangle())
                     }
-                    .padding(.horizontal, 12).padding(.bottom, 24)
-                    .frame(minHeight: size.size.height, alignment: .top)
-                    .contentShape(Rectangle())
+                    .simultaneousGesture(DragGesture(minimumDistance: 20).onEnded { value in
+                        let x = value.translation.width
+                        guard let first, abs(x) > 55, abs(x) > abs(value.translation.height) else { return }
+                        shiftWeek(from: first, offset: x > 0 ? -7 : 7)
+                    })
+                    .refreshable { await load() }
+                    .onChange(of: first, initial: true) { _, _ in
+                        if focus.id > 0 { reader.scrollTo(focus.id, anchor: .center) }
+                    }
                 }
-                .simultaneousGesture(DragGesture(minimumDistance: 20).onEnded { value in
-                    let x = value.translation.width
-                    guard let first, abs(x) > 55, abs(x) > abs(value.translation.height) else { return }
-                    shiftWeek(from: first, offset: x > 0 ? -7 : 7)
-                })
-                .refreshable { await load() }
             }
         }
         .background(Color.paper.ignoresSafeArea())
@@ -260,7 +267,9 @@ struct HabitsView: View {
                     Text("No habits were active this week.")
                         .font(.timeboxBody(12)).foregroundStyle(Color.muted).padding(.vertical, 16)
                 } else {
-                    ForEach(habits.indices, id: \.self) { index in group(habits[index], stacked: stacked) }
+                    ForEach(habits.indices, id: \.self) { index in
+                        group(habits[index], stacked: stacked).id(habits[index]["template_id"].int ?? 0)
+                    }
                     Button("Record habits", systemImage: "info.circle") { help = true }
                         .labelStyle(.iconOnly).font(.system(size: 20))
                         .foregroundStyle(Color.muted).frame(width: 48, height: 48)
@@ -374,7 +383,7 @@ struct HabitsView: View {
     private func group(_ habit: JSON, stacked: Bool) -> some View {
         let id = habit["template_id"].int ?? 0
         let items = habit["items"].array
-        let expanded = !items.isEmpty && !closed.contains(id)
+        let expanded = !items.isEmpty && (!closed.contains(id) || focus.id == id)
         let tracked = habit["tracked"] != false
         return VStack(alignment: .leading, spacing: 4) {
             if tracked && !stacked {
@@ -519,6 +528,13 @@ struct HabitsView: View {
             }
             .buttonStyle(.plain)
             .disabled(action == nil)
+            .overlay {
+                if focus["id"] == series["template_id"], focus["date"] == day["date"],
+                   focus["item_id"] == (item?["item_id"] ?? .null) {
+                    RoundedRectangle(cornerRadius: 8).strokeBorder(Color.planned, lineWidth: 2)
+                        .allowsHitTesting(false)
+                }
+            }
             .contextMenu {
                 if quota, action != nil {
                     let count = day["count"].int ?? 0

@@ -1,3 +1,5 @@
+import { NotificationSettings } from './NotificationSettings'
+import { AssistantSettings } from './AssistantSettings'
 import { ChatGPTSettings } from './ChatGPTSettings'
 import { useEffect, type ComponentProps } from 'react'
 import { Link, useLocation } from 'react-router-dom'
@@ -17,13 +19,14 @@ export function SettingsPage() {
     { id: 'settings-google', title: 'Google Calendar', scope: 'shared', description: multiUser ? 'Connecting Calendar is separate from signing in to Timebox.' : undefined, children: <GoogleCalendar /> },
     { id: 'settings-day', title: 'Day & time', scope: 'shared', children: <ReportingTimezoneSettings /> },
     { id: 'settings-focus', title: 'Focus & check-ins', scope: 'device', children: <><FocusWakeSettings /><CheckInSettings /></> },
-    { id: 'settings-notifications', title: 'Notifications', scope: 'device', children: <BrowserNotificationSettings /> },
+    { id: 'settings-assistant', title: 'Assistant & voice', scope: 'shared', children: <AssistantSettings /> },
+    { id: 'settings-notifications', title: 'Notifications', scope: 'device', children: <><NotificationSettings /><BrowserNotificationSettings /></> },
     {
       id: 'settings-reminders',
       title: 'Reminders',
       scope: 'device',
-      description: 'Keep Timebox open. Daily reminders only appear during the scheduled minute, so a sleeping device can miss them. Allow browser notifications for background tabs.',
-      children: <LocalReminderSettings />,
+      description: multiUser ? 'Configure account schedules under Notifications.' : 'Keep Timebox open. Daily reminders only appear during the scheduled minute, so a sleeping device can miss them. Allow browser notifications for background tabs.',
+      children: multiUser ? <button className="p-4 text-sm text-accent" onClick={() => { const panel=document.querySelector<HTMLDetailsElement>('#account-reminders'); if(panel) { panel.open=true; panel.scrollIntoView() } }}>Reminder schedules</button> : <LocalReminderSettings />,
     },
     ...multiUser ? [] : [{ id: 'settings-connection', title: 'Connection', scope: 'device' as const, children: <><ApiKeySetting /><ChatGPTSettings /></> }],
   ]

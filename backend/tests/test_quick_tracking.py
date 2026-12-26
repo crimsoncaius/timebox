@@ -371,3 +371,12 @@ def test_quick_type_cannot_restore_an_undone_recording(client, monkeypatch):
     response = client.post(f"/assistant/quick-tracking/{result['request_id']}/type", json={
         "operation_id": str(uuid4()), "task_type_id": choice.id, "task_type_name": choice.name})
     assert response.status_code == 409
+
+
+def test_quick_tracking_rechecks_permissions_at_execution(client, monkeypatch):
+    result = interpreted(monkeypatch)
+    client.post("/assistant/preferences", json={"mode": "ask", "version": 0}).raise_for_status()
+    with pytest.raises(ValueError, match="Assistant settings changed"):
+        execute(result, "start", 1)
+    with Session(get_engine()) as db:
+        assert db.scalar(select(func.count()).select_from(ActivityOperation)) == 0

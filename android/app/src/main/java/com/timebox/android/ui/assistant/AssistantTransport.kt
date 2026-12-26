@@ -27,10 +27,14 @@ class ReviewRejectedException(val status: Int, message: String) : IOException(me
 class AssistantHttpException(val statusCode: Int, message: String) : IOException(message)
 
 interface AssistantTransport {
-    suspend fun interpretQuick(body: JsonObject): com.timebox.android.data.QuickInterpretation = error("Quick Tracking unavailable")
+    suspend fun interpretQuick(body: JsonObject, retryRevision: Int? = null): com.timebox.android.data.QuickInterpretation = error("Quick Tracking unavailable")
+    suspend fun commands(): List<AssistantCommand> = emptyList()
+    suspend fun commandAction(id: String, action: String): Unit = error("Command unavailable")
+    suspend fun enqueue(id: String?, run: String, message: String, screen: AssistantScreenContext?, voice: Boolean, ambient: Boolean): Unit =
+        error("Queue unavailable")
     suspend fun reviewRequest(path: String, body: JsonObject? = null): JsonObject = error("Review unavailable")
     suspend fun conversationHistory(before: String?): AssistantHistoryPage =
-        AssistantHistoryPage.parse(reviewRequest(if (before == null) "conversations" else "conversations?before=$before"))
+        AssistantHistoryPage.parse(reviewRequest("conversations?include_ambient=true" + (before?.let { "&before=$it" } ?: "")))
     suspend fun openConversation(id: String, resume: Boolean): AssistantTranscript = AssistantTranscript.parse(
         if (resume) reviewRequest("conversations/$id/resume", JsonObject(emptyMap())) else reviewRequest("conversations/$id"),
     )
@@ -50,6 +54,7 @@ interface AssistantTransport {
     suspend fun confirmTask(record: com.timebox.android.data.TaskSubmission): TaskOperationResult? = error("Task confirmation unavailable")
     suspend fun create(previousConversation: String?): String = create()
     suspend fun createAmbient(): String = error("Ambient Assistant unavailable")
+    val supportsParallelCommands: Boolean get() = false
     val supportsActivityCards: Boolean get() = false
     val supportsTrackingProposals: Boolean get() = false
     val supportsPlanningProposals: Boolean get() = false
@@ -82,6 +87,7 @@ class HttpAssistantTransport(
     override val serverIdentity = settings.assistantIdentity()
     override var supportsTrackingProposals: Boolean = false
         private set
+    override val supportsParallelCommands get() = plan == null
     override var supportsActivityCards: Boolean = false
         private set
     override var supportsPlanningProposals: Boolean = false
@@ -95,9 +101,10 @@ class HttpAssistantTransport(
     private val taskClient = client.newBuilder().callTimeout(30, TimeUnit.SECONDS).build()
     private val readClient = taskClient.newBuilder().retryOnConnectionFailure(true).build()
     private val quickClient = client.newBuilder().readTimeout(115, TimeUnit.SECONDS).callTimeout(120, TimeUnit.SECONDS).build()
-    internal suspend fun transcribe(pcm: ByteArray, hints: List<String>): String = kotlinx.coroutines.withContext(Dispatchers.IO) {
+    internal suspend fun transcribe(pcm: ByteArray, hints: List<String>, retained: Boolean = false): String = kotlinx.coroutines.withContext(Dispatchers.IO) {
         check(settings.cloudTranscription && settings.canUploadVoice())
         val body = buildJsonObject {
+            if (retained) put("retained", true)
             put("pcm", java.util.Base64.getEncoder().encodeToString(pcm))
             put("hints", buildJsonArray { hints.forEach { add(it) } })
         }
@@ -110,15 +117,7 @@ class HttpAssistantTransport(
         }
     }
 
-    private val capabilities = buildJsonArray {
-        add("activity_cards_v1"); add("tracking_proposal_v1"); add("tracking_proposal_v2")
-        add("tracking_boundary_v1"); add("questions_v1")
-        add("planning_proposal_v1"); add("domain_proposals_v1")
-        // Lets the server stream every model call; answer_reset retracts an attempt that turns into a tool call.
-        add("answer_reset_v1")
-    }
-
-    override suspend fun interpretQuick(body: JsonObject): com.timebox.android.data.QuickInterpretation = kotlinx.coroutines.withContext(Dispatchers.IO) {
+    override suspend fun interpretQuick(body: JsonObject, retryRevision: Int?): com.timebox.android.data.QuickInterpretation = kotlinx.coroutines.withContext(Dispatchers.IO) {
         val connection = plan
         val selected = connection?.status()?.model
         if (selected != null) {
@@ -129,7 +128,12 @@ class HttpAssistantTransport(
             }
             return@withContext checkNotNull(result)
         }
-        val request = request("quick-tracking", body = JsonObject(body - "allow_assistant")).newBuilder().apply {
+        val payload = buildJsonObject {
+            (body - "allow_assistant").forEach { (key, value) -> put(key, value) }
+            put("background_v1", true)
+            retryRevision?.let { put("retry_revision", it) }
+        }
+        val request = request("quick-tracking", body = payload).newBuilder().apply {
             if (body["allow_assistant"]?.jsonPrimitive?.booleanOrNull == true) header("X-Timebox-Voice-Assistant", "true")
         }
         execute(request.build(), quickClient).use {
@@ -294,6 +298,25 @@ class HttpAssistantTransport(
         }
     }
 
+    override suspend fun commands(): List<AssistantCommand> = withContext(Dispatchers.IO) {
+        execute(request("commands", "GET"), readClient).use {
+            check(it)
+            ApiFactory.json.parseToJsonElement(it.body!!.string()).jsonArray.map { row -> AssistantCommand(row.jsonObject) }
+        }
+    }
+
+    override suspend fun commandAction(id: String, action: String) = withContext(Dispatchers.IO) {
+        execute(request("commands/$id/$action"), taskClient).use { check(it) }
+    }
+
+    override suspend fun enqueue(id: String?, run: String, message: String, screen: AssistantScreenContext?, voice: Boolean, ambient: Boolean) {
+        check(withContext(Dispatchers.IO) { plan?.status()?.model } == null) {
+            "This model needs a connected phone. Try again when the current response finishes."
+        }
+        val body = queuedBody(id, run, message, screen, voice, ambient)
+        check(reviewRequest("commands", body)["run_id"]?.jsonPrimitive?.content == run)
+    }
+
     override suspend fun reviewRequest(path: String, body: JsonObject?): JsonObject = kotlinx.coroutines.withContext(Dispatchers.IO) {
         val request = request(path, if (body == null) "GET" else "POST", body ?: JsonObject(emptyMap()))
         execute(request, if (body == null) readClient else taskClient).use {
@@ -362,7 +385,7 @@ class HttpAssistantTransport(
             close()
             return@callbackFlow
         }
-        val call = client.newCall(request("conversations/$conversation/messages", body = body))
+        val call = client.newCall(request("conversations/$conversation/messages", body = JsonObject(body + ("background_v1" to JsonPrimitive(true)))))
         val reader = launch(Dispatchers.IO) {
             try {
                 call.execute().use { response ->
@@ -388,3 +411,22 @@ class HttpAssistantTransport(
         awaitClose { call.cancel(); reader.cancel() }
     }
 }
+
+internal val capabilities = buildJsonArray {
+        add("account_policy_v1"); add("activity_cards_v1"); add("tracking_proposal_v1"); add("tracking_proposal_v2")
+        add("tracking_boundary_v1"); add("questions_v1")
+        add("planning_proposal_v1"); add("domain_proposals_v1")
+        // Lets the server stream every model call; answer_reset retracts an attempt that turns into a tool call.
+        add("answer_reset_v1")
+    }
+
+internal fun queuedBody(id: String?, run: String, message: String, screen: AssistantScreenContext?, voice: Boolean, ambient: Boolean) =
+    buildJsonObject {
+            id?.let { put("conversation_id", it) }
+            put("run_id", run)
+            put("message", message)
+            put("tracking_mode", "account")
+            put("capabilities", JsonArray(capabilities + JsonPrimitive(if (ambient) "ambient_v1" else "internal_v1")))
+            if (voice) put("input_mode", "voice")
+            screen?.let { put("screen", Json.encodeToJsonElement(AssistantScreenContext.serializer(), it.bounded())) }
+        }

@@ -125,7 +125,14 @@ internal fun AccountSettings(
         }) {
             TextButton(onClick = {
                 val sync = planner.battlePlanSync
-                if (sync == null) onSignOut() else scope.launch {
+                if (planner.localCommands.pending) {
+                    confirmation = Confirmation("Discard unsent commands and sign out?",
+                        "Stay signed in until sent, or discard local commands, recordings and unsynced Task changes.",
+                        label = "Discard and sign out", tone = DialogTone.Destructive) {
+                        check(planner.localCommands.discard())
+                        onSignOut()
+                    }
+                } else if (sync == null) onSignOut() else scope.launch {
                     if (sync.eraseForSignOut(discard = false).isSuccess) onSignOut()
                     else confirmation = Confirmation(
                         "Discard local Task changes and sign out?",
@@ -143,8 +150,9 @@ internal fun AccountSettings(
                         message = "Sync or review your task changes before signing out everywhere."
                         return@TextButton
                     }
-                    confirmation = Confirmation("Sign out everywhere?", "This ends all Timebox app and browser sessions for ${identity.email}. It does not revoke assistant access.", label = "Sign out everywhere") {
+                    confirmation = Confirmation("Sign out everywhere?", "This ends all Timebox app and browser sessions for ${identity.email}. It does not revoke assistant access. Unsent commands and recordings on this device will be discarded.", label = "Sign out everywhere") {
                         api.signOutAll()
+                        planner.localCommands.discard()
                         if (planner.lease.active) onSignOut()
                     }
                 }) { Text("Sign out all") }

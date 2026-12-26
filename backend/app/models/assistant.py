@@ -2,10 +2,85 @@ from __future__ import annotations
 
 import datetime as dt
 
-from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Index, Integer, String, Text, func
+from sqlalchemy import JSON, BigInteger, Boolean, DateTime, ForeignKey, Index, Integer, String, Text, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
+
+
+class PushBinding(Base):
+    __tablename__ = "push_bindings"
+    digest: Mapped[str] = mapped_column(String(64), primary_key=True)
+    stamp: Mapped[str] = mapped_column(String(64))
+
+
+class AssistantDevice(Base):
+    __tablename__ = "assistant_devices"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    binding: Mapped[str] = mapped_column(String(36))
+    platform: Mapped[str] = mapped_column(String(10))
+    address: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
+    registered_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True))
+    seen_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True))
+    active_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    overrides: Mapped[dict | None] = mapped_column(JSON)
+    copies: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
+class AssistantNotification(Base):
+    """Attention metadata only. The current attempt remains the authority for effects."""
+
+    __tablename__ = "assistant_notifications"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    run_id: Mapped[str | None] = mapped_column(String(36), unique=True)
+    event: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
+    delivery: Mapped[dict | None] = mapped_column(JSON)
+    delivered_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    previous_run_id: Mapped[str | None] = mapped_column(String(36))
+    version: Mapped[int] = mapped_column(BigInteger, default=0)
+    state: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True))
+    read_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    resolved_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    dismissed_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class AssistantCommand(Base):
+    """Submission identity survives loss of the stream, client and worker."""
+
+    __tablename__ = "assistant_commands"
+    __table_args__ = (Index("ix_assistant_commands_queue", "status", "accepted_at"),)
+
+    run_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    conversation_id: Mapped[str | None] = mapped_column(String(36))
+    request: Mapped[dict] = mapped_column(JSON)
+    accepted_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True))
+    timezone: Mapped[str] = mapped_column(Text)
+    cursor: Mapped[int] = mapped_column(BigInteger)
+    status: Mapped[str] = mapped_column(String(16), default="queued")
+    owner: Mapped[str | None] = mapped_column(String(96))
+    lease_expires_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    stop_requested: Mapped[bool] = mapped_column(Boolean, default=False)
+    finished_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    delivery: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
+    delivered_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    error: Mapped[str | None] = mapped_column(Text)
+    events: Mapped[list | None] = mapped_column(JSON(none_as_null=True))
+
+
+class AssistantPreferences(Base):
+    __tablename__ = "assistant_preferences"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    mode: Mapped[str] = mapped_column(String(16))
+    notifications: Mapped[dict | None] = mapped_column(JSON)
+    preview: Mapped[str] = mapped_column(String(10), default="summary", server_default="summary")
+    categories: Mapped[list] = mapped_column(JSON)
+    paused_until: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    version: Mapped[int] = mapped_column(BigInteger)
 
 
 class AssistantConversation(Base):
@@ -17,6 +92,9 @@ class AssistantConversation(Base):
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     resumed_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
     closed_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    ask_before: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    archived_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    deleted_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
     context_summary: Mapped[str | None] = mapped_column(Text)
     summarized_through: Mapped[int | None] = mapped_column(Integer)
 

@@ -201,9 +201,10 @@ fun SettingsScreen(
                 CheckInSettingRows()
             }
         }
+        if (page == SettingsPage.Notifications && onSignOut != null)
+            com.timebox.android.ui.assistant.DeliverySettings(notificationsAllowed, onOpenNotificationSettings)
         if (page == SettingsPage.Reminders && onSignOut != null) {
-            SettingsGroup("Reminders", "This device", description =
-                "Signed-in accounts can save task reminders, but this phone won’t deliver them. Changing notification permissions won’t enable delivery.") {}
+            com.timebox.android.ui.assistant.NotificationOptions(reminders = true)
         }
         if (page == SettingsPage.Reminders && onSignOut == null) {
             SettingsGroup(
@@ -268,25 +269,8 @@ fun SettingsScreen(
             }
         }
 
-        if (page == SettingsPage.Assistant) SettingsGroup(
-            "Assistant confirmations", if (onSignOut == null) "This device" else "This session",
-            description = if (onSignOut == null) null else "These choices reset when you sign out or restart the app.",
-        ) {
-            val scope = rememberCoroutineScope()
-            SettingRow("Always ask first", "Confirm every change, including Quick Tracking.") {
-                TimeboxSwitch(settings.alwaysConfirmChanges, { scope.launch { preferences.setAlwaysConfirmChanges(it) } }, "Always ask first")
-            }
-            val enabled = !settings.alwaysConfirmChanges
-            Column(Modifier.alpha(if (enabled) 1f else .5f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                SettingRow("Day & Quick Tracking", "Allow plan, task and activity edits in Day and live tracking changes with Undo.") {
-                    TimeboxSwitch(settings.ambientReviewLater, { scope.launch { preferences.setAmbientReviewLater(it) } },
-                        "Day & Quick Tracking", enabled = enabled)
-                }
-                SettingRow("Assistant chat", "Allow live tracking changes with Undo.") {
-                    TimeboxSwitch(settings.internalReviewLater, { scope.launch { preferences.setInternalReviewLater(it) } },
-                        "Assistant chat", enabled = enabled)
-                }
-            }
+        if (page == SettingsPage.Assistant) SettingsGroup("Assistant confirmations", "All devices") {
+            ConfirmationControls()
         }
 
         if (page == SettingsPage.Appearance) SettingsGroup(title = "Appearance", scope = "This device") {

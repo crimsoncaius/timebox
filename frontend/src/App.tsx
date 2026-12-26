@@ -1,3 +1,4 @@
+import { NotificationCentre } from './features/assistant/NotificationCentre'
 import { FocusHost } from './features/activity/FocusMode'
 import { BrowserCheckInHost } from './features/activity/BrowserCheckInHost'
 import { BrowserRouter, Navigate, Route, Routes, useLocation, useSearchParams } from 'react-router-dom'
@@ -8,6 +9,7 @@ import { SettingsPage } from './features/settings/SettingsPage'
 import { TaskTypesPage } from './features/task-types/TaskTypesPage'
 import { TodayPage } from './features/today/TodayPage'
 import { BattlePlanPage } from './features/battle-plan/BattlePlanPage'
+import { multiUser } from './lib/plannerSession'
 import { ReminderWatcher } from './components/ReminderWatcher'
 import { ReadinessProvider } from './features/readiness/ReadinessProvider'
 import { UndoFailureHost } from './components/UndoFailureHost'
@@ -53,8 +55,8 @@ export function AppRoutes() {
       <BrowserCheckInHost />
       <UndoFailureHost />
       <ActivitySwitchUndoHost />
-      <ReminderWatcher />
-      <FocusHost><AppRouteContent /><AssistantHost /></FocusHost>
+      {!multiUser && <ReminderWatcher />}
+      <FocusHost><NotificationCentre><AppRouteContent /><AssistantHost /></NotificationCentre></FocusHost>
     </ReadinessProvider>
   )
 }

@@ -1,3 +1,6 @@
+import { stage } from './localCommands'
+const waiting = 'Saved on this device · Waiting for connection. Open Notifications to edit or cancel.'
+import { refreshCommands, type Command } from './commands'
 import { AssistantQuestion } from './AssistantQuestion'
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { untrackedGaps } from '../../components/DayTimelineGaps'
@@ -22,11 +25,14 @@ import type { AssistantScreen } from './assistantScreen'
 import './assistant-transcript.css'
 
 type ActiveRun = {
+  accepted: Promise<string | null>
   id: string; controller: AbortController; messagesStarted: boolean;
   stopBeforeMessages: boolean; stopRequest?: Promise<boolean>;
 }
 
 type ScreenProps = {
+  requested?: Pick<Command, 'run_id' | 'conversation_id'>
+  result?: Command
   getScreen?: () => AssistantScreen | undefined
   onNavigation?: (data: Record<string, unknown>) => void
 }
@@ -57,11 +63,12 @@ export function AssistantConversation(props: ScreenProps) {
   return <AssistantTranscript {...props} submissions={submissions} savedTaskResults={<SavedTaskResults store={submissions} />} />
 }
 
-export function AssistantTranscript({ savedTaskResults, submissions, getScreen, onNavigation }: ScreenProps & { savedTaskResults?: ReactNode; submissions?: TaskSubmissionStore }) {
+export function AssistantTranscript({ savedTaskResults, submissions, getScreen, onNavigation, requested, result }: ScreenProps & { savedTaskResults?: ReactNode; submissions?: TaskSubmissionStore }) {
   const repository = getActivityRepository()
   const { snapshot } = useSyncExternalStore(repository.subscribe, repository.getSnapshot)
   const [draft, setDraft] = useState('')
-  const [historyRevision, setHistoryRevision] = useState(0)
+  const [earlier, setEarlier] = useState('')
+  const [ask, setAsk] = useState(false)
   const [exchanges, setExchanges] = useState<Exchange[]>([])
   const [busy, setBusy] = useState(false)
   const [reading, setReading] = useState(false)
@@ -78,15 +85,15 @@ export function AssistantTranscript({ savedTaskResults, submissions, getScreen, 
       status: a.status === 'completed' ? 'complete' : a.status, cards: [], saved: a,
     }))
     tasks.restore(attempts.flatMap(attempt => attempt.task_proposals))
-    setHistoryRevision(revision => revision + 1)
+    setEarlier('')
     setExchanges(restored)
-    setDraft('')
     setCanClose(attempts.length > 0)
     setControlError('')
   }, [tasks])
   const history = useConversationHistory(restore)
   const { current: conversation, previous } = history
-  const composerBlocked = history.loading || history.closed || history.running || history.restoreFailed || closing
+  const ambient = history.thread?.surface === 'ambient'
+  const composerBlocked = ambient || history.loading || history.closed || history.restoreFailed || closing
   const active = useRef<ActiveRun | null>(null)
   const closingRef = useRef(false)
   const freshConversation = useRef(false)
@@ -96,14 +103,113 @@ export function AssistantTranscript({ savedTaskResults, submissions, getScreen, 
     active.current = null
   }, [])
 
+  const shown = useRef<ScreenProps['requested']>(undefined)
+  const scrolled = useRef<ScreenProps['requested']>(undefined)
+  useEffect(() => {
+    if (!requested || requested !== shown.current || requested === scrolled.current || history.loading) return
+    const el = document.querySelector('[data-exchange="' + requested.run_id + '"]')
+    if (el) {
+      scrolled.current = requested
+      el.scrollIntoView?.({ block: 'center' })
+    }
+  }, [requested, exchanges, history.loading])
+  const latestResult = useRef<Command | null>(null)
+  const markEarlier = useCallback((run: string) => {
+    const el = document.querySelector('[data-exchange="' + run + '"]')
+    if (el && el.getBoundingClientRect().bottom < 0) setEarlier(run)
+  }, [])
+  useEffect(() => {
+    if (history.loading || closing || !result || result === latestResult.current ||
+        result.conversation_id !== conversation.current || !result.conversation_id) return
+    if (active.current?.id === result.run_id) return
+    latestResult.current = result
+    const id = result.conversation_id
+    // A later answer can arrive while the earlier SSE response is still streaming.
+    // Only replace finished slots. Keep the live stream and unsent drafts mounted.
+    void fetchJson<Transcript>(endpoint + '/' + id).then(saved => {
+      if (conversation.current !== id) return
+      const done = saved.attempts.filter(item => item.status !== 'running' && item.run_id !== active.current?.id)
+      for (const item of done) {
+        if (item.status === 'completed' && !item.acknowledged && !previous.current.includes(item.run_id)) previous.current.push(item.run_id)
+      }
+      markEarlier(result.run_id)
+      if (!active.current) {
+        history.show(saved)
+        markEarlier(result.run_id)
+        return
+      }
+      setExchanges(all => all.map(item => {
+        const a = done.find(entry => entry.run_id === item.run)
+        if (!a || item.status !== 'running') return item
+        return { ...item, saved: a, answer: a.answer, question: a.question, error: a.error ?? undefined,
+          askUser: a.ask_user, serverProposals: restoreServerProposals(a, id),
+          status: a.status === 'completed' ? 'complete' : a.status }
+      }))
+    }).catch(() => setControlError('Refresh the conversation to load the latest answer.'))
+  }, [result, conversation, history, closing, previous, markEarlier])
+  useEffect(() => {
+    if (history.loading || busy || closing) return
+    if (requested?.conversation_id && shown.current !== requested) {
+      shown.current = requested
+      void history.open(requested.conversation_id, false)
+    }
+  }, [requested, busy, history, closing])
+
+  async function control(action: string, run_id?: string) {
+    const id = conversation.current
+    if (!id) return
+    try {
+      const data = await fetchJson<{ conversation_id: string; ask_before?: boolean }>(
+        endpoint + '/' + id + '/control', post({ action, run_id }))
+      if (id !== conversation.current) return
+      if (action === 'continue') await history.open(data.conversation_id)
+      else {
+        setAsk(!!data.ask_before)
+        history.setThread(old => old && { ...old, ask_before: data.ask_before })
+      }
+    } catch (error) { setControlError(assistantError(error)) }
+  }
+
+  async function undo(run: string) {
+    try {
+      await fetchJson('/assistant/runs/' + run + '/undo', post({}))
+      if (conversation.current) await history.open(conversation.current, false)
+      void repository.refresh().catch(() => {})
+      refreshCommands()
+    } catch { setControlError('The affected work changed. Review its current state before undoing.') }
+  }
+
   function update(run: string, change: Partial<Exchange>) {
     setExchanges(all => all.map(exchange => exchange.run === run
       ? { ...exchange, ...change } : exchange))
   }
 
   async function send(question: string, replyTo?: string) {
-    if (active.current || closingRef.current || composerBlocked || !question) return
-    const run: ActiveRun = { id: crypto.randomUUID(), controller: new AbortController(), messagesStarted: false, stopBeforeMessages: false }
+    if (closingRef.current || composerBlocked || !question) return
+    const id = crypto.randomUUID()
+    const screen = getScreen?.()
+    const saved = stage({conversation_id:conversation.current,run_id:id,message:question,reply_to:replyTo,
+      tracking_mode:replyTo?'confirm':'account',capabilities:assistantCapabilities,screen})
+    if (active.current || history.running || exchanges.some(item => item.status === 'running')) {
+      const pending = active.current
+      setExchanges(all => [...all, { run: id, question, replyTo, answer: '', cards: [], status: 'running' }])
+      try {
+        const thread = pending ? await pending.accepted : conversation.current
+        if (!thread) throw new Error('The conversation could not be opened. Please retry.')
+        saved?.thread(thread)
+        if (replyTo) await fetchVoid(`${endpoint}/${thread}/runs/${replyTo}/ack`, post({}))
+        await fetchJson('/assistant/commands', post({ conversation_id: thread, run_id: id, message: question,
+          tracking_mode: replyTo ? 'confirm' : 'account', reply_to: replyTo, capabilities: assistantCapabilities, screen }))
+        saved?.remove()
+        refreshCommands()
+      } catch (error) {
+        update(id, { status: 'interrupted', error: saved?.wait(error) ? waiting : assistantError(error) })
+      }
+      return
+    }
+    let accept!: (id: string | null) => void
+    const accepted = new Promise<string | null>(resolve => { accept = resolve })
+    const run: ActiveRun = { id, accepted, controller: new AbortController(), messagesStarted: false, stopBeforeMessages: false }
     active.current = run
     setBusy(true)
     setControlError('')
@@ -111,7 +217,6 @@ export function AssistantTranscript({ savedTaskResults, submissions, getScreen, 
     let exchange = initial
     setExchanges(all => [...all, initial])
     try {
-      const screen = getScreen?.()
       const fresh = freshConversation.current
       if (!conversation.current) {
         const request = post({ capabilities: assistantCapabilities })
@@ -124,15 +229,17 @@ export function AssistantTranscript({ savedTaskResults, submissions, getScreen, 
         setCanClose(true)
       }
       const conversationId = conversation.current!
+      saved?.thread(conversationId)
       const path = `${endpoint}/${conversationId}`
       if (!fresh) {
-        const saved = await fetchJson<Transcript>(path, { signal: run.controller.signal })
+        const transcript = await fetchJson<Transcript>(path, { signal: run.controller.signal })
         if (active.current !== run) return
         const known = new Set(exchanges.map(item => item.run))
-        const blocked = saved.closed_at || saved.attempts.some(item => item.status === 'running')
-        if (blocked || saved.attempts.some(item => !known.has(item.run_id))) {
-          history.show(saved)
+        const blocked = transcript.closed_at
+        if (blocked || transcript.attempts.some(item => !known.has(item.run_id))) {
+          history.show(transcript)
           if (blocked) {
+            saved?.remove()
             setDraft(question)
             return
           }
@@ -145,6 +252,7 @@ export function AssistantTranscript({ savedTaskResults, submissions, getScreen, 
       }
       if (active.current !== run) return
       if (run.stopBeforeMessages) {
+        saved?.remove()
         update(run.id, { status: 'stopped' })
         return
       }
@@ -167,7 +275,7 @@ export function AssistantTranscript({ savedTaskResults, submissions, getScreen, 
           exchange = next
           update(run.id, next)
         }
-      }, screen, replyTo)
+      }, screen, replyTo, () => {saved?.remove();accept(conversationId)})
       if (await run.stopRequest || status === 'stopped') {
         if (active.current === run) {
           tasks.fail(run.id)
@@ -178,16 +286,22 @@ export function AssistantTranscript({ savedTaskResults, submissions, getScreen, 
         if (!hasAssistantReply(exchange)) throw new Error('Timebox returned an empty response. Please retry.')
         tasks.complete(run.id)
         previous.current.push(run.id)
+        markEarlier(run.id)
         update(run.id, { status: 'complete' })
-        if (navigation) onNavigation?.(navigation)
+        if (navigation && !input.current?.value) onNavigation?.(navigation)
       }
     } catch (error) {
       const stopped = run.stopBeforeMessages || await run.stopRequest
+      if(stopped) saved?.remove()
+      const queued=saved?.wait(error)
       if (active.current === run) {
         tasks.fail(run.id)
-        update(run.id, stopped ? { status: 'stopped' } : { status: 'interrupted', error: assistantError(error) })
+        update(run.id, stopped ? { status: 'stopped' } : { status: 'interrupted', error: queued ? waiting : assistantError(error) })
       }
     } finally {
+      saved?.wait(new DOMException())
+      accept(null)
+      refreshCommands()
       if (active.current === run) {
         active.current = null
         setBusy(false)
@@ -221,7 +335,6 @@ export function AssistantTranscript({ savedTaskResults, submissions, getScreen, 
 
   async function newConversation() {
     if (closingRef.current || (active.current && !conversation.current)) return
-    if ((active.current || history.running) && !window.confirm('Stop the current response and start a new conversation?')) return
     closingRef.current = true
     setClosing(true)
     setControlError('')
@@ -230,6 +343,8 @@ export function AssistantTranscript({ savedTaskResults, submissions, getScreen, 
         active.current?.controller.abort()
         active.current = null
         freshConversation.current = true
+        setDraft('')
+        setAsk(false)
         setBusy(false)
         setReading(false)
         setStopping(false)
@@ -256,6 +371,11 @@ export function AssistantTranscript({ savedTaskResults, submissions, getScreen, 
           {history.closed ? 'Resume conversation' : 'Refresh conversation'}
         </button>}
     </div>
+    {conversation.current && !ambient && <label className="flex items-center gap-2 py-2 text-sm text-on-surface-variant">
+      <input type="checkbox" checked={history.thread?.ask_before ?? ask}
+        onChange={event => void control(event.target.checked ? 'ask' : 'inherit')} />
+      Ask before making changes
+    </label>}
     {savedTaskResults}
     {history.loading && !closing && <p role="status">Loading conversation…</p>}
     {history.error && <p role="alert">{history.error}</p>}
@@ -263,8 +383,9 @@ export function AssistantTranscript({ savedTaskResults, submissions, getScreen, 
       <h2>What’s on your mind?</h2>
       <p>Ask about {starter.dateLabel}, schedule Ready to Plan tasks, or review tracked time.</p>
     </div>}
-    <div aria-live="polite">{exchanges.map(exchange => <article className="assistant-exchange" key={historyRevision + ':' + exchange.run}>
+    <div aria-live="polite">{exchanges.map(exchange => <article data-exchange={exchange.run} className="assistant-exchange" key={exchange.run}>
       <p className="assistant-question">{exchange.question}</p>
+      {!exchange.saved && exchange.status === 'running' && exchange.run !== active.current?.id && <p>Working…</p>}
       {exchange.saved && <SavedProposalStates attempt={exchange.saved} />}
       {exchange.tracking && <TrackingProposalCard proposal={exchange.tracking} sourceStatus={exchange.status} />}
       {exchange.taskOperation && <TaskProposalCard store={tasks} operationId={exchange.taskOperation} conversationBusy={busy || closing} />}
@@ -272,29 +393,36 @@ export function AssistantTranscript({ savedTaskResults, submissions, getScreen, 
         sourceStatus={exchange.status} readOnly={history.closed || history.loading || closing} />)}
       {exchange.saved ? <SavedReadCards cards={exchange.saved.cards} /> : <AssistantCards key={exchange.cardRevision} cards={exchange.cards} />}
       {exchange.answer && <MarkdownAnswer answer={exchange.answer} />}
+      {ambient && exchange.status === 'complete' && <button onClick={() => void control('continue', exchange.run)}>Continue in conversation</button>}
+      {(exchange.undoAvailable || exchange.saved?.tracking_result?.undo_available) &&
+        <button disabled={busy} onClick={() => void undo(exchange.run)}>Undo</button>}
       {exchange === pending && exchange.askUser && !composerBlocked && !busy &&
         <AssistantQuestion question={exchange.askUser} reply={answer => void send(answer, exchange.run)} />}
       {!exchange.saved && exchange.status === 'stopped' && <p>Response stopped.</p>}
       {exchange.error && <p role="alert">{exchange.error}</p>}
-      {exchange === last && (exchange.status === 'stopped' || exchange.status === 'interrupted') &&
+      {exchange === last && exchange.error !== waiting && (exchange.status === 'stopped' || exchange.status === 'interrupted') &&
         <button type="button" disabled={busy || composerBlocked} onClick={() => void send(exchange.question, exchange.replyTo)}>Retry</button>}
     </article>)}</div>
     {busy && <p role="status" className="assistant-tool-status">{stopping ? 'Stopping…' : reading ? 'Reading Timebox data…' : 'Thinking…'}</p>}
     {controlError && <p role="alert">{controlError}</p>}
-    <form onSubmit={event => {
+    {earlier && <button className="assistant-earlier" onClick={() => {
+      document.querySelector('[data-exchange="' + earlier + '"]')?.scrollIntoView({ block: 'center' })
+      setEarlier('')
+    }}>↑ Earlier response ready</button>}
+    {!ambient && <form onSubmit={event => {
       event.preventDefault()
-      if (active.current || closingRef.current || composerBlocked || !draft.trim()) return
+      if (closingRef.current || composerBlocked || !draft.trim()) return
       const question = draft.trim()
       setDraft('')
       void send(question, pending?.askUser ? pending.run : undefined)
     }} className="assistant-composer">
       <label className="sr-only" htmlFor="tracking-command">Message Assistant</label>
       <input ref={input} id="tracking-command" maxLength={4000} value={draft} onChange={event => setDraft(event.target.value)} placeholder={pending?.askUser ? "Answer in your own words…" : "Ask or give an instruction…"} />
-        {busy ? <button disabled={closing || stopping} type="button" onClick={stop}>Stop</button>
-          : <button disabled={composerBlocked || !draft.trim()} type="submit" aria-label="Send →">
+        {busy && <button disabled={closing || stopping} type="button" onClick={stop}>Stop</button>}
+        <button disabled={composerBlocked || !draft.trim()} type="submit" aria-label="Send →">
             Send <span aria-hidden className="material-symbols-outlined">arrow_forward</span>
-          </button>}
-    </form>
+          </button>
+    </form>}
     {starter && <ul className="assistant-starters" aria-label="Starter prompts" role="list">
       {starter.prompts.map(({ category, text }) => <li key={category}>
         <button type="button" disabled={composerBlocked || busy} onClick={() => {

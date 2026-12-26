@@ -434,3 +434,15 @@
 .assistant-options div button { background: transparent; border-color: transparent; }
 .assistant-options button:disabled { opacity: .5; }
 .assistant-options button:enabled:hover { border-color: currentColor; }
+
+.assistant-earlier {
+  position: sticky;
+  bottom: 5rem;
+  display: block;
+  margin-inline: auto;
+  padding: .6rem 1rem;
+  border-radius: 2rem;
+  background: var(--color-accent);
+  color: white;
+  z-index: 2;
+}

@@ -120,7 +120,7 @@ def serve():
         TIMEBOX_MCP_CONSENT_URL="https://app.example.test/",
         TIMEBOX_MCP_REDIRECT_URIS="https://client.example.test/return",
     )
-    from app.services import assistant_agent, task_type_inference
+    from app.services import assistant_agent, command_receipts, task_type_inference
     from fastapi.responses import JSONResponse
     from tests.test_assistant_loop import answer, call
     from tests.test_assistant_tracking import scripted
@@ -139,7 +139,8 @@ def serve():
     def models():
         # Same model boundary as the backend's task stream tests. FastAPI,
         # tools, eligibility, SSE, confirmation and receipts are all real.
-        if tracking.get():
+        job = command_receipts.active_command.get()
+        if (job.request["body"]["message"] == "Start packing a case" if job else tracking.get()):
             return [scripted(call("propose_tracking", {
                 "action": "track", "task_type_paths": ["preparation"], "block_name": "Pack a case"
             }), answer())]

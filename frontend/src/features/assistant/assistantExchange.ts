@@ -18,10 +18,14 @@ export type Exchange = {
   tracking?: TrackingProposal
   serverProposals?: ServerProposal[]
   saved?: SavedAttempt
+  undoAvailable?: boolean
 }
 
 export function applyAssistantEvent(exchange: Exchange, kind: string, data: Record<string, unknown>, conversation: string, tasks: TaskProposalStore): Exchange {
   switch (kind) {
+    case 'tracking_result':
+      return { ...exchange, tracking: undefined, undoAvailable: data.undo_available === true,
+        answer: String(data.message || (data.status === 'recorded' ? 'Saved' : 'Review this change in Assistant.')) }
     case 'text_delta':
       if (data.ask_user && typeof data.text === 'string') return { ...exchange, answer: data.text, askUser: data.ask_user as Exchange['askUser'] }
       return typeof data.text === 'string' ? { ...exchange, answer: exchange.answer + data.text } : exchange

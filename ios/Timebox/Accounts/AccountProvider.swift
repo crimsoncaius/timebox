@@ -12,7 +12,7 @@ struct AccountDeployment: Sendable {
 
     static var configured: Self? {
         #if TIMEBOX_DEV
-        let port = ProcessInfo.processInfo.environment["TIMEBOX_DEV_PORT"] ?? "18056"
+        let port = ProcessInfo.processInfo.environment["TIMEBOX_DEV_PORT"] ?? UserDefaults.standard.string(forKey: "TIMEBOX_DEV_PORT") ?? "18056"
         guard let number = UInt16(port), number != 0 else { return nil }
         return Self(port: number)
         #else
@@ -101,7 +101,9 @@ struct BrowserAttempt: Codable {
               let items = parts.queryItems,
               Set(items.map(\.name)).count == items.count else { return .ignore }
         if expired(now: now) { return .expired }
-        if parts.fragment == nil, items.count == 1, items.first?.name == "code", let code = items.first?.value,
+        // A browser redirect can end in a bare #. Only an empty fragment is safe to ignore.
+        if (parts.percentEncodedFragment ?? "").isEmpty,
+           items.count == 1, items.first?.name == "code", let code = items.first?.value,
            code.wholeMatch(of: /[A-Za-z0-9_-]{1,512}/) != nil { return .code(code) }
         // The provider can also repeat an error in a fragment. Never read a
         // credential there, and never accept a successful code alongside one.

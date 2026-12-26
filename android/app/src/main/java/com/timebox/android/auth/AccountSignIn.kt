@@ -48,7 +48,8 @@ internal object AccountSignIn {
         if (expired(attempt, now)) return AccountCallback.Expired
         val params = readQuery(uri.rawQuery ?: return AccountCallback.Ignored) ?: return AccountCallback.Ignored
         val code = params["code"]
-        if (uri.rawFragment == null && params.size == 1 && code != null && code.matches(codePattern)) {
+        // A browser redirect can end in a bare #. Only an empty fragment is safe to ignore.
+        if (uri.rawFragment.isNullOrEmpty() && params.size == 1 && code != null && code.matches(codePattern)) {
             return AccountCallback.Code(code)
         }
         if (!params["error"].isNullOrBlank() && errorFields.containsAll(params.keys)) return AccountCallback.ProviderError

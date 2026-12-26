@@ -44,12 +44,15 @@ struct DayAssistantFixtureTests {
         try #require(saved.count == 1 && saved[0]["run_id"].string == interrupted.id)
         #expect(saved[0]["status"] == "completed" && saved[0]["acknowledged"] == false)
 
-        await assistant.close(owner)
-        try #require(assistant.ended)
+        await assistant.control(owner, "archive")
+        try #require(assistant.history.allSatisfy { $0["conversation_id"].string != owner })
         let reopened = session()
+        reopened.archived = true
         await reopened.loadHistory()
         let item = try #require(reopened.history.first { $0["conversation_id"].string == owner })
-        #expect(!item["closed_at"].isNull)
+        #expect(item["archived"] == true && item["closed_at"].isNull)
+        await reopened.control(owner, "restore")
+        try #require(reopened.history.allSatisfy { $0["conversation_id"].string != owner })
         await reopened.open(owner, resume: true)
         try #require(reopened.issue == nil && !reopened.ended && reopened.conversation == owner)
         let question = try #require(reopened.exchanges.last)

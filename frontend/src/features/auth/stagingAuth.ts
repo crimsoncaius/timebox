@@ -1,3 +1,5 @@
+import { confirmDiscard } from '../assistant/localCommands'
+import { clearDevice } from '../../lib/notificationDevice'
 import { rememberPlanner, forgetPlanner } from './plannerPartition'
 import { createClient, type Session } from '@supabase/supabase-js'
 
@@ -59,6 +61,9 @@ export function createStagingAuth(supabaseUrl: string, publishableKey: string) {
   function reset(next: State) {
     request?.abort()
     const admitted = Boolean(lifetime)
+    if (typeof state === 'object' && !disposed) {
+      clearDevice(state.accountId, verifiedToken)
+    }
     lifetime?.abort(next)
     if (!admitted && (next === 'invalid' || next === 'refused' || next === 'recoverable' || next === 'signed-out')) {
       forgetPlanner()
@@ -78,6 +83,7 @@ export function createStagingAuth(supabaseUrl: string, publishableKey: string) {
   }
 
   async function finishSignOut() {
+    if (typeof state === 'object' && !confirmDiscard(state.accountId)) return
     leaving = true
     callbackFailed = false
     session = null

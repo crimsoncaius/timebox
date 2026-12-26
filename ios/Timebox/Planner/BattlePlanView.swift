@@ -151,6 +151,7 @@ struct BattlePlanView: View {
     private var project: Int? { pages.battle.project }
     private var column: BattleColumn { pages.battle.column }
     private var search: String { pages.battle.search }
+    var focusTask: Int? = nil
     @State private var panel: Panel?
     @State private var showingRecurring = false
     @State private var message: String?
@@ -260,6 +261,12 @@ struct BattlePlanView: View {
                 Button("Cancel", role: .cancel) {}
         } message: { row in
             Text(reason.unicodeScalars.count > 1000 ? "Use at most 1,000 characters." : (row["title"].string ?? "Task"))
+        }
+        .task(id: focusTask) {
+            if let focusTask {
+                if let task = planner.tasks.first(where: { $0.id == focusTask }) { panel = .editor(task) }
+                else { message = "This task is no longer available." }
+            }
         }
         .sheet(item: $panel) { panel in
             NavigationStack {

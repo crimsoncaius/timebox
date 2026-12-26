@@ -14,7 +14,7 @@ data class AssistantExchange(val question: String, val answer: String = "", val 
                              val cardOrder: List<String> = emptyList(), val reviewLater: Boolean = false, val runId: String = "", val trackingResult: JsonObject? = null,
                              val planningProposal: PlanningProposal? = null,
                              val domainProposal: DomainProposal? = null,
-                             val historicalDomain: Boolean = false,
+                             val historicalDomain: Boolean = false, val savedSteps: List<String> = emptyList(),
                              val historicalTrackingStatus: String? = null,
                              val screen: AssistantScreenContext? = null, val voice: Boolean = false,
                              val expectedServer: String? = null, val navigation: AssistantNavigation? = null,
@@ -42,10 +42,13 @@ data class AssistantState(val exchanges: List<AssistantExchange> = emptyList(), 
                           val planningChanges: Map<String, PlanningProposalState> = emptyMap(),
                           val historyLoading: Boolean = false, val historyClosed: Boolean = false,
                           val historyRunning: Boolean = false, val historyError: String? = null,
-                          val historyRestoreFailed: Boolean = false)
+                          val historyRestoreFailed: Boolean = false, val askBefore: Boolean = false, val ambientHistory: Boolean = false)
+
+internal val AssistantState.canCompose: Boolean
+    get() = ended == null && !historyLoading && !historyClosed && !historyRestoreFailed
 
 internal val AssistantState.canSendMessage: Boolean
-    get() = !busy && ended == null && !historyLoading && !historyClosed && !historyRunning && !historyRestoreFailed
+    get() = canCompose && !busy && !historyRunning
 
 internal val AssistantState.pendingQuestion: AssistantExchange?
     get() = exchanges.lastOrNull { it.status == "Complete" }?.takeIf {
@@ -85,6 +88,72 @@ class AssistantController(
         mutableState.value = current.copy(exchanges = current.exchanges.dropLast(1) + change(current.exchanges.last()))
     }
 
+    internal var local: LocalCommands? = null
+    private var accepted = false
+    internal val slots = MutableStateFlow<List<AssistantExchange>>(emptyList())
+    private val queued = mutableSetOf<String>()
+    internal val queueSize = MutableStateFlow(0)
+
+    /** Only an explicit new Send may enqueue. Question replies and retries retain their original guards. */
+    internal fun submit(message: String, reviewLater: Boolean, expectedServer: String,
+                        screen: AssistantScreenContext?, voice: Boolean): String? {
+        if (!state.value.busy && !state.value.historyRunning && queued.isEmpty())
+            return send(message, reviewLater, expectedServer, screen, voice)
+        if (message.isBlank() || message.length > 4000 || !state.value.canCompose ||
+            (ambient && screen?.page?.supportsAmbient != true)) return null
+        val id = UUID.randomUUID().toString()
+        val epoch = generation
+        val outbox = local
+        outbox?.stage(queuedBody(conversation, id, message, screen, voice, ambient))
+        queued.add(id)
+        slots.value += AssistantExchange(message, status = "Response in progress", runId = id)
+        queueSize.value = queued.size
+        scope.launch {
+            try {
+                while (state.value.busy && epoch == generation && !accepted) delay(40)
+                val api = transportFactory()
+                check(epoch == generation && api.serverIdentity == expectedServer && isCurrentServer(expectedServer)) {
+                    "The conversation changed before this message was sent."
+                }
+                api.enqueue(conversation, id, message, screen, voice, ambient)
+                outbox?.remove(id)
+            } catch (cancelled: CancellationException) {
+                outbox?.wait(id)
+                throw cancelled
+            } catch (error: Exception) {
+                if (error is ReviewRejectedException || error is IllegalStateException || error is AssistantHttpException && error.statusCode in 400..499) outbox?.remove(id)
+                val waiting = outbox?.wait(id) == true
+                slots.value = slots.value.filterNot { it.runId == id }
+                queued.remove(id)
+                queueSize.value = queued.size
+                if (epoch == generation && isCurrentServer(expectedServer)) {
+                    mutableState.value = state.value.copy(historyError = if (waiting) savedLocally else error.message ?: "Could not queue the message.")
+                }
+            }
+        }
+        return id
+    }
+
+    internal suspend fun commandTransport(server: String): AssistantTransport =
+        transportFactory().also { check(isCurrentServer(server) && it.serverIdentity == server) }
+
+    internal fun reconcileCommand(item: AssistantCommand) {
+        if (item.thread == conversation && item.id in queued) {
+            slots.value = slots.value.map {
+                if (it.runId != item.id) it else it.copy(question = item.data.field("question") ?: it.question,
+                    status = if (item.pending) "Response in progress" else "Complete",
+                    answer = if (item.pending) "" else item.summary)
+            }
+        }
+        if (item.pending || state.value.busy || state.value.historyLoading) return
+        val wasQueued = queued.remove(item.id)
+        queueSize.value = queued.size
+        val wasRunning = state.value.exchanges.any { it.runId == item.id && it.status == "Response in progress" }
+        if ((wasQueued || wasRunning) && item.thread == conversation) {
+            loadConversation(item.thread)
+        }
+    }
+
     fun send(message: String, reviewLater: Boolean = false, expectedServer: String? = null,
              screen: AssistantScreenContext? = null, voice: Boolean = false,
              quick: AssistantQuickHandoff? = null, selectedRange: AssistantRange? = null): String? {
@@ -99,12 +168,17 @@ class AssistantController(
         if (selectedRange != null && (pending?.askUser?.draft?.date != selectedRange.date ||
                 pending.askUser.draft.name != selectedRange.name || screen?.page != AssistantPage.day)) return null
         run = runId
+        accepted = false
         val replyTo = pending?.runId
         val continueDayScheduling = ambient && screen?.page == AssistantPage.day && pending?.reviewLater == true &&
             reviewLater && message != "Cancel request"
         val exchange = AssistantExchange(message, reviewLater = if (replyTo == null) reviewLater else continueDayScheduling, runId = runId, screen = screen,
             voice = voice, expectedServer = expectedServer, selectedRange = selectedRange,
             standalone = replyTo == null && quick == null && selectedRange == null)
+        val outbox = local?.takeIf { quick == null && selectedRange == null && !continueDayScheduling }
+        outbox?.stage(JsonObject(queuedBody(conversation, runId, message, screen, voice, ambient) + buildJsonObject {
+            if (replyTo != null) { put("reply_to", replyTo); put("tracking_mode", "confirm") }
+        }))
         var pausedDrafts = emptySet<String>()
         fun begin(previous: AssistantState) {
             val drafts = previous.exchanges.mapNotNull { it.taskProposal } + previous.refreshedTaskProposals
@@ -138,7 +212,7 @@ class AssistantController(
                         if (epoch != generation || run != runId) return@launch
                         if (saved != null) {
                             check(saved.id == created)
-                            if (saved.state.historyRunning || saved.state.historyClosed) {
+                            if (saved.state.historyClosed || (saved.state.historyRunning && !api.supportsParallelCommands)) {
                                 throw java.io.IOException("The previous Ambient response is still being recovered. Try again shortly.")
                             }
                             restoreTranscript(api, saved)
@@ -158,7 +232,7 @@ class AssistantController(
                     if (saved != null) {
                         restoreTranscript(api, saved)
                         begin(saved.state)
-                        if (saved.state.historyRunning || saved.state.historyClosed) {
+                        if (saved.state.historyClosed || (saved.state.historyRunning && !api.supportsParallelCommands)) {
                             throw java.io.IOException("Refresh the conversation before sending another message.")
                         }
                         saved.id
@@ -175,7 +249,7 @@ class AssistantController(
                     val saved = api.refreshTranscript(id)?.bindServer(api.serverIdentity)
                     if (epoch != generation || run != runId) return@launch
                     if (saved != null) {
-                        check(saved.id == id && !saved.state.historyClosed && !saved.state.historyRunning) {
+                        check(saved.id == id && !saved.state.historyClosed && (!saved.state.historyRunning || api.supportsParallelCommands)) {
                             "Refresh the conversation before sending another message."
                         }
                         val known = state.value.exchanges.mapTo(mutableSetOf()) { it.runId }
@@ -193,6 +267,7 @@ class AssistantController(
                     if (epoch != generation) return@launch
                     completedRuns.removeAt(0)
                 }
+                outbox?.thread(runId, id)
                 var owner = id
                 val events = if (replyTo != null) api.streamReply(id, runId, message,
                     screen ?: AssistantScreenContext(AssistantPage.assistant), voice, replyTo, continueDayScheduling, selectedRange)
@@ -200,6 +275,8 @@ class AssistantController(
                     else if (screen == null && !voice) api.stream(id, runId, message, reviewLater)
                     else api.stream(id, runId, message, reviewLater, screen, voice)
                 events.collect { event ->
+                    if (!accepted) outbox?.remove(runId)
+                    if (epoch == generation && run == runId) accepted = true
                     if (epoch != generation || run != runId) return@collect
                     check(isCurrentServer(api.serverIdentity)) { "Assistant account changed" }
                     if (event.data["run_id"]?.jsonPrimitive?.content != runId) return@collect
@@ -339,8 +416,11 @@ class AssistantController(
                     state.value.exchanges.last().taskProposal?.let { updateTask(it.operationId, TaskChangeState(status = "invalid")) }
                     if (error is AssistantEndedException) mutableState.value = state.value.copy(ended = error.message)
                     val rejected = sequence == 0 && error is AssistantHttpException && error.statusCode in setOf(400, 401, 403, 409, 422)
+                    if (rejected || error is ReviewRejectedException || error is AssistantEndedException || error !is java.io.IOException) outbox?.remove(runId)
+                    val waiting = outbox?.wait(runId) == true
                     updateLast {
-                        it.copy(status = "Interrupted", reviewLater = it.reviewLater && !rejected, error = when {
+                        it.copy(status = if (waiting) "Waiting for connection" else "Interrupted", reviewLater = it.reviewLater && !rejected, error = when {
+                            waiting -> savedLocally
                             error is java.io.IOException -> error.message
                             ambient -> "Response interrupted. Refresh the previous response."
                             else -> "Response interrupted. Please retry."
@@ -348,9 +428,11 @@ class AssistantController(
                     }
                 }
             } finally {
+                outbox?.wait(runId)
                 if (epoch == generation && run == runId) {
                     mutableState.value = state.value.copy(busy = false, readingPlan = false)
                     run = null
+                    if (slots.value.any { it.status == "Complete" }) loadConversation(conversation)
                 }
             }
         }
@@ -408,7 +490,37 @@ class AssistantController(
         }
     }
 
-    suspend fun conversationHistory(before: String?) = transportFactory().conversationHistory(before)
+    suspend fun conversationHistory(before: String?, archived: Boolean = false): AssistantHistoryPage {
+        val api = transportFactory()
+        if (!archived) return api.conversationHistory(before)
+        return AssistantHistoryPage.parse(api.reviewRequest("conversations?archived=true" + (before?.let { "&before=$it" } ?: "")))
+    }
+
+    internal suspend fun control(action: String, id: String? = conversation, runId: String? = null) {
+        if (id == null) return
+        val api = transportFactory()
+        if (!isCurrentServer(api.serverIdentity)) return
+        val result = api.reviewRequest("conversations/$id/control", buildJsonObject {
+            put("action", action)
+            if (action == "delete") put("confirmed", true)
+            if (runId != null) put("run_id", runId)
+        })
+        if (!isCurrentServer(api.serverIdentity)) return
+        if (action == "continue") loadConversation(result.field("conversation_id"))
+        if (conversation != id) return
+        when (action) {
+            "delete" -> newConversation()
+            "ask", "inherit" -> mutableState.value = state.value.copy(askBefore = result.field("ask_before") == "true")
+        }
+    }
+
+    internal fun updateConversation(action: String, runId: String? = null) {
+        scope.launch {
+            try { control(action, runId = runId) }
+            catch (error: CancellationException) { throw error }
+            catch (_: Exception) { mutableState.value = state.value.copy(historyError = "Could not update this conversation.") }
+        }
+    }
 
     fun restoreConversation() {
         if (restored || historySelection == null || state.value.exchanges.isNotEmpty()) return
@@ -449,7 +561,7 @@ class AssistantController(
 
     fun refreshConversation(resume: Boolean) = loadConversation(conversation, resume, transport?.serverIdentity)
 
-    fun openConversation(id: String, onResult: (Boolean) -> Unit) = loadConversation(id, resume = true, onResult = onResult)
+    fun openConversation(id: String, resume: Boolean = true, onResult: (Boolean) -> Unit) = loadConversation(id, resume = resume, onResult = onResult)
 
     internal fun restoreHandoff(id: String, expectedServer: String?, resume: Boolean = false,
                                 canSelect: () -> Boolean = { true }, onResult: (Boolean) -> Unit) {
@@ -467,6 +579,9 @@ class AssistantController(
     private fun restoreTranscript(api: AssistantTransport, saved: AssistantTranscript) {
         domainProposals.restore(saved.domainChanges)
         selectConversation(api, saved.id)
+        slots.value = slots.value.filterNot { slot -> saved.state.exchanges.any { it.runId == slot.runId } }
+        queued.removeAll(saved.state.exchanges.filter { it.status != "Response in progress" }.map { it.runId }.toSet())
+        queueSize.value = queued.size
         completedRuns.clear()
         completedRuns += saved.unacknowledged.map { saved.id to it }
     }
@@ -623,6 +738,7 @@ class AssistantController(
         if (!state.value.busy || state.value.exchanges.lastOrNull()?.status == "Complete") return
         val id = conversation
         val runId = run
+        if (runId != null) local?.remove(runId)
         val api = transport
         run = null
         job?.cancel()
@@ -642,7 +758,9 @@ class AssistantController(
 
     internal fun resetAmbientAccount() {
         check(ambient)
-        stop()
+        queued.clear()
+        slots.value = emptyList()
+        queueSize.value = 0
         generation++
         job?.cancel()
         conversation = null
@@ -664,6 +782,9 @@ class AssistantController(
         generation++
         job?.cancel()
         restored = true
+        queued.clear()
+        slots.value = emptyList()
+        queueSize.value = 0
         startNew = true
         val old = conversation
         val api = transport

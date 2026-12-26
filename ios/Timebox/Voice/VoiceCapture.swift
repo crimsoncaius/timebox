@@ -85,12 +85,17 @@ final class VoiceCapture {
         let hints = VoicePolicy.hints(personal: personalHints, records: tracking.records,
                                      types: planner.types, tasks: visible)
         let checkCommand = VoicePolicy.checksCommand(automatic: automatic, screen: screen)
-        recorder.start(account: planner.account, cloud: cloud, hints: hints, checkCommand: checkCommand) { [weak self] result in
+        let retain: ((Data) -> Bool)? = automatic && cloud ? { [weak self] pcm in
+            guard let self, self.cloud, self.planner.account.canCapture else { return false }
+            return self.planner.localCommands.audio(pcm)
+        } : nil
+        recorder.start(account: planner.account, cloud: cloud, hints: hints, checkCommand: checkCommand, retainAudio: retain) { [weak self] result in
             guard let self else { return }
             switch result {
             case .success(let text): onText(text)
             case .failure(let error):
-                if automatic { self.captureFailed(error) }
+                if error.localizedDescription == LocalCommands.recording { status = LocalCommands.recording }
+                else if automatic { self.captureFailed(error) }
             }
         }
     }
@@ -379,7 +384,11 @@ final class VoiceCapture {
                 let reason = (error as? HTTPFailure)?.detail ?? (error as? TrackingError)?.localizedDescription
                     ?? (error as? PhonePlanError)?.localizedDescription ?? "Couldn’t finish this request. Check your connection."
                 if let id = record.requestIDs.first(where: tracking.hasOperation) { reconcile(&record, operation: id) }
-                else {
+                else if !retry, confirming == nil, record.result == nil, planner.account.phonePlan.selected == nil,
+                        record.request == nil || (error as? URLError).map({ [.notConnectedToInternet, .cannotConnectToHost, .cannotFindHost].contains($0.code) }) == true,
+                        planner.localCommands.quick(record.requestIDs.last ?? record.id, text: record.report["command"], at: record.report["occurred_at"]) {
+                    record.mark("information", reason: LocalCommands.waiting, stage: "interpretation")
+                } else {
                     record.mark("failed", reason: reason, stage: record.report["stage"].string ?? "interpretation",
                                 retryable: record.request != nil, history: true)
                 }
@@ -453,7 +462,9 @@ final class VoiceCapture {
             }) {
                 local.result = try await reply.result()
             } else {
-                local.result = try await api(.post, "quick-tracking", body: request)
+                var body = request.merging(["background_v1": true])
+                if retry { body["retry_revision"] = .int(initial.revision) }
+                local.result = try await api(.post, "quick-tracking", body: body)
             }
         }
         try Task.checkCancellation()

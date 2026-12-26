@@ -174,8 +174,8 @@ def test_subtasks_parent_completion_reopen_and_recurring_boundaries():
             draft([patch(rid, title="wrong")])
     with pytest.raises(ValueError, match="earlier create"):
         draft([{"op": "add_subtask", "parent": {"ref": "future"}, "ref": "c", "title": "x"}])
-    with pytest.raises(ValueError, match="five"):
-        draft([{"op": "create_task", "ref": str(i), "title": str(i)} for i in range(6)])
+    large = draft([{"op": "create_task", "ref": str(i), "title": str(i)} for i in range(6)])
+    assert len(large["review_targets"]) == 6
 
 
 def test_explicit_task_status_create_patch_guard_and_undo():

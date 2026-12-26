@@ -582,7 +582,8 @@ struct AccountSessionTests {
         #expect(AccountDeployment(hosted: settings)?.origin.host == "staging.example.test")
     }
 
-    @Test func hostedPKCERequiresExactLiveCallbackAndConsumesVerifierBeforeExchange() async throws {
+    @Test(arguments: ["", "#"])
+    func hostedPKCERequiresExactLiveCallbackAndConsumesVerifierBeforeExchange(fragment: String) async throws {
         let store = TestCredentialStore()
         let app = session(store, hosted: true)
         await app.restore()
@@ -593,11 +594,12 @@ struct AccountSessionTests {
         #expect(query.contains(.init(name: "code_challenge", value: pending.challenge)))
         #expect(query.contains(.init(name: "redirect_to", value: callback)))
         #expect(!authorization.absoluteString.contains(pending.verifier))
-        let valid = URL(string: callback + "?code=approved")!
+        let valid = URL(string: callback + "?code=approved" + fragment)!
         #expect(pending.reply(valid, host: "return.example.test", now: pending.started.addingTimeInterval(600)) == .expired)
         #expect(pending.reply(valid, host: "return.example.test", now: pending.started.addingTimeInterval(-1)) == .expired)
         let resumed = session(store, hosted: true)
-        for invalid in [callback + "x?code=approved", callback + "?code=approved&code=other",
+        for invalid in [callback + "x?code=approved" + fragment, callback + "?code=approved&code=other" + fragment,
+                        callback + "?code=approved#%20", callback + "?code=approved%23",
                         callback + "?code=approved#fragment", callback + "?code=approved&error=denied",
                         callback.replacingOccurrences(of: "https://", with: "https://bad@") + "?code=approved"] {
             await resumed.receive(URL(string: invalid)!)

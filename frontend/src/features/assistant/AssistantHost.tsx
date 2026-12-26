@@ -5,6 +5,10 @@ import { AssistantPage } from './AssistantPage'
 import { assistantNavigationPath, captureAssistantScreen } from './assistantScreen'
 import { AssistantConversation } from './AssistantTranscript'
 
+import { BackgroundCommands } from './BackgroundCommands'
+import { openExchange } from './notifications'
+import type { Command } from './commands'
+
 export const assistantOpenEvent = 'timebox:assistant-open'
 
 export function AssistantHost() {
@@ -13,6 +17,8 @@ export function AssistantHost() {
   const onPage = !!matchPath('/assistant', location.pathname)
   const params = new URLSearchParams(location.search)
   const inReview = onPage && params.get('view') === 'review'
+  const [requested, setRequested] = useState<Pick<Command, 'run_id' | 'conversation_id'>>()
+  const [result, setResult] = useState<Command>()
   const [conversation] = useState(() => document.createElement('div'))
   const [started, setStarted] = useState(onPage && !inReview)
   const [openedAt, setOpenedAt] = useState<string | null>(null)
@@ -23,7 +29,7 @@ export function AssistantHost() {
   const focusOnPage = useRef(false)
   const currentLocation = useRef(location.key)
   const placeConversation = useCallback((slot: HTMLDivElement | null) => { slot?.append(conversation) }, [conversation])
-  const focusComposer = useCallback(() => conversation.querySelector('input')?.focus(), [conversation])
+  const focusComposer = useCallback(() => conversation.querySelector<HTMLInputElement>('#tracking-command')?.focus(), [conversation])
 
   useLayoutEffect(() => {
     currentLocation.current = location.key
@@ -42,6 +48,12 @@ export function AssistantHost() {
   }, [focusComposer, inReview, onPage, overlay, started])
 
   useEffect(() => {
+    function showExchange(event: Event) {
+      setStarted(true)
+      setOpenedAt(null)
+      setRequested((event as CustomEvent).detail)
+    }
+    window.addEventListener(openExchange, showExchange)
     function open() {
       if (document.querySelector('dialog[open]') || dialog.current?.closest('[inert]')) return
       setStarted(true)
@@ -62,13 +74,23 @@ export function AssistantHost() {
     window.addEventListener(assistantOpenEvent, open)
     window.addEventListener('keydown', shortcut)
     return () => {
+      window.removeEventListener(openExchange, showExchange)
       window.removeEventListener(assistantOpenEvent, open)
       window.removeEventListener('keydown', shortcut)
     }
   }, [focusComposer, inReview, location.key, location.pathname, location.search, navigate, onPage])
 
   const close = () => setOpenedAt(null)
+  const work = <BackgroundCommands onResult={setResult} view={item => {
+    setStarted(true)
+    const date = item.tracking_result?.block_targets?.[0]?.date
+    const target = date && assistantNavigationPath({ page: 'day', date })
+    if (!target && item.surface !== 'quick') setRequested(item)
+    close()
+    void navigate(target || (item.surface === 'quick' ? '/' : '/assistant'))
+  }} />
   return <>
+    {!overlay && work}
     {onPage ? <AssistantPage conversation={<div ref={placeConversation} />} />
       : <dialog ref={dialog} className="assistant-page assistant-overlay" aria-labelledby="assistant-overlay-title"
           onCancel={event => { event.preventDefault(); close() }}>
@@ -79,8 +101,9 @@ export function AssistantHost() {
           }}>Open conversation</Link><button type="button" onClick={close}>Close</button></div>
         </header>
         <div ref={placeConversation} />
+        {overlay && work}
       </dialog>}
-    {started && createPortal(<AssistantConversation getScreen={() => captureAssistantScreen(location)} onNavigation={data => {
+    {started && createPortal(<AssistantConversation requested={requested} result={result} getScreen={() => captureAssistantScreen(location)} onNavigation={data => {
       const path = assistantNavigationPath(data)
       if (!path || currentLocation.current !== location.key) return
       close()

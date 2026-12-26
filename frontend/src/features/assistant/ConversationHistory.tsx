@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import { fetchJson } from '../../lib/api/client'
+import { post } from './assistantStream'
 import { AssistantCards } from './AssistantCards'
 import { readAssistantCard } from './assistantCardData'
 import { endpoint, readableError, type ConversationEntry, type HistoryPage, type SavedAttempt } from './useConversationHistory'
 
-export function ConversationHistory({ disabled, onOpen }: { disabled: boolean; onOpen: (id: string) => Promise<boolean> }) {
+export function ConversationHistory({ disabled, onOpen }: { disabled: boolean; onOpen: (id: string, resume?: boolean) => Promise<boolean> }) {
   const [visible, setVisible] = useState(false)
   return <>
     <button type="button" aria-label="Conversation history" disabled={disabled} onClick={() => setVisible(true)}>
@@ -14,18 +15,19 @@ export function ConversationHistory({ disabled, onOpen }: { disabled: boolean; o
   </>
 }
 
-function HistoryDialog({ onClose, onOpen }: { onClose: () => void; onOpen: (id: string) => Promise<boolean> }) {
+function HistoryDialog({ onClose, onOpen }: { onClose: () => void; onOpen: (id: string, resume?: boolean) => Promise<boolean> }) {
   const dialog = useRef<HTMLDialogElement>(null)
+  const [archived, setArchived] = useState(false)
   const [items, setItems] = useState<ConversationEntry[]>([])
   const [next, setNext] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [opening, setOpening] = useState(false)
   const [error, setError] = useState('')
 
-  async function load(before: string | null, signal?: AbortSignal) {
+  async function load(before: string | null, signal?: AbortSignal, archive = false) {
     setLoading(true); setError('')
     try {
-      const page = await fetchJson<HistoryPage>(before ? `${endpoint}?before=${encodeURIComponent(before)}` : endpoint, { signal })
+      const page = await fetchJson<HistoryPage>(`${endpoint}?include_ambient=true&archived=${archive}` + (before ? '&before=' + encodeURIComponent(before) : ''), { signal })
       if (signal?.aborted) return
       setItems(items => before ? [...items, ...page.items] : page.items)
       setNext(page.next_before)
@@ -40,9 +42,19 @@ function HistoryDialog({ onClose, onOpen }: { onClose: () => void; onOpen: (id: 
     return () => request.abort()
   }, [])
 
-  async function open(id: string) {
+  async function manage(item: ConversationEntry, action: string) {
+    if (action === 'delete' && !window.confirm('Delete this conversation? Unfinished work will stop and pending proposals will be discarded. Saved changes will stay.')) return
     setOpening(true)
-    const opened = await onOpen(id)
+    try {
+      await fetchJson(`${endpoint}/${item.conversation_id}/control`, post({ action, confirmed: action === 'delete' }))
+      await load(null, undefined, archived)
+    } catch (error) { setError(readableError(error)) }
+    finally { setOpening(false) }
+  }
+
+  async function open(id: string, resume: boolean) {
+    setOpening(true)
+    const opened = await onOpen(id, resume)
     if (opened) onClose()
     else { setError('Could not open this conversation. Please try again.'); setOpening(false) }
   }
@@ -50,17 +62,26 @@ function HistoryDialog({ onClose, onOpen }: { onClose: () => void; onOpen: (id: 
   return <dialog ref={dialog} className="assistant-dialog" aria-labelledby="conversation-history-title"
     onCancel={event => { event.preventDefault(); if (!opening) onClose() }}>
     <h2 id="conversation-history-title">Conversation history</h2>
+    <button disabled={loading || opening} onClick={() => {
+      setArchived(!archived)
+      void load(null, undefined, !archived)
+    }}>{archived ? 'All conversations' : 'Archived'}</button>
     {loading && <p role="status">Loading conversations…</p>}
     {error && <p role="alert">{error}</p>}
     {!loading && !error && !items.length && <p>No saved conversations yet.</p>}
     {items.length > 0 && <ul className="mt-3 divide-y divide-outline-variant">{items.map(item => <li key={item.conversation_id} className="py-1">
       <button type="button" className="min-h-9 cursor-pointer text-start font-medium hover:underline pointer-coarse:min-h-11"
-        disabled={opening} onClick={() => void open(item.conversation_id)}>{item.title}</button>
+        disabled={opening} onClick={() => void open(item.conversation_id, item.surface !== 'ambient')}>{item.title}</button>
+      {item.active && <small> · Running</small>}{item.attention && <small> · Needs attention</small>}
       <p><time dateTime={item.updated_at}>{new Date(item.updated_at).toLocaleString()}</time></p>
       {item.preview && item.preview !== item.title && <p>{item.preview}</p>}
+      <div className="flex gap-4 text-sm text-on-surface-variant">
+        {item.surface !== 'ambient' && <button disabled={opening} onClick={() => void manage(item, archived ? 'restore' : 'archive')}>{archived ? 'Restore' : 'Archive'}</button>}
+        <button disabled={opening} onClick={() => void manage(item, 'delete')}>Delete</button>
+      </div>
     </li>)}</ul>}
     <footer>
-      {(next || (error && !items.length)) && <button type="button" disabled={loading || opening} onClick={() => void load(next)}>
+      {(next || (error && !items.length)) && <button type="button" disabled={loading || opening} onClick={() => void load(next, undefined, archived)}>
         {next ? 'Earlier conversations' : 'Retry'}
       </button>}
       <button type="button" disabled={opening} onClick={onClose}>Close</button>
@@ -79,7 +100,8 @@ const statusLabel: Record<string, string> = {
 export function SavedProposalStates({ attempt }: { attempt: SavedAttempt }) {
   const tracking = attempt.tracking_proposal
   return <>
-    {attempt.status !== 'completed' && <p>{statusLabel[attempt.status]}</p>}
+    {attempt.steps?.length ? <details><summary>Steps</summary>{attempt.steps.map(step => <p key={step}>{step}</p>)}</details> : null}
+    {attempt.status !== 'completed' && <p>{attempt.queued ? "Queued" : statusLabel[attempt.status]}</p>}
     {tracking && <section aria-label="Tracking Proposal">
       <strong>{({ backfill: 'Record past activity', split: 'Split Actual Block', edit: 'Edit Actual Block', delete: 'Delete Actual Block' } as Record<string, string>)[tracking.action] ?? (tracking.action === 'stop' ? 'Stop tracking' : tracking.block_name || 'Track activity')}</strong>
       {tracking.target?.name && <p>{tracking.target.name}</p>}
@@ -90,7 +112,7 @@ export function SavedProposalStates({ attempt }: { attempt: SavedAttempt }) {
       <p>{statusLabel[attempt.tracking_proposal_status ?? 'confirmation_unknown']}</p>
     </section>}
     {attempt.tracking_result?.name && <p>Recorded · {attempt.tracking_result.name}</p>}
-    {attempt.tracking_result?.message && <p>{attempt.tracking_result.message}</p>}
+    {attempt.tracking_result?.message && attempt.answer !== attempt.tracking_result.message && <p>{attempt.tracking_result.message}</p>}
 
   </>
 }

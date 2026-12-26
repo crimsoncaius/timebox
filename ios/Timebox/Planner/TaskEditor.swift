@@ -21,7 +21,7 @@ enum TaskDetail {
         var editable: Set<String> = ["title", "description", "task_type_id", "importance", "urgency",
                                      "deadline_at", "deadline_date"]
         if original["recurrence_kind"] != "quota_parent" {
-            editable.formUnion(["status", "is_blocked", "blocking_reason", "ready_to_plan"])
+            editable.formUnion(["reminder_at", "status", "is_blocked", "blocking_reason", "ready_to_plan"])
         }
         let patch = draft.object.filter { editable.contains($0.key) && original[$0.key] != $0.value }
         var fields = Set(patch.keys)
@@ -424,8 +424,18 @@ struct TaskEditor: View {
                 .onTapGesture { focus = .description }
             priority("Importance", "importance")
             priority("Urgency", "urgency")
-            if let reminder = TrackingTime.parse(draft["reminder_at"]) {
-                LabeledContent("Reminder") { Text(reminder, format: .dateTime) }
+            if draft["recurrence_kind"] != "quota_parent" && !completed {
+                Toggle("Reminder", isOn: Binding(get: { !draft["reminder_at"].isNull }, set: { on in
+                    draft["reminder_at"] = on ? TrackingTime.stamp(Date().addingTimeInterval(3600)) : .null
+                }))
+                if let reminder = TrackingTime.parse(draft["reminder_at"]) {
+                    DatePicker("Remind me",selection: Binding(get: { reminder }, set: { draft["reminder_at"] = TrackingTime.stamp($0) }))
+                    if draft["reminder_at"] == initialDraft["reminder_at"] {
+                        Text(!draft["reminder_delivered_at"].isNull ? "Delivered" :
+                            !draft["reminder_skipped_at"].isNull || reminder.addingTimeInterval(1800) < Date() ? "Missed" : "Pending")
+                            .font(.footnote).foregroundStyle(Color.muted)
+                    }
+                }
             }
         }
     }
@@ -530,7 +540,7 @@ struct TaskEditor: View {
     private func save() {
         perform {
             var fields = ["title", "description", "project_id", "is_blocked", "blocking_reason", "status",
-                          "urgency", "importance", "deadline_date", "deadline_at"]
+                          "urgency", "importance", "deadline_date", "deadline_at","reminder_at"]
             if !draft["recurrence_kind"].isNull { fields.append("ready_to_plan") }
             if pendingPath == nil && draft.object["task_type_id"] != nil { fields.append("task_type_id") }
             var values = draft.fields(fields)

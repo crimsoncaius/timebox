@@ -436,6 +436,9 @@ export function TaskDetailPanel({
               <div>
                 <TaskScheduleEditor label="Deadline" value={draft.deadline} today={today} timezone={timezone} onChange={(value) => setDraftField('deadline', value)} />
                 <TaskScheduleEditor label="Reminder" value={draft.reminder} today={today} timezone={timezone} onChange={(value) => setDraftField('reminder', value)} error={reminderError || reminderSaveError} />
+                {!reminderChanged && task.reminder_at && <p className="text-xs text-on-surface-variant">
+                  {task.reminder_delivered_at ? 'Delivered' : task.reminder_skipped_at || !initialDraft.reminder ? 'Missed' : 'Pending'}
+                </p>}
               </div>
 
               {plannedDates.length > 0 ? (

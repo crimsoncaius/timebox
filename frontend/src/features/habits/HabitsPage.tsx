@@ -64,6 +64,8 @@ function readCollapsedGroups() {
 export function HabitsPage() {
   const [searchParams, setSearchParams] = useSearchParams()
   const weekParam = searchParams.get('week')
+  const habitParam = searchParams.get('habit')
+  const focus = habitParam && /^\d+(:\d+)?$/.test(habitParam) ? habitParam : undefined
   const requestedWeek = weekParam && /^\d{4}-\d{2}-\d{2}$/.test(weekParam) ? weekParam : undefined
   const [week, setWeek] = useState<HabitsWeek | null>(null)
   const [loading, setLoading] = useState(true)
@@ -86,6 +88,15 @@ export function HabitsPage() {
     }
   }
   const [collapsed, setCollapsed] = useState(readCollapsedGroups)
+  useEffect(() => {
+    if (!week || !requestedWeek || !focus || loading) return
+    const cell = document.querySelector<HTMLElement>('[data-habit-id="' + focus + '"] [data-date="' + requestedWeek + '"]')
+    if (!cell) return
+    cell.scrollIntoView?.({ block: 'center' })
+    cell.classList.add('ring-2', 'ring-accent', 'rounded-lg')
+    return () => cell.classList.remove('ring-2', 'ring-accent', 'rounded-lg')
+  }, [week, requestedWeek, focus, loading])
+
   const latestLoad = useRef(0)
   const savingRef = useRef(false)
 
@@ -211,7 +222,7 @@ export function HabitsPage() {
                     </tr>
                   </thead>
                   {rows.map(({ habit, checklist }) => (
-                    <HabitRows key={habit.template_id} habit={habit} onEdit={() => void editHabit(habit.template_id)} checklist={checklist} dates={dates} today={week.today} busy={busy} expanded={!collapsed.has(habit.template_id)}
+                    <HabitRows key={habit.template_id} habit={habit} onEdit={() => void editHabit(habit.template_id)} checklist={checklist} dates={dates} today={week.today} busy={busy} expanded={!collapsed.has(habit.template_id) || !!focus?.startsWith(habit.template_id + ':')}
                       onToggle={() => setCollapsed((previous) => {
                         const next = new Set(previous)
                         if (next.has(habit.template_id)) next.delete(habit.template_id)
@@ -316,7 +327,7 @@ function HabitRows({ habit, onEdit, checklist, dates, today, busy, expanded, onT
     const progress = parent ? checklist[index] : null
     const groupState = progress?.due ? 'upcoming' : day?.state === 'not_due' ? 'not_due' : 'excused'
     return (
-      <td key={date} className="py-1 text-center">
+      <td key={date} data-date={date} className="py-1 text-center">
         {recordedDay && <DayCell day={recordedDay} title={title} busy={busy} quota={quota}
           onClick={() => quota ? onQuota(target) : void onRecord(target, recordedDay.state !== 'met')} />}
         {progress && progress.due > 0 && date <= today ? (

@@ -20,6 +20,7 @@ struct NewTaskDraft: Codable, Equatable {
 final class PlannerStore {
     let account: ActiveAccount
     let storage: AccountStorage
+    @ObservationIgnored lazy var localCommands = LocalCommands(storage)
     @ObservationIgnored weak var tracking: TrackingStore?
     @ObservationIgnored weak var decisions: ProposalDecisions?
     private var snapshot: JSON

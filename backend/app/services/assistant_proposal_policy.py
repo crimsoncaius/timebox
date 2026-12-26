@@ -34,9 +34,16 @@ def is_proposal(name: str) -> bool:
     return name in PROPOSAL_KINDS
 
 
+def paired(kinds):
+    if len(kinds) != 2 or set(kinds) != {"task", "planning"}:
+        return False
+    from app.services.assistant_groups import supports_group
+    return supports_group()
+
+
 def _proposal_allowed(name: str, kinds: list[str]) -> bool:
     kind = PROPOSAL_KINDS[name]
-    if not kinds:
+    if not kinds or paired([*kinds, kind]):
         return True
     if kind in EXCLUSIVE_KINDS or any(k in EXCLUSIVE_KINDS for k in kinds):
         return False
@@ -60,7 +67,7 @@ def rejected(calls: list[dict], allowed: dict) -> bool:
     proposals = [PROPOSAL_KINDS[call["name"]] for call in calls if is_proposal(call["name"])]
     if not proposals:
         return False
-    if len(proposals) > 1 and any(kind in EXCLUSIVE_KINDS for kind in proposals):
+    if len(proposals) > 1 and not paired(proposals) and any(kind in EXCLUSIVE_KINDS for kind in proposals):
         return True
     return len(proposals) != len(calls) or len(set(proposals)) != len(proposals)
 

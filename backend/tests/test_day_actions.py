@@ -47,18 +47,19 @@ def day(monkeypatch):
         ]
         path = f"/assistant/conversations/{key}"
 
-        def send(*steps, review=False, run_id=None, reply_to=None, continue_schedule=False, selected=None, message="Update my day"):
+        def send(*steps, background=False, review=False, account=False, run_id=None, reply_to=None, continue_schedule=False, selected=None, message="Update my day"):
             model = FixtureModel(steps=[*steps, {"answer": "Review the change if needed."}])
             monkeypatch.setattr(assistant_agent, "create_models", lambda: [model])
             result = client.post(
                 path + "/messages",
                 json=dict(
                     run_id=run_id or str(uuid4()),
+                    background_v1=background,
                     message=message,
                     reply_to=reply_to,
                     continue_day_scheduling=continue_schedule,
                     selected_range=selected,
-                    capabilities=[*caps, "questions_v1", "day_ranges_v1"],
+                    capabilities=[*caps, "questions_v1", "day_ranges_v1"] + (["account_policy_v1"] if account else []),
                     screen=dict(page="day", date=TODAY.isoformat()),
                     tracking_mode="confirm" if review else "review_later",
                 ),
@@ -345,3 +346,230 @@ def test_undo_refuses_to_restore_into_a_new_booking(day):
     before = snapshot(engine)
     assert client.post(f"/assistant/runs/{run}/undo").status_code == 409
     assert snapshot(engine) == before
+
+def test_detached_day_save_replays_without_a_second_effect_and_keeps_guarded_undo(day):
+    client, engine, path, send = day
+    before = snapshot(engine)
+    run = str(uuid4())
+    saved = send(READ, plan(CREATE), background=True, run_id=run)
+    after = snapshot(engine)
+    assert after != before
+    receipt = client.get(f"/assistant/commands/{run}").raise_for_status().json()
+    assert receipt["status"] == "completed" and receipt["surface"] == "ambient"
+    assert receipt["tracking_result"] == {k: v for k, v in saved["tracking_result"].items() if k not in ("run_id", "sequence")}
+    assert receipt["summary"] == saved["tracking_result"]["message"]
+    assert send(background=True, run_id=run) == saved
+    assert snapshot(engine) == after
+    client.post(f"/assistant/commands/{run}/stop").raise_for_status()
+    assert client.get(f"/assistant/commands/{run}").json()["status"] == "completed"
+    client.post(f"/assistant/runs/{run}/undo").raise_for_status()
+    assert snapshot(engine) == before
+    assert client.get(f"/assistant/commands/{run}").json()["tracking_result"]["status"] == "undone"
+
+
+def test_centre_preserves_grouped_task_targets_and_checks_undo_version(day):
+    client, engine, _, send = day
+    run = str(uuid4())
+    changes = [dict(op="create_task", ref="one", title="Read"), dict(op="create_task", ref="two", title="Write")]
+    send(dict(tool="change_tasks", args=dict(operations=changes)), background=True, run_id=run)
+    url = "/assistant/notifications"
+    row, = client.get(url).raise_for_status().json()["items"]
+    assert row["id"] == run and {t["name"] for t in row["targets"]} == {"Read", "Write"}
+    assert {t["id"] for t in row["targets"]} == set(snapshot(engine)["tasks"])
+    action = {"action": "undo", "items": [{"id": run, "version": row["version"]}]}
+    updated, = client.post(url, json=action).raise_for_status().json()["items"]
+    assert updated["status"] == "undone" and updated["id"] == run and not updated["targets"]
+    assert not snapshot(engine)["tasks"]
+    assert client.post(url, json=action).status_code == 409
+
+
+def test_centre_stops_offering_undo_and_view_for_deleted_block(day):
+    client, engine, _, send = day
+    run = str(uuid4())
+    send(READ, plan(CREATE), background=True, run_id=run)
+    url = "/assistant/notifications"
+    row, = client.get(url).raise_for_status().json()["items"]
+    assert row["targets"][0]["name"] and "undo" in row["actions"]
+    with engine.begin() as connection:
+        connection.execute(TimeBlock.__table__.delete().where(TimeBlock.id == row["targets"][0]["id"]))
+    updated, = client.get(url).raise_for_status().json()["items"]
+    assert not updated["targets"] and "undo" not in updated["actions"]
+    assert "no longer available" in updated["detail"] and updated["version"] > row["version"]
+
+
+@pytest.mark.parametrize("count,mode,saved", [(5, "automatic", True), (6, "automatic", False),
+                                             (1, "ask", False), (2, "custom", False)])
+def test_automatic_limits_apply_before_any_write(day, count, mode, saved):
+    client, engine, _, send = day
+    changes = [dict(op="create_task", ref=f"task{i}", title=f"Task {i}") for i in range(count)]
+    client.post("/assistant/preferences", json={"version": 0, "mode": mode, "categories": ["edit"]}).raise_for_status()
+    events = send(dict(tool="change_tasks", args=dict(operations=changes)), background=True)
+    assert ("tracking_result" in events) == saved
+    assert ("task_proposal" in events) != saved
+    assert len(snapshot(engine)["tasks"]) == (count if saved else 0)
+
+
+def test_changed_task_needs_explicit_safe_selection(day):
+    client, engine, _, send = day
+    changes = [dict(op="create_task", ref="one", title="Read"), dict(op="create_task", ref="two", title="Write")]
+    key = str(uuid4())
+    send(dict(tool="change_tasks", args=dict(operations=changes)), run_id=key, background=True)
+    with Session(engine) as db:
+        first, second = list(db.scalars(select(Task).order_by(Task.id)))
+        first.title = "Manually edited"
+        first.version += 1
+        safe_id = second.id
+        db.commit()
+    before = snapshot(engine)
+    assert client.post(f"/assistant/runs/{key}/undo").status_code == 409
+    assert snapshot(engine) == before
+    row, = client.get("/assistant/notifications").json()["items"]
+    assert "undo_selected" in row["actions"] and "undo" not in row["actions"]
+    safe, = [entry for entry in row["undo_options"] if entry["safe"]]
+    assert safe["key"] == f"task-{safe_id}"
+    action = dict(action="undo_selected", items=[dict(id=row["id"], version=row["version"])], message=safe["key"])
+    client.post("/assistant/notifications", json=action).raise_for_status()
+    assert [t[0] for t in snapshot(engine)["tasks"].values()] == ["Manually edited"]
+    assert client.post("/assistant/notifications", json=action).status_code == 409
+
+
+@pytest.mark.parametrize("mode", ["automatic", "ask"])
+def test_combined_tasks_and_plan_are_one_decision(day, monkeypatch, mode):
+    monkeypatch.setenv("TIMEBOX_ASSISTANT_AUTOMATIC", "1")
+    client, engine, _, send = day
+    client.post("/assistant/preferences", json={"version": 0, "mode": mode}).raise_for_status()
+    key = str(uuid4())
+    before = snapshot(engine)
+    change = dict(tool="change_tasks", args=dict(operations=[dict(op="create_task", ref="one", title="Pack")]))
+    result = send(READ, plan(CREATE), change, account=True, background=True, run_id=key)
+    if mode == "ask":
+        assert snapshot(engine) == before
+        row, = client.get("/assistant/notifications").json()["items"]
+        assert "apply_group" in row["actions"], (result, row)
+        client.post("/assistant/notifications", json=dict(action="apply_group",
+            items=[dict(id=row["id"], version=row["version"])])).raise_for_status()
+    else:
+        assert "tracking_result" in result, result
+    assert len(snapshot(engine)["blocks"]) == 1 and len(snapshot(engine)["tasks"]) == 1
+    client.post(f"/assistant/runs/{key}/undo").raise_for_status()
+    assert snapshot(engine) == before
+
+
+@pytest.mark.parametrize("case", ["correct", "replacement", "edited"])
+def test_followup_only_amends_the_single_unchanged_saved_block(day, case):
+    _, engine, _, send = day
+    first = send(READ, plan(CREATE), background=True, message="Schedule lunch")
+    key, = first["tracking_result"]["planned_block_ids"]
+    if case == "edited":
+        with Session(engine) as db:
+            db.get(TimeBlock, key).name = "Manual lunch"
+            db.commit()
+    before = snapshot(engine)
+    action = (dict(CREATE, start_minute=1140, end_minute=1170) if case == "replacement"
+              else dict(action="move_planned_block", block_id=key, start_minute=1140))
+    result = send(READ, plan(action), background=True, message="Actually make it 7")
+    if case == "correct":
+        assert result["tracking_result"]["planned_block_ids"] == [key]
+        assert snapshot(engine)["blocks"][key][2:4] == (1140, 1170)
+    else:
+        assert "planning_proposal" in result and "tracking_result" not in result
+        assert snapshot(engine) == before
+
+
+def test_partial_plan_requires_review_and_keeps_remaining_separate(day, monkeypatch):
+    monkeypatch.setenv("TIMEBOX_ASSISTANT_AUTOMATIC", "1")
+    client, engine, _, send = day
+    with Session(engine) as db:
+        db.add_all([Task(title=title, ready_to_plan=True) for title in ("Write", "Read", "Draw")])
+        db.commit()
+        first, second, last = db.scalars(select(Task.id).order_by(Task.id))
+    changes = dict(action="commit_plan", placements=[
+        dict(date={"kind": "day_offset", "days": 1}, task_id=key, start_minute=start, end_minute=start+30)
+        for key, start in [(first, 720), (second, 750)]], remaining_task_ids=[last])
+    run = str(uuid4())
+    result = send(READ, plan(changes), background=True, account=True, run_id=run)
+    assert "planning_proposal" in result, result
+    assert not snapshot(engine)["blocks"]
+    proposal = result["planning_proposal"]
+    assert "Draw" in proposal["details"][-1]
+    path = f"/assistant/planning-proposals/{proposal['proposal_id']}/confirm"
+    receipt = client.post(path).raise_for_status().json()
+    assert "Planned 2 of 3" in receipt["message"]
+    assert client.post(path).json() == receipt
+    assert len(snapshot(engine)["blocks"]) == 2
+    row, = client.get("/assistant/notifications").raise_for_status().json()["items"]
+    assert row["status"] == "partial" and "undo" in row["actions"]
+    assert row["remaining"] == [{"lane": "task", "id": last, "name": "Draw"}]
+    assert "retry" not in row["actions"] and len(row["targets"]) == 2
+    client.post(f"/assistant/runs/{run}/undo").raise_for_status()
+    assert not snapshot(engine)["blocks"]
+
+
+def test_task_and_block_undo_failure_rolls_back_both(day, monkeypatch):
+    from app.services import assistant_day
+
+    monkeypatch.setenv("TIMEBOX_ASSISTANT_AUTOMATIC", "1")
+    client, engine, _, send = day
+    run = str(uuid4())
+    change = dict(tool="change_tasks", args=dict(operations=[dict(op="create_task", ref="one", title="Pack")]))
+    send(READ, plan(CREATE), change, account=True, background=True, run_id=run)
+    saved = snapshot(engine)
+    assert len(saved["blocks"]) == 1 and len(saved["tasks"]) == 1
+
+    def fail_after_task_undo(*args):
+        raise ValueError("Injected block reversal failure.")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(assistant_day, "undo_plan", fail_after_task_undo)
+        assert client.post(f"/assistant/runs/{run}/undo").status_code == 409
+    assert snapshot(engine) == saved
+    client.post(f"/assistant/runs/{run}/undo").raise_for_status()
+    assert not snapshot(engine)["tasks"] and not snapshot(engine)["blocks"]
+
+
+def test_invalid_second_proposal_cannot_leave_an_actionable_first_half(day, monkeypatch):
+    monkeypatch.setenv("TIMEBOX_ASSISTANT_AUTOMATIC", "1")
+    client, engine, _, send = day
+    change = dict(tool="change_tasks", args=dict(operations=[dict(op="create_task", ref="one", title="Pack")]))
+    events = send(READ, change, plan(dict(CREATE, end_minute=600)), account=True, background=True)
+    assert "task_proposal" not in events and "tracking_result" not in events
+    assert not snapshot(engine)["tasks"] and not snapshot(engine)["blocks"]
+    row, = client.get("/assistant/notifications").json()["items"]
+    assert "apply_group" not in row["actions"] and "review" not in row["actions"]
+
+
+def test_permission_tightened_after_acceptance_returns_a_review(day, monkeypatch):
+    from app.services import assistant_day, assistant_permissions
+
+    client, engine, _, send = day
+    finish = assistant_day.finish
+
+    def tighten(*args, **kwargs):
+        assistant_permissions.preferences(assistant_permissions.Update(version=0, mode="ask"))
+        return finish(*args, **kwargs)
+
+    monkeypatch.setattr(assistant_day, "finish", tighten)
+    result = send(READ, plan(CREATE), background=True)
+    assert "planning_proposal" in result and "tracking_result" not in result
+    assert not snapshot(engine)["blocks"]
+    client.post("/assistant/preferences", json=dict(version=1, mode="automatic")).raise_for_status()
+    assert not snapshot(engine)["blocks"]
+    key = result["planning_proposal"]["proposal_id"]
+    client.post(f"/assistant/planning-proposals/{key}/confirm").raise_for_status()
+    assert len(snapshot(engine)["blocks"]) == 1
+
+
+def test_continue_ambient_carries_only_the_selected_completed_exchange(day):
+    client, _, path, send = day
+    first, second = str(uuid4()), str(uuid4())
+    send(READ, plan(CREATE), run_id=first, background=True, message="Schedule lunch")
+    send(READ, run_id=second, background=True, message="Read my other work")
+    entries = client.get("/assistant/conversations?include_ambient=true").raise_for_status().json()["items"]
+    assert [item["surface"] for item in entries] == ["ambient"]
+    fresh = client.post(path + "/control", json=dict(action="continue", run_id=first)).raise_for_status().json()
+    transcript = client.get("/assistant/conversations/" + fresh["conversation_id"]).raise_for_status().json()
+    assert transcript["surface"] == "internal"
+    item, = transcript["attempts"]
+    assert item["question"] == "Schedule lunch" and item["run_id"] != first and item["acknowledged"]
+    assert not item["tracking_result"] and not item["planning_proposal"]
+    assert len(client.get(path).json()["attempts"]) == 2

@@ -20,14 +20,15 @@ class AndroidAssistantConversationSelection(context: Context) : AssistantConvers
     }
 }
 
-data class AssistantHistoryItem(val id: String, val title: String, val preview: String, val updated: Instant)
+data class AssistantHistoryItem(val id: String, val title: String, val preview: String, val updated: Instant, val ambient: Boolean = false, val active: Boolean = false, val attention: Boolean = false)
 data class AssistantHistoryPage(val items: List<AssistantHistoryItem>, val next: String?) {
     companion object {
         fun parse(data: JsonObject) = AssistantHistoryPage(
             data.getValue("items").jsonArray.map {
                 val item = it.jsonObject
                 AssistantHistoryItem(item.uuid("conversation_id"), item.text("title"), item.text("preview"),
-                    Instant.parse(item.text("updated_at")))
+                    Instant.parse(item.text("updated_at")), item.field("surface") == "ambient",
+                    item.field("active") == "true", item.field("attention") == "true")
             },
             data.optionalText("next_before"),
         )
@@ -95,6 +96,7 @@ data class AssistantTranscript(val id: String, val capabilities: Set<String>, va
                 }
                 (attempt.optionalText("created_at") ?: "") to AssistantExchange(
                     question = attempt.text("question"),
+                    savedSteps = (attempt["steps"] as? JsonArray).orEmpty().mapNotNull { it.jsonPrimitive.contentOrNull },
                     answer = attempt.text("answer"),
                     askUser = attempt.objectOrNull("ask_user")?.let(AssistantQuestion::parse),
                     status = status,
@@ -129,6 +131,7 @@ data class AssistantTranscript(val id: String, val capabilities: Set<String>, va
                 taskChanges = proposals,
                 planningChanges = planningChanges,
                 refreshedTaskProposals = refreshed,
+                askBefore = data.field("ask_before") == "true", ambientHistory = data.field("surface") == "ambient",
                 historyClosed = data.optionalText("closed_at") != null,
                 historyRunning = exchanges.any { it.status == "Response in progress" },
             ), pending, domainChanges)

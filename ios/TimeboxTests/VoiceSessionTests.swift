@@ -13,6 +13,7 @@ private final class QuickFixture: AuthenticatedAccountFixture, @unchecked Sendab
         var messages = [JSON]()
         var operations = [JSON]()
         var reports = [JSON]()
+        var retainedTranscriptions = 0
         var offline = false
         var interrupted = false
         var changed = false
@@ -66,7 +67,17 @@ private final class QuickFixture: AuthenticatedAccountFixture, @unchecked Sendab
             respond([:])
         case "/assistant/transcribe":
             guard request.httpMethod == "POST", request.value(forHTTPHeaderField: "X-API-Key") == nil,
-                  body == ["pcm": "AQIDBA==", "hints": ["Timebox"]] else { return respond([:], 400) }
+                  body["pcm"] == "AQIDBA==" else { return respond([:], 400) }
+            if body["retained"] == true {
+                guard body["hints"] == [] else { return respond([:], 400) }
+                let offline = Self.state.withLock { state in
+                    state.retainedTranscriptions += 1
+                    return state.offline
+                }
+                if offline { return respond([:], 503) }
+            } else if body != ["pcm": "AQIDBA==", "hints": ["Timebox"]] {
+                return respond([:], 400)
+            }
             respond(["text": "Start reading"])
         case "/assistant/quick-tracking":
             guard request.value(forHTTPHeaderField: "X-Timebox-Voice-Assistant") == "true",
@@ -326,6 +337,37 @@ struct VoiceSessionTests {
         #expect(try JSONDecoder().decode(JSON.self, from: bytes)["text"] == "Start reading")
         session.signOut()
         await #expect(throws: CancellationError.self) { try await account.data(request) }
+    }
+
+    @Test func retainedVoiceSurvivesOutageAndRequiresConsentAndReview() async throws {
+        try await withSession { voice in
+            let storage = voice.planner.storage
+            let queue = voice.planner.localCommands
+            let pcm = Data([1, 2, 3, 4])
+            try #require(queue.audio(pcm))
+            let id = try #require(queue.rows.keys.first)
+            let capture = queue.rows[id]?["capture"]
+            QuickFixture.state.withLock { $0.offline = true }
+            await queue.transcribe(id, voice: voice)
+            let reopened = LocalCommands(storage)
+            #expect(reopened.rows[id]?["audio"].string == pcm.base64EncodedString())
+            QuickFixture.state.withLock { $0.offline = false }
+            voice.cloud = false
+            await reopened.transcribe(id, voice: voice)
+            #expect(QuickFixture.state.withLock { $0.retainedTranscriptions } == 1)
+            voice.cloud = true
+            await reopened.transcribe(id, voice: voice)
+            let restored = LocalCommands(storage)
+            let row = try #require(restored.rows[id])
+            #expect(row["audio"].isNull && row["capture"] == capture)
+            #expect(row["body"]["run_id"].string == id)
+            #expect(row["body"]["message"] == "Start reading" && !row["reason"].isNull)
+            #expect(QuickFixture.state.withLock { $0.requests.isEmpty && $0.retainedTranscriptions == 2 })
+            restored.remove(id)
+            try #require(restored.audio(pcm))
+            restored.remove(try #require(restored.rows.keys.first))
+            #expect(!LocalCommands(storage).pending)
+        }
     }
 
     @Test func failedClockSyncKeepsWordsWithoutSendingOrRetryingAnUntrustedTime() async throws {

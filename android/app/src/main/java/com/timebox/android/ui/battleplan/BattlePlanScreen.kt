@@ -1554,6 +1554,8 @@ fun TaskDetailScreen(
         }
         else -> TaskFieldsSheet(
             savedReminder = state.task?.reminderAt,
+            reminderDelivered = state.task?.reminderDeliveredAt != null,
+            reminderMissed = state.task?.reminderSkippedAt != null || state.task?.reminderAt?.plusSeconds(1800)?.isBefore(state.serverNow) == true,
             draft = state.toTaskDetailDraft(), projects = state.projects, taskTypes = state.taskTypes,
             timezone = state.timezone,
             today = state.serverNow.atZone(java.time.ZoneId.of(state.timezone)).toLocalDate(),

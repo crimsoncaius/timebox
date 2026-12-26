@@ -61,7 +61,7 @@ beforeEach(() => {
 })
 
 it('negotiates version 2 tracking and renders a card-only Task answer', async () => {
-  const capabilities = ['questions_v1', 'tracking_proposal_v1', 'tracking_proposal_v2', 'activity_cards_v1', 'plan_card_v1', 'answer_reset_v1', 'planning_proposal_v1', 'domain_proposals_v1']
+  const capabilities = ['account_policy_v1', 'questions_v1', 'tracking_proposal_v1', 'tracking_proposal_v2', 'activity_cards_v1', 'plan_card_v1', 'answer_reset_v1', 'planning_proposal_v1', 'domain_proposals_v1']
   const request = vi.fn(reply(['started'], ['task_card', taskCard], ['future_event', { note: 'extra' }], ['completed']))
   vi.stubGlobal('fetch', request)
   await view().send('What tasks can I plan?')
@@ -102,21 +102,29 @@ it('keeps mixed cards in wire order, expands Task Types, and groups period total
   expect(screen.getByText('Summary')).toBeVisible()
 })
 
-it('shows readable proxy and network failures and retries the last message with a new run ID', async () => {
+it('keeps a gateway failure in the device queue instead of submitting a new command', async () => {
+  const request = vi.fn().mockResolvedValueOnce(new Response('<html>Proxy error</html>', { status: 502 }))
+  vi.stubGlobal('fetch', request)
+  await view().send('Read my day')
+  expect(await screen.findByText(/Saved on this device · Waiting for connection/)).toBeVisible()
+  expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+  expect(request).toHaveBeenCalledOnce()
+})
+
+it('allows retry after rejection and keeps a lost acknowledgement in the device queue', async () => {
   const request = vi.fn(reply(['text_delta', { text: 'Recovered' }], ['completed']))
-    .mockResolvedValueOnce(new Response('<html>Proxy error</html>', { status: 502 }))
+    .mockResolvedValueOnce(new Response(null, { status: 409 }))
     .mockRejectedValueOnce(new TypeError('Failed to fetch'))
   vi.stubGlobal('fetch', request)
   const { user, send } = view()
   await send('Read my day')
-  expect(await screen.findByText('Could not start Assistant (HTTP 502). Please retry.')).toBeVisible()
+  expect(await screen.findByText('Could not start Assistant (HTTP 409). Please retry.')).toBeVisible()
   await user.click(screen.getByRole('button', { name: 'Retry' }))
-  expect(await screen.findByText('Cannot reach Timebox. Check your connection and retry.')).toBeVisible()
-  await user.click(screen.getByRole('button', { name: 'Retry' }))
-  expect(await screen.findByText('Recovered')).toBeVisible()
+  expect(await screen.findByText(/Saved on this device · Waiting for connection/)).toBeVisible()
+  expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
   const requests = request.mock.calls.map(([, init]) => JSON.parse(String(init.body)))
-  expect(requests.map(request => request.message)).toEqual(['Read my day', 'Read my day', 'Read my day'])
-  expect(new Set(requests.map(request => request.run_id)).size).toBe(3)
+  expect(requests.map(request => request.message)).toEqual(['Read my day', 'Read my day'])
+  expect(new Set(requests.map(request => request.run_id)).size).toBe(2)
   expect(fetchVoid).not.toHaveBeenCalled()
 })
 

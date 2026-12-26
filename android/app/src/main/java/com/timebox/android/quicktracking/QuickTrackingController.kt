@@ -76,6 +76,7 @@ internal fun explicitAssistantRequest(text: String): String? {
 class QuickTrackingController(context: Context, private val repository: TimeboxRepository, private val activity: ActivityRepository,
     private val accountHistory: ActivityStorage? = null,
     private val transport: (AppSettings) -> com.timebox.android.ui.assistant.AssistantTransport = { HttpAssistantTransport(it) }) {
+    internal var local: com.timebox.android.ui.assistant.LocalCommands? = null
     private val applicationContext = context.applicationContext
     private val accessibility = context.getSystemService(AccessibilityManager::class.java)
     val undoTimeoutMillis: Long
@@ -241,7 +242,15 @@ class QuickTrackingController(context: Context, private val repository: TimeboxR
                 return@run
             }
             val record = create(text, source); save(record); active = record.id
-            val reference = activity.freshQuickReference()
+            val reference = try { activity.freshQuickReference() }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (e: IllegalStateException) {
+                if (local?.quick(record.id, text, record.occurredAt) != true) throw e
+                val notice = com.timebox.android.ui.assistant.savedLocally
+                update(record.id) { it.copy(status = "information", reason = notice, retryable = false) }
+                mutableState.value = QuickCaptureState(message = notice)
+                return@run
+            }
             update(record.id) { it.copy(occurredAt = reference.toString()) }
             val (result, fingerprint) = interpret(record.id, ambient = true)
             when (result.action) {
@@ -329,7 +338,7 @@ class QuickTrackingController(context: Context, private val repository: TimeboxR
         }
     }
 
-    private suspend fun interpret(id: String, ambient: Boolean = false): Pair<QuickInterpretation, String> {
+    private suspend fun interpret(id: String, ambient: Boolean = false, retryRevision: Int? = null): Pair<QuickInterpretation, String> {
         val settings = repository.settings.first()
         val record = entry(id)
         check(record.endpoint == settings.assistantIdentity()) { "Return to the original server to recover this command." }
@@ -362,7 +371,12 @@ class QuickTrackingController(context: Context, private val repository: TimeboxR
             AssistantStep("context", "Checked current activity", true),
             AssistantStep("interpret", "Interpreting request…"),
         ))
-        val result = transport(settings).interpretQuick(request)
+        val result = try { transport(settings).interpretQuick(request, retryRevision) }
+        catch (e: java.io.IOException) {
+            if (e !is java.net.UnknownHostException && e !is java.net.ConnectException) throw e
+            if (retryRevision != null || record.command == null || local?.quick(requestId, record.command, record.occurredAt) != true) throw e
+            throw IllegalStateException(com.timebox.android.ui.assistant.savedLocally)
+        }
         currentCoroutineContext().ensureActive()
         check(repository.settings.first().assistantIdentity() == record.endpoint) { "Return to the original server to recover this command." }
         check(result.requestId == requestId) { "The interpretation did not match this command." }
@@ -445,7 +459,7 @@ class QuickTrackingController(context: Context, private val repository: TimeboxR
             val hasOperation = old.requestIds.any(activity::hasQuickOperation)
             val readable = if (hasOperation) "Saved on this device. Waiting to check recording." else reason
             update(id) { it.copy(status = if (hasOperation) "uncertain" else "failed", reason = readable,
-                retryable = !hasOperation && it.command != null && it.request != null, diagnostics = it.diagnostics + diagnostic(error, it.stage, it.requestIds.lastOrNull()),
+                retryable = !hasOperation && it.command != null && it.request != null && reason != com.timebox.android.ui.assistant.savedLocally, diagnostics = it.diagnostics + diagnostic(error, it.stage, it.requestIds.lastOrNull()),
                 history = it.history + QuickFailureEvent(Instant.now().toString(), it.command, readable)) }
         }
         mutableState.value = QuickCaptureState(id?.let { entry(it).command }.orEmpty(), message = reason, failureId = id)
@@ -470,7 +484,7 @@ class QuickTrackingController(context: Context, private val repository: TimeboxR
                 (it.action == "track" && snapshotBefore.taskTypes.none { type -> type.id == it.taskTypeId }) } ?: !ambient
             if (resultInvalid) update(id) { it.copy(request = null, result = null) }
             else update(id) { it.copy(result = it.result?.copy(retryWindowSeconds = window)) }
-            val (result, fingerprint) = interpret(id, ambient)
+            val (result, fingerprint) = interpret(id, ambient, retryRevision = record.revision)
             when (result.action) {
                 null -> noAction(id, result)
                 "habit_tick" -> recordHabit(id, result)

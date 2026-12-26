@@ -1,15 +1,97 @@
 # Timebox Assistant
 
-Android streams a conversation from the existing FastAPI backend. Conversations
+Web, Android and iPhone stream conversations from the existing FastAPI backend. Conversations
 and response attempts are captured in the application's database without
-automatic expiry. Android and Web can reopen saved Assistant Conversations.
+automatic expiry. All three clients can reopen saved Assistant Conversations.
 The LangGraph runtime allows up to five read rounds, then proposals, then a
-tool-free answer. Only a Task proposal and a Tracking proposal can appear
-together, at most one of each. Every other proposal must stand alone.
+tool-free answer. A Task proposal can accompany a Tracking proposal, or a local Planned
+Block proposal on clients that negotiate grouped changes. Each kind can
+appear once. Other proposals stand alone.
 Independent reads in one round run concurrently (`ASSISTANT_READ_CONCURRENCY`,
 one at a time on SQLite); results keep request order (ADR 0024). No reads can
 follow a proposal; tool validation failures also consume their allowance. Each
 call is checked against the remaining tools on the server.
+
+## Leave a page while Assistant works
+
+After a connected server accepts a command, you can close the Assistant, switch
+pages or close the app. Open the activity ring to inspect queued and running work,
+stop a command or confirm **Stop all**. Starting a new conversation leaves accepted
+commands running. Up to three independent commands can run for the account
+across devices. Later requests can finish first. Each answer stays beside
+its question. **Earlier response ready** jumps back to a result above you.
+You can keep typing while work runs.
+
+A follow-up such as “Actually make it 7” waits for the earlier request.
+Name the item if several requests could match. If the item changed, review
+the new proposal or dismiss it to keep the current version.
+Dictation in Conversation still edits the draft until you press **Send**.
+
+Results appear in the app. A brief card offers **View** or **Read more** and
+**Undo** when the saved effect supports it. It normally disappears after five
+seconds. Open the bell to find the result again.
+For alerts while away, open **Settings → Notifications → Assistant alerts** on
+each supported device. **Show previews** defaults to **Summary only** across
+your account. Choose **Hidden** to hide the type of result or **Full details**
+to include the request and a short excerpt. “Don't notify me” suppresses both
+the card and system alert. You can still find the result in the bell and
+conversation history. See [setup and delivery limits](assistant-delivery.md).
+An interruption before server acceptance can still require resubmission.
+Phone-dependent ChatGPT turns need the original connection. Check Assistant for
+a saved result before retrying an interrupted request.
+
+The streaming message and Quick Tracking endpoints accept `background_v1: true`.
+An additional message can use `POST /assistant/commands` with a fresh `run_id`,
+the original `conversation_id` and the usual message fields. It returns 202 after
+acceptance. `GET /assistant/commands` returns active and undelivered commands.
+`GET /assistant/commands/{run_id}` reconciles one identity even after delivery.
+POST to that path with `/stop` or `/delivered` appended to request cancellation or
+acknowledge presentation. See [worker startup, safe pause and recovery](adr/0040-background-assistant.md).
+
+## Notifications
+
+Open the bell in a page header. On the web, the panel sits beside your workspace.
+On Android and iPhone, Notifications opens above the shortcut bar. The gear opens
+the existing settings. The bell shows the unread count. A dot means you have read
+everything and a decision is still pending.
+
+- **Running** lists current and queued work. Choose **Edit** before a queued
+  command starts, **Stop** for one command or **Stop all** for the displayed set.
+  A failed prerequisite can be retried or revised. **Cancel all** cancels the
+  requests waiting on it.
+- **Needs attention** keeps questions, reviews and failures available until you act.
+  Choose an answer, type a reply or cancel the question. **Review** opens the
+  matching conversation so you can inspect the proposed changes before confirming.
+  Expired requests explain what changed. **Try again** starts a fresh request.
+- Completed results appear by day. Tap a result to see the affected item or open
+  its conversation. **Details** lists individual targets for a grouped result.
+  Use Back to return. **Undo all** checks the full set again. If a later edit
+  prevents a full reversal, independent tasks or unlinked blocks can be selected
+  individually where safe. **Undo selected** affects only those rows.
+- **Resolve remaining** on an approved partial plan lists only the tasks that
+  still need a time. Open a task to finish planning it. The existing bookings
+  keep their original Undo and are never submitted again.
+
+A banner disappearing leaves the result unread. Viewing a row for about a second,
+interacting with it or choosing **Read all** marks it read. Read state syncs across
+your signed-in devices. Swipe a completed result away on mobile or choose
+**Dismiss** where available. **Clear completed** removes only completed entries.
+Completed results stay available for 30 days unless you dismiss them. Clearing
+notifications keeps saved changes, conversations and Change History intact.
+
+### Saved on this device
+
+The bell lists unsent commands separately from work Timebox has accepted. **Waiting for connection** means only this device can submit the command. Edit or cancel it here. Keep the original device signed in and open Timebox again to reconnect. Sign-out offers to discard unsent commands and recordings. Accepted work can finish while you are away.
+
+On reconnect, Timebox checks for a receipt using the original ID. A saved receipt takes precedence over an offline edit. The original reporting day, clock, activity and provider are checked before submission. Review any change of day or activity, and confirm a deletion target. An expired read can be asked again. For time-sensitive commands, specify the intended date and time when reviewing. Recovered commands require confirmation before planner changes.
+
+On phones, submitted speech can show **Pending transcription** when permitted cloud transcription and the on-device fallback could not return words. **Retry cloud transcription** checks speech settings again. Review the text before sending. Transcription replaces the protected recording. Cancel discards the recording. Ordinary dictation stays a draft. Phone-only speech never automatically switches to cloud transcription.
+
+### Recover a command
+
+**Check status** looks for a saved result before another attempt. If the status is still uncertain, inspect the current planner. Use **Review conflict** to change a request after intervening edits, or **Reconnect** to restore access. Using a different provider requires an explicit choice. A limit or a large retry asks you to review the request first.
+
+Related failures share a heading. **Retry all** asks for confirmation and checks that every selected failure is current and eligible. **Cancel all** removes the outstanding failures. A cancelled prerequisite also stops commands waiting on it. Saved changes keep their own Undo actions.
 
 ## Use a ChatGPT plan on an Android account
 
@@ -128,8 +210,8 @@ flight and fade. Older receipts can still offer Undo and use
 `planned_block_ids` for local highlights.
 
 Android requests it with `POST /assistant/conversations` using `surface: "ambient"`
-and `ambient_v1` in `capabilities`. It is separate from Assistant history and
-the selected **Internal Agent** chat. The Assistant composer sends `internal_v1`
+and `ambient_v1` in `capabilities`. The account has one Ambient history across
+pages. It appears separately from the selected **Internal Agent** chat. The Assistant composer sends `internal_v1`
 for both submitted text and dictation. Internal uses the full tool set directly.
 
 With `SUBQ_API_KEY`, Ambient page requests start two SubQ Snap 1.3 calls
@@ -173,11 +255,30 @@ Android pauses the draft while routing. For other owners and navigation-only
 turns, `completed` includes `preserve_task_drafts: true` so the draft becomes
 available again. This does not reopen a previously suspended draft.
 
-### Day actions and Undo
+### Assistant confirmations
 
-**Settings → Assistant changes** controls immediate saves for Ambient (on by
-default) and live tracking for Internal (off by default). **Always confirm
-changes** overrides both. An Internal handoff always requires confirmation.
+Open **Settings → Assistant confirmations** under **Assistant & voice** on
+mobile, or **Settings → Assistant** on web. The account setting follows you
+across devices. **Always ask** prepares changes for review. **Automatic** is
+the default for new accounts. **Custom** independently controls creating,
+editing, completing and trashing tasks, scheduling blocks, changing recorded
+time, starting or stopping tracking and updating habits.
+
+**Pause automatic changes** lasts one hour. You can resume sooner.
+**Ask before making changes** applies to one conversation. A command retains
+its original restrictions and checks for stricter settings just before saving.
+Enabling Automatic leaves earlier reviews pending.
+
+Expanded saves require the [rollout switch](adr/0040-background-assistant.md#operations)
+and a compatible client. Eligible changes must be reversible, clear and affect
+at most five items across the request. Larger groups require review. Review
+recurring series, settings, external actions, permanent deletion and changes
+that stop a timer as a side effect. Internal handoffs require confirmation.
+Unsupported combinations may need a revised request. For supported task and
+block combinations, review the complete list in Notifications before choosing
+**Apply all** or **Dismiss**.
+
+### Day actions and Undo
 
 Android advertises `day_ranges_v1` on Day messages. When a new Planned Block
 needs a time or duration, Day can return `ask_user` with kind `time_range` and
@@ -295,8 +396,16 @@ specify the capabilities supported by its sending client.
 a title from the first message, a preview from the latest message, and timestamps.
 `GET /assistant/conversations/{id}` returns the transcript, including for closed
 conversations. `POST /assistant/conversations/{id}/resume` reopens the same
-conversation and returns its transcript. New conversation closes the old one and
-cancels its pending Task proposals. Reopening preserves that cancellation.
+conversation and returns its transcript. Use `include_ambient=true` to include
+Ambient and `archived=true` for archived conversations. The list indicates
+running work and outstanding decisions. **Continue in conversation** copies
+the selected completed Ambient exchange and its saved context into a new chat.
+
+New conversation and Archive leave accepted work running. Restore an archived
+conversation to return to it. Confirming Delete stops unfinished work in that
+conversation, discards pending proposals and hides the conversation. Saved
+effects remain in the planner. These actions use
+`POST /assistant/conversations/{id}/control`.
 
 Historical Tracking Proposals are read-only. History shows the saved Review later
 execution outcome when available. Android and Web restore Task, Planning, and
@@ -768,9 +877,11 @@ is reported in the stream, keeping any visible answer and excluding it from late
 context. Messages that never reach the server cannot be captured. A process crash
 can lose output since the most recent successful checkpoint.
 
-There are 4,000 characters per input and one active response per conversation.
-The most recent 20 acknowledged completed exchanges enter later context
-verbatim. Older acknowledged exchanges contribute the rolling summary. Stored
+Each input can contain 4,000 characters. Legacy streams run one at a time per
+conversation. Detached commands reserve independent response slots and freeze
+the eligible context at acceptance. A bound follow-up uses its prerequisite.
+Committed outcomes can be used before notification delivery. Legacy sessions
+use the 20 most recent acknowledged exchanges and the older rolling summary. Stored
 reads and cards remain available for rendering. The
 legacy `displayed_plan` JSON column stores a dictionary for one card and an
 ordered list for multiple cards; no database migration is required. Response
@@ -856,7 +967,7 @@ Standalone series proposals to pause or end a series preview the generated work
 the recurrence service will remove. Use the planning proposal for new series,
 resuming a series, and reviewed edits that may generate or reschedule work.
 
-The review limit remains five parent Tasks, 20 operations and 64 KiB.
+A review can include up to 20 parent Tasks and 20 operations within 64 KiB.
 Proposed Task Descriptions remain limited to 8,000 characters and 16 KiB.
 The dedicated review shows the full replacement once, in the target's
 `after.description`. If the current text would exceed the review budget,

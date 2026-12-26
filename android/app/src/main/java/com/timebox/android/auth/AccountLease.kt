@@ -1,5 +1,7 @@
 package com.timebox.android.auth
 
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Call
 import okhttp3.HttpUrl
 import okhttp3.Interceptor
@@ -19,6 +21,8 @@ internal class AccountLease(
     private val refresh: (AccountLease) -> Unit,
     private val denied: (AccountLease) -> Unit,
 ) {
+    @Volatile var installation: String? = null
+    @Volatile var revokeBody: String? = null
     @Volatile var analytics = false
     private val bearer = AtomicReference<AccountBearer?>(initialBearer)
     private val refreshLock = ReentrantLock()
@@ -35,7 +39,17 @@ internal class AccountLease(
         .build()
 
     fun close() {
-        if (bearer.getAndSet(null) == null) return
+        val previous = bearer.getAndSet(null) ?: return
+        revokeBody?.let { body ->
+            val request = okhttp3.Request.Builder().url(origin.newBuilder().addPathSegments("assistant/delivery").build())
+                .header("Authorization", "Bearer ${previous.token}").header("X-Timebox-Platform", "android")
+                .header("X-Timebox-Protocol", "activity-online-v1")
+                .post(body.toRequestBody("application/json".toMediaType())).build()
+            accountHttpClient().build().newCall(request).enqueue(object : okhttp3.Callback {
+                override fun onFailure(call: Call, e: IOException) {}
+                override fun onResponse(call: Call, response: Response) { response.close() }
+            })
+        }
         client.dispatcher.cancelAll()
         client.connectionPool.evictAll()
     }
@@ -52,7 +66,8 @@ internal class AccountLease(
 
     private fun authenticate(chain: Interceptor.Chain): Response {
         val request = chain.request().newBuilder().removeHeader("X-API-Key")
-            .header("X-Timebox-Platform", "android").build()
+            .header("X-Timebox-Platform", "android")
+            .apply { installation?.let { header("X-Timebox-Installation", it) } }.build()
         val call = chain.call()
         verifyOrigin(request.url)
         val initial = getBearer(call)

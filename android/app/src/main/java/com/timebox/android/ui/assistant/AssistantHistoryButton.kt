@@ -36,11 +36,13 @@ private fun AssistantHistoryDialog(controller: AssistantController, onClose: () 
     var loading by remember { mutableStateOf(true) }
     var opening by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    var archived by remember { mutableStateOf(false) }
+    var removing by remember { mutableStateOf<String?>(null) }
     suspend fun load(before: String?) {
         loading = true
         error = null
         try {
-            val page = controller.conversationHistory(before)
+            val page = controller.conversationHistory(before, archived)
             rows = if (before == null) page.items else rows + page.items
             next = page.next
         } catch (cancelled: CancellationException) {
@@ -51,13 +53,30 @@ private fun AssistantHistoryDialog(controller: AssistantController, onClose: () 
             loading = false
         }
     }
-    LaunchedEffect(controller) { load(null) }
+    fun manage(id: String, action: String) {
+        scope.launch {
+            opening = true
+            try { controller.control(action, id); load(null) }
+            catch (_: Exception) { error = "Could not update this conversation." }
+            finally { opening = false }
+        }
+    }
+    removing?.let { id ->
+        AlertDialog(onDismissRequest = { removing = null }, title = { Text("Delete this conversation?") },
+            text = { Text("Unfinished work will stop and pending proposals will be discarded. Saved changes will stay.") },
+            confirmButton = { TextButton({ removing = null; manage(id, "delete") }) { Text("Delete") } },
+            dismissButton = { TextButton({ removing = null }) { Text("Cancel") } })
+    }
+    LaunchedEffect(controller, archived) { load(null) }
     val dates = remember { DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT).withZone(ZoneId.systemDefault()) }
     AlertDialog(
         onDismissRequest = { if (!opening) onClose() },
         title = { Text("Conversation history") },
         text = {
             Column {
+                TextButton({ archived = !archived }, enabled = !opening && !loading) {
+                    Text(if (archived) "All conversations" else "Archived")
+                }
                 if (loading) Text("Loading conversations…")
                 if (opening) Text("Opening conversation…")
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
@@ -66,16 +85,25 @@ private fun AssistantHistoryDialog(controller: AssistantController, onClose: () 
                     items(rows, key = { it.id }) { row ->
                         TextButton(enabled = !opening, modifier = Modifier.fillMaxWidth(), onClick = {
                             opening = true
-                            controller.openConversation(row.id) { opened ->
+                            controller.openConversation(row.id, resume = !row.ambient) { opened ->
                                 if (opened) onOpened()
                                 else { opening = false; error = controller.state.value.historyError ?: "Could not open the conversation." }
                             }
                         }) {
                             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text(row.title, style = TimeboxTheme.type.body)
+                                if (row.active || row.attention) Text(listOfNotNull(
+                                    "Running".takeIf { row.active }, "Needs attention".takeIf { row.attention }
+                                ).joinToString(" · "), style = TimeboxTheme.type.bodySmall)
                                 Text(dates.format(row.updated), style = TimeboxTheme.type.bodySmall)
                                 if (row.preview.isNotEmpty() && row.preview != row.title) Text(row.preview, style = TimeboxTheme.type.bodySmall)
                             }
+                        }
+                        Row {
+                            if (!row.ambient) TextButton({ manage(row.id, if (archived) "restore" else "archive") }, enabled = !opening) {
+                                Text(if (archived) "Restore" else "Archive")
+                            }
+                            TextButton({ removing = row.id }, enabled = !opening) { Text("Delete") }
                         }
                     }
                     if (next != null || (rows.isEmpty() && error != null)) item {

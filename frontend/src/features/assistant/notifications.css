@@ -1,0 +1,64 @@
+.notification-bell {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+}
+.notification-bell:hover, .notification-bell[aria-expanded=true] { background: var(--color-surface-container); }
+.notification-badge {
+  position: absolute;
+  top: 2px;
+  right: 0;
+  border-radius: 20px;
+  padding: 0 5px;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--color-accent);
+  color: var(--color-on-accent);
+}
+.notification-badge:empty { top: 9px; right: 8px; width: 8px; height: 8px; padding: 0; }
+.notification-centre {
+  position: fixed;
+  z-index: 55;
+  inset: var(--app-header-height) 0 0 auto;
+  width: min(100%, 26rem);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 0 1rem 5rem;
+  background: var(--color-surface);
+  color: var(--color-on-surface);
+  border-left: 1px solid var(--color-outline-variant);
+  font-size: .875rem;
+  outline: none;
+}
+body:has(.notification-centre:not([hidden])) .assistant-work { display: none; }
+@media (min-width: 1200px) {
+  body:has(.notification-centre:not([hidden])) main { padding-right: 27rem; }
+}
+.notification-centre header { display: flex; align-items: center; position: sticky; top: 0; background: var(--color-surface); padding: .5rem 0; z-index: 1; }
+.notification-centre h2 { flex: 1; font-size: 1.25rem; letter-spacing: -.03em; }
+.notification-centre h3 { display: flex; gap: .5rem; align-items: center; margin: .75rem .25rem .4rem; font-weight: 600; }
+.notification-centre h3 span, .notification-centre .dismiss { color: var(--color-on-surface-variant); font-weight: 400; }
+.notification-centre button { color: var(--color-accent); padding: .45rem .4rem; border-radius: .6rem; }
+.notification-centre button:hover:not(:disabled) { background: var(--color-accent-tint); }
+.notification-centre header button { display: grid; place-items: center; min-height: 44px; }
+.notification-centre button:disabled { opacity: .45; }
+.notification-centre section > div { background: var(--color-surface-container-lowest); border-radius: 1rem; }
+.notification-centre article { display: grid; grid-template-columns: 1.5rem minmax(0,1fr); padding: .8rem .85rem .55rem; gap: .55rem; overflow-wrap: anywhere; }
+.notification-centre article + article { border-top: 1px solid var(--color-outline-variant); }
+.notification-symbol { color: var(--color-accent); }
+.notification-centre .notification-body {
+  width: 100%; text-align: left; display: grid; grid-template-columns: 1fr auto; align-items: baseline; gap: .2rem .5rem;
+  color: var(--color-on-surface-variant); padding: 0;
+}
+.notification-body strong { color: var(--color-on-surface); font-weight: 550; font-size: .94rem; }
+.notification-body span:first-of-type { font-size: .75rem; }
+.notification-body span:last-child { grid-column: 1 / -1; white-space: pre-wrap; }
+.notification-body i { display: inline-block; width: .5rem; height: .5rem; background: var(--color-accent); border-radius: 50%; }
+.notification-centre fieldset, .notification-centre .assistant-options, .notification-centre form { display: flex; align-items: center; flex-wrap: wrap; gap: .25rem; min-width: 0; margin-top: .3rem; }
+.notification-centre .assistant-options > button, .notification-centre fieldset > button:first-child { background: var(--color-accent-tint); padding-inline: .65rem; }
+.notification-centre input { border: 1px solid var(--color-outline-variant); padding: .4rem; border-radius: .4rem; max-width: 100%; min-width: 0; }
+.notification-centre > p { padding: 3rem 0; text-align: center; color: var(--color-on-surface-variant); }
+.notification-centre > button { margin-top: .5rem; }

@@ -2,6 +2,7 @@ import SwiftUI
 
 @main
 struct TimeboxApp: App {
+    @UIApplicationDelegateAdaptor(AssistantAppDelegate.self) private var delegate
     @State private var session = AccountSession()
     @State private var planner: PlannerStore?
     @State private var tracking: TrackingStore?

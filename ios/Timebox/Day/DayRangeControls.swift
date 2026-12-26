@@ -186,6 +186,9 @@ struct DayArrivalButtonStyle: ButtonStyle {
 }
 
 struct DayResultControls: View {
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @Environment(\.accessibilityReduceMotion) private var reducedMotion
+    @State private var held = false
     let model: DayAssistant
     @Environment(\.openPlannerDay) private var openPlannerDay
 
@@ -237,6 +240,14 @@ struct DayResultControls: View {
                 }
             }
             .padding(.horizontal, 14).padding(.vertical, 6).background(Color.paper)
+            .simultaneousGesture(DragGesture(minimumDistance: 0).onChanged { _ in held = true }.onEnded { _ in held = false })
+            .task(id: held || model.undoing || voiceOver || model.problem != nil ? nil : model.runID) {
+                guard !held, !model.undoing, !voiceOver, model.problem == nil else { return }
+                do {
+                    try await Task.sleep(for: .seconds(reducedMotion ? 10 : 5))
+                    if model.result == result { model.cancel() }
+                } catch {}
+            }
         }
     }
 }

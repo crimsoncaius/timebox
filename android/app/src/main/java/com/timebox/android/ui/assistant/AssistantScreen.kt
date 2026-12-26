@@ -1,5 +1,7 @@
 package com.timebox.android.ui.assistant
 
+import androidx.lifecycle.compose.currentStateAsState
+
 import com.timebox.android.ui.components.LocalNavigationDockInset
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -73,7 +75,7 @@ fun AssistantScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
     val tracking = rememberProposalTracking(controller, state, onOpenDay)
-    val speech = rememberAssistantSpeech(state.busy || state.ended != null)
+    val speech = rememberAssistantSpeech(state.ended != null)
     var showTaskResults by rememberSaveable { mutableStateOf(false) }
     var draft by rememberSaveable { mutableStateOf("") }
     var dictated by rememberSaveable { mutableStateOf(false) }
@@ -87,7 +89,26 @@ fun AssistantScreen(
             if (scrolling) follow = !more
         }
     }
-    LaunchedEffect(state.exchanges.size, state.exchanges.lastOrNull(), state.readingPlan) {
+    val slots by controller.slots.collectAsState()
+    val displayed = state.exchanges + slots.filterNot { slot -> state.exchanges.any { it.runId == slot.runId } }
+    var earlier by remember { mutableStateOf<String?>(null) }
+    var waiting by remember { mutableStateOf<Set<String>>(emptySet()) }
+    LaunchedEffect(displayed) {
+        val first = list.firstVisibleItemIndex
+        earlier = displayed.take(first).firstOrNull { it.runId in waiting && it.status == "Complete" }?.runId
+            ?: earlier?.takeIf { id -> displayed.any { it.runId == id } }
+        waiting = displayed.filter { it.status != "Complete" }.map { it.runId }.toSet()
+    }
+    val permissions = com.timebox.android.ui.settings.LocalAssistantPermissions.current
+    val inbox = LocalInbox.current
+    LaunchedEffect(inbox?.exchange, displayed.size, displayed.lastOrNull()?.runId, state.readingPlan) {
+        val focus = state.exchanges.indexOfFirst { it.runId == inbox?.exchange }
+        if (focus >= 0 && inbox?.exchange != null) {
+            follow = false
+            list.scrollToItem(focus + if (recoveryState.items.isNotEmpty() || recoveryState.error != null) 1 else 0)
+            inbox.exchange = null
+            return@LaunchedEffect
+        }
         if (state.exchanges.isEmpty()) list.scrollToItem(0)
         else if (follow && list.layoutInfo.totalItemsCount > 0) list.scrollToItem(list.layoutInfo.totalItemsCount - 1)
     }
@@ -112,6 +133,7 @@ fun AssistantScreen(
             Column(Modifier.weight(1f)) {
                 Text("Conversation", Modifier.semantics { heading() }, style = TimeboxTheme.type.screenTitle, color = colors.on)
             }
+            NotificationBell()
             AssistantHistoryButton(controller, enabled = !state.busy && !state.historyLoading) { draft = ""; dictated = false; follow = true }
             OutlinedIconButton(onClick = ::reset, enabled = !state.historyLoading, shape = CircleShape, colors = IconButtonDefaults.outlinedIconButtonColors(containerColor = colors.card), border = BorderStroke(1.dp, colors.hairline)) {
                 Icon(Icons.Outlined.Add, contentDescription = "New conversation")
@@ -130,7 +152,17 @@ fun AssistantScreen(
                     if (showTaskResults) SavedTaskResults(controller, onOpenTask)
                 }
             }
-            itemsIndexed(state.exchanges) { index, exchange ->
+            itemsIndexed(displayed, key = { _, exchange -> exchange.runId }) { index, exchange ->
+                val visible by remember(exchange.runId) { derivedStateOf { list.layoutInfo.visible(exchange.runId) } }
+                val outcome = inbox?.items?.firstOrNull { it.run == exchange.runId && it.complete && it.unread }
+                val resumed = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle.currentStateAsState().value ==
+                    androidx.lifecycle.Lifecycle.State.RESUMED
+                LaunchedEffect(visible, resumed, inbox?.showing, outcome?.version) {
+                    if (visible && resumed && inbox?.showing == false && outcome != null) {
+                        delay(1000)
+                        inbox.read(exchange.runId)
+                    }
+                }
                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Surface(Modifier.padding(start = 36.dp).align(Alignment.End), color = colors.card, shape = RoundedCornerShape(16.dp, 16.dp, 3.dp, 16.dp), border = BorderStroke(1.dp, colors.hairline)) {
                         Text(exchange.question, Modifier.padding(horizontal = 14.dp, vertical = 11.dp).semantics { contentDescription = "You: ${exchange.question}" }, style = TimeboxTheme.type.body)
@@ -138,6 +170,14 @@ fun AssistantScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Outlined.AutoAwesome, null, Modifier.size(16.dp), tint = colors.onVariant)
                         Text("Assistant", style = TimeboxTheme.type.bodySmall, color = colors.onVariant)
+                    }
+                    if (exchange.savedSteps.isNotEmpty()) {
+                        var show by remember { mutableStateOf(false) }
+                        TextButton({ show = !show }) { Text(if (show) "Hide steps" else "Steps") }
+                        if (show) exchange.savedSteps.forEach { Text(it, style = TimeboxTheme.type.bodySmall) }
+                    }
+                    if (state.ambientHistory && exchange.status == "Complete") {
+                        TextButton({ controller.updateConversation("continue", exchange.runId) }) { Text("Continue in conversation") }
                     }
                     if (exchange.status == "Complete") {
                         key(exchange.runId) {
@@ -181,15 +221,29 @@ fun AssistantScreen(
             }
         }
         }
+        earlier?.let { id ->
+            TextButton({ scope.launch {
+                val index = displayed.indexOfFirst { it.runId == id }
+                if (index >= 0) list.scrollToItem(index)
+                earlier = null
+            } }) { Text("↑ Earlier response ready") }
+        }
+        if (state.exchanges.isNotEmpty() && !state.ambientHistory) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Ask before making changes", Modifier.weight(1f), style = TimeboxTheme.type.bodySmall)
+                com.timebox.android.ui.components.TimeboxSwitch(state.askBefore,
+                    { controller.updateConversation(if (it) "ask" else "inherit") }, "Ask before making changes")
+            }
+        }
         state.historyError?.let { Text(it, Modifier.padding(horizontal = 20.dp), color = MaterialTheme.colorScheme.error) }
         if (state.ended != null) Button(onClick = ::reset, modifier = Modifier.fillMaxWidth().padding(12.dp)) { Text("New conversation") }
         else if (state.historyLoading) Text("Loading conversation…", Modifier.padding(20.dp))
-        else if (state.historyClosed || state.historyRunning || state.historyRestoreFailed) {
+        else if (state.historyClosed || state.historyRestoreFailed) {
             TextButton(onClick = { controller.refreshConversation(resume = state.historyClosed) }, modifier = Modifier.fillMaxWidth()) {
                 Text(if (state.historyClosed) "Resume conversation" else "Refresh conversation")
             }
         }
-        else AssistantComposer(draft, {
+        else if (!state.ambientHistory) AssistantComposer(draft, {
             if (it.length <= 4000) { draft = it; if (it.isBlank()) dictated = false }
         }, { draft = appendAssistantDictation(draft, it); dictated = true }, composerFocus, speech, state.busy,
             when {
@@ -200,7 +254,7 @@ fun AssistantScreen(
             controller::stop, {
                 follow = true
                 val settings = planner?.voiceSettings ?: application.voiceSettings
-                controller.send(draft, reviewLater = settings.allowInternalTracking, expectedServer = settings.assistantIdentity(),
+                controller.submit(draft, reviewLater = settings.allowInternalTracking || permissions?.automatic == true, expectedServer = settings.assistantIdentity(),
                     screen = AssistantScreenContext(AssistantPage.assistant), voice = dictated)
                 draft = ""
                 dictated = false
@@ -234,7 +288,7 @@ internal fun AssistantExchangeContent(
                         .onFailure { error = it.message ?: "Check the saved change before trying again." }
                     busy = false
                 }
-            }) { Text(if (exchange.isDayChange) "Undo Day change" else "Undo tracking change") }
+            }) { Text("Undo") }
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         }
     } else exchange.proposal?.let { proposal ->
@@ -290,11 +344,14 @@ private fun AssistantComposer(draft: String, onDraft: (String) -> Unit, onDictat
                     decorationBox = { field -> Box { if (draft.isEmpty()) Text(placeholder, style = TimeboxTheme.type.body, color = colors.onVariant, maxLines = 1); field() } })
                 if (draft.length >= 3600) Text("${draft.length}/4000", Modifier.padding(bottom = 6.dp), style = TimeboxTheme.type.bodySmall, color = colors.onVariant)
             }
-            AssistantMic(speech, enabled = !busy, onDictation = onDictation)
-            FilledIconButton(onClick = if (busy) onStop else ({ speech.cancel(); onSend() }), enabled = busy || draft.isNotBlank(),
+            AssistantMic(speech, enabled = true, onDictation = onDictation)
+            if (busy) IconButton(onClick = onStop) {
+                Icon(Icons.Outlined.Stop, contentDescription = "Stop", Modifier.size(18.dp))
+            }
+            FilledIconButton(onClick = { speech.cancel(); onSend() }, enabled = draft.isNotBlank(),
                 modifier = Modifier.padding(bottom = 6.dp).size(36.dp), shape = CircleShape,
                 colors = IconButtonDefaults.filledIconButtonColors(containerColor = colors.on, contentColor = colors.bg, disabledContainerColor = colors.disabledContainer, disabledContentColor = colors.disabledContent)) {
-                Icon(if (busy) Icons.Outlined.Stop else Icons.Outlined.ArrowUpward, contentDescription = if (busy) "Stop" else "Send", Modifier.size(18.dp))
+                Icon(Icons.Outlined.ArrowUpward, contentDescription = "Send", Modifier.size(18.dp))
             }
         }
     }

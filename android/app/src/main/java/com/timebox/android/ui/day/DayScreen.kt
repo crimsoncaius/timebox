@@ -103,9 +103,11 @@ fun DayScreen(
     val handoff = checkNotNull(com.timebox.android.ui.plannerTrackingHandoff())
     val landing by handoff.landing.collectAsState()
     val landingRecord = landing?.let { l -> activityState.snapshot?.let(l.record::find) }
-    val emphasis = landingRecord?.let { BlockEmphasis(it.id, landing!!.label) }
+    val inbox = com.timebox.android.ui.assistant.LocalInbox.current
+    val notified = inbox?.block?.takeIf { it.date == state.date }
+    val emphasis = notified?.let { BlockEmphasis(it.id, it.name) } ?: landingRecord?.let { BlockEmphasis(it.id, landing!!.label) }
     // A running block is found at the Now Line; a finished one is scrolled to.
-    val landingTarget = landingRecord?.takeIf { it.endAt != null }?.let { record ->
+    val landingTarget = notified?.let { LandingTarget(it.run, it.date, it.minute) } ?: landingRecord?.takeIf { it.endAt != null }?.let { record ->
         val zone = java.time.ZoneId.of(activityState.snapshot!!.reportingTimezone)
         val start = com.timebox.android.data.parseActivityInstant(record.startAt).atZone(zone)
         LandingTarget(landing!!.id, start.toLocalDate(), start.hour * 60 + start.minute)
@@ -131,13 +133,18 @@ fun DayScreen(
     }
 
     CompositionLocalProvider(LocalTimelineZoom provides zoom, LocalBlockEmphasis provides emphasis) {
-        Column(Modifier.fillMaxSize().answerPageMotion().pointerInput(landing?.id) {
-            val id = landing?.id ?: return@pointerInput
+        Column(Modifier.fillMaxSize().answerPageMotion().pointerInput(landing?.id, notified) {
+            val id = landing?.id
+            if (id == null && notified == null) return@pointerInput
             // The first touch anywhere in Day ends the landing mark; the touch still reaches Day.
             awaitPointerEventScope {
                 while (true) {
                     val event = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
-                    if (event.changes.any { it.pressed }) { handoff.clearLanding(id); break }
+                    if (event.changes.any { it.pressed }) {
+                        if (notified != null) inbox?.block = null
+                        if (id != null) handoff.clearLanding(id)
+                        break
+                    }
                 }
             }
         }) {

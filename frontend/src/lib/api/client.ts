@@ -1,3 +1,4 @@
+import { storedDevice } from '../notificationDevice'
 import { multiUser, plannerSession } from '../plannerSession'
 
 function apiPrefix(): string {
@@ -92,6 +93,10 @@ export async function apiResponse(path: string, init?: RequestInit, timeoutMs = 
   const session = plannerSession()
   const timeout = mergeSignals(session?.signal, timeoutSignal(timeoutMs))
   const headers = protocolHeaders()
+  const device = storedDevice()
+  if (path.startsWith('/assistant/') && device?.owner === (session?.accountId ?? 'local')) {
+    headers['X-Timebox-Installation'] = device.installation
+  }
   const send = () => fetch(`${apiPrefix()}${path}`, {
     ...init,
     ...(session && { redirect: 'error', cache: 'no-store' }),
