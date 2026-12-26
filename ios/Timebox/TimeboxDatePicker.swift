@@ -1,6 +1,14 @@
 import SwiftUI
 import TimeboxCore
 
+extension CalendarDay {
+    /// Format the civil day even in zones that skipped it altogether.
+    func label(_ pattern: String) -> String {
+        let utc = ReportingClock(timeZone: .gmt)
+        return InsightDates(utc).label(start(in: utc), pattern)
+    }
+}
+
 /// Timebox's calendar date picker, matching Android's `TimeboxDatePickerSheet`: the chosen date
 /// as the title, quick picks, and a Monday-first month grid on the Reporting Time Zone. Today
 /// carries an accent ring and the chosen day the accent fill; days outside `minDay...maxDay`
@@ -8,7 +16,6 @@ import TimeboxCore
 /// arrows to page. Nothing is saved until "Set".
 struct TimeboxDatePickerSheet: View {
     let kicker: String
-    let clock: ReportingClock
     let onConfirm: (CalendarDay) -> Void
     var minDay: CalendarDay?
     var maxDay: CalendarDay?
@@ -22,13 +29,18 @@ struct TimeboxDatePickerSheet: View {
 
     init(kicker: String, initial: Date, clock: ReportingClock, minDay: CalendarDay? = nil, maxDay: CalendarDay? = nil,
          picks: [DatePick]? = nil, onConfirm: @escaping (CalendarDay) -> Void) {
+        self.init(kicker: kicker, initial: CalendarDay(initial, clock: clock), clock: clock,
+                  minDay: minDay, maxDay: maxDay, picks: picks, onConfirm: onConfirm)
+    }
+
+    init(kicker: String, initial: CalendarDay, clock: ReportingClock, minDay: CalendarDay? = nil, maxDay: CalendarDay? = nil,
+         picks: [DatePick]? = nil, onConfirm: @escaping (CalendarDay) -> Void) {
         self.kicker = kicker
-        self.clock = clock
         self.minDay = minDay
         self.maxDay = maxDay
         self.picks = picks
         self.onConfirm = onConfirm
-        let start = DatePickerCalendar.clamp(CalendarDay(initial, clock: clock), min: minDay, max: maxDay)
+        let start = DatePickerCalendar.clamp(initial, min: minDay, max: maxDay)
         today = CalendarDay(clock.now, clock: clock)
         _selected = State(initialValue: start)
         _month = State(initialValue: CalendarMonth(start))
@@ -42,10 +54,10 @@ struct TimeboxDatePickerSheet: View {
                 VStack(alignment: .leading, spacing: 0) {
                     Text(kicker.uppercased()).font(.heading(11, weight: .medium)).tracking(2.2)
                         .foregroundStyle(Color.muted)
-                    Text(format(selected, "EEEE d MMMM")).font(.heading(27, weight: .ultraLight)).tracking(-1.2)
+                    Text(selected.label("EEEE d MMMM")).font(.heading(27, weight: .ultraLight)).tracking(-1.2)
                         .foregroundStyle(Color.ink).padding(.top, 6).minimumScaleFactor(0.7).lineLimit(1)
                         .accessibilityAddTraits(.isHeader)
-                        .accessibilityLabel(format(selected, "EEEE d MMMM yyyy"))
+                        .accessibilityLabel(selected.label("EEEE d MMMM yyyy"))
                         .accessibilityIdentifier("datePicker.title")
                     Text("\(String(selected.year)) · \(DatePickerCalendar.relativeLabel(selected, today: today))")
                         .font(.timeboxBody(12)).foregroundStyle(Color.muted).padding(.top, 4)
@@ -63,7 +75,7 @@ struct TimeboxDatePickerSheet: View {
                     .font(.timeboxBody(14, weight: .medium)).foregroundStyle(Color.muted)
                     .padding(.horizontal, 12).frame(minWidth: 48, minHeight: 48)
                     .accessibilityIdentifier("datePicker.cancel")
-                Button("Set \(format(selected, "d MMM"))") {
+                Button("Set \(selected.label("d MMM"))") {
                     onConfirm(selected)
                     dismiss()
                 }
@@ -104,7 +116,7 @@ struct TimeboxDatePickerSheet: View {
         HStack(spacing: 0) {
             Button { choosingMonth.toggle() } label: {
                 HStack(spacing: 4) {
-                    Text(format(month.first, "MMMM")).foregroundStyle(Color.ink)
+                    Text(month.first.label("MMMM")).foregroundStyle(Color.ink)
                     Text(String(month.year)).foregroundStyle(Color.muted)
                     Image(systemName: choosingMonth ? "chevron.up" : "chevron.down").font(.system(size: 12, weight: .medium))
                         .foregroundStyle(Color.muted)
@@ -178,7 +190,7 @@ struct TimeboxDatePickerSheet: View {
         }
         .buttonStyle(.plain)
         .disabled(!enabled)
-        .accessibilityLabel(format(day, "EEEE d MMMM yyyy") + (isToday ? ", today" : ""))
+        .accessibilityLabel(day.label("EEEE d MMMM yyyy") + (isToday ? ", today" : ""))
         .accessibilityAddTraits(on ? .isSelected : [])
         .accessibilityIdentifier("datePicker.day.\(day.year)-\(day.month)-\(day.day)")
     }
@@ -194,14 +206,14 @@ struct TimeboxDatePickerSheet: View {
                     month = candidate
                     choosingMonth = false
                 } label: {
-                    Text(format(candidate.first, "MMM")).font(.timeboxBody(13.5, weight: .medium))
+                    Text(candidate.first.label("MMM")).font(.timeboxBody(13.5, weight: .medium))
                         .foregroundStyle(on ? Color.onAccent : !enabled ? Color.disabledContent.opacity(0.5) : current ? .planned : .ink)
                         .frame(maxWidth: .infinity, minHeight: 48)
                         .background(on ? Color.planned : .clear, in: Capsule())
                         .overlay(Capsule().strokeBorder(current && !on ? Color.planned : .hairline))
                 }
                 .buttonStyle(.plain).disabled(!enabled)
-                .accessibilityLabel("\(format(candidate.first, "MMMM")) \(String(candidate.year))")
+                .accessibilityLabel("\(candidate.first.label("MMMM")) \(String(candidate.year))")
                 .accessibilityAddTraits(on ? .isSelected : [])
             }
         }
@@ -211,14 +223,5 @@ struct TimeboxDatePickerSheet: View {
     private func choose(_ day: CalendarDay) {
         selected = day
         month = CalendarMonth(day)
-    }
-
-    private func format(_ day: CalendarDay, _ pattern: String) -> String {
-        let formatter = DateFormatter()
-        formatter.calendar = clock.calendar
-        formatter.timeZone = clock.calendar.timeZone
-        formatter.locale = .current
-        formatter.dateFormat = pattern
-        return formatter.string(from: day.start(in: clock))
     }
 }

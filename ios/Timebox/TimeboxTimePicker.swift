@@ -263,35 +263,28 @@ struct TimeOccurrencePicker: View {
     }
 }
 
-/// A labelled time that opens the picker and keeps the date of `value`, such as a deadline time.
+/// Edit the wall minute independently of its date, including while correcting a skipped time.
 struct TimeboxTimeRow: View {
     let title: String
     let kicker: String
-    @Binding var value: Date
-    let zone: TimeZone
+    @Binding var minute: Int
     var subtitle: String? = nil
     var presets: [Int] = []
+    var problem: (Int) -> String? = { _ in nil }
     @State private var picking = false
-
-    private var calendar: Calendar { var c = Calendar(identifier: .gregorian); c.timeZone = zone; return c }
-    private func minute(_ date: Date) -> Int { calendar.component(.hour, from: date) * 60 + calendar.component(.minute, from: date) }
-    private func at(_ minuteOfDay: Int, on date: Date) -> Date {
-        calendar.date(bySettingHour: minuteOfDay / 60, minute: minuteOfDay % 60, second: 0, of: date) ?? date
-    }
 
     var body: some View {
         LabeledContent(title) {
-            Button(TimePicking.label(minute(value))) { picking = true }
+            Button(TimePicking.label(minute)) { picking = true }
                 .font(.timeboxBody(16).monospacedDigit()).buttonStyle(.bordered)
-                .accessibilityLabel(title).accessibilityValue(TimePicking.label(minute(value)))
+                .accessibilityLabel(title).accessibilityValue(TimePicking.label(minute))
         }
         .sheet(isPresented: $picking) {
-            TimePickerDraft(value) { $draft in
+            TimePickerDraft(minute) { $draft in
                 TimeboxTimePicker(
-                    kicker: kicker, minute: Binding(get: { minute(draft) }, set: { draft = at($0, on: draft) }),
-                    subtitle: subtitle,
-                    chips: presets.map { preset in TimeChip(label: TimePicking.label(preset), minute: preset) { draft = at(preset, on: draft) } },
-                    onCancel: { picking = false }, onConfirm: { value = draft; picking = false })
+                    kicker: kicker, minute: $draft, subtitle: subtitle,
+                    chips: presets.map { preset in TimeChip(label: TimePicking.label(preset), minute: preset) { draft = preset } },
+                    problem: problem, onCancel: { picking = false }, onConfirm: { minute = draft; picking = false })
             }
         }
     }

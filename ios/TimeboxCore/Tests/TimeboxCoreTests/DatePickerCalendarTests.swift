@@ -53,9 +53,7 @@ struct DatePickerCalendarTests {
         let instant = try Date("2026-12-20T16:30:00Z", strategy: .iso8601)
         let day = CalendarDay(instant, clock: singapore)
         #expect(day == CalendarDay(year: 2026, month: 12, day: 21))
-        let moved = CalendarDay(year: 2026, month: 12, day: 24).keepingTime(of: instant, in: singapore)
-        #expect(singapore.dateKey(for: moved) == "2026-12-24")
-        #expect(singapore.calendar.component(.hour, from: moved) == 0)
-        #expect(singapore.calendar.component(.minute, from: moved) == 30)
+        #expect(CalendarDay(key: day.key) == day)
+        #expect(CalendarDay(key: "2027-02-29") == nil)
     }
 }

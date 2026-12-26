@@ -9,11 +9,22 @@ struct NewTaskDraft: Codable, Equatable {
     let fields: JSON
     let subtasks: String
     let typePath: String?
-    let due: Date
-    let dateOnly: String?
-    let timed: Bool
+    var deadline: TaskDeadlineDraft?
+    // Older new-task.v1 drafts stored a single instant plus the deadline kind.
+    var due: Date?
+    var dateOnly: String?
+    var timed: Bool?
     var subtaskInput: String?
     var subtaskIndex: Int?
+
+    func restoredDeadline(in clock: ReportingClock) -> TaskDeadlineDraft? {
+        if let deadline { return deadline }
+        guard let due else { return nil }
+        var fields: JSON = [:]
+        if let dateOnly { fields["deadline_date"] = .string(dateOnly) }
+        else if timed == true { fields["deadline_at"] = TrackingTime.stamp(due) }
+        return TaskDeadlineDraft(fields, clock: clock, defaultDue: due)
+    }
 }
 
 @Observable @MainActor

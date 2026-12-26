@@ -12,6 +12,7 @@ import com.timebox.android.data.BattleTaskPatch
 import com.timebox.android.data.DraftStorage
 import com.timebox.android.data.PriorityLevel
 import com.timebox.android.data.Project
+import com.timebox.android.data.ReportingTime
 import com.timebox.android.data.TaskStatus
 import com.timebox.android.data.Subtask
 import com.timebox.android.data.TaskType
@@ -840,7 +841,7 @@ internal data class PersistedTaskDetailDraft(
     val observedTitle: String? = null,
 )
 
-private fun BattleTask.toTaskDetailDraft(zone: ZoneId): TaskDetailDraft {
+internal fun BattleTask.toTaskDetailDraft(zone: ZoneId): TaskDetailDraft {
     val deadlineMode = when {
         deadlineAt != null -> TaskDeadlineMode.DateTime
         deadlineDate != null -> TaskDeadlineMode.DateOnly
@@ -1010,6 +1011,12 @@ sealed interface TaskDraftValidation {
 internal fun titleLengthError(length: Int): String? =
     if (length > 500) "Task title must be 500 characters or fewer." else null
 
+/** Keep the saved occurrence and sub-minute precision when the visible fields match. */
+internal fun deadlineInstant(local: LocalDateTime, zone: ZoneId, saved: Instant? = null): Instant? {
+    if (saved != null && saved.atZone(zone).toLocalDateTime().withSecond(0).withNano(0) == local) return saved
+    return ReportingTime.candidates(local, zone).firstOrNull()
+}
+
 internal fun validateTaskDraft(state: TaskDetailUiState, now: Instant = Instant.now(), savedReminder: Instant? = state.task?.reminderAt): TaskDraftValidation {
     if (state.title.isBlank()) return TaskDraftValidation.Invalid(TaskDraftField.Title, "Task title is required.")
     titleLengthError(state.title.length)?.let { return TaskDraftValidation.Invalid(TaskDraftField.Title, it) }
@@ -1022,7 +1029,9 @@ internal fun validateTaskDraft(state: TaskDetailUiState, now: Instant = Instant.
     val deadlineAt = if (state.deadlineMode == TaskDeadlineMode.DateTime) {
         val time = runCatching { LocalTime.parse(state.deadlineTime) }.getOrNull()
             ?: return TaskDraftValidation.Invalid(TaskDraftField.DeadlineTime, "Enter a deadline time as HH:MM.")
-        LocalDateTime.of(date, time).atZone(zone).toInstant()
+        deadlineInstant(LocalDateTime.of(date, time), zone, state.task?.deadlineAt)
+            ?: return TaskDraftValidation.Invalid(TaskDraftField.DeadlineTime,
+                "That time doesn’t exist on this date. Choose another time.")
     } else null
     val deadlineDate = date.takeIf { state.deadlineMode == TaskDeadlineMode.DateOnly }
     val reminderAt = if (state.reminderEnabled) {

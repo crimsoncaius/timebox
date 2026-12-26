@@ -1,7 +1,7 @@
 import Foundation
 
 /// A day in the account's Reporting Time Zone, kept apart from the instant that named it.
-public struct CalendarDay: Hashable, Comparable, Sendable {
+public struct CalendarDay: Hashable, Comparable, Codable, Sendable {
     public let year: Int
     public let month: Int
     public let day: Int
@@ -22,12 +22,14 @@ public struct CalendarDay: Hashable, Comparable, Sendable {
         clock.calendar.date(from: DateComponents(year: year, month: month, day: day))!
     }
 
-    /// This day at the wall-clock time [instant] shows, as a deadline with a time keeps its time.
-    public func keepingTime(of instant: Date, in clock: ReportingClock) -> Date {
-        let time = clock.calendar.dateComponents([.hour, .minute], from: instant)
-        return clock.candidates(on: start(in: clock), hour: time.hour ?? 0, minute: time.minute ?? 0).first
-            ?? start(in: clock)
+    /// A date-only API value names a calendar day even where that day has no midnight.
+    public init?(key: String?) {
+        let utc = ReportingClock(timeZone: .gmt)
+        guard let date = InsightDates(utc).date(key) else { return nil }
+        self.init(date, clock: utc)
     }
+
+    public var key: String { String(format: "%04d-%02d-%02d", year, month, day) }
 
     public static func < (lhs: CalendarDay, rhs: CalendarDay) -> Bool {
         (lhs.year, lhs.month, lhs.day) < (rhs.year, rhs.month, rhs.day)
