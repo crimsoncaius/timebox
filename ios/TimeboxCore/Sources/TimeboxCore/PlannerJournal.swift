@@ -18,6 +18,23 @@ public extension JSON {
         .object(Dictionary(uniqueKeysWithValues: Set(keys).map { ($0, self[$0]) }))
     }
 
+    var completionExpectation: JSON {
+        var expected = fields(["status", "completed_at"])
+        if let generation = self["completion_generation"].int { expected["completion_generation"] = .int(generation) }
+        return expected
+    }
+
+    /// Call this on the Task as it was before completion. Completion clears these
+    /// fields, so a waiting Undo carries them to show what the server will restore
+    /// and to give the next edit the right expected values. The server ignores
+    /// the copy and restores its own record.
+    func completionUndo(_ operation: String) -> JSON {
+        let cleared = ["is_blocked", "blocking_reason", "ready_to_plan", "reminder_at"]
+        return ["kind": "undo", "target": self["id"], "values": [
+            "operation": .string(operation), "previous": self["status"],
+            "restored": .object(object.filter { cleared.contains($0.key) })]]
+    }
+
     fileprivate func resolving(_ ids: [Int: Int], key: String = "", missing: inout Set<Int>) -> JSON {
         switch self {
         case let .object(object):
@@ -40,9 +57,12 @@ public extension JSON {
 public struct PlannerOperation: Codable, Identifiable, Sendable {
     public let id: String
     public let accepted: Date
-    public let action: JSON
+    public fileprivate(set) var action: JSON
     public let created: [Int]
     public fileprivate(set) var rejection: String?
+    /// The record's name when the change was saved. It stays on this device, so
+    /// a review can still name a Task that has since left the planner.
+    public let title: String?
     public var localID: Int { action["target"].int ?? created.last ?? 0 }
 }
 
@@ -50,6 +70,11 @@ public struct PlannerJournal: Codable, Sendable {
     public private(set) var operations: [PlannerOperation] = []
     private var aliases: [Int: Int] = [:]
     private var next = -1
+    /// Task Types the server assigned to records whose creator only had a guess.
+    /// An editor opened before the receipt still holds that guess. It cannot
+    /// outlive the process, so neither does this.
+    private var assignedTypes: [Int: JSON] = [:]
+    private enum CodingKeys: String, CodingKey { case operations, aliases, next }
     public init() {}
     public func resolve(_ id: Int) -> Int { aliases[id] ?? id }
     public func command(_ op: PlannerOperation) -> JSON {
@@ -72,15 +97,43 @@ public struct PlannerJournal: Codable, Sendable {
         return nil
     }
 
+    private func scope(_ operation: PlannerOperation) -> String {
+        let kind = operation.action["kind"].string ?? ""
+        if kind.hasPrefix("type_") { return "type" }
+        if kind.hasPrefix("project_") { return "project" }
+        return kind.hasPrefix("block_") || kind == "plan" ? "block" : "task"
+    }
+
+    private func createdKeys(_ operation: PlannerOperation) -> Set<String> {
+        Set(operation.created.map { "\(scope(operation)):\(resolve($0))" })
+    }
+
+    /// Records the edit would change. Merely assigning an existing Project or
+    /// Task Type doesn't change it. Ordering owns positions, not the Tasks.
+    private func changes(_ operation: PlannerOperation) -> Set<String> {
+        let action = command(operation)
+        let placed = action["values"]["placements"].array.compactMap { $0["task_id"].int }
+        switch action["kind"].string {
+        case "order": return Set(placed.map { "position:\($0)" })
+        case "project_order": return ["position:projects"]
+        case "archive": return Set(placed.map { "task:\($0)" })
+        default:
+            let target = operation.localID
+            return createdKeys(operation).union(target == 0 ? [] : ["\(scope(operation)):\(resolve(target))"])
+        }
+    }
+
+    /// What must hold for a later edit to make sense. The server checks its
+    /// expected fields, so other references to existing records can still sync.
+    private func requirements(_ operation: PlannerOperation) -> Set<String> {
+        var keys = changes(operation).union(resources(operation).filter { $0.contains(":-") })
+        if let parent = operation.action["values"]["parent_id"].int { keys.insert("task:\(resolve(parent))") }
+        return keys
+    }
+
     private func resources(_ operation: PlannerOperation) -> Set<String> {
         let action = command(operation)
-        let kind = action["kind"].string ?? ""
-        let scope: String
-        if kind.hasPrefix("type_") { scope = "type" }
-        else if kind.hasPrefix("project_") { scope = "project" }
-        else if kind.hasPrefix("block_") || kind == "plan" { scope = "block" }
-        else { scope = "task" }
-
+        let scope = scope(operation)
         var keys = Set<String>()
         func ref(_ scope: String, _ id: Int?) {
             if let id, id != 0 { keys.insert("\(scope):\(resolve(id))") }
@@ -108,7 +161,7 @@ public struct PlannerJournal: Codable, Sendable {
         return keys
     }
 
-    public mutating func append(_ input: JSON, now: Date = Date()) throws -> PlannerOperation {
+    public mutating func append(_ input: JSON, title: String? = nil, now: Date = Date()) throws -> PlannerOperation {
         guard operations.count < 4096 else { throw PlannerFailure.waiting }
         let count: Int
         switch input["kind"].string {
@@ -124,9 +177,14 @@ public struct PlannerJournal: Codable, Sendable {
         guard missing.isSubset(of: Set(operations.filter { $0.rejection == nil }.flatMap(\.created))),
               !operations.contains(where: { $0.rejection != nil && $0.id == action["values"]["operation"].string })
         else { throw PlannerFailure.invalid }
+        if input["kind"] == "edit", let target = input["target"].int, let type = assignedTypes[target] {
+            if action["expected"].object["task_type_id"] != nil { action["expected"]["task_type_id"] = type }
+            if action["values"].object["task_type_id"] != nil { assignedTypes[target] = nil }
+        }
         let id = UUID().uuidString.lowercased()
         action["operation_id"] = .string(id)
-        let op = PlannerOperation(id: id, accepted: now, action: action, created: (0..<count).map { next - $0 })
+        let op = PlannerOperation(id: id, accepted: now, action: action, created: (0..<count).map { next - $0 },
+                                  title: title)
         next -= count
         operations.append(op)
         return op
@@ -134,16 +192,16 @@ public struct PlannerJournal: Codable, Sendable {
 
     public mutating func reject(_ id: String, reason: String) {
         guard let first = operations.firstIndex(where: { $0.id == id && $0.rejection == nil }) else { return }
-        // Sharing a day alone doesn't make the second edit a conflict. Only
-        // provisional references spread a rejection beyond the first resources.
-        var failed = resources(operations[first]).filter { !$0.hasPrefix("day:") }
+        // Sharing a day or an existing Project doesn't make the second edit a
+        // conflict. Beyond the first edit's own changes, only records that a
+        // rejected edit would have created spread the rejection.
+        var failed = changes(operations[first])
         var rejected = Set<String>()
         for index in first..<operations.count where operations[index].rejection == nil {
             let op = operations[index]
-            let keys = resources(op)
-            if index == first || !keys.isDisjoint(with: failed) || rejected.contains(op.action["values"]["operation"].string ?? "") {
+            if index == first || !requirements(op).isDisjoint(with: failed) || rejected.contains(op.action["values"]["operation"].string ?? "") {
                 operations[index].rejection = index == first ? reason : "A required change couldn’t be applied."
-                failed.formUnion(keys.filter { $0.contains(":-") })
+                failed.formUnion(createdKeys(op))
                 rejected.insert(op.id)
             }
         }
@@ -159,6 +217,7 @@ public struct PlannerJournal: Codable, Sendable {
         guard let revision = snapshot["revision"].int, revision >= 0 else { throw PlannerFailure.inconsistent }
         var retired = Set<String>()
         var mapped = [Int: Int]()
+        var assigned = [Int: JSON]()
         let pending = Dictionary(uniqueKeysWithValues: operations.map { ($0.id, $0) })
         for receipt in snapshot["receipts"].array {
             guard let id = receipt["operation_id"].string, let operation = pending[id] else { continue }
@@ -173,11 +232,40 @@ public struct PlannerJournal: Codable, Sendable {
                     guard let id = value.int, id > 0 else { throw PlannerFailure.inconsistent }
                     mapped[key] = id
                 }
+                // Older servers omit these values.
+                let values = receipt["result"]["created"].array
+                if values.count == local.count { assigned.merge(zip(local, values)) { _, new in new } }
             }
         }
         guard !retired.isEmpty else { return }
         aliases.merge(mapped) { _, new in new }
         operations.removeAll { retired.contains($0.id) }
+        for (id, values) in assigned { expect(values, for: id) }
+    }
+
+    /// A new record's position and inherited Task Type are guesses until its
+    /// receipt arrives. Replace the guess where a queued edit expects it, up to
+    /// the first edit that sets the field itself. Never read these from a
+    /// snapshot, which could hide another device's change.
+    private mutating func expect(_ values: JSON, for id: Int) {
+        if !values["position"].isNull,
+           let index = operations.firstIndex(where: { op in
+               op.rejection == nil && op.action["kind"] == "order" &&
+                   op.action["expected"]["placements"].array.contains { $0["task_id"].int == id }
+           }) {
+            operations[index].action["expected"]["placements"] = .array(
+                operations[index].action["expected"]["placements"].array.map {
+                    $0["task_id"].int == id ? $0.merging(["position": values["position"]]) : $0
+                })
+        }
+        guard let type = values.object["task_type_id"] else { return }
+        for index in operations.indices where operations[index].rejection == nil && operations[index].action["target"].int == id {
+            if operations[index].action["expected"].object["task_type_id"] != nil {
+                operations[index].action["expected"]["task_type_id"] = type
+            }
+            if operations[index].action["values"].object["task_type_id"] != nil { return }
+        }
+        assignedTypes[id] = type
     }
 }
 

@@ -31,9 +31,33 @@ remain nondecreasing. Duplicate IDs with changed content are rejected.
 Each admitted command stores resolved range intent separately from its original
 envelope. Start/switch paint from their explicit instant onward; stop paints an
 empty range. Historical `add`, `edit`, and `delete` require `effective.mode=range`
-with explicit `at` and `end`. Edit clears the observed target and paints its new
-range; delete clears exactly the observed target range. Historical editing of a
-running block is rejected. The full correction UI remains #152.
+with explicit `at` and `end`. A range edit clears the observed target and paints
+its new range. Delete clears exactly the observed target range. Historical editing of a
+running block is rejected.
+
+The web editor for an ended Actual Block sends `expected_recording` on edit
+and delete. It supplies the observed end, update time, Reporting Time Zone,
+Task ID and Planned Block ID alongside the existing source, start and cursor.
+Both link IDs are required in the revision, with null for an absent link.
+The server checks them separately from the edited fields because permanently
+deleting a Task or reclassifying a plan can remove a link without changing
+the recording's timestamp. Other clients can still omit the revision.
+Under the journal lock, a changed recording or a change in the proposed
+destination returns a conflict with the latest snapshot. Unrelated activity
+can proceed. Replay checks the original owner, both edges and the destination
+again so a delayed action can invalidate the entire correction, including its
+deletion of the original range.
+This lets a reviewed move keep the Block ID. See the
+[ended edit and Undo tests](../../backend/tests/test_ended_activity_edits.py).
+
+An ended Actual Block keeps its Supporting Note editable after its Task is
+archived or moved to Trash. The web editor sends just the changed metadata.
+Other clients can send the original selection with the note.
+The journal checks both instants, Block Name, resolved Task Type, Task and
+Planned Block links. If only the note changes, replay updates the text on
+the exact interval and owner the editor saw. A delayed correction cannot
+restore a deleted recording or overwrite a newer link. See the
+[historical note tests](../../backend/tests/test_historical_activity_notes.py).
 
 Validation reconstructs the observed revision to reject overlaps the author
 already knew about. Independently valid stale commands are then replayed by
@@ -70,6 +94,56 @@ Synchronization continues to use full canonical snapshots; journal compaction,
 production compatibility/cutover, and the remaining #144 features are not enabled
 by this development slice. Uncalibrated offline clocks cannot establish exact
 real-world ordering.
+
+## Stop after a rejected correction
+
+On HTTP 422 or a matching conflict receipt, web, Android and iPhone keep the
+failed command for review. A queued Stop can still sync if only closed history
+changes precede it. Intervening check-ins do not affect recorded time. A Quick
+Tracking Undo with a bounded restore interval preserves the running block.
+When the Stop names that Undo as its predecessor, the journal uses the positive
+block ID saved on the Undo. An open-ended Undo, running edit, Start or Switch
+prevents this recovery.
+
+The journal saves the rejected changes and the remaining Stop together before
+sending it. The Stop keeps its operation ID, sequence, clock calibration, base
+cursor, action time and exact end time. With `stop_if_unchanged`, the API checks
+the open block at that cursor against the current one under the journal lock.
+Replay checks the owning operation and block ID again so a delayed Switch or
+start correction cannot redirect the Stop. A lost reply retries the same
+guarded request. See the [recovery tests](../../backend/tests/test_activity_stop_recovery.py).
+
+## Task Type merges
+
+A [Task Type Merge](../adr/0013-task-type-branch-merge.md) updates the saved
+ranges and their Undo snapshots together. A saved Undo or Quick Tracking start
+correction must still match the affected interval at its turn in replay. An
+Undo awaiting delivery must match the current interval. The original commands
+and receipts keep the IDs the device submitted.
+
+On first use, the server checks older journals for guards left behind by a
+merge. Substituting the captured Task Type IDs for their surviving IDs must
+reproduce the exact saved digest, including every interval, owner and gap.
+
+Stopping from another device can mark a Quick start correction `superseded`
+even when the saved Block keeps its corrected start. The server previews
+replay before repairing such a guard. The correction must still own time or
+a gap, the remote replacement must remain in effect and the projected Block
+must match the saved record. If a start was corrected more than once, each
+guard must confirm the preceding version. The outcome stays `superseded` and
+Undo stays unavailable. The server leaves ambiguous history untouched.
+
+A Supporting Note can own the whole saved Block and still depend on the
+corrected start. If the saved record and preview confirm that chain, the
+note keeps the guard for its observed owner. Replay checks the guard at the
+original correction and checks the open Block again when applying the note.
+A Stop or Switch between those actions preserves the start and prevents the
+note from reopening the Block. The displaced correction's own guard stays
+unchanged. Older full-range edits have no such dependency.
+
+If an older replay already changed recorded time, compare Day and Change
+History before correcting the affected intervals. See the
+[merge regressions](../../backend/tests/test_activity_type_merge.py).
 
 ## Validation — 2026-09-11
 

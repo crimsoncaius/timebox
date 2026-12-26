@@ -53,17 +53,17 @@ export function confirmDiscard(owner: string) {
   localStorage.removeItem(prefix(owner) + 'anchor')
   return true
 }
-function capture() {
+function capture(capturedAt = new Date().toISOString()) {
   return {
     version: 1,
     anchor: JSON.parse(localStorage.getItem(prefix() + 'anchor') || 'null') ?? undefined,
-    captured_at: new Date().toISOString(),
+    captured_at: capturedAt,
   }
 }
-export function stage(body: SavedCommand['body'], quick = false) {
+export function stage(body: SavedCommand['body'], quick = false, capturedAt?: string) {
   const key = prefix() + body.run_id
   try {
-    localStorage.setItem(key, JSON.stringify({ body, capture: { ...capture(), quick } }))
+    localStorage.setItem(key, JSON.stringify({ body, capture: { ...capture(capturedAt), quick } }))
     active.add(key)
   } catch {
     return

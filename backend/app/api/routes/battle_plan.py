@@ -12,6 +12,7 @@ from app.core.config import Settings
 from app.core.time import now_in_tz
 from app.db.session import get_db
 from app.schemas.battle_plan import (
+    CurrentTaskDescriptionPatch,
     ProjectCreate,
     ProjectPatch,
     ProjectRead,
@@ -20,6 +21,7 @@ from app.schemas.battle_plan import (
     ReminderClaimRead,
     ReminderClaimRequest,
     ReminderRead,
+    SubtaskCheck,
     SubtaskRead,
     TaskCompletionRead,
     TaskCompletionUndo,
@@ -118,6 +120,21 @@ def create_task(
         raise domain_http_error(exc) from exc
 
 
+@router.patch("/tasks/{task_id}/current-description", response_model=TaskRead)
+def patch_current_description(
+    task_id: int,
+    body: CurrentTaskDescriptionPatch,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_reporting_settings),
+) -> TaskRead:
+    try:
+        row = service.patch_task(db, task_id, body, settings)
+        return service._to_read(row, settings, now_in_tz(settings.app_timezone))
+    except ValueError as exc:
+        db.rollback()
+        raise HTTPException(409, str(exc)) from exc
+
+
 @router.patch("/tasks/{task_id}", response_model=TaskRead)
 def patch_task(
     task_id: int,
@@ -132,20 +149,32 @@ def patch_task(
         raise domain_http_error(exc) from exc
 
 
-@router.post("/subtasks/{subtask_id}/check", response_model=SubtaskRead)
-def check_subtask(subtask_id: int, db: Session = Depends(get_db)) -> SubtaskRead:
+def _set_subtask_checked(
+    db: Session, subtask_id: int, body: SubtaskCheck | None, *, checked: bool
+) -> SubtaskRead:
     try:
-        return task_completion_service.set_subtask_checked(db, subtask_id, checked=True)
+        return task_completion_service.set_subtask_checked(
+            db, subtask_id, checked=checked, expected_title=body.expected_title if body else None
+        )
+    except task_completion_service.SubtaskChanged as exc:
+        db.rollback()
+        raise HTTPException(409, str(exc)) from exc
     except ValueError as exc:
         raise domain_http_error(exc) from exc
+
+
+@router.post("/subtasks/{subtask_id}/check", response_model=SubtaskRead)
+def check_subtask(
+    subtask_id: int, body: SubtaskCheck | None = None, db: Session = Depends(get_db)
+) -> SubtaskRead:
+    return _set_subtask_checked(db, subtask_id, body, checked=True)
 
 
 @router.post("/subtasks/{subtask_id}/uncheck", response_model=SubtaskRead)
-def uncheck_subtask(subtask_id: int, db: Session = Depends(get_db)) -> SubtaskRead:
-    try:
-        return task_completion_service.set_subtask_checked(db, subtask_id, checked=False)
-    except ValueError as exc:
-        raise domain_http_error(exc) from exc
+def uncheck_subtask(
+    subtask_id: int, body: SubtaskCheck | None = None, db: Session = Depends(get_db)
+) -> SubtaskRead:
+    return _set_subtask_checked(db, subtask_id, body, checked=False)
 
 
 @router.post("/tasks/{task_id}/complete", response_model=TaskCompletionRead)

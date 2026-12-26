@@ -29,6 +29,7 @@ internal enum class SettingsPage(val title: String, val icon: ImageVector) {
     Account("Account", Icons.Outlined.Person),
     Appearance("Appearance", Icons.Outlined.Contrast),
     Shortcuts("Shortcuts", Icons.Outlined.GridView),
+    Plugins("Plugins", Icons.Outlined.Extension),
     Zone("Reporting time zone", Icons.Outlined.Schedule),
     Notifications("Notifications", Icons.Outlined.Notifications),
     Reminders("Reminders", Icons.Outlined.Notifications),
@@ -53,6 +54,7 @@ internal fun SettingsDirectory(
     savingZone: Boolean,
     dark: Boolean,
     syncStatus: String?,
+    pluginsAvailable: Boolean = false,
     open: (SettingsPage) -> Unit,
 ) {
     if (signedIn) DirectoryGroup {
@@ -61,6 +63,7 @@ internal fun SettingsDirectory(
     DirectoryGroup("Planner") {
         Entry(SettingsPage.Appearance, if (dark) "Dark" else "Light", open)
         Entry(SettingsPage.Shortcuts, "3 pinned", open)
+        if (pluginsAvailable) Entry(SettingsPage.Plugins, "Workouts", open)
         Entry(SettingsPage.Zone, if (savingZone) "Saving…" else zone.orEmpty(), open, enabled = !savingZone)
         if (signedIn) Entry(SettingsPage.Notifications, "", open)
         Entry(SettingsPage.Reminders, "", open)

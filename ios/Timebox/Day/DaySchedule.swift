@@ -10,6 +10,8 @@ struct DaySchedule: View {
     let items: [DayItem]
     @Binding var scale: Double
     let showGaps: Bool
+    let showApps: Bool
+    let showAppHour: (DateInterval) -> Void
     let listMode: Bool
     let todayRequest: Int
     let open: (DayItem) -> Void
@@ -72,6 +74,7 @@ struct DaySchedule: View {
     private var viewport: DayViewport {
         DayViewport(axis: axis, selected: selected, scale: scale, height: anchor.height)
     }
+    private let appWidth: CGFloat = 72
     private let gutter: CGFloat = 44
     private let gap: CGFloat = 6
 
@@ -96,6 +99,15 @@ struct DaySchedule: View {
                     Color.clear.frame(width: gutter, height: 1)
                     heading(false)
                     heading(true)
+                    if showApps {
+                        VStack(spacing: 1) {
+                            Text("APPS").font(.timeboxBody(10.5, weight: .medium)).tracking(0.94)
+                            ScreenTimeReport(surface: .total, interval: axis.clock.dayInterval(containing: selected))
+                                .frame(height: 15)
+                        }
+                        .frame(width: appWidth)
+                        .accessibilityIdentifier("day.appActivity")
+                    }
                 }
                 .padding(.horizontal, 12).frame(minHeight: 44)
                 timeline
@@ -163,7 +175,7 @@ struct DaySchedule: View {
         let length = DayAxis.length(duration)
         return Text((duration > 0 ? "\(name) \(length)" : name).uppercased())
             .font(.timeboxBody(10.5, weight: .medium)).tracking(0.94)
-            .lineLimit(1).minimumScaleFactor(0.75)
+            .lineLimit(showApps ? 2 : 1).minimumScaleFactor(0.75)
             .frame(maxWidth: .infinity, alignment: .leading)
             .foregroundStyle(actual ? Color.actual : Color.planned)
             .accessibilityLabel("\(name), \(length)").accessibilityAddTraits(.isHeader)
@@ -176,17 +188,47 @@ struct DaySchedule: View {
             HStack(spacing: gap) {
                 Color.clear.frame(width: gutter)
                 background(false)
-                if !model.planning { background(true) }
+                if !model.planning {
+                    background(true)
+                    if showApps { Color.card.frame(width: appWidth) }
+                }
             }
             grid
             HStack(alignment: .top, spacing: gap) {
                 Color.clear.frame(width: gutter)
                 lane(false)
-                if !model.planning { lane(true) }
+                if !model.planning {
+                    lane(true)
+                    if showApps { appLane }
+                }
             }
         }
         .overlay(alignment: .topLeading) { if now >= first && now < last { nowLine } }
         .frame(height: y(last)).padding(.horizontal, model.planning ? 0 : 12)
+    }
+
+    private var appLane: some View {
+        VStack(spacing: 0) {
+            ForEach(axis.neighbors(date), id: \.self) { day in
+                let window = axis.clock.dayInterval(containing: day)
+                Group {
+                    if day <= now {
+                        ScreenTimeReport(surface: .lane, interval: window)
+                            .allowsHitTesting(false)
+                    } else {
+                        Color.clear
+                    }
+                }
+                .frame(width: appWidth, height: window.duration * hour / 3600)
+                .clipped()
+            }
+        }
+        .contentShape(Rectangle())
+        .onTapGesture { point in
+            let date = instant(point.y)
+            guard acceptsTap, date <= now else { return }
+            showAppHour(UsageWindow.hour(at: date, in: axis.clock.dayInterval(containing: date)))
+        }
     }
 
     private var timeline: some View {
@@ -459,7 +501,7 @@ struct DaySchedule: View {
             if height >= 17 {
                 Text("\(DayAxis.length(gap.duration)) untracked")
                     .font(.timeboxBody(11)).foregroundStyle(Color.muted)
-                    .lineLimit(1).minimumScaleFactor(0.8)
+                    .lineLimit(showApps && height >= 32 ? 2 : 1).minimumScaleFactor(0.8)
                 Spacer(minLength: 0)
                 if short {
                     Text("Log").font(.timeboxBody(12, weight: .semibold)).foregroundStyle(Color.actual)
@@ -603,6 +645,12 @@ struct DaySchedule: View {
             LazyVStack(alignment: .leading, spacing: 6) {
                 listLane(false)
                 listLane(true)
+                if showApps && !model.planning {
+                    Text("App Activity").font(.timeboxBody(17, weight: .semibold))
+                        .padding(.top, 12).accessibilityAddTraits(.isHeader)
+                    ScreenTimeReport(surface: .timeline, interval: axis.clock.dayInterval(containing: selected))
+                        .frame(height: 300)
+                }
             }
             .padding(.horizontal, 14)
             .scrollTargetLayout()

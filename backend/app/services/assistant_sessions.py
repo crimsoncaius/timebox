@@ -62,13 +62,9 @@ class Conversations:
     async def create(self, capabilities=None, previous_conversation_id=None) -> str:
         self.prune()
         key = str(uuid4())
-        await asyncio.to_thread(assistant_storage.create, key, capabilities or [], previous_conversation_id)
+        stopping = await asyncio.to_thread(assistant_storage.create, key, capabilities or [], previous_conversation_id)
         if previous_conversation_id:
-            # Another worker's run notices the closed conversation at its next heartbeat.
-            old = self.items.get(cache_key(previous_conversation_id))
-            if old and not old.detached:
-                self.items.pop(cache_key(previous_conversation_id), None)
-                old.cancel()
+            self._closed(previous_conversation_id, stopping)
         self.items[cache_key(key)] = Conversation(capabilities=capabilities or [])
         return key
 
@@ -135,9 +131,14 @@ class Conversations:
 
     async def stop(self, key, run_id):
         item = self.items.get(cache_key(key))
+        settle_owner = self.worker_id
         if item and item.run_id == run_id:
             item.cancel()
-        target = await asyncio.to_thread(assistant_storage.stop, key, run_id, owner=self.worker_id)
+            if item.task:
+                # Let the active producer drain its in-flight checkpoint and
+                # settle the stop, just as it would on a different worker.
+                settle_owner = None
+        target = await asyncio.to_thread(assistant_storage.stop, key, run_id, owner=settle_owner)
         if target and (not item or item.run_id != run_id):
             owner = current_owner.get()
             for identity, active in self.items.items():
@@ -155,10 +156,16 @@ class Conversations:
 
     async def delete(self, key):
         # Compatibility endpoint: New conversation closes, never erases history.
-        if await asyncio.to_thread(assistant_storage.close, key) is False:
-            return
-        item = self.items.pop(cache_key(key), None)
-        if item:
+        stopping = await asyncio.to_thread(assistant_storage.close, key)
+        self._closed(key, stopping)
+
+    def _closed(self, key, stopping):
+        # Another client can resume and send as soon as close commits. Never
+        # cancel a newer local run that arrived while this worker was awaiting it.
+        identity = cache_key(key)
+        item = self.items.get(identity)
+        if item and (item.run_id is None or item.stop_requested or item.run_id in stopping):
+            del self.items[identity]
             item.cancel()
 
 

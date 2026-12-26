@@ -1,15 +1,19 @@
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
+import json
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from app.api.routes.days import get_reporting_settings
 from app.core.config import Settings
 from app.core.time import today_in_tz
+from app.db.scoped_admission import scope_key
 from app.db.session import get_db
-from app.models.battle_plan import RecurrenceStatus
+from app.models.battle_plan import RecurrenceStatus, RecurringTemplate
 from app.schemas.battle_plan import (
     RecurrencePreviewRead,
     RecurrencePreviewRequest,
@@ -61,7 +65,26 @@ def create_template(
     settings: Settings = Depends(get_reporting_settings),
 ) -> RecurringTemplateRead:
     try:
-        row = service.create_template(db, body, settings)
+        if body.creation_id is None:
+            row = service.create_template(db, body, settings)
+            return service.to_read(db, row, settings)
+
+        # Lock before the lookup so simultaneous retries cannot both generate
+        # occurrences. The planner scope also applies to the unique index.
+        key = str(body.creation_id)
+        if db.get_bind().dialect.name == "postgresql":
+            db.execute(text("SELECT pg_advisory_xact_lock(157148, :key)"), {"key": scope_key(key)})
+        payload = json.dumps(body.model_dump(mode="json", exclude_unset=True), sort_keys=True)
+        digest = hashlib.sha256(payload.encode()).hexdigest()
+        saved = db.scalar(select(RecurringTemplate).where(RecurringTemplate.creation_id == key))
+        if saved is not None:
+            if saved.creation_digest != digest:
+                raise HTTPException(409, "This series was already saved. Reopen it in Recurring Tasks to make changes.")
+            return service.to_read(db, saved, settings)
+        row = service.create_template(db, body, settings, commit=False)
+        row.creation_id = key
+        row.creation_digest = digest
+        db.commit()
         return service.to_read(db, row, settings)
     except ValueError as exc:
         raise _error(exc) from exc

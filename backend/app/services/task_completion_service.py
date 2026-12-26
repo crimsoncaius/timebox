@@ -10,12 +10,17 @@ from sqlalchemy.orm import Session, joinedload
 
 from app.core.config import Settings
 from app.core.time import as_utc, get_zone
-from app.models.battle_plan import Task, TaskCompletionOperation, TaskStatus
+from app.models.battle_plan import (
+    RecurringPlannedBlockRealization,
+    Task,
+    TaskCompletionOperation,
+    TaskStatus,
+)
 from app.models.day import Day
 from app.models.task_type import TaskType
 from app.models.time_block import BlockLane, TimeBlock
 from app.schemas.battle_plan import SubtaskRead
-from app.services import activity_journal
+from app.services import activity_journal, planned_intervals
 from app.services.battle_plan._shared import _load_task
 from app.services.recurrence.protection import protect_task_occurrence
 from app.services.task_queries import task_select
@@ -85,8 +90,20 @@ def _task_snapshot(task: Task) -> dict[str, object]:
     }
 
 
+def _slot_snapshot(link: RecurringPlannedBlockRealization) -> dict:
+    slot = link.slot
+    return {
+        "id": link.id,
+        "occurrence_id": link.occurrence_id,
+        "slot_key": link.slot_key,
+        "state": link.state.value,
+        "schedule": [slot.weekday, slot.start_minute, slot.end_minute, slot.removed_at is None]
+        if slot else None,
+    }
+
+
 def _block_snapshot(
-    block: TimeBlock, *, corresponding_actual_ids: list[int]
+    block: TimeBlock, *, corresponding_actual_ids: list[int], link: RecurringPlannedBlockRealization | None,
 ) -> dict[str, object]:
     return {
         "id": block.id,
@@ -102,6 +119,7 @@ def _block_snapshot(
         "created_at": block.created_at.isoformat(),
         "updated_at": block.updated_at.isoformat(),
         "corresponding_actual_ids": corresponding_actual_ids,
+        "recurring_slot": _slot_snapshot(link) if link else None,
     }
 
 
@@ -163,8 +181,12 @@ def _subtask_read(task: Task) -> SubtaskRead:
     )
 
 
+class SubtaskChanged(ValueError):
+    """The Subtask no longer has the title the person saw."""
+
+
 def set_subtask_checked(
-    db: Session, subtask_id: int, *, checked: bool, commit: bool = True
+    db: Session, subtask_id: int, *, checked: bool, expected_title: str | None = None, commit: bool = True
 ) -> SubtaskRead:
     snapshot = db.execute(
         select(Task).where(Task.id == subtask_id)
@@ -182,6 +204,8 @@ def set_subtask_checked(
         # The parent is already locked above. PostgreSQL cannot lock the
         # nullable side of joinedload's outer join.
         .with_for_update(of=Task)
+        # Compare with the locked row, not the copy read before waiting.
+        .execution_options(populate_existing=True)
     ).scalar_one_or_none()
     if row is None:
         raise ValueError("Subtask not found")
@@ -197,6 +221,8 @@ def set_subtask_checked(
         raise ValueError("Inactive Subtasks are read-only")
     if row.parent.status == TaskStatus.completed:
         raise ValueError("Completed Tasks and their Subtasks are read-only until reopen")
+    if expected_title is not None and row.title != expected_title:
+        raise SubtaskChanged("This Subtask changed. Review it before checking.")
 
     row.checked = checked
     protect_task_occurrence(db, row)
@@ -305,6 +331,7 @@ def _lock_corresponding_actuals(db: Session, planned_ids: set[int]) -> list[Time
 
 
 def _completion_operation(
+    db: Session,
     row: Task,
     removable: list[TimeBlock],
     ended_actuals: list[TimeBlock],
@@ -312,12 +339,21 @@ def _completion_operation(
 ) -> TaskCompletionOperation:
     """The Undo record: everything this Completion is about to remove."""
 
+    links = {
+        link.planned_block_id: link for link in db.scalars(
+            select(RecurringPlannedBlockRealization)
+            .where(RecurringPlannedBlockRealization.planned_block_id.in_([b.id for b in removable]))
+            .order_by(RecurringPlannedBlockRealization.id)
+            .with_for_update()
+        )
+    } if removable else {}
     snapshot = {
         "captured_at": completed_at.isoformat(),
         "task": _task_snapshot(row),
         "removed_planned_blocks": [
             _block_snapshot(
                 block,
+                link=links.get(block.id),
                 corresponding_actual_ids=[
                     actual.id for actual in ended_actuals
                     if actual.planned_block_id == block.id
@@ -397,7 +433,7 @@ def complete_task(
         settings=settings,
     )
     ended_actuals = _lock_corresponding_actuals(db, {block.id for block in removable})
-    operation = _completion_operation(row, removable, ended_actuals, completed_at)
+    operation = _completion_operation(db, row, removable, ended_actuals, completed_at)
     token = operation.token
 
     try:
@@ -450,6 +486,9 @@ def reopen_task(db: Session, task_id: int, *, commit: bool = True) -> Task:
     _assert_completable(row)
     if row.status != TaskStatus.completed:
         raise ValueError("Only completed tasks can be reopened")
+    if (row.recurrence_kind == "quota_session" and row.parent is not None
+            and (row.session_index or 0) > (row.parent.expected_sessions or 0)):
+        raise ValueError("Remove extra sessions in Habits")
 
     row.status = TaskStatus.open
     protect_task_occurrence(db, row)
@@ -460,11 +499,6 @@ def reopen_task(db: Session, task_id: int, *, commit: bool = True) -> Task:
     _derive_quota(db, row)
     db.commit() if commit else db.flush()
     return _load_task(db, task_id)
-
-
-def _overlaps(start: int, end: int, other: TimeBlock) -> bool:
-    assert other.start_minute is not None and other.end_minute is not None
-    return not (end <= other.start_minute or other.end_minute <= start)
 
 
 _UNDO_CONFLICT = "Completion changed; Undo is no longer available"
@@ -576,7 +610,11 @@ def _assert_plans_restorable(
 ) -> None:
     """Every removed Planned Block must still fit the Day it came from."""
 
-    existing_by_id = {block.id: block for block in existing_plans}
+    if not plan_states:
+        return
+    timezone = planned_intervals.zone_name(db)
+    occupied = [planned_intervals.interval(block, timezone) for block in existing_plans]
+    existing_by_id = {block.id for block in existing_plans}
     for state in plan_states:
         if state["id"] in existing_by_id:
             raise ValueError(_PLAN_CONFLICT)
@@ -584,15 +622,17 @@ def _assert_plans_restorable(
             raise ValueError(_PLAN_CONFLICT)
         if state["task_id"] is not None and db.get(Task, state["task_id"]) is None:
             raise ValueError(_PLAN_CONFLICT)
-        from types import SimpleNamespace
-
-        from app.services import planned_intervals
-        restored = SimpleNamespace(day=days[state["day_id"]], start_minute=state["start_minute"], end_minute=state["end_minute"],
-                             start_at=_parse_datetime(state.get("start_at")), end_at=_parse_datetime(state.get("end_at")))
-        timezone = planned_intervals.zone_name(db)
-        a, b = planned_intervals.interval(restored, timezone)
-        if any(planned_intervals.interval(block, timezone)[0] < b and planned_intervals.interval(block, timezone)[1] > a for block in existing_plans):
+        if state.get("start_at") is not None:
+            start = as_utc(dt.datetime.fromisoformat(state["start_at"]))
+            end = as_utc(dt.datetime.fromisoformat(state["end_at"]))
+        else:
+            start, end = planned_intervals.grid_interval(
+                days[state["day_id"]].date, state["start_minute"], state["end_minute"], timezone,
+            )
+        if any(left < end and right > start for left, right in occupied):
             raise ValueError(_PLAN_CONFLICT)
+        # A zone change can bring two plans in the same Undo into conflict.
+        occupied.append((start, end))
         for actual_id in _corresponding_actual_ids(state):
             actual = actuals.get(actual_id)
             if (
@@ -627,6 +667,11 @@ def _restore_planned_blocks(
             created_at=_parse_datetime(state["created_at"]),
             updated_at=_parse_datetime(state["updated_at"]),
         )
+        if saved := state.get("recurring_slot"):
+            link = db.get(RecurringPlannedBlockRealization, saved["id"], with_for_update=True)
+            if link is None or link.planned_block_id is not None or _slot_snapshot(link) != saved:
+                raise ValueError(_PLAN_CONFLICT)
+            link.planned_block = block
         db.add(block)
         restored[state["id"]] = block
         days[state["day_id"]].updated_at = dt.datetime.now(dt.UTC)

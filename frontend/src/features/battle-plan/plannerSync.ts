@@ -6,7 +6,7 @@ import type { AccountSession } from '../auth/stagingAuth'
 
 import { applyAction, typeAction, expectedFields, planningTasks, resolve, type Action, type Snapshot, type Fields } from './plannerActions'
 
-type Receipt = { result?: {ids?: number[]}; operation_id: string; revision: number; task_id: number }
+type Receipt = { result?: { ids?: number[]; created?: Array<{ task_type_id?: number | null }> }; operation_id: string; revision: number; task_id: number }
 type WindowReply = Snapshot & {
   delta?: { base: string; revision: number; task_ids: number[]; day_clocks: Record<string, string> } | null
 }
@@ -148,15 +148,22 @@ export function project(state: State) {
   const undone = new Set(state.edits.filter(e => !e.rejected && (e.action?.kind === 'undo' || e.action?.kind === 'undo_trash')).map(e => e.action!.values.operation))
   for (const edit of state.edits) {
     if (edit.rejected || undone.has(edit.operation_id)) continue
-    if (edit.action?.kind === 'undo' && state.edits.some(e => e.operation_id === edit.action!.values.operation)) continue
     const id = serverId(state, edit.local) ?? edit.local
+    if (edit.action?.kind === 'reopen' || edit.action?.kind === 'undo') {
+      // Even a complete/Undo pair that cancels visually starts a new cycle on the server.
+      const task = view.tasks.items.find(t => t.id === id)
+      if (task?.completion_generation != null) task.completion_generation++
+      if (edit.action.kind === 'undo' && state.edits.some(e => e.operation_id === edit.action!.values.operation)) continue
+    }
     const action: Action = edit.action ? resolve(edit.action, state.ids) : edit.expected_title === null
       ? {kind:'create',values:{title:edit.title}} : {kind:'edit',target:id,values:{title:edit.title}}
     applyAction(view, action, edit.createdIds?.map(n => serverId(state,n) ?? n) ?? [id], edit.created)
   }
   for (const task of view.tasks.items) {
     task.project = view.projects.find(p => p.id === task.project_id) ?? null
-    task.task_type = view.task_types.find(t => t.id === task.task_type_id) ?? null
+    const path = task.task_type_id == null ? task.task_type_path : undefined
+    task.task_type = view.task_types.find(t => path ? t.name === path : t.id === task.task_type_id) ??
+      (path ? { id: 0, name: path, created_at: task.created_at, updated_at: task.updated_at } : null)
   }
   for (const day of view.days ?? []) for (const block of day.time_blocks) {
     if (block.task_id) block.task = view.tasks.items.find(t => t.id === block.task_id) ?? block.task
@@ -182,6 +189,14 @@ export function reconcile(state: State, receipts: Receipt[]) {
       if (!(ids[i] > 0) || (state.ids[local] && state.ids[local] !== ids[i])) throw Error('Unexpected planner identity')
       state.ids[local] = ids[i]
     })
+    const type = edit.action?.kind === 'create' && !edit.receipt ? receipt.result?.created?.[0]?.task_type_id : undefined
+    if (type != null) for (const next of state.edits.slice(state.edits.indexOf(edit) + 1)) {
+      // Queued edits were made against the path. They expect the ID it received.
+      if (next.receipt || next.rejected || next.action?.kind !== 'edit' ||
+          serverId(state, next.action.target!) !== receipt.task_id || !('task_type_id' in next.action.values)) continue
+      next.action.expected = { ...next.action.expected, task_type_id: type }
+      break
+    }
     edit.receipt = receipt
     return receipt.revision > (state.snapshot?.revision ?? -1)
   })
@@ -379,13 +394,22 @@ class PlannerSync {
     return operation_id
   }
   day(date: string) { return this.view.data?.days?.find(d => d.date === date) }
-  async block(date: string, target: number | undefined, values: Fields | null, fallback: () => Promise<DayRead>) {
+  async block(date: string, target: number | undefined, values: Fields | null,
+    fallback: () => Promise<DayRead>, observed?: DayRead) {
     const data = this.view.data
     const day = this.day(date)
     if (!data || !day || (target && data.online_blocks?.includes(target)) ||
         (values?.date && !this.day(String(values.date))) || values?.start_at || values?.end_at) return fallback()
     const old = day.time_blocks.find(b => b.id === target)
     if (target && !old) throw Error('This Planned Block changed. Reopen the Day to review it.')
+    // The shared snapshot can advance before React renders it. Keep the
+    // editor's time guard while allowing a preceding Note save to finish.
+    if (observed) {
+      const before = observed.time_blocks.find(b => b.id === target)
+      if (!before || !old || observed.meta.timezone !== day.meta.timezone ||
+          before.start_minute !== old.start_minute || before.end_minute !== old.end_minute)
+        throw Error('The saved times changed. Review the latest times before editing.')
+    }
     const linked = planningTasks(data,date).flatMap(t=>[t,...(t.session_tasks ?? [])]).find(t => t.id === values?.task_id)
     if (values?.task_id && !linked && !target) return fallback()
     const expected = old ? expectedFields(old,['start_minute','end_minute','name','note','task_id','task_type_id']) :

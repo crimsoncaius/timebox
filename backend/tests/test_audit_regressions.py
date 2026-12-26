@@ -26,20 +26,17 @@ def request(client, method, path, body=None, status=200):
 @pytest.fixture
 def reporting(client, monkeypatch):
     settings = Settings(app_timezone="UTC", activity_tracking_dev=True)
-    app.dependency_overrides[get_settings] = lambda: settings
+    monkeypatch.setitem(app.dependency_overrides, get_settings, lambda: settings)
     def local_now(zone):
         return NOW.astimezone(ZoneInfo(zone))
-    for module in ["app.services.battle_plan.tasks", "app.services.battle_plan._shared",
-                   "app.api.routes.battle_plan"]:
+    for module in ["app.services.battle_plan.tasks", "app.api.routes.battle_plan"]:
         monkeypatch.setattr(module + ".now_in_tz", local_now)
-    for module in ["app.services.battle_plan.tasks", "app.services.recurrence.templates",
+    for module in ["app.services.recurrence.templates",
                    "app.services.recurrence.synchronization", "app.services.recurrence.calendar",
                    "app.api.routes.recurring"]:
         monkeypatch.setattr(module + ".today_in_tz", lambda zone: local_now(zone).date())
-    app.dependency_overrides[battle_plan.capture_utc_now] = lambda: NOW
-    yield client, settings
-    app.dependency_overrides.pop(get_settings, None)
-    app.dependency_overrides.pop(battle_plan.capture_utc_now, None)
+    monkeypatch.setitem(app.dependency_overrides, battle_plan.capture_utc_now, lambda: NOW)
+    return client, settings
 
 
 @pytest.mark.parametrize("zone,past_date,past_start,future_date,future_start", [

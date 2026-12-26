@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "clock": "2026-10-08T15:30:00+08:00",
   "families": {
     "train": [
@@ -51,6 +51,6 @@
       "sha256": "b792506a6b195303574d318ddac0464d6b5041976136d22c70b3d14b67d1df29"
     }
   },
-  "fixture_source_sha256": "be722a8d21f3e58494f915f78ac3177fed56327d000dd72e10441f3e3dc8493d",
+  "fixture_source_sha256": "00e8a90efcf81d30333b133088421eddfadb594db93eba44ba803e185f2c07d9",
   "held_out_policy": "Structural validation only until scorer and candidates are frozen."
 }

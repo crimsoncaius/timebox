@@ -53,7 +53,7 @@ export function CheckInSettings() {
         <SettingsToggle
           label="Inactivity check-ins"
           checked={settings.enabled}
-          onChange={enabled => void repository.setCheckInPreferences({ ...settings, enabled })}
+          onChange={enabled => void repository.setCheckInPreferences({ enabled })}
         />
       </SettingsRow>
       <SettingsRow
@@ -67,7 +67,7 @@ export function CheckInSettings() {
           className={`${settingsInputClassName} pr-8`}
           value={settings.thresholdMinutes}
           disabled={!settings.enabled}
-          onChange={e => void repository.setCheckInPreferences({ ...settings, thresholdMinutes: Number(e.target.value) })}
+          onChange={e => void repository.setCheckInPreferences({ thresholdMinutes: Number(e.target.value) })}
         >
           {options.map(minutes => <option key={minutes} value={minutes}>{thresholdLabel(minutes)}</option>)}
         </select>

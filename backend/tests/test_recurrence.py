@@ -12,6 +12,7 @@ from app.models.battle_plan import (
     RecurrenceFrequency,
     RecurrenceMode,
     RecurrenceOccurrence,
+    RecurringChecklistItem,
     RecurringPlannedBlockRealization,
     RecurringPreplanningSlot,
     RecurringTemplate,
@@ -86,6 +87,21 @@ def _daily_body(today: str, **changes):
     }
     body.update(changes)
     return body
+
+
+@pytest.mark.parametrize("title", ["    ", "\t", None])
+def test_blank_series_rename_preserves_title_and_occurrence(client, title):
+    today = dt.date.fromisoformat(client.get("/health").json()["today"])
+    series = client.post("/recurring-templates", json=_daily_body(today.isoformat())).json()
+    task = _task_for_planning_date(client, today, series["id"])
+    path = f"/recurring-templates/{series['id']}"
+    response = client.patch(path, json={"title": title, "importance": "high"})
+    assert response.status_code == 422
+    saved = client.get(path).json()
+    assert saved["title"] == series["title"]
+    assert saved["importance"] is None
+    assert client.get(f"/tasks/{task['id']}").json()["title"] == series["title"]
+    assert client.patch(path, json={"title": "  Take walk  "}).json()["title"] == "Take walk"
 
 
 def test_queue_preplanning_admits_today_not_future_and_honors_manual_removal(client):
@@ -1254,6 +1270,65 @@ def test_past_start_requires_confirmation_then_backfills(client):
     assert skipped == 3
 
 
+@pytest.mark.parametrize("frequency", ["daily", "weekly", "monthly"])
+def test_quota_rejects_checklists_before_creating_or_changing_work(client, frequency):
+    today = client.get("/health").json()["today"]
+    body = _daily_body(
+        today, mode="quota", frequency=frequency, quota_count=2,
+        track_as_habit=True, task_type_id=None,
+    )
+    refused = client.post("/recurring-templates", json=body)
+    assert refused.status_code == 422
+    assert "Checklist Items require a scheduled Recurring Task Series" in refused.text
+    assert client.get("/recurring-templates").json() == []
+    assert client.get("/tasks").json()["items"] == []
+
+    # Clients can send an empty list for a quota with no Checklist Items.
+    created = client.post("/recurring-templates", json=body | {"checklist_titles": []})
+    assert created.status_code == 201, created.text
+    path = f"/recurring-templates/{created.json()['id']}"
+    before = client.get(path).json()
+    tasks = client.get("/tasks").json()["items"]
+    refused = client.patch(path, json={
+        "title": "Changed", "quota_count": 3, "track_as_habit": False,
+        "checklist_titles": ["Journal", "Stretch"],
+    })
+    assert refused.status_code == 422
+    assert "Checklist Items require a scheduled Recurring Task Series" in refused.text
+    assert client.get(path).json() == before
+    assert client.get("/tasks").json()["items"] == tasks
+    updated = client.patch(path, json={
+        "track_as_habit": False, "checklist_titles": [], "habit_checklist_item_ids": [],
+    })
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["track_as_habit"] is False
+
+
+def test_quota_rejects_tracking_even_an_existing_legacy_checklist_item(client):
+    today = client.get("/health").json()["today"]
+    created = client.post("/recurring-templates", json=_daily_body(
+        today, mode="quota", quota_count=2, checklist_titles=[], track_as_habit=True,
+    )).json()
+    # Older versions accepted these on PATCH. A real item ID must not bypass validation.
+    with Session(get_engine()) as db:
+        item = RecurringChecklistItem(template_id=created["id"], title="Journal", position=0)
+        db.add(item)
+        db.commit()
+        item_id = item.id
+    path = f"/recurring-templates/{created['id']}"
+    before = client.get(path).json()
+    assert before["checklist_items"][0]["id"] == item_id
+    refused = client.patch(path, json={"track_as_habit": False, "habit_checklist_item_ids": [item_id]})
+    assert refused.status_code == 422
+    assert "Checklist Items require a scheduled Recurring Task Series" in refused.text
+    assert client.get(path).json() == before
+    for tracked in (False, True):
+        updated = client.patch(path, json={"track_as_habit": tracked})
+        assert updated.status_code == 200, updated.text
+        assert updated.json()["track_as_habit"] is tracked
+        assert updated.json()["checklist_items"] == before["checklist_items"]
+
+
 def test_quota_sessions_drive_parent_and_cannot_be_scheduled_early(client):
     today = dt.date.fromisoformat(client.get("/health").json()["today"])
     task_type = client.post("/task-types", json={"name": "exercise"}).json()
@@ -1317,6 +1392,51 @@ def test_quota_series_edit_still_propagates_fields_to_unoverridden_sessions(clie
     assert sessions[customized["id"]]["urgency"] == "high"
     assert sessions[inherited["id"]]["description"] == "Updated guidance"
     assert sessions[inherited["id"]]["urgency"] == "high"
+
+
+@pytest.mark.parametrize("completed", [False, True])
+@pytest.mark.parametrize("change", [
+    {"importance": "high"},
+    {"title": "Pack bag", "description": "Check the weather", "urgency": "high"},
+    {"title": "Pack kit", "description": "", "importance": None},
+])
+def test_series_edit_leaves_manual_subtasks_untouched(client, completed, change):
+    today = client.get("/health").json()["today"]
+    template = client.post("/recurring-templates", json=_daily_body(
+        today, title="Pack kit", checklist_titles=["Pack shoes"],
+    )).json()
+    root = _task_for_planning_date(client, dt.date.fromisoformat(today), template["id"])
+    item = root["subtasks"][0]["id"]
+    assert client.patch(f"/tasks/{item}", json={"title": "Pack blue shoes"}).status_code == 200
+    manual = [
+        client.post("/tasks", json={"title": title, "parent_id": root["id"]}).json()["id"]
+        for title in ("Get gloves", "Find water bottle")
+    ]
+    assert client.post(f"/subtasks/{manual[0]}/check").status_code == 200
+    if completed:
+        response = client.post(f"/tasks/{root['id']}/complete", json={})
+        assert response.status_code == 200, response.text
+
+    def snapshot():
+        with Session(get_engine()) as db:
+            return [
+                (task.id, task.version, task.title, task.checked, task.description, task.task_type_id,
+                 task.urgency, task.importance)
+                for task in (db.get(Task, key) for key in manual)
+            ]
+
+    before = snapshot()
+    assert [(row[2], row[3]) for row in before] == [("Get gloves", True), ("Find water bottle", False)]
+    changed = client.patch(f"/recurring-templates/{template['id']}", json=change)
+
+    assert changed.status_code == 200, changed.text
+    assert snapshot() == before
+    saved = client.get(f"/tasks/{root['id']}").json()
+    assert [child["title"] for child in saved["subtasks"]] == ["Pack blue shoes", "Get gloves", "Find water bottle"]
+    assert saved["status"] == ("completed" if completed else "open")
+    if not completed:
+        for field, value in change.items():
+            assert saved[field] == value
 
 
 def test_template_edit_honors_task_field_override(client):
@@ -1732,6 +1852,23 @@ def test_pause_and_end_remove_only_untouched_future_occurrences(client):
     assert client.get(f"/days/{(today + dt.timedelta(days=3)).isoformat()}").json()["planned_blocks"][0]["id"] == planned["id"]
 
 
+def test_inactive_series_hide_future_dates_until_resumed(client):
+    tomorrow = (dt.date.fromisoformat(client.get("/health").json()["today"]) + dt.timedelta(days=1)).isoformat()
+    series = client.post("/recurring-templates", json=_daily_body(tomorrow)).json()
+    path = f"/recurring-templates/{series['id']}"
+    assert series["next_occurrence"] == tomorrow
+    for action, status in [("pause", "paused"), ("end", "ended")]:
+        changed = client.post(f"{path}/{action}").raise_for_status().json()
+        listed = client.get(f"/recurring-templates?status={status}").json()
+        for item in [changed, client.get(path).json(), *listed]:
+            assert item["next_occurrence"] is None
+            assert item["upcoming"] == []
+        if action == "pause":
+            resumed = client.post(f"{path}/resume").raise_for_status().json()
+            assert resumed["next_occurrence"] == tomorrow
+            assert resumed["upcoming"][0]["start"] == tomorrow
+
+
 def test_same_day_pause_resume_rematerializes_today(client):
     today = client.get("/health").json()["today"]
     template = client.post(
@@ -1920,3 +2057,24 @@ def test_quota_series_cannot_enable_carry_over(client):
 
     assert response.status_code == 422
     assert response.json()["detail"] == "Quota shortfalls cannot carry into the next period"
+
+
+@pytest.mark.parametrize("end_time, remains_current", [("00:00", False), ("00:01", True)])
+def test_exact_plan_protects_occurrence_only_on_days_it_touches(client, end_time, remains_current):
+    today = dt.date.fromisoformat(client.get("/health").json()["today"])
+    tomorrow = today + dt.timedelta(days=1)
+    kind = client.post("/task-types", json={"name": "Overnight"}).json()["id"]
+    client.post("/recurring-templates", json=_daily_body(
+        today.isoformat(), checklist_titles=[], task_type_id=kind,
+    )).raise_for_status()
+    current = client.get("/tasks").json()["items"][0]
+    block = _planned_block(client, today, current, kind)
+    client.patch(f"/days/{today}/blocks/{block['id']}", json={
+        "start_at": f"{today}T23:00:00Z", "end_at": f"{tomorrow}T{end_time}:00Z",
+    }).raise_for_status()
+    with Session(get_engine()) as db:
+        synchronize(db, get_settings(), today=tomorrow)
+        occurrence = db.scalar(select(RecurrenceOccurrence).where(
+            RecurrenceOccurrence.task_id == current["id"],
+        ))
+        assert occurrence.skipped is not remains_current

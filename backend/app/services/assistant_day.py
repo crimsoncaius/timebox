@@ -38,6 +38,7 @@ from app.services import (
     assistant_task_operations as tasks,
 )
 from app.services.activity_reconciliation import instant
+from app.services.assistant_plan import option_block_guard
 from app.services.change_history import assistant_group
 from app.services.reporting import reporting_settings
 
@@ -72,25 +73,43 @@ def plan_state(block):
     }
 
 
-def apply_plan(db, row, now, seen_blocks, seen_tasks):
+def observed_blocks(reads, zone):
+    # Clock times in an option or a grouped review belong to the original Reporting Time Zone.
+    return {
+        b["id"]: b for read in reads.values() if read.get("reporting_timezone") == zone
+        for b in read.get("blocks", [])
+    }
+
+
+def require_observed_block(block, observed, start, end, bound_option):
+    # A direct option rebuilds its proposal on reply. Compare the original read as well.
+    require(observed and observed.get("start_at") and observed.get("end_at"))
+    expected = dict(
+        lane=block.lane.value, running=False, name=block.name, task_id=block.task_id,
+        task_type=block.task_type.name, planned_block_id=block.planned_block_id,
+    )
+    require(
+        expected.items() <= observed.items()
+        and start == instant(observed["start_at"])
+        and end == instant(observed["end_at"])
+    )
+    if bound_option is not None:
+        # Older choices cannot establish the original Task Type ID or full Supporting Note.
+        require(bound_option.get("block_guard") == option_block_guard(block))
+
+
+def apply_plan(db, row, now, seen_blocks, seen_tasks, bound_option):
     require(not row.proposal.get("review_task_type"))
     commands = row.command.get("changes", [row.command])
     before, linked = {}, {}
     for item in commands:
         if key := item.get("block_id"):
             block = assistant_plan_changes.get_block(db, key)
-            observed = seen_blocks.get(key)
-            start, end = planned_intervals.interval(block, planned_intervals.zone_name(db))
-            require(
-                observed
-                and observed["lane"] == "planned"
-                and local_block(db, block)
-                and observed["name"] == block.name
-                and observed["task_id"] == block.task_id
-                and observed["task_type"] == block.task_type.name
-                and start == instant(observed["start_at"])
-                and end == instant(observed["end_at"])
-            )
+            require(local_block(db, block))
+            zone = planned_intervals.zone_name(db)
+            start, end = planned_intervals.interval(block, zone)
+            touches_note = item["action"] == "delete_planned_block" or "note" in item
+            require_observed_block(block, seen_blocks.get(key), start, end, bound_option if touches_note else None)
             require(not ("note" in item and block.note))
             require(not (block.task_id and (item["action"] == "delete_planned_block" or "task_id" in item)))
             before[key] = plan_state(block)
@@ -245,7 +264,7 @@ def apply_tasks(db, row, now, seen_tasks, *, expanded=False):
     return {"task": row.id}, f"{verb} {title}."
 
 
-def apply_recording(db, proposal, cursor, now, seen_blocks):
+def apply_recording(db, proposal, cursor, now, seen_blocks, bound_option):
     require(
         proposal["action"] in {"backfill", "edit"}
         and not proposal.get("planned_block")
@@ -254,7 +273,8 @@ def apply_recording(db, proposal, cursor, now, seen_blocks):
         and instant(proposal["expires_at"]) > now
     )
     state = activity_service._lock(db)
-    require(state.cursor == cursor and state.enabled)
+    require(state.enabled and cursor is not None and
+            activity_service.timeline_cursor(db, state.cursor) == activity_service.timeline_cursor(db, cursor))
     target = proposal["target"]
     fields = {}
     block = None
@@ -262,13 +282,20 @@ def apply_recording(db, proposal, cursor, now, seen_blocks):
         block = db.get(TimeBlock, target["id"])
         require(
             block
-            and block.id in seen_blocks
             and block.lane == BlockLane.actual
             and block.end_at
             and not block.task_id
             and not block.planned_block_id
+            and not target["task"]
+            and target["name"] == block.name
+            and target["task_type"]["id"] == block.task_type_id
+            and target["task_type"]["path"] == block.task_type.name
+            and target["end_at"]
             and instant(block.start_at) == instant(target["start_at"])
             and instant(block.end_at) == instant(target["end_at"])
+        )
+        require_observed_block(
+            block, seen_blocks.get(block.id), instant(block.start_at), instant(block.end_at), bound_option,
         )
     choices = proposal["task_types"]
     require(len(choices) == 1 or (block and not choices))
@@ -305,7 +332,7 @@ def apply_recording(db, proposal, cursor, now, seen_blocks):
     return {"recording": op.operation_id}, "Updated recorded time." if block else "Recorded activity.", targets
 
 
-def finish(run_id, reads, proposal, protocol, cursor, selected_range=None, *, seen_screen_tasks=None):
+def finish(run_id, reads, proposal, protocol, cursor, selected_range=None, *, seen_screen_tasks=None, bound_option=None):
     """Publish neither a review nor a success claim until the entire action has been checked."""
     try:
         with assistant_changes.transaction() as db:
@@ -334,7 +361,10 @@ def finish(run_id, reads, proposal, protocol, cursor, selected_range=None, *, se
             require(paired or sum(item is not None for item in (plan, task, proposal, habit)) == 1)
             require(assistant_permissions.eligible(db, run_id, task, plan, proposal, habit))
             screen = turn.screen if turn else job.request["body"].get("screen") or {}
-            seen_blocks = {b["id"]: b for read in reads.values() for b in read.get("blocks", [])}
+            zone = planned_intervals.zone_name(db)
+            seen_blocks = observed_blocks(reads, zone)
+            if proposal and proposal.get("target"):
+                require(proposal["reporting_timezone"] == zone)
             seen_tasks = {
                 int(t["id"]): t["label"]
                 for t in [*screen.get("tasks", []), *(seen_screen_tasks or [])]
@@ -354,7 +384,7 @@ def finish(run_id, reads, proposal, protocol, cursor, selected_range=None, *, se
             with assistant_group(db):
                 targets = []
                 if plan:
-                    undo, message, reschedule = apply_plan(db, plan, now, seen_blocks, seen_tasks)
+                    undo, message, reschedule = apply_plan(db, plan, now, seen_blocks, seen_tasks, bound_option)
                     for saved in undo["after"]:
                         block = db.get(TimeBlock, saved["id"])
                         start, end = planned_intervals.interval(block, undo["zone"])
@@ -379,7 +409,7 @@ def finish(run_id, reads, proposal, protocol, cursor, selected_range=None, *, se
                     habit.receipt = dict(outcome="applied", committed_at=now.isoformat(), **applied)
                     undo, message = {"habit": habit.id}, change["summary"]
                 else:
-                    undo, message, targets = apply_recording(db, proposal, cursor, now, seen_blocks)
+                    undo, message, targets = apply_recording(db, proposal, cursor, now, seen_blocks, bound_option)
                 if selected_range:
                     # Roll back to review if the model interpreted the edited range differently.
                     require(plan and len(targets) == 1 and plan.proposal["action"] == "create_planned_block")

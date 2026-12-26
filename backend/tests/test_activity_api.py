@@ -98,6 +98,10 @@ def test_task_type_cascade_and_migration_cannot_bypass_activity_protocol(trackin
     reading = tracking.post("/task-types", json={"name": "reading"}).json()
     other = tracking.post("/task-types", json={"name": "break"}).json()
     saved = tracking.post("/activity/commands", json=command(saved, "switch", sequence=2, task_type_id=reading["id"])).json()
+    from tests.test_task_types_api import delete_type
+
+    assert delete_type(tracking, reading["id"], cascade_blocks=True).status_code == 409
+    assert delete_type(tracking, reading["id"], migrate_blocks_to=other["id"]).status_code == 409
     assert tracking.delete(f'/task-types/{reading["id"]}?cascade_blocks=true').status_code == 409
     assert tracking.delete(f'/task-types/{reading["id"]}?migrate_blocks_to={other["id"]}').status_code == 409
     assert tracking.get("/activity").json()["current"] == saved["current"]
@@ -252,3 +256,26 @@ def test_named_manual_type_choice_is_distinct_from_inference_or_clear(tracking):
             "kind": "selection", "source": selected["operation_id"], "previous_id": None, "chosen_id": work}
         for op in (auto, cleared):
             assert "type_choice" not in db.get(ActivityOperation, op["operation_id"]).intent
+
+
+@pytest.mark.parametrize("move", [True, False])
+def test_reviewed_type_cleanup_only_changes_plans(tracking, move):
+    from tests.test_task_types_api import delete_type
+
+    source = tracking.post("/task-types", json={"name": "reading"}).json()["id"]
+    target = tracking.post("/task-types", json={"name": "study"}).json()["id"]
+    saved = tracking.post("/activity/commands", json=command(
+        tracking.get("/activity").json(), "start", task_type_id=target,
+    )).json()
+    day = "/days/2027-01-03"
+    tracking.get(day)
+    plan = tracking.post(f"{day}/blocks", json={
+        "lane": "planned", "task_type_id": source, "start_minute": 540, "end_minute": 585,
+    }).json()["planned_blocks"][0]
+    options = {"migrate_blocks_to": target} if move else {"cascade_blocks": True}
+    response = delete_type(tracking, source, **options)
+    assert response.status_code == 204, response.text
+    assert source not in [row["id"] for row in tracking.get("/task-types").json()]
+    plans = tracking.get(day).json()["planned_blocks"]
+    assert [(p["id"], p["task_type_id"]) for p in plans] == ([(plan["id"], target)] if move else [])
+    assert tracking.get("/activity").json()["current"] == saved["current"]

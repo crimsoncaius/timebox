@@ -194,17 +194,19 @@ def register(server, request):
     async def create_recurring_series(
         title: Title, rule: Rule, options: SeriesOptions | None = None
     ) -> dict[str, Any]:
-        """Create a scheduled or quota series. Preview and confirm backfill before accepting past occurrences.
+        """Create a scheduled or quota series. Only scheduled series support checklist_titles.
+        Preview and confirm backfill before accepting past occurrences.
         Use options.track_as_habit to track it. Name the series clearly and omit task_type_id for automatic classification. Planned-time pre-planning uses slots of at least 30 minutes.
         """
         if rule.mode == "quota" and options and options.checklist_titles:
-            raise ValueError("Checklist Items are supported on scheduled series.")
+            raise ValueError("Checklist Items require a scheduled Recurring Task Series")
         body = {**rule.body(), "title": title, **(options.body() if options else {})}
         return series_details(await request("POST", "/recurring-templates", json=body))
 
     @server.tool(annotations=CHANGE)
     async def update_recurring_series(series_id: Id, changes: SeriesChanges) -> dict[str, Any]:
-        """Edit only supplied fields. checklist_titles and habit_checklist_item_ids replace their complete lists.
+        """Edit only supplied fields. Only scheduled series support checklist_titles and habit_checklist_item_ids.
+        Each replaces its complete list. For quotas, use track_as_habit to track sessions.
         track_as_habit toggles the series and its items. Set individual tracked item IDs from get_recurring_series.
         """
         body = changes.body()

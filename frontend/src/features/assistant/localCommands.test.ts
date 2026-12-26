@@ -25,6 +25,13 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+it('keeps the original journal timestamp when Quick Tracking goes offline', async () => {
+  await reconcileLocal(anchor)
+  const reference = '2026-12-25T19:04:20.123Z'
+  stage({ run_id: 'quick', message: 'Track work' }, true, reference)?.wait(new TypeError())
+  expect(pendingLocal()[0].capture).toMatchObject({ captured_at: reference, quick: true })
+})
+
 it('survives a restart, preserves identity across edits and waits for the original server', async () => {
   await reconcileLocal(anchor)
   const first = stage({ run_id: 'saved', message: 'Plan tomorrow' })

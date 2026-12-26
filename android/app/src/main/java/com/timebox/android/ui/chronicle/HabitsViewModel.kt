@@ -157,8 +157,7 @@ class HabitsViewModel(private val repository: TimeboxRepository) : ViewModel() {
 
     /** Tracks one Checklist Item without changing its series or its other items. */
     fun addHabitItem(template: RecurringTemplate, itemId: Int) {
-        val tracked = template.checklistItems.filter { it.trackAsHabit }.map { it.id } + itemId
-        optIn(template.id, RecurringTemplatePatch(habitChecklistItemIds = PatchField.of(tracked.distinct())))
+        optIn(template.id, RecurringTemplatePatch(trackChecklistItemId = PatchField.of(itemId)))
     }
 
     private fun optIn(templateId: Int, patch: RecurringTemplatePatch) {
@@ -173,7 +172,7 @@ class HabitsViewModel(private val repository: TimeboxRepository) : ViewModel() {
 
 /** A routine offers Add habit something while it or any of its Checklist Items is untracked. */
 internal fun RecurringTemplate.hasHabitCandidate(): Boolean =
-    !trackAsHabit || checklistItems.any { !it.trackAsHabit }
+    !trackAsHabit || scheduledChecklistItems.any { !it.trackAsHabit }
 
 internal fun currentWeekStart(week: HabitsWeek): LocalDate =
     week.today.minusDays((week.today.dayOfWeek.value - 1).toLong())

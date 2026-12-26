@@ -14,10 +14,12 @@ from sqlalchemy import (
     Text,
     event,
     func,
+    inspect,
     text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
+from app.core.time import utc_now
 from app.db.base import Base
 
 
@@ -154,6 +156,22 @@ class TimeBlock(Base):
     @property
     def actual_block_ids(self) -> list[int]:
         return [row.id for row in self.completion_actuals]
+
+
+@event.listens_for(TimeBlock, "before_insert")
+@event.listens_for(TimeBlock, "before_update")
+def _sqlite_block_timestamps(_mapper, connection, block: TimeBlock) -> None:
+    # SQLite can reuse a deleted ID within one second of CURRENT_TIMESTAMP.
+    # Keep microseconds for identity, including on the first edit, but leave
+    # explicit timestamps from Activity replay and Completion Undo intact.
+    if connection.dialect.name != "sqlite":
+        return
+    now = utc_now().replace(tzinfo=None)
+    if block.created_at is None:
+        block.created_at = now
+    state = inspect(block)
+    if not state.attrs.updated_at.history.has_changes() and state.session.is_modified(block, include_collections=False):
+        block.updated_at = now
 
 
 class ActualBlockRecordOperation(Base):

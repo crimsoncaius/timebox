@@ -1,6 +1,7 @@
 import type { BattleTask } from '../../lib/api/types'
+import { retireCompletionUndo } from '../../components/useUndoNotice'
 import { getActivityRepository } from '../activity/activityRepository'
-import { expectedFields } from './plannerActions'
+import { completionUndo, expectedFields } from './plannerActions'
 import { plannerSync } from './plannerSync'
 
 export async function localCompletion(task: BattleTask, completed: boolean) {
@@ -18,9 +19,14 @@ export async function localCompletion(task: BattleTask, completed: boolean) {
       running_id: running?.id ?? null,
       keep_id: running?.planned_block_id ?? null,
     } : {},
-    expected: expectedFields(task, ['status', 'completed_at']),
+    expected: { ...expectedFields(task, ['status', 'completed_at']), completion_generation: task.completion_generation },
   }, task.title)
+  if (!completed) {
+    // A notice offered before the first sync still holds the local ID.
+    const local = Object.entries(sync.current()?.ids ?? {}).filter(([, id]) => id === task.id).map(([id]) => Number(id))
+    retireCompletionUndo([task.id, ...local])
+  }
   return async () => {
-    await sync.action({ kind: 'undo', target: task.id, values: { operation, previous: task.status } }, task.title)
+    await sync.action(completionUndo(task, operation), task.title)
   }
 }

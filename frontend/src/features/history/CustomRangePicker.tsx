@@ -1,7 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { addMonthsIso, firstOfMonthIso, monthGridForIso, monthYearLabelForIso, WEEKDAY_LABELS_MON_FIRST } from '../../lib/time'
-import { dayCountLabel, nextRangeDraft, trendDayLabel, trendRangeDayCount, type RangeDraft } from './trends'
+import { dayCountLabel, nextRangeDraft, rangeThroughToday, trendDayLabel, trendRangeDayCount, type RangeDraft } from './trends'
 
 const monthArrow = 'grid size-8 place-items-center rounded-full text-lg text-on-surface hover:bg-surface-container disabled:opacity-30 disabled:hover:bg-transparent dark:text-dark-on-surface dark:hover:bg-dark-surface-container'
 
@@ -36,8 +36,9 @@ export function CustomRangePicker({ start, end, today, onChange }: {
       const left = Math.max(16, Math.min(bounds.left, window.innerWidth - width - 16))
       setAnchor({ left, top: bounds.bottom + 8 })
     }
-    setDraft({ start, end })
-    setMonth(firstOfMonthIso(end))
+    const range = rangeThroughToday(start, end, today)
+    setDraft(range)
+    setMonth(firstOfMonthIso(range.end))
     setHovered(null)
     setOpen(true)
   }

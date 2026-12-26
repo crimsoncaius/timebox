@@ -1,10 +1,12 @@
 package com.timebox.android.ui.battleplan
 
 import androidx.compose.runtime.Immutable
+import com.timebox.android.data.BattlePlanSort
 import com.timebox.android.data.BattleTask
 import com.timebox.android.data.Project
 import com.timebox.android.data.TaskCollection
 import com.timebox.android.data.TaskStatus
+import com.timebox.android.ui.day.ShownTaskType
 
 /**
  * What Battle Plan can be asked to do, grouped the way the screen already splits its body.
@@ -25,7 +27,7 @@ internal data class BattlePlanFilterActions(
     val toggleImportance: (String) -> Unit = {},
     val toggleTaskType: (String) -> Unit = {},
     val clearFilters: () -> Unit = {},
-    val setHideCompleted: (Boolean) -> Unit = {},
+    val setDisplay: (BattlePlanSort, Boolean, Boolean) -> Unit = { _, _, _ -> },
 )
 
 /** Acting on a Task already on the board, including the drag and drop that moves one. */
@@ -58,7 +60,7 @@ internal data class BattlePlanProjectActions(
 @Immutable
 internal data class BattlePlanComposerActions(
     val show: (Boolean) -> Unit = {},
-    val create: (String, String, Int?) -> Unit = { _, _, _ -> },
+    val create: (ShownTaskType?) -> Unit = {},
     val changeDraft: (TaskComposerDraft) -> Unit = {},
     val changeReminderEnabled: (Boolean) -> Unit = {},
     val createTaskType: (String) -> Unit = {},

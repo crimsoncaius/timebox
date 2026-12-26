@@ -4,7 +4,6 @@ import com.timebox.android.ui.components.TimeboxDialog
 import com.timebox.android.ui.components.DialogTone
 import com.timebox.android.ui.components.SheetPrimary
 import com.timebox.android.ui.components.CenteredEmptyState
-import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Checklist
 import com.timebox.android.ui.components.LocalNavigationDockInset
 import java.time.ZoneId
@@ -26,7 +25,6 @@ import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -37,12 +35,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
@@ -53,15 +49,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ListAlt
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Archive
-import androidx.compose.material.icons.outlined.ArrowDropDown
-import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.Cancel
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material.icons.outlined.FilterList
 import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Inbox
@@ -70,8 +64,6 @@ import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material.icons.outlined.CalendarToday
 import androidx.compose.material.icons.outlined.MoreVert
-import androidx.compose.material.icons.outlined.Repeat
-import androidx.compose.material.icons.outlined.Category
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -80,17 +72,13 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -100,7 +88,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
@@ -113,24 +100,18 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.window.PopupProperties
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsPropertyKey
 import androidx.compose.ui.semantics.SemanticsPropertyReceiver
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.platform.testTag
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
@@ -142,11 +123,8 @@ import com.timebox.android.data.Subtask
 import com.timebox.android.data.TaskCollection
 import com.timebox.android.data.TaskStatus
 import com.timebox.android.ui.components.ErrorState
-import com.timebox.android.ui.components.Hairline
 import com.timebox.android.ui.components.LoadingState
 import com.timebox.android.ui.components.PrimaryButton
-import com.timebox.android.ui.components.TimeboxChip
-import com.timebox.android.ui.components.TimeboxSwitch
 import com.timebox.android.ui.readiness.ReadyToPlanFailureNotice
 import com.timebox.android.ui.theme.TimeboxColors
 import com.timebox.android.ui.theme.TimeboxDimens
@@ -156,8 +134,13 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
-private data class CardCompletionActions(val saving: Boolean = false, val move: (BattleTask, TaskStatus) -> Unit = { _, _ -> })
-private val LocalCardCompletion = androidx.compose.runtime.staticCompositionLocalOf { CardCompletionActions() }
+private data class CardActions(
+    val saving: Boolean = false,
+    val move: (BattleTask, TaskStatus) -> Unit = { _, _ -> },
+    val showDetails: Boolean = true,
+    val showProject: Boolean = true,
+)
+private val LocalCard = androidx.compose.runtime.staticCompositionLocalOf { CardActions() }
 
 @Composable
 internal fun BattlePlanScreen(
@@ -172,7 +155,7 @@ internal fun BattlePlanScreen(
     syncNotice: @Composable () -> Unit = {},
 ) {
     androidx.compose.runtime.CompositionLocalProvider(
-        LocalCardCompletion provides CardCompletionActions(state.saving, taskActions.move),
+        LocalCard provides CardActions(state.saving, taskActions.move, state.showDetails, state.selectedScope.kind == BattlePlanScopeKind.All),
     ) {
         var projectOrderOpen by remember { mutableStateOf(false) }
         if (projectOrderOpen) ProjectOrderDialog(state.projects, state.projectOrderSaving, state.error, projectActions.reorder) { projectOrderOpen = false }
@@ -224,7 +207,7 @@ internal fun BattlePlanScreen(
                 onDraftChange = composerActions.changeDraft,
                 onReminderEnabledChange = composerActions.changeReminderEnabled,
                 onDismiss = { composerActions.show(false) },
-                onCreate = { composerActions.create("", "", null) },
+                onCreate = composerActions.create,
                 onCreateTaskType = composerActions.createTaskType,
             )
         }
@@ -271,10 +254,10 @@ private fun MobileKanbanBoard(
     val density = LocalDensity.current
     val haptics = LocalHapticFeedback.current
     val dragScope = rememberCoroutineScope()
-    val initialPage = battlePlanStatuses.indexOf(state.selectedStatus).coerceAtLeast(0)
-    val pagerState = rememberPagerState(initialPage = initialPage, pageCount = { battlePlanStatuses.size })
+    val statuses = state.visibleStatuses
+    val initialPage = statuses.indexOf(state.selectedStatus).coerceAtLeast(0)
+    val pagerState = rememberPagerState(initialPage = initialPage, pageCount = { statuses.size })
     val projectMotion = projectSelectionMotion(state.selectedScope.preferenceKey)
-    var filterSheet by remember { mutableStateOf(false) }
     var dragLayerBounds by remember { mutableStateOf(Rect.Zero) }
     var dragLayerCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
     var activeDrag by remember { mutableStateOf<MobileTaskDragState?>(null) }
@@ -293,7 +276,6 @@ private fun MobileKanbanBoard(
             TaskStatus.Completed to completedListState,
         )
     }
-    val filterSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val edgeWidthPx = with(density) { 52.dp.toPx() }
     val insertionHysteresisPx = with(density) { 8.dp.toPx() }
     val verticalScrollEdgePx = with(density) { 56.dp.toPx() }
@@ -322,12 +304,12 @@ private fun MobileKanbanBoard(
         )
     }
 
-    LaunchedEffect(state.selectedStatus) {
-        val page = battlePlanStatuses.indexOf(state.selectedStatus).coerceAtLeast(0)
+    LaunchedEffect(state.selectedStatus, statuses) {
+        val page = statuses.indexOf(state.selectedStatus).coerceAtLeast(0)
         if (page != pagerState.currentPage) pagerState.animateScrollToPage(page)
     }
     LaunchedEffect(pagerState.currentPage, pagerState.isScrollInProgress) {
-        if (!pagerState.isScrollInProgress) filterActions.selectStatus(battlePlanStatuses[pagerState.currentPage])
+        if (!pagerState.isScrollInProgress) statuses.getOrNull(pagerState.currentPage)?.let(filterActions.selectStatus)
     }
     LaunchedEffect(activeDrag?.edgeDirection, activeDrag?.edgeLockedAtPage, pagerState.settledPage) {
         val lockedDrag = activeDrag
@@ -337,7 +319,7 @@ private fun MobileKanbanBoard(
                 viewportWidth = dragLayerBounds.width,
                 edgeWidth = edgeWidthPx,
                 currentPage = pagerState.settledPage,
-                pageCount = battlePlanStatuses.size,
+                pageCount = statuses.size,
             )
             activeDrag = lockedDrag.copy(edgeDirection = direction, edgeLockedAtPage = null)
             return@LaunchedEffect
@@ -345,7 +327,7 @@ private fun MobileKanbanBoard(
         val direction = activeDrag?.edgeDirection ?: return@LaunchedEffect
         if (direction == 0) return@LaunchedEffect
         val targetPage = pagerState.settledPage + direction
-        if (targetPage !in battlePlanStatuses.indices) return@LaunchedEffect
+        if (targetPage !in statuses.indices) return@LaunchedEffect
         delay(MobileDragEdgeDwellMillis)
         if (activeDrag?.edgeDirection != direction) return@LaunchedEffect
         activeDrag = activeDrag?.copy(edgeDirection = 0, edgeLockedAtPage = pagerState.settledPage)
@@ -354,7 +336,7 @@ private fun MobileKanbanBoard(
     }
     LaunchedEffect(pagerState.targetPage, activeDrag?.task?.id) {
         val drag = activeDrag ?: return@LaunchedEffect
-        activeDrag = resolveTarget(drag, battlePlanStatuses[pagerState.targetPage])
+        activeDrag = resolveTarget(drag, statuses[pagerState.targetPage])
     }
     LaunchedEffect(activeDrag?.task?.id, activeDrag?.targetStatus, activeDrag?.pointerInRoot?.y) {
         while (true) {
@@ -415,21 +397,21 @@ private fun MobileKanbanBoard(
             Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            TaskNavigationMenu(
-                state = state, modifier = Modifier.weight(1f),
-                onSelectScope = filterActions.selectScope, onSelectCollection = filterActions.selectCollection,
-                onOpenRecurring = onOpenRecurring,
-                onReorderProjects = projectActions.reorder,
-                onEditProject = projectActions.edit, onPrepareDeleteProject = projectActions.prepareDelete,
-                onNewProject = projectActions.create,
-            )
-            IconButton(onClick = { filterSheet = true }) {
-                Icon(Icons.Outlined.FilterList, contentDescription = "Filter tasks", tint = colors.on)
+            Box(Modifier.weight(1f)) {
+                BattlePlanViewControl(
+                    state, filterActions, projectActions, taskActions.archiveCompleted, onOpenRecurring,
+                )
+            }
+            IconButton(
+                onClick = { onShowComposer(true) }, enabled = !state.saving,
+                modifier = Modifier.clip(TimeboxShapes.chip).background(mobileTaskCardSurface(colors)),
+            ) {
+                Icon(Icons.Outlined.Add, contentDescription = "New task", tint = colors.on)
             }
         }
 
         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
-            battlePlanStatuses.forEachIndexed { index, status ->
+            statuses.forEachIndexed { index, status ->
                 val selected = pagerState.currentPage == index
                 Column(
                     Modifier.weight(1f).clip(RoundedCornerShape(16.dp)).clickable {
@@ -451,14 +433,14 @@ private fun MobileKanbanBoard(
                     dragLayerCoordinates = it
                     dragLayerBounds = it.boundsInRoot()
                 }
-                .pointerInput(state.saving, state.sort, state.filteredTasks.map { it.id }) {
+                .pointerInput(state.saving, state.sort, statuses, state.filteredTasks.map { it.id }) {
                     if (state.saving || state.sort != BattlePlanSort.Manual) return@pointerInput
                     detectDragGesturesAfterLongPress(
                         onDragStart = { startOffset ->
                             if (settlingDrop != null) return@detectDragGesturesAfterLongPress
                             val coordinates = dragLayerCoordinates ?: return@detectDragGesturesAfterLongPress
                             val pointerInRoot = coordinates.localToRoot(startOffset)
-                            val sourceStatus = battlePlanStatuses[pagerState.currentPage]
+                            val sourceStatus = statuses[pagerState.currentPage]
                             val sourceTasks = state.filteredTasks.filter { it.status == sourceStatus }
                             val task = sourceTasks.firstOrNull { candidate ->
                                 cardBounds[sourceStatus to candidate.id]?.contains(pointerInRoot) == true
@@ -511,13 +493,13 @@ private fun MobileKanbanBoard(
                                 viewportWidth = dragLayerBounds.width,
                                 edgeWidth = edgeWidthPx,
                                 currentPage = pagerState.targetPage,
-                                pageCount = battlePlanStatuses.size,
+                                pageCount = statuses.size,
                             )
                             val moved = drag.copy(
                                 pointerInRoot = pointerInRoot,
                                 edgeDirection = if (drag.edgeLockedAtPage == null) edgeDirection else 0,
                             )
-                            activeDrag = resolveTarget(moved, battlePlanStatuses[pagerState.targetPage])
+                            activeDrag = resolveTarget(moved, statuses[pagerState.targetPage])
                         },
                     )
                 },
@@ -525,10 +507,10 @@ private fun MobileKanbanBoard(
             HorizontalPager(
                 state = pagerState,
                 modifier = Modifier.fillMaxSize().then(projectMotion),
-                beyondViewportPageCount = battlePlanStatuses.size,
+                beyondViewportPageCount = statuses.size,
                 userScrollEnabled = visualDrag == null,
             ) { page ->
-                val status = battlePlanStatuses[page]
+                val status = statuses[page]
                 val tasks = state.filteredTasks.filter { it.status == status }
                 MobileTaskLane(
                     status = status,
@@ -537,7 +519,7 @@ private fun MobileKanbanBoard(
                     onNewTask = { onShowComposer(true) },
                     onViewOpen = { filterActions.selectStatus(TaskStatus.Open) },
                     canCreate = !state.saving,
-                    hasFilters = state.urgencyFilter.isNotEmpty() || state.importanceFilter.isNotEmpty() || state.taskTypeFilter.isNotEmpty(),
+                    hasFilters = state.activeFilterCount > 0,
                     taskCount = { target -> state.filteredTasks.count { it.status == target } },
                     serverNow = state.serverNow,
                     timezone = state.timezone,
@@ -577,13 +559,6 @@ private fun MobileKanbanBoard(
                     },
                 )
             }
-            if (state.filteredTasks.any { it.status == battlePlanStatuses[pagerState.currentPage] }) PrimaryButton(
-                text = "New task",
-                onClick = { onShowComposer(true) },
-                enabled = !state.saving,
-                modifier = Modifier.align(Alignment.BottomEnd).padding(bottom = LocalNavigationDockInset.current).padding(18.dp),
-                leading = { Icon(Icons.Outlined.Add, null, tint = colors.onAccent, modifier = Modifier.size(18.dp)) },
-            )
             visualDrag?.let { drag ->
                 val settling = settlingDrop?.takeIf { it.drag.task.id == drag.task.id }
                 MobileTaskDragPreview(
@@ -598,201 +573,6 @@ private fun MobileKanbanBoard(
             }
         }
     }
-
-    if (filterSheet) {
-        ModalBottomSheet(
-            onDismissRequest = { filterSheet = false },
-            sheetState = filterSheetState,
-            shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
-            containerColor = colors.lowest,
-            scrimColor = colors.scrim,
-        ) {
-            BattlePlanFilterSheetContent(
-                state = state,
-                onToggleUrgency = filterActions.toggleUrgency,
-                onToggleImportance = filterActions.toggleImportance,
-                onToggleTaskType = filterActions.toggleTaskType,
-                onClearFilters = filterActions.clearFilters,
-                onSetHideCompleted = filterActions.setHideCompleted,
-                onArchiveCompleted = {
-                    taskActions.archiveCompleted()
-                    filterSheet = false
-                },
-                onDismiss = { filterSheet = false },
-            )
-        }
-    }
-}
-
-@Composable
-@OptIn(ExperimentalLayoutApi::class)
-private fun BattlePlanFilterSheetContent(
-    state: BattlePlanUiState,
-    onToggleUrgency: (String) -> Unit,
-    onToggleImportance: (String) -> Unit,
-    onToggleTaskType: (String) -> Unit,
-    onClearFilters: () -> Unit,
-    onSetHideCompleted: (Boolean) -> Unit,
-    onArchiveCompleted: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val colors = TimeboxTheme.colors
-    val hasFilters = state.urgencyFilter.isNotEmpty() ||
-        state.importanceFilter.isNotEmpty() || state.taskTypeFilter.isNotEmpty()
-    val resultCount = state.filteredTasks.size
-
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
-            .navigationBarsPadding()
-            .padding(bottom = 24.dp),
-    ) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 20.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = "Filters",
-                style = TimeboxTheme.type.sectionTitle.copy(fontSize = 19.sp, letterSpacing = (-0.02).em),
-                color = colors.on,
-                modifier = Modifier.weight(1f).semantics { heading() },
-            )
-            if (hasFilters) {
-                TextButton(onClick = onClearFilters, contentPadding = PaddingValues(horizontal = 8.dp)) {
-                    Text(
-                        "Clear all",
-                        style = TimeboxTheme.type.bodySmall.copy(fontSize = 12.5.sp, fontWeight = FontWeight.Medium),
-                        color = colors.accent,
-                    )
-                }
-            }
-        }
-
-        FilterPrioritySection(
-            title = "Urgency",
-            selected = state.urgencyFilter,
-            onToggle = onToggleUrgency,
-            modifier = Modifier.padding(top = 14.dp),
-        )
-        FilterPrioritySection(
-            title = "Importance",
-            selected = state.importanceFilter,
-            onToggle = onToggleImportance,
-            modifier = Modifier.padding(top = 16.dp),
-        )
-
-        Column(Modifier.fillMaxWidth().padding(start = 20.dp, top = 16.dp, end = 20.dp)) {
-            FilterSectionLabel("Task type")
-            Spacer(Modifier.height(9.dp))
-            TaskTypeFilterSection(
-                taskTypes = state.taskTypes,
-                tasks = state.tasks.inScope(state.selectedScope),
-                selected = state.taskTypeFilter,
-                onToggle = onToggleTaskType,
-            )
-        }
-
-        Hairline(Modifier.padding(start = 20.dp, top = 18.dp, end = 20.dp))
-
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .padding(top = 14.dp)
-                .toggleable(
-                    value = state.hideCompleted,
-                    role = Role.Switch,
-                    onValueChange = onSetHideCompleted,
-                )
-                .padding(horizontal = 20.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text(
-                    "Hide completed",
-                    style = TimeboxTheme.type.label.copy(fontSize = 14.sp),
-                    color = colors.on,
-                )
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    "Keeps finished work out of the board",
-                    style = TimeboxTheme.type.bodySmall.copy(fontSize = 11.5.sp),
-                    color = colors.onVariant,
-                )
-            }
-            TimeboxSwitch(state.hideCompleted, onSetHideCompleted, label = "Hide completed tasks")
-        }
-
-        if (state.completedForArchive.isNotEmpty()) {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(start = 20.dp, top = 14.dp, end = 20.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable(onClick = onArchiveCompleted)
-                    .padding(vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(
-                    Icons.Outlined.Archive,
-                    contentDescription = null,
-                    tint = colors.onVariant,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    "Archive completed (${state.completedForArchive.size})",
-                    style = TimeboxTheme.type.label.copy(fontSize = 13.sp),
-                    color = colors.onVariant,
-                )
-            }
-        }
-
-        PrimaryButton(
-            text = "Show $resultCount ${if (resultCount == 1) "task" else "tasks"}",
-            onClick = onDismiss,
-            modifier = Modifier.fillMaxWidth().padding(start = 20.dp, top = 20.dp, end = 20.dp),
-            height = 50.dp,
-            shape = RoundedCornerShape(25.dp),
-        )
-    }
-}
-
-@Composable
-private fun FilterPrioritySection(
-    title: String,
-    selected: Set<String>,
-    onToggle: (String) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Column(modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
-        FilterSectionLabel(title)
-        Spacer(Modifier.height(9.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-            listOf("low", "medium", "high").forEach { value ->
-                TimeboxChip(
-                    label = value.replaceFirstChar(Char::uppercase),
-                    selected = value in selected,
-                    onClick = { onToggle(value) },
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(12.dp),
-                    height = 40.dp,
-                    contentPadding = PaddingValues(horizontal = 8.dp),
-                    textStyle = TimeboxTheme.type.label.copy(fontSize = 13.sp),
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun FilterSectionLabel(text: String) {
-    Text(
-        text = text.uppercase(),
-        style = TimeboxTheme.type.laneLabel.copy(letterSpacing = 0.16.em),
-        color = TimeboxTheme.colors.onVariant,
-        modifier = Modifier.semantics { heading() },
-    )
 }
 
 @Composable
@@ -804,92 +584,6 @@ private fun MenuSectionLabel(label: String) {
         modifier = Modifier
             .padding(start = 16.dp, top = 10.dp, end = 16.dp, bottom = 4.dp)
             .semantics { heading() },
-    )
-}
-
-@Composable
-private fun ScopeMenuInsetSection(
-    label: String,
-    testTag: String,
-    content: @Composable () -> Unit,
-) {
-    val colors = TimeboxTheme.colors
-    Column {
-        Text(
-            text = label.uppercase(),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            style = TimeboxTheme.type.laneLabel,
-            color = colors.onVariant,
-            modifier = Modifier
-                .padding(start = 4.dp, bottom = 6.dp)
-                .semantics { heading() },
-        )
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(TimeboxShapes.card)
-                .background(colors.low)
-                .testTag(testTag),
-        ) {
-            content()
-        }
-    }
-}
-
-@Composable
-private fun ScopeMenuInsetDivider() {
-    HorizontalDivider(
-        modifier = Modifier.padding(start = 48.dp),
-        color = TimeboxTheme.colors.hairline,
-    )
-}
-
-@Composable
-private fun ScopeMenuItem(
-    label: String,
-    icon: ImageVector,
-    selected: Boolean = false,
-    destructive: Boolean = false,
-    onClick: () -> Unit,
-) {
-    val colors = TimeboxTheme.colors
-    val contentColor = if (destructive) colors.error else colors.on
-    DropdownMenuItem(
-        text = {
-            Text(
-                text = label,
-                style = TimeboxTheme.type.label,
-                color = contentColor,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-        },
-        leadingIcon = {
-            Box(
-                modifier = Modifier
-                    .size(28.dp)
-                    .clip(TimeboxShapes.chip)
-                    .background(if (selected) colors.lowest else colors.raised),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = contentColor,
-                    modifier = Modifier.size(17.dp),
-                )
-            }
-        },
-        trailingIcon = if (selected) {
-            { Icon(Icons.Outlined.Check, contentDescription = "Selected", tint = colors.on) }
-        } else null,
-        onClick = onClick,
-        contentPadding = PaddingValues(horizontal = 13.dp, vertical = 2.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = TimeboxDimens.touchTarget)
-            .background(if (selected) colors.selected else Color.Transparent),
     )
 }
 
@@ -1074,12 +768,11 @@ private fun MobileKanbanCard(
                 .onGloballyPositioned { onBoundsChanged(task.id, it.boundsInRoot()) }
                 .clip(TimeboxShapes.card)
                 .background(mobileTaskCardSurface(colors))
-                .border(1.dp, colors.hairline, TimeboxShapes.card)
                 .clickable { onOpen(task.navigationId) }
                 .padding(4.dp),
         ) {
             Row(verticalAlignment = Alignment.Top) {
-                val completion = LocalCardCompletion.current
+                val completion = LocalCard.current
                 IconButton(
                     onClick = { completion.move(task, if (task.status == TaskStatus.Completed) TaskStatus.Open else TaskStatus.Completed) },
                     enabled = !completion.saving && task.recurrenceKind != "quota_parent",
@@ -1164,12 +857,18 @@ private fun CompactTaskMetadata(task: BattleTask, serverNow: java.time.Instant, 
     val colors = TimeboxTheme.colors
     val completed = task.status == TaskStatus.Completed
     val today = serverNow.atZone(java.time.ZoneId.of(timezone)).toLocalDate()
-    val hasContext = task.taskType != null || task.project != null || task.deadlineDate != null
+    val card = LocalCard.current
+    if (!card.showDetails) {
+        if (!completed && task.isBlocked) Box(modifier) { CompactTaskSignal("Blocked", true) }
+        return
+    }
+    val project = task.project.takeIf { card.showProject }
+    val hasContext = task.taskType != null || project != null || task.deadlineDate != null
     val hasSignals = (!completed && (task.isBlocked || task.urgency == PriorityLevel.High || task.importance == PriorityLevel.High)) || task.subtasks.isNotEmpty()
     if (!hasContext && !hasSignals) return
     Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (hasContext) FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            task.project?.let { CompactTaskContext(Icons.Outlined.Folder, it.name, "Project") }
+            project?.let { CompactTaskContext(Icons.Outlined.Folder, it.name, "Project") }
             task.taskType?.let { CompactTaskContext(Icons.AutoMirrored.Outlined.Label, it.name, "Task type") }
             task.deadlineDate?.let { date ->
                 val overdue = !completed && date < today
@@ -1230,7 +929,7 @@ private fun MobileTaskActionMenu(
         shadowElevation = 8.dp,
         border = BorderStroke(1.dp, colors.outlineVariant),
     ) {
-        ProjectMenuTransition(task, projects, LocalCardCompletion.current.saving, onMoveProject) { showProjects ->
+        ProjectMenuTransition(task, projects, LocalCard.current.saving, onMoveProject) { showProjects ->
             if (status == TaskStatus.Completed) {
                 MenuSectionLabel("Task")
                 MobileTaskActionMenuItem(
@@ -1244,7 +943,7 @@ private fun MobileTaskActionMenu(
                     MobileTaskActionMenuItem(
                         label = "Move to project",
                         icon = Icons.Outlined.Folder,
-                        enabled = !LocalCardCompletion.current.saving,
+                        enabled = !LocalCard.current.saving,
                         trailingIcon = { Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, tint = colors.onVariant) },
                         onClick = showProjects,
                     )
@@ -1436,19 +1135,44 @@ private fun UtilityTaskList(
                 modifier = Modifier.padding(start = 8.dp),
             )
         }
-        if (state.visibleTasks.isEmpty()) {
+        var search by remember(state.collection) { mutableStateOf("") }
+        OutlinedTextField(
+            value = search, onValueChange = { search = it }, singleLine = true,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            label = { Text("Search") },
+            leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
+            trailingIcon = {
+                if (search.isNotEmpty()) {
+                    IconButton(onClick = { search = "" }) { Icon(Icons.Outlined.Cancel, contentDescription = "Clear search") }
+                }
+            },
+        )
+        val matches = state.visibleTasks.filter { task ->
+            search.isEmpty() || task.title.contains(search, ignoreCase = true) ||
+                task.description.contains(search, ignoreCase = true) ||
+                task.subtasks.any { it.title.contains(search, ignoreCase = true) }
+        }
+        if (matches.isEmpty()) {
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = LocalNavigationDockInset.current)) {
                 val archived = state.collection == TaskCollection.Archived
-                CenteredEmptyState(
-                    icon = if (archived) Icons.Outlined.Archive else Icons.Outlined.Delete,
-                    title = if (archived) "No archived tasks" else "Trash is empty",
-                    description = if (archived) "Completed tasks you archive appear here. You can restore them to the board any time."
-                        else "Tasks you delete stay here for 30 days, so you have time to restore them.",
-                )
+                val filtered = state.activeFilterCount > 0 || state.selectedScope != BattlePlanScope.All || state.hideCompleted
+                if (search.isNotEmpty() || filtered) {
+                    CenteredEmptyState(
+                        icon = Icons.Outlined.Search, title = "No matching Tasks",
+                        description = if (search.isEmpty()) "Try changing your board filters." else "Try a different title or description.",
+                    )
+                } else {
+                    CenteredEmptyState(
+                        icon = if (archived) Icons.Outlined.Archive else Icons.Outlined.Delete,
+                        title = if (archived) "No archived tasks" else "Trash is empty",
+                        description = if (archived) "Completed tasks you archive appear here. You can restore them to the board any time."
+                            else "Tasks you delete stay here for 30 days, so you have time to restore them.",
+                    )
+                }
             }
         } else {
             LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                items(state.visibleTasks, key = { it.id }) { task ->
+                items(matches, key = { it.id }) { task ->
                     Column(Modifier.fillMaxWidth().clip(TimeboxShapes.card).background(TimeboxTheme.colors.low).padding(14.dp)) {
                         Text(task.title, style = TimeboxTheme.type.label)
                         Text(task.project?.name ?: "Admin", style = TimeboxTheme.type.bodySmall, color = TimeboxTheme.colors.onVariant)
@@ -1639,149 +1363,5 @@ fun TaskDetailScreen(
             tone = DialogTone.Neutral,
             primary = SheetPrimary.Action("Move to Trash", onConfirmSubtaskTrash),
         )
-    }
-}
-
-@Composable
-internal fun TaskNavigationMenu(
-    state: BattlePlanUiState,
-    modifier: Modifier = Modifier,
-    recurring: Boolean = false,
-    onSelectScope: (BattlePlanScope) -> Unit = {},
-    onSelectCollection: (TaskCollection) -> Unit = {},
-    onOpenRecurring: () -> Unit = {},
-    onReorderProjects: (List<Int>) -> Unit = {},
-    onEditProject: (Project) -> Unit = {},
-    onPrepareDeleteProject: (Project) -> Unit = {},
-    onNewProject: () -> Unit = {},
-) {
-    val colors = TimeboxTheme.colors
-    val density = LocalDensity.current
-    var scopeMenu by remember { mutableStateOf(false) }
-    val keyboard = LocalSoftwareKeyboardController.current
-    val focusManager = LocalFocusManager.current
-    fun closeScopeMenu(action: () -> Unit = {}) {
-        keyboard?.hide()
-        focusManager.clearFocus()
-        scopeMenu = false
-        action()
-    }
-    // Recurring sits outside task scopes, so no scope or Project reads as selected.
-    val outsideScopes = recurring
-    Box(modifier) {
-        TextButton(onClick = { scopeMenu = true }) {
-            Icon(
-                imageVector = when {
-                    recurring -> Icons.Outlined.Repeat
-                    state.selectedScope.kind == BattlePlanScopeKind.Project -> Icons.Outlined.Folder
-                    else -> Icons.AutoMirrored.Outlined.ListAlt
-                },
-                contentDescription = null,
-                tint = if (!outsideScopes && state.selectedScope.kind == BattlePlanScopeKind.Project) colors.accent else colors.on,
-                modifier = Modifier.size(18.dp),
-            )
-            Spacer(Modifier.width(7.dp))
-            Text(
-                when {
-                    recurring -> "Recurring"
-                    else -> state.selectedScope.label
-                },
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.width(2.dp))
-            Icon(Icons.Outlined.ArrowDropDown, contentDescription = null)
-        }
-        if (scopeMenu) {
-            var availableMenuHeight by remember { mutableStateOf<Int?>(null) }
-            val keyboardInset = androidx.compose.foundation.layout.WindowInsets.ime.getBottom(density)
-            // Recalculate the visible window when the IME changes, even
-            // if the anchor and popup content have not changed size yet.
-            val menuPosition = remember(density, keyboardInset) {
-                DownwardProjectPositionProvider(with(density) { 8.dp.roundToPx() },
-                    startAligned = true) {
-                    availableMenuHeight = it
-                }
-            }
-            androidx.compose.ui.window.Popup(
-                popupPositionProvider = menuPosition,
-                onDismissRequest = { closeScopeMenu() },
-                properties = PopupProperties(
-                    focusable = true,
-                ),
-            ) {
-                Surface(
-                    modifier = Modifier
-                        .width(304.dp)
-                        .testTag("battle-plan-scope-menu"),
-                    shape = TimeboxShapes.group,
-                    color = colors.raised,
-                    tonalElevation = 0.dp,
-                    shadowElevation = 8.dp,
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .heightIn(max = availableMenuHeight?.let { with(density) { it.toDp() } }
-                                ?: androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp.dp)
-                            .verticalScroll(rememberScrollState())
-                            .padding(horizontal = 11.dp, vertical = 19.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        val taskScopes = state.scopes.filter { it.kind != BattlePlanScopeKind.Project }
-                        ScopeMenuInsetSection("Tasks", "battle-plan-scope-menu-tasks") {
-                            taskScopes.forEachIndexed { index, scope ->
-                                ScopeMenuItem(
-                                    label = scope.label,
-                                    icon = when (scope.kind) {
-                                        BattlePlanScopeKind.All -> Icons.AutoMirrored.Outlined.ListAlt
-                                        BattlePlanScopeKind.Admin -> Icons.Outlined.Inbox
-                                        BattlePlanScopeKind.Project -> Icons.Outlined.Folder
-                                    },
-                                    selected = !outsideScopes && scope.preferenceKey == state.selectedScope.preferenceKey,
-                                    onClick = { closeScopeMenu { onSelectScope(scope) } },
-                                )
-                                if (index != taskScopes.lastIndex) ScopeMenuInsetDivider()
-                            }
-                            ScopeMenuInsetDivider()
-                            ScopeMenuItem("Recurring", Icons.Outlined.Repeat, selected = recurring) {
-                                closeScopeMenu { onOpenRecurring() }
-                            }
-                        }
-
-                        ScopeMenuInsetSection(
-                            if (state.projectOrderSaving) "Projects · Saving…" else "Projects",
-                            "battle-plan-scope-menu-projects",
-                        ) {
-                            ProjectNavigationList(
-                                maxHeight = 344.dp,
-                                projects = state.projects,
-                                selectedId = if (outsideScopes) null else state.selectedScope.projectId,
-                                saving = state.projectOrderSaving,
-                                onSelect = { project -> closeScopeMenu { onSelectScope(BattlePlanScope.project(project)) } },
-                                onReorder = onReorderProjects,
-                                onEdit = { project -> closeScopeMenu { onEditProject(project) } },
-                                onDelete = { project -> closeScopeMenu { onPrepareDeleteProject(project) } },
-                            )
-                            state.error?.let { Text(it, color = colors.error) }
-                            ScopeMenuItem(
-                                label = "New project",
-                                icon = Icons.Outlined.Add,
-                                onClick = { closeScopeMenu { onNewProject() } },
-                            )
-                        }
-
-                        ScopeMenuInsetSection("Library", "battle-plan-scope-menu-library") {
-                            ScopeMenuItem("Archive", Icons.Outlined.Archive) {
-                                closeScopeMenu { onSelectCollection(TaskCollection.Archived) }
-                            }
-                            ScopeMenuInsetDivider()
-                            ScopeMenuItem("Trash", Icons.Outlined.Delete, destructive = true) {
-                                closeScopeMenu { onSelectCollection(TaskCollection.Trash) }
-                            }
-                        }
-                    }
-                }
-            }
-        }
     }
 }

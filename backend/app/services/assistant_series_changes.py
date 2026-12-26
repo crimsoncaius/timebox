@@ -69,6 +69,7 @@ Read matching series with read_tasks mode=series before patching or resuming. Om
 Supply DateIntent for start_date and end_date. Recurrence weekdays use Monday=0 through Sunday=6.
 Preview a backdated rule first and explain the past cycles and tasks. Confirming the creation card approves the stated backfill.
 Preserve omitted series fields. Checklist titles and habit_checklist_item_ids replace their entire lists.
+Only scheduled series support Checklist Items. If a request combines a quota with Checklist Items, ask which to keep.
 Keep slot keys from the series read for slots the user is retaining or moving. Submit the complete edited schedule.
 track_as_habit changes the series and all its Checklist Items on toggle. Use habit_checklist_item_ids to select which
 existing Checklist Items are tracked independently.
@@ -191,7 +192,7 @@ def _patch_preview(db, row, fields, today, wire, digest):
     validate_preplanning_schedule(row.mode, updated["frequency"], updated["weekdays"], schedule)
     if schedule:
         active_keys = {s.slot_key for s in row.preplanning_slots if s.removed_at is None}
-        for slot in schedule.slots:
+        for slot in templates.resolve_slot_keys(row, schedule):
             if slot.key is not None and slot.key not in active_keys:
                 raise ValueError("Pre-planning slot not found on this Recurring Task Series")
             if slot.key is None and sum(
@@ -202,8 +203,10 @@ def _patch_preview(db, row, fields, today, wire, digest):
     if row.mode.value == "quota" and updated["keep_unfinished_overdue"]:
         raise ValueError("Quota shortfalls cannot carry into the next period")
     rule = RecurrencePreviewRequest(mode=row.mode, **{name: updated[name] for name in CADENCE_FIELDS})
-    cadence_changed = any(before[name] != updated[name] for name in CADENCE_FIELDS)
-    generation_start = max(rule.start_date, today) if cadence_changed else row.generation_start_date
+    cadence_changes = {name for name in CADENCE_FIELDS if before[name] != updated[name]}
+    generation_start = row.generation_start_date
+    if cadence_changes - {"cycle_limit", "end_date"}:
+        generation_start = max(rule.start_date, today)
     scheduling_changed = any(before[name] != updated[name] for name in (
         *CADENCE_FIELDS, "preplanning_mode", "preplanning_schedule", "keep_unfinished_overdue"))
     if scheduling_changed and row.status == RecurrenceStatus.active:
@@ -216,12 +219,12 @@ def _patch_preview(db, row, fields, today, wire, digest):
     changed = set(requested) | {name for name in before if before[name] != updated[name]}
     old_values = {name: before[name] for name in sorted(changed)}
     new_values = {name: updated[name] for name in sorted(changed)}
-    if cadence_changed:
+    if cadence_changes:
         old_values["generation_start_date"] = wire(row.generation_start_date)
         new_values["generation_start_date"] = wire(generation_start)
     effect, links, rebuild_guards, affected_ids = {}, [], [], []
     cleanup_guard = None
-    if cadence_changed:
+    if cadence_changes:
         effect, cleanup_guard, affected_ids = _cleanup_preview(db, row, today, wire, digest)
     if "checklist_titles" in requested:
         _, _, removed = _checklist_assignment(row, requested["checklist_titles"])
@@ -479,16 +482,12 @@ def prepare(db, command, now, *, apply=False):
     write = {"commit": False, "now": now}
     if action == "create_series":
         body = RecurringTemplateCreate.model_validate(fields | {"confirm_backfill": True})
-        if body.mode.value == "quota" and body.checklist_titles:
-            raise ValueError("Checklist Items require a scheduled Recurring Task Series")
         if not apply:
             backfill = preview(body, today)
         label, title = "Create series", f"Create Recurring Task Series · {body.title}"
         mutate = partial(templates.create_template, db, body, settings, **write)
     elif action == "patch_series":
         body = RecurringTemplatePatch.model_validate(fields)
-        if row.mode.value == "quota" and body.checklist_titles:
-            raise ValueError("Checklist Items require a scheduled Recurring Task Series")
         label, title = "Update series", f"Update Recurring Task Series · {row.title}"
         mutate = partial(templates.patch_template, db, row.id, body, settings, synchronize_series=True, **write)
     else:

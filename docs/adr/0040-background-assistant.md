@@ -80,7 +80,7 @@ schema installed. Re-enabling restores access to the account’s current state.
 
 ## Operations
 
-Run Alembic through `060_notification_options` with the migration role before
+Run Alembic through `061_assistant_series` with the migration role before
 deploying the API. Both legacy and account API lifespans start a recovery scan every
 ten seconds. New submissions also wake a local consumer. No extra broker, worker
 service or credentials are needed. Review hosts without a lifespan only wake on

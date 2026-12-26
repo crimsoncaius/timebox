@@ -10,7 +10,7 @@ from uuid import uuid4
 from fastapi import HTTPException
 from pydantic import Field
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, load_only
 
 from app.core.config import get_settings
 from app.core.time import utc_now
@@ -161,13 +161,28 @@ def result(row, status, message=None, committed_at=None):
     return dict(schema_version=1, proposal_id=row.id, status=status, message=message, committed_at=committed_at)
 
 
+def _cancelled(row):
+    return result(row, "cancelled", "This proposal was cancelled when the conversation closed.")
+
+
+def close_pending(db, conversation_id):
+    # Keep the same terminal result after closed_at is cleared on resume.
+    reviews = (select(AssistantChange).join(AssistantAttempt)
+               .where(AssistantAttempt.conversation_id == conversation_id)
+               .options(load_only(AssistantChange.id, AssistantChange.receipt)))
+    for row in db.scalars(reviews):
+        # A nullable JSON column can hold either SQL NULL or JSON null.
+        if row.receipt is None:
+            row.receipt = _cancelled(row)
+
+
 def status(db, row, now):
     if row.receipt:
         return row.receipt
     attempt = source(db, row.run_id)
     conversation = db.get(AssistantConversation, attempt.conversation_id)
     if conversation.closed_at is not None:
-        return result(row, "cancelled", "The conversation is closed.")
+        return _cancelled(row)
     if attempt.status == "running":
         return result(row, "draft", "Wait for the response to finish.")
     if attempt.status != "completed":

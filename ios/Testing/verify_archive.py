@@ -29,8 +29,21 @@ def require(condition, detail):
 def inspect_archive(archive):
     app = archive / "Products/Applications/Timebox.app"
     control = app / "PlugIns/TimeboxControls.appex"
+    activity = app / "Extensions/ActivityReport.appex"
     info = plistlib.loads((app / "Info.plist").read_bytes())
     extension = plistlib.loads((control / "Info.plist").read_bytes())
+    report = plistlib.loads((activity / "Info.plist").read_bytes())
+    require(report["CFBundleIdentifier"] == "com.timebox.ios.activity", "App Activity identifier")
+    require(report["TimeboxActivityGroup"] == info["TimeboxActivityGroup"] == "group.com.timebox.ios.activity",
+            "matching Beta App Activity group")
+    for name in ("Timebox", "ActivityReport"):
+        entitlements = plistlib.loads((ROOT / f"ios/Config/{name}.entitlements").read_bytes())
+        require(entitlements["com.apple.security.application-groups"] == ["$(TIMEBOX_ACTIVITY_GROUP)"],
+                f"App Activity group entitlement for {name}")
+    require(report["CFBundleVersion"] == info["CFBundleVersion"], "App Activity build number")
+    require(report["EXAppExtensionAttributes"]["EXExtensionPointIdentifier"]
+            == "com.apple.deviceactivityui.report-extension", "App Activity report")
+    subprocess.run(["xcrun", "lipo", "-verify_arch", "arm64", str(activity / report["CFBundleExecutable"])], check=True)
     for bundle, metadata, identifier in ((app, info, "com.timebox.ios"), (control, extension, "com.timebox.ios.controls")):
         require(metadata["CFBundleIdentifier"] == identifier, identifier)
         require(metadata["MinimumOSVersion"] == "18.0" and metadata["UIDeviceFamily"] == [1], "iPhone deployment")
@@ -66,7 +79,7 @@ def inspect_archive(archive):
     require(any(item["NSPrivacyAccessedAPIType"] == "NSPrivacyAccessedAPICategoryUserDefaults" and
                 "CA92.1" in item["NSPrivacyAccessedAPITypeReasons"] for item in privacy["NSPrivacyAccessedAPITypes"]),
             "app-local preferences declaration")
-    print("Unsigned Beta and Quick Tracking control passed the local packaging checks.")
+    print("Unsigned Beta, App Activity and Quick Tracking control passed the local packaging checks.")
 
 
 if __name__ == "__main__":

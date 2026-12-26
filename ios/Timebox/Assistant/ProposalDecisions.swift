@@ -8,6 +8,7 @@ import TimeboxCore
 final class ProposalDecisions {
     let planner: PlannerStore
     let tracking: TrackingStore
+    @ObservationIgnored weak var workouts: WorkoutStore?
     private(set) var busy = false
     private(set) var pointer: JSON = .null
     private(set) var results: [String: JSON] = [:]
@@ -170,8 +171,27 @@ final class ProposalDecisions {
 
     private func submitSaved(_ id: String) async throws {
         guard let path = pointer["path"].string else { throw AssistantFailure.invalid }
-        let response = try await planner.request(.post, "assistant/" + path, body: pointer["body"], allowPendingDecision: true)
+        let response: JSON
+        do {
+            response = try await planner.request(.post, "assistant/" + path, body: pointer["body"], allowPendingDecision: true)
+        } catch let failure as HTTPFailure {
+            guard let refusal = refusal(in: failure, id: id) else { throw failure }
+            try await finish(refusal, id: id)
+            return
+        }
         try await finish(response, id: id)
+    }
+
+    /// The server answers a refused Task submission with its saved result. Accept
+    /// it only for this exact submission. Any other failure is still uncertain.
+    private func refusal(in failure: HTTPFailure, id: String) -> JSON? {
+        guard let body = failure.body, body.count <= 256 * 1024,
+              let response = try? JSONDecoder().decode(JSON.self, from: body),
+              let submission = pointer["submission_id"].string, let operation = pointer["operation_id"].string,
+              response["proposal_id"].string == id, response["operation_id"].string == operation,
+              response["submission"]["submission_id"].string == submission,
+              response["submission"]["operation_id"].string == operation, terminal(response) else { return nil }
+        return response
     }
 
     private func finish(_ response: JSON, id: String) async throws {
@@ -195,11 +215,28 @@ final class ProposalDecisions {
                 throw PlannerFailure.waiting
             }
         }
+        if pointer["kind"] == "workout" &&
+            (response["status"] == "applied" || response["status"] == "undone" || !response["receipt"].isNull) {
+            await workouts?.refresh()
+        }
         if let original = pointer["original"].string {
-            results[id] = try await taskStatus(id: id, operation: original)
+            do { results[id] = try await taskStatus(id: id, operation: original) }
+            catch {
+                // A refusal is already final. Losing this read must not pause the planner again.
+                guard response["receipt"].isNull else { throw error }
+                if response["submission"]["reason"] == "undo_conflict" {
+                    results[id]?["undo_result"]["status"] = "conflict"
+                }
+            }
         } else { results[id] = response }
+        let refused = response["receipt"].isNull && ["rejected", "rolled_back"].contains(response["submission"]["state"].string ?? "")
+        let undoing = !pointer["original"].isNull
         try save(.null)
-        issue = nil
+        // The card explains a refused Undo or a stale review. Otherwise nothing else would.
+        if refused, undoing ? results[id]?["undo_result"]["status"] != "conflict" : response["status"] == "pending" {
+            issue = undoing ? "Timebox couldn’t undo these changes. Nothing was changed."
+                : "Timebox couldn’t save these changes. Nothing was changed."
+        } else { issue = nil }
     }
 
     func perform(_ action: String, _ review: AssistantReview, historical: Bool) async {
@@ -244,6 +281,10 @@ final class ProposalDecisions {
             var path = base + "/" + action
             var body: JSON = [:]
             var record: JSON = ["family": .string(review.family.rawValue), "proposal_id": .string(id)]
+            if review.proposal["kind"] == "workout" {
+                guard workouts?.pending.isEmpty != false else { throw PlannerFailure.waiting }
+                record["kind"] = "workout"
+            }
             if review.family == .task, let op = review.operation {
                 if action == "confirm" {
                     let checked = try await call(base)

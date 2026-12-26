@@ -1,3 +1,4 @@
+import FamilyControls
 import SwiftUI
 import TimeboxCore
 
@@ -11,6 +12,9 @@ struct PlannerDayView: View {
     @Binding var date: Date
     @AppStorage("day.showWeek") private var showWeek = true
     @AppStorage("day.showTracking") private var showTracking = true
+    @ObservedObject private var authorization = AuthorizationCenter.shared
+    @AppStorage("day.showAppActivity") private var showAppActivity = false
+    @State private var previewApps: Bool
     @AppStorage("day.showGaps") private var showGaps = true
     @AppStorage("day.listMode") private var listMode = false
     @State private var panel: Panel?
@@ -19,10 +23,11 @@ struct PlannerDayView: View {
     @State private var afterDismiss: (() -> Void)?
 
     private enum Panel: Identifiable {
-        case calendar, display, tasks, editor(DayItem?, DateInterval)
+        case calendar, display, tasks, editor(DayItem?, DateInterval), appHour(DateInterval)
         var detents: Set<PresentationDetent> {
             switch self {
-            case .display: [.height(456), .large]
+            case .display: [.height(520), .large]
+            case .appHour: [.medium, .large]
             case .calendar, .tasks, .editor: [.large]
             }
         }
@@ -30,6 +35,7 @@ struct PlannerDayView: View {
             switch self {
             case .calendar: "calendar"
             case .display: "display"
+            case .appHour: "appHour"
             case .tasks: "tasks"
             case .editor(let item, _): item?.id ?? "new"
             }
@@ -40,9 +46,10 @@ struct PlannerDayView: View {
         self.init(model: DayModel(planner: planner, tracking: tracking), date: date)
     }
 
-    init(model: DayModel, date: Binding<Date>) {
+    init(model: DayModel, date: Binding<Date>, previewApps: Bool = false) {
         _model = State(initialValue: model)
         _date = date
+        _previewApps = State(initialValue: previewApps)
     }
 
     private var axis: DayAxis { model.axis }
@@ -84,7 +91,7 @@ struct PlannerDayView: View {
                 }
                 .font(.timeboxBody(14)).padding(.horizontal).padding(.vertical, 6)
             }
-            if model.completion != nil {
+            if let completion = model.completion, model.planner.canUndo(completion) {
                 HStack {
                     Text("Task completed")
                     Spacer()
@@ -100,13 +107,17 @@ struct PlannerDayView: View {
             TimelineView(.periodic(from: .now, by: 30)) { _ in
                 let now = axis.clock.now
                 DaySchedule(model: model, date: $date, now: now, items: model.items(date, now: now),
-                            scale: $model.scale, showGaps: showGaps, listMode: listMode, todayRequest: todayRequest,
+                            scale: $model.scale, showGaps: showGaps,
+                            showApps: (showAppActivity || previewApps) && authorization.authorizationStatus.allowsAppActivity,
+                            showAppHour: { panel = .appHour($0) },
+                            listMode: listMode, todayRequest: todayRequest,
                             open: open, add: add, chooseTask: { panel = .tasks }, setTime: setTime)
             }
             if assistant.range != nil { DayRangeControls(model: assistant) }
             else if assistant.result != nil { DayResultControls(model: assistant) }
         }
         .background(Color.paper.ignoresSafeArea())
+        .onChange(of: dayKey) { previewApps = false }
         .task(id: dayKey + axis.zone.identifier + String(model.planner.revision)) {
             if model.reconcileZone() {
                 if assistant.range != nil { assistant.dismissQuestion() }
@@ -135,6 +146,17 @@ struct PlannerDayView: View {
                         .navigationTitle("Choose date").navigationBarTitleDisplayMode(.inline)
                         .toolbar { Button("Done") { panel = nil } }
                 case .display: display
+                case .appHour(let hour):
+                    VStack(spacing: 16) {
+                        Text("\(model.planner.insightDates.label(hour.start, "EEE d MMM")) · \(axis.range(hour))")
+                            .font(.timeboxBody(14, weight: .medium))
+                        if authorization.authorizationStatus.allowsAppActivity {
+                            ScreenTimeReport(surface: .evidence, interval: hour)
+                        }
+                    }
+                    .padding(20)
+                    .navigationTitle("App Activity").navigationBarTitleDisplayMode(.inline)
+                    .toolbar { Button("Done") { panel = nil } }
                 case .tasks:
                     DayTaskList(model: model, date: date, allowClear: false) { task in
                         model.armed = task
@@ -287,8 +309,7 @@ struct PlannerDayView: View {
 
     private var revealTracking: some View {
         let store = model.tracking
-        let attention = store.needsReview || store.issue != nil || store.hasPendingChanges
-            || !store.snapshot["check_in"]["question"].isNull
+        let attention = store.needsAttention
         let active = store.current != nil
         return Button { showTracking = true } label: {
             Image(systemName: attention ? "exclamationmark.circle" : active ? "record.circle.fill" : "timer")
@@ -367,6 +388,9 @@ struct PlannerDayView: View {
                 displayToggle("Week strip", icon: "calendar", value: $showWeek)
                 displayToggle("Activity Tracking", icon: "play", value: $showTracking)
                 displayToggle("Untracked time", icon: "clock", value: $showGaps)
+                AppActivityDayToggle(preview: $previewApps)
+                    .frame(minHeight: 64)
+                    .overlay(alignment: .bottom) { Color.hairline.frame(height: 1) }
                 Button { model.scale = 1 } label: {
                     HStack(spacing: 14) {
                         Image(systemName: "arrow.counterclockwise").frame(width: 22)

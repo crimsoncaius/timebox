@@ -39,10 +39,19 @@ private class RecoveryApi(val store: PointerStorage) : AssistantTransport {
     override suspend fun confirmTask(record: TaskSubmission): TaskOperationResult? {
         check(store.value!!.contains(record.submissionId))
         confirms += record
+        if (record.kind == "undo") {
+            status = "rejected"
+            val refused = result(record).raw!!
+            return TaskOperationResult.parse(JsonObject(refused + ("submission" to
+                JsonObject(refused.getValue("submission").jsonObject + ("reason" to JsonPrimitive("undo_conflict"))))))
+        }
         if (loseReply) throw java.io.IOException("Lost reply")
         status = "applied"
         return result(record)
     }
+    override suspend fun taskStatus(operation: String) = TaskOperationResult.parse(JsonObject(
+        result(confirms.single { it.operationId == operation }).raw!! + ("undo_result" to buildJsonObject {
+            put("operation_id", UUID.randomUUID().toString()); put("status", "available") })))
     override suspend fun taskStatuses(records: List<TaskSubmission>): List<TaskOperationResult> { checks++; return records.map(::result) }
     override suspend fun create() = "unused"
     override suspend fun delete(conversation: String) {}
@@ -64,6 +73,21 @@ class AssistantTaskRecoveryTest {
         assertEquals(2, api.confirms.size)
         assertEquals(api.confirms.first().operationId, api.confirms.last().operationId)
         assertNotEquals(api.confirms.first().submissionId, api.confirms.last().submissionId)
+    }
+    @Test fun `refused Undo keeps the saved confirmation and explains the conflict`() = runTest {
+        val storage = PointerStorage(); val journal = AssistantTaskJournal(storage)
+        val api = RecoveryApi(storage).also { it.loseReply = false }
+        val engine = AssistantTaskRecovery(this, journal, { api }, {}, {}, { _, _ -> })
+        engine.confirm(api.review, "test"); advanceUntilIdle()
+        val original = engine.state.value.items.single()
+        engine.undo(original); advanceUntilIdle()
+        val records = journal.records("test")
+        assertTrue(records.all { it.resolved })
+        assertFalse(journal.blocked("test", original.record.affectedTaskIds))
+        val saved = TaskOperationResult.parse(Json.parseToJsonElement(
+            records.single { it.kind == "confirm" }.result!!).jsonObject)
+        assertEquals("applied", saved.status)
+        assertEquals("conflict", saved.undo!!.getValue("status").jsonPrimitive.content)
     }
     @Test fun `known offline confirmation never writes pointer or contacts server`() = runTest {
         val storage = PointerStorage(); val api = RecoveryApi(storage); val journal = AssistantTaskJournal(storage)

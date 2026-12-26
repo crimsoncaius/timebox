@@ -23,10 +23,10 @@ private struct TrackingPresentation: ViewModifier {
                     catch { return }
                 }
             }
-            .sheet(item: Binding(get: { store.focused ? nil : store.panel }, set: { store.panel = $0 })) {
+            .sheet(item: Binding(get: { store.presentsFocus ? nil : store.panel }, set: { store.panel = $0 })) {
                 TrackingSheet(panel: $0, store: store, planner: planner)
             }
-            .fullScreenCover(isPresented: Binding(get: { store.focused }, set: {
+            .fullScreenCover(isPresented: Binding(get: { store.presentsFocus }, set: {
                 if !$0 { store.configureFocus(active: false) }
             })) {
                 TrackingFocus(store: store, planner: planner)
@@ -44,8 +44,8 @@ struct TrackingSheet: View {
             switch panel {
             case .editor, .transition, .plan:
                 TrackingEditor(store: store, planner: planner, panel: panel)
-            case .notes(let activity):
-                TrackingNotesSheet(store: store, planner: planner, activity: activity)
+            case .notes(let editor):
+                TrackingNotesSheet(store: store, planner: planner, editor: editor)
             case .taskDescription(let activity):
                 TrackingTaskLink(planner: planner, store: store, activity: activity, editingDescription: true)
             case .record(let plan):
@@ -112,6 +112,8 @@ enum TrackingLabel {
 
 struct TrackingBar: View {
     let store: TrackingStore
+    @Environment(\.workoutStore) private var workouts
+    @Environment(\.openWorkout) private var openWorkout
 
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -213,7 +215,7 @@ struct TrackingBar: View {
                 Spacer(minLength: 0)
                 HStack(spacing: 4) {
                     roundAction("Notes", id: "tracking.notes", icon: "text.alignleft") {
-                        store.panel = .notes(current)
+                        store.showNotes(current)
                     }
                     roundAction("Focus", id: "tracking.focus", icon: "viewfinder") {
                         store.configureFocus(active: true)
@@ -239,6 +241,9 @@ struct TrackingBar: View {
 
     private var options: some View {
         Menu {
+            if let id = store.current?.id, let workout = workouts?.snapshot.linked(id) {
+                Button("Open workout", systemImage: "dumbbell") { openWorkout(workout.id) }
+            }
             Button("Plan Now", systemImage: "calendar.badge.plus") { store.showPlanNow() }
                 .disabled(store.snapshot["plan_now_revision"].isNull || store.hasPendingChanges)
             Button("Log time", systemImage: "clock.badge.plus") {
@@ -383,16 +388,21 @@ struct TrackingStatus: View {
                 Label(store.hasPendingChanges ? "Saved on iPhone" : "Syncing activity",
                       systemImage: "arrow.triangle.2.circlepath").foregroundStyle(Color.muted)
             }
-            if let id = store.taskUndo {
+            if store.availableTaskUndo != nil || store.taskProblem != nil {
+                let completion = store.availableTaskUndo
                 HStack {
-                    Text("Task completed")
+                    if let problem = store.taskProblem { Text(problem).foregroundStyle(Color.nowLine) }
+                    else { Text("Task completed") }
                     Spacer()
-                    Button("Undo") {
-                        do { try store.planner?.undo(id); store.taskUndo = nil }
-                        catch { store.feedback = TrackingStore.message(error) }
+                    if let completion {
+                        let action = store.taskProblem == nil ? "Undo" : "Retry"
+                        Button(store.changingTask ? "Undoing…" : action) { Task { await store.undoTaskCompletion(completion) } }
+                            .accessibilityIdentifier("tracking.undoCompletion")
                     }
-                    Button("Dismiss", systemImage: "xmark") { store.taskUndo = nil }.labelStyle(.iconOnly)
+                    Button("Dismiss", systemImage: "xmark") { store.dismissTaskFeedback(store.taskUndo) }
+                        .labelStyle(.iconOnly)
                 }
+                .disabled(store.changingTask)
             }
             if let message = store.feedback {
                 HStack {

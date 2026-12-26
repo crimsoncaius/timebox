@@ -17,6 +17,7 @@ class ActivityState(Base):
     cursor: Mapped[int] = mapped_column(Integer, default=0)
     reporting_timezone: Mapped[str | None] = mapped_column(String(100), nullable=True)
     type_preferences: Mapped[dict | None] = mapped_column(JSON)
+    workouts: Mapped[dict | None] = mapped_column(JSON, deferred=True)
     check_in: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     reconciliation: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     cutover: Mapped[dict | None] = mapped_column(JSON, nullable=True)

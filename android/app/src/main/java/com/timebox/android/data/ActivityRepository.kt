@@ -24,6 +24,13 @@ import kotlinx.serialization.json.contentOrNull
 @Serializable data class CheckInPreferences(val enabled: Boolean = true, val thresholdMinutes: Int = 60)
 data class CheckInSubmission(val saved: Boolean, val operationId: String? = null, val deviceId: String? = null, val acknowledged: Boolean = false)
 
+internal class CurrentNoteChanged : IllegalStateException("The Current Activity changed. Reopen its notes to edit.")
+
+internal fun ActualBlockDto.matchesNotesTarget(original: ActualBlockDto): Boolean =
+    id == original.id && original.endAt == null && endAt == null && startAt == original.startAt && taskId == original.taskId &&
+        (taskId != null || (updatedAt == original.updatedAt && taskTypeId == original.taskTypeId &&
+            name == original.name && note == original.note && plannedBlockId == original.plannedBlockId))
+
 interface ActivityTransport {
     suspend fun planNow(body: PlanNowRequestDto): ActivitySnapshotDto = error("Update the server to plan from now.")
     suspend fun undoPlanNow(id: String): ActivitySnapshotDto = error("Update the server to undo this plan.")
@@ -65,14 +72,67 @@ class AndroidActivityStorage(context: Context) : ActivityStorage {
     val calibration: ActivityCalibrationDto? = null,
 )
 @Serializable private data class SwitchRestore(val start: String, val records: List<ActualBlockDto>, val provenance: Map<String, String>, val end: String? = null)
+
+// A bounded Quick Tracking Undo still names the synced running block. Never
+// detach a Stop from a live transition, running edit or open-ended Undo.
+private fun ActivityJournal.independentStop(latest: ActivitySnapshotDto?): ActivityCommandDto? {
+    val index = outbox.indexOfFirst { it.kind == ActivityKind.Stop }
+    if (index <= 0) return null
+    val stop = outbox[index]
+    val at = stop.effective.at?.let(::parseActivityInstant) ?: return null
+    if (stop.deviceId != device || stop.effective.mode != "instant") return null
+    val before = outbox.subList(0, index)
+    val undo = before.lastOrNull { it.kind == ActivityKind.UndoSwitch }
+    if (stop.predecessorId != undo?.operationId || (undo != null && stop.targetId != null)) return null
+    val target = (undo ?: stop).targetId ?: return null
+    if (target <= 0 || (latest != null && latest.current?.id != target)) return null
+    // A linked Task title or Task Type usage count can change independently.
+    val observed = snapshot?.current
+    if (observed != null && latest?.current?.copy(task = observed.task, taskType = observed.taskType) != observed) return null
+    for (command in before) {
+        if (command.deviceId != stop.deviceId || command.sequence >= stop.sequence) return null
+        // Automatic check-ins can land between two offline user actions.
+        if (command.kind == ActivityKind.CheckIn && command !== before.first()) continue
+        val end = when (command.kind) {
+            ActivityKind.UndoSwitch -> {
+                if (command.targetId != target || command.baseCursor != stop.baseCursor) return null
+                undoRestorations[command.operationId]?.end
+            }
+            ActivityKind.Add, ActivityKind.Edit, ActivityKind.Delete -> {
+                if (command.targetId == target || command.effective.mode != "range") return null
+                command.effective.end
+            }
+            else -> return null
+        }
+        if (end == null || parseActivityInstant(end) > at) return null
+    }
+    return stop.copy(targetId = target, predecessorId = null, stopIfUnchanged = true)
+}
+
 data class ActivitySwitchUndo(val operationId: String, val name: String, val at: String, val kind: ActivityKind = ActivityKind.Switch, val planChange: Boolean = false)
-private data class SwitchOpportunity(val offer: ActivitySwitchUndo, val restore: SwitchRestore, val fingerprint: String)
-private fun switchScope(snapshot: ActivitySnapshotDto, start: String, end: String? = null): String = snapshot.records
+private data class SwitchOpportunity(val offer: ActivitySwitchUndo, val restore: SwitchRestore, val fingerprint: List<List<String?>>)
+private const val UnresolvedTaskType = 0
+private const val ScopeTypeIndex = 3
+private fun switchScope(snapshot: ActivitySnapshotDto, start: String, end: String? = null): List<List<String?>> = snapshot.records
     .filter { (it.endAt == null || parseActivityInstant(it.endAt) > parseActivityInstant(start)) &&
         (end == null || parseActivityInstant(it.startAt) < parseActivityInstant(end)) }
-    .joinToString("\n") { row -> ApiFactory.json.encodeToString(listOf(snapshot.provenance[row.id.toString()] ?: "baseline:${row.id}",
+    .map { row -> listOf(snapshot.provenance[row.id.toString()] ?: "baseline:${row.id}",
         parseActivityInstant(row.startAt).toString(), row.endAt?.let { parseActivityInstant(it).toString() }, row.taskTypeId.toString(),
-        row.taskId?.toString(), row.plannedBlockId?.toString(), row.name, row.note)) }
+        row.taskId?.toString(), row.plannedBlockId?.toString(), row.name, row.note) }
+// A Block Name or new path has no Task Type ID until the server saves it. Take
+// the resolved ID only while that same operation still owns the time, so a
+// later correction keeps failing the exact comparison.
+private fun SwitchOpportunity.withResolvedTypes(confirmed: ActivitySnapshotDto?): SwitchOpportunity {
+    if (confirmed == null || fingerprint.none { it[ScopeTypeIndex] == UnresolvedTaskType.toString() }) return this
+    return copy(fingerprint = fingerprint.map { row ->
+        val source = row.first()
+        val saved = if (row[ScopeTypeIndex] != UnresolvedTaskType.toString()) null
+            else confirmed.records.find { confirmed.provenance[it.id.toString()] == source }
+        val owner = saved?.let { confirmed.coverage.find { piece -> piece.recordId == it.id }?.order?.getOrNull(3)?.content }
+        if (saved == null || owner != source) row
+        else row.toMutableList().also { it[ScopeTypeIndex] = saved.taskTypeId.toString() }
+    })
+}
 data class ActivityUiState(
     val snapshot: ActivitySnapshotDto? = null, val pending: Boolean = false,
     val busy: Boolean = false, val error: String? = null, val offline: Boolean = false,
@@ -230,7 +290,7 @@ class ActivityRepository(private val transport: ActivityTransport, private val s
                 provenance.putAll(restore.provenance)
                 return@forEach
             }
-            val type = snapshot.taskTypes.find { it.id == command.taskTypeId } ?: TaskTypeDto(command.taskTypeId ?: 0, "unspecified")
+            val type = snapshot.taskTypes.find { it.id == command.taskTypeId } ?: TaskTypeDto(command.taskTypeId ?: UnresolvedTaskType, "unspecified")
             val quick = journal.quickReviews[command.operationId]
             val linkedTask = if (quick == null) target?.task else target?.task?.takeIf { it.id == command.taskId } ?: quick.task
             val row = if (command.kind == ActivityKind.Stop || command.kind == ActivityKind.Delete) null else ActualBlockDto(
@@ -261,6 +321,7 @@ class ActivityRepository(private val transport: ActivityTransport, private val s
         return snapshot.copy(records = records, current = records.find { it.endAt == null }, provenance = provenance)
     }
     private fun publish(error: String? = null, busy: Boolean = false) {
+        switchOpportunity = switchOpportunity?.withResolvedTypes(journal.snapshot)
         mutableState.value = ActivityUiState(project(), journal.outbox.isNotEmpty() || journal.planNow != null || journal.planUndoPending != null, busy, error, offline, feedback, journal.checkInPreferences, legacyRecovery,
             if (journal.rejectedRecoveryReviewed) null
             else if (journal.retiredJournal != null) ApiFactory.json.encodeToString(journal)
@@ -323,6 +384,13 @@ class ActivityRepository(private val transport: ActivityTransport, private val s
             publish(state.value.error)
         }
     }
+    private fun rejectPending(snapshot: ActivitySnapshotDto? = journal.snapshot): Boolean {
+        val stop = journal.independentStop(snapshot)
+        save(journal.copy(snapshot = snapshot, undoRestorations = emptyMap(), outbox = listOfNotNull(stop),
+            rejectedOutbox = journal.rejectedOutbox + journal.outbox.filterNot { it.operationId == stop?.operationId },
+            rejectedRecoveryReviewed = false))
+        return stop != null
+    }
     private suspend fun drain() {
         drainPlan()
         while (journal.outbox.isNotEmpty()) {
@@ -331,21 +399,22 @@ class ActivityRepository(private val transport: ActivityTransport, private val s
             catch (cancelled: CancellationException) { throw cancelled }
             catch (error: Exception) {
                 if (error is retrofit2.HttpException && error.code() == 422) {
-                    save(journal.copy(rejectedOutbox = journal.rejectedOutbox + journal.outbox, outbox = emptyList(), rejectedRecoveryReviewed = false))
+                    offline = false
+                    if (rejectPending() || command.stopIfUnchanged) continue
                 }
                 offline = error is java.io.IOException
                 throw error
             }
             val ack = checkNotNull(response.acknowledgement) { "Activity acknowledgement missing" }
             check(ack.operationId == command.operationId) { "Activity acknowledgement does not match" }
-            val applied = ack.outcome == ActivityOutcome.Applied || ack.outcome == ActivityOutcome.Superseded
-            save(journal.copy(snapshot = if (newer(response)) response else journal.snapshot,
-                undoRestorations = if (applied) journal.undoRestorations - command.operationId else emptyMap(),
-                outbox = if (applied) journal.outbox.drop(1) else emptyList(),
-                rejectedOutbox = if (applied) journal.rejectedOutbox else journal.rejectedOutbox + journal.outbox,
-                rejectedRecoveryReviewed = applied && journal.rejectedRecoveryReviewed))
+            val snapshot = if (newer(response)) response else journal.snapshot
             offline = false
-            check(applied) { "Activity changed on another device. Pending changes were retained for review." }
+            if (ack.outcome == ActivityOutcome.Conflict) {
+                if (rejectPending(snapshot)) continue
+                error("Activity changed on another device. Pending changes were retained for review.")
+            }
+            save(journal.copy(snapshot = snapshot, undoRestorations = journal.undoRestorations - command.operationId,
+                outbox = journal.outbox.drop(1)))
         }
     }
     private suspend fun drainPlan() {
@@ -526,8 +595,14 @@ class ActivityRepository(private val transport: ActivityTransport, private val s
         return message
     }
 
+    /** Whether the running recording from this Quick request has the submitted type on the server. */
+    fun quickTypeSaved(id: String, taskTypeId: Int): Boolean {
+        val snapshot = journal.snapshot ?: return false
+        val current = snapshot.current ?: return false
+        return snapshot.provenance[current.id.toString()] == id && current.taskTypeId == taskTypeId
+    }
     fun canUndoQuick(id: String): Boolean {
-        val opportunity = switchOpportunity ?: return false
+        val opportunity = switchOpportunity?.withResolvedTypes(journal.snapshot) ?: return false
         val snapshot = project() ?: return false
         return opportunity.offer.operationId == id &&
             journal.rejectedOutbox.none { it.operationId == id } &&
@@ -605,7 +680,7 @@ class ActivityRepository(private val transport: ActivityTransport, private val s
             mutex.withLock {
                 checkEndpoint()
             checkTaskRecovery()
-                val opportunity = switchOpportunity
+                val opportunity = switchOpportunity?.withResolvedTypes(journal.snapshot)
                 val snapshot = project()
                 if (opportunity == null || opportunity.offer.operationId != operationId || snapshot == null ||
                     switchScope(snapshot, opportunity.restore.start, opportunity.restore.end) != opportunity.fingerprint ||
@@ -672,19 +747,17 @@ class ActivityRepository(private val transport: ActivityTransport, private val s
     }
     suspend fun moveBoundaryOnline(targetId: Int, at: String, proposalId: String, cursor: Int): Boolean =
         onlineCorrection(ActivityKind.MoveBoundary, targetId, ActivityEffectiveDto("instant", at)) { snapshot, command ->
-            check(journal.planNow == null && journal.planUndoPending == null && snapshot.cursor == cursor &&
+            check(snapshot.cursor == cursor &&
                 snapshot.records.any { it.id == targetId && it.endAt != null }) { "Refresh Day before moving this boundary." }
             command.copy(assistantProposalId = proposalId)
-        }
+        }.isSuccess
 
-    suspend fun updateCurrentNoteOnline(targetId: Int, note: String): Boolean =
-        onlineCorrection(ActivityKind.Edit, targetId, ActivityEffectiveDto("range")) { snapshot, command ->
-            val target = checkNotNull(snapshot.current?.takeIf { it.id == targetId }) {
-                "The current activity changed. Close this sheet and review it."
-            }
+    suspend fun updateCurrentNoteOnline(target: ActualBlockDto, note: String): Result<Unit> =
+        onlineCorrection(ActivityKind.Edit, target.id, ActivityEffectiveDto("range", target.startAt)) { snapshot, command ->
+            if (target.id <= 0 || target.taskId != null || snapshot.current?.matchesNotesTarget(target) != true)
+                throw CurrentNoteChanged()
             command.copy(
-                effective = ActivityEffectiveDto("range", target.startAt),
-                taskTypeId = target.taskTypeId, name = target.name, taskId = target.taskId,
+                currentNoteOnly = true,
                 note = note.takeUnless(String::isBlank),
                 targetSource = snapshot.provenance[target.id.toString()] ?: "baseline:${target.id}",
                 targetStartAt = target.startAt,
@@ -693,11 +766,13 @@ class ActivityRepository(private val transport: ActivityTransport, private val s
         }
 
     private suspend fun onlineCorrection(kind: ActivityKind, targetId: Int, effective: ActivityEffectiveDto,
-        build: (ActivitySnapshotDto, ActivityCommandDto) -> ActivityCommandDto): Boolean = mutex.withLock {
+        build: (ActivitySnapshotDto, ActivityCommandDto) -> ActivityCommandDto): Result<Unit> = mutex.withLock {
         try {
             checkEndpoint()
             checkTaskRecovery()
-            check(journal.outbox.isEmpty()) { "Reconnect to confirm pending Activity Tracking changes first." }
+            check(journal.outbox.isEmpty() && journal.planNow == null && journal.planUndoPending == null) {
+                "Reconnect to confirm pending Activity Tracking changes first."
+            }
             val snapshot = checkNotNull(journal.snapshot) { "Connect before editing activity." }
             val calibration = checkNotNull(journal.calibration) { "Connect before editing activity." }
             val action = maxOf(now().toEpochMilli(), journal.lastAction + 1)
@@ -710,6 +785,8 @@ class ActivityRepository(private val transport: ActivityTransport, private val s
                 baseCursor = snapshot.cursor,
                 effective = effective, targetId = targetId, kind = kind,
             ))
+            // A lost reply may still have committed. Never reuse that sequence.
+            save(journal.copy(sequence = command.sequence, lastAction = action))
             val response = try {
                 transport.execute(command)
             } catch (cancelled: CancellationException) {
@@ -720,13 +797,9 @@ class ActivityRepository(private val transport: ActivityTransport, private val s
             }
             val acknowledgement = checkNotNull(response.acknowledgement) { "Activity acknowledgement missing" }
             check(acknowledgement.operationId == command.operationId) { "Activity acknowledgement does not match" }
-            val applied = acknowledgement.outcome == ActivityOutcome.Applied ||
-                (kind == ActivityKind.Edit && acknowledgement.outcome == ActivityOutcome.Superseded)
             val server = parseActivityInstant(response.serverAt).toEpochMilli()
             save(
                 journal.copy(
-                    sequence = command.sequence,
-                    lastAction = action,
                     snapshot = if (newer(response)) response else snapshot,
                     calibration = ActivityCalibrationDto(response.serverAt, server - wallTime()),
                 )
@@ -734,15 +807,19 @@ class ActivityRepository(private val transport: ActivityTransport, private val s
             serverAnchor = server
             monotonicAnchor = monotonicTime()
             offline = false
-            check(applied) { "Activity changed on another device. Review the current activity." }
+            val current = journal.snapshot?.current
+            if (command.currentNoteOnly && (acknowledgement.outcome != ActivityOutcome.Applied ||
+                    current == null || current.id != targetId || current.endAt != null || current.taskId != null ||
+                    current.startAt != command.targetStartAt || current.note != command.note)) throw CurrentNoteChanged()
+            check(acknowledgement.outcome == ActivityOutcome.Applied) { "Activity changed on another device. Review the current activity." }
             publish()
-            true
+            Result.success(Unit)
         } catch (cancelled: CancellationException) {
             publish()
             throw cancelled
         } catch (error: Exception) {
             publish(errorDetail(error) ?: "Could not save activity. Reconnect and check Day.")
-            false
+            Result.failure(error)
         }
     }
     /** Links the matching Current Activity to [plan] without switching, so it stays one continuous Actual Block. */
@@ -756,7 +833,7 @@ class ActivityRepository(private val transport: ActivityTransport, private val s
         if (state.value.snapshot == null) refresh()
         val type = task.taskTypeId ?: state.value.snapshot?.taskTypes?.find { it.name == "unspecified" }?.id
         val saved = command(if (state.value.snapshot?.current == null) ActivityKind.Start else ActivityKind.Switch, type, task.title, taskId = task.id)
-        if (saved) { feedback = "Tracking ${task.title}"; publish(state.value.error) }
+        if (saved) { feedback = "Tracking ${task.label}"; publish(state.value.error) }
         return saved
     }
     suspend fun retry() = refresh()

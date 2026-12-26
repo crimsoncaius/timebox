@@ -27,6 +27,8 @@ public struct HTTPFailure: Error, Equatable, Sendable {
 
     public let status: Int
     public let detail: String?
+    /// Some Assistant refusals carry the saved result of the submission.
+    public let body: Data?
     public var kind: Kind {
         switch status {
         case 401: .unauthorized
@@ -41,6 +43,7 @@ public struct HTTPFailure: Error, Equatable, Sendable {
 
     init(status: Int, body: Data?) {
         self.status = status
+        self.body = body
         let json = body.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
         let value = json?["detail"]
         detail = value as? String ?? (value as? [String: Any])?["message"] as? String ?? json?["message"] as? String

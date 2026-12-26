@@ -14,47 +14,81 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import com.timebox.android.ui.rememberRepository
 import com.timebox.android.data.ActivityRepository
+import com.timebox.android.data.ApiErrorException
 import com.timebox.android.data.BattleTask
-import com.timebox.android.data.BattleTaskPatch
+import com.timebox.android.data.CurrentNoteChanged
 import com.timebox.android.data.Lane
 import com.timebox.android.data.TaskCollection
+import com.timebox.android.data.TaskStatus
+import com.timebox.android.data.TimeboxRepository
 import com.timebox.android.data.flattenBattleTasks
+import com.timebox.android.data.matchesNotesTarget
 import com.timebox.android.data.parseActivityInstant
 import com.timebox.android.data.remote.ActualBlockDto
-import com.timebox.android.data.remote.PatchField
+import com.timebox.android.ui.components.DialogTone
 import com.timebox.android.ui.components.SheetField
 import com.timebox.android.ui.components.SheetHelp
 import com.timebox.android.ui.components.SheetPrimary
 import com.timebox.android.ui.components.SheetTextField
+import com.timebox.android.ui.components.TimeboxDialog
 import com.timebox.android.ui.components.TimeboxSheet
 import com.timebox.android.ui.elapsedDuration
 import com.timebox.android.ui.theme.TimeboxTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.time.Duration
+import retrofit2.HttpException
+
+private enum class NotesConflict(val label: String, val message: String) {
+    Ended("Activity ended", "This activity ended. You can still copy your text."),
+    Changed("Activity changed", "The Current Activity changed. You can still copy your text."),
+    Description("Description changed", "The Task Description changed. You can still copy your text."),
+}
 
 @Composable
 internal fun CurrentActivityNotesSheet(
     actual: ActualBlockDto,
     activityRepository: ActivityRepository,
+    repository: TimeboxRepository = rememberRepository(),
     onDismiss: () -> Unit,
 ) {
-    val repository = rememberRepository()
     val activityState by activityRepository.state.collectAsState()
+    val current = activityState.snapshot?.current
+    val synced = repository.battlePlanSync?.view?.collectAsState()?.value
+    val latest = synced?.tasks?.items?.firstOrNull { it.id == actual.taskId }
     val linked = actual.taskId != null
-    val readOnly = linked && (actual.task?.archivedAt != null || actual.task?.deletedAt != null)
     val fieldName = if (linked) "Task Description" else "Supporting Note"
     val fieldLabel = if (linked) "Task description" else "Supporting note"
     val title = actual.primaryIdentity()
     var task by remember(actual.id) { mutableStateOf<BattleTask?>(null) }
     var loading by remember(actual.id) { mutableStateOf(linked) }
-    var draft by remember(actual.id) { mutableStateOf(actual.note.orEmpty()) }
-    var baseline by remember(actual.id) { mutableStateOf(actual.note.orEmpty()) }
+    val baseline = if (linked) task?.description.orEmpty() else actual.note.orEmpty()
+    var edit by remember(actual.id) { mutableStateOf<String?>(null) }
+    val draft = edit ?: baseline
+    val changed = draft != baseline
+    var discard by remember(actual.id) { mutableStateOf(false) }
+    var rejected by remember(actual.id) { mutableStateOf<NotesConflict?>(null) }
     var saving by remember(actual.id) { mutableStateOf(false) }
     var error by remember(actual.id) { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val colors = TimeboxTheme.colors
-    val online = !activityState.offline && activityState.snapshot != null
+    val online = !activityState.offline && !activityState.pending && actual.id > 0
+    val readOnly = when {
+        task?.deletedAt != null || actual.task?.deletedAt != null -> "in Trash"
+        task?.archivedAt != null || actual.task?.archivedAt != null -> "archived"
+        task?.status == TaskStatus.Completed || actual.task?.status == "completed" -> "completed"
+        else -> null
+    }
+    val conflict = when {
+        current == null || current.id != actual.id || current.endAt != null -> NotesConflict.Ended
+        !current.matchesNotesTarget(actual) -> NotesConflict.Changed
+        linked && task != null && readOnly == null && (
+            latest != null && (latest.description != baseline || latest.archivedAt != null ||
+                latest.deletedAt != null || latest.status == TaskStatus.Completed) ||
+            current.task?.archivedAt != null || current.task?.deletedAt != null || current.task?.status == "completed"
+        ) -> NotesConflict.Description
+        else -> rejected
+    }
 
     LaunchedEffect(actual.id, actual.taskId) {
         if (!linked) return@LaunchedEffect
@@ -66,16 +100,12 @@ internal fun CurrentActivityNotesSheet(
         val cached = actual.taskId?.let(repository::syncedTask)
         if (cached != null) {
             task = cached
-            draft = cached.description
-            baseline = draft
             loading = false
             return@LaunchedEffect
         }
         repository.listBattleTasks(collection).fold(
             onSuccess = { result ->
                 task = result.items.flattenBattleTasks().find { it.id == actual.taskId }
-                draft = task?.description.orEmpty()
-                baseline = draft
                 if (task == null) error = "Could not load this Task Description."
             },
             onFailure = { error = "Could not load this Task Description. Check your connection and try again." },
@@ -92,43 +122,38 @@ internal fun CurrentActivityNotesSheet(
         error = null
         scope.launch {
             val result = if (linked) {
-                val current = actual.taskId?.let(repository::syncedTask)
-                if (current != null && current.description != baseline) {
-                    saving = false
-                    error = "Task Description changed. Reopen it to review the latest text."
-                    return@launch
-                }
-                repository.patchBattleTask(
-                    actual.taskId!!,
-                    BattleTaskPatch(description = PatchField.of(draft)),
-                ).map { Unit }
+                repository.updateCurrentDescription(actual, baseline, draft)
             } else {
-                runCatching {
-                    check(activityRepository.updateCurrentNoteOnline(actual.id, draft)) {
-                        activityRepository.state.value.error ?: "Could not save Supporting Note."
-                    }
-                }
+                activityRepository.updateCurrentNoteOnline(actual, draft)
             }
             result.onSuccess {
-                activityRepository.refresh()
                 onDismiss()
-            }.onFailure {
-                error = "Could not save $fieldName. Check your connection and try again."
+            }.onFailure { failure ->
+                val status = (failure as? ApiErrorException)?.error?.statusCode ?: (failure as? HttpException)?.code()
+                if (failure is CurrentNoteChanged || status == 409 || status == 422) {
+                    rejected = if (linked) NotesConflict.Description else NotesConflict.Changed
+                    activityRepository.refresh()
+                } else {
+                    error = "Couldn’t confirm the save. Your text is still here. Reconnect and check Day."
+                }
             }
             saving = false
         }
     }
     TimeboxSheet(
         lane = Lane.Actual,
-        kicker = "Current activity",
+        kicker = if (conflict == null) "Current activity" else "Activity notes",
         title = title,
-        subtitle = listOfNotNull(actual.secondaryIdentity(), "running $running").joinToString(" · "),
-        onDismiss = onDismiss,
+        subtitle = if (conflict == null) listOfNotNull(actual.secondaryIdentity(), "running $running").joinToString(" · ") else null,
+        onDismiss = { if (changed) discard = true else onDismiss() },
+        dismissAllowed = !changed,
         busy = saving,
         primary = when {
-            loading -> SheetPrimary.Disabled("Loading…")
-            readOnly -> SheetPrimary.Disabled("Read-only")
             saving -> SheetPrimary.Disabled("Saving…")
+            conflict != null -> SheetPrimary.Disabled(conflict.label)
+            loading -> SheetPrimary.Disabled("Loading…")
+            linked && task == null -> SheetPrimary.Disabled("Unavailable")
+            readOnly != null -> SheetPrimary.Disabled("Read-only")
             !online -> SheetPrimary.Disabled("Connect to save")
             draft == baseline -> SheetPrimary.Disabled("No changes")
             else -> SheetPrimary.Action(if (linked) "Save description" else "Save note", save)
@@ -136,24 +161,36 @@ internal fun CurrentActivityNotesSheet(
     ) {
         when {
             loading -> SheetField(fieldLabel) { Text("Loading…", style = TimeboxTheme.type.body, color = colors.onVariant) }
-            readOnly -> SheetField(fieldLabel) {
+            linked && task == null -> Unit
+            readOnly != null -> SheetField(fieldLabel) {
                 Text(draft.ifBlank { "No Task Description." }, style = TimeboxTheme.type.body, color = colors.onVariant)
-                SheetHelp("This linked Task is ${if (actual.task?.deletedAt != null) "in Trash" else "archived"}, so its Task Description is read-only.")
+                SheetHelp("This linked Task is $readOnly, so its Task Description is read-only.")
             }
             else -> {
                 SheetTextField(
                     value = draft,
-                    onValueChange = { draft = it; error = null },
+                    onValueChange = { edit = it; error = null },
                     label = fieldLabel,
                     placeholder = if (linked) "Add context for this task" else "What are you working on?",
                     enabled = !saving,
                     singleLine = false,
                     minLines = 5,
                 )
-                SheetHelp(if (linked) "Replaces this task's whole description." else "Replaces the running block's whole note.")
-                if (!online) SheetHelp("Connect to save notes.", color = colors.error)
+                if (conflict == null) {
+                    SheetHelp(if (linked) "Replaces this task's whole description." else "Replaces the running block's whole note.")
+                    if (!online) SheetHelp("Connect to save notes.", color = colors.error)
+                }
             }
         }
-        error?.let { Text(it, style = TimeboxTheme.type.bodySmall, color = colors.error) }
+        (conflict?.message ?: error)?.let { SheetHelp(it, color = colors.error) }
     }
+    if (discard) TimeboxDialog(
+        title = "Discard $fieldName changes?",
+        body = null,
+        onDismiss = { discard = false },
+        primary = SheetPrimary.Action("Discard changes", onDismiss),
+        lane = Lane.Actual,
+        tone = DialogTone.Neutral,
+        dismissLabel = "Keep editing",
+    )
 }

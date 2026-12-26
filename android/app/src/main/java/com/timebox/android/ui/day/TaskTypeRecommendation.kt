@@ -64,12 +64,18 @@ fun TaskTypeRecommendation(recommendation: TaskType?, onAccept: (TaskType) -> Un
     }
 }
 
+/** The default a draft displays. Save sends it, so another draft cannot replace it. */
+data class ShownTaskType(val name: String, val typeId: Int?, val path: String?)
+
+internal fun inferenceName(name: String) = name.trim().replace(Regex("\\s+"), " ")
+
 @Composable
 internal fun DraftTaskType(name: String, types: List<TaskType>, selectedId: Int?, pendingPath: String?,
-                           cleared: Boolean, aligned: Boolean = false, choose: (TaskType) -> Unit, clear: () -> Unit, change: () -> Unit) {
-    val selected = pendingPath ?: types.find { it.id == selectedId }?.name
+                           cleared: Boolean, aligned: Boolean = false, missing: String = "Unset",
+                           onShown: (ShownTaskType?) -> Unit = {}, choose: (TaskType) -> Unit, clear: () -> Unit, change: () -> Unit) {
+    val selected = pendingPath ?: types.find { it.id == selectedId }?.name ?: missing.takeIf { selectedId != null && it != "Unset" }
     if (selectedId == null && pendingPath == null && !cleared && name.isNotBlank()) {
-        AutomaticTaskType(name, types, choose, clear, rowLabel = "Task Type", change = change)
+        AutomaticTaskType(name, types, choose, clear, rowLabel = "Task Type", onShown = onShown, change = change)
     } else if (aligned) {
         com.timebox.android.ui.components.SheetProperty("Task Type", selected ?: "Unset", onClear = clear.takeIf { selected != null }, onClick = change)
     } else {
@@ -80,11 +86,13 @@ internal fun DraftTaskType(name: String, types: List<TaskType>, selectedId: Int?
 /** The draft stays untouched until the user overrides or clears this preview. */
 @Composable
 fun AutomaticTaskType(name: String, types: List<TaskType>, choose: (TaskType) -> Unit,
-                      clear: () -> Unit, rowLabel: String? = null, emptyLabel: String = "Unset", change: () -> Unit = {}) {
+                      clear: () -> Unit, rowLabel: String? = null, emptyLabel: String = "Unset",
+                      onShown: (ShownTaskType?) -> Unit = {}, change: () -> Unit = {}) {
     if (name.isBlank()) return
     val repository = LocalAccountPlanner.current?.repository
         ?: (LocalContext.current.applicationContext as? TimeboxApplication)?.repository
-    val normalized = name.trim().replace(Regex("\\s+"), " ")
+    val normalized = inferenceName(name)
+    val report by rememberUpdatedState(onShown)
     val catalog = types.associate { it.id to it.name }
     key(repository, normalized, catalog) {
         var loading by remember { mutableStateOf(false) }
@@ -99,7 +107,9 @@ fun AutomaticTaskType(name: String, types: List<TaskType>, choose: (TaskType) ->
             catch (_: Exception) { /* Saving and manual selection remain available. */ }
             finally { loading = false }
         }
-        val path = result?.taskTypeId?.let(catalog::get) ?: result?.newPath
+        val typeId = result?.taskTypeId?.takeIf { it in catalog }
+        val path = typeId?.let(catalog::get) ?: result?.newPath
+        LaunchedEffect(typeId, path) { report(path?.let { ShownTaskType(normalized, typeId, it.takeIf { typeId == null }) }) }
         Column {
             val summary = when {
                 loading -> "Identifying…"

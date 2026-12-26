@@ -9,6 +9,29 @@ public struct PlannerProjection: Sendable {
     public private(set) var recurring: [String: [JSON]]
     public private(set) var pending = Set<Int>()
 
+    /// Day knows the plan's date. A running recording can span midnight or
+    /// have no plan at all, so Focus can search the whole cached window by ID.
+    public func linkedTask(_ id: Int, dated: [JSON]? = nil) -> JSON? {
+        if let task = tasks.first(where: { $0.id == id }) { return task }
+        func session(in rows: [JSON]) -> JSON? {
+            rows.lazy.flatMap { $0["session_tasks"].array }.first { $0.id == id }
+        }
+        if let dated {
+            return dated.first { $0.id == id } ?? session(in: dated) ?? session(in: tasks)
+        }
+        if let task = session(in: tasks) { return task }
+        for rows in recurring.values {
+            if let task = rows.first(where: { $0.id == id }) ?? session(in: rows) { return task }
+        }
+        return nil
+    }
+
+    /// Planner sync accepts completion only for ordinary top-level Tasks.
+    public func canQueueCompletion(_ task: JSON) -> Bool {
+        task["parent_id"].isNull && task["recurring_template_id"].isNull && task["recurrence_kind"].isNull &&
+            tasks.contains { $0.id == task.id }
+    }
+
     public init(snapshot: JSON, journal: PlannerJournal) {
         tasks = snapshot["tasks"]["items"].array
         projects = snapshot["projects"].array
@@ -38,7 +61,7 @@ public struct PlannerProjection: Sendable {
                 } else {
                     let status = values["status"].string ?? "open"
                     let last = tasks.filter { $0["status"].string == status }.compactMap { $0["position"].int }.max() ?? 0
-                    let defaults: JSON = ["description": "", "status": "open", "ready_to_plan": false,
+                    let defaults: JSON = ["description": "", "status": "open", "completion_generation": 0, "ready_to_plan": false,
                         "position": .int(last + 1), "is_blocked": false, "planned_dates": [], "subtasks": []]
                     tasks.append(base.merging(defaults).merging(values))
                 }
@@ -94,7 +117,12 @@ public struct PlannerProjection: Sendable {
                     }
                 }
             case "complete", "reopen", "undo":
-                guard let index, !active.contains(where: { $0.id == values["operation"].string }) else { continue }
+                guard let index else { continue }
+                // A pending complete/Undo pair cancels visually, but both commands still run.
+                if kind != "complete", let generation = tasks[index]["completion_generation"].int {
+                    tasks[index]["completion_generation"] = .int(generation + 1)
+                }
+                guard !active.contains(where: { $0.id == values["operation"].string }) else { continue }
                 pending.insert(id)
                 let done = kind == "complete"
                 if done {
@@ -108,6 +136,7 @@ public struct PlannerProjection: Sendable {
                 tasks[index] = tasks[index].merging(["status": .string(status), "completed_at": values["captured_at"],
                     "ready_to_plan": false, "is_blocked": false, "blocking_reason": .null,
                     "reminder_at": .null, "subtasks": .array(children)])
+                if kind == "undo" { tasks[index] = tasks[index].merging(values["restored"]) }
             case "plan", "block_create", "block_edit", "block_delete":
                 let items = kind == "plan" ? values["placements"].array : [values]
                 for (i, item) in items.enumerated() {

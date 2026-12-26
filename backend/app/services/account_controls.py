@@ -71,13 +71,17 @@ def recover(db: Session, identity: GoogleIdentity) -> None:
         .where(
             Account.supabase_id == identity.supabase_id,
             Account.google_subject == identity.subject,
-            Account.status == "pending_deletion",
         )
         .with_for_update()
     )
-    if not account or not account.deletion_requested_at:
+    if not account:
         raise AccessDenied
     check_session(account, identity)
+    if account.status == "active":
+        # Another client already recovered it. This prompt was stale.
+        return
+    if account.status != "pending_deletion" or not account.deletion_requested_at:
+        raise AccessDenied
     if not dt.timedelta() <= utc_now() - as_utc(account.deletion_requested_at) < RECOVERY_WINDOW:
         raise AccessDenied
     account.status = "active"

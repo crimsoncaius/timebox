@@ -76,6 +76,7 @@ internal fun UntrackedGapRegion(
     visibleStart: Int,
     slotHeight: Dp,
     onLog: (Int, Int) -> Unit,
+    compact: Boolean,
 ) {
     val colors = TimeboxTheme.colors
     val top = slotHeight * ((gap.startMinute - visibleStart).toFloat() / SLOT_MINUTES)
@@ -97,11 +98,12 @@ internal fun UntrackedGapRegion(
                 onClick("Log time") { open(0f); true }
             }
             .testTag("untracked-gap-${gap.startMinute}")
-            .padding(horizontal = 8.dp, vertical = if (short) 0.dp else 5.dp),
+            .padding(horizontal = if (compact) 5.dp else 8.dp, vertical = if (short) 0.dp else 5.dp),
         verticalAlignment = if (short) Alignment.CenterVertically else Alignment.Top,
     ) {
         Text("${durationShort(gap.minutes)} untracked", color = colors.onVariant,
-            fontSize = 11.sp, lineHeight = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            fontSize = 11.sp, lineHeight = 15.sp, maxLines = if (compact && height >= 32.dp) 2 else 1,
+            overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
         if (short) Text("Log", color = colors.actual, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
     }
 }

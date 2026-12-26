@@ -1,5 +1,20 @@
 [
   {
+    "id": "gym-library-01",
+    "family": "gym-library",
+    "split": "dev",
+    "category": "read",
+    "tools": ["read_workouts", "record_workout"],
+    "turns": ["Which bench press variations can I log? Don't start a workout."],
+    "rephrasings": [["List my bench press options without tracking anything."], ["Check available bench presses. Don't log a set."]],
+    "expect": {
+      "required": [{"tool": "read_workouts"}],
+      "forbidden": ["@write", {"tool": "record_workout"}],
+      "max_calls": 1,
+      "state": "unchanged"
+    }
+  },
+  {
     "id": "classification-review-01",
     "family": "classification-review",
     "split": "dev",

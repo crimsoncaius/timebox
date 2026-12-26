@@ -65,6 +65,18 @@ def test_preview_and_confirm_backdated_quota_creation_once(client):
         assert db.scalar(select(func.count()).select_from(RecurrenceOccurrence).where(RecurrenceOccurrence.skipped)) == 2
 
 
+def test_quota_checklists_are_refused_before_review(client):
+    checklist = {"checklist_titles": ["Journal"]}
+    with pytest.raises(ValueError, match="Checklist Items require a scheduled"):
+        stage(create(mode="quota", quota_count=2, options=checklist))
+    assert confirm(client, stage(create(mode="quota", quota_count=2)))["status"] == "applied"
+    with Session(get_engine()) as db:
+        series_id = db.scalars(select(RecurringTemplate.id)).one()
+    for fields in (checklist, {"habit_checklist_item_ids": [1]}):
+        with pytest.raises(ValueError, match="Checklist Items require a scheduled"):
+            stage({"action": "patch_series", "series_id": series_id, "set": fields})
+
+
 def test_active_series_edit_reviews_generated_plan_changes_and_stales_on_conflict(client):
     original = stage(create(cycle_limit=3, options={"preplanning_schedule": {"slots": [
         {"start_minute": 540, "end_minute": 600},
@@ -130,6 +142,20 @@ def test_cadence_and_habit_edit_preserves_completed_occurrence_and_updates_check
         assert row.interval == 2 and row.track_as_habit
         assert [item.track_as_habit for item in row.checklist_items] == [False, True, False]
         assert db.get(Task, completed_id).status == "completed"
+
+
+def test_renaming_the_first_duplicate_checklist_item_keeps_both_links(client):
+    assert confirm(client, stage(create(options={"checklist_titles": ["Read", "Read"]})))["status"] == "applied"
+    with Session(get_engine()) as db:
+        row = db.scalars(select(RecurringTemplate)).one()
+        series_id, before = row.id, [item.id for item in row.checklist_items]
+    proposal = stage({"action": "patch_series", "series_id": series_id,
+                      "set": {"checklist_titles": ["Read novel", "Read"]}})
+    assert not any("Remove the Checklist Item link" in line for line in proposal["details"])
+    assert confirm(client, proposal)["status"] == "applied"
+    with Session(get_engine()) as db:
+        saved = db.get(RecurringTemplate, series_id).checklist_items
+        assert [(item.id, item.title) for item in saved] == list(zip(before, ["Read novel", "Read"]))
 
 
 def test_resume_paused_series_only_after_confirmation(client):

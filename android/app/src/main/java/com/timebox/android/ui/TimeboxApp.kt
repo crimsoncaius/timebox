@@ -10,6 +10,7 @@ import com.timebox.android.ui.components.LocalNavigationBackdrop
 import com.timebox.android.ui.components.navigationSource
 import com.timebox.android.ui.components.rememberNavigationBackdrop
 import com.timebox.android.ui.components.NavigationDock
+import com.timebox.android.ui.components.OpenAssistantButton
 import com.timebox.android.ui.components.NavigationShortcutEditor
 import com.timebox.android.ui.components.ShortcutChanges
 import com.timebox.android.ui.components.NavigationLayout
@@ -21,6 +22,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.updateTransition
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -156,6 +158,13 @@ import com.timebox.android.ui.settings.SettingsViewModel
 import com.timebox.android.ui.taskcompletion.TaskCompletion
 import com.timebox.android.ui.theme.TimeboxTheme
 import com.timebox.android.ui.types.TypesViewModel
+import com.timebox.android.ui.workouts.LocalOpenWorkout
+import com.timebox.android.ui.workouts.LocalWorkoutStore
+import com.timebox.android.ui.workouts.LocalWorkouts
+import com.timebox.android.ui.workouts.WorkoutAlerts
+import com.timebox.android.ui.workouts.WorkoutResumeBar
+import com.timebox.android.ui.workouts.rememberWorkoutStore
+import com.timebox.android.data.workouts.WorkoutState
 import java.time.LocalDate
 import java.time.ZoneId
 import kotlinx.coroutines.delay
@@ -197,6 +206,10 @@ fun TimeboxApp(
     val application = LocalContext.current.applicationContext as TimeboxApplication
     val accountPlanner = LocalAccountPlanner.current
     val activityRepository = plannerActivityRepository()
+    val workoutStore = rememberWorkoutStore(repository)
+    val workoutState = workoutStore?.state?.collectAsState()?.value ?: WorkoutState()
+    val workoutsEnabled = workoutState.snapshot?.enabled == true
+    WorkoutAlerts(workoutStore, workoutState)
     val undoLifecycle = plannerUndoLifecycle()
     val factory = remember(repository, taskCompletion, readinessCoordinator, activityRepository, undoLifecycle, accountPlanner) {
         timeboxViewModelFactory(repository, taskCompletion, readinessCoordinator, activityRepository, undoLifecycle, accountPlanner?.storage)
@@ -263,11 +276,17 @@ fun TimeboxApp(
     val recurringEditorState by recurringEditorViewModel.state.collectAsState()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val route = backStackEntry?.destination?.route ?: initialRoute
-    LaunchedEffect(route) {
-        if (navigationDestinations.any { it.route == route }) repository.setLastMainDestination(route)
+    LaunchedEffect(route, workoutsEnabled) {
+        if (navigationDestinations.any { it.route == route } && (route != AppRoutes.Workouts || workoutsEnabled)) {
+            repository.setLastMainDestination(route)
+        }
     }
     val startDestination = remember(initialRoute) {
-        if (initialRoute == AppRoutes.DayPattern) AppRoutes.day(dayState.date) else initialRoute
+        when (initialRoute) {
+            AppRoutes.DayPattern -> AppRoutes.day(dayState.date)
+            AppRoutes.Workouts -> AppRoutes.workouts()
+            else -> initialRoute
+        }
     }
     val lifecycleOwner = LocalLifecycleOwner.current
     var appResumed by remember(lifecycleOwner) {
@@ -279,6 +298,32 @@ fun TimeboxApp(
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    LaunchedEffect(workoutStore, appResumed) {
+        if (workoutStore != null && appResumed) {
+            while (true) {
+                workoutStore.refresh()
+                val state = workoutStore.state.value
+                delay(if (state.snapshot?.enabled == true || state.pending > 0) 5000 else 30000)
+            }
+        }
+    }
+    LaunchedEffect(workoutStore, appResumed, route, currentActivity.snapshot?.cursor) {
+        if (appResumed) workoutStore?.refresh()
+    }
+    val workoutSnapshot = workoutState.snapshot
+    val workoutIntervals = workoutSnapshot?.workouts?.values?.associate { it.id to it.intervals }.orEmpty()
+    LaunchedEffect(workoutIntervals, workoutSnapshot?.current, workoutState.pending) {
+        if (workoutsEnabled && workoutState.pending == 0 && workoutIntervals.isNotEmpty()) {
+            activityRepository.refresh()
+        }
+    }
+    LaunchedEffect(appResumed, route, workoutSnapshot?.enabled, workoutState.pending) {
+        if (appResumed && route == AppRoutes.Workouts && workoutSnapshot?.enabled == false && workoutState.pending == 0) {
+            navController.navigate(AppRoutes.day(dayState.date)) {
+                popUpTo(AppRoutes.Workouts) { inclusive = true }
+            }
+        }
     }
     val battlePlanSync = accountPlanner?.battlePlanSync
     LaunchedEffect(battlePlanSync, lifecycleOwner) {
@@ -603,8 +648,8 @@ fun TimeboxApp(
         if (shortcutFailure?.first == id) shortcutFailure = null
         if (result == SnackbarResult.ActionPerformed) shortcutChanges.update(failedOrder)
     }
-    val savedShortcuts by remember(repository) { repository.navigationShortcuts.map(NavigationLayout::decode) }.collectAsState(initial = null)
-    val shortcuts = shortcutChanges.pending?.let(NavigationLayout::decode) ?: savedShortcuts
+    val storedShortcutOrder by repository.navigationShortcuts.collectAsState(initial = null)
+    val shortcuts = NavigationLayout.decode(shortcutChanges.pending ?: storedShortcutOrder, workoutsEnabled)
     var navigationHeight by remember { mutableStateOf(0.dp) }
     val density = LocalDensity.current
     var shortcutSlide by remember { mutableStateOf<ShortcutSlide?>(null) }
@@ -614,7 +659,7 @@ fun TimeboxApp(
     fun selectDestination(target: String, fromShortcut: Boolean = false) {
         menuOpen = false
         inbox.entry = null
-        shortcutSlide = if (fromShortcut) shortcutSlide(shortcuts?.pinned.orEmpty(), route, target) else null
+        shortcutSlide = if (fromShortcut) shortcutSlide(shortcuts.pinned, route, target) else null
         if (target == route) return
         // Discard contextual drill-ins before saving a directory destination. Otherwise
         // restoring its stack would reopen a different destination above it.
@@ -622,7 +667,11 @@ fun TimeboxApp(
             navController.currentBackStackEntry?.savedStateHandle?.get<Boolean>("directoryRoot") != true) {
             if (!navController.popBackStack()) break
         }
-        val destination = if (target == AppRoutes.DayPattern) AppRoutes.day(dayState.date) else target
+        val destination = when (target) {
+            AppRoutes.DayPattern -> AppRoutes.day(dayState.date)
+            AppRoutes.Workouts -> AppRoutes.workouts()
+            else -> target
+        }
         navController.navigate(destination) {
             popUpTo(navController.graph.id) { saveState = true }
             launchSingleTop = true
@@ -974,7 +1023,7 @@ fun TimeboxApp(
             tween(if (reducedMotion) 0 else if (targetState) 300 else 220, easing = LinearOutSlowInEasing)
         }, label = "Expansion") { if (it) 1f else 0f }
         val menuVisible = menuOpen || menu.currentState || menu.isRunning
-        val dockShortcuts = (shortcuts ?: NavigationLayout.decode(null)).pinned
+        val dockShortcuts = shortcuts.pinned
         val dockAvailable = showNavigation
         val showDock = dockAvailable && !menuVisible
         val canCapture = (dockAvailable && !menuOpen || showPlanningAssistant) && assistantAction != null && !shortcutEditorOpen
@@ -1035,6 +1084,9 @@ fun TimeboxApp(
         val conversationDock = route == AppRoutes.Assistant && dockAvailable && dockUndo == null
         val dockAction: (@Composable () -> Unit)? = if (conversationDock) {
             { DictationButton(dictation.value, inDock = true) }
+        } else if (route == AppRoutes.AppActivity && dockAvailable && dockUndo == null) {
+            // Opening Conversation from this private report carries no screen context.
+            { OpenAssistantButton { selectDestination(AppRoutes.Assistant) } }
         } else assistantAction
         val feedbackBottom = if (showDock || caption != null || capture != null) navigationHeight + 12.dp else 24.dp
         LaunchedEffect(showNavigation) { if (!showNavigation) menuOpen = false }
@@ -1047,17 +1099,30 @@ fun TimeboxApp(
                 val pageInsets = if (route == AppRoutes.TaskDetailPattern) Modifier else Modifier.imePadding()
                 Box(Modifier.fillMaxSize().then(pageInsets).then(if (showingNotifications) Modifier.clearAndSetSemantics {} else behindEditor)) {
                     CompositionLocalProvider(
+                        LocalWorkoutStore provides workoutStore,
+                        LocalWorkouts provides workoutState,
+                        LocalOpenWorkout provides { id ->
+                            navController.navigate(AppRoutes.workouts(id))
+                        },
                         LocalDictationDock provides dictation.takeIf { conversationDock },
                         LocalScheduledBlocks provides scheduled,
                         LocalArrivalLayout provides arrivalLayout,
                         LocalAnswerVisit provides visit,
                         LocalDayPlanningAssistant provides assistantAction.takeIf { showPlanningAssistant },
-                        com.timebox.android.ui.components.LocalScreenBack provides if ((showNavigation || route == AppRoutes.TaskChangeHistoryPattern) && navController.previousBackStackEntry != null) ({
+                        com.timebox.android.ui.components.LocalScreenBack provides if ((showNavigation || route == AppRoutes.TaskChangeHistoryPattern || route == AppRoutes.WorkoutPlugins) && navController.previousBackStackEntry != null) ({
                             navController.popBackStack()
                             Unit
                         }) else null,
                     ) {
-                        TimeboxNavHost(navigation, startDestination)
+                        val activeWorkout = workoutSnapshot?.active?.takeIf {
+                            workoutsEnabled && route != AppRoutes.Workouts && route != AppRoutes.WorkoutPlugins && !editing && !isImeVisible
+                        }
+                        Column(Modifier.fillMaxSize().then(if (activeWorkout != null) Modifier.statusBarsPadding() else Modifier)) {
+                            if (activeWorkout != null) {
+                                WorkoutResumeBar(activeWorkout) { navController.navigate(AppRoutes.workouts(it)) }
+                            }
+                            Box(Modifier.weight(1f)) { TimeboxNavHost(navigation, startDestination) }
+                        }
                     }
                 }
             }
@@ -1247,7 +1312,10 @@ fun TimeboxApp(
             }
         }
 
-        if (focused) FocusMode(onTaskChanged = { dayViewModel.refreshAfterTaskCompletion(); battlePlanViewModel.refreshAfterTaskCompletion() })
+        FocusMode(focused, activityRepository) {
+            dayViewModel.refreshAfterTaskCompletion()
+            battlePlanViewModel.refreshAfterTaskCompletion()
+        }
         if (appResumed && (focused || route == AppRoutes.DayPattern) && !menuOpen &&
             !dayState.sheetOpen && undoNotice == null && snackbarHostState.currentSnackbarData == null) {
             currentActivity.syncNoticeId?.let { id ->
@@ -1283,14 +1351,20 @@ fun TimeboxApp(
                 })
         }
         if (menuVisible && showNavigation) {
-            NavigationMenu(route, menuName ?: "Timebox", shortcuts ?: NavigationLayout.decode(null),
+            NavigationMenu(route, menuName ?: "Timebox", shortcuts,
                 onClose = { menuOpen = false }, onSelect = { selectDestination(it) },
                 onEdit = { menuOpen = false; shortcutEditorOpen = true },
                 open = menuOpen, progress = menuProgress, assistant = dockAction)
         }
-        if (shortcutEditorOpen && !focused) shortcuts?.let { pins ->
+        if (shortcutEditorOpen && !focused) {
+            val pins = shortcuts
             NavigationShortcutEditor(pins, onBack = { shortcutEditorOpen = false },
-                onChange = { shortcutFailure = null; shortcutChanges.update(it.encode()); shortcutEditorOpen = false })
+                onChange = {
+                    shortcutFailure = null
+                    val layout = if (workoutsEnabled) it else it.retainDisabledWorkout(storedShortcutOrder)
+                    shortcutChanges.update(layout.encode())
+                    shortcutEditorOpen = false
+                })
         }
 
     }
@@ -1336,6 +1410,7 @@ internal fun routeTitle(route: String, day: String, chronicle: String): String =
         AppRoutes.DayPattern -> day
         AppRoutes.Chronicle -> chronicle
         AppRoutes.Trends -> "Trends"
+        AppRoutes.AppActivity -> "App Activity"
         AppRoutes.Habits -> "Habits"
         AppRoutes.TimeGoals -> "Time Goals"
         AppRoutes.Review -> "Change History"
@@ -1349,6 +1424,7 @@ internal fun routeTitle(route: String, day: String, chronicle: String): String =
         AppRoutes.Types -> "Task Types"
         AppRoutes.Assistant -> "Conversations"
         AppRoutes.Settings -> "Settings"
+        AppRoutes.WorkoutPlugins -> "Plugins"
         AppRoutes.ThemePreview -> "Theme preview"
         else -> "Timebox"
     }

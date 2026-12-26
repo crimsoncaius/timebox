@@ -160,6 +160,10 @@ def classify(name, paths):
 # transaction while waiting for the provider, or wait for an in-flight preview.
 _previews = OrderedDict()
 _lock = Lock()
+PREVIEW_SECONDS = 300
+# Two drafts of the same name were shown different results. Neither may decide
+# what a save that names no choice receives.
+_CONFLICT = object()
 
 
 def preview_key(db, name, paths):
@@ -168,6 +172,9 @@ def preview_key(db, name, paths):
 
 def remember_preview(identity, choice):
     with _lock:
+        saved = _previews.get(identity)
+        if saved and monotonic() - saved[0] < PREVIEW_SECONDS and saved[1] != choice:
+            choice = _CONFLICT
         _previews[identity] = (monotonic(), choice)
         _previews.move_to_end(identity)
         while len(_previews) > 256:
@@ -201,7 +208,7 @@ def preview_id(db, body):
     identity = preview_key(db, name, paths)
     with _lock:
         result = _previews.get(identity)
-    if result and monotonic() - result[0] < 300:
+    if result and monotonic() - result[0] < PREVIEW_SECONDS and result[1] is not _CONFLICT:
         choice = result[1]
         if isinstance(choice, str):
             from app.schemas.task_type import TaskTypeCreate

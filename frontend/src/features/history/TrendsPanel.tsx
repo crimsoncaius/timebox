@@ -25,14 +25,15 @@ export function TrendsPanel({ active, onDrill, initialRange }: { active: boolean
   const customError = period !== 'custom' ? ''
     : !custom.start || !custom.end ? 'Choose a start and end date.'
     : custom.start > custom.end ? 'Start date must be on or before end date.'
-    : today && (custom.start > today || custom.end > today) ? 'Choose dates on or before Today in the Reporting Time Zone.'
     : ''
   useEffect(() => {
     if (!active) return
     if (period === 'custom' && customError) { setLoading(false); setError(''); return }
     const controller = new AbortController()
     let current = true
+    let newest = 0, shown = 0
     async function load() {
+      const request = ++newest
       setLoading(true)
       setError('')
       try {
@@ -40,10 +41,16 @@ export function TrendsPanel({ active, onDrill, initialRange }: { active: boolean
         if (anchor) query.set('anchor', anchor)
         if (period === 'custom') { query.set('start', custom.start); query.set('end', custom.end) }
         const value = await api.trends(query, controller.signal)
-        if (current) { setReport(value); setToday(value.today) }
+        // Refreshes overlap, so an older response must not replace a newer one.
+        if (current && request > shown) { shown = request; setReport(value); setToday(value.today) }
       } catch (e) {
-        if (current) setError(errorMessage(e, 'Unable to load recorded time'))
-      } finally { if (current) setLoading(false) }
+        if (!current || request !== newest) return
+        setError(errorMessage(e, 'Unable to load recorded time'))
+        // The server rejects a range beyond Today, so read Today separately to let Choose days correct it.
+        if (period === 'custom') void api.health().then(health => {
+          if (current && request === newest) setToday(health.today)
+        }).catch(() => {})
+      } finally { if (current && request === newest) setLoading(false) }
     }
     void load()
     const timer = setInterval(() => { if (document.visibilityState !== 'hidden') void load() }, 60_000)
@@ -75,7 +82,11 @@ export function TrendsPanel({ active, onDrill, initialRange }: { active: boolean
       <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1 min-[480px]:flex-nowrap">
         {/* One width in both states so the arrows never move. Below 480px the heading takes its own line above them. */}
         {period === 'custom' ? <CustomRangePicker start={custom.start} end={custom.end} today={today}
-          onChange={(start, end) => { setReport(null); setCustom({ start, end }) }} /> : <>
+          onChange={(start, end) => {
+            if (start !== custom.start || end !== custom.end) setReport(null)
+            setCustom({ start, end })
+            setRetry(x => x + 1)
+          }} /> : <>
           <button type="button" onClick={() => { setAnchor(''); setReport(null); setRetry(x => x + 1) }} className={`inline-flex h-10 w-[10.5rem] shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-full px-4 text-sm ${current
             ? 'border border-planned-border bg-planned-surface text-on-surface dark:border-planned-dark-border dark:bg-planned-dark-surface dark:text-dark-on-surface'
             : 'bg-planned text-surface-container-lowest dark:bg-planned-dark'}`}>
@@ -155,6 +166,7 @@ function TrendsReportBody({ report, showPlanned, onShowPlanned, onDrill }: {
 function TypeNode({ node, total, depth, onDrill, colors }: { node: TrendNode; total: number; depth: number; onDrill: NodeDrill; colors: Map<string, string> }) {
   const [expanded, setExpanded] = useState(false)
   const direct = node.path.endsWith('/')
+  const drillName = direct ? `Directly under ${node.path.slice(0, -1)}` : node.path
   const children = [...node.children]
   if (node.direct_seconds > 0 && node.children.length) children.push({ ...node, path: `${node.path}/`, name: `Directly under ${node.name}`, duration_seconds: node.direct_seconds, days: node.direct_days, children: [] })
   children.sort((a, b) => b.duration_seconds - a.duration_seconds || a.path.localeCompare(b.path))
@@ -172,10 +184,10 @@ function TypeNode({ node, total, depth, onDrill, colors }: { node: TrendNode; to
   </>
   return <>
     <div className={`flex items-stretch ${top ? 'min-h-[3.25rem]' : 'min-h-10'}`}>
-      {node.children.length || onDrill ? <button className="flex min-w-0 flex-1 items-center text-left" aria-label={direct ? node.name : undefined} aria-expanded={node.children.length ? expanded : undefined} onClick={() => node.children.length ? setExpanded(!expanded) : onDrill?.(node.name, node.days)}>
+      {node.children.length || onDrill ? <button className="flex min-w-0 flex-1 items-center text-left" aria-label={direct ? node.name : undefined} aria-expanded={node.children.length ? expanded : undefined} onClick={() => node.children.length ? setExpanded(!expanded) : onDrill?.(drillName, node.days)}>
         {label}
       </button> : <div className="flex min-w-0 flex-1 items-center">{label}</div>}
-      {onDrill ? <button className="flex shrink-0 items-center tabular-nums" aria-label={`Show contributing days for ${node.name}`} onClick={() => onDrill(direct ? node.name : node.path, node.days)}>
+      {onDrill ? <button className="flex shrink-0 items-center tabular-nums" aria-label={`Show contributing days for ${node.name}`} onClick={() => onDrill(drillName, node.days)}>
         {totals}
       </button> : <div className="flex shrink-0 items-center tabular-nums">{totals}</div>}
     </div>

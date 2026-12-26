@@ -67,7 +67,7 @@ interface TimeboxApi {
     suspend fun setAssistantAccess(@Path("id") id: String, @Body access: Map<String, Boolean>)
 
     @DELETE("account/assistants/{id}")
-    suspend fun disconnectAssistant(@Path("id") id: String)
+    suspend fun disconnectAssistant(@Path("id") id: String, @Query("grant") listed: List<String>)
 
     @DELETE("account/grants/{id}")
     suspend fun revokeGrant(@Path("id") id: String)
@@ -141,6 +141,12 @@ interface TimeboxApi {
 
     @GET("activity")
     suspend fun getActivity(): ActivitySnapshotDto
+
+    @GET("activity/workouts")
+    suspend fun workouts(): JsonObject
+
+    @POST("activity/workouts")
+    suspend fun workout(@Body command: JsonObject): JsonObject
 
     @POST("activity/commands")
     suspend fun activityCommand(@Body body: ActivityCommandDto): ActivitySnapshotDto
@@ -227,9 +233,13 @@ interface TimeboxApi {
     @POST("task-types/{id}/merge")
     suspend fun mergeTaskType(@Path("id") id: Int, @Body body: TaskTypeMergeRequest): TaskTypeMergePreview
 
+    @GET("task-types/{id}/delete-preview")
+    suspend fun previewTaskTypeDeletion(@Path("id") id: Int): TaskTypeDeletePreview
+
     @DELETE("task-types/{id}")
     suspend fun deleteTaskType(
         @Path("id") id: Int,
+        @Query("preview_token") previewToken: String,
         @Query("cascade_blocks") cascadeBlocks: Boolean? = null,
         @Query("migrate_blocks_to") migrateBlocksTo: Int? = null,
         @Query("clear_task_references") clearTaskReferences: Boolean = false,
@@ -264,14 +274,17 @@ interface TimeboxApi {
     @PATCH("tasks/{taskId}")
     suspend fun patchBattleTask(@Path("taskId") taskId: Int, @Body body: JsonObject): BattleTaskDto
 
+    @PATCH("tasks/{taskId}/current-description")
+    suspend fun patchCurrentDescription(@Path("taskId") taskId: Int, @Body body: CurrentDescriptionPatchDto): BattleTaskDto
+
     @POST("tasks/{taskId}/complete")
     suspend fun completeBattleTask(@Path("taskId") taskId: Int): TaskCompletionResponseDto
 
     @POST("subtasks/{subtaskId}/check")
-    suspend fun checkSubtask(@Path("subtaskId") subtaskId: Int): SubtaskDto
+    suspend fun checkSubtask(@Path("subtaskId") subtaskId: Int, @Body body: SubtaskCheckDto): SubtaskDto
 
     @POST("subtasks/{subtaskId}/uncheck")
-    suspend fun uncheckSubtask(@Path("subtaskId") subtaskId: Int): SubtaskDto
+    suspend fun uncheckSubtask(@Path("subtaskId") subtaskId: Int, @Body body: SubtaskCheckDto): SubtaskDto
 
     @POST("tasks/{taskId}/reopen")
     suspend fun reopenBattleTask(@Path("taskId") taskId: Int): BattleTaskDto

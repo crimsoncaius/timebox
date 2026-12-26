@@ -38,7 +38,26 @@ def _lock(db: Session) -> ActivityState:
             raise ValueError("Activity development requires an isolated database without legacy Actuals")
         state.enabled = True
         db.flush()
+    if state.reconciliation is not None:
+        # Coverage in the very first snapshot must agree with the saved records.
+        reconciliation.initialize(db, state)
     return state
+
+
+def timeline_cursor(db: Session, cursor: int) -> int:
+    """The revision at `cursor`, ignoring check-ins since the last other change.
+
+    A check-in advances the cursor without touching a plan or record. Compare
+    timelines with this value. A change without a receipt still counts.
+    """
+    kind = ActivityOperation.envelope["kind"].as_string()
+    with db.execute(select(ActivityOperation.cursor, kind).where(ActivityOperation.cursor <= cursor)
+                    .order_by(ActivityOperation.cursor.desc()).execution_options(yield_per=100)) as rows:
+        for saved, saved_kind in rows:
+            if saved != cursor or saved_kind != "check_in":
+                break
+            cursor -= 1
+    return cursor
 
 
 def _snapshot(
@@ -83,7 +102,24 @@ def read(db: Session, timezone: str) -> ActivitySnapshot:
     return result
 
 
-def execute(db: Session, body: ActivityCommand, timezone: str, *, commit: bool = True) -> ActivitySnapshot:
+def execute(db: Session, body: ActivityCommand, timezone: str, *, commit: bool = True, credit_workout: bool = True) -> ActivitySnapshot:
+    if body.expected_recording and (body.kind not in {"edit", "delete"} or body.effective.mode != "range" or
+            not body.effective.end or not body.target_source or not body.target_start_at or body.target_id is None or
+            body.quick_tracking_id or body.assistant_proposal_id or body.current_note_only):
+        raise ValueError("A recording revision requires an edit or deletion of an ended Actual Block.")
+    if body.quick_journaled_at is not None and (not body.quick_tracking_id or body.kind not in {"start", "switch", "stop"}):
+        raise ValueError("Only live Quick tracking commands have a separate journal time.")
+    if body.stop_if_unchanged and (body.kind != "stop" or body.effective.mode != "instant" or
+                                   not body.target_id or body.predecessor_id):
+        raise ValueError("A recovered Stop must identify the observed Current Activity and its end time.")
+    if body.current_note_only and (body.kind != "edit" or body.effective.mode != "range" or
+            body.effective.end is not None or body.target_id is None or body.target_start_at is None or
+            body.effective.at != body.target_start_at or not body.target_source or body.selection_snapshot or
+            body.quick_tracking_id or body.assistant_proposal_id or body.predecessor_id or
+            body.undo_operation_id or body.check_in or
+            body.clear_fields != (["note"] if body.note is None else []) or
+            any(key in body.model_fields_set for key in ("name", "task_id", "task_type_id", "task_type_path", "planned_block_id"))):
+        raise ValueError("Save only the Supporting Note of the observed Current Activity.")
     state = _lock(db)
     timezone = state.reporting_timezone or timezone
     envelope = body.model_dump(mode="json")
@@ -110,7 +146,16 @@ def execute(db: Session, body: ActivityCommand, timezone: str, *, commit: bool =
         else:
             db.flush()
         return result
+    stopped_source = None
+    if (credit_workout and body.kind in {"switch", "stop"}
+            and (state.workouts or {}).get("settings", {}).get("habit_id")):
+        from app.services.workout_activity import source
+        current = actuals.get_active_actual_block(db)
+        if current:
+            stopped_source = source(db.get(TimeBlock, current.id))
+
     quick_attempt = None
+    quick_guard = None
     if body.kind == "move_boundary" and (
         body.effective.mode != "instant" or body.clear_fields or body.selection_snapshot or
         any(value is not None for value in (body.quick_tracking_id, body.predecessor_id, body.target_source,
@@ -120,7 +165,7 @@ def execute(db: Session, body: ActivityCommand, timezone: str, *, commit: bool =
         raise ValueError("A boundary correction requires only a confirmed Assistant instant and target")
     if body.quick_tracking_id:
         from app.services import quick_tracking
-        quick_attempt = quick_tracking.validate(db, body, timezone)
+        quick_attempt, quick_guard = quick_tracking.validate(db, body, timezone)
         capture(db, "quick_tracking")
         before = _snapshot(db, state, timezone)
     elif history_tracking.is_assistant(db, body):
@@ -150,15 +195,18 @@ def execute(db: Session, body: ActivityCommand, timezone: str, *, commit: bool =
     if (body.kind in {"start", "switch"} and (body.name or body.task_type_path)) or mcp or body.assistant_proposal_id or body.kind == "undo_switch" or body.effective.mode != "server_now" or state.reconciliation is not None or body.selection_snapshot or body.task_id is not None or body.planned_block_id is not None:
         reconciliation.initialize(db, state)
         operations = list(db.scalars(select(ActivityOperation)))
-        intent, effective_at = reconciliation.prepare(db, state, body, operations, timezone)
+        intent, effective_at = reconciliation.prepare(
+            db, state, body, operations, timezone, quick_guard=quick_guard,
+        )
         state.cursor += 1
         operation = ActivityOperation(operation_id=str(body.operation_id), device_id=body.device_id,
                                       sequence=body.sequence, envelope=envelope, cursor=state.cursor,
-                                      outcome="applied", effective_at=effective_at, intent=intent)
+                                      outcome="applied" if intent else "conflict", effective_at=effective_at, intent=intent)
         db.add(operation)
         operations.append(operation)
-        reconciliation.materialize(db, state, operations)
-        if mcp or body.assistant_proposal_id or db.info.get("tracking_capture"):
+        if intent:
+            reconciliation.materialize(db, state, operations)
+        if intent and (mcp or body.assistant_proposal_id or db.info.get("tracking_capture")):
             from app.services.task_type_inference import enqueue_activity
             enqueue_activity(db, body, operation)
         elif body.kind in {"start", "switch", "add"} and body.name and operation.outcome == "applied":
@@ -167,12 +215,16 @@ def execute(db: Session, body: ActivityCommand, timezone: str, *, commit: bool =
             row = db.scalar(select(TimeBlock).where(TimeBlock.activity_source == operation.operation_id))
             if row and not row.task_id and not row.planned_block_id:
                 enqueue(db, row, body)
+        if stopped_source and operation.outcome == "applied":
+            from app.services.workouts import credit_habit
+            db.flush()
+            credit_habit(db, state, stopped_source, timezone)
         if body.kind == "move_boundary" and operation.outcome != "applied":
             raise ValueError("Activity changed. Refresh before moving the boundary.")
         db.flush()
         result = _snapshot(db, state, timezone, ActivityAcknowledgement(
             operation_id=operation.operation_id, outcome=operation.outcome, effective_at=effective_at))
-        if quick_attempt:
+        if quick_attempt and intent:
             quick_tracking.receipt(db, body, before, result, quick_attempt)
         if commit:
             db.commit()
@@ -226,6 +278,9 @@ def execute(db: Session, body: ActivityCommand, timezone: str, *, commit: bool =
                              sequence=body.sequence, envelope=envelope, cursor=state.cursor,
                              outcome=outcome, effective_at=effective_at))
     db.flush()
+    if stopped_source and outcome == "applied":
+        from app.services.workouts import credit_habit
+        credit_habit(db, state, stopped_source, timezone)
     result = _snapshot(db, state, timezone, ActivityAcknowledgement(
         operation_id=str(body.operation_id), outcome=outcome, effective_at=effective_at,
     ))

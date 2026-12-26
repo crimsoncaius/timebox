@@ -13,11 +13,19 @@ from app.models.battle_plan import (
     Task,
     TaskStatus,
 )
-from app.models.time_block import TimeBlock
-from app.schemas.battle_plan import TaskCreate, TaskPatch, TaskPlacement, TaskRead
+from app.models.time_block import BlockLane, TimeBlock
+from app.schemas.battle_plan import (
+    CurrentTaskDescriptionPatch,
+    TaskCreate,
+    TaskPatch,
+    TaskPlacement,
+    TaskRead,
+)
+from app.services import activity_journal
 from app.services.battle_plan._shared import (
     TRASH_DAYS,
     _clean_title,
+    _delete_with_tasks,
     _load_task,
     _next_position,
     _to_read,
@@ -31,19 +39,20 @@ from app.services.reporting import reporting_settings
 
 def _purge_expired_trash(db: Session, now: dt.datetime, *, commit: bool) -> None:
     cutoff = as_utc(now) - dt.timedelta(days=TRASH_DAYS)
-    expired = list(
-        db.execute(select(Task).where(Task.deleted_at.is_not(None), Task.deleted_at < cutoff)).scalars()
-    )
+    if db.scalar(select(Task.id).where(Task.deleted_at < cutoff).limit(1)) is None:
+        return
+    # Take the journal lock before Task locks, then recheck for concurrent restores.
+    state = activity_journal.lock(db)
+    expired = list(db.scalars(select(Task).where(Task.deleted_at < cutoff).order_by(Task.id).with_for_update()))
     expired_ids = {row.id for row in expired}
-    for row in expired:
-        if row.parent_id not in expired_ids:
-            db.execute(
-                update(RecurrenceOccurrence)
-                .where(RecurrenceOccurrence.task_id == row.id)
-                .values(task_id=None, suppressed=True, structurally_protected=True)
-            )
-            db.delete(row)
+    roots = [row for row in expired if row.parent_id not in expired_ids]
     if expired:
+        db.execute(
+            update(RecurrenceOccurrence)
+            .where(RecurrenceOccurrence.task_id.in_([row.id for row in roots]))
+            .values(task_id=None, suppressed=True, structurally_protected=True)
+        )
+        _delete_with_tasks(db, state, roots)
         db.commit() if commit else db.flush()
 
 
@@ -76,6 +85,8 @@ def create_task(db: Session, body: TaskCreate, settings: Settings, *,
         parent = _load_task(db, body.parent_id, for_update=True)
         if parent.parent_id is not None:
             raise ValueError("Subtasks cannot contain subtasks")
+        if parent.recurrence_kind == "quota_parent":
+            raise ValueError("Quota Trackers contain Session Tasks, not Subtasks")
         if parent.deleted_at is not None or parent.archived_at is not None:
             raise ValueError("Cannot add a subtask to an inactive task")
         if parent.status == TaskStatus.completed:
@@ -130,8 +141,25 @@ def create_task(db: Session, body: TaskCreate, settings: Settings, *,
     return _load_task(db, row.id)
 
 
-def patch_task(db: Session, task_id: int, body: TaskPatch, settings: Settings, *, commit: bool = True) -> Task:
+def patch_task(db: Session, task_id: int, body: TaskPatch | CurrentTaskDescriptionPatch,
+               settings: Settings, *, commit: bool = True) -> Task:
+    if isinstance(body, CurrentTaskDescriptionPatch):
+        # Same lock order as completion. Hold both locks through the ordinary
+        # Task mutation so a concurrent Switch or text edit cannot slip in.
+        activity_journal.lock(db)
+        start = db.scalar(select(TimeBlock.start_at).where(
+            TimeBlock.lane == BlockLane.actual,
+            TimeBlock.id == body.activity_id,
+            TimeBlock.task_id == task_id,
+            TimeBlock.end_at.is_(None),
+        ))
+        if start is None or as_utc(start) != body.start_at:
+            raise ValueError("The Current Activity changed. Reopen its notes to edit.")
     row = _load_task_for_mutation(db, task_id)
+    if isinstance(body, CurrentTaskDescriptionPatch):
+        if row.description != body.expected_description:
+            raise ValueError("The Task Description changed. Reopen it to review the latest text.")
+        body = TaskPatch(description=body.description)
     fields = body.model_fields_set
     if fields & {"title", "task_type_id"}:
         row.inference_token = None
@@ -450,6 +478,8 @@ def trash_task(db: Session, task_id: int, *, commit: bool = True, now: dt.dateti
     row = _load_task_for_mutation(db, task_id)
     if row.parent is not None and row.parent.status == TaskStatus.completed:
         raise ValueError("Completed Tasks and their Subtasks are read-only until reopen")
+    if row.deleted_at is not None:
+        return row
     now = now or utc_now()
     row.deleted_at = now
     protect_task_occurrence(db, row)
@@ -457,28 +487,46 @@ def trash_task(db: Session, task_id: int, *, commit: bool = True, now: dt.dateti
     row.reminder_claim_until = None
     if row.parent_id is None:
         for child in row.subtasks:
+            if child.deleted_at is not None:
+                continue
             child.deleted_at = now
             child.reminder_claim_token = None
             child.reminder_claim_until = None
+    _refresh_session_tracker(db, row)
     db.commit() if commit else db.flush()
     return _load_task(db, task_id)
 
 
+def _refresh_session_tracker(db: Session, row: Task) -> None:
+    if row.recurrence_kind == "quota_session":
+        from app.services.recurrence.synchronization import _derive_quota_parents
+
+        _derive_quota_parents(db, row.recurring_template_id)
+
+
 def restore_task(db: Session, task_id: int, *, commit: bool = True) -> None:
     row = _load_task_for_mutation(db, task_id)
-    if row.parent is not None and row.parent.status == TaskStatus.completed:
-        raise ValueError("Completed Tasks and their Subtasks are read-only until reopen")
+    deleted_at = row.deleted_at
+    if deleted_at is None:
+        return
+    if row.parent is not None:
+        if row.parent.deleted_at is not None:
+            raise ValueError("Restore the parent task first")
+        if row.parent.status == TaskStatus.completed:
+            raise ValueError("Completed Tasks and their Subtasks are read-only until reopen")
     row.deleted_at = None
     protect_task_occurrence(db, row)
     if row.parent_id is None:
+        # Only children deleted in this parent's Trash operation belong to its Undo.
         for child in row.subtasks:
-            child.deleted_at = None
-    elif row.parent is not None and row.parent.deleted_at is not None:
-        raise ValueError("Restore the parent task first")
+            if child.deleted_at == deleted_at:
+                child.deleted_at = None
+    _refresh_session_tracker(db, row)
     db.commit() if commit else db.flush()
 
 
 def permanently_delete_task(db: Session, task_id: int, *, commit: bool = True) -> None:
+    state = activity_journal.lock(db)
     row = _load_task_for_mutation(db, task_id)
     if row.parent is not None and row.parent.status == TaskStatus.completed:
         raise ValueError("Completed Tasks and their Subtasks are read-only until reopen")
@@ -490,7 +538,7 @@ def permanently_delete_task(db: Session, task_id: int, *, commit: bool = True) -
         .where(RecurrenceOccurrence.task_id == row.id)
         .values(task_id=None, suppressed=True, structurally_protected=True)
     )
-    db.delete(row)
+    _delete_with_tasks(db, state, [row])
     db.commit() if commit else db.flush()
 
 

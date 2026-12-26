@@ -18,6 +18,14 @@ its block ID, notes and plan link. An earlier start can replace recorded time. A
 must fit in a gap. Interpretation requires a connection. Once interpreted,
 the activity journal keeps pending changes on this device until they sync.
 
+When a live reply arrives, web checks for changes to the affected time.
+If someone stopped or switched on another device while Quick Tracking was
+checking the command, review Day and submit a fresh command if needed.
+The journal checks the original request time and revision again when saving
+and replaying delayed commands. Web keeps the local save time separately
+from the submission time. A change already saved offline can still record
+the time before a later switch or stop.
+
 Web, Android and iOS send `ambient_v1`. Older requests use the same
 interpretation policy. This flag controls whether a handoff can include a destination.
 Web keeps the submitted text available for clarification. If the request
@@ -25,8 +33,28 @@ belongs in Assistant, the command bar tells you where to continue and leaves
 the activity journal unchanged.
 
 Use **Undo** while the confirmation is visible. If another edit changed the
-affected time, inspect it in **Day**. Undo preserves the original receipt in
+affected time, inspect it in **Day**. If the reply to **Change type** is lost,
+the app checks the running activity before it allows Undo or another type.
+A saved type change makes the original Undo unavailable. Undo preserves the original receipt in
 **Assistant → Review**.
+
+## Quick Habit Undo
+
+On Android and iOS, Quick Access can tick or untick one Habit for today when
+immediate changes are enabled. **Undo** restores the same Task, Session Task
+or Checklist Item. Undoing a completion also restores its prior status,
+blocking reason, reminder and removed Planned Blocks. If completing the Task
+stopped its recording, the recorded time stays saved and the timer stays stopped.
+
+To verify, complete only Session 3 of a weekly quota. Plan Session 1 for later
+today and start recording it. Remove a session through Quick Access, tap
+**Undo** and reload. Session 3 should have its original completion time.
+Session 1 should still be planned and running. Repeat with a scheduled Habit
+and add a plan to its reopened Task from another device before tapping **Undo**.
+The app should report a conflict and leave the Task open with the new plan.
+
+The [API tests](../backend/tests/test_quick_habit_undo.py) also cover retries
+of `POST /assistant/quick-tracking/{request_id}/undo` and a changed Reporting Day.
 
 ## Task Type selection
 
@@ -226,7 +254,8 @@ Review corrections require connectivity and a synced local journal. Failed
 validation preserves an editable draft. A lost reply preserves the exact
 operation for explicit Retry; fields are locked until its outcome is known.
 Closing an edited draft asks before discarding it. Neither a retained draft nor
-reconnecting automatically applies a correction. Unsynced quick tracking remains
+reconnecting automatically applies a correction. On web, a pending change made in
+any tab syncs before Review saves. If it cannot sync, nothing is reviewed. Unsynced quick tracking remains
 in the existing durable activity journal and cannot be marked reviewed early.
 
 ## Setup
@@ -277,6 +306,15 @@ minutes and the same reporting date; already-journaled actions can sync later.
 
 Backend tests cover interpretation routing, time zone/DST boundaries, failed
 extraction, stable operation identities, corrections, and receipt atomicity.
+To check [delayed replies](../backend/tests/test_delayed_quick_tracking.py),
+open the same planner in two separate browser profiles. Start one
+activity and confirm both profiles show it.
+Hold the first profile's Quick switch reply. Stop tracking in the second
+profile, then release the reply and reload both. Check that the original
+recording keeps its ID and end time. Repeat with a Quick Stop in the first
+profile and with a later Quick switch in the second. The later switch should
+keep its ID and start time, with no Undo for the declined command.
+
 Android unit tests cover continuation versus start correction and durable
 offline execution/restart. The opt-in `QuickTrackingEntryTest` uses a final speech
 recognition callback against an isolated live backend; it verifies automatic

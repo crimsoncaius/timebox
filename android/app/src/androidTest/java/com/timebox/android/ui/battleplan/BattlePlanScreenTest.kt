@@ -26,6 +26,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.isPopup
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -33,6 +34,7 @@ import androidx.compose.ui.test.performTextInput
 import com.timebox.android.data.BattleTask
 import com.timebox.android.data.PriorityLevel
 import com.timebox.android.data.Project
+import com.timebox.android.data.TaskCollection
 import com.timebox.android.data.TaskStatus
 import com.timebox.android.data.TaskType
 import com.timebox.android.ui.theme.TimeboxTheme
@@ -472,9 +474,9 @@ class BattlePlanScreenTest {
         compose.onNodeWithText("Trash").fetchSemanticsNode()
         compose.onNodeWithText("Recurring").performClick()
         compose.runOnIdle { check(recurringOpened) }
-        compose.onNodeWithText("To Do", substring = true).fetchSemanticsNode()
-        compose.onNodeWithText("Active", substring = true).fetchSemanticsNode()
-        compose.onNodeWithText("Done", substring = true).fetchSemanticsNode()
+        compose.onNodeWithText("To Do  0").assertExists()
+        compose.onNodeWithText("Active  0").assertExists()
+        compose.onNodeWithText("Done  0").assertExists()
     }
 
     @Test
@@ -487,6 +489,72 @@ class BattlePlanScreenTest {
         compose.onNodeWithText("All Tasks", substring = true).performClick()
         compose.onNodeWithText("Task Types").assertDoesNotExist()
         compose.onNodeWithText("Recurring").assertExists()
+    }
+
+    @Test
+    fun projectSheetAnimatesBetweenCompactAndTallContent() {
+        compose.setContent {
+            TimeboxTheme(darkTheme = false) {
+                BattlePlanScreen(state = BattlePlanUiState(loading = false), onRetry = {})
+            }
+        }
+        compose.onNodeWithContentDescription("Filter tasks").performClick()
+        fun headerY() = compose.onNodeWithContentDescription("Close").fetchSemanticsNode().boundsInRoot.top
+        val compact = headerY()
+        compose.mainClock.autoAdvance = false
+        try {
+            compose.onNodeWithText("Projects").performClick()
+            compose.mainClock.advanceTimeBy(120)
+            val expanding = headerY()
+            compose.mainClock.advanceTimeBy(400)
+            val tall = headerY()
+            check(tall < expanding && expanding < compact)
+            compose.onNodeWithText("Filters").performClick()
+            compose.mainClock.advanceTimeBy(120)
+            val contracting = headerY()
+            check(tall < contracting && contracting < compact)
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
+        check(headerY() == compact)
+        compose.onNodeWithText("Urgency").assertExists()
+    }
+
+    @Test
+    fun bothShortcutsShareTheSheetAndDisplayResetPreservesFilters() {
+        var state by mutableStateOf(BattlePlanUiState(loading = false, urgencyFilter = setOf("high", "low")))
+        compose.setContent {
+            TimeboxTheme(darkTheme = false) {
+                BattlePlanScreen(
+                    state = state, onRetry = {},
+                    filterActions = BattlePlanFilterActions(
+                        setDisplay = { sort, details, hide ->
+                            state = state.copy(sort = sort, showDetails = details, hideCompleted = hide)
+                        },
+                    ),
+                )
+            }
+        }
+        compose.onNodeWithText("All Tasks").performClick()
+        compose.onNodeWithText("Display").performClick()
+        compose.onNodeWithText("Order by").performClick()
+        compose.onNodeWithText("Urgency").performClick()
+        compose.onNodeWithText("Task details").performClick()
+        compose.onNodeWithText("Hide").performClick()
+        compose.onNodeWithText("Done").performClick()
+        compose.onNode(hasText("Hide") and hasAnyAncestor(isPopup())).performClick()
+        compose.onNodeWithContentDescription("Close").performClick()
+        compose.runOnIdle { check(!state.showDetails && state.hideCompleted && state.sort.label == "Urgency") }
+        compose.onNodeWithContentDescription("Filter tasks").performClick()
+        compose.onNodeWithText("Reset display").performClick()
+        compose.runOnIdle {
+            check(state.showDetails && !state.hideCompleted && state.sort.label == "Manual order")
+            check(state.activeFilterCount == 1)
+        }
+        compose.onNodeWithText("Filters").performClick()
+        compose.onNodeWithText("2 selected").assertExists()
+        compose.onNodeWithText("Projects").performClick()
+        compose.onNodeWithText("Admin").assertExists()
     }
 
     @Test
@@ -514,13 +582,14 @@ class BattlePlanScreenTest {
 
         compose.onNodeWithContentDescription("Filter tasks").performClick()
         compose.onNodeWithText("Filters").fetchSemanticsNode()
-        compose.onNodeWithText("URGENCY").fetchSemanticsNode()
-        compose.onNodeWithText("IMPORTANCE").fetchSemanticsNode()
-        compose.onNodeWithText("TASK TYPE").fetchSemanticsNode()
+        compose.onNodeWithText("Urgency").performClick()
+        compose.onNodeWithText("Importance").assertExists()
+        compose.onNodeWithText("Task type").assertExists()
         check(compose.onAllNodesWithText("Unset").fetchSemanticsNodes().isEmpty())
-        compose.onNodeWithText("Show 0 tasks").fetchSemanticsNode()
+        compose.onNodeWithText("0 tasks").fetchSemanticsNode()
 
         compose.onAllNodesWithText("High")[0].performClick()
+        compose.onNodeWithText("Task type").performClick()
         compose.onNodeWithText("work / focus").performScrollTo().performClick()
         compose.runOnIdle {
             check(urgencyTapped == "high")
@@ -552,6 +621,7 @@ class BattlePlanScreenTest {
         }
 
         compose.onNodeWithContentDescription("Filter tasks").performClick()
+        compose.onNodeWithText("Task type").performClick()
         compose.onNodeWithContentDescription("coding and 1 sub-types").fetchSemanticsNode()
         compose.onNodeWithText("Included via coding").performScrollTo()
 
@@ -601,6 +671,32 @@ class BattlePlanScreenTest {
         compose.onNodeWithContentDescription("Actions for Task 1").performClick()
         compose.onNodeWithText("Move to Trash").performClick()
         compose.runOnIdle { check(trashRequested == 1) }
+    }
+
+    @Test
+    fun trashSearchMatchesDescriptionsAndTitlesAndCanBeCleared() {
+        compose.setContent {
+            TimeboxTheme(darkTheme = false) {
+                BattlePlanScreen(
+                    state = BattlePlanUiState(
+                        loading = false, collection = TaskCollection.Trash,
+                        tasks = listOf(
+                            battleTask(1).copy(title = "Train to Ipoh", description = "Locker 42"),
+                            battleTask(2).copy(title = "Train to Ipoh"),
+                        ),
+                    ),
+                    onRetry = {},
+                )
+            }
+        }
+
+        compose.onNode(hasSetTextAction()).performTextInput("locker")
+        compose.onNodeWithText("Train to Ipoh").fetchSemanticsNode()
+        compose.onNode(hasSetTextAction()).performTextInput(" missing")
+        compose.onNodeWithText("Try a different title or description.").fetchSemanticsNode()
+        compose.onNodeWithContentDescription("Clear search").performClick()
+        compose.onNode(hasSetTextAction()).performTextInput("IPOH")
+        check(compose.onAllNodesWithText("Train to Ipoh").fetchSemanticsNodes().size == 2)
     }
 
     @Test

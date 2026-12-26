@@ -16,6 +16,24 @@ class TaskSheetFieldTest {
         assertEquals(latest, mergeTaskField(TaskSheetField.TaskType, result, opened))
     }
 
+    @Test fun unsetOnAnEmptyTypeIsAChange() {
+        val draft = TaskComposerDraft(title = "Task").toDetailDraft()
+        val cleared = mergeTaskField(TaskSheetField.TaskType, draft, draft.copy(typeCleared = true))
+        assertNotEquals(draft.normalized(), cleared.normalized())
+        assertTrue(TaskDetailUiState().withDraft(cleared).toTaskDetailDraft().typeCleared)
+        val handle = SavedStateHandle()
+        persistTaskDetailDraft(handle, 5, 1, cleared)
+        assertEquals(cleared, restoreTaskDetailDraft(handle, 5)?.draft)
+    }
+
+    @Test fun aRecoveredDraftTakesTheTypeItsPathBecame() {
+        val saved = TaskComposerDraft(title = "Task", taskTypeId = 30).toDetailDraft()
+        val draft = saved.copy(taskTypeId = null, pendingTypePath = "studio/prep", description = "Bring cards")
+        assertEquals(saved.copy(description = "Bring cards"), draft.withAssignedType(saved))
+        val cleared = saved.copy(taskTypeId = null, typeCleared = true)
+        assertEquals(cleared, cleared.withAssignedType(saved))
+    }
+
     @Test fun importanceAndUrgencyAreIndependent() {
         val initial = TaskComposerDraft(title = "Task", urgency = PriorityLevel.Low).toDetailDraft()
         val changed = mergeTaskField(TaskSheetField.Importance, initial, initial.copy(importance = PriorityLevel.High, urgency = null))

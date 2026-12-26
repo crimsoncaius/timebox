@@ -120,6 +120,34 @@ class TaskCompletionTest {
         assertFalse(completion.notice.value!!.canUndo)
         assertEquals(listOf("reopen:7", "status:7:in_progress"), transport.calls)
     }
+
+    @Test
+    fun `reopen retires Undo even when the later status change fails`() = runTest {
+        val transport = InMemoryTaskCompletionTransport().apply {
+            setStatusFailure = ApiErrorException(ApiError("Could not move reopened Task"))
+        }
+        val completion = TaskCompletion(transport)
+        completion.transition(7, TaskStatus.Open, TaskStatus.Completed).getOrThrow()
+        val noticeId = completion.notice.value!!.id
+
+        assertTrue(completion.transition(7, TaskStatus.Completed, TaskStatus.InProgress).isFailure)
+
+        assertFalse(completion.notice.value!!.canUndo)
+        assertTrue(completion.undo(noticeId).isFailure)
+        assertFalse(transport.calls.any { it.startsWith("undo") })
+    }
+
+    @Test
+    fun `reopen by server ID retires Undo offered under the local ID`() = runTest {
+        val transport = InMemoryTaskCompletionTransport().apply { localId = -1 }
+        val completion = TaskCompletion(transport)
+        completion.transition(-1, TaskStatus.Open, TaskStatus.Completed).getOrThrow()
+
+        completion.transition(7, TaskStatus.Completed, TaskStatus.Open).getOrThrow()
+
+        assertEquals("Task reopened", completion.notice.value?.message)
+        assertFalse(completion.notice.value!!.canUndo)
+    }
 }
 
 private class InMemoryTaskCompletionTransport(
@@ -128,12 +156,13 @@ private class InMemoryTaskCompletionTransport(
     val calls = mutableListOf<String>()
     var undoFailure: Throwable? = null
     var setStatusFailure: Throwable? = null
+    var localId: Int? = null
 
     override suspend fun complete(taskId: Int): Result<TaskCompletionResult> {
         calls += "complete:$taskId"
         return Result.success(
             TaskCompletionResult(
-                task = task(taskId, TaskStatus.Completed),
+                task = task(taskId, TaskStatus.Completed).copy(localId = localId),
                 undoToken = "token-$taskId",
                 removedPlannedBlockIds = removedPlannedBlockIds,
             )
@@ -142,7 +171,7 @@ private class InMemoryTaskCompletionTransport(
 
     override suspend fun reopen(taskId: Int): Result<BattleTask> {
         calls += "reopen:$taskId"
-        return Result.success(task(taskId, TaskStatus.Open))
+        return Result.success(task(taskId, TaskStatus.Open).copy(localId = localId))
     }
 
     override suspend fun setStatus(taskId: Int, status: TaskStatus): Result<BattleTask> {

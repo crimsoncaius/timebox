@@ -4,7 +4,7 @@ Connect a Timebox backend to Codex, Claude Code, ChatGPT, or Claude. The server 
 
 Version 0.4 uses account OAuth by default. Each connection starts read-only (`timebox`). A client can also request `timebox.write`, but the owner must separately check **Also allow changes to my planner**. The tool catalog and annotations describe capabilities, not permissions. Neither scope allows account administration, security settings, export, or linking a calendar.
 
-After migration `055_assistant_access`, Settings groups connections with the same client name, allowlisted HTTPS callback and MCP resource. Local connections group only within a client registration. Expand a group to revoke one connection, or use Disconnect to remove the whole group. Turning off **Allow changes to my planner** keeps read access. Turning it back on restores only previously approved writes. For a read-only assistant, reconnect and explicitly approve changes first.
+After migration `055_assistant_access`, Settings groups connections with the same client name, allowlisted HTTPS callback and MCP resource. Local connections group only within a client registration. Expand a group to revoke one connection, or use Disconnect to remove every connection listed for the group. A connection added after the list was loaded keeps its access and appears when the list refreshes. Turning off **Allow changes to my planner** keeps read access. Turning it back on restores only previously approved writes. For a read-only assistant, reconnect and explicitly approve changes first.
 
 Change History labels MCP changes **External agent** and puts them in **Needs review**. The account backend checks the grant on every planner call. `X-Timebox-Source: mcp` alone never grants access. In Timebox Settings, check the client, date and permissions and revoke individual connections. Signing out leaves grants intact. Suspension or a deletion request invalidates them permanently, including unfinished approvals bound to that account.
 
@@ -16,7 +16,7 @@ Change History labels MCP changes **External agent** and puts them in **Needs re
 | Day Planning | `get_day`, `get_day_summary` | `create_planned_block`, `update_planned_block`, `delete_planned_block`, `commit_plan` |
 | Reports | `get_chronicle`, `get_trends` | — |
 | Recurring Tasks | `list_recurring_series`, `get_recurring_series`, `get_routine_calendar`, `preview_recurrence` | `create_recurring_series`, `update_recurring_series`, `change_recurring_status` |
-| Habits | `get_habits` | `record_habit`. Use `update_recurring_series` to configure tracking for the series or individual Checklist Items. |
+| Habits | `get_habits` | `record_habit`. Use `update_recurring_series` to track a series. Only scheduled series support individual Checklist Items. Quotas track sessions. |
 | Time Goals | `get_time_goals`, `get_goal_period` | `create_time_goal`, `change_goal_target`, `replace_time_goal`, `delete_time_goal` |
 | Activity Tracking | `get_activity`, `get_day` | `change_tracking`, `undo_tracking_switch`, `record_actual_block`, `update_actual_block`, `delete_actual_block` |
 | Shared settings | `get_shared_settings` | `set_reporting_timezone` |
@@ -136,3 +136,7 @@ Redacted integration checks (2026-12-12): a synthetic read grant listed projects
 Give tasks and recurring series descriptive titles. Use `name` for a standalone plan and `selection.name` for starts, switches and backfills. Omit `task_type_id` to inherit a link or let Timebox classify after saving. The immediate result may still show null or `unspecified`. Timebox can create one broad root when no saved path fits, including on the first capture. Never list or create categories just to classify. Pass an existing ID for an explicit choice, or null to leave unclassified. Omission on an edit preserves the current value. An adopted plan keeps its category.
 
 Use `get_classification_questions` on request. Only with the user's explicit permission, call `answer_classification_question` with the offered name and ID to remember it for future matching names. To create an offered root, pass its exact path as `new_root` with a null ID. Leave both null to skip. Answers do not edit previous entries. See [ADR 0034](../../docs/adr/0035-agent-task-type-inference.md).
+
+### Workouts
+
+Enable **Settings → Plugins → Workouts** in Timebox before using the connector. Only the planner can configure the plugin. A read grant can call `read_workouts` to resolve exercise IDs, inspect sets and find the current revision. A write grant can call `record_workout` with one change, including a batch of sets. Reuse the same operation ID and exact arguments after a timeout. Request clarification for ambiguous references and confirm before deleting data or switching activities. See [Workout commands](../../docs/workouts.md#api-and-tools).

@@ -10,6 +10,35 @@ enum TaskTypeRules {
         allowUnset ? types.filter { $0["name"].string != neutral } : types
     }
 
+    /// The path Android and web store for this input, or nil when it names nothing.
+    static func canonical(_ input: String) -> String? {
+        let parts = input.components(separatedBy: "/").map(collapsed).filter { !$0.isEmpty }
+        return parts.isEmpty ? nil : parts.joined(separator: "/").lowercased()
+    }
+
+    static func collapsed(_ input: String) -> String {
+        input.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+
+    static func search(_ types: [JSON], _ query: String, selected: Int? = nil) -> [JSON] {
+        guard let path = canonical(query) else {
+            return types.sorted { left, right in
+                if (left.id == selected) != (right.id == selected) { return left.id == selected }
+                let a = left["name"].string ?? "", b = right["name"].string ?? ""
+                if (a == neutral) != (b == neutral) { return b == neutral }
+                let first = left["usage_count"].int ?? 0, second = right["usage_count"].int ?? 0
+                return first == second ? a < b : first > second
+            }
+        }
+        return types.filter { ($0["name"].string.flatMap(canonical) ?? "").localizedCaseInsensitiveContains(path) }
+    }
+
+    /// Older versions could save a path with repeated spaces. Reuse it instead
+    /// of adding one that looks the same.
+    static func named(_ path: String, in types: [JSON]) -> JSON? {
+        types.first { $0["name"].string == path } ?? types.first { $0["name"].string.flatMap(canonical) == path }
+    }
+
     static func nestedPaths(_ types: [JSON], source: String, destination: String) -> [String] {
         types.compactMap { row in
             guard let name = row["name"].string, name.hasPrefix(source + "/") else { return nil }
@@ -30,11 +59,36 @@ enum TaskTypeRules {
     }
 }
 
+/// The automatic Task Type a draft is showing. Another draft of the same name can
+/// be offered something else, so Save sends this one instead of leaving it out.
+struct InferredTaskType: Equatable {
+    let name: String
+    let path: String
+    let id: Int?
+
+    init?(_ preview: JSON, name: String, choices: [JSON], allowUnset: Bool) {
+        self.name = name
+        if let path = preview["new_path"].string, !allowUnset || path != TaskTypeRules.neutral {
+            self.path = path
+            id = nil
+        } else if let type = choices.first(where: { $0.id == preview["task_type_id"].int }), let path = type["name"].string {
+            self.path = path
+            id = type.id
+        } else { return nil }
+    }
+
+    /// Nothing once the title or catalog has moved on from what was shown.
+    func fields(title: String, types: [JSON]) -> JSON {
+        guard TaskTypeRules.collapsed(title) == name else { return [:] }
+        guard let id else { return ["task_type_path": .string(path)] }
+        return types.contains { $0.id == id } ? ["task_type_id": .int(id)] : [:]
+    }
+}
+
 extension PlannerStore {
     static func normalizedTypePath(_ input: String) throws -> String {
-        let parts = input.components(separatedBy: "/").map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
-        guard !parts.contains("") else { throw PlannerFailure.invalid }
-        return parts.joined(separator: "/")
+        guard let path = TaskTypeRules.canonical(input) else { throw PlannerFailure.invalid }
+        return path
     }
 
     @discardableResult
@@ -45,7 +99,7 @@ extension PlannerStore {
         }
         let parts = name.components(separatedBy: "/")
         let existing = Set(types.compactMap { $0["name"].string })
-        if let match = types.first(where: { $0["name"].string == name }) {
+        if let match = type == nil ? TaskTypeRules.named(name, in: types) : types.first(where: { $0["name"].string == name }) {
             guard type == nil || type?.id == match.id else { throw PlannerFailure.invalid }
             return match.id
         }
@@ -74,6 +128,9 @@ struct TaskTypeField: View {
     // Creation forms send the path with the owning record. Cancelling a draft
     // must never add entries to the shared Task Type catalog.
     var draftPath: Binding<String?>? = nil
+    /// A new path already saved with the record, before sync adds it to the catalog.
+    var savedPath: String? = nil
+    var inferred: Binding<InferredTaskType?>? = nil
     var allowUnset = false
     var unsetLabel = "None"
     var recommendationEnabled = true
@@ -96,7 +153,7 @@ struct TaskTypeField: View {
     private var choices: [JSON] { TaskTypeRules.choices(planner.types, allowUnset: allowUnset) }
 
     private var context: Context {
-        let name = suggestionFor.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+        let name = TaskTypeRules.collapsed(suggestionFor)
         return Context(name: String(name.prefix(2000)), query: picking ? String(query.prefix(2000)) : "",
                        catalog: planner.types, automatic: automatic && selection == nil && draftPath?.wrappedValue == nil)
     }
@@ -113,11 +170,9 @@ struct TaskTypeField: View {
 
     private var hint: String? {
         guard context.automatic else { return nil }
-        if let path = preview["new_path"].string, !allowUnset || path != TaskTypeRules.neutral {
-            return "Inferred · " + path + " (new)"
+        if let shown = InferredTaskType(preview, name: context.name, choices: choices, allowUnset: allowUnset) {
+            return "Inferred · " + shown.path + (shown.id == nil ? " (new)" : "")
         }
-        if let type = choices.first(where: { $0.id == preview["task_type_id"].int }),
-           let name = type["name"].string { return "Inferred · " + name }
         return identifying ? "Identifying…" : nil
     }
 
@@ -130,17 +185,23 @@ struct TaskTypeField: View {
             LabeledContent(title) {
                 let id = selection.map(planner.resolved)
                 let selected = choices.first(where: { $0.id == id })?["name"].string
-                Text(draftPath?.wrappedValue ?? selected ?? hint ?? (allowUnset ? unsetLabel : "Choose…"))
+                // A type deleted on another device stays visible as a choice to replace.
+                let missing = id != nil && planner.ready && !planner.types.contains { $0.id == id }
+                Text(draftPath?.wrappedValue ?? selected ?? savedPath ?? hint ??
+                     (missing ? TaskDetail.unavailable : allowUnset ? unsetLabel : "Choose…"))
             }
         }
         .task(id: Context(name: context.name, query: "", catalog: context.catalog, automatic: context.automatic)) {
             preview = .null
+            inferred?.wrappedValue = nil
             identifying = false
             guard context.automatic, !context.name.isEmpty else { return }
             do {
                 try await Task.sleep(for: .milliseconds(450))
                 identifying = true
-                preview = try await lookup(context, infer: true)
+                let shown = context
+                preview = try await lookup(shown, infer: true)
+                inferred?.wrappedValue = InferredTaskType(preview, name: shown.name, choices: choices, allowUnset: allowUnset)
             } catch {}
             if !Task.isCancelled { identifying = false }
         }
@@ -212,12 +273,26 @@ struct TaskTypeField: View {
         .accessibilityAction(.escape) { picking = false }
     }
 
+    private func typeOption(_ row: JSON) -> some View {
+        Button { choose(row.id) } label: {
+            HStack {
+                Text(row["name"].string ?? "")
+                if recommendation["task_type_id"].int == row.id { Image(systemName: "sparkles") }
+                Spacer()
+                if row.id == selection.map(planner.resolved) { Image(systemName: "checkmark") }
+            }
+        }
+    }
+
     private var results: some View {
         List {
-            if allowUnset { Button(unsetLabel) { choose(nil) } }
-            else if automatic && !choices.contains(where: { $0["name"].string == TaskTypeRules.neutral }) {
-                Button(TaskTypeRules.neutral) { create(TaskTypeRules.neutral) }
-            }
+            let selected = selection.map(planner.resolved)
+            let rows = TaskTypeRules.search(choices, query, selected: selected)
+            let emptyQuery = TaskTypeRules.canonical(query) == nil
+            let showUnset = allowUnset && emptyQuery
+            let pinned = emptyQuery && rows.first?.id == selected ? rows.first : nil
+            if let pinned { typeOption(pinned) }
+            else if showUnset { Button(unsetLabel) { choose(nil) } }
             if let error { Text(error).foregroundStyle(.red) }
             if let name = hint { Text(name).foregroundStyle(.secondary) }
             if let suggested = choices.first(where: { $0.id == recommendation["task_type_id"].int }),
@@ -237,21 +312,17 @@ struct TaskTypeField: View {
                     }
                 }
             }
-            let rows = choices.filter { query.isEmpty || $0["name"].string?.localizedCaseInsensitiveContains(query) == true }
-            ForEach(rows, id: \.id) { row in
-                Button { choose(row.id) } label: {
-                    HStack {
-                        Text(row["name"].string ?? "")
-                        if recommendation["task_type_id"].int == row.id { Image(systemName: "sparkles") }
-                        Spacer()
-                        if row.id == selection.map(planner.resolved) { Image(systemName: "checkmark") }
-                    }
-                }
+            ForEach(rows.dropFirst(pinned == nil ? 0 : 1), id: \.id) { row in
+                typeOption(row)
+            }
+            if showUnset && pinned != nil { Button(unsetLabel) { choose(nil) } }
+            if !allowUnset && automatic && !choices.contains(where: { $0["name"].string == TaskTypeRules.neutral }) {
+                Button(TaskTypeRules.neutral) { create(TaskTypeRules.neutral) }
             }
             if let candidate = try? PlannerStore.normalizedTypePath(query),
                !allowUnset || candidate != TaskTypeRules.neutral,
-               !choices.contains(where: { $0["name"].string == candidate }) {
-                Button("Create “\(query)”", systemImage: "plus") { create(query) }
+               TaskTypeRules.named(candidate, in: choices) == nil {
+                Button("Create “\(candidate)”", systemImage: "plus") { create(candidate) }
             }
         }
         .listStyle(.plain)
@@ -284,7 +355,7 @@ struct TaskTypeField: View {
         do {
             let name = try PlannerStore.normalizedTypePath(input)
             guard !allowUnset || name != TaskTypeRules.neutral else { throw PlannerFailure.invalid }
-            if let existing = planner.types.first(where: { $0["name"].string == name }) {
+            if let existing = TaskTypeRules.named(name, in: planner.types) {
                 choose(existing.id)
             } else if let draftPath {
                 selection = nil
@@ -307,13 +378,13 @@ struct TypeOutlineRow: Identifiable {
     var id: Int { type.id }
 
     static func visible(_ types: [JSON], search: String, collapsed: Set<Int>) -> [Self] {
-        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        let query = TaskTypeRules.canonical(search)
         let records = types.compactMap { type in
             type["name"].string.map { (type, $0, $0.split(separator: "/")) }
         }
-        if !query.isEmpty {
+        if let query {
             return records.compactMap { type, path, _ in
-                guard path.localizedCaseInsensitiveContains(query) else { return nil }
+                guard TaskTypeRules.canonical(path)?.localizedCaseInsensitiveContains(query) == true else { return nil }
                 return Self(type: type, path: path, label: path, depth: 0, branch: false)
             }
         }
@@ -334,6 +405,7 @@ struct TypeOutlineRow: Identifiable {
 }
 
 struct TaskTypesView: View {
+    @Environment(\.workoutStore) private var workouts
     let planner: PlannerStore
     @Environment(PlannerPages.self) private var pages
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -510,6 +582,9 @@ struct TaskTypesView: View {
                 Text(String(parts.last ?? ""))
                     .font(.timeboxBody(13.5, weight: node.branch ? .semibold : .regular)).foregroundStyle(Color.ink)
                     .lineLimit(typeSize.isAccessibilitySize || parts.count > 1 ? nil : 2)
+                if workouts?.snapshot.linkedType(node.id) == true {
+                    Label("Workouts", systemImage: "dumbbell").font(.caption).foregroundStyle(Color.planned)
+                }
             }
         }
         .multilineTextAlignment(.leading)
@@ -534,6 +609,7 @@ struct TaskTypesView: View {
 }
 
 private struct TypeDetail: View {
+    @Environment(\.workoutStore) private var workouts
     enum Action { case rename, delete }
     @FocusState private var renaming: Bool
     @State private var expanded = false
@@ -548,10 +624,12 @@ private struct TypeDetail: View {
     @State private var path = ""
     @State private var target: Int?
     @State private var preview: JSON?
-    @State private var confirming = false
+    @State private var deletion: TaskTypeDeletionReview?
+    @State private var deletionIssue: String?
+    @State private var confirming: TaskTypeDeletionReview.Confirmation?
     @State private var clear = false
-    @State private var blocks = "keep"
-    @State private var goals = "keep"
+    @State private var blocks: TaskTypeDeletionReview.Resolution = .keep
+    @State private var goals: TaskTypeDeletionReview.Resolution = .keep
     @State private var message: String?
     @State private var busy = false
     private var reserved: Bool { type["name"].string == TaskTypeRules.neutral }
@@ -564,8 +642,12 @@ private struct TypeDetail: View {
             renameSheet
         } else {
             ScrollViewReader { scroll in
-                form.onAppear {
+                form.task {
+                    if !reserved && deletion == nil { await reviewDeletion(type) }
                     if initialAction == .delete { scroll.scrollTo("deletion", anchor: .top) }
+                }
+                .onChange(of: deletion?.changed) {
+                    if deletion?.changed == true { scroll.scrollTo("deletion", anchor: .top) }
                 }
             }
             .navigationTitle("Task Type")
@@ -599,6 +681,9 @@ private struct TypeDetail: View {
         return ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 Text("Rename task type").font(.heading(22)).accessibilityAddTraits(.isHeader)
+                if workouts?.snapshot.linkedType(type.id) == true {
+                    Label("Linked to Workouts", systemImage: "dumbbell").foregroundStyle(Color.planned)
+                }
                 if let preview {
                     mergeSummary(preview)
                     Button("Back") { self.preview = nil }
@@ -674,14 +759,14 @@ private struct TypeDetail: View {
                 Section("Path") { Text("Timebox reserves unspecified for unclassified Blocks.") }
             } else {
                 Section("Path") {
-                    Text(type["name"].string ?? "")
+                    Text(deletion?.name ?? type["name"].string ?? "")
                     Button("Rename branch") { showRename = true }
                         .sheet(isPresented: $showRename) {
                             TypeDetail(planner: planner, type: type, counts: counts, initialAction: .rename)
                         }
                 }
             }
-            if let counts {
+            if let counts = deletion?.type ?? counts {
                 Section("Usage") {
                     ForEach(counts.object.keys.filter { $0.hasSuffix("count") }.sorted(), id: \.self) { key in
                         LabeledContent(label(key), value: String(counts[key].int ?? 0))
@@ -709,14 +794,89 @@ private struct TypeDetail: View {
             if let preview { mergeSummary(preview) }
         }
         Section("Deletion") {
-            Toggle("Clear Task references", isOn: $clear).id("deletion")
-            resolution("Blocks", value: $blocks)
-            resolution("Time Goals", value: $goals)
-            Button("Delete Task Type", role: .destructive) { confirming = true }
-                .disabled(target == nil && (blocks == "move" || goals == "move"))
+            if let deletion {
+                let decision = deletion.confirmation(clear: clear, blocks: blocks, goals: goals,
+                                                     destination: planner.types.first { $0.id == target })
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(deletion.name).font(.heading(18))
+                    if deletion.changed {
+                        Text("The Task Type or its references changed. Nothing was deleted. Review the updated details before deleting.")
+                            .foregroundStyle(Color.nowLine)
+                    }
+                }.id("deletion")
+                if deletion.hasTasks { Toggle("Clear Task references", isOn: $clear) }
+                if deletion.hasBlocks { resolution("Blocks", value: $blocks) }
+                if !deletion.goalSummaries.isEmpty {
+                    resolution("Time Goals", value: $goals)
+                    let count = deletion.goalSummaries.count
+                    Text(count == 1 ? "1 Time Goal" : "\(count) Time Goals").font(.timeboxBody(14))
+                    ForEach(deletion.goalSummaries.indices, id: \.self) { index in
+                        Text(deletion.goalSummaries[index]).font(.timeboxBody(12))
+                    }
+                }
+                Button("Delete Task Type", role: .destructive) { confirming = decision }
+                    .disabled(decision == nil)
+            } else if let deletionIssue {
+                Text(deletionIssue).foregroundStyle(Color.nowLine).id("deletion")
+                Button("Refresh deletion details") { Task { await reviewDeletion(type) } }
+            } else {
+                ProgressView("Loading deletion details…").id("deletion")
+            }
         }
-        .confirmationDialog("Delete this Task Type and apply the selected changes?", isPresented: $confirming, titleVisibility: .visible) {
-            Button("Delete Task Type", role: .destructive) { perform("delete") }
+        .confirmationDialog(confirming?.title ?? "", isPresented: Binding(
+            get: { confirming != nil }, set: { if !$0 { confirming = nil } }),
+            titleVisibility: .visible, presenting: confirming) { decision in
+            Button("Delete Task Type", role: .destructive) { deleteType(decision) }
+        } message: { decision in
+            Text(decision.message)
+        }
+    }
+
+    private func reviewDeletion(_ expected: JSON, changed: Bool = false) async {
+        deletion = nil
+        deletionIssue = nil
+        do {
+            var source = expected
+            if source.id < 0 {
+                try await planner.flush()
+                guard let saved = planner.types.first(where: { $0.id == planner.resolved(expected.id) }) else {
+                    throw PlannerFailure.waiting
+                }
+                source = saved
+            }
+            let result = try await planner.request(.get, "task-types/\(source.id)/delete-preview")
+            guard result["task_type"]["created_at"] == source["created_at"] else {
+                deletionIssue = "This Task Type was replaced. Choose a Task Type again."
+                await planner.refresh()
+                return
+            }
+            deletion = try TaskTypeDeletionReview(result, expected: source, changed: changed)
+        } catch {
+            deletionIssue = (error as? HTTPFailure)?.detail ?? error.localizedDescription
+            if (error as? HTTPFailure)?.status == 404 { await planner.refresh() }
+        }
+    }
+
+    private func deleteType(_ decision: TaskTypeDeletionReview.Confirmation) {
+        guard let expected = deletion?.type, !busy else { return }
+        busy = true
+        Task {
+            defer { busy = false }
+            do {
+                try await planner.request(.delete, decision.path, query: decision.query)
+                dismiss()
+            } catch let failure as HTTPFailure where failure.status == 412 {
+                clear = false
+                blocks = .keep
+                goals = .keep
+                target = nil
+                await reviewDeletion(expected, changed: true)
+                await planner.refresh()
+            } catch {
+                deletion = nil
+                deletionIssue = (error as? HTTPFailure)?.detail ?? error.localizedDescription
+                await planner.refresh()
+            }
         }
     }
 
@@ -733,11 +893,11 @@ private struct TypeDetail: View {
     private func label(_ key: String) -> String {
         key.replacingOccurrences(of: "_count", with: "").replacingOccurrences(of: "_", with: " ").capitalized
     }
-    private func resolution(_ title: String, value: Binding<String>) -> some View {
+    private func resolution(_ title: String, value: Binding<TaskTypeDeletionReview.Resolution>) -> some View {
         Picker(title, selection: value) {
-            Text("Keep").tag("keep")
-            Text("Move to destination").tag("move")
-            Text("Delete").tag("delete")
+            Text("Choose…").tag(TaskTypeDeletionReview.Resolution.keep)
+            Text("Move to destination").tag(TaskTypeDeletionReview.Resolution.move)
+            Text("Delete").tag(TaskTypeDeletionReview.Resolution.delete)
         }
     }
     private func perform(_ action: String) {
@@ -747,15 +907,7 @@ private struct TypeDetail: View {
             do {
                 try await planner.flush()
                 let base = "task-types/\(planner.resolved(type.id))"
-                if action == "delete" {
-                    var items = [URLQueryItem]()
-                    if clear { items.append(.init(name: "clear_task_references", value: "true")) }
-                    if blocks == "delete" { items.append(.init(name: "cascade_blocks", value: "true")) }
-                    if goals == "delete" { items.append(.init(name: "delete_goals", value: "true")) }
-                    if blocks == "move", let target { items.append(.init(name: "migrate_blocks_to", value: String(target))) }
-                    if goals == "move", let target { items.append(.init(name: "migrate_goals_to", value: String(target))) }
-                    try await planner.request(.delete, base, query: items)
-                } else if let target {
+                if let target {
                     let result = try await planner.request(.post, base + "/" + action,
                         body: ["target_id": .int(target), "preview_token": preview?["preview_token"] ?? .null])
                     if action == "merge-preview" { preview = result; message = nil; return }

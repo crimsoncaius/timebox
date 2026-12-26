@@ -179,20 +179,23 @@ private struct PreferenceButton: ButtonStyle {
 struct AccountSettingsView: View {
     let session: AccountSession
     private let work: AccountWork
+    let workouts: WorkoutStore
 
-    init(session: AccountSession, assistant: AssistantSession, voice: VoiceCapture, appearance: Binding<Appearance>,
+    init(session: AccountSession, assistant: AssistantSession, voice: VoiceCapture, workouts: WorkoutStore, appearance: Binding<Appearance>,
          openQuick: @escaping () -> Void, customize: @escaping () -> Void) {
         self._appearance = appearance
         self.openQuick = openQuick
         self.customize = customize
         self.session = session
-        work = AccountWork(assistant: assistant, voice: voice)
+        self.workouts = workouts
+        work = AccountWork(assistant: assistant, voice: voice, workouts: workouts)
     }
 
     @State private var info: AccountInfo?
     @State private var assistants: [AssistantGroup]?
     @State private var message: String?
     @State private var busy = false
+    @State private var openingAssistants = false
     @State private var confirmation: Confirmation?
     @State private var document: PlannerExport?
     @State private var saving = false
@@ -247,6 +250,10 @@ struct AccountSettingsView: View {
                         Divider()
                         Button(action: customize) {
                             summary("Shortcuts", "square.grid.2x2", "\(ShortcutLayout.pinLimit) pinned")
+                        }
+                        Divider()
+                        entry("Plugins", "puzzlepiece.extension", "Workouts") {
+                            WorkoutPluginList(store: workouts)
                         }
                         Divider()
                         entry("Reporting time zone", "clock", planner.clock.calendar.timeZone.identifier) {
@@ -375,6 +382,20 @@ struct AccountSettingsView: View {
                 account
             }
         }
+        .onAppear {
+            guard showAssistants else { return }
+            assistants = nil
+            openingAssistants = true
+        }
+        // Wait for any earlier request so its older list cannot replace this one.
+        .task(id: openingAssistants && !busy) {
+            guard openingAssistants, !busy else { return }
+            openingAssistants = false
+            run { account in
+                if info == nil { info = try await account.info() }
+                assistants = try await account.assistants()
+            }
+        }
         .alert(confirmation?.title ?? "", isPresented: Binding(
             get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }
         ), presenting: confirmation) { pending in
@@ -453,7 +474,7 @@ struct AccountSettingsView: View {
 
     @ViewBuilder private var accountStatus: some View {
         if let message { Text(message).font(.timeboxBody(12)).padding(8) }
-        if busy { ProgressView().frame(maxWidth: .infinity) }
+        if busy || openingAssistants { ProgressView().frame(maxWidth: .infinity) }
         else if assistants == nil || info == nil {
             Button("Retry") { run { account in try await load(account) } }
         }
@@ -540,13 +561,13 @@ struct AccountSettingsView: View {
             HStack {
                 VStack(alignment: .leading) {
                     Text(grant.access)
-                    Text("Connected \(grant.created_at.prefix(16).replacingOccurrences(of: "T", with: " ")) UTC")
+                    Text("Connected \(grant.connectionLabel(in: group.grants))")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 Spacer()
                 Button("Revoke", role: .destructive) {
                     confirmation = Confirmation(title: "Revoke access?",
-                        detail: "Remove only this connection for \(group.client).",
+                        detail: grant.revokeExplanation(in: group.grants),
                         action: "Revoke access", change: .revoke(grant))
                 }
             }
@@ -560,10 +581,17 @@ struct AccountSettingsView: View {
 
     private func apply(_ change: AccountChange) {
         run { account in
-            try await session.apply(change, to: account, hasPendingChanges: work.pending)
+            var removed = false
+            do {
+                try await session.apply(change, to: account, hasPendingChanges: work.pending)
+            } catch let error as HTTPFailure where error.status == 404 && !change.endsSession {
+                removed = true
+            }
             if !change.endsSession {
                 assistants = nil
-                assistants = try await account.assistants()
+                let current = try await account.assistants()
+                assistants = current
+                message = removed ? AccountChange.alreadyRemoved : change.stillConnected(in: current)
             }
         }
     }

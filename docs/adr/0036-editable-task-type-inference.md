@@ -6,7 +6,9 @@ After a short pause, send the activity name to the recommendation endpoint with 
 
 On create, omission requests inference, an ID selects an existing type and explicit null leaves the activity unclassified. Blocks store the neutral type. An explicit `task_type_path` stages manual path creation in the activity transaction. Omission on update preserves the assignment. A preview never creates a path or changes an assignment.
 
-Save uses a recent matching planner, name and catalog preview when available. The bounded cache is local to a server process for five minutes. On a miss, spelling is resolved locally and provider work can run after commit. Deferred assignments recheck the record, catalog, links, name and manual changes. Tracking also checks the journal cursor. A failed or interrupted job may leave the record unclassified. Plan Now keeps the pair linked and uses only results available at commit.
+A Task draft sends the default it displays when saved, as an ID or a new path. Another draft's later preview cannot replace it. Choosing Unset is always sent, even when the Task already has no type, and ends pending classification.
+
+For other saves without a choice, the server uses a recent matching planner, name and catalog preview when available. Matching previews that disagree are not reused. The bounded cache is local to a server process for five minutes. On a miss, spelling is resolved locally and provider work can run after commit. Deferred assignments recheck the record, catalog, links, name and manual changes. Tracking also checks the journal cursor. A failed or interrupted job may leave the record unclassified. Plan Now keeps the pair linked and uses only results available at commit.
 
 ## Integration
 

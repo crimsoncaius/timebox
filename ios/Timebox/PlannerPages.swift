@@ -45,6 +45,7 @@ final class PlannerPages {
     var assistantAnchor: Date?
     var calendarMonth: Date?
     var trends = Trends()
+    var appActivity = AppActivitySelection()
     var habitsWeek: Date?
     var goalsWeek: Date?
     var recurringStatus = "active"
@@ -80,6 +81,7 @@ final class PlannerPages {
         linkedDay = convert(linkedDay) ?? linkedDay
         assistantAnchor = convert(assistantAnchor)
         calendarMonth = convert(calendarMonth)
+        appActivity.date = convert(appActivity.date)
         trends.anchor = convert(trends.anchor)
         trends.start = convert(trends.start)
         trends.end = convert(trends.end)

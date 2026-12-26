@@ -86,10 +86,7 @@ internal fun SwitchActivitySheet(
     var startExpanded by remember { mutableStateOf(timing != null) }
     val durationValid = !customDuration || customText.toIntOrNull()?.let { it in 1..90 } == true
     val plannedEnd = planMinutes?.let { now.plusSeconds(it * 60L) }
-    val adjustingPlan = plans.find {
-        it.taskTypeId == selectedType?.id && it.name.orEmpty() == name.trim() &&
-        it.taskId == currentTaskId &&
-        parseActivityInstant(it.startAt) <= now && (parseActivityInstant(it.endAt) > now || (keepCurrent && it.id == currentPlanId)) }
+    val adjustingPlan = planToAdjust(plans, selectedType?.id, name.trim(), currentTaskId, currentPlanId.takeIf { keepCurrent }, now)
     val displaced = plans.filter { it.id != adjustingPlan?.id && plannedEnd != null && parseActivityInstant(it.startAt) < plannedEnd && parseActivityInstant(it.endAt) > now }
     val laterConflict = displaced.any { parseActivityInstant(it.startAt) > now }
     val affected = records.filter { (it.endAt?.let(::parseActivityInstant) ?: now) > selected }
@@ -234,6 +231,20 @@ internal fun SwitchActivitySheet(
 }
 
 /** Minutes of other plans that a new plan from [from] until [until] takes over. */
+/**
+ * The plan a new duration changes. [endedPlanId] is the kept activity's own plan, which may
+ * already have ended. It is extended only if no other plan has begun since.
+ */
+internal fun planToAdjust(
+    plans: List<ActivityPlanDto>, typeId: Int?, name: String, taskId: Int?, endedPlanId: Int?, now: Instant,
+): ActivityPlanDto? = plans.find { plan ->
+    val end = parseActivityInstant(plan.endAt)
+    plan.taskTypeId == typeId && plan.name.orEmpty() == name && plan.taskId == taskId &&
+        parseActivityInstant(plan.startAt) <= now && (end > now || (plan.id == endedPlanId && plans.none {
+            it.id != plan.id && parseActivityInstant(it.startAt) < now && parseActivityInstant(it.endAt) > end
+        }))
+}
+
 internal fun replacedPlanMinutes(from: Instant, until: Instant, plans: List<ActivityPlanDto>): Long = plans.sumOf { plan ->
     val a = maxOf(from, parseActivityInstant(plan.startAt))
     val b = minOf(until, parseActivityInstant(plan.endAt))

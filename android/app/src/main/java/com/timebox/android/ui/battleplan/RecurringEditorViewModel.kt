@@ -90,6 +90,7 @@ class RecurringEditorViewModel(private val repository: TimeboxRepository, privat
     val state: StateFlow<RecurringEditorUiState> = _state.asStateFlow()
     private var previewJob: Job? = null
     private var loadJob: Job? = null
+    private var creationId = java.util.UUID.randomUUID().toString()
     private var baseline: RecurringEditorUiState? = null
 
     fun addUnavailableToReady(taskId: Int) {
@@ -153,6 +154,7 @@ class RecurringEditorViewModel(private val repository: TimeboxRepository, privat
     }
 
     fun open(templateId: Int?, newHabit: Boolean = false) {
+        creationId = java.util.UUID.randomUUID().toString()
         loadJob?.cancel()
         previewJob?.cancel()
         baseline = null
@@ -218,6 +220,7 @@ class RecurringEditorViewModel(private val repository: TimeboxRepository, privat
     fun setImportance(value: PriorityLevel?) = edit { copy(importance = value) }
     fun setMode(value: RecurrenceMode) {
         if (_state.value.templateId != null) return
+        if (value == RecurrenceMode.Quota && _state.value.quotaUnavailableReason != null) return
         edit {
             copy(
                 mode = value,
@@ -272,6 +275,7 @@ class RecurringEditorViewModel(private val repository: TimeboxRepository, privat
     fun save(confirmBackfill: Boolean = false) {
         val current = _state.value
         if (current.saving) return
+        val draftId = creationId
         val validation = validateRecurrenceDraft(current, requireTitle = true)
         if (validation != null) {
             _state.update { it.copy(message = validation, saveError = validation) }
@@ -283,6 +287,7 @@ class RecurringEditorViewModel(private val repository: TimeboxRepository, privat
             val result = if (current.templateId == null) {
                 repository.createRecurringTemplate(
                     RecurringTemplateCreate(
+                        creationId = draftId,
                         title = current.title.trim(),
                         description = current.description.trim(),
                         taskTypeId = current.taskTypeId, typeCleared = current.typeCleared, pendingTypePath = current.pendingTypePath,
@@ -365,8 +370,12 @@ class RecurringEditorViewModel(private val repository: TimeboxRepository, privat
     }
 }
 
+internal val RecurringEditorUiState.quotaUnavailableReason: String?
+    get() = if (checklistText.isBlank()) null else "Subtasks need a schedule. To use a quota, remove them in More details."
+
 internal fun validateRecurrenceDraft(state: RecurringEditorUiState, requireTitle: Boolean): String? {
     if (requireTitle && state.title.isBlank()) return "Title is required."
+    if (state.mode == RecurrenceMode.Quota) state.quotaUnavailableReason?.let { return it }
     val start = runCatching { LocalDate.parse(state.startDate.trim()) }.getOrNull()
         ?: return "Use YYYY-MM-DD for the start date."
     if (state.mode == RecurrenceMode.Scheduled) {
@@ -490,10 +499,10 @@ internal fun RecurringTemplate.toEditorState(taskTypes: List<TaskType>) = Recurr
     },
     endDate = endDate?.toString().orEmpty(),
     cycleLimit = cycleLimit?.toString().orEmpty(),
-    checklistText = checklistItems.sortedBy { it.position }.joinToString("\n") { it.title },
+    checklistText = scheduledChecklistItems.sortedBy { it.position }.joinToString("\n") { it.title },
     keepUnfinishedOverdue = keepUnfinishedOverdue,
     trackAsHabit = trackAsHabit,
-    trackedChecklistItemIds = checklistItems.filter { it.trackAsHabit }.map { it.id }.toSet(),
+    trackedChecklistItemIds = scheduledChecklistItems.filter { it.trackAsHabit }.map { it.id }.toSet(),
     queuePreplanning = preplanningMode == "ready_to_plan",
     preplanningSlots = preplanningSchedule?.slots?.sortedBy { it.position }?.map { slot ->
         RecurringPreplanningSlotDraft(

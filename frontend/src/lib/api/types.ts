@@ -88,6 +88,8 @@ export interface BattleTask {
   project: Project | null
   task_type_id: number | null
   task_type: TaskType | null
+  /** A path queued with a new Task, before the server assigns its ID. */
+  task_type_path?: string
   recurring_template_id?: number | null
   recurring_template_title?: string | null
   occurrence_key?: string | null
@@ -104,6 +106,7 @@ export interface BattleTask {
   blocking_reason?: string | null
   status: TaskStatus
   completed_at?: string | null
+  completion_generation?: number
   version?: number
   urgency: PriorityLevel | null
   importance: PriorityLevel | null
@@ -206,6 +209,10 @@ export interface TimeBlock {
   updated_at: string
 }
 
+/** An interval edit uses either Day minutes or both exact instants. */
+export type TimeBlockPatch = Partial<Pick<TimeBlock,
+  'task_type_id' | 'task_id' | 'name' | 'note' | 'start_minute' | 'end_minute' | 'start_at' | 'end_at'>>
+
 export interface ActualBlock {
   id: number
   task_type_id: number
@@ -227,6 +234,7 @@ export interface ActualBlockDayProjection {
   start_minute: number
   end_minute: number
   duration_minutes: number
+  duration_seconds?: number
   day_length_minutes?: number
 }
 
@@ -373,6 +381,7 @@ export type RecurringTemplateWrite = RecurrenceRuleWrite & {
   keep_unfinished_overdue?: boolean
   track_as_habit?: boolean
   habit_checklist_item_ids?: number[]
+  track_checklist_item_id?: number
   preplanning_mode?: 'none' | 'ready_to_plan' | 'planned_time'
   preplanning_schedule?: {
     slots: Array<{
@@ -390,8 +399,12 @@ export type RecurrencePreview = {
   past_tasks: number
 }
 
-/** Matches backend 409 detail when DELETE /task-types/:id has blocks (no cascade/migrate). */
-export const TASK_TYPE_STILL_IN_USE_DETAIL = 'Task type is still used by existing blocks'
+export type TaskTypeDeletePreview = {
+  task_type: TaskType
+  goal_summaries: string[]
+  preview_token: string
+}
+
 export interface PlannedRecordingResult {
   status: 'recorded' | 'already_recorded' | 'confirmation_required'
   start_at: string

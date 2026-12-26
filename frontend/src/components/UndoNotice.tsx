@@ -62,7 +62,9 @@ export function UndoNotice({ notice, onDismiss, onFailure, paused, edit }: {
       await notice.undo()
       if (mounted.current) dismissRef.current(notice.id)
     } catch (cause) {
-      const unavailable = cause instanceof ApiHttpError && [404, 409, 410].includes(cause.status)
+      const unavailable = cause instanceof ApiHttpError && (
+        [404, 409, 410].includes(cause.status) || (notice.kind === 'completion' && cause.status === 422)
+      )
       const message = unavailable ? `Undo is no longer available for ${notice.title}. ${errorMessage(cause, '')}` : errorMessage(cause, `Could not undo ${notice.title}`)
       if (mounted.current) { setFailure(message); setPhase(unavailable ? 'unavailable' : 'failed') }
       else {

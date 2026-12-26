@@ -1,4 +1,10 @@
-"""Run the iPhone Assistant journey on a disposable Dev API with a scripted chat model."""
+"""Run the iPhone Assistant journey on a disposable Dev API with a scripted chat model.
+
+For AccountUITests/testReopeningConnectedAssistantsReloadsGrants, start a separate
+fresh instance with TIMEBOX_ASSISTANT_PORT=18387. Run just that UI test with
+TEST_RUNNER_TIMEBOX_ASSISTANT_UI_PORT=18387. ExternalAssistantFixtureTests can
+use TEST_RUNNER_TIMEBOX_ASSISTANT_PORT in its own run. The default is 18376.
+"""
 
 import os
 from contextvars import ContextVar
@@ -15,7 +21,7 @@ MARKER = {"script": "create-task-v1"}
 
 
 def install_connector(app):
-    """Keep both disposable MCP tokens inside this loopback process."""
+    """Keep disposable MCP tokens inside this loopback process."""
     from app.core.time import today_in_tz, utc_now
     from app.multi_user import interactive_identity
     from app.services import change_history
@@ -35,8 +41,12 @@ def install_connector(app):
                 for role in ("reader", "writer"):
                     clients[role], _, _ = issue(api, user=user, write=role == "writer")
                 return {"connected": True}
-            if set(clients) != {"reader", "writer"}:
+            if not {"reader", "writer"}.issubset(clients):
                 raise HTTPException(409)
+            if step == "reconnect" and "new" not in clients:
+                user = {"Authorization": request.headers["authorization"]}
+                clients["new"], _, _ = issue(api, user=user)
+                return {"connected": True}
             if step == "access":
                 return {role: api.get("/tasks", headers=headers).status_code for role, headers in clients.items()}
             if step == "write":
@@ -220,6 +230,7 @@ def disposable_assistant():
 
 
 if __name__ == "__main__":
+    PORT = int(os.environ.get("TIMEBOX_ASSISTANT_PORT", PORT))
     try:
         serve()
     except KeyboardInterrupt:

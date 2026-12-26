@@ -184,6 +184,10 @@ def test_grant_scope_and_immediate_independent_revocation(api):
     read, tokens, client_id = issue(api)
     write, _, _ = issue(api, write=True)
     assert api.get("/task-types/clarifications", headers=read).status_code == 200
+    for grant in (read, write):
+        assert api.get("/task-types/1/delete-preview", headers=grant).status_code == 403
+        assert api.delete("/task-types/1", headers=grant).status_code == 403
+    assert api.post("/activity/workouts", headers=read, json={}).status_code == 403
     answer = {"name": "Tennis", "task_type_id": None}
     assert api.put("/task-types/clarifications", headers=read, json=answer).status_code == 403
     assert api.put("/task-types/clarifications", headers=write, json=answer).status_code == 409
@@ -363,6 +367,64 @@ def test_shared_host_exchanges_tokens_and_routes_tools_under_rls(monkeypatch):
             assert "Shared host test" in call(writer, "list_projects").text
             assert "Shared host test" not in call(reader, "list_projects").text
             assert "Read-only" in call(reader, "create_project", name="Not allowed").text
+
+            today = call(writer, "get_habits").json()["result"]["structuredContent"]["today"]
+            active = call(writer, "create_task", title="Call pool", fields={
+                "status": "in_progress", "task_type_id": None,
+            }).json()["result"]["structuredContent"]
+            assert active["ready_to_plan"]
+            task_id = active["id"]
+            trashed = call(writer, "trash_task", task_id=task_id).json()["result"]["structuredContent"]
+            detail = call(writer, "get_task", task_id=task_id).json()["result"]["structuredContent"]
+            trash = call(writer, "list_tasks", state="trash").json()["result"]["structuredContent"]["tasks"]
+            for snapshot in (trashed, detail, next(t for t in trash if t["id"] == task_id)):
+                assert snapshot["deleted_at"] and not snapshot["ready_to_plan"]
+            booking = dict(day=today, task_id=task_id, start_minute=300, end_minute=340)
+            assert call(writer, "create_planned_block", **booking).json()["result"]["isError"]
+            assert not call(writer, "restore_task", task_id=task_id).json()["result"]["isError"]
+            restored = call(writer, "get_task", task_id=task_id).json()["result"]["structuredContent"]
+            assert restored["ready_to_plan"] and restored["status"] == "in_progress"
+            assert not call(writer, "create_planned_block", **booking).json()["result"]["isError"]
+
+            series = call(
+                writer, "create_recurring_series", title="Practice",
+                rule={"mode": "scheduled", "frequency": "daily", "start_date": today},
+                options={"track_as_habit": True, "task_type_id": None, "checklist_titles": ["Stretch"]},
+            ).json()["result"]["structuredContent"]
+            tick = {"series_id": series["id"], "day": today, "tick": True}
+            assert "Read-only" in call(reader, "record_habit", **tick).text
+            item = series["checklist_items"][0]["id"]
+            assert not call(writer, "record_habit", **tick, item_id=item).json()["result"]["isError"]
+            edited = call(
+                writer, "update_recurring_series", series_id=series["id"], changes={"track_as_habit": False},
+            )
+            assert not edited.json()["result"]["isError"]
+            for command in (tick, {**tick, "item_id": item, "tick": False}):
+                refused = call(writer, "record_habit", **command).json()["result"]
+                assert refused["isError"] and "Refresh Habits" in refused["content"][0]["text"]
+            saved = call(writer, "get_task", task_id=series["current_tasks"][0]["id"])
+            task = saved.json()["result"]["structuredContent"]
+            assert task["status"] == "open" and task["subtasks"][0]["checked"]
+
+            quota = call(
+                writer, "create_recurring_series", title="Training",
+                rule={"mode": "quota", "frequency": "weekly", "quota_count": 2, "start_date": today},
+                options={"track_as_habit": True, "task_type_id": None},
+            ).json()["result"]["structuredContent"]
+            for changes in (
+                {"checklist_titles": ["Journal", "Stretch"]},
+                {"track_as_habit": False, "habit_checklist_item_ids": [item]},
+            ):
+                refused = call(
+                    writer, "update_recurring_series", series_id=quota["id"], changes=changes,
+                ).json()["result"]
+                assert refused["isError"] and "Checklist Items require a scheduled" in refused["content"][0]["text"]
+            saved_quota = call(writer, "get_recurring_series", series_id=quota["id"])
+            assert saved_quota.json()["result"]["structuredContent"] == quota
+            habits = call(writer, "get_habits").json()["result"]["structuredContent"]["habits"]
+            tracked = next(row for row in habits if row["template_id"] == quota["id"])
+            assert tracked["tracked"] and tracked["items"] == []
+
             grant = client.get("/account/grants", headers=ALICE).json()[0]
             assert client.delete("/account/grants/" + grant["id"], headers=ALICE).status_code == 204
             assert call(writer, "list_projects").status_code == 401
@@ -399,6 +461,17 @@ def test_postgres_grants_follow_planner_rls_and_never_revive(monkeypatch):
                 return done
 
             monkeypatch.setattr(inference._pool, "submit", submit)
+            enable = dict(operation_id=str(uuid4()), revision=0, action="configure",
+                          settings=dict(enabled=True, create_type="fitness/gym"))
+            assert client.get("/activity/workouts", headers=alice).status_code == 403
+            assert client.post("/activity/workouts", headers=alice, json=enable).status_code == 403
+            for account in (ALICE, BOB):
+                client.post("/activity/workouts", headers=account, json=enable).raise_for_status()
+            custom = dict(operation_id=str(uuid4()), revision=1, action="create",
+                          custom=dict(name="Private curl", equipment="Cable", mode="total"))
+            for _ in range(2):
+                saved = client.post("/activity/workouts", headers=alice, json=custom).raise_for_status().json()
+                assert saved["revision"] == 2
             category = client.post("/task-types", headers=alice, json={"name": "Exercise"}).raise_for_status().json()
             monkeypatch.setattr(inference, "classify", lambda *_: (category["id"], []))
             task = client.post("/tasks", headers=alice, json={"title": "Run"}).raise_for_status().json()
@@ -414,6 +487,7 @@ def test_postgres_grants_follow_planner_rls_and_never_revive(monkeypatch):
                 assert (
                     "Alice's project" not in client.get("/projects", headers=reader).raise_for_status().text
                 )
+                assert "Private curl" not in client.get("/activity/workouts", headers=reader).raise_for_status().text
                 assert client.get(task_path, headers=reader).status_code == 404
                 verifier, params = registration(client)
                 path = review(client, params, BOB)
@@ -461,3 +535,39 @@ def test_equal_names_do_not_merge_local_registrations_or_hosted_clients(api):
     assert api.get("/projects", headers=other).status_code == 401
     for headers in (hosted, local):
         assert api.get("/projects", headers=headers).status_code == 200
+
+
+def test_disconnect_removes_only_the_listed_connections(api):
+    first, _, _ = issue(api)
+    second, _, _ = issue(api, write=True)
+    listed = api.get("/account/grants", headers=ALICE).json()
+    path = "/account/assistants/" + listed[0]["assistant_id"]
+    shown = {"grant": [grant["id"] for grant in listed]}
+    # Another client connects, and one more is still exchanging its code, after the list was shown.
+    added, _, _ = issue(api, write=True)
+    verifier, params = registration(api)
+    code = approve(api, review(api, params), verifier, params)
+    # Bob has the same assistant. Neither owner can name the other's connections.
+    bob, _, _ = issue(api, BOB)
+    bobs = {"grant": [grant["id"] for grant in api.get("/account/grants", headers=BOB).json()]}
+    assert api.delete(path, headers=BOB, params=shown).status_code == 404
+    assert api.delete(path, headers=ALICE, params=bobs).status_code == 404
+    assert api.delete(path, headers=bearer("old"), params=shown).status_code == 428
+    assert api.delete(path, headers=ALICE, params={"grant": "invalid"}).status_code == 422
+    for headers in (first, second, added, bob):
+        assert api.get("/projects", headers=headers).status_code == 200
+
+    # A listed connection that is already gone does not block removing the others.
+    assert api.delete("/account/grants/" + listed[0]["id"], headers=ALICE).status_code == 204
+    assert api.delete(path, headers=ALICE, params=shown).status_code == 204
+    for headers in (first, second):
+        assert api.get("/projects", headers=headers).status_code == 401
+    assert api.post("/projects", headers=added, json={"name": "Still connected"}).status_code == 201
+    assert api.get("/projects", headers=bob).status_code == 200
+    assert api.post("/oauth/token", data=code).status_code == 200
+
+    # Every listed connection is gone. The stale confirmation must leave the replacements alone.
+    assert api.delete(path, headers=ALICE, params=shown).status_code == 404
+    remaining = api.get("/account/grants", headers=ALICE).json()
+    assert len(remaining) == 2 and not {grant["id"] for grant in remaining} & set(shown["grant"])
+    assert api.get("/projects", headers=added).status_code == 200

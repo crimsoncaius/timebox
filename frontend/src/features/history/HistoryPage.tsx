@@ -40,10 +40,13 @@ export function HistoryPage() {
   const [today, setToday] = useState('')
   const applicationMonth = today ? calendarMonthFromIso(today) : null
   const viewMonth = useMemo(() => month ? calendarMonthFromIso(month) : null, [month])
+  const [retry, setRetry] = useState(0)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
 
+  // Trends can show recordings saved since this month loaded, so read it again whenever Calendar opens.
   useEffect(() => {
+    if (view !== 'calendar') return
     let active = true
     void api.chronicleMonth(month).then((data) => {
       if (!active) return
@@ -57,7 +60,7 @@ export function HistoryPage() {
       setLoading(false)
     })
     return () => { active = false }
-  }, [month])
+  }, [month, view, retry])
 
   const visibleMonth = viewMonth ?? applicationMonth
 
@@ -82,9 +85,15 @@ export function HistoryPage() {
     showMonth({ y: n.year, m: n.month })
   }, [visibleMonth, applicationMonth, showMonth])
 
+  const retryMonth = useCallback(() => {
+    setLoading(true)
+    setError(null)
+    setRetry(value => value + 1)
+  }, [])
   const onThisMonth = useCallback(() => {
     if (viewMonth) showMonth(null)
-  }, [viewMonth, showMonth])
+    else if (error) retryMonth()
+  }, [viewMonth, showMonth, error, retryMonth])
 
   return (
     <Layout mainClassName="w-full px-3 py-5 sm:px-8 lg:px-10">
@@ -116,24 +125,29 @@ export function HistoryPage() {
           const latest = Object.keys(days).sort().at(-1)
           if (!latest) return
           setHighlight({ name, days, range })
+          setLoading(true)
           setSearchParams({ date: latest }, { replace: true })
         }} />
       </div>
       {view === 'calendar' && <>
       {highlight && <ChronicleHighlight highlight={highlight} onBack={() => selectView('trends')} onClear={() => setHighlight(null)} />}
       {error && (
-        <div className="mb-6 rounded-xl border border-error-container bg-error-container/20 px-4 py-3 text-sm text-on-error-container">
-          {error}
+        <div role="alert" className="mb-6 rounded-xl border border-error-container bg-error-container/20 px-4 py-3 text-sm text-on-error-container">
+          <p>{error}</p>
+          <div className="mt-2 flex gap-4">
+            <button type="button" className="min-h-10 underline" onClick={retryMonth}>Retry</button>
+            <button type="button" className="min-h-10 underline" onClick={onThisMonth}>This month</button>
+          </div>
         </div>
       )}
 
       {loading && <p className="text-on-surface-variant">Loading…</p>}
 
-      {!loading && rows.length === 0 && !highlight && (
+      {!loading && !error && rows.length === 0 && !highlight && (
         <p className="mb-10 text-on-surface-variant">No planned, recorded, or completed days this month.</p>
       )}
 
-      {!loading && visibleMonth && (
+      {!loading && !error && visibleMonth && (
         <ChronicleMonthGrid
           year={visibleMonth.y}
           month={visibleMonth.m}

@@ -1,8 +1,11 @@
+import FamilyControls
 import SwiftUI
 
 @main
 struct TimeboxApp: App {
     @UIApplicationDelegateAdaptor(AssistantAppDelegate.self) private var delegate
+    @ObservedObject private var authorization = AuthorizationCenter.shared
+    @Environment(\.scenePhase) private var phase
     @State private var session = AccountSession()
     @State private var planner: PlannerStore?
     @State private var tracking: TrackingStore?
@@ -28,6 +31,12 @@ struct TimeboxApp: App {
             #else
             root
             #endif
+        }
+        .onChange(of: authorization.authorizationStatus, initial: true) {
+            appExclusions.refresh(authorization.authorizationStatus)
+        }
+        .onChange(of: phase) {
+            if phase == .active { appExclusions.refresh(authorization.authorizationStatus) }
         }
     }
 

@@ -19,6 +19,14 @@ import com.timebox.android.data.ActualBlock
 import com.timebox.android.data.ArchivedDay
 import com.timebox.android.data.LinkedTask
 import com.timebox.android.data.TaskStatus
+import com.timebox.android.data.TimeboxRepository
+import com.timebox.android.data.remote.ChronicleMonthDto
+import com.timebox.android.data.remote.TimeboxApi
+import com.timebox.android.data.remote.TrendNodeDto
+import com.timebox.android.data.remote.TrendsDto
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import java.lang.reflect.Proxy
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -229,6 +237,33 @@ class ChronicleScreenTest {
         compose.onNodeWithTag("chronicle-view-trends").assertDoesNotExist()
         compose.onNodeWithText("Recorded time content").assertIsDisplayed()
         compose.onNodeWithContentDescription("Chronicle month content").assertDoesNotExist()
+    }
+
+    @Test
+    fun directTimeKeepsItsParentPathInTheHighlight() {
+        val days = mapOf("2026-09-18" to 1800.0)
+        val both = mapOf("2026-09-18" to 3600.0)
+        val fiction = TrendNodeDto("home/reading/fiction", "fiction", 1800.0, 1800.0, days, days)
+        val reading = TrendNodeDto("home/reading", "reading", 3600.0, 1800.0, both, days, listOf(fiction))
+        val home = TrendNodeDto("home", "home", 3600.0, 0.0, both, emptyMap(), listOf(reading))
+        val api = Proxy.newProxyInstance(TimeboxApi::class.java.classLoader, arrayOf(TimeboxApi::class.java)) { _, method, _ ->
+            when (method.name) {
+                "trends" -> TrendsDto("2026-09-14", "2026-09-20", "2026-09-19", "UTC", "2026-09-19T05:00:00Z", 3600.0, listOf(home))
+                "chronicleMonth" -> ChronicleMonthDto("2026-09", "2026-09-19", emptyList())
+                else -> error("Unexpected ${method.name}")
+            }
+        } as TimeboxApi
+        val viewModel = ChronicleViewModel(TimeboxRepository(api))
+        compose.setContent {
+            val state by viewModel.state.collectAsState()
+            TimeboxTheme(darkTheme = false) { TrendsScreen(state, viewModel, {}, {}, {}) }
+        }
+        compose.runOnIdle { viewModel.selectView(ChronicleView.Trends) }
+        compose.waitUntil(5_000) { viewModel.state.value.trends != null }
+        compose.onNodeWithText("home").performClick()
+        compose.onNodeWithText("reading").performClick()
+        compose.onNodeWithText("(direct)").performClick()
+        compose.runOnIdle { assertEquals("Directly under home/reading", viewModel.state.value.highlightedType) }
     }
 
     private fun showChronicle(

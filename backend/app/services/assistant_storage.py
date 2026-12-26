@@ -77,21 +77,48 @@ def ensure_current(capabilities, *, surface="internal"):
         raise HTTPException(503, "Conversation could not be opened. Please retry.") from None
 
 
+def close_pending_proposals(db, conversation):
+    """Retire unconfirmed reviews while holding the conversation's scope lock."""
+    from app.services import assistant_changes, assistant_domain_proposals, assistant_task_operations
+
+    assistant_task_operations.close_pending(db, conversation.id)
+    assistant_changes.close_pending(db, conversation.id)
+    assistant_domain_proposals.close_pending(db, conversation.id, conversation.closed_at)
+
+
+def _close(db, conversation):
+    """Close and fence the active response in the same conversation transaction."""
+    now = dt.datetime.now(dt.UTC)
+    conversation.closed_at = conversation.closed_at or now
+    # An owner can checkpoint or finish before its next heartbeat. Preserve any
+    # earlier Stop so repeated closes never extend the grace period.
+    stop = (
+        update(AssistantAttempt)
+        .where(AssistantAttempt.conversation_id == conversation.id, AssistantAttempt.status == "running")
+        .values(stop_requested_at=func.coalesce(AssistantAttempt.stop_requested_at, now))
+        .returning(AssistantAttempt.run_id)
+    )
+    stopping = db.scalars(stop).all()
+    close_pending_proposals(db, conversation)
+    return stopping
+
+
 def create(key, capabilities, previous_conversation_id=None):
     from app.services.command_receipts import protected
     try:
         with write_session("current", key, previous_conversation_id) as db:
-            if previous_conversation_id and not protected(db, previous_conversation_id):
-                from app.services.assistant_task_operations import close_pending
+            stopping = []
+            if previous_conversation_id:
                 previous = db.get(AssistantConversation, previous_conversation_id, with_for_update=True)
                 if previous is None:
                     raise HTTPException(404, "Previous conversation not found")
                 if previous.surface != "internal":
                     raise HTTPException(409, "A new chat cannot close Ambient history.")
-                previous.closed_at = previous.closed_at or dt.datetime.now(dt.UTC)
-                close_pending(db, previous_conversation_id)
+                if not protected(db, previous.id):
+                    stopping = _close(db, previous)
             db.add(AssistantConversation(id=key, capabilities=capabilities, created_at=dt.datetime.now(dt.UTC)))
             db.commit()
+            return stopping
     except SQLAlchemyError:
         raise HTTPException(503, "Conversation could not be saved. Please retry.") from None
 
@@ -198,6 +225,18 @@ def answer_without_schedule(attempt):
     return answer
 
 
+def _has_later_handoff(db, key, attempt_id, now):
+    # A handoff moves the attempt to Internal but still counts in the Ambient
+    # transcript. An interrupted or stopped answer leaves the question retryable.
+    return db.scalar(select(AssistantAttempt.id).join(
+        AssistantAmbientTurn, AssistantAmbientTurn.run_id == AssistantAttempt.run_id,
+    ).where(
+        AssistantAmbientTurn.origin_id == key, AssistantAmbientTurn.destination == "internal",
+        AssistantAttempt.id > attempt_id,
+        or_(AssistantAttempt.status == "completed", assistant_runs.live(now)),
+    ).limit(1)) is not None
+
+
 def begin(key, run_id, question, model, owner=None, capabilities=None, *, screen=None, quick_request_id=None, reply_to=None):
     """Admit a leased attempt. Detached commands already own an account execution slot."""
     try:
@@ -205,7 +244,8 @@ def begin(key, run_id, question, model, owner=None, capabilities=None, *, screen
             from app.services.command_receipts import claim_token, require_claim
             require_claim(db, run_id)
             detached = bool(claim_token.get())
-            lease = assistant_runs.admit(db, key, owner, dt.datetime.now(dt.UTC)) if owner else {}
+            now = dt.datetime.now(dt.UTC)
+            lease = assistant_runs.admit(db, key, owner, now) if owner else {}
             row = db.get(AssistantConversation, key, with_for_update=True)
             if owner and (row is None or row.closed_at is not None or (row.surface == "ambient") != (screen is not None)):
                 raise HTTPException(409, "The conversation does not match this entry point.")
@@ -222,7 +262,8 @@ def begin(key, run_id, question, model, owner=None, capabilities=None, *, screen
                     query = query.where(AssistantAttempt.run_id == reply_to)
                 previous = db.scalar(query.order_by(AssistantAttempt.id.desc()).limit(1))
                 if (not previous or previous.run_id != reply_to or not previous.acknowledged
-                        or not (previous.context_inputs or {}).get("ask_user")):
+                        or not (previous.context_inputs or {}).get("ask_user")
+                        or (row.surface == "ambient" and _has_later_handoff(db, key, previous.id, now))):
                     raise HTTPException(409, "This question is no longer current. Refresh the conversation.")
                 inputs = previous.context_inputs
                 reply = {**inputs["question_origin"], "question": inputs["ask_user"],
@@ -306,24 +347,40 @@ def previous_screen(key):
 
 
 def capture(run_id, answer, reads, card, status="running", error=None, proposal=None):
+    """Checkpoint accepted output and return the durable response status."""
+    from app.services.assistant_task_operations import finish_source
+
     cards = displayed_cards(card)
     card = cards[0] if len(cards) == 1 else cards or None
+    output = dict(answer=answer, snapshots=reads, displayed_plan=card, tracking_proposal=proposal, error=error)
     try:
         with write_session(conversation_of(run_id)) as db:
             query = update(AssistantAttempt).where(AssistantAttempt.run_id == run_id)
             if status in ("running", "completed"):
-                query = query.where(or_(AssistantAttempt.owner.is_(None), (
-                    assistant_runs.live(dt.datetime.now(dt.UTC)) & AssistantAttempt.stop_requested_at.is_(None))))
-            saved = db.execute(query.values(
-                answer=answer, snapshots=reads, displayed_plan=card, tracking_proposal=proposal, status=status, error=error,
-            ))
+                query = query.where(assistant_runs.accepting_output(dt.datetime.now(dt.UTC)))
+            else:
+                # A rejected checkpoint may already include the next delta or a
+                # reset. Cleanup must keep the last accepted output and must not
+                # rewrite an attempt already settled by recovery.
+                row = db.execute(select(AssistantAttempt.status, AssistantAttempt.answer, AssistantConversation.closed_at)
+                                 .join(AssistantConversation, AssistantConversation.id == AssistantAttempt.conversation_id)
+                                 .where(AssistantAttempt.run_id == run_id).with_for_update()).one_or_none()
+                if row is None:
+                    raise OwnershipLost("This request no longer owns the response.")
+                if row.status != "running":
+                    return row.status
+                if row.closed_at is not None:
+                    status, answer = "stopped", row.answer
+                    output = {}
+            saved = db.execute(query.values(status=status, **output).execution_options(synchronize_session=False))
             if not saved.rowcount:
                 raise OwnershipLost("This request no longer owns the response.")
-            from app.services.assistant_task_operations import finish_source
-            finish_source(db, run_id, status)
-            if status != "running" and (record := db.info.get("analytics")):
-                record("assistant_finished", {"run_id": run_id, "answer": answer, "status": status})
+            if status != "running":
+                finish_source(db, run_id, status)
+                if record := db.info.get("analytics"):
+                    record("assistant_finished", {"run_id": run_id, "answer": answer, "status": status})
             db.commit()
+            return status
     except (SQLAlchemyError, TimeoutError):
         raise CaptureError("The response could not be saved. Please retry.") from None
 
@@ -331,7 +388,11 @@ def capture(run_id, answer, reads, card, status="running", error=None, proposal=
 def capture_inputs(run_id, inputs):
     try:
         with write_session() as db:
-            db.execute(update(AssistantAttempt).where(AssistantAttempt.run_id == run_id).values(context_inputs=inputs))
+            saved = db.execute(update(AssistantAttempt).where(
+                AssistantAttempt.run_id == run_id, assistant_runs.accepting_output(dt.datetime.now(dt.UTC)),
+            ).values(context_inputs=inputs))
+            if not saved.rowcount:
+                raise OwnershipLost("This request no longer owns the response.")
             db.commit()
     except SQLAlchemyError:
         raise CaptureError("The response context could not be saved. Please retry.") from None
@@ -382,14 +443,10 @@ def close(key):
     from app.services.command_receipts import protected
     try:
         with write_session(key) as db:
-            if protected(db, key):
-                return False
-            db.execute(update(AssistantConversation).where(
-                AssistantConversation.id == key, AssistantConversation.closed_at.is_(None),
-            ).values(closed_at=dt.datetime.now(dt.UTC)))
-            from app.services.assistant_task_operations import close_pending
-            close_pending(db, key)
+            conversation = db.get(AssistantConversation, key, with_for_update=True)
+            stopping = _close(db, conversation) if conversation is not None and not protected(db, key) else []
             db.commit()
+            return stopping
     except SQLAlchemyError:
         raise HTTPException(503, "Conversation could not be closed. Please retry.") from None
 

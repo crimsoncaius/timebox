@@ -23,7 +23,7 @@ from mcp.server.auth.settings import AuthSettings
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
 from pydantic import Field
-from tool_inputs import ADD, READ, Day, DayOffset, Id
+from tool_inputs import ADD, CHANGE, READ, Day, DayOffset, Id
 
 SCOPE = "timebox"
 
@@ -173,7 +173,7 @@ def task_details(task):
         "urgency": task["urgency"],
         "importance": task["importance"],
         "completed_at": task["completed_at"],
-        "ready_to_plan": not task["is_blocked"] and (
+        "ready_to_plan": task["deleted_at"] is None and task["archived_at"] is None and not task["is_blocked"] and (
             task["status"] == "in_progress"
             or (task["status"] == "open" and bool(task.get("recurrence_kind")) and task["ready_to_plan"])
         ),
@@ -394,6 +394,42 @@ def create_server(*, port=8765, hosted=False, local_http=False, planner_app=None
     planning_tools.register(server, request, day_details, resolve_days)
     routine_tools.register(server, request)
     tracking_tools.register(server, request, block_details)
+
+    @server.tool(annotations=READ)
+    async def read_workouts():
+        """Read active and historical workouts, exercise library/aliases, set IDs and comparable
+        records when enabled. Metrics use settings.unit, raw sets preserve input units.
+        Compare matching exercise IDs. Working metrics exclude warm-ups and incomplete sets."""
+        return await request("GET", "/activity/workouts")
+
+    @server.tool(annotations=CHANGE)
+    async def record_workout(
+        operation_id: str, revision: int,
+        action: Literal["start", "historical", "finish", "discard", "create", "add", "remove",
+                        "move", "log", "edit", "delete", "update", "merge", "relink"],
+        workout: str | None = None, exercise: str | None = None, set_id: str | None = None,
+        sets: list[dict] | None = None, custom: dict | None = None,
+        name: str | None = None, notes: str | None = None, partial: bool | None = None,
+        start: str | None = None, end: str | None = None, position: int | None = None,
+        repeat: str | None = None, attach: int | None = None,
+        resume: str | None = None, other: str | None = None, at: str | None = None,
+        expected_current: int | None = None, expected_set: dict | None = None,
+        exercises: list[str] | None = None, task_type_id: int | None = None,
+        planned_block_id: int | None = None, delete_time: bool | None = None,
+        restore_type: bool | None = None, add_if_missing: bool | None = None,
+    ):
+        """Read first. Use one new UUID per intent and same arguments for retries. Start needs
+        expected_current to switch an existing activity. Resume uses the suspended workout ID.
+        Merge workout with other. Relink via attach (block ID) or restore_type.
+        Historical requires ISO start/end with offsets and can include exercise and sets.
+        Create custom {name,equipment,mode,aliases,muscle}. Add by exercise ID before log
+        or pass add_if_missing=true to log the first sets of a known exercise.
+        Log a batch of {weight,unit: kg or lb,reps,seconds,kind,notes,done}. For split
+        unilateral reps use left_reps and right_reps instead. Kind defaults to working.
+        Edit replaces one set by set_id, delete removes it. Ask about ambiguous references.
+        Confirm deletions, merges and switches. Discard keeps time unless delete_time. Never guess measurements."""
+        fields = {k: v for k, v in locals().items() if k != "request" and v is not None}
+        return await request("POST", "/activity/workouts", json=fields)
     return server
 
 

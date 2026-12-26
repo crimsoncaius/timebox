@@ -50,6 +50,23 @@ def is_live(row, now) -> bool:
                  or as_utc(row.stop_requested_at) > now - dt.timedelta(seconds=STOP_GRACE_SECONDS)))
 
 
+def accepting_output(now):
+    """A stopping owner still excludes new runs, but cannot renew or publish.
+
+    Check the conversation too for closes made before they recorded a Stop.
+    Direct storage users have no worker lease.
+    """
+    return and_(
+        AssistantAttempt.status == "running",
+        AssistantAttempt.stop_requested_at.is_(None),
+        or_(AssistantAttempt.owner.is_(None), AssistantAttempt.lease_expires_at > now),
+        select(AssistantConversation.id).where(
+            AssistantConversation.id == AssistantAttempt.conversation_id,
+            AssistantConversation.closed_at.is_(None),
+        ).exists(),
+    )
+
+
 def reap(db, conversation_id=None, *, legacy=False, now=None):
     """End presumed-dead runs; ``legacy`` also takes lease-less running rows.
 
@@ -113,18 +130,15 @@ def heartbeat(run_id, owner) -> bool:
     """Renew the lease; False when generation must stop (stop request, closed
     conversation, or the lease was lost to recovery)."""
     from app.services.assistant_task_operations import transaction
-    now = utc_now()
     with transaction(scope=[]) as db:
-        db.execute(update(AssistantAttempt).where(
-            AssistantAttempt.run_id == run_id, AssistantAttempt.owner == owner, AssistantAttempt.status == "running",
-        ).values(lease_expires_at=now + dt.timedelta(seconds=LEASE_SECONDS)))
-        state = db.execute(select(AssistantAttempt.status, AssistantAttempt.owner, AssistantAttempt.stop_requested_at,
-                                  AssistantConversation.closed_at)
-                           .join(AssistantConversation, AssistantConversation.id == AssistantAttempt.conversation_id)
-                           .where(AssistantAttempt.run_id == run_id)).one_or_none()
+        now = utc_now()
+        owned = and_(AssistantAttempt.run_id == run_id, AssistantAttempt.owner == owner)
+        renewed = db.execute(update(AssistantAttempt).where(owned, accepting_output(now))
+                             .values(lease_expires_at=now + dt.timedelta(seconds=LEASE_SECONDS)))
+        # A completed response may still be delivering its Review later receipt.
+        keep = bool(renewed.rowcount) or db.scalar(select(AssistantAttempt.id).join(
+            AssistantConversation, AssistantConversation.id == AssistantAttempt.conversation_id,
+        ).where(owned, AssistantAttempt.status == "completed", AssistantAttempt.stop_requested_at.is_(None),
+                AssistantConversation.closed_at.is_(None))) is not None
         db.commit()
-    if state is None:
-        return False
-    status, row_owner, stop_requested_at, closed_at = state
-    return not (row_owner != owner or stop_requested_at is not None or closed_at is not None
-                or status in {"stopped", "interrupted"})
+    return keep

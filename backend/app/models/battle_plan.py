@@ -14,7 +14,9 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    event,
     func,
+    inspect,
     text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -77,6 +79,8 @@ class Project(Base):
     )
 class RecurringTemplate(Base):
     __tablename__ = "recurring_templates"
+    creation_id: Mapped[str | None] = mapped_column(String(36), unique=True, index=True)
+    creation_digest: Mapped[str | None] = mapped_column(String(64))
     inference_token: Mapped[str | None] = mapped_column(Text)
 
     preplanning_mode: Mapped[str] = mapped_column(Text, nullable=False, default="none", server_default="none")
@@ -274,6 +278,9 @@ class RecurringPlannedBlockRealization(Base):
 
 class Task(Base):
     __tablename__ = "tasks"
+    # History and pending proposals keep Task IDs after permanent deletion.
+    __table_args__ = {"sqlite_autoincrement": True}
+
     inference_token: Mapped[str | None] = mapped_column(Text)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
@@ -313,6 +320,7 @@ class Task(Base):
         Enum(TaskStatus, name="task_status", native_enum=False, length=24),
         nullable=False,
         default=TaskStatus.open,
+        active_history=True,
     )
     # `checked` is the durable Subtask fact.  It is intentionally independent of
     # Task Completion so completing a Parent Task never has to rewrite checklist
@@ -327,6 +335,7 @@ class Task(Base):
     completion_precision: Mapped[str | None] = mapped_column(String(16))
     completion_local_date: Mapped[dt.date | None] = mapped_column(Date)
     completion_timezone: Mapped[str | None] = mapped_column(Text)
+    completion_generation: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
     # Used by conflict-aware Task Completion Undo. SQLAlchemy increments this for
     # ordinary ORM updates; completion operations can snapshot the exact version
     # they produced and reject restoration over newer user intent.
@@ -385,6 +394,14 @@ class Task(Base):
     )
 
     __mapper_args__ = {"version_id_col": version}
+
+
+@event.listens_for(Task, "before_update")
+def _advance_completion_generation(_mapper, _connection, task: Task) -> None:
+    # Reopen and Undo (including an Assistant inverse of a dated completion)
+    # start a new cycle even when they restore every original Task field.
+    if TaskStatus.completed in inspect(task).attrs.status.history.deleted:
+        task.completion_generation += 1
 
 
 class TaskCompletionOperation(Base):

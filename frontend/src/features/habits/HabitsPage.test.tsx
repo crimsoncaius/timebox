@@ -215,9 +215,46 @@ describe('HabitsPage', () => {
     await screen.findByText(/No habits this week/)
     expect(writes).toHaveLength(2)
     expect(writes[0]).toMatchObject({ title: 'Run', track_as_habit: true, mode: 'quota', frequency: 'weekly', quota_count: 3, start_date: today })
-    expect(writes[1]).toMatchObject({ track_as_habit: false })
+    expect(writes[1]).toEqual({ track_as_habit: false })
     expect(writes[1]).not.toHaveProperty('description')
     expect(writes[1]).not.toHaveProperty('checklist_titles')
+  })
+
+  it.each(['name', 'repeat', 'planned'])('only saves the intended Habit change for %s', async action => {
+    const writes: unknown[] = []
+    const template = {
+      id: 31, title: routine.title, mode: 'scheduled', frequency: 'daily', weekdays: [], interval: 1,
+      start_date: today, checklist_items: [], track_as_habit: true,
+      preplanning_schedule: action === 'planned'
+        ? { slots: [{ key: 'slot', weekday: null, start_minute: 600, end_minute: 645 }] } : null,
+    }
+    mockApi((path, method, body) => {
+      if (path === '/habits') return week(monday, [routine])
+      if (path === '/recurring-templates/preview') return { past_cycles: 0, past_tasks: 0 }
+      if (path === '/recurring-templates/31') {
+        if (method === 'PATCH') writes.push(body)
+        return template
+      }
+      throw new Error(`Unexpected ${method} ${path}`)
+    })
+    const user = showPage()
+    await user.click(await screen.findByRole('button', { name: 'Edit Morning routine' }))
+    const name = await screen.findByLabelText('Habit name')
+    if (action === 'name') await user.type(name, ' revised')
+    else await user.click(screen.getByRole('button', { name: 'Weekdays' }))
+    const save = screen.getByRole('button', { name: 'Save changes' })
+    if (action === 'planned') {
+      expect(save).toBeDisabled()
+      expect(screen.getByRole('alert')).toHaveTextContent(/Edit series/)
+      await user.click(screen.getByRole('button', { name: 'Daily' }))
+      expect(save).toBeEnabled()
+      expect(writes).toEqual([])
+      return
+    }
+    await user.click(save)
+    await waitFor(() => expect(writes).toEqual([action === 'name'
+      ? { title: 'Morning routine revised' }
+      : { frequency: 'weekly', weekdays: [0, 1, 2, 3, 4] }]))
   })
 
   it('opts in a single checklist item while keeping existing tracked items', async () => {
@@ -227,11 +264,15 @@ describe('HabitsPage', () => {
       if (path === '/recurring-templates?status=active') return [{
         id: 31,
         title: 'Morning routine',
+        mode: 'scheduled',
         track_as_habit: false,
         checklist_items: [
           { id: 77, title: 'Coffee', track_as_habit: true },
           { id: 81, title: 'Stretch', track_as_habit: false },
         ],
+      }, {
+        id: 32, title: 'Swim', mode: 'quota', track_as_habit: true,
+        checklist_items: [{ id: 82, title: 'Legacy item', track_as_habit: false }],
       }]
       if (path === '/recurring-templates/31' && method === 'PATCH') {
         selected.push(body)
@@ -244,9 +285,11 @@ describe('HabitsPage', () => {
     await user.click(await screen.findByRole('button', { name: 'Track an existing task or checklist item' }))
     const dialog = within(screen.getByRole('dialog', { name: 'Add habit' }))
     expect(await dialog.findByRole('button', { name: 'Track Morning routine as a habit' })).toBeInTheDocument()
+    expect(dialog.queryByText('Swim')).not.toBeInTheDocument()
+    expect(dialog.queryByText('Legacy item')).not.toBeInTheDocument()
     expect(dialog.queryByRole('button', { name: /Track Coffee/ })).not.toBeInTheDocument()
     await user.click(dialog.getByRole('button', { name: 'Track Stretch from Morning routine as a habit' }))
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Add habit' })).not.toBeInTheDocument())
-    expect(selected).toEqual([{ habit_checklist_item_ids: [77, 81] }])
+    expect(selected).toEqual([{ track_checklist_item_id: 81 }])
   })
 })

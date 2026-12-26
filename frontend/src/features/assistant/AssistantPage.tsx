@@ -126,6 +126,6 @@ function ReviewContent({ view, refreshKey, onSaved, plannerOnly, onReview }: { v
       onReviewed={() => { setReceipt(null); onSaved() }}
       onClose={() => setReceipt(null)} onAdjust={() => setReceipt({ ...receipt, mode: 'correct' })} />}
     {receipt?.mode === 'correct' && <ReviewCorrectionDialog key={receipt.row.id} row={receipt.row} types={receipt.page.task_types} timezone={receipt.page.timezone}
-      onClose={() => setReceipt(null)} onSaved={() => { setReceipt(null); onSaved() }} />}
+      onClose={unconfirmed => { setReceipt(null); if (unconfirmed) onSaved() }} onSaved={() => { setReceipt(null); onSaved() }} />}
   </>
 }

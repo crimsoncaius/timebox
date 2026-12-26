@@ -6,7 +6,6 @@ struct TrackingFocus: View {
     let planner: PlannerStore
     @Environment(\.scenePhase) private var phase
     @State private var previousIdleSetting: Bool?
-    @State private var completing = false
     @State private var problem: String?
 
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -60,11 +59,12 @@ struct TrackingFocus: View {
         .interactiveDismissDisabled()
         .onChange(of: phase, initial: true) { _, _ in updateIdleTimer() }
         .onChange(of: store.keepAwake) { _, _ in updateIdleTimer() }
+        .onChange(of: store.focused) { _, _ in updateIdleTimer() }
         .onDisappear { restoreIdleTimer() }
     }
 
     private func updateIdleTimer() {
-        guard phase == .active && store.keepAwake else { restoreIdleTimer(); return }
+        guard phase == .active && store.focused && store.keepAwake else { restoreIdleTimer(); return }
         if previousIdleSetting == nil { previousIdleSetting = UIApplication.shared.isIdleTimerDisabled }
         UIApplication.shared.isIdleTimerDisabled = true
     }
@@ -75,24 +75,24 @@ struct TrackingFocus: View {
     }
 
     @ViewBuilder private func summary(_ activity: JSON) -> some View {
-        let task = planner.tasks.first { $0.id == activity["task_id"].int }
+        let linked = store.focusTask
         if let type = TrackingLabel.secondary(activity) {
             Text(type).font(.heading(11, weight: .medium)).tracking(2.2).foregroundStyle(Color.actual)
         }
         Text(TrackingLabel.title(activity)).font(.heading(34, weight: .ultraLight)).tracking(-1.19)
             .padding(.top, 16).accessibilityAddTraits(.isHeader)
-        if let title = task?["title"].string, title != TrackingLabel.title(activity) {
+        if let title = linked.map({ DayPlanning.taskLabel($0.task) }), title != TrackingLabel.title(activity) {
             Text(title).font(.heading(15)).foregroundStyle(Color.muted)
         }
         if let start = TrackingTime.parse(activity["start_at"]) {
             elapsed(start, planID: activity["planned_block_id"].int)
         }
-        if let task { linkedTask(task) }
+        if let linked { linkedTask(linked) }
     }
 
     private func actions(_ activity: JSON) -> some View {
         VStack(spacing: 0) {
-            Button("Notes") { store.panel = .notes(activity) }
+            Button("Notes") { store.showNotes(activity) }
                 .buttonStyle(FocusOutlineButton())
                 .accessibilityIdentifier("tracking.focusNotes")
                 .disabled(!store.ready).padding(.top, 12)
@@ -127,10 +127,6 @@ struct TrackingFocus: View {
                                 nextPanel = .plan(store.snapshot)
                                 showingOptions = false
                             }.disabled(store.hasPendingChanges)
-                            Button("Stop tracking", systemImage: "stop") {
-                                nextPanel = .transition(activity, plan: nil, task: nil, stopping: true)
-                                showingOptions = false
-                            }
                         }
                     } label: {
                         Image(systemName: "ellipsis").frame(width: 44, height: 44).contentShape(Circle())
@@ -187,9 +183,8 @@ struct TrackingFocus: View {
         }
     }
 
-    @ViewBuilder private func linkedTask(_ task: JSON) -> some View {
-        let completed = task["status"] == "completed"
-        let subtasks = task["subtasks"].array
+    @ViewBuilder private func linkedTask(_ linked: FocusTask) -> some View {
+        let subtasks = linked.task["subtasks"].array
         if !subtasks.isEmpty {
             let checked = subtasks.filter { $0["checked"] == true }.count
             Text("SUBTASKS · \(checked) / \(subtasks.count)").font(.heading(11, weight: .medium))
@@ -197,7 +192,7 @@ struct TrackingFocus: View {
             ForEach(subtasks, id: \.id) { item in
                 let checked = item["checked"] == true
                 Button {
-                    do { try planner.check(item); problem = nil }
+                    do { try planner.submit(FocusTask.check(item, latest: store.focusTask)); problem = nil }
                     catch { problem = TrackingStore.message(error) }
                 } label: {
                     HStack(spacing: 12) {
@@ -208,26 +203,22 @@ struct TrackingFocus: View {
                     }
                     .frame(minHeight: 52).contentShape(Rectangle())
                 }
-                .accessibilityValue(checked ? "Checked" : "Unchecked").disabled(completed || completing)
+                .accessibilityValue(checked ? "Checked" : "Unchecked").disabled(!linked.canComplete || store.changingTask)
                 Color.hairline.frame(height: 1)
             }
         }
-        if !completed {
+        if linked.hasRejectedCheck(in: planner.operations, resolving: planner.resolved) {
+            Text("A Subtask check wasn’t saved. Review saved changes.").foregroundStyle(Color.nowLine).padding(.top, 12)
+        }
+        if linked.canComplete {
             Button("Complete Task") {
-                completing = true
                 Task {
-                    defer { completing = false }
-                    do {
-                        try await store.flush()
-                        guard store.current?["task_id"] == task["id"],
-                              let latest = planner.tasks.first(where: { $0.id == task.id && $0["status"] != "completed" })
-                        else { throw TrackingError("The linked Task changed. Review it first.") }
-                        store.taskUndo = try planner.complete(latest)
-                        problem = nil
-                    } catch { problem = TrackingStore.message(error) }
+                    do { try await store.completeFocusTask(linked); problem = nil }
+                    catch is URLError { problem = "Couldn’t confirm completion. Refresh before trying again." }
+                    catch { problem = DayIssue.explain(error) }
                 }
             }
-            .disabled(completing || !planner.writesEnabled)
+            .disabled(store.changingTask || !planner.writesEnabled)
             .buttonStyle(FocusOutlineButton()).padding(.top, 16)
         }
     }

@@ -1,5 +1,12 @@
 import Foundation
 
+public extension JSON {
+    /// Older servers let quotas store items. Keep them out of editors and Habit choices.
+    var scheduledChecklistItems: [JSON] {
+        self["mode"] == "quota" ? [] : self["checklist_items"].array
+    }
+}
+
 public struct RecurringSlot: Identifiable, Equatable, Sendable {
     public let id = UUID()
     public var key: String?
@@ -33,7 +40,7 @@ public struct RecurringDraft: Equatable, Sendable {
     public var importance: String?
     public var quota: Bool {
         didSet {
-            if quota && !oldValue {
+            if quota && !oldValue && titles.isEmpty {
                 interval = 1
                 keepOverdue = false
                 destination = "none"
@@ -99,7 +106,7 @@ public struct RecurringDraft: Equatable, Sendable {
         keepOverdue = row["keep_unfinished_overdue"].bool ?? false
         savedTrack = row["track_as_habit"].bool ?? habit
         track = savedTrack
-        let items = row["checklist_items"].array
+        let items = row.id > 0 ? row.scheduledChecklistItems : row["checklist_items"].array
         savedItems = items
         trackedItems = Set(items.filter { $0["track_as_habit"] == true }.map(\.id))
         checklist = items.compactMap { $0["title"].string }.joined(separator: "\n")
@@ -121,6 +128,9 @@ public struct RecurringDraft: Equatable, Sendable {
     public var titles: [String] {
         checklist.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
     }
+    public var quotaUnavailableReason: String? {
+        titles.isEmpty ? nil : "Subtasks need a schedule. To use a quota, remove them in More details."
+    }
 
     public func rule(_ axis: DayAxis) -> JSON {
         ["mode": quota ? "quota" : "scheduled", "interval": .int(quota ? 1 : interval),
@@ -132,6 +142,7 @@ public struct RecurringDraft: Equatable, Sendable {
     }
 
     public func validateRule() throws {
+        if quota, let quotaUnavailableReason { throw DayIssue(quotaUnavailableReason) }
         if weekly && weekdays.isEmpty { throw DayIssue("Choose at least one weekday.") }
         if ending == .date && end < start { throw DayIssue("Choose an end date on or after the start date.") }
     }
@@ -164,15 +175,16 @@ public struct RecurringDraft: Equatable, Sendable {
         body["urgency"] = urgency.map(JSON.string) ?? .null
         body["importance"] = importance.map(JSON.string) ?? .null
         body["track_as_habit"] = .bool(track)
-        body["checklist_titles"] = .array(quota ? [] : titles.map(JSON.string))
+        body["checklist_titles"] = .array(titles.map(JSON.string))
         body["keep_unfinished_overdue"] = .bool(!quota && keepOverdue)
         body["preplanning_mode"] = quota ? "none" : .string(destination)
         body["preplanning_schedule"] = planned ? ["slots": .array(slots.map { $0.value(weekly: weekly) })] : .null
         return body
     }
 
-    public func create(_ axis: DayAxis, backfill: Bool) -> JSON {
+    public func create(_ axis: DayAxis, backfill: Bool, creationID: UUID? = nil) -> JSON {
         var body = payload(axis)
+        if let creationID { body["creation_id"] = .string(creationID.uuidString.lowercased()) }
         body["confirm_backfill"] = .bool(backfill)
         if taskTypeID == nil && (pendingTypePath != nil || !typeCleared) {
             body = .object(body.object.filter { $0.key != "task_type_id" })
@@ -181,11 +193,18 @@ public struct RecurringDraft: Equatable, Sendable {
         return body
     }
 
+    public static func trackChecklistItem(_ id: Int) -> JSON {
+        ["track_checklist_item_id": .int(id)]
+    }
+
     public func patch(_ axis: DayAxis, original: RecurringDraft) -> JSON {
         let old = original.payload(axis)
         var body = JSON.object(payload(axis).object.filter { (key, value) in key != "mode" && old[key] != value })
         if trackedItems != defaultTrackedItems {
             body["habit_checklist_item_ids"] = .array(trackedItems.sorted().map(JSON.int))
+            if !body["checklist_titles"].isNull {
+                body["inherit_new_item_tracking"] = true
+            }
         }
         return body
     }

@@ -21,19 +21,21 @@ from app.core.config import get_settings
 from app.core.time import as_utc, utc_now
 from app.db.activity_admission import admission
 from app.db.session import get_engine
-from app.models.assistant import AssistantAttempt
+from app.models.assistant import AssistantAttempt, AssistantConversation
 from app.models.assistant_domain import AssistantDomainProposal
 from app.models.task_type import TaskType
 from app.models.time_goal import TimeGoal
 from app.schemas.time_goal import TimeGoalCreate
-from app.services import activity_service, time_goals
+from app.services import activity_service, time_goals, workout_tools
 from app.services.assistant_db import assistant_session
 from app.services.assistant_domain_reads import OUTCOMES, PLANNED_BLOCK_LEADS, DeviceSettings, SettingName
 from app.services.assistant_limits import DOMAIN_PROPOSAL_SECONDS, MAX_HABIT_CHANGES, TASK_ADMISSION_SECONDS
 from app.services.assistant_task_intents import DateIntent, resolve_date
+from app.services.assistant_task_operations import digest, effects_for, wire
 from app.services.change_history import assistant_group
 from app.services.recurrence import habits
 from app.services.reporting import reporting_settings
+from app.services.time_goal_review import goal_guard, goal_type_guard, minutes_label, period_label
 
 SCHEMA_VERSION = 1
 TERMINAL = {"applied", "dismissed", "stale", "rejected", "expired"}
@@ -135,15 +137,6 @@ def date_label(day: dt.date) -> str:
     return f"{day:%a} {day.day} {day:%b}"
 
 
-def minutes_label(minutes: int) -> str:
-    hours, rest = divmod(minutes, 60)
-    return f"{hours} h {rest} min" if hours and rest else f"{hours} h" if hours else f"{minutes} min"
-
-
-def period_label(unit: str, interval: int) -> str:
-    return f"per {unit}" if interval == 1 else f"every {interval} {unit}s"
-
-
 def reporting(db):
     return reporting_settings(db, get_settings())
 
@@ -152,14 +145,38 @@ def today_for(settings, now) -> dt.date:
     return as_utc(now).astimezone(ZoneInfo(settings.app_timezone)).date()
 
 
-def public(row: AssistantDomainProposal) -> dict:
+def _status(row, closed_at):
+    # Conversations closed by older workers can still have pending rows.
+    if closed_at is not None and row.applier == "server" and row.status == "pending":
+        return "dismissed"
+    return row.status
+
+
+def public(row: AssistantDomainProposal, *, closed_at=None) -> dict:
     return {"schema_version": SCHEMA_VERSION, "proposal_id": row.id, "conversation_id": row.conversation_id,
-            "run_id": row.run_id, "kind": row.kind, "applier": row.applier, "status": row.status,
+            "run_id": row.run_id, "kind": row.kind, "applier": row.applier, "status": _status(row, closed_at),
             **row.review, "proposed_at": as_utc(row.created_at).isoformat(),
             "expires_at": as_utc(row.expires_at).isoformat(), "receipt": row.receipt}
 
 
+def close_pending(db, conversation_id, closed_at):
+    # As with a spoken cancellation, dismissal ends review. Device settings
+    # have no server-side decision to cancel (ADR 0028).
+    db.execute(update(AssistantDomainProposal).where(
+        AssistantDomainProposal.conversation_id == conversation_id,
+        AssistantDomainProposal.applier == "server",
+        AssistantDomainProposal.status == "pending",
+    ).values(status="dismissed", decided_at=closed_at))
+
+
 def _save(db, conversation_id, run_id, kind, applier, review, guards, now):
+    # Proposal preparation and close can run under shared admission on different workers.
+    source = db.scalar(select(AssistantAttempt.id).join(AssistantConversation).where(
+        AssistantAttempt.conversation_id == conversation_id, AssistantAttempt.run_id == run_id,
+        AssistantAttempt.status == "running", AssistantConversation.closed_at.is_(None),
+    ).with_for_update(of=AssistantConversation))
+    if source is None:
+        raise ValueError("An active response in an open conversation is required.")
     row = AssistantDomainProposal(id=str(uuid4()), conversation_id=conversation_id, run_id=run_id, kind=kind,
                                   applier=applier, status="pending", review=review, guards=guards,
                                   created_at=now, expires_at=now + dt.timedelta(seconds=DOMAIN_PROPOSAL_SECONDS))
@@ -171,10 +188,10 @@ def _save(db, conversation_id, run_id, kind, applier, review, guards, now):
 # Habits ---------------------------------------------------------------------------------
 
 def habit_cell(db, settings, today, template_id, item_id, day):
-    result = habits.read_week(db, day, settings, today=today)
-    habit = next((h for h in result.habits if h.template_id == template_id), None)
-    if habit is None:
+    result = habits.read_for_review(db, template_id, day, settings, today=today)
+    if result is None:
         raise ValueError(f"No Habit {template_id} has a Habit Period in the week of {day}. Use read_habits for IDs.")
+    source, habit = result
     if item_id is None:
         if not habit.tracked:
             raise ValueError(f"{habit.title} is not itself a Habit; tick one of its Checklist Item Habits.")
@@ -187,12 +204,97 @@ def habit_cell(db, settings, today, template_id, item_id, day):
     cell = next((c for c in cells if c.date == day), None)
     if cell is None:
         raise ValueError(f"{title} has no Habit Period on {day}.")
-    return habit, title, cell
+    return source, title, cell
 
 
-def habit_guard(change, habit, cell):
-    return {"template_id": change["template_id"], "item_id": change["item_id"], "date": change["date"],
-            "state": cell.state, "count": cell.count, "mode": habit.mode.value, "target": cell.target}
+def _plan_time(plan, zone):
+    if plan["start_at"]:
+        start, end = (dt.datetime.fromisoformat(plan[k]).astimezone(zone) for k in ("start_at", "end_at"))
+        precision = "seconds" if start.second or end.second else "minutes"
+        until = "" if start.date() == end.date() else f"{end.date()} "
+        return f"{start.date()} {start.time().isoformat(precision)}–{until}{end.time().isoformat(precision)}"
+    start, end = plan["start_minute"], plan["end_minute"]
+    return f"{plan['day_date']} {start // 60:02}:{start % 60:02}–{end // 60:02}:{end % 60:02}"
+
+
+def _habit_completion(db, task, settings, now, *, dated):
+    # Dated completions clear Task fields too, but keep plans and recording (ADR 0015).
+    guard = {key: wire(getattr(task, key)) for key in (
+        "ready_to_plan", "is_blocked", "reminder_at", "reminder_delivered_at", "reminder_skipped_at",
+    )}
+    guard["blocking_reason_hash"] = digest(task.blocking_reason)
+    if not dated:
+        _, guard["blocks"] = effects_for(db, task.id, now, settings, dated=False)
+    return guard
+
+
+def _completion_notes(label, completion, zone):
+    if completion["reminder_at"]:
+        reminder = dt.datetime.fromisoformat(completion["reminder_at"]).astimezone(zone)
+        yield f"{label} clears the Task Reminder for {reminder:%Y-%m-%d %H:%M}."
+    if completion["is_blocked"]:
+        yield f"{label} clears the blocked status and its reason."
+    if completion["ready_to_plan"]:
+        yield f"{label} removes the Task from Ready to Plan."
+    if blocks := completion.get("blocks"):
+        for plan in blocks["plans"]:
+            name = f" “{plan['name']}”" if plan["name"] else ""
+            note = " and its Supporting Note" if plan["has_note"] else ""
+            yield f"{label} removes the Planned Block{name} ({_plan_time(plan, zone)}){note}."
+        if blocks["actuals"]:
+            yield f"{label} detaches linked Actual Blocks and keeps their recorded time."
+        if running := blocks["running_actual"]:
+            start = dt.datetime.fromisoformat(running["start_at"]).astimezone(zone)
+            name = f" “{running['name']}”" if running["name"] else ""
+            yield f"{label} stops the recording{name} that started at {start:%Y-%m-%d %H:%M}."
+
+
+def habit_guard(db, settings, now, change, habit, cell, *, availability=None):
+    item_id, day = change["item_id"], cell.date
+    tick = change["action"] == "tick"
+    root, targets = habit.review_targets(day, item_id, tick, change["count"], availability)
+    guard = {"template_id": habit.template.id, "item_id": item_id, "date": day.isoformat(),
+             "state": cell.state, "count": cell.count, "mode": habit.template.mode.value, "target": cell.target,
+             "series": habit.template.title, "root_id": root.id, "root_title": root.title}
+    if item_id is not None:
+        # A reorder can rebuild unprotected Subtasks. The occurrence and stable
+        # Checklist Item identify the work, even when the Subtask has its own title.
+        item, = targets
+        guard["subtask"] = item.title
+        return guard
+    guard["tasks"] = []
+    for task in targets:
+        # A completed Session Task is available for a tick only if an earlier
+        # untick in this proposal will reopen it and advance its generation.
+        generation = task.completion_generation
+        if tick and task.completed_at is not None:
+            generation += 1
+        target = {"id": task.id, "title": task.title, "completion_generation": generation}
+        if tick:
+            target["completion"] = _habit_completion(db, task, settings, now, dated=day < habit.today)
+        else:
+            target["completed_at"] = wire(task.completed_at)
+            target["extra"] = not habit.scheduled and habit.is_extra(task)
+        guard["tasks"].append(target)
+    return guard
+
+
+def _habit_notes(change, guard, zone):
+    label = f"{change['label']} on {change['date_label']}"
+    if guard["root_title"] != guard["series"]:
+        yield f"{label} applies to “{guard['root_title']}”."
+    if change["item_id"] is not None:
+        if change["label"] != f"{guard['series']} · {guard['subtask']}":
+            yield f"{label} changes the Subtask “{guard['subtask']}”."
+        yield "Checking a Checklist Item never completes its Task Occurrence or reverses a skip."
+        return
+    if guard["mode"] == "quota" and guard["tasks"]:
+        sessions = ", ".join(f"“{task['title']}”" for task in guard["tasks"])
+        yield f"{label} includes {sessions}."
+    for task in guard["tasks"]:
+        if "completion" in task:
+            action = f"Completing {task['title']} for {label}" if guard["mode"] == "quota" else f"Ticking {label}"
+            yield from _completion_notes(action, task["completion"], zone)
 
 
 def habit_transition(habit, title, cell, requested, day, today):
@@ -200,7 +302,7 @@ def habit_transition(habit, title, cell, requested, day, today):
     if not cell.tickable:
         raise ValueError(f"{title}: {date_label(day)} has no recordable Habit Period ({OUTCOMES.get(cell.state, cell.state)}).")
     before = {"state": cell.state, "outcome": OUTCOMES.get(cell.state, cell.state), "count": cell.count}
-    if habit.mode.value == "quota" and requested.item_id is None:
+    if not habit.scheduled and requested.item_id is None:
         if action == "untick" and count > cell.count:
             raise ValueError(f"{title} on {date_label(day)}: requested removals ({count}) exceed the recorded session count ({cell.count}).")
         after_count = cell.count + (count if action == "tick" else -count)
@@ -224,8 +326,10 @@ def habit_transition(habit, title, cell, requested, day, today):
 def propose_habit_ticks(db, args: ProposeHabitTicksArgs, anchor, now):
     settings = reporting(db)
     today = today_for(settings, now)
+    zone = ZoneInfo(settings.app_timezone)
     changes, guards, seen = [], [], set()
     notes = set()
+    availability = {}
     for requested in args.changes:
         day = resolve_date(requested.date.model_dump(), anchor, settings.app_timezone)
         key = (requested.template_id, requested.item_id, day)
@@ -240,13 +344,12 @@ def propose_habit_ticks(db, args: ProposeHabitTicksArgs, anchor, now):
                   "date_label": date_label(day), "action": requested.action, "count": requested.count, "label": title,
                   "before": before, "after": after, "summary": summary}
         changes.append(change)
-        guards.append(habit_guard(change, habit, cell))
-        if requested.item_id is not None:
-            notes.add("Checking a Checklist Item never completes its Task Occurrence or reverses a skip.")
-        elif requested.action == "tick" and day < today:
-            notes.add("A backdated tick records a Task Completion dated that day and can reverse a Skipped Task Occurrence.")
-        elif requested.action == "tick":
-            notes.add("Ticks for today complete Task Occurrences or Session Tasks.")
+        guard = habit_guard(db, settings, now, change, habit, cell, availability=availability)
+        guards.append(guard)
+        notes.update(_habit_notes(change, guard, zone))
+        if requested.item_id is None and requested.action == "tick":
+            notes.add("A backdated tick records a Task Completion dated that day and can reverse a Skipped Task Occurrence."
+                      if day < today else "Ticks for today complete Task Occurrences or Session Tasks.")
     days = sum("state" in c["after"] for c in changes)
     sessions = sum(c["count"] for c in changes if "count" in c["after"])
     day_label = f"{days} Habit day{'s' if days != 1 else ''}"
@@ -262,34 +365,39 @@ def propose_habit_ticks(db, args: ProposeHabitTicksArgs, anchor, now):
     else:
         title = f"Change {day_label} and {session_label}"
     review = {"title": title, "changes": changes, "notes": sorted(notes)}
-    return review, {"today": today.isoformat(), "habits": guards}
+    return review, {"today": today.isoformat(), "timezone": settings.app_timezone, "habits": guards}
 
 
-def apply_habit_ticks(db, row, now):
+def apply_habit_ticks(db, row, now, *, mutations: list[habits.HabitMutation] | None = None):
     settings = reporting(db)
     today = today_for(settings, now)
-    if row.guards["today"] != today.isoformat():
+    if row.guards.get("today") != today.isoformat():
         raise Stale("Today changed since this proposal was made.")
+    # A legacy review cannot establish which Tasks and effects were reviewed.
+    if (row.guards.get("timezone") != settings.app_timezone
+            or len(row.guards.get("habits", [])) != len(row.review["changes"])):
+        raise Stale("These Habit changes need a fresh review.")
     for guard, change in zip(row.guards["habits"], row.review["changes"], strict=True):
-        day = dt.date.fromisoformat(guard["date"])
-        template_id, item_id = guard["template_id"], guard["item_id"]
+        day = dt.date.fromisoformat(change["date"])
+        template_id, item_id = change["template_id"], change["item_id"]
+        message = f"{change['label']} on {change['date_label']} needs a fresh review."
         try:
-            habit, _, cell = habit_cell(db, settings, today, template_id, item_id, day)
-        except ValueError as error:
-            raise Stale(str(error)) from None
-        current = habit_guard(change, habit, cell)
-        if not cell.tickable or any(current[key] != value for key, value in guard.items()):
-            raise Stale(f"{change['label']} changed on {change['date_label']}.")
+            habit, title, cell = habit_cell(db, settings, today, template_id, item_id, day)
+            current = habit_guard(db, settings, now, change, habit, cell)
+        except ValueError:
+            raise Stale(message) from None
+        if not cell.tickable or title != change["label"] or current != guard:
+            raise Stale(message)
         tick = change["action"] == "tick"
-        if item_id is not None:
-            habits.set_item_checked(db, template_id, item_id, day, tick, settings, today=today)
-            continue
-        # Pending proposals saved before counted ticks represent one write per Habit day.
-        for _ in range(change.get("count", 1)):
-            if tick:
-                habits.tick(db, template_id, day, settings, today=today, now=now)
+        for _ in range(change["count"]):
+            if item_id is not None:
+                saved = habits.set_item_checked(db, template_id, item_id, day, tick, settings, today=today)
+            elif tick:
+                saved = habits.tick(db, template_id, day, settings, today=today, now=now)
             else:
-                habits.untick(db, template_id, day, settings, today=today, match_daily_tracker=True)
+                saved = habits.untick(db, template_id, day, settings, today=today)
+            if mutations is not None and saved is not None:
+                mutations.append(saved)
         if "count" in change["after"]:
             _, _, updated = habit_cell(db, settings, today, template_id, item_id, day)
             if updated.count != change["after"]["count"]:
@@ -307,10 +415,12 @@ def task_type_by_path(db, path):
     return row
 
 
-def goal_guard(goal: TimeGoal):
-    return {"id": goal.id, "task_type_id": goal.task_type_id, "unit": goal.unit, "interval": goal.interval,
-            "start_date": goal.start_date.isoformat(), "end_date": goal.end_date.isoformat() if goal.end_date else None,
-            "targets": [[t.effective_date.isoformat(), t.minutes] for t in goal.targets]}
+def require_reviewed_goal_type(db: Session, task_type_id: int, expected: dict | None) -> None:
+    # Ordinary writes can follow merge aliases. A review authorizes only the
+    # original, still-visible Task Type. Older proposals lack this snapshot.
+    kind = db.get(TaskType, task_type_id)
+    if kind is None or kind.is_merged or goal_type_guard(kind) != expected:
+        raise Stale("The Task Type for this Time Goal needs a fresh review.")
 
 
 def goal_label(goal: TimeGoal, minutes: int | None = None):
@@ -334,12 +444,12 @@ def propose_time_goal(db, args: ProposeTimeGoalArgs, anchor, now):
         change = {"action": "create", "summary": summary, "task_type": kind.name, "task_type_id": kind.id,
                   "unit": unit, "interval": interval, "target_minutes": args.target_minutes,
                   "start_date": start.isoformat()}
-        guards |= {"create": body.model_dump(mode="json")}
+        guards |= {"create": body.model_dump(mode="json"), "destination": goal_type_guard(kind)}
         return {"title": "Create Time Goal", "changes": [change], "notes": notes}, guards
     goal = db.get(TimeGoal, args.goal_id)
     if goal is None:
         raise ValueError(f"Time Goal {args.goal_id} was not found. Use read_time_goals for IDs.")
-    guards |= {"goal": goal_guard(goal)}
+    guards |= {"goal": goal_guard(goal), "source": goal_type_guard(goal.task_type)}
     current_start, current_end = time_goals.period_bounds(goal, today)
     current = time_goals.target_at(goal, current_start)
     if args.action == "delete":
@@ -373,7 +483,8 @@ def propose_time_goal(db, args: ProposeTimeGoalArgs, anchor, now):
         "task_type": kind.name, "task_type_id": kind.id, "unit": unit, "interval": interval,
         "target_minutes": target, "start_date": today.isoformat()}
     notes.append("The current goal ends today and stays in past weeks as an Ended Time Goal.")
-    guards |= {"replace": {"task_type_id": kind.id, "unit": unit, "interval": interval, "target_minutes": target}}
+    guards |= {"replace": {"task_type_id": kind.id, "unit": unit, "interval": interval, "target_minutes": target},
+               "destination": goal_type_guard(kind)}
     return {"title": "Replace Time Goal", "changes": [change], "notes": notes}, guards
 
 
@@ -381,19 +492,23 @@ def apply_time_goal(db, row, now):
     settings = reporting(db)
     today = today_for(settings, now)
     guards, change = row.guards, row.review["changes"][0]
+    action = change["action"]
     if guards["today"] != today.isoformat():
         raise Stale("Today changed since this proposal was made.")
-    if change["action"] == "create":
+    if action in ("create", "replace"):
+        require_reviewed_goal_type(db, guards[action]["task_type_id"], guards.get("destination"))
+    if action == "create":
         goal = time_goals.create(db, TimeGoalCreate.model_validate(guards["create"]))
         return {"goal_id": goal.id, "summary": change["summary"]}
+    require_reviewed_goal_type(db, guards["goal"]["task_type_id"], guards.get("source"))
     goal = db.get(TimeGoal, guards["goal"]["id"])
     if goal is None or goal_guard(goal) != guards["goal"]:
         raise Stale("The Time Goal changed since this proposal was made.")
-    if change["action"] == "delete":
+    if action == "delete":
         db.delete(goal)
         db.flush()
         return {"goal_id": goal.id, "summary": change["summary"]}
-    if change["action"] == "change_target":
+    if action == "change_target":
         time_goals.change_target(db, goal, change["target_minutes"], today)
         return {"goal_id": goal.id, "summary": change["summary"], "effective_date": change["effective_date"]}
     time_goals.end_goal(goal, today)
@@ -475,7 +590,7 @@ def apply_setting(db, row, now):
     return {"summary": row.review["changes"][0]["summary"], "reporting_timezone": after}
 
 
-APPLY = {"habit_ticks": apply_habit_ticks, "time_goal": apply_time_goal, "setting": apply_setting}
+APPLY = {"workout": workout_tools.apply, "habit_ticks": apply_habit_ticks, "time_goal": apply_time_goal, "setting": apply_setting}
 
 
 # Proposal lifecycle ----------------------------------------------------------------------
@@ -484,7 +599,9 @@ def propose(kind, args, conversation_id, run_id, anchor, *, device=None, now=Non
     """Validate against current state and save an immutable pending proposal."""
     now = now or utc_now()
     with admission(get_engine()) as connection, assistant_session(connection, autoflush=False, expire_on_commit=False) as db:
-        if kind == "habit_ticks":
+        if kind == "workout":
+            applier, (review, guards) = "server", workout_tools.propose(db, args)
+        elif kind == "habit_ticks":
             applier, (review, guards) = "server", propose_habit_ticks(db, args, anchor, now)
         elif kind == "time_goal":
             applier, (review, guards) = "server", propose_time_goal(db, args, anchor, now)
@@ -505,12 +622,18 @@ def validate_event(data, conversation_id, run_id):
         return public(row)
 
 
+def _load(db, proposal_id):
+    review = db.execute(select(AssistantDomainProposal, AssistantConversation.closed_at)
+                        .join(AssistantConversation).where(AssistantDomainProposal.id == proposal_id)).one_or_none()
+    if review is None:
+        raise Refused("missing", "Proposal not found.", 404)
+    return review
+
+
 def get(proposal_id):
     with assistant_session(get_engine()) as db:
-        row = db.get(AssistantDomainProposal, proposal_id)
-        if row is None:
-            raise Refused("missing", "Proposal not found.", 404)
-        return public(row)
+        row, closed_at = _load(db, proposal_id)
+        return public(row, closed_at=closed_at)
 
 
 def _decide(db, proposal_id, status, receipt=None, now=None):
@@ -534,17 +657,15 @@ def confirm(proposal_id, *, now=None):
     now = now or utc_now()
     with (admission(get_engine(), exclusive=True, timeout=TASK_ADMISSION_SECONDS) as connection,
           assistant_session(connection, autoflush=False) as outer):
-        row = outer.get(AssistantDomainProposal, proposal_id)
-        if row is None:
-            raise Refused("missing", "Proposal not found.", 404)
-        attempt = outer.scalar(select(AssistantAttempt.status).where(AssistantAttempt.run_id == row.run_id))
-        snapshot = public(row)
-        if row.status == "applied":
-            return snapshot
-        if row.status in TERMINAL:
-            raise Refused(row.status, "This proposal is no longer pending. Ask the Assistant again.")
+        row, closed_at = _load(outer, proposal_id)
+        status = _status(row, closed_at)
+        if status == "applied":
+            return public(row)
+        if status in TERMINAL:
+            raise Refused(status, "This proposal is no longer pending. Ask the Assistant again.")
         if row.applier != "server":
             raise Refused("pending", "Apply this change on the device that received it.")
+        attempt = outer.scalar(select(AssistantAttempt.status).where(AssistantAttempt.run_id == row.run_id))
         if attempt != "completed":
             raise Refused("pending", "The response that proposed this did not finish. Ask the Assistant again.")
         if as_utc(row.expires_at) <= now:
@@ -555,7 +676,7 @@ def confirm(proposal_id, *, now=None):
                 AssistantDomainProposal.id == proposal_id, AssistantDomainProposal.status == "pending")
                 .values(status="applying")).rowcount
             if claimed != 1:
-                return snapshot
+                return public(row)
             with Session(bind=outer.connection(), join_transaction_mode="create_savepoint", autoflush=False,
                          expire_on_commit=False) as db:
                 fresh = db.get(AssistantDomainProposal, proposal_id)

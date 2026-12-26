@@ -118,7 +118,7 @@ def _check_live_tracking(db, attempt, proposal, state, expected_cursor, *, day=F
         raise ValueError("Review all proposed changes before applying any of them.")
     if (proposal.get("at") is not None and not day) or proposal.get("task") or proposal.get("planned_block"):
         raise ValueError("Tracking at a stated time or linking work needs confirmation.")
-    if state.cursor != expected_cursor:
+    if activity_service.timeline_cursor(db, state.cursor) != activity_service.timeline_cursor(db, expected_cursor):
         raise ValueError("Activity changed while the request was running. Review the current activity and try again.")
     if proposal["action"] == "track":
         choices = proposal["task_types"]
@@ -253,6 +253,11 @@ def undo_run(run_id: str, protocol=None) -> dict[str, str]:
                 return result
             if result.get("status") != "recorded" or result.get("undo_available") is not True:
                 raise ValueError("Undo is unavailable for this tracking request.")
+            if result.get("action") == "workout":
+                from app.services import workout_tools
+                workout_tools.undo(db, result)
+                attempt.answer = "Workout change undone."
+                return finish_undo(db, attempt)
             if result.get("action") == "day":
                 from app.services import assistant_day
                 operation_id = assistant_day.undo(db, attempt, protocol)
@@ -266,10 +271,6 @@ def undo_run(run_id: str, protocol=None) -> dict[str, str]:
             inverse = operation.intent.get("switch_undo") if operation and operation.intent else None
             if not inverse or operation.device_id != ASSISTANT_ONLINE_DEVICE:
                 raise ValueError("Undo is unavailable for this tracking request.")
-            for part in inverse["ranges"]:
-                data = part["data"]
-                if data and data.get("task_id") is not None and part["end"] is None:
-                    actual_block_service.validate_item(db, data["task_type_id"], data["task_id"])
             command = _command(db, state, kind="undo_switch", operation_id=uuid4(),
                 at=dt.datetime.now(dt.UTC), undo_operation_id=operation.operation_id)
             capture(db, "assistant")

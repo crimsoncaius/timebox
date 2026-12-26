@@ -22,7 +22,9 @@ import type {
   TaskCompletionResult,
   TaskStatus,
   TaskType,
+  TaskTypeDeletePreview,
   TaskTypeMergePreview,
+  TimeBlockPatch,
   TimeGoal,
   TimeGoalSettings,
   TimeGoalsWeek,
@@ -72,8 +74,11 @@ export const api = {
       body: JSON.stringify(body),
     }),
 
+  previewTaskTypeDeletion: (id: number) =>
+    fetchJson<TaskTypeDeletePreview>(`/task-types/${id}/delete-preview`, { cache: 'no-store' }),
+
   deleteTaskType: (
-    id: number,
+    preview: TaskTypeDeletePreview,
     opts?: {
       cascadeBlocks?: boolean
       migrateBlocksTo?: number
@@ -82,14 +87,13 @@ export const api = {
       deleteGoals?: boolean
     },
   ) => {
-    const params = new URLSearchParams()
+    const params = new URLSearchParams({ preview_token: preview.preview_token })
     if (opts?.cascadeBlocks) params.set('cascade_blocks', 'true')
     if (opts?.migrateBlocksTo != null) params.set('migrate_blocks_to', String(opts.migrateBlocksTo))
     if (opts?.clearTaskReferences) params.set('clear_task_references', 'true')
     if (opts?.migrateGoalsTo != null) params.set('migrate_goals_to', String(opts.migrateGoalsTo))
     if (opts?.deleteGoals) params.set('delete_goals', 'true')
-    const qs = params.toString()
-    return fetchVoid(`/task-types/${id}${qs ? `?${qs}` : ''}`, {
+    return fetchVoid(`/task-types/${preview.task_type.id}?${params}`, {
       method: 'DELETE',
     })
   },
@@ -115,7 +119,7 @@ export const api = {
   patchBlock: (
     date: string,
     blockId: number,
-    body: Partial<{ task_type_id: number; task_id: number | null; name: string | null; note: string | null; start_minute: number; end_minute: number }>,
+    body: TimeBlockPatch & { expected_times?: { timezone: string; start_at: string; end_at: string } },
   ) =>
     fetchJson<DayRead>(`/days/${date}/blocks/${blockId}`, {
       method: 'PATCH',
@@ -181,8 +185,13 @@ export const api = {
       method: 'POST',
     }),
 
-  checkSubtask: (id: number) => fetchJson<Subtask>(`/subtasks/${id}/check`, { method: 'POST' }),
-  uncheckSubtask: (id: number) => fetchJson<Subtask>(`/subtasks/${id}/uncheck`, { method: 'POST' }),
+  /** With the title the person saw, a Subtask renamed since then returns 409 unchanged. */
+  checkSubtask: (id: number, expectedTitle?: string) => fetchJson<Subtask>(`/subtasks/${id}/check`, {
+    method: 'POST', ...(expectedTitle == null ? {} : { body: JSON.stringify({ expected_title: expectedTitle }) }),
+  }),
+  uncheckSubtask: (id: number, expectedTitle?: string) => fetchJson<Subtask>(`/subtasks/${id}/uncheck`, {
+    method: 'POST', ...(expectedTitle == null ? {} : { body: JSON.stringify({ expected_title: expectedTitle }) }),
+  }),
 
   reopenBattleTask: (id: number) =>
     fetchJson<BattleTask>(`/tasks/${id}/reopen`, { method: 'POST' }),
@@ -247,7 +256,7 @@ export const api = {
   getRecurringTemplate: (id: number) =>
     fetchJson<RecurringTemplate>(`/recurring-templates/${id}`),
 
-  createRecurringTemplate: (body: RecurringTemplateWrite) =>
+  createRecurringTemplate: (body: RecurringTemplateWrite & { creation_id: string }) =>
     fetchJson<RecurringTemplate>('/recurring-templates', {
       method: 'POST', body: JSON.stringify(body),
     }),

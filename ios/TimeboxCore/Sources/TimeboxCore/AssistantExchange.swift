@@ -40,7 +40,7 @@ public struct AssistantReview: Identifiable, Sendable {
         case .planning:
             guard proposal["title"].string != nil, !proposal["details"].array.isEmpty else { throw AssistantFailure.invalid }
         case .domain:
-            guard ["setting", "habit_ticks", "time_goal"].contains(proposal["kind"].string ?? ""),
+            guard ["setting", "habit_ticks", "time_goal", "workout"].contains(proposal["kind"].string ?? ""),
                   !proposal["changes"].array.isEmpty else { throw AssistantFailure.invalid }
         }
     }

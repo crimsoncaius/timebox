@@ -188,6 +188,7 @@ fun ChronicleScreen(
             )
         }
 
+        com.timebox.android.ui.workouts.WorkoutChronicleLink(state.monthStart)
         ChronicleMonthPager(
             state = state,
             onPrevMonth = onPrevMonth,
@@ -413,8 +414,8 @@ private fun ChronicleMonthPage(
                         inMonth = inMonth,
                         isToday = date == state.today,
                         archived = archived != null,
-                        recorded = (archived?.actualCount ?: 0) > 0 ||
-                            (state.highlightedDays[date.toString()] ?: 0.0) > 0.0,
+                        recorded = chronicleDayRecorded(state, date),
+                        description = chronicleDayDescription(state, date),
                         highlighted = date.toString() in state.highlightedDays,
                         onClick = { onOpenDay(date) },
                         enabled = interactive,
@@ -429,6 +430,20 @@ private fun ChronicleMonthPage(
     }
 }
 
+internal fun chronicleDayRecorded(state: ChronicleUiState, date: LocalDate): Boolean =
+    (state.archived[date]?.actualCount ?: 0) > 0 || (state.highlightedDays[date.toString()] ?: 0.0) > 0.0
+
+/** Only the loaded month can show that a date is empty. Adjacent dates are unknown unless Trends contributed them. */
+internal fun chronicleDayDescription(state: ChronicleUiState, date: LocalDate): String {
+    val loaded = state.hasCalendar && YearMonth.from(date) == YearMonth.from(state.monthStart)
+    val recording = when {
+        chronicleDayRecorded(state, date) -> "time recorded"
+        loaded -> "no time recorded"
+        else -> "recorded time not loaded"
+    }
+    return "$date${if (date == state.today) ", today" else ""}, $recording"
+}
+
 @Composable
 private fun DayCell(
     date: LocalDate,
@@ -436,6 +451,7 @@ private fun DayCell(
     isToday: Boolean,
     archived: Boolean,
     recorded: Boolean,
+    description: String,
     highlighted: Boolean = false,
     onClick: () -> Unit,
     enabled: Boolean,
@@ -461,7 +477,7 @@ private fun DayCell(
                 }
             )
             .semantics {
-                contentDescription = "$date${if (isToday) ", today" else ""}, ${if (recorded) "time recorded" else "no time recorded"}"
+                contentDescription = description
             }
             .clickable(enabled = enabled, onClick = onClick)
             .padding(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 5.dp),

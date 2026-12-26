@@ -27,7 +27,6 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.int
-import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -351,8 +350,8 @@ class HabitsViewModelTest {
         val vm = HabitsViewModel(TimeboxRepository(api, dispatcher))
         vm.addHabitItem(template(false, 1 to true, 2 to false, 3 to false), 3)
         advanceUntilIdle()
-        assertEquals(setOf("habit_checklist_item_ids"), patch!!.keys)
-        assertEquals(listOf(1, 3), patch!!.getValue("habit_checklist_item_ids").jsonArray.map { it.jsonPrimitive.int })
+        assertEquals(setOf("track_checklist_item_id"), patch!!.keys)
+        assertEquals(3, patch!!.getValue("track_checklist_item_id").jsonPrimitive.int)
     }
 
     @Test fun `add habit offers untracked routines and routines with untracked items`() {
@@ -360,5 +359,8 @@ class HabitsViewModelTest {
         assertTrue(template(true, 1 to true, 2 to false).hasHabitCandidate())
         assertFalse(template(true, 1 to true).hasHabitCandidate())
         assertFalse(template(true).hasHabitCandidate())
+        val quota = template(true, 2 to false).copy(mode = RecurrenceMode.Quota, quotaCount = 2)
+        assertFalse(quota.hasHabitCandidate())
+        assertTrue(quota.copy(trackAsHabit = false).hasHabitCandidate())
     }
 }

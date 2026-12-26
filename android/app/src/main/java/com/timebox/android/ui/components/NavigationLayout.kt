@@ -17,6 +17,19 @@ internal data class NavigationLayout(val pinned: List<String>, val more: List<St
         return NavigationLayout(lists[0], lists[1], lists[2])
     }
 
+    fun retainDisabledWorkout(saved: List<String>?): NavigationLayout {
+        if (AppRoutes.Workouts !in saved.orEmpty()) return this
+        val previous = decode(saved, workoutsEnabled = true)
+        val section = previous.sections.indexOfFirst { AppRoutes.Workouts in it }
+        val restored = move(AppRoutes.Workouts, section, previous.sections[section].indexOf(AppRoutes.Workouts))
+        // With More empty, a hidden destination stands in for the disabled Workouts pin.
+        // Hide it again unless the user moved it or restored defaults.
+        val substitute = decode(saved).pinned.last()
+        return if (section == 0 && substitute in previous.hidden && pinned.last() == substitute && this != decode(null)) {
+            restored.move(substitute, 2)
+        } else restored
+    }
+
     // Section boundaries in the existing ordered, device-local shortcut preference.
     fun encode() = pinned + MORE + more + HIDDEN + hidden
 
@@ -24,13 +37,20 @@ internal data class NavigationLayout(val pinned: List<String>, val more: List<St
         private const val MORE = ":more"
         private const val HIDDEN = ":hidden"
 
-        fun decode(saved: List<String>?): NavigationLayout {
-            val available = navigationDestinations.map { it.route } - AppRoutes.Settings
+        fun decode(saved: List<String>?, workoutsEnabled: Boolean = false): NavigationLayout {
+            val available = navigationDestinations.map { it.route }.filter {
+                it != AppRoutes.Settings && (workoutsEnabled || it != AppRoutes.Workouts)
+            }
             val order = saved ?: listOf(AppRoutes.DayPattern, AppRoutes.BattlePlan, AppRoutes.Chronicle)
             val pinned = order.takeWhile { it != MORE }.filter { it in available }.distinct().take(3)
             val hidden = order.dropWhile { it != HIDDEN }.filter { it in available && it !in pinned }.distinct()
             val remaining = available - pinned.toSet() - hidden.toSet()
-            val visible = pinned + (order + remaining).filter { it in remaining }.distinct()
+            val overflow = (order + remaining).filter { it in remaining }.distinct().toMutableList()
+            if (workoutsEnabled && AppRoutes.Workouts !in order && AppRoutes.Habits in overflow) {
+                overflow.remove(AppRoutes.Workouts)
+                overflow.add(overflow.indexOf(AppRoutes.Habits) + 1, AppRoutes.Workouts)
+            }
+            val visible = pinned + overflow
             // Older layouts could have fewer than three visible destinations.
             val filled = (visible + hidden).take(3)
             return NavigationLayout(filled, visible.drop(3), hidden - filled.toSet())

@@ -54,6 +54,50 @@ internal data class BattlePlanRecord(
     val createdIds: List<Int> = emptyList(),
 ) {
     val pending get() = !rejected
+    val scope get() = action?.text("kind").orEmpty().let { kind ->
+        when {
+            kind.startsWith("type_") -> "type"
+            kind.startsWith("project_") -> "project"
+            kind.startsWith("block_") || kind == "plan" -> "block"
+            else -> "task"
+        }
+    }
+    // Title-only creates predate createdIds.
+    fun createdKeys() = if (action == null && expectedTitle == null) listOf(localId) else createdIds
+}
+
+/** Values the server chose for a new record. Older servers omit them. */
+internal fun BattlePlanReceiptDto.created(index: Int): JsonObject? =
+    result?.get("created")?.jsonArray?.getOrNull(index)?.jsonObject
+
+/** A new record's position and inherited Task Type are guesses until its receipt
+ * arrives. Replace the guess where a queued edit expects it, up to the first edit
+ * that sets the field itself. Never read these from a snapshot, which could hide
+ * another device's change. */
+private fun List<BattlePlanRecord>.expecting(assigned: Map<Int, JsonObject>): List<BattlePlanRecord> {
+    if (assigned.isEmpty()) return this
+    val rows = toMutableList()
+    fun expected(index: Int) = rows[index].action?.get("expected") as? JsonObject
+    fun replace(index: Int, fields: JsonObject) {
+        rows[index] = rows[index].copy(action = JsonObject(rows[index].action!! + ("expected" to fields)))
+    }
+    fun placements(index: Int) = expected(index)?.get("placements")?.jsonArray.orEmpty().map { it.jsonObject }
+    for ((id, values) in assigned) {
+        values["position"]?.let { position ->
+            val index = rows.indices.firstOrNull { i -> rows[i].pending && rows[i].action?.text("kind") == "order" &&
+                placements(i).any { it.number("task_id") == id } } ?: return@let
+            replace(index, JsonObject(expected(index)!! + ("placements" to JsonArray(placements(index).map {
+                if (it.number("task_id") == id) JsonObject(it + ("position" to position)) else it
+            }))))
+        }
+        val type = values["task_type_id"] ?: continue
+        for (index in rows.indices) {
+            val action = rows[index].action?.takeIf { rows[index].pending && it.number("target") == id } ?: continue
+            expected(index)?.takeIf { "task_type_id" in it }?.let { replace(index, JsonObject(it + ("task_type_id" to type))) }
+            if ("task_type_id" in action.getValue("values").jsonObject) break
+        }
+    }
+    return rows
 }
 
 @Serializable
@@ -81,12 +125,17 @@ internal data class BattlePlanDiskState(
 
     fun mergeReceipts(receipts: List<BattlePlanReceiptDto>): BattlePlanDiskState {
         var mappings = localIds
+        val assigned = mutableMapOf<Int, JsonObject>()
         val remaining = operations.mapNotNull { operation ->
             val receipt = receipts.firstOrNull { it.operationId == operation.operationId }
                 ?: operation.receipt
                 ?: return@mapNotNull operation
             check(operation.pending && receipt.taskId > 0 && receipt.revision >= 0)
             check(operation.receipt == null || operation.receipt == receipt)
+            // Projection uses these for edits queued after the receipt.
+            if (operation.receipt == null) operation.createdKeys().forEachIndexed { index, id ->
+                receipt.created(index)?.let { assigned[id] = it }
+            }
             if (operation.action != null) {
                 val ids = receipt.result?.get("ids")?.jsonArray?.map { it.jsonPrimitive.int } ?: listOf(receipt.taskId)
                 if (operation.createdIds.isNotEmpty()) {
@@ -101,18 +150,34 @@ internal data class BattlePlanDiskState(
             }
             if (revision != null && receipt.revision <= revision) null else operation.copy(receipt = receipt)
         }
-        return copy(localIds = mappings, operations = remaining)
+        return copy(localIds = mappings, operations = remaining.expecting(assigned))
+    }
+
+    /** Records the edit would change. Merely assigning an existing Project or
+     * Task Type doesn't change it. Ordering owns positions, not the Tasks. */
+    private fun changes(record: BattlePlanRecord): Set<String> {
+        val action = record.action?.resolveIds(localIds)
+        fun placed(scope: String) = action?.get("values")?.jsonObject?.get("placements")?.jsonArray.orEmpty()
+            .mapNotNullTo(mutableSetOf()) { row -> row.jsonObject.number("task_id")?.let { "$scope:$it" } }
+        return when (action?.text("kind")) {
+            "order" -> placed("position")
+            "project_order" -> setOf("position:projects")
+            "archive" -> placed("task")
+            else -> (record.createdKeys() + record.localId).mapTo(mutableSetOf()) { "${record.scope}:${serverId(it) ?: it}" }
+        }
+    }
+
+    /** What must hold for a later edit to make sense. The server checks its
+     * expected fields, so other references to existing records can still sync. */
+    private fun requirements(record: BattlePlanRecord): Set<String> {
+        val parent = record.action?.get("values")?.jsonObject?.number("parent_id")
+        return changes(record) + resources(record).filter { ":-" in it } +
+            listOfNotNull(parent?.let { "task:${serverId(it) ?: it}" })
     }
 
     fun resources(record: BattlePlanRecord): Set<String> = buildSet {
         val action = record.action?.resolveIds(localIds)
-        val kind = action?.text("kind").orEmpty()
-        val type = when {
-            kind.startsWith("type_") -> "type"
-            kind.startsWith("project_") -> "project"
-            kind.startsWith("block_") || kind == "plan" -> "block"
-            else -> "task"
-        }
+        val type = record.scope
         fun ref(scope: String, id: Int?) { if (id != null) add("$scope:${serverId(id) ?: id}") }
         ref(type,record.localId)
         record.createdIds.forEach { ref(type,it) }
@@ -136,10 +201,12 @@ internal data class BattlePlanDiskState(
     fun reject(operationId: String): BattlePlanDiskState {
         val index = operations.indexOfFirst { it.operationId == operationId && it.receipt == null && it.pending }
         if (index < 0) return this
-        val failed = resources(operations[index]).filterNot { it.startsWith("day:") }.toMutableSet()
+        // Beyond this edit's own changes, only records that a rejected edit
+        // would have created spread the rejection to later work.
+        val failed = changes(operations[index]).toMutableSet()
         return copy(operations = operations.mapIndexed { i, op ->
-            if (i >= index && op.pending && op.receipt == null && resources(op).any { it in failed }) {
-                failed += resources(op).filter { it.substringAfter(':').startsWith("-") }
+            if (i == index || i > index && op.pending && op.receipt == null && requirements(op).any { it in failed }) {
+                op.createdKeys().mapTo(failed) { "${op.scope}:${serverId(it) ?: it}" }
                 op.copy(rejected = true)
             } else op
         })
@@ -166,8 +233,11 @@ internal data class BattlePlanDiskState(
         val conflicts = operations.filter(BattlePlanRecord::rejected).groupBy { it.localId }.values.map { records ->
             val latest = records.last()
             BattlePlanConflict(latest.operationId, records.joinToString("\n") {
-                if (it.action == null) it.title else "${it.title} — ${it.action.text("kind")} ${it.action["values"]}"
-            })
+                val target = it.action?.number("target") ?: it.localId
+                if (it.action == null) it.title else it.review(serverId(target) ?: target, projection.rows.values)
+                    ?: "${it.title} — ${it.action.text("kind")} ${it.action["values"]}"
+            }, records.any { it.action?.text("kind") == "check" && "title" in it.action["expected"]?.jsonObject.orEmpty() }
+                .let { checked -> if (checked) serverId(latest.localId) ?: latest.localId else null })
         }
         return BattlePlanSyncView(confirmed, projected, projection.projects.map { it.toModel() },
             projection.types.map { it.toModel() }, pending.size, conflicts, acceptedCreate, acceptedRename,
@@ -254,7 +324,11 @@ internal fun BattlePlanSnapshotDto.expand(
     )
 }
 
-internal data class BattlePlanConflict(val operationId: String, val title: String)
+internal data class BattlePlanConflict(
+    val operationId: String, val title: String,
+    /** The Subtask whose Focus check was refused. */
+    val checkedSubtask: Int? = null,
+)
 
 internal data class BattlePlanSyncView(
     val confirmed: List<BattleTask> = emptyList(),
@@ -400,7 +474,8 @@ internal class BattlePlanSync(
     }
 
     suspend fun action(kind: String, values: JsonObject, target: Int? = null, date: String? = null,
-                       operation: String = newOperationId(), composer: List<String>? = null): Result<Int> = attempt {
+                       operation: String = newOperationId(), composer: List<String>? = null,
+                       expectedTitle: String? = null): Result<Int> = attempt {
         val taskIds = listOfNotNull(target, values.number("task_id"), values.number("parent_id")) +
             values["placements"]?.jsonArray.orEmpty().mapNotNull { it.jsonObject.number("task_id") }
         journal.admitLocal(identity, if (kind in setOf("complete","undo")) taskIds + 0 else taskIds) {
@@ -418,6 +493,8 @@ internal class BattlePlanSync(
                 val linked = resolved.number("task_id")?.let { task ->
                     projection.rows[task] ?: projection.recurring[date]?.find { it.id == task }
                 }
+                // Another surface may have reopened the Task since its Undo was offered.
+                if (kind == "undo") check(row?.status == "completed") { "This Task is no longer completed." }
                 if (kind == "archive") {
                     for (item in resolved.getValue("placements").jsonArray) {
                         val task = projection.rows[item.jsonObject.number("task_id")]
@@ -435,10 +512,19 @@ internal class BattlePlanSync(
                     }
                     "trash" -> row?.fields()?.previous(setOf("title", "status"))
                         ?: checkNotNull(child).fields().previous(setOf("title", "checked"))
-                    "check" -> checkNotNull(child).fields().previous(setOf("checked"))
+                    "check" -> {
+                        val seen = checkNotNull(child)
+                        check(expectedTitle == null || seen.title == expectedTitle) { SubtaskChangedMessage }
+                        seen.fields().previous(if (expectedTitle == null) setOf("checked") else setOf("checked", "title"))
+                    }
                     "project_edit" -> checkNotNull(project).fields().previous(setOf("name"))
                     "project_order" -> buildJsonObject { put("ids", JsonArray(projection.projects.map { JsonPrimitive(it.id) })) }
-                    "complete","reopen" -> checkNotNull(row).fields().previous(setOf("status","completed_at"))
+                    "complete", "reopen" -> buildJsonObject {
+                        val task = checkNotNull(row)
+                        put("status", task.status)
+                        put("completed_at", task.completedAt)
+                        task.completionGeneration?.let { put("completion_generation", it) }
+                    }
                     "order" -> buildJsonObject {
                         put("placements",JsonArray(resolved.getValue("placements").jsonArray.map { p ->
                             val old = checkNotNull(projection.rows[p.jsonObject.number("task_id")])

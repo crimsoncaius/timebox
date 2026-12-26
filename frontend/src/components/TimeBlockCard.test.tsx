@@ -115,6 +115,29 @@ describe('TimeBlockCard', () => {
     expect(onPlacementError).not.toHaveBeenCalled()
   })
 
+  it.each([
+    { edge: 'start', grab: 484, delta: 1, expected: { start_minute: 481, end_minute: 510 } },
+    { edge: 'end', grab: 506, delta: -1, expected: { start_minute: 480, end_minute: 509 } },
+  ])('keeps the grab offset and minute precision when resizing the $edge', ({ edge, grab, delta, expected }) => {
+    const { onPatch } = renderCard({ slotHeightPx: 80 })
+    const handle = screen.getByRole('button', { name: `Resize block ${edge}` })
+    const down = { button: 0, pointerId: 1, clientX: 100, clientY: grab }
+    const sideways = { ...down, clientX: 101 }
+    const vertical = { ...sideways, clientY: grab + delta }
+    // A return to the grab height can arrive in a final pointermove or only with pointerup.
+    for (const moves of [[], [sideways], [vertical, sideways], [vertical]]) {
+      fireEvent.pointerDown(handle, down)
+      for (const move of moves) fireEvent.pointerMove(window, move)
+      fireEvent.pointerUp(window, moves.length ? sideways : down)
+      expect(onPatch).not.toHaveBeenCalled()
+    }
+
+    fireEvent.pointerDown(handle, down)
+    fireEvent.pointerMove(window, vertical)
+    fireEvent.pointerUp(window, vertical)
+    expect(onPatch).toHaveBeenCalledExactlyOnceWith(expected)
+  })
+
   it('clamps Actual resize at exact neighbor boundaries', () => {
     const neighbor = { ...block, id: 11, start_minute: 547, end_minute: 600 }
     const { onPatch } = renderCard({ slotHeightPx: 80, lane: 'actual', sameLaneBlocks: [block, neighbor], resizeMaxEndMinute: 547 })
@@ -178,6 +201,30 @@ describe('TimeBlockCard', () => {
     expect(onPatch).not.toHaveBeenCalled()
     expect(onPlacementError).toHaveBeenCalledWith('That time is no longer available')
     expect(view.shell.style.top).toBe('0px')
+  })
+
+  it.each(['hidden edge changed', 'new fractional overlap'])('rejects a stale overnight move on release (%s)', cause => {
+    const saved = { ...block, start_minute: 0, end_minute: 45,
+      start_at: '2026-05-31T22:30:00.123456Z', end_at: '2026-06-01T00:45:00.123456Z' }
+    const day = { date: '2026-06-01', meta: { timezone: 'UTC', today: '2026-06-01', server_now_iso: '2026-06-01T12:00:00Z' } }
+    const onPatch = vi.fn(), onPlacementError = vi.fn()
+    const card = (current: TimeBlock, other?: TimeBlock) =>
+      <TimeBlockCard day={day} block={current} lane="planned" visibleStartMin={0} visibleEndMin={1440}
+        slotHeightPx={30} readOnly={false} sameLaneBlocks={other ? [current, other] : [current]}
+        resizeMinStartMinute={0} resizeMaxEndMinute={1440} getMinuteFromClientY={y => y}
+        onPatch={onPatch} onPlacementError={onPlacementError} />
+    const view = render(card(saved))
+    const body = screen.getByRole('button', { name: 'Edit planned block' })
+    fireEvent.pointerDown(body, { button: 0, pointerId: 1, clientY: 20 })
+    fireEvent.pointerMove(window, { pointerId: 1, clientY: 80 })
+    expect(body).toHaveTextContent('May 31 23:30 – Jun 1 01:45')
+    view.rerender(cause === 'hidden edge changed'
+      ? card({ ...saved, start_at: '2026-05-31T22:15:00.123456Z' })
+      : card(saved, { ...block, id: 11, start_minute: 105, end_minute: 130, start_at: '2026-06-01T01:45:00.123455Z' }))
+    fireEvent.pointerUp(window, { pointerId: 1, clientY: 80 })
+    expect(onPatch).not.toHaveBeenCalled()
+    expect(onPlacementError).toHaveBeenCalledWith('That time is no longer available')
+    expect(body).toHaveTextContent('Jun 1 00:45')
   })
 
   it('shows linked Block Name as Day identity and the Task Type as context', () => {

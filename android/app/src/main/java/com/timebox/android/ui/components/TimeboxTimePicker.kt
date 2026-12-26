@@ -81,8 +81,14 @@ import kotlinx.coroutines.launch
 import java.time.LocalTime
 import kotlin.math.roundToInt
 
-/** A preset offered above the wheels, such as "1h" after a block's start or "Now". */
-data class TimeChip(val label: String, val time: LocalTime)
+/**
+ * A preset offered above the wheels, such as "1h" after a block's start or "Now". [current] reads the
+ * time again on tap, for presets that move with the clock while the sheet stays open.
+ */
+class TimeChip(val label: String, val time: LocalTime, val current: () -> LocalTime = { time })
+
+/** Shown instead of Set for a time that clocks skip on the chosen date. */
+internal const val SkippedTimeProblem = "That time doesn’t exist on this date"
 
 /** Minute steps offered under the wheels. */
 internal val TimePickerSteps = listOf(1, 5, 15)
@@ -179,8 +185,9 @@ fun TimeboxTimePicker(
                         chips.forEach { chip ->
                             val target = LocalTime.of(chip.time.hour, chip.time.minute)
                             PickerPill(chip.label, selected = target == time, outlined = true) {
-                                time = target
-                                if (target.minute % step != 0) step = 1
+                                val chosen = chip.current()
+                                time = LocalTime.of(chosen.hour, chosen.minute)
+                                if (chosen.minute % step != 0) step = 1
                             }
                         }
                     }

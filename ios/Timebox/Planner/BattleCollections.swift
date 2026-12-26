@@ -1,73 +1,213 @@
 import SwiftUI
 import TimeboxCore
 
-struct BattleFilters: View {
+enum BattleViewTab: String, CaseIterable {
+    case projects = "Projects", filters = "Filters", display = "Display"
+}
+
+private struct ProjectButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.timeboxBody(13.5, weight: .medium))
+            .padding(.horizontal, 14).padding(.vertical, 6)
+            .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+            .contentShape(Rectangle())
+            .background(configuration.isPressed ? Color.selected : .clear)
+    }
+}
+
+struct BattleOptionGroup<Content: View>: View {
+    let title: String
+    let content: Content
+
+    init(_ title: String, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.content = content()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title.uppercased()).font(.timeboxBody(10.5, weight: .semibold)).tracking(1)
+                .foregroundStyle(Color.muted).accessibilityLabel(title).accessibilityAddTraits(.isHeader)
+            VStack(spacing: 0) { content }
+                .buttonStyle(ProjectButtonStyle())
+                .background(Color.card, in: RoundedRectangle(cornerRadius: 18))
+        }
+    }
+}
+
+struct BattleViewOptions<Projects: View>: View {
+    @Binding var tab: BattleViewTab
+    let title: String
     let types: [JSON]
     let counts: [String: Int]
     @Binding var filter: TaskFilter
+    @Binding var sort: BattleSort
+    @Binding var showDetails: Bool
     @Binding var hideCompleted: Bool
     let resultCount: Int
-    let completedCount: Int
-    let archive: () -> Void
+    @ViewBuilder let projects: () -> Projects
+
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var fullHeight = false
+    @State private var previousHeight: CGFloat?
     @State private var search = ""
-    @State private var archiving = false
-    private static let initialHeight = PresentationDetent.height(504)
-    @State private var height = initialHeight
+    @State private var expanded: String?
+
+    private var sheetHeight: CGFloat {
+        if tab == .projects { return 596 }
+        if tab == .display || expanded == nil { return 326 }
+        return expanded == "Task type" ? 616 : 382
+    }
+
+    private var sheetSelection: Binding<PresentationDetent> {
+        Binding(get: { typeSize.isAccessibilitySize || fullHeight ? .large : .height(sheetHeight) },
+                set: { fullHeight = $0 == .large })
+    }
+
+    private var detents: Set<PresentationDetent> {
+        if typeSize.isAccessibilitySize { return [.large] }
+        return [.large, .height(sheetHeight), .height(previousHeight ?? sheetHeight)]
+    }
+
+    private func resize(_ update: () -> Void) {
+        guard !reduceMotion else { update(); return }
+        let start = sheetHeight
+        // The system can only animate between two stops while both are available.
+        previousHeight = start
+        withAnimation(.easeInOut(duration: 0.24), completionCriteria: .removed) {
+            update()
+        } completion: {
+            if previousHeight == start { previousHeight = nil }
+        }
+    }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                HStack {
-                    Text("Filters").font(.heading(19)).tracking(-0.38).accessibilityAddTraits(.isHeader)
-                    Spacer()
-                    if !filter.empty {
-                        Button("Clear all") { filter = TaskFilter() }
-                            .font(.timeboxBody(12.5, weight: .medium)).frame(minHeight: 44)
-                    }
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Picker("View options", selection: Binding(get: { tab }, set: { next in resize { tab = next } })) {
+                    ForEach(BattleViewTab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }
-                choices("Urgency", $filter.urgency)
-                choices("Importance", $filter.importance)
-                typeFilter
-                Color.hairline.frame(height: 1)
-                Toggle(isOn: $hideCompleted) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Hide completed").font(.timeboxBody(14, weight: .medium))
-                        Text("Keeps finished work out of the board")
-                            .font(.timeboxBody(11.5)).foregroundStyle(Color.muted)
-                    }
+                .pickerStyle(.segmented)
+                Button { dismiss() } label: {
+                    Image(systemName: "xmark").font(.system(size: 15, weight: .medium))
+                        .frame(width: 44, height: 44).background(Color.card, in: Circle())
                 }
-                if completedCount > 0 {
-                    Button("Archive completed (\(completedCount))", systemImage: "archivebox") { archiving = true }
-                        .font(.timeboxBody(13, weight: .medium)).foregroundStyle(Color.muted).frame(minHeight: 44)
-                        .confirmationDialog("Archive \(completedCount) completed Tasks?", isPresented: $archiving,
-                                            titleVisibility: .visible) {
-                            Button("Archive completed") { archive(); dismiss() }
+                .accessibilityLabel("Close")
+            }
+            .padding(.top, 24).padding(.bottom, 12)
+            ScrollView {
+                if tab == .projects {
+                    projects()
+                } else {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("\(title) · All statuses").font(.timeboxBody(12)).foregroundStyle(Color.muted)
+                            .padding(.leading, 4)
+                        VStack(spacing: 0) {
+                            if tab == .filters { filters } else { display }
                         }
+                        .background(Color.card, in: RoundedRectangle(cornerRadius: 18))
+                    }
                 }
             }
-            .foregroundStyle(Color.ink)
-            .padding(.horizontal, 20).padding(.top, 36).padding(.bottom, 12)
+            .scrollDismissesKeyboard(.interactively)
+            .scrollBounceBehavior(.basedOnSize)
+            .id(tab)
+            .transition(.opacity)
+            if tab != .projects {
+                HStack {
+                    Text("\(resultCount) \(resultCount == 1 ? "task" : "tasks")")
+                        .font(.timeboxBody(12)).foregroundStyle(Color.muted)
+                    Spacer()
+                    if tab == .filters {
+                        Button("Clear filters") { filter = TaskFilter() }
+                            .disabled(filter.empty).foregroundStyle(filter.empty ? Color.muted : Color.ink)
+                    } else {
+                        Button("Reset display") {
+                            sort = .manual
+                            showDetails = true
+                            hideCompleted = false
+                        }
+                    }
+                }
+                .font(.timeboxBody(14, weight: .medium))
+                .buttonStyle(.plain)
+                .padding(.horizontal, 4).frame(minHeight: 48)
+            }
         }
-        .scrollDismissesKeyboard(.interactively)
-        .scrollBounceBehavior(.basedOnSize)
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            Button("Show \(resultCount) \(resultCount == 1 ? "task" : "tasks")") { dismiss() }
-                .buttonStyle(TimeboxPrimaryButton(height: 50, fullWidth: true))
-                .padding(.horizontal, 20).padding(.bottom, 16).padding(.top, 8)
-                .background(Color.field)
-        }
-        .background(Color.field)
-        .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [Self.initialHeight, .large],
-                             selection: typeSize.isAccessibilitySize ? .constant(.large) : $height)
+        .padding(.horizontal, 16).padding(.bottom, 8)
+        .foregroundStyle(Color.ink)
+        .background(scheme == .dark ? Color.paper : Color.field)
+        .presentationDetents(detents, selection: sheetSelection)
         .presentationDragIndicator(.visible)
         .tint(Color.planned)
     }
 
-    private func heading(_ title: String) -> some View {
-        Text(title.uppercased()).font(.timeboxBody(10.5, weight: .medium)).tracking(1.68)
-            .foregroundStyle(Color.muted).accessibilityLabel(title).accessibilityAddTraits(.isHeader)
+    private var display: some View {
+        VStack(spacing: 0) {
+            Menu {
+                Picker("Order by", selection: $sort) {
+                    ForEach(BattleSort.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+            } label: { option("Order by", "arrow.up.arrow.down", sort.rawValue) }
+            divider
+            visibility("Task details", icon: "list.bullet.rectangle", show: $showDetails)
+            divider
+            visibility("Done", icon: "checkmark.circle", show: Binding(
+                get: { !hideCompleted }, set: { hideCompleted = !$0 }
+            ))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func visibility(_ title: String, icon: String, show: Binding<Bool>) -> some View {
+        Menu {
+            Picker(title, selection: show) {
+                Text("Show").tag(true)
+                Text("Hide").tag(false)
+            }
+        } label: { option(title, icon, show.wrappedValue ? "Show" : "Hide") }
+    }
+
+    private var divider: some View { Color.hairline.frame(height: 1).padding(.leading, 44) }
+
+    private func option(_ label: String, _ icon: String, _ value: String) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: icon).frame(width: 18).foregroundStyle(Color.muted)
+            Text(label).font(.timeboxBody(13.5, weight: .medium))
+            Spacer(minLength: 0)
+            Text(value).font(.timeboxBody(12)).foregroundStyle(Color.muted).lineLimit(2)
+            Image(systemName: expanded == label ? "chevron.up" : "chevron.down")
+                .font(.system(size: 11)).foregroundStyle(Color.muted)
+        }
+        .padding(.horizontal, 14).padding(.vertical, 6).frame(minHeight: 50)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(label).accessibilityValue(value)
+    }
+
+    @ViewBuilder private var filters: some View {
+        filterRow("Urgency", "bolt", filter.urgency) { choices($filter.urgency) }
+        divider
+        filterRow("Importance", "flag", filter.importance) { choices($filter.importance) }
+        divider
+        filterRow("Task type", "tag", filter.paths) { typeFilter }
+    }
+
+    private func filterRow<Content: View>(_ label: String, _ icon: String, _ values: Set<String>,
+                                          @ViewBuilder content: () -> Content) -> some View {
+        let single = values.first ?? "Any"
+        let summary = values.count > 1 ? "\(values.count) selected" : (label == "Task type" ? single : single.capitalized)
+        return VStack(spacing: 0) {
+            Button {
+                resize { expanded = expanded == label ? nil : label }
+            } label: { option(label, icon, summary) }
+            .buttonStyle(.plain)
+            if expanded == label { content().padding(.horizontal, 12).padding(.bottom, 12) }
+        }
     }
 
     private var typeFilter: some View {
@@ -76,7 +216,6 @@ struct BattleFilters: View {
         let results = paths.filter { query.isEmpty || $0.localizedCaseInsensitiveContains(query) }
         let shape = RoundedRectangle(cornerRadius: 12)
         return VStack(alignment: .leading, spacing: 8) {
-            heading("Task type")
             if !filter.paths.isEmpty {
                 ScrollView(.horizontal) {
                     HStack(spacing: 6) {
@@ -147,25 +286,22 @@ struct BattleFilters: View {
         .accessibilityValue(covered ? "Included by parent" : (checked ? "Selected" : ""))
     }
 
-    private func choices(_ label: String, _ selection: Binding<Set<String>>) -> some View {
+    private func choices(_ selection: Binding<Set<String>>) -> some View {
         let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 7)) : AnyLayout(HStackLayout(spacing: 7))
-        return VStack(alignment: .leading, spacing: 9) {
-            heading(label)
-            layout {
-                ForEach(["low", "medium", "high"], id: \.self) { option in
-                    let selected = selection.wrappedValue.contains(option)
-                    Button {
-                        if !selection.wrappedValue.insert(option).inserted { selection.wrappedValue.remove(option) }
-                    } label: {
-                        Text(option.capitalized).font(.timeboxBody(13, weight: .medium))
-                            .frame(maxWidth: .infinity, minHeight: 40)
-                            .foregroundStyle(selected ? Color.onSelected : Color.ink)
-                            .background(selected ? Color.selected : .clear, in: RoundedRectangle(cornerRadius: 12))
-                            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(selected ? Color.outlineVariant : .hairline))
-                            .frame(minHeight: 44).contentShape(Rectangle())
-                    }
-                    .accessibilityAddTraits(selected ? .isSelected : [])
+        return layout {
+            ForEach(["low", "medium", "high"], id: \.self) { option in
+                let selected = selection.wrappedValue.contains(option)
+                Button {
+                    if !selection.wrappedValue.insert(option).inserted { selection.wrappedValue.remove(option) }
+                } label: {
+                    Text(option.capitalized).font(.timeboxBody(13, weight: .medium))
+                        .frame(maxWidth: .infinity, minHeight: 40)
+                        .foregroundStyle(selected ? Color.onSelected : Color.ink)
+                        .background(selected ? Color.selected : .clear, in: RoundedRectangle(cornerRadius: 12))
+                        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(selected ? Color.outlineVariant : .hairline))
+                        .frame(minHeight: 44).contentShape(Rectangle())
                 }
+                .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }
     }
@@ -331,8 +467,7 @@ struct TaskCollection: View {
     private var visible: [JSON] {
         let id = project.map(planner.resolved)
         return rows.filter { task in
-            (id == nil || (task["project_id"].int ?? 0) == id) && filter.includes(task) &&
-            (search.isEmpty || task["title"].string?.localizedCaseInsensitiveContains(search) == true)
+            (id == nil || (task["project_id"].int ?? 0) == id) && filter.includes(task, search: search)
         }
     }
 
@@ -377,7 +512,7 @@ struct TaskCollection: View {
     @ViewBuilder private var emptyCollection: some View {
         if !search.isEmpty || !filter.empty || project != nil {
             TimeboxEmptyState(icon: "magnifyingglass", title: "No matching Tasks",
-                              detail: "Try changing your search or your board filters.") {
+                              detail: search.isEmpty ? "Try changing your board filters." : "Try a different title or description.") {
                 if !search.isEmpty { Button("Clear search") { search = "" }.frame(minHeight: 44) }
             }
         } else if state == "trash" {

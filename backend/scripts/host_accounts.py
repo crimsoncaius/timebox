@@ -4,7 +4,9 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
+from app.db.session import get_engine
 from app.multi_user import create_app
+from app.release_schema import wait_for_schema
 
 
 def attach_connector(app: FastAPI) -> FastAPI:
@@ -24,4 +26,7 @@ def attach_connector(app: FastAPI) -> FastAPI:
 
 
 def create_host() -> FastAPI:
+    # GitHub can start the API before the separate migration job has finished.
+    # create_app still checks the role, forced row security and schema itself.
+    wait_for_schema(get_engine())
     return attach_connector(create_app())

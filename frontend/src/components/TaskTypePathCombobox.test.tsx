@@ -297,11 +297,12 @@ it('shows an automatic proposal in the editable field and clears it without crea
     reason: 'recommended', task_type_id: null, confidence: null, new_path: 'exercise', alternatives: [1],
   })
   try {
-    const select = vi.fn(), create = vi.fn()
-    render(<TaskTypePathCombobox automatic allowUnset label="Task Type" recommendationName="Run"
+    const select = vi.fn(), create = vi.fn(), shown = vi.fn()
+    render(<TaskTypePathCombobox automatic allowUnset label="Task Type" recommendationName="Run" onPreview={shown}
       taskTypes={taskTypes} valueTaskTypeId={null} onSelectTaskTypeId={select} onCreateTaskTypePath={create} />)
     await act(() => vi.advanceTimersByTimeAsync(500))
     expect(screen.getByRole('combobox')).toHaveValue('exercise')
+    expect(shown).toHaveBeenLastCalledWith({ task_type_path: 'exercise' })
     expect(screen.getByRole('img', { name: 'Inferred' })).toBeVisible()
     expect(screen.getByText('New')).toBeVisible()
     expect(screen.getByRole('button', { name: 'coding' })).toBeVisible()

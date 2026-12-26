@@ -8,8 +8,10 @@ from zoneinfo import ZoneInfo
 
 import pytest
 import sqlalchemy as sa
+from alembic.config import Config
 from fastapi.testclient import TestClient
 
+from alembic import command
 from app import multi_user
 from app.api.routes import battle_plan_sync as dev_battle_plan_sync
 from app.core.config import get_settings
@@ -366,7 +368,7 @@ def test_snapshot_projection_and_query_cost(api, sync_app):
     assert task["task_type"] == kind
     assert day in task["planned_dates"]
     assert baseline["projects"] == [project]
-    assert kind in baseline["task_types"]
+    assert (kind | {"usage_count": 1}) in baseline["task_types"]
 
     with planner_session(runtime, owner) as db, db.begin():
         db.execute(sa.text("UPDATE tasks SET title = title WHERE id = :id"), {"id": task_id})
@@ -383,7 +385,7 @@ def test_snapshot_projection_and_query_cost(api, sync_app):
     }).raise_for_status().json()
     retyped = snapshot(api, alice, moved["revision"]).json()
     assert retyped["revision"] > moved["revision"]
-    assert renamed_kind in retyped["task_types"]
+    assert (renamed_kind | {"usage_count": 1}) in retyped["task_types"]
     assert read_task(retyped, task_id)["task_type"] == renamed_kind
     api.delete(f'/projects/{project["id"]}', headers=alice).raise_for_status()
     ungrouped = snapshot(api, alice, retyped["revision"]).json()
@@ -505,6 +507,167 @@ def test_planner_window_dependencies_conflict_and_undo(api):
     attempt = dict(operation_id=str(uuid4()),kind="edit",target=task,
                    values={"description":"foreign"},expected={"description":"New text"})
     assert api.post(COMMANDS,headers=other_headers,json=attempt).status_code == 409
+
+
+@pytest.mark.parametrize("synced", [False, True], ids=["ordinary", "sync"])
+@pytest.mark.parametrize("undo", [False, True], ids=["reopen", "undo"])
+def test_queued_completion_cannot_erase_reopened_work(api, synced, undo):
+    headers, _ = account(api, "new")
+    target = api.post("/tasks", headers=headers, json={"title": "Check draft"}).raise_for_status().json()["id"]
+    path = f"/tasks/{target}"
+    route = "/sync/battle-plan/commands"
+    original = read_task(snapshot(api, headers).json(), target)
+    observed = {key: original[key] for key in ("status", "completed_at", "completion_generation")}
+    assert observed == {"status": "open", "completed_at": None, "completion_generation": 0}
+    now = dt.datetime.now(dt.UTC)
+
+    def action(kind, values, expected=None):
+        return dict(operation_id=str(uuid4()), kind=kind, target=target, values=values, expected=expected or {})
+
+    def send(command):
+        return api.post(route, headers=headers, json=command)
+
+    # Both old and new queues can be ahead of server time, within the allowed skew.
+    captured = {"captured_at": (now + dt.timedelta(seconds=50)).isoformat()}
+    queued = action("complete", captured, observed)
+    legacy = action("complete", captured, {"status": "open", "completed_at": None})
+    if synced:
+        completed = action("complete", {"captured_at": now.isoformat()}, observed)
+        receipt = send(completed).raise_for_status().json()
+        if undo:
+            send(action("undo", {"operation": completed["operation_id"]})).raise_for_status()
+        else:
+            done = observed | {"status": "completed", "completed_at": now.isoformat()}
+            send(action("reopen", {}, done)).raise_for_status()
+    else:
+        done = api.post(path + "/complete", headers=headers).raise_for_status().json()
+        if undo:
+            api.post(path + "/undo-completion", headers=headers, json={"undo_token": done["undo_token"]}).raise_for_status()
+        else:
+            api.post(path + "/reopen", headers=headers).raise_for_status()
+
+    tomorrow = today_in_tz("Asia/Singapore") + dt.timedelta(days=1)
+    day = f"/days/{tomorrow}"
+    block = dict(task_id=target, start_minute=540, end_minute=585, note="Keep the revisions")
+    planned = api.post(day + "/blocks", headers=headers, json=block).raise_for_status().json()["time_blocks"]
+    reminder = (now + dt.timedelta(hours=3)).isoformat()
+    api.patch(path, headers=headers, json={"reminder_at": reminder, "description": "Needs more work"}).raise_for_status()
+    saved = api.get(path, headers=headers).raise_for_status().json()
+    assert saved["status"] == "open" and saved["completed_at"] is None and saved["completion_generation"] == 1
+    assert dt.datetime.fromisoformat(saved["reminder_at"]) == dt.datetime.fromisoformat(reminder)
+    assert len(planned) == 1 and planned[0].items() >= block.items()
+    revision = snapshot(api, headers).json()["revision"]
+    if synced:
+        # An acknowledgement lost before the reopen must remain replayable.
+        assert send(completed).raise_for_status().json() == receipt
+    for stale in (queued, legacy):
+        refused = send(stale)
+        assert refused.status_code == 409 and "Review" in refused.json()["detail"]
+    result = snapshot(api, headers, revision, [queued["operation_id"], legacy["operation_id"]]).json()
+    assert result["revision"] == revision and not result["receipts"]
+    assert api.get(path, headers=headers).raise_for_status().json() == saved
+    assert api.get(day, headers=headers).raise_for_status().json()["time_blocks"] == planned
+
+
+def test_completion_cycles_allow_disjoint_edits_and_distinguish_identical_instants(api):
+    headers, _ = account(api, "new")
+    task = api.post("/tasks", headers=headers, json={"title": "Draft"}).raise_for_status().json()
+    target = task["id"]
+    captured = dt.datetime.now(dt.UTC).isoformat()
+
+    def transition(row):
+        done = row["status"] == "completed"
+        return dict(operation_id=str(uuid4()), target=target, kind="reopen" if done else "complete",
+                    values={} if done else {"captured_at": captured},
+                    expected={key: row[key] for key in ("status", "completed_at", "completion_generation")})
+
+    def send(command, status=200):
+        response = api.post(COMMANDS, headers=headers, json=command)
+        assert response.status_code == status, response.text
+        return response.json()
+
+    first = transition(task)
+    # An old client can still complete a Task with no prior completion cycle.
+    del first["expected"]["completion_generation"]
+    receipt = send(first)
+    reopen = transition(read_task(snapshot(api, headers).json(), target))
+    send(reopen)
+    reopened = read_task(snapshot(api, headers).json(), target)
+    assert reopened["completion_generation"] == 1
+    assert send(first) == receipt
+    fresh = transition(reopened)
+    api.patch(f"/tasks/{target}", headers=headers, json={"title": "Final", "description": "Keep"}).raise_for_status()
+    send(fresh | {"expected": fresh["expected"] | {"completion_generation": True}}, 409)
+    second = send(fresh)
+    send(reopen | {"operation_id": str(uuid4())}, 409)
+    assert send(fresh) == second
+    done = read_task(snapshot(api, headers).json(), target)
+    assert done["title"] == "Final" and done["description"] == "Keep"
+    assert done["status"] == "completed" and done["completed_at"] == reopen["expected"]["completed_at"]
+    send(transition(done))
+    send(fresh | {"operation_id": str(uuid4())}, 409)
+    assert read_task(snapshot(api, headers).json(), target)["completion_generation"] == 2
+
+
+def test_upgrade_preserves_old_queues_without_rebasing_them_over_reopen_or_undo(api, sync_app, monkeypatch):
+    from app.services import assistant_storage, assistant_task_operations
+    from scripts.check_assistant_accounts import scoped
+    from tests.test_assistant_task_operations import confirm, draft
+
+    headers, owner = account(api, "new")
+    _, admin, runtime = sync_app
+    captured = dt.datetime.now(dt.UTC).isoformat()
+    expected = {"status": "open", "completed_at": None}
+
+    def pending(title):
+        task = api.post("/tasks", headers=headers, json={"title": title}).raise_for_status().json()
+        return dict(operation_id=str(uuid4()), kind="complete", target=task["id"],
+                    values={"captured_at": captured}, expected=expected)
+
+    reopened = pending("Reopened")
+    undone = pending("Undone")
+    dated = pending("Dated Undo")
+    edited = pending("Edited")
+    for queued in (reopened, undone):
+        path = f"/tasks/{queued['target']}"
+        token = api.post(path + "/complete", headers=headers).raise_for_status().json()["undo_token"]
+        if queued is reopened:
+            api.post(path + "/reopen", headers=headers).raise_for_status()
+        else:
+            api.post(path + "/undo-completion", headers=headers, json={"undo_token": token}).raise_for_status()
+
+    # Dated completions have an Assistant inverse instead of a Task Completion token.
+    monkeypatch.setattr(assistant_storage, "get_engine", lambda: runtime)
+    monkeypatch.setattr(assistant_task_operations, "get_engine", lambda: runtime)
+    with scoped(owner):
+        proposal = draft([{"op": "complete_at", "target": {"id": dated["target"]},
+                           "when": {"kind": "day_offset", "days": -1}}], zone="Asia/Singapore")
+        code, result = confirm(proposal, protocol="activity-online-v1")
+        assert code == 200, result
+        undo = result["receipt"]["undo"]["undo_operation_id"]
+        assert assistant_task_operations.undo(
+            proposal["operation_id"], undo, str(uuid4()), protocol="activity-online-v1"
+        )[0] == 200
+
+    for patch in ({"title": "Renamed"}, {"description": "Keep"}):
+        api.patch(f"/tasks/{edited['target']}", headers=headers, json=patch).raise_for_status()
+
+    # Exercise the actual migration with the original Task and Undo history,
+    # without the generation that newer writers would have stored.
+    with admin.begin() as connection:
+        config = Config("alembic.ini")
+        config.attributes["connection"] = connection
+        command.downgrade(config, "056_workouts")
+        command.upgrade(config, "head")
+    for stale in (reopened, undone, dated):
+        assert api.post(COMMANDS, headers=headers, json=stale).status_code == 409
+        task = read_task(snapshot(api, headers).json(), stale["target"])
+        assert task["status"] == "open" and task["completion_generation"] == 0
+        fresh = stale | {"operation_id": str(uuid4()), "expected": expected | {"completion_generation": 0}}
+        api.post(COMMANDS, headers=headers, json=fresh).raise_for_status()
+    api.post(COMMANDS, headers=headers, json=edited).raise_for_status()
+    saved = read_task(snapshot(api, headers).json(), edited["target"])
+    assert saved["title"] == "Renamed" and saved["description"] == "Keep" and saved["status"] == "completed"
 
 
 def test_block_edit_saves_a_grid_plan_across_midnight_as_one_exact_plan(api):
@@ -1217,3 +1380,223 @@ def test_trash_undo_requires_the_same_deletion(api):
         send("undo_trash", target, undo, code=409)
         send("undo_trash", target, {"operation": second["operation_id"]})
         assert read_task(snapshot(api, headers).json(), task)["subtasks"][0]["id"] == child
+
+
+def test_check_with_the_title_seen_requires_review_after_a_rename(api):
+    headers, _ = account(api, "alice")
+
+    def send(kind, target=None, values=None, expected=None, code=200, **options):
+        body = dict(operation_id=str(uuid4()), kind=kind, target=target, values=values or {}, expected=expected or {})
+        response = api.post("/sync/battle-plan/commands", headers=headers, json=body | options)
+        assert response.status_code == code, response.text
+        return response.json()
+
+    task = send("create", values={"title": "Draft quote"})["task_id"]
+    child = send("create", values={"title": "Check brief", "parent_id": task})["task_id"]
+
+    def saved():
+        row = read_task(snapshot(api, headers).json(), task)["subtasks"][0]
+        return row["title"], row["checked"]
+
+    seen = {"checked": False, "title": " Check brief "}
+    first = send("check", child, {"checked": True}, seen)
+    assert send("check", child, {"checked": True}, seen, operation_id=first["operation_id"]) == first
+    send("check", child, {"checked": False}, {"checked": True, "title": "Check brief"})
+    send("edit", child, {"title": "Send signed quote"}, {"title": "Check brief"})
+    send("check", child, {"checked": True}, {"checked": False, "title": "Check brief"}, code=409)
+    send("check", child, {"checked": True}, {"checked": False, "title": None}, code=409)
+    send("check", child, {"checked": True}, {"checked": False, "position": 0}, code=409)
+    assert saved() == ("Send signed quote", False)
+    # A check queued by an older client keeps its original contract.
+    send("check", child, {"checked": True}, {"checked": False})
+    assert saved() == ("Send signed quote", True)
+
+
+def test_created_identities_report_the_values_a_queued_edit_must_match(api):
+    """An offline follow-up can only guess the position or inherited Task Type
+    of a record it just created. Trash and new paths make those guesses wrong."""
+    headers, _ = account(api, "alice")
+    window = api.post(SNAPSHOT, headers=headers, json=dict(revision=None, operations=[], window=True)).json()
+    date, zone = window["days"][3]["date"], window["tasks"]["timezone"]
+
+    def send(kind, target=None, values=None, expected=None, code=200, **options):
+        body = dict(operation_id=str(uuid4()), kind=kind, target=target, values=values or {},
+                    expected=expected or {}, timezone=zone, **options)
+        response = api.post(COMMANDS, headers=headers, json=body)
+        assert response.status_code == code, response.text
+        if code == 200:
+            assert api.post(COMMANDS, headers=headers, json=body).json() == response.json()
+        return response.json()
+
+    first = send("create", values={"title": "First"})
+    last = send("create", values={"title": "Last"})
+    send("trash", last["task_id"], expected={"title": "Last", "status": "open"})
+    guess = first["result"]["created"][0]["position"] + 1
+    supplier = send("create", values={"title": "Call supplier"})
+    saved = supplier["result"]["created"][0]
+    assert saved["position"] == guess + 1
+    row = read_task(snapshot(api, headers).json(), supplier["task_id"])
+    assert saved == {"position": row["position"], "task_type_id": row["task_type_id"]}
+
+    def move(position, code=200):
+        return send("order", code=code, values={"placements": [
+            dict(task_id=supplier["task_id"], status="in_progress", position=0)]}, expected={"placements": [
+                dict(task_id=supplier["task_id"], status="open", position=position, is_blocked=False)]})
+    move(guess, 409)
+    move(saved["position"])
+    assert read_task(snapshot(api, headers).json(), supplier["task_id"])["status"] == "in_progress"
+
+    # The title-only command creates the same kind of row.
+    legacy = api.post(COMMANDS, headers=headers, json=intent("Legacy")).raise_for_status().json()
+    row = read_task(snapshot(api, headers).json(), legacy["task_id"])
+    assert legacy["result"]["created"] == [{"position": row["position"], "task_type_id": None}]
+
+    fields = dict(name="Review footage", note=None, task_id=None, start_minute=60, end_minute=90)
+    block = send("block_create", values=fields | {"task_type_path": "studio prep"}, date=date)
+    type_id = block["result"]["created"][0]["task_type_id"]
+    types = {t["name"]: t["id"] for t in snapshot(api, headers).json()["task_types"]}
+    assert type_id == types["studio prep"]
+    send("block_edit", block["task_id"], {"note": "Bring cards"}, fields | {"task_type_id": None}, 409, date=date)
+    send("block_edit", block["task_id"], {"note": "Bring cards"}, fields | {"task_type_id": type_id}, date=date)
+    send("block_delete", block["task_id"], {}, fields | {"note": "Bring cards", "task_type_id": type_id}, date=date)
+
+    typed = send("create", values={"title": "Mix", "task_type_path": "sound check"})
+    typed_id = typed["result"]["created"][0]["task_type_id"]
+    plan = send("plan", values={"placements": [
+        dict(task_id=typed["task_id"], date=date, start_minute=120, end_minute=150)]})
+    assert plan["result"]["created"] == [{"task_type_id": typed_id}]
+
+
+def test_a_first_deadline_that_changed_elsewhere_is_a_reviewable_conflict(api):
+    headers, _ = account(api, "alice")
+
+    def send(kind, target=None, values=None, expected=None, code=200):
+        body = dict(operation_id=str(uuid4()), kind=kind, target=target, values=values or {}, expected=expected or {})
+        response = api.post("/sync/battle-plan/commands", headers=headers, json=body)
+        assert response.status_code == code, response.text
+        return response.json()
+
+    empty = {"deadline_at": None, "deadline_date": None}
+    for remote in [{"deadline_at": "2027-01-06T06:00:00Z"}, {"deadline_date": "2027-01-06"}]:
+        task = send("create", values={"title": "Book venue"})["task_id"]
+        send("edit", task, remote, empty)
+        saved = read_task(snapshot(api, headers).json(), task)
+        conflict = send("edit", task, {"deadline_date": "2027-01-08"}, empty, 409)
+        assert conflict["detail"] == "The planner changed. Review the saved change."
+        assert read_task(snapshot(api, headers).json(), task) == saved
+        # The same edit applies once it expects the saved deadline.
+        send("edit", task, {"deadline_at": None, "deadline_date": "2027-01-08"}, {key: saved[key] for key in empty})
+        # A deadline removed elsewhere conflicts too, instead of matching empty.
+        send("edit", task, {"deadline_date": None}, empty | {"deadline_date": "2027-01-08"})
+        send("edit", task, {"deadline_date": "2027-01-09"}, empty | {"deadline_date": "2027-01-08"}, 409)
+
+
+def test_two_devices_completing_one_task_is_a_reviewable_conflict(api):
+    headers, _ = account(api, "alice")
+
+    def send(kind, target=None, values=None, expected=None, code=200):
+        body = dict(operation_id=str(uuid4()), kind=kind, target=target, values=values or {}, expected=expected or {})
+        response = api.post("/sync/battle-plan/commands", headers=headers, json=body)
+        assert response.status_code == code, response.text
+        return response.json()
+
+    task = send("create", values={"title": "Write report"})["task_id"]
+    row = read_task(snapshot(api, headers).json(), task)
+    expected = {key: row[key] for key in ("status", "completed_at", "completion_generation")}
+    values = {"captured_at": dt.datetime.now(dt.UTC).isoformat(), "running_id": None, "keep_id": None}
+    send("complete", task, values, expected)
+    assert send("complete", task, values, expected, 409)["detail"] == "The planner changed. Review the saved change."
+
+
+def test_undo_accepts_the_state_a_client_shows_while_waiting(api):
+    headers, _ = account(api, "alice")
+
+    def send(kind, target=None, values=None, expected=None, code=200):
+        body = dict(operation_id=str(uuid4()), kind=kind, target=target, values=values or {}, expected=expected or {})
+        response = api.post("/sync/battle-plan/commands", headers=headers, json=body)
+        assert response.status_code == code, response.text
+        return response.json()
+
+    task = send("create", values={"title": "Review invoice"})["task_id"]
+    send("edit", task, {"is_blocked": True, "blocking_reason": "Need receipt"},
+         {"is_blocked": False, "blocking_reason": None})
+    row = read_task(snapshot(api, headers).json(), task)
+    done = send("complete", task, {"captured_at": dt.datetime.now(dt.UTC).isoformat(), "running_id": None},
+                {key: row[key] for key in ("status", "completed_at", "completion_generation")})
+    # The server restores its own record, never the client's copy of it.
+    send("undo", task, {"operation": done["operation_id"], "previous": "open",
+                        "restored": {"is_blocked": True, "blocking_reason": "Client copy"}})
+    restored = {"is_blocked": True, "blocking_reason": "Need receipt"}
+    assert read_task(snapshot(api, headers).json(), task).items() >= restored.items()
+    send("edit", task, {"title": "Review final invoice", "blocking_reason": "Receipt missing"},
+         {"title": "Review invoice"} | restored)
+    assert read_task(snapshot(api, headers).json(), task)["blocking_reason"] == "Receipt missing"
+
+
+def test_series_creation_retry_is_scoped_to_its_planner(api):
+    alice, _ = account(api, "alice")
+    bob, _ = account(api, "bob")
+    body = {"creation_id": str(uuid4()), "mode": "scheduled", "frequency": "daily",
+            "start_date": today_in_tz("Asia/Singapore").isoformat(), "cycle_limit": 1}
+
+    def submit(headers, title):
+        return api.post("/recurring-templates", headers=headers, json={**body, "title": title}).raise_for_status().json()
+
+    first = submit(alice, "Alice reading")
+    second = submit(bob, "Bob reading")
+    assert first["title"] == "Alice reading"
+    assert second["title"] == "Bob reading"
+    assert submit(alice, "Alice reading")["current_tasks"] == first["current_tasks"]
+    assert submit(bob, "Bob reading")["current_tasks"] == second["current_tasks"]
+
+
+def test_an_explicit_type_choice_beats_classification_it_never_saw(sync_app, api):
+    _, admin, _ = sync_app
+    headers, _ = account(api, "alice")
+
+    def send(kind, target=None, values=None, expected=None, code=200):
+        body = dict(operation_id=str(uuid4()), kind=kind, target=target, values=values or {}, expected=expected or {})
+        response = api.post(COMMANDS, headers=headers, json=body)
+        assert response.status_code == code, response.text
+        return response.json()
+
+    def new_type(name):
+        return send("type_create", values={"name": name, "paths": [name]})["result"]["ids"][0]
+
+    writing, research = new_type("draft writing"), new_type("draft research")
+    empty = {"task_type_id": None, "description": ""}
+    for choice in (None, research):
+        for automatic in (True, False):
+            task = send("create", values={"title": "Prepare outline", "task_type_id": None})["task_id"]
+            with admin.begin() as db:
+                db.execute(sa.text("UPDATE tasks SET task_type_id=:type, inference_token=:token WHERE id=:id"),
+                           {"type": writing, "token": "applied:x" if automatic else None, "id": task})
+            # Only a type no person chose may be replaced without review.
+            send("edit", task, {"task_type_id": choice, "description": "Add captions"}, empty,
+                 200 if automatic else 409)
+            row = read_task(snapshot(api, headers).json(), task)
+            assert (row["task_type_id"], row["description"]) == (
+                (choice, "Add captions") if automatic else (writing, ""))
+
+
+def test_planner_types_include_lifetime_block_usage_even_without_task_changes(api):
+    alice, _ = account(api, "alice")
+    bob, _ = account(api, "bob")
+    def add_type(headers, name):
+        return api.post("/task-types", headers=headers, json={"name": name}).raise_for_status().json()["id"]
+
+    research, storage, writing = [add_type(alice, name) for name in ("research", "storage", "writing")]
+    other = add_type(bob, "research")
+    for day, kind in enumerate((research, storage, research), start=1):
+        api.post(f"/days/2025-01-0{day}/blocks", headers=alice, json={
+            "task_type_id": kind, "start_minute": 810, "end_minute": 830,
+        }).raise_for_status()
+    first = snapshot(api, alice).json()
+    again = snapshot(api, alice, first["revision"]).json()
+    assert again["tasks"] is None
+    window = api.post(SNAPSHOT, headers=alice, json={"window": True, "operations": [], "revision": None}).raise_for_status().json()
+    for response in (first, again, window):
+        counts = {row["id"]: row["usage_count"] for row in response["task_types"]}
+        assert [counts[kind] for kind in (research, storage, writing)] == [2, 1, 0]
+        assert other not in counts
+    assert next(row for row in snapshot(api, bob).json()["task_types"] if row["id"] == other)["usage_count"] == 0

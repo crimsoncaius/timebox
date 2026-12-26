@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import datetime as dt
 
-from sqlalchemy import delete, or_, select
+from sqlalchemy import and_, delete, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
@@ -20,6 +20,7 @@ from app.models.battle_plan import (
 )
 from app.models.day import Day
 from app.models.time_block import BlockLane, TimeBlock
+from app.services import planned_intervals
 from app.services.recurrence.common import LEAD_DAYS, _json_list
 from app.services.recurrence.helpers import _task_kwargs
 from app.services.recurrence.protection import occurrence_is_protected
@@ -27,14 +28,14 @@ from app.services.recurrence.windows import iter_windows
 from app.services.reporting import reporting_settings
 
 
-def _has_future_planned_block(db: Session, task_id: int, today: dt.date) -> bool:
+def _has_future_planned_block(db: Session, task_id: int, today: dt.date, timezone: str) -> bool:
     return db.execute(
         select(TimeBlock.id)
         .join(Day, Day.id == TimeBlock.day_id)
         .where(
             TimeBlock.task_id == task_id,
             TimeBlock.lane == BlockLane.planned,
-            Day.date >= today,
+            planned_intervals.on_or_after(today, timezone),
         ).limit(1)
     ).scalar_one_or_none() is not None
 
@@ -59,7 +60,7 @@ def _clear_implicit_occurrence_ready(db: Session, task: Task) -> None:
             candidate.ready_to_plan = False
 
 
-def _close_expired_occurrences(db: Session, today: dt.date, template_id: int | None = None) -> None:
+def _close_expired_occurrences(db: Session, today: dt.date, timezone: str, template_id: int | None = None) -> None:
     rows = db.execute(
         select(RecurrenceOccurrence, RecurringTemplate, Task)
         .join(RecurringTemplate, RecurringTemplate.id == RecurrenceOccurrence.template_id)
@@ -79,7 +80,7 @@ def _close_expired_occurrences(db: Session, today: dt.date, template_id: int | N
             template.mode == RecurrenceMode.scheduled
             and (
                 template.keep_unfinished_overdue
-                or _has_future_planned_block(db, task.id, today)
+                or _has_future_planned_block(db, task.id, today, timezone)
             )
         )
         if keep_current:
@@ -247,7 +248,19 @@ def _materialize(
     if existing is not None:
         if preplanning_eligible and existing.task_id is not None:
             task = db.get(Task, existing.task_id)
-            if task is not None:
+            if task is not None and not existing.suppressed:
+                # A reporting-zone change can make an expired occurrence current again.
+                existing.skipped = False
+                if (task.recurrence_kind == "quota_parent" and existing.cycle_start == window.start
+                        and existing.cycle_end < window.end):
+                    # A protected tracker can share its key with a longer replacement
+                    # period. Keep its linked plans, session identities and custom dates.
+                    existing.cycle_end = window.end
+                    children = db.scalars(select(Task).where(Task.parent_id == task.id))
+                    for member in (task, *children):
+                        member.quota_period_end = window.end
+                        if not {"deadline_date", "deadline_at"}.intersection(_json_list(member.recurrence_overrides_json)):
+                            member.deadline_date = window.end
                 _materialize_preplanning(db, template, existing, task, window)
         return
     try:
@@ -314,6 +327,9 @@ def _is_pristine(db: Session, task: Task, *, excluding_blocks=()) -> bool:
     children = list(db.execute(select(Task).where(Task.parent_id == task.id)).scalars())
     return all(
         child.status == TaskStatus.open
+        and child.deleted_at is None
+        and child.archived_at is None
+        and not child.is_blocked
         and not child.checked
         and not _json_list(child.recurrence_overrides_json)
         for child in children
@@ -363,7 +379,11 @@ def _propagate_template_fields(db: Session, template: RecurringTemplate, today: 
     rows = list(db.execute(
         select(Task)
         .where(
-            or_(Task.id.in_(eligible_roots), Task.parent_id.in_(eligible_roots)),
+            or_(
+                Task.id.in_(eligible_roots),
+                # A Subtask added to one Task Occurrence belongs to it, not to the series.
+                and_(Task.parent_id.in_(eligible_roots), Task.recurrence_kind.is_not(None)),
+            ),
             Task.status != TaskStatus.completed,
             Task.deleted_at.is_(None),
         )
@@ -499,7 +519,7 @@ def synchronize(
                 window,
                 preplanning_eligible=window.end >= today,
             )
-    _close_expired_occurrences(db, today, template_id)
+    _close_expired_occurrences(db, today, settings.app_timezone, template_id)
     if not commit:
         db.flush()
     _set_period_availability(db, today, planning_date=planning_date, template_id=template_id)

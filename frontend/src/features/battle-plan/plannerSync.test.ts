@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest'
-import { applyAction, resolve } from './plannerActions'
+import { applyAction, completionUndo, expectedFields, resolve } from './plannerActions'
+import { reviewChange } from './plannerReview'
 import { expandWindow, project, reconcile, rejectChain } from './plannerSync'
 
 function queued(): Parameters<typeof reconcile>[0] {
@@ -188,6 +189,39 @@ it('rejects a type creation and its dependent Task without touching unrelated wo
   expect(project(state)?.tasks.items.map(t => t.title)).toEqual(['Other'])
 })
 
+it('advances the completion generation on both reopen and a pending Undo pair', () => {
+  const state = queued()
+  const task = project(state)!.tasks.items[0]
+  expect(task.completion_generation).toBe(0)
+  state.snapshot!.tasks.items = [{ ...task, id: 5, completion_generation: 3 }]
+  const base = { ...state.edits[0], local: 5, createdIds: [] }
+  const complete = { kind: 'complete' as const, target: 5, values: { captured_at: base.created } }
+  state.edits = [
+    { ...base, operation_id: 'first', action: complete },
+    { ...base, operation_id: 'reopen', action: { kind: 'reopen', target: 5, values: {} } },
+    { ...base, operation_id: 'second', action: complete },
+    { ...base, operation_id: 'undo', action: { kind: 'undo', target: 5, values: { operation: 'second', previous: 'open' } } },
+  ]
+  expect(project(state)!.tasks.items[0]).toMatchObject({ status: 'open', completion_generation: 5 })
+  expect(state.snapshot!.tasks.items[0].completion_generation).toBe(3)
+})
+
+it('keeps the queued completion for review across a new snapshot and a restart', () => {
+  const state = queued()
+  const task = project(state)!.tasks.items[0]
+  const reminder_at = '2026-12-17T09:00:00Z'
+  state.snapshot!.tasks.items = [{ ...task, id: 5, completion_generation: 4, reminder_at }]
+  const values = { captured_at: '2026-12-16T00:00:50Z' }
+  const expected = { status: 'open', completed_at: null, completion_generation: 3 }
+  const action = { kind: 'complete' as const, target: 5, values, expected }
+  state.edits = [{ ...state.edits[0], operation_id: 'stale', local: 5, createdIds: [], action }]
+  const restored = structuredClone(state)
+  expect(project(restored)!.tasks.items[0]).toMatchObject({ status: 'completed', reminder_at: null })
+  rejectChain(restored, 'stale')
+  expect(restored.edits).toMatchObject([{ action, rejected: true }])
+  expect(project(restored)!.tasks.items[0]).toMatchObject({ status: 'open', reminder_at, completion_generation: 4 })
+})
+
 it('validates every archive selection before changing the projection', () => {
   const view = project(queued())!
   const row = view.tasks.items[0]
@@ -199,4 +233,65 @@ it('validates every archive selection before changing the projection', () => {
   view.tasks.items.push({ ...row, id: 21, title: 'Other' })
   archive()
   expect(view.tasks.items).toEqual([])
+})
+
+const blocked = { is_blocked: true, blocking_reason: 'Need receipt', ready_to_plan: true, reminder_at: '2026-12-17T09:00:00Z' }
+
+it('shows the state before completion while Undo waits for an already saved completion', () => {
+  const state = queued()
+  const task = project(state)!.tasks.items[0]
+  const before = { ...task, id: 5, completion_generation: 3, ...blocked }
+  const undo = completionUndo(before, 'saved')
+  expect(undo.values).toEqual({ operation: 'saved', previous: 'open', restored: blocked })
+  // The completion already left the queue, so only the Undo can say what it restores.
+  state.snapshot!.tasks.items = [{ ...before, status: 'completed', completed_at: '2026-12-16T00:00:50Z', is_blocked: false,
+    blocking_reason: null, ready_to_plan: false, reminder_at: null }]
+  state.edits = [{ ...state.edits[0], operation_id: 'undo', local: 5, createdIds: [], action: undo }]
+  const row = project(structuredClone(state))!.tasks.items[0]
+  expect(row).toMatchObject({ status: 'open', completed_at: null, completion_generation: 4, ...blocked })
+  expect(expectedFields(row, ['title', 'blocking_reason'])).toEqual({
+    title: row.title, is_blocked: true, blocking_reason: 'Need receipt' })
+})
+
+it('refuses Undo once the Task was reopened', () => {
+  const view = project(queued())!
+  const row = view.tasks.items[0]
+  const undo = completionUndo(row, 'saved')
+  expect(() => applyAction(view, undo, [], row.updated_at, true)).toThrow('This Task is no longer completed.')
+  row.status = 'completed'
+  applyAction(view, undo, [], row.updated_at, true)
+  expect(row.status).toBe('open')
+})
+
+it('describes a rejected Task change with its saved and current state', () => {
+  const state = queued()
+  const task = project(state)!.tasks.items[0]
+  const row = { ...task, id: 5, title: 'Write report', status: 'open' as const }
+  const view = { ...state.snapshot!, tasks: { ...state.snapshot!.tasks, items: [row] } }
+  const edit = { ...state.edits[0], local: 5, title: 'Write report', action: {
+    kind: 'complete' as const, target: 5, values: { captured_at: '2026-12-16T00:00:50Z' }, expected: { status: 'in_progress' } } }
+  expect(reviewChange(edit, view, {})).toEqual({ title: 'Write report', action: 'Complete Task',
+    saved: 'Active → Done', current: 'To Do' })
+  expect(reviewChange(edit, { ...view, tasks: { ...view.tasks, items: [{ ...row, title: 'Final report', ...blocked }] } }, {}))
+    .toMatchObject({ title: 'Final report', current: 'To Do · Blocked: Need receipt' })
+  expect(reviewChange(edit, { ...view, tasks: { ...view.tasks, items: [] } }, {}))
+    .toMatchObject({ title: 'Write report', current: 'No longer in Tasks' })
+  expect(reviewChange({ ...edit, action: { kind: 'edit', target: 5, values: { title: 'New' } } }, view, {})).toBeUndefined()
+})
+
+it('shows a queued type path until an explicit choice replaces it and keeps that choice', () => {
+  for (const choice of [null, 2]) {
+    const state = queued()
+    const at = state.edits[0].created
+    state.snapshot!.task_types = [{ id: 2, name: 'writing', created_at: at, updated_at: at }]
+    state.edits = [{ operation_id: 'create', local: -1, createdIds: [-1], title: 'Call supplier', expected_title: null,
+      created: at, action: { kind: 'create', values: { title: 'Call supplier', task_type_path: 'studio/prep' } } }]
+    expect(project(state)?.tasks.items).toMatchObject([{ task_type_id: null, task_type: { name: 'studio/prep' } }])
+    state.edits.push({ operation_id: 'edit', local: -1, title: 'Call supplier', expected_title: null, created: at,
+      action: { kind: 'edit', target: -1, values: { task_type_id: choice }, expected: { task_type_id: null } } })
+    expect(project(state)?.tasks.items[0].task_type?.name).toBe(choice ? 'writing' : undefined)
+    reconcile(state, [{ operation_id: 'create', task_id: 12, revision: 6, result: { created: [{ task_type_id: 30 }] } }])
+    expect(resolve(state.edits[1].action!, state.ids)).toMatchObject({
+      target: 12, values: { task_type_id: choice }, expected: { task_type_id: 30 } })
+  }
 })

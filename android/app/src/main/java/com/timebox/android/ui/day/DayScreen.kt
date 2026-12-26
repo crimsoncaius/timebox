@@ -79,6 +79,7 @@ fun DayScreen(
     onCancelRecording: () -> Unit = {},
     onUndoRecording: () -> Unit = {},
     onLogGap: (LocalDate, Int, Int) -> Unit = { _, _, _ -> },
+    onAppActivityOpened: () -> Unit = {},
 ) {
     val accountReview = com.timebox.android.BuildConfig.MULTI_USER
     val preferences = com.timebox.android.ui.rememberPlannerPreferences()
@@ -87,6 +88,12 @@ fun DayScreen(
     fun setVisible(section: com.timebox.android.data.DayViewSection, value: Boolean) {
         preferenceScope.launch { preferences.setDaySectionVisible(section, value) }
     }
+    // Show in Day previews the lane for just this visit, without changing Display settings.
+    var previewApps by remember(state.date) { mutableStateOf(false) }
+    val appsVisible = (visibility.appActivity || previewApps) && hasAppLaneAccess()
+    val appLane = if (appsVisible && !state.isPlanningMode) {
+        state.day?.let { rememberDayUsage(it) }
+    } else null
     val calendarVisible = visibility.calendar
     val trackingVisible = visibility.tracking
     var viewOpen by remember { mutableStateOf(false) }
@@ -120,9 +127,27 @@ fun DayScreen(
     androidx.compose.runtime.LaunchedEffect(state.date) {
         if (arrival?.landing?.date != state.date) arrival?.landing = null
     }
+    var sessionLanding by remember(state.date, state.scrollToNowRequest, arrivalLanding?.key, landingTarget?.key) {
+        mutableStateOf<LandingTarget?>(null)
+    }
+    val request = state.appActivityRequest
+    androidx.compose.runtime.LaunchedEffect(request, state.date, state.currentPage.materialized, state.error) {
+        if (request == null) return@LaunchedEffect
+        if (request.date == state.date) {
+            previewApps = !request.reviewGap
+            sessionLanding = LandingTarget("usage-${request.id}", request.date, request.minute)
+            if (!state.currentPage.materialized && state.error == null) return@LaunchedEffect
+        }
+        onAppActivityOpened()
+    }
     val zoom = rememberSaveable(saver = TimelineZoom.Saver) { TimelineZoom() }
     if (viewOpen) DayViewOptionsDialog(
         calendar = calendarVisible, tracking = trackingVisible, untrackedGaps = visibility.untrackedGaps,
+        appActivity = appsVisible,
+        onAppActivity = rememberAppLaneToggle {
+            previewApps = false
+            setVisible(com.timebox.android.data.DayViewSection.AppActivity, it)
+        },
         zoomScale = zoom.scale, onResetZoom = { zoom.reset() },
         onCalendar = { setVisible(com.timebox.android.data.DayViewSection.Calendar, it) }, onTracking = { setVisible(com.timebox.android.data.DayViewSection.Tracking, it) },
         onUntrackedGaps = { setVisible(com.timebox.android.data.DayViewSection.UntrackedGaps, it) },
@@ -180,7 +205,7 @@ fun DayScreen(
             if (trackingVisible) Spacer(Modifier.height(8.dp))
             ActivityTracking(controlsVisible = trackingVisible, taskTypes = state.taskTypes, onChanged = { onRetry(state.date) }, onEnterFocus = onEnterFocus, planning = state.focusPlanningBlocked)
             if (trackingVisible) Spacer(Modifier.height(9.dp))
-            if (!state.isPlanningMode) DayLaneHeader(state, onRetry)
+            if (!state.isPlanningMode) DayLaneHeader(state, onRetry, appLane)
             Box(Modifier.weight(1f)) {
                 if (state.isPlanningMode) {
                     PlanningDayPage(
@@ -197,7 +222,8 @@ fun DayScreen(
                 } else {
                     DayColumn(
                         state = state,
-                        landing = arrivalLanding ?: landingTarget,
+                        landing = sessionLanding ?: arrivalLanding ?: landingTarget,
+                        appLane = appLane,
                         onReadingDateChange = onReadingDateChange,
                         onRetry = onRetry,
                         onTapSlot = onTapSlot,

@@ -12,11 +12,13 @@ import datetime as dt
 from collections import Counter
 from dataclasses import dataclass
 
-from sqlalchemy import exists, or_, select
+from pydantic import BaseModel
+from sqlalchemy import exists, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings
 from app.core.time import get_zone, today_in_tz, utc_now
+from app.models.activity import ActivityState
 from app.models.battle_plan import (
     RecurrenceFrequency,
     RecurrenceMode,
@@ -36,13 +38,34 @@ from app.schemas.battle_plan import (
 )
 from app.services import task_completion_service
 from app.services.recurrence.common import Window, _date_in_tz, _json_list
-from app.services.recurrence.helpers import _load_template, _task_kwargs
+from app.services.recurrence.helpers import _task_kwargs
 from app.services.recurrence.protection import protect_task_occurrence
 from app.services.recurrence.synchronization import _derive_quota_parents, synchronize
 from app.services.recurrence.windows import iter_windows
 
 NO_PERIOD = "No Habit Period on this day"
 ITEM_NOT_FOUND = "Checklist item not found"
+NOT_TRACKED = "This is not tracked as a habit. Refresh Habits."
+
+
+class ReopenedCompletion(BaseModel):
+    """Fields cleared by reopen or changed by the following recurrence sync."""
+
+    completed_at: dt.datetime | None
+    completion_precision: str | None
+    completion_local_date: dt.date | None
+    completion_timezone: str | None
+    ready_to_plan: bool
+
+
+class HabitMutation(BaseModel):
+    """The actual write, including the identity chosen by the Habit rules."""
+
+    task_id: int
+    completion_token: str | None = None
+    extra_session: bool = False
+    reopened: ReopenedCompletion | None = None
+    previous_check: bool | None = None
 
 
 def _monday(day: dt.date) -> dt.date:
@@ -83,6 +106,15 @@ class _Habit:
                 select(RecurrenceOccurrence).where(RecurrenceOccurrence.template_id == template.id)
             )
         }
+        # A cadence edit changes future generation, not the dates already issued.
+        # Clip a previous quota at the cutover so it cannot own a new rule's cell.
+        cutover = template.generation_start_date
+        history = [
+            Window(key, row.cycle_start, min(row.cycle_end, cutover - dt.timedelta(days=1)))
+            for key, row in ledger.items()
+            if row.cycle_start < cutover and row.cycle_start <= through
+        ]
+        windows = sorted(history, key=lambda w: w.start) + windows
         tasks = {
             row.id: row
             for row in db.scalars(select(Task).where(Task.recurring_template_id == template.id))
@@ -123,7 +155,7 @@ class _Habit:
     def outside_lifecycle(self, day: dt.date) -> bool:
         template = self.template
         return (
-            day < _habit_start(template)
+            (day < _habit_start(template) and self.window_for(day) is None)
             or (template.end_date is not None and day > template.end_date)
             or (self.paused_on is not None and day >= self.paused_on)
             or (self.ended_on is not None and day > self.ended_on)
@@ -162,6 +194,47 @@ class _Habit:
         if tracker is None:
             return []
         return [task for task in self.sessions.get(tracker.id, []) if _done(task)]
+
+    def open_sessions(self, tracker: Task, availability: dict[int, bool] | None = None) -> list[Task]:
+        projected = availability or {}
+        return [task for task in self.sessions.get(tracker.id, []) if projected.get(task.id, not _done(task))]
+
+    def is_extra(self, task: Task) -> bool:
+        parent = self.tasks.get(task.parent_id) if task.parent_id else None
+        return (task.session_index or 0) > ((parent.expected_sessions if parent else None) or 0)
+
+    def sessions_to_remove(self, tracker: Task, day: dt.date) -> list[Task]:
+        completed = self.completed_sessions(tracker)
+        if self.template.frequency != RecurrenceFrequency.daily:
+            completed = [
+                task for task in completed
+                if task.completed_at is not None and _date_in_tz(task.completed_at, self.tz) == day
+            ]
+        return sorted(completed, key=lambda task: (self.is_extra(task), task.session_index or 0, task.id), reverse=True)
+
+    def review_targets(self, day: dt.date, item_id: int | None, tick: bool, count: int,
+                       availability: dict[int, bool] | None) -> tuple[Task, list[Task]]:
+        """Resolve the existing Tasks this change will touch, in mutation order."""
+        window = self.window_for(day)
+        root = self.root_task(window) if window else None
+        if root is None:
+            raise ValueError(NO_PERIOD)
+        if item_id is not None:
+            subtask = self.subtask(root, item_id)
+            if subtask is None:
+                raise ValueError(NO_PERIOD)
+            return root, [subtask]
+        if self.scheduled:
+            return root, [root]
+        # Several dates can use one tracker. Each date appears only once, so
+        # earlier changes affect which sessions can be added, never which of
+        # this day's completions can be removed. New extras have no prior work.
+        sessions = self.open_sessions(root, availability) if tick else self.sessions_to_remove(root, day)
+        targets = sessions[:count]
+        if availability is not None:
+            for task in targets:
+                availability[task.id] = not tick and not self.is_extra(task)
+        return root, targets
 
     def target(self, tracker: Task | None) -> int:
         return (tracker.expected_sessions if tracker else None) or self.template.quota_count or 0
@@ -205,7 +278,9 @@ def _scheduled_row(habit: _Habit, days: list[dt.date]) -> tuple[list[HabitDayRea
             cells.append(HabitDayRead(date=day, state="excused"))
             continue
         task = habit.root_task(window)
-        recordable = task is not None and task.archived_at is None and day <= today
+        recordable = (
+            habit.template.track_as_habit and task is not None and task.archived_at is None and day <= today
+        )
         if _done(task):
             state = "met"
         elif day > today:
@@ -223,7 +298,7 @@ def _quota_row(habit: _Habit, days: list[dt.date]) -> tuple[list[HabitDayRead], 
     frequency = habit.template.frequency
     cells: list[HabitDayRead] = []
     per_day = Counter(
-        _date_in_tz(task.completed_at, habit.tz)
+        (task.parent_id, _date_in_tz(task.completed_at, habit.tz))
         for children in habit.sessions.values()
         for task in children
         if _done(task) and task.completed_at is not None
@@ -252,7 +327,7 @@ def _quota_row(habit: _Habit, days: list[dt.date]) -> tuple[list[HabitDayRead], 
                 state = "missed"
             cells.append(HabitDayRead(date=day, state=state, count=count, target=target, tickable=recordable))
             continue
-        count = per_day[day]
+        count = per_day[tracker.id, day] if tracker else 0
         state = "count" if count else "open" if day == today else "empty"
         cells.append(HabitDayRead(date=day, state=state, count=count, tickable=recordable))
 
@@ -261,6 +336,10 @@ def _quota_row(habit: _Habit, days: list[dt.date]) -> tuple[list[HabitDayRead], 
 
     week_end = days[-1]
     anchor = min(week_end, today) if days[0] <= today else days[0]
+    if frequency == RecurrenceFrequency.monthly:
+        # A split week can extend into a month after the final active period.
+        anchor = next((cell.date for cell in reversed(cells)
+                       if cell.date <= anchor and cell.state != "excused"), anchor)
     window = habit.window_for(anchor)
     tracker = habit.root_task(window) if window else None
     target = habit.target(tracker)
@@ -354,6 +433,24 @@ def _to_read(habit: _Habit, week_start: dt.date, items: list[HabitItemRead]) -> 
     )
 
 
+def _week_row(db, template, week_start, tz, today) -> tuple[_Habit, HabitRead] | None:
+    habit = _Habit.load(db, template, week_start + dt.timedelta(days=6), tz, today)
+    if not habit.visible_in(week_start):
+        return None
+    items = _item_rows(habit, [week_start + dt.timedelta(days=offset) for offset in range(7)])
+    # A series that is not a Habit only appears to head its tracked items.
+    if template.track_as_habit or items:
+        return habit, _to_read(habit, week_start, items)
+    return None
+
+
+def read_for_review(db, template_id, day, settings, *, today) -> tuple[_Habit, HabitRead] | None:
+    """Use the same ledger for the reviewed Habit row and the Tasks behind it."""
+    synchronize(db, settings, today=today)
+    template = db.get(RecurringTemplate, template_id)
+    return _week_row(db, template, _monday(day), settings.app_timezone, today) if template else None
+
+
 def read_week(
     db: Session, week: dt.date | None, settings: Settings, *, today: dt.date | None = None, refresh: bool = True
 ) -> HabitsWeekRead:
@@ -372,26 +469,55 @@ def read_week(
     ).all()
     current = _monday(today)
     earliest = min([_monday(_habit_start(t)) for t in templates] + [current])
+    first_saved = db.scalar(
+        select(func.min(RecurrenceOccurrence.cycle_start)).where(
+            RecurrenceOccurrence.template_id.in_([t.id for t in templates]),
+            RecurrenceOccurrence.task_id.is_not(None),
+        )
+    )
+    if first_saved:
+        earliest = min(earliest, _monday(first_saved))
     week_start = min(max(_monday(week or today), earliest), current)
-    through = week_start + dt.timedelta(days=6)
-    days = [week_start + dt.timedelta(days=offset) for offset in range(7)]
     habits = []
     for template in templates:
-        habit = _Habit.load(db, template, through, tz, today)
-        if not habit.visible_in(week_start):
-            continue
-        items = _item_rows(habit, days)
-        # A series that is not a Habit only appears to head its tracked items.
-        if template.track_as_habit or items:
-            habits.append(_to_read(habit, week_start, items))
+        if row := _week_row(db, template, week_start, tz, today):
+            habits.append(row[1])
     return HabitsWeekRead(today=today, week_start=week_start, earliest_week_start=earliest, habits=habits)
 
 
-def _recordable(db: Session, template_id: int, day: dt.date, settings: Settings, today: dt.date):
-    template = _load_template(db, template_id)
+def _recordable(
+    db: Session, template_id: int, day: dt.date, settings: Settings, today: dt.date, *, item_id: int | None = None,
+) -> tuple[_Habit, Window, Task]:
+    # Hold the saved tracking choice from before sync through the mutation.
+    # PostgreSQL FOR NO KEY UPDATE also serializes quota session selection
+    # without blocking foreign key checks when another read creates occurrences.
+    template = db.get(RecurringTemplate, template_id, populate_existing=True, with_for_update={"key_share": True})
+    if template is None:
+        raise ValueError("Recurring template not found")
+    tracked = template.track_as_habit
+    if item_id is not None:
+        # An item can be tracked independently of the series in either direction.
+        tracked = db.scalar(
+            select(RecurringChecklistItem.track_as_habit)
+            .where(RecurringChecklistItem.template_id == template_id, RecurringChecklistItem.id == item_id)
+            .with_for_update(read=True)
+        )
+        if tracked is None:
+            raise ValueError(ITEM_NOT_FOUND)
+    if not tracked:
+        raise ValueError(NOT_TRACKED)
     if day > today:
         raise ValueError("Future days cannot be recorded")
-    synchronize(db, settings, today=today)
+    if template.preplanning_mode == "planned_time":
+        # Sync locks Days while refreshing generated plans. Lock the existing
+        # occurrence Task first, in the same order as planning and completion.
+        db.scalar(
+            select(Task.id)
+            .join(RecurrenceOccurrence, RecurrenceOccurrence.task_id == Task.id)
+            .where(RecurrenceOccurrence.template_id == template_id, RecurrenceOccurrence.cycle_start == day)
+            .with_for_update(of=Task, key_share=True)
+        )
+    synchronize(db, settings, today=today, template_id=template_id, commit=False)
     habit = _Habit.load(db, template, max(day, today), settings.app_timezone, today)
     window = habit.window_for(day)
     if habit.scheduled and (window is None or window.start != day):
@@ -426,7 +552,7 @@ def _extra_session(db: Session, habit: _Habit, window: Window, tracker: Task) ->
         position=index - 1,
     )
     db.add(extra)
-    db.commit()
+    db.flush()
     return extra
 
 
@@ -438,32 +564,41 @@ def tick(
     *,
     today: dt.date | None = None,
     now: dt.datetime | None = None,
-) -> None:
+    commit: bool = True,
+) -> HabitMutation | None:
     """Record the Habit as done on ``day``: one occurrence, or one more session."""
 
     tz = settings.app_timezone
     today = today or today_in_tz(tz)
+    if day == today:
+        # A live completion and workout credit both lock Activity State first.
+        # Do not create or update it for a rejected tick.
+        db.scalar(select(ActivityState.id).where(ActivityState.id == 1).with_for_update())
     habit, window, root = _recordable(db, template_id, day, settings, today)
+    created = False
     if habit.scheduled:
         if _done(root):
+            if commit:
+                db.commit()
             return
         target_id = root.id
     else:
-        open_sessions = [task for task in habit.sessions.get(root.id, []) if not _done(task)]
+        open_sessions = habit.open_sessions(root)
+        created = not open_sessions
         target_id = (open_sessions[0] if open_sessions else _extra_session(db, habit, window, root)).id
 
+    token = None
     if day == today:
-        task_completion_service.complete_task(db, target_id, now or utc_now(), settings)
+        _, token, _ = task_completion_service.complete_task(db, target_id, now or utc_now(), settings, commit=False)
     else:
-        task_completion_service.record_dated_completion(db, target_id, _completion_instant(day, tz))
+        task_completion_service.record_dated_completion(db, target_id, _completion_instant(day, tz), commit=False)
 
     occurrence = habit.ledger[window.key]
-    db.refresh(occurrence)
-    tracker = db.get(Task, root.id)
-    if occurrence.skipped and _done(tracker):
+    if occurrence.skipped and _done(root):
         # A completion dated inside the period reverses the skip (CONTEXT.md).
         occurrence.skipped = False
-        db.commit()
+    db.commit() if commit else db.flush()
+    return HabitMutation(task_id=target_id, completion_token=token, extra_session=created)
 
 
 def untick(
@@ -473,42 +608,39 @@ def untick(
     settings: Settings,
     *,
     today: dt.date | None = None,
-    match_daily_tracker: bool = False,
-) -> None:
+) -> HabitMutation | None:
     """Remove the Habit's record on ``day``: reopen the occurrence, or one session."""
 
     tz = settings.app_timezone
     today = today or today_in_tz(tz)
     habit, _, root = _recordable(db, template_id, day, settings, today)
+    target = None
+    extra = False
     if habit.scheduled:
         if _done(root):
-            task_completion_service.reopen_task(db, root.id)
+            target = root
     else:
-        daily = habit.template.frequency == RecurrenceFrequency.daily
-        if daily and match_daily_tracker:
-            completed = habit.completed_sessions(root)
-        else:
-            completed = [
-                task for children in habit.sessions.values() for task in children
-                if _done(task) and task.completed_at is not None and _date_in_tz(task.completed_at, tz) == day
-            ]
-            if not completed and daily:
-                completed = habit.completed_sessions(root)
+        completed = habit.sessions_to_remove(root, day)
         if completed:
-            def is_extra(task: Task) -> bool:
-                parent = habit.tasks.get(task.parent_id) if task.parent_id else None
-                return (task.session_index or 0) > ((parent.expected_sessions if parent else None) or 0)
+            target = completed[0]
+            extra = habit.is_extra(target)
 
-            session = max(completed, key=lambda task: (is_extra(task), task.session_index or 0, task.id))
-            if is_extra(session):
-                # Extra Session Tasks exist only once recorded as done.
-                session.deleted_at = utc_now()
-                _derive_quota_parents(db)
-                db.commit()
-            else:
-                task_completion_service.reopen_task(db, session.id)
+    change = None
+    if target is not None:
+        if extra:
+            # Extra Session Tasks exist only once recorded as done.
+            change = HabitMutation(task_id=target.id, extra_session=True)
+            target.deleted_at = utc_now()
+            _derive_quota_parents(db, template_id)
+            db.flush()
+        else:
+            change = HabitMutation(
+                task_id=target.id, reopened=ReopenedCompletion.model_validate(target, from_attributes=True),
+            )
+            task_completion_service.reopen_task(db, target.id, commit=False)
     # An ended period that is no longer met becomes skipped again.
-    synchronize(db, settings, today=today)
+    synchronize(db, settings, today=today, template_id=template_id)
+    return change
 
 
 def set_item_checked(
@@ -520,7 +652,7 @@ def set_item_checked(
     settings: Settings,
     *,
     today: dt.date | None = None,
-) -> None:
+) -> HabitMutation | None:
     """Tick or untick a Checklist Item Habit: check its Subtask on that day's occurrence.
 
     Unlike a Battle Plan check, this works on a completed occurrence. It never completes
@@ -528,17 +660,16 @@ def set_item_checked(
     """
 
     today = today or today_in_tz(settings.app_timezone)
-    item = db.get(RecurringChecklistItem, item_id)
-    if item is None or item.template_id != template_id:
-        _load_template(db, template_id)
-        raise ValueError(ITEM_NOT_FOUND)
-    habit, _, root = _recordable(db, template_id, day, settings, today)
+    habit, _, root = _recordable(db, template_id, day, settings, today, item_id=item_id)
     subtask = habit.subtask(root, item_id) if habit.scheduled else None
     if subtask is None:
         raise ValueError(NO_PERIOD)
     if subtask.checked == checked:
+        db.commit()
         return
+    change = HabitMutation(task_id=subtask.id, previous_check=subtask.checked)
     subtask.checked = checked
     # A checked Subtask customizes its occurrence, so a checklist edit must not rebuild it.
     protect_task_occurrence(db, subtask)
     db.commit()
+    return change

@@ -1,6 +1,18 @@
 from __future__ import annotations
 
 
+def deletion_preview(client, task_type_id):
+    response = client.get(f"/task-types/{task_type_id}/delete-preview")
+    assert response.status_code == 200, response.text
+    assert response.headers["cache-control"] == "no-store"
+    return response.json()
+
+
+def delete_type(client, task_type_id, **resolution):
+    preview = deletion_preview(client, task_type_id)
+    return client.delete(f"/task-types/{task_type_id}", params={"preview_token": preview["preview_token"], **resolution})
+
+
 def test_list_task_types_empty(client):
     r = client.get("/task-types")
     assert r.status_code == 200
@@ -35,7 +47,7 @@ def test_patch_task_type(client):
 
 def test_delete_unused_task_type(client):
     tid = client.post("/task-types", json={"name": "temp"}).json()["id"]
-    r = client.delete(f"/task-types/{tid}")
+    r = delete_type(client, tid)
     assert r.status_code == 204
 
 
@@ -46,7 +58,7 @@ def test_delete_task_type_in_use(client):
         "/days/2026-05-01/blocks",
         json={"lane": "planned", "task_type_id": tid, "start_minute": 0, "end_minute": 30},
     )
-    r = client.delete(f"/task-types/{tid}")
+    r = delete_type(client, tid)
     assert r.status_code == 409
     assert "still used" in r.json()["detail"].lower()
 
@@ -88,7 +100,7 @@ def test_delete_task_type_with_descendants_returns_conflict(client):
     client.post("/task-types", json={"name": "exercise/cardio"})
     rows = client.get("/task-types").json()
     parent_id = next(row["id"] for row in rows if row["name"] == "exercise")
-    r = client.delete(f"/task-types/{parent_id}")
+    r = delete_type(client, parent_id)
     assert r.status_code == 409
     assert "subpaths" in r.json()["detail"].lower()
 
@@ -100,7 +112,7 @@ def test_delete_task_type_cascade_removes_blocks(client):
         "/days/2026-06-01/blocks",
         json={"lane": "planned", "task_type_id": tid, "start_minute": 0, "end_minute": 30},
     )
-    r = client.delete(f"/task-types/{tid}?cascade_blocks=true")
+    r = delete_type(client, tid, cascade_blocks=True)
     assert r.status_code == 204
     day = client.get("/days/2026-06-01").json()
     assert day["time_blocks"] == []
@@ -116,7 +128,7 @@ def test_delete_task_type_migrate_then_remove(client):
         "/days/2026-06-02/blocks",
         json={"lane": "planned", "task_type_id": tid_a, "start_minute": 0, "end_minute": 30},
     )
-    r = client.delete(f"/task-types/{tid_a}?migrate_blocks_to={tid_b}")
+    r = delete_type(client, tid_a, migrate_blocks_to=tid_b)
     assert r.status_code == 204
     day = client.get("/days/2026-06-02").json()
     assert len(day["time_blocks"]) == 1
@@ -128,19 +140,19 @@ def test_delete_task_type_migrate_then_remove(client):
 def test_delete_task_type_both_cascade_and_migrate_422(client):
     tid = client.post("/task-types", json={"name": "both-modes"}).json()["id"]
     other = client.post("/task-types", json={"name": "other-for-query"}).json()["id"]
-    r = client.delete(f"/task-types/{tid}?cascade_blocks=true&migrate_blocks_to={other}")
+    r = delete_type(client, tid, cascade_blocks=True, migrate_blocks_to=other)
     assert r.status_code == 422
 
 
 def test_delete_task_type_migrate_same_id_422(client):
     tid = client.post("/task-types", json={"name": "self-migrate"}).json()["id"]
-    r = client.delete(f"/task-types/{tid}?migrate_blocks_to={tid}")
+    r = delete_type(client, tid, migrate_blocks_to=tid)
     assert r.status_code == 422
 
 
 def test_delete_task_type_migrate_missing_target_422(client):
     tid = client.post("/task-types", json={"name": "orphan-migrate"}).json()["id"]
-    r = client.delete(f"/task-types/{tid}?migrate_blocks_to=99999")
+    r = delete_type(client, tid, migrate_blocks_to=99999)
     assert r.status_code == 422
 
 
@@ -160,7 +172,7 @@ def test_delete_task_type_cascade_removes_planned_and_actual_pair(client):
     actual = day_before["actual_blocks"][0]["actual_block"]
     assert actual["planned_block_id"] == pid
 
-    r = client.delete(f"/task-types/{tid}?cascade_blocks=true")
+    r = delete_type(client, tid, cascade_blocks=True)
     assert r.status_code == 204
     day_after = client.get("/days/2026-06-03").json()
     assert day_after["time_blocks"] == []
@@ -178,7 +190,7 @@ def test_delete_task_type_migrate_detaches_correspondence_on_item_change(client)
     pid = planned["id"]
     recorded = client.post(f"/planned-blocks/{pid}/record-actual-as-planned")
     assert recorded.status_code == 201
-    r = client.delete(f"/task-types/{tid_a}?migrate_blocks_to={tid_b}")
+    r = delete_type(client, tid_a, migrate_blocks_to=tid_b)
     assert r.status_code == 204
     day = client.get("/days/2026-06-04").json()
     assert len(day["planned_blocks"]) == 1

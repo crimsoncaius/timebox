@@ -6,7 +6,7 @@ from uuid import uuid4
 import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
-from sqlalchemy import insert, select, text
+from sqlalchemy import create_engine, event, insert, select, text
 from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.orm import Session
 
@@ -18,9 +18,12 @@ from app.models.account import Account, Invitation, SecurityEvent
 from app.models.activity import ActivityState
 from app.models.assistant import AssistantAttempt, AssistantConversation, QuickTrackingDiagnostic
 from app.models.battle_plan import Project
+from app.models.day import Day
 from app.models.google_calendar import GoogleCalendarConnection
+from app.models.task_type import TaskType
+from app.models.time_block import BlockLane, TimeBlock
 from app.services import account_controls
-from app.services.account_controls import require_recent, run_maintenance
+from app.services.account_controls import recover, require_recent, run_maintenance
 from app.services.account_export import export_planner
 from app.services.accounts import AccessDenied, GoogleIdentity, active_owner, planner_session, sign_in
 
@@ -63,9 +66,58 @@ def test_revoked_session_cannot_reopen_or_claim_an_invitation():
         assert db.get(Invitation, identity.email)
 
 
+def test_stale_recovery_accepts_an_account_already_restored_elsewhere():
+    now = utc_now()
+    identity = GoogleIdentity(uuid4(), "one", "test@example.invalid", now)
+    with Session(get_engine()) as db:
+        with db.begin():
+            account = Account(
+                supabase_id=identity.supabase_id,
+                email=identity.email,
+                google_subject=identity.subject,
+                created_at=now - dt.timedelta(days=60),
+                status="pending_deletion",
+                revoked_at=now - dt.timedelta(days=1),
+                deletion_requested_at=now - dt.timedelta(days=1),
+            )
+            db.add(account)
+        # The second client can still be showing Recover account.
+        for _ in range(2):
+            with db.begin():
+                recover(db, identity)
+        assert account.status == "active" and account.deletion_requested_at is None
+        assert db.scalars(select(SecurityEvent.action)).all() == ["recovered"]
+        db.rollback()
+        for denied in [
+            replace(identity, subject="impostor"),
+            replace(identity, supabase_id=uuid4()),
+            replace(identity, authenticated_at=now - dt.timedelta(days=1)),
+        ]:
+            with pytest.raises(AccessDenied), db.begin():
+                recover(db, denied)
+        with db.begin():
+            account.status = "suspended"
+        with pytest.raises(AccessDenied), db.begin():
+            recover(db, identity)
+        with db.begin():
+            account.status = "pending_deletion"
+            account.deletion_requested_at = now - dt.timedelta(days=30)
+        with pytest.raises(AccessDenied), db.begin():
+            recover(db, identity)
+
+
 def test_export_uses_allowlisted_columns_and_settings():
     with Session(get_engine()) as db:
-        db.add(ActivityState(id=1, reporting_timezone="Asia/Singapore", check_in={"question": "private"}))
+        kind = TaskType(name="social")
+        db.add(kind)
+        db.flush()
+        type_id = kind.id
+        db.add(ActivityState(id=1, reporting_timezone="Asia/Singapore", check_in={"question": "private"},
+                             type_preferences={
+                                 "tennis": {"id": type_id, "path": "social", "token": "private"},
+                                 "commute": {"skip": True},
+                                 "pending": {"ask": True, "options": [[type_id, "social"], [None, "private"]]},
+                             }))
         db.add(GoogleCalendarConnection(id=1, credentials="private", data={"oauth": "private"}))
         db.add(SecurityEvent(action="private", occurred_at=utc_now()))
         db.add(Project(name="example"))
@@ -73,6 +125,9 @@ def test_export_uses_allowlisted_columns_and_settings():
         result = export_planner(db)
         assert result["version"] == 1 and result["created_at"].tzinfo
         assert result["settings"]["timezone"] == "Asia/Singapore"
+        assert result["settings"]["type_preferences"] == {
+            "tennis": {"id": type_id, "path": "social"}, "commute": {"skip": True},
+        }
         assert result["records"]["projects"][0]["name"] == "example"
         assert not any(word in str(result) for word in ("private", "token", "credentials", "security_events"))
 
@@ -164,7 +219,36 @@ def test_account_lifecycle_with_rls(monkeypatch):
             current = bob
             assert client.get("/account/export").status_code == 428
             current = replace(bob, authenticated_at=now)
-            export = client.get("/account/export")
+            # Commit a new Day and its block between two export queries. The
+            # restricted runtime pool has one connection, so use a second pool.
+            writer = create_engine(runtime.url)
+            inserted = []
+
+            def after_days(conn, cursor, statement, parameters, context, many):
+                if inserted or "FROM days " not in statement:
+                    return
+                with planner_session(writer, owner) as db, db.begin():
+                    date = Day(date=dt.date(2030, 5, 2))
+                    db.add(date)
+                    db.flush()
+                    db.add(TimeBlock(day_id=date.id, lane=BlockLane.planned, name="Concurrent plan",
+                                     start_minute=600, end_minute=665,
+                                     task_type_id=db.scalar(select(TaskType.id).limit(1))))
+                    inserted.append(date.id)
+
+            event.listen(runtime, "after_cursor_execute", after_days)
+            try:
+                export = client.get("/account/export")
+            finally:
+                event.remove(runtime, "after_cursor_execute", after_days)
+                writer.dispose()
+            assert len(inserted) == 1
+            records = export.json()["records"]
+            assert all(row["id"] != inserted[0] for row in records["days"])
+            assert all(row["day_id"] != inserted[0] for row in records["time_blocks"])
+            fresh = client.get("/account/export").json()["records"]
+            assert any(row["id"] == inserted[0] for row in fresh["days"])
+            assert any(row["day_id"] == inserted[0] for row in fresh["time_blocks"])
             assert export.headers["cache-control"] == "no-store"
             assert (
                 "Only Bob" in export.text and "Only Alice" not in export.text and "private" not in export.text
@@ -212,6 +296,8 @@ def test_account_lifecycle_with_rls(monkeypatch):
             assert client.post("/account/recover").status_code == 403
             current = replace(bob, authenticated_at=now)
             assert client.post("/account/recover").is_success
+            assert client.post("/account/recover").is_success
+            assert client.post("/auth/session", json=login).json()["account_id"] == str(owner)
             assert "Only Bob" in client.get("/account/export").text
             assert client.post("/account/delete").is_success
             now += dt.timedelta(days=30)

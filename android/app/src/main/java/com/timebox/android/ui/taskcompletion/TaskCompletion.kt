@@ -60,7 +60,7 @@ internal class RepositoryTaskCompletionTransport(
 class TaskCompletion internal constructor(
     private val transport: TaskCompletionTransport,
 ) {
-    private data class PendingUndo(val taskId: Int, val token: String)
+    private data class PendingUndo(val taskId: Int, val navigationId: Int, val token: String)
 
     private val operationMutex = Mutex()
     private val _notice = MutableStateFlow<TaskCompletionNotice?>(null)
@@ -86,7 +86,7 @@ class TaskCompletion internal constructor(
         transport.complete(taskId).fold(
             onSuccess = { result ->
                 clearNoticeAndUndo()
-                pendingUndo = PendingUndo(taskId, result.undoToken)
+                pendingUndo = PendingUndo(taskId, result.task.navigationId, result.undoToken)
                 publish(
                     message = completionMessage(result.removedPlannedBlockIds.size),
                     canUndo = true,
@@ -104,13 +104,14 @@ class TaskCompletion internal constructor(
     private suspend fun reopen(taskId: Int, target: TaskStatus): Result<BattleTask> =
         transport.reopen(taskId).fold(
             onSuccess = { reopened ->
+                // The Task ID can change after sync. Its navigation ID stays the same.
+                if (pendingUndo?.let { it.taskId == taskId || it.navigationId == reopened.navigationId } == true) clearNoticeAndUndo()
                 val final = if (target == TaskStatus.Open) {
                     Result.success(reopened)
                 } else {
                     transport.setStatus(taskId, target)
                 }
                 final.onSuccess {
-                    if (pendingUndo?.taskId == taskId) clearNoticeAndUndo()
                     if (pendingUndo == null) publish("Task reopened", canUndo = false, taskId = taskId)
                 }.onFailure { if (pendingUndo == null) publish(it.apiError.message, canUndo = false) }
             },

@@ -27,7 +27,7 @@ data class DomainProposal(
     val appliesOnDevice: Boolean get() = applier == "device"
 
     companion object {
-        val Kinds = setOf("habit_ticks", "time_goal", "setting")
+        val Kinds = setOf("habit_ticks", "time_goal", "setting", "workout")
         val DeviceSettings = setOf("focus_keep_awake", "inactivity_prompts", "day_planning_reminder", "day_review_reminder", "planned_block_reminders")
 
         fun parse(data: JsonObject): DomainProposal {

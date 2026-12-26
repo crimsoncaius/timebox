@@ -30,6 +30,7 @@ internal fun LogTimeForm(
     onQuery: (String) -> Unit, onChooseType: (TaskType) -> Unit, onCreateType: (String) -> Unit,
     onName: (String) -> Unit, onNote: (String) -> Unit, onSave: () -> Unit, onDismiss: () -> Unit,
     pendingPath: String? = null,
+    fromAppActivity: Boolean = false,
 ) {
     val colors = TimeboxTheme.colors
     val range = runCatching {
@@ -53,6 +54,11 @@ internal fun LogTimeForm(
             else -> SheetPrimary.Action("Log ${elapsedDuration(minutes)}", onSave)
         },
     ) {
+        AppActivityEvidence(
+            start, end, zone, fromAppActivity, taskTypes,
+            allowSuggestion = !saving && selectedTypeId == null && pendingPath == null && query.isBlank(),
+            choose = onChooseType,
+        )
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Box(Modifier.weight(1f)) { ActivityTimeField("Start", start, zone, compact = true, actual = true, enabled = !saving, onChange = onStart) }
             Box(Modifier.weight(1f)) { ActivityTimeField("End", end, zone, compact = true, actual = true, enabled = !saving, onChange = onEnd) }

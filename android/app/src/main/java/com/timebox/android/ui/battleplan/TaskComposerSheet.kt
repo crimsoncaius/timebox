@@ -1,6 +1,7 @@
 package com.timebox.android.ui.battleplan
 
 import androidx.compose.runtime.Composable
+import com.timebox.android.ui.day.ShownTaskType
 import java.time.ZoneId
 
 @Composable
@@ -11,7 +12,7 @@ internal fun TaskComposerOverlay(
     onDraftChange: (TaskComposerDraft) -> Unit,
     onReminderEnabledChange: (Boolean) -> Unit,
     onDismiss: () -> Unit,
-    onCreate: () -> Unit,
+    onCreate: (ShownTaskType?) -> Unit,
     onCreateTaskType: (String) -> Unit = {},
 ) {
     val draft = state.composerDraft
@@ -22,8 +23,9 @@ internal fun TaskComposerOverlay(
         error = state.composerError, notificationsAllowed = notificationsAllowed,
         onRequestNotificationPermission = onRequestNotificationPermission,
         onChange = { onDraftChange(draft.withDetailDraft(it)) },
-        onDismiss = onDismiss, onDiscard = {}, onRetrySave = onCreate, onCreate = onCreate,
+        onDismiss = onDismiss, onDiscard = {}, onRetrySave = { onCreate(null) }, onCreate = onCreate,
         onCreateTaskType = onCreateTaskType,
+        choicesLoaded = !state.loading && state.error == null,
         fieldsLocked = state.composerCreatedTaskId != null,
     ) {
         TaskSubtasks(emptyList(), state.composerCreatedTaskId == null, state.saving, null, {}, {},

@@ -164,8 +164,11 @@ the same object for completed questions. Show controls only on the latest
 completed turn in an open, idle conversation. Acknowledge that run, then send
 the answer as a new message with `reply_to` set to its run ID and tracking mode
 `confirm`. Stale answers return 409. Ambient replies resume the specialist with
-the original screen, even after navigation. Check the saved transcript after
-reloading, then verify that a second answer to the same question is rejected.
+the original screen, even after navigation. A handoff to Internal blocks a
+second answer while it runs. Once the reply finishes in Internal, the original
+Ambient question is answered. A stopped or interrupted reply can be retried.
+Reload the transcript and check that answering the same question twice
+returns 409.
 
 Both Android agents use the same question controls. Tap a single answer to
 send it immediately. For multiple answers, select the rows and tap **Send
@@ -300,13 +303,31 @@ slot** changes the preview only. **Schedule** sends the chosen `selected_range`
 as part of the reply. An immediate save must match the selected name, date and
 interval or the transaction rolls back to review. Dismissal writes no block.
 
-When answering a Day question, Android keeps the `confirm` wire mode and sends
+When answering a Day question, Android and iOS keep the `confirm` wire mode and send
 `continue_day_scheduling: true` only if immediate saves remain enabled.
 The server checks the stored permission from the previous question at every
-turn. Only a single new Planned Block can save this way. Choosing a free
-slot leaves the original block in place. Cancelling, switching to Always
-confirm, or replying without the flag ends this permission. Older clients
-and servers keep the review flow.
+turn. For replies processed by the model, only a single new Planned Block
+can save this way. Choosing a free slot leaves the original block in place.
+Cancelling, switching to Always confirm, or replying without the flag ends
+this permission. Older clients and servers keep the review flow.
+
+On Android and iOS, a Day question marked `direct_actions` can apply the
+selected option without a second model call only when the answering client
+sends `day_option_actions_v1`. A client that resumes without this capability
+uses the ordinary question flow above. Moving or removing an existing Planned
+Block then requires review. Before saving a direct option, Day checks the
+selected block against the original read. A corrected recording or a changed
+Supporting Note on a Planned Block marked for removal requires review. Older
+options that cannot verify the original recording or note also require review.
+Moving a block preserves a newer note, including through Undo.
+
+A bound duration answer sets an existing block's total length unless the question
+asks how much to extend or shorten it (`change`). Durations count elapsed minutes,
+including when the clocks change. A plan that wall-clock minutes cannot express is
+saved with exact instants. If the start occurs twice, Day asks which one before
+saving. A skipped start or a duration past midnight also returns to the model.
+Recording choices use the exact 24-hour times on the button. `end_minute: 1440`
+means midnight at the end of the day.
 
 Android sends `day_actions_v1` on Ambient messages from Day. When Day owns
 the response and `tracking_mode` is `review_later`, the server can save
@@ -407,10 +428,21 @@ conversation, discards pending proposals and hides the conversation. Saved
 effects remain in the planner. These actions use
 `POST /assistant/conversations/{id}/control`.
 
+For conversations without background commands, **New conversation** and
+`DELETE /assistant/conversations/{id}` close the conversation and stop its
+active reply. While a live worker is stopping, resume returns 409. Once the
+worker stops or its lease or stop grace period expires, resume keeps the saved
+partial answer and allows a new message. It never restarts the reply.
+
+Closing a conversation cancels pending Task and Planning proposals and
+dismisses pending server reviews for Habits, Time Goals, settings and workouts.
+These results survive reopening, so a delayed confirmation cannot save the
+old change. Applied receipts remain available. Selecting an already-open
+conversation keeps its eligible reviews available for confirmation.
+
 Historical Tracking Proposals are read-only. History shows the saved Review later
-execution outcome when available. Android and Web restore Task, Planning, and
-Habit, Goal or Setting proposal reviews and their server results. Eligible
-server-applied proposals can still be confirmed in an open conversation. Saved
+execution outcome when available. Android, iOS and Web restore Task, Planning,
+and Habit, Goal or Setting proposal reviews and their server results. Saved
 device-setting proposals are informational because the server has no device
 execution receipt.
 
@@ -788,7 +820,7 @@ history. `read_settings` returns the Reporting Time Zone and the device-local se
 sending device reports in the message's optional `device_settings` object (Focus keep-awake,
 Inactivity Prompts, Daily Reminders, Planned Block Reminders). Web omits this object.
 
-Conversations that negotiate `domain_proposals_v1` (Android and Web) also get
+Conversations that negotiate `domain_proposals_v1` (Android, iOS and web) also get
 `propose_habit_ticks` (up to 14 ticks, unticks or quota sessions in total, with
 multiple quota sessions on a single date),
 `propose_time_goal` (create, change target from next period, replace, delete) and
@@ -797,9 +829,27 @@ Habit ticks, Time Goal changes and the Reporting Time Zone are confirmed on the 
 with `POST /assistant/domain-proposals/{id}/confirm`. Confirmation requires the
 originating response to have completed and the proposal to be pending and less than 15
 minutes old. The whole set applies in one transaction under writer admission, or the
-proposal becomes `stale` when its reviewed state changed. Repeats return the saved receipt;
-`GET` returns its status and `POST .../dismiss` dismisses it. Device-local settings are
-proposals with `applier: "device"`: Android applies `device_change` to its own preferences
+proposal becomes `stale` when its reviewed state changed. Repeats return the saved receipt.
+`GET` returns its status and `POST .../dismiss` dismisses it.
+
+Habit confirmation checks the names of the series, Task Occurrence, Checklist Item
+and its Subtask, and the Session Tasks selected for a quota. Renaming the reviewed
+work or completing and reopening the targeted Task requires a fresh review.
+Reordering a checklist keeps the same Checklist Item.
+The review identifies any Planned Blocks, Supporting Notes and Task Reminders that
+completion will remove and any recording it will stop. It keeps note text private.
+If any of those effects change, the entire proposal becomes stale. Backdated ticks
+keep plans and recordings. Checklist Item ticks only change their Subtask.
+Older pending reviews without these checks need a fresh review.
+
+Time Goal confirmation checks the identity and full path of each reviewed Task Type,
+including both the current and proposed types for a replacement. If a type was renamed,
+moved, merged away or deleted, ask the Assistant for a fresh review. Reusing a path
+for another type cannot redirect an approval. Confirmation still works after a merge
+into a reviewed type if its identity and path stay the same. Older pending Time Goal
+proposals without these checks require a fresh review. Applied receipts remain available.
+
+Device-local settings use `applier: "device"`. Android applies `device_change` to its own preferences
 and the server never executes them. Web shows device proposals with an
 Android-only label and no action controls. See [ADR 0028](adr/0028-assistant-habit-goal-and-settings-proposals.md).
 Deploy migration `046_stream_G_domain_proposals` before the backend.
@@ -843,13 +893,16 @@ single-process: its writer admission is a process-local lock.
 - A running response attempt is leased to the worker streaming it, which renews
   the lease every 2 seconds. The one-active-response rule is checked in the
   database when the message is saved, so it holds across workers.
-- Stop and New conversation may reach any worker. A run live on another worker
-  gets a stop request in the database, which its owner honours at its next
-  heartbeat (about 2 seconds), capturing the attempt as `stopped`.
+- Stop and New conversation may reach any worker. Closing by DELETE or
+  replacing a conversation records a stop request in the same transaction.
+  The owner sees it on its next write or heartbeat (about 2 seconds).
+  Only the last saved output survives closure. A stopped reply cannot enter
+  later response context.
 - A worker that dies mid-response leaves its lease to lapse after 45 seconds, or
   15 seconds after an unhonoured Stop. The attempt is then ended with its partial
   output kept (`interrupted`, or `stopped` if Stop was requested). This happens
-  when the next message is sent, a proposal is kept, or any worker starts.
+  when a closed conversation is resumed, the next message is sent, a proposal
+  is kept, or any worker starts.
   Generation never resumes; retry is a new message.
 - Worker startup ends only runs no live worker owns. Other workers' streams continue.
 - Each response reloads its context from stored acknowledged exchanges, so an
@@ -981,7 +1034,10 @@ Undo of complete-now restores eligible Task state and plans while tracking
 stays stopped. A set with permanent deletion, a Recurring Task Series
 change, overlapping complete-now steps or a changed in-flight reminder
 claim has no Undo. Later changes to affected work or an elapsed prior
-reminder can cause Undo to conflict. Confirmation and Undo require a live
+reminder can cause Undo to conflict. If you start tracking a reopened Task
+or schedule it for after its original completion, Undo reports a conflict.
+The Task stays open and the recording and plan stay intact. A stopped
+recording alone does not block Undo. Confirmation and Undo require a live
 connection. Android reconciles local writes before fetching the review and
 persists the submission identity before sending. After connection loss,
 Android checks status and offers an explicit retry when allowed.

@@ -2,8 +2,9 @@ from __future__ import annotations
 
 from datetime import UTC, date, datetime
 from typing import Literal
+from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.models.battle_plan import (
     PriorityLevel,
@@ -99,6 +100,7 @@ class TaskRead(BaseModel):
     completion_precision: Literal["date", "instant"] | None = None
     completion_local_date: date | None = None
     completion_timezone: str | None = None
+    completion_generation: int
     version: int
     urgency: PriorityLevel | None
     importance: PriorityLevel | None
@@ -138,7 +140,7 @@ class TaskListRead(BaseModel):
     server_now_iso: str
 
 
-class TaskCreate(BaseModel):
+class TaskCreate(DeadlineFields):
     title: str = Field(..., min_length=1, max_length=500)
     description: str = ""
     ready_to_plan: bool = False
@@ -151,18 +153,18 @@ class TaskCreate(BaseModel):
     task_type_path: str | None = None
     urgency: PriorityLevel | None = None
     importance: PriorityLevel | None = None
-    deadline_date: date | None = None
-    deadline_at: datetime | None = None
     reminder_at: datetime | None = None
 
-    @model_validator(mode="after")
-    def validate_deadline(self):
-        if self.deadline_date is not None and self.deadline_at is not None:
-            raise ValueError("Use either deadline_date or deadline_at, not both")
-        return self
+
+class CurrentTaskDescriptionPatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    activity_id: int = Field(gt=0)
+    start_at: AwareDatetime
+    expected_description: str
+    description: str
 
 
-class TaskPatch(BaseModel):
+class TaskPatch(DeadlineFields):
     title: str | None = Field(None, min_length=1, max_length=500)
     description: str | None = None
     ready_to_plan: bool | None = None
@@ -173,8 +175,6 @@ class TaskPatch(BaseModel):
     task_type_id: int | None = None
     urgency: PriorityLevel | None = None
     importance: PriorityLevel | None = None
-    deadline_date: date | None = None
-    deadline_at: datetime | None = None
     reminder_at: datetime | None = None
 
 
@@ -196,6 +196,11 @@ class TaskCompletionRead(BaseModel):
     task: TaskRead
     undo_token: str
     removed_planned_block_ids: list[int]
+
+
+class SubtaskCheck(BaseModel):
+    expected_title: str | None = None
+    """The title the person saw. A renamed Subtask is left unchanged."""
 
 
 class TaskCompletionUndo(BaseModel):
@@ -361,6 +366,7 @@ def validate_preplanning_mode(
 
 
 class RecurringTemplateCreate(RecurrenceRuleFields):
+    creation_id: UUID | None = None
     model_config = ConfigDict(extra="forbid")
 
     title: str = Field(..., min_length=1, max_length=500)
@@ -411,6 +417,10 @@ class RecurringTemplatePatch(BaseModel):
     track_as_habit: bool | None = None
     # The complete set of this series' Checklist Items tracked as Habits.
     habit_checklist_item_ids: list[int] | None = None
+    # Editors cannot select IDs for lines being created in the same request.
+    inherit_new_item_tracking: bool = False
+    # Add one item without replacing other clients' tracking choices.
+    track_checklist_item_id: int | None = Field(None, ge=1)
     preplanning_schedule: RecurringPreplanningScheduleWrite | None = None
     preplanning_mode: PreplanningMode = "none"
 

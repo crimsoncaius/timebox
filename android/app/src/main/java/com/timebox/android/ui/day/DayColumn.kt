@@ -38,6 +38,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
@@ -102,20 +103,32 @@ private class Jump(val date: LocalDate) {
 
 /** The lane totals for the shown date, held above the column while dates scroll beneath. */
 @Composable
-internal fun DayLaneHeader(state: DayUiState, onRetry: (LocalDate) -> Unit) {
+internal fun DayLaneHeader(state: DayUiState, onRetry: (LocalDate) -> Unit, appLane: DayUsage? = null) {
     val colors = TimeboxTheme.colors
     val totals = state.day?.laneTotals()
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = TimeboxDimens.screenPadding)
-            .padding(vertical = 16.dp)
+            .padding(vertical = if (appLane == null) 16.dp else 8.dp)
             .testTag("day-lane-headers"),
         horizontalArrangement = Arrangement.spacedBy(TimeboxDimens.laneGap),
     ) {
         Spacer(Modifier.width(TimeboxDimens.gutterWidth))
-        Kicker(laneHeader("Planned", totals?.planned ?: 0), colors.planned, Modifier.weight(1f))
-        Kicker(laneHeader("Actual", totals?.actual ?: 0), colors.actual, Modifier.weight(1f))
+        if (appLane == null) {
+            Kicker(laneHeader("Planned", totals?.planned ?: 0), colors.planned, Modifier.weight(1f))
+            Kicker(laneHeader("Actual", totals?.actual ?: 0), colors.actual, Modifier.weight(1f))
+        } else {
+            @Composable fun header(label: String, total: String, tint: Color, weight: Float = 1f) {
+                Column(Modifier.weight(weight), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Kicker(label, tint)
+                    Text(total, color = tint, style = TimeboxTheme.type.bodySmall, maxLines = 1)
+                }
+            }
+            header("Planned", durationShort(totals?.planned ?: 0), colors.planned)
+            header("Actual", durationShort(totals?.actual ?: 0), colors.actual)
+            header("Apps", appLane.totalLabel, colors.onVariant, APP_LANE_WEIGHT)
+        }
     }
     val problem = state.currentPage.problem
     if (state.day != null && problem != null) StaleDayStatus(problem) { onRetry(state.date) }
@@ -135,6 +148,7 @@ internal fun DayColumn(
     onSelectBlock: (BlockRef) -> Unit,
     onCommitMove: (BlockRef, ColumnSpan) -> Unit,
     onLogGap: ((LocalDate, Int, Int) -> Unit)?,
+    appLane: DayUsage? = null,
 ) {
     val density = LocalDensity.current
     val zoom = LocalTimelineZoom.current
@@ -345,6 +359,7 @@ internal fun DayColumn(
                         list = pageList,
                         date = date,
                         state = state,
+                        appLane = appLane,
                         isShown = !preview && date == state.date,
                         onRetry = { onRetry(date) },
                         onTapSlot = { lane, minute -> if (interactive) onTapSlot(date, lane, minute) },
@@ -379,7 +394,7 @@ internal fun DayColumn(
             val label = remember(hold, carried.landing, state.pages) {
                 carried.landing?.let { landingLabel(hold.block, day, state.loadedDays().values, hold.original, it) }
             }
-            HeldBlockGhost(hold, carried, list, grid(), label)
+            HeldBlockGhost(hold, carried, list, grid(), label, appLane != null)
             val finger = with(density) { (pointerY - viewportBounds.top).toDp() }
             val readout = when {
                 carried.landing == null -> NO_NEARBY_BLOCK_SPACE
@@ -407,6 +422,7 @@ private fun DayColumnItem(
     date: LocalDate,
     state: DayUiState,
     isShown: Boolean,
+    appLane: DayUsage?,
     onRetry: () -> Unit,
     onTapSlot: (Lane, Int) -> Unit,
     onSelectBlock: (Int) -> Unit,
@@ -449,8 +465,10 @@ private fun DayColumnItem(
             else -> {
                 if (timelineDay !== day) ReportingDayActuals(day, onSelectBlock)
                 val layout = LocalArrivalLayout.current
+                val usage = if (appLane == null || appLane.date == date) appLane else rememberDayUsage(day)
                 DayTimeline(
-                    modifier = if (isShown && layout != null) Modifier.onGloballyPositioned(layout::measure) else Modifier,
+                    modifier = if (isShown && layout != null) Modifier.onGloballyPositioned { layout.measure(it, usage != null) } else Modifier,
+                    apps = if (usage == null) null else { modifier -> DayAppLane(usage, modifier) },
                     day = timelineDay ?: day,
                     continuous = true,
                     labelsAbove = visibleOvernightLabels(list, state.page(date.minusDays(1)).day),
@@ -496,7 +514,7 @@ private class HeldBlock(val ref: BlockRef, val block: TimeBlock, val mode: DragM
  * across a divider. An outline marks where a drop saves it when that differs from under the finger.
  */
 @Composable
-private fun HeldBlockGhost(hold: HeldBlock, drag: ColumnDrag, list: LazyListState, gridPx: Float, label: DayClockLabel?) {
+private fun HeldBlockGhost(hold: HeldBlock, drag: ColumnDrag, list: LazyListState, gridPx: Float, label: DayClockLabel?, apps: Boolean) {
     val colors = TimeboxTheme.colors
     val density = LocalDensity.current
     val items = list.columnItems()
@@ -519,6 +537,7 @@ private fun HeldBlockGhost(hold: HeldBlock, drag: ColumnDrag, list: LazyListStat
                     if (each == lane) content(height)
                 }
             }
+            if (apps) Spacer(Modifier.weight(APP_LANE_WEIGHT))
         }
     }
     drag.landing?.let { landing ->

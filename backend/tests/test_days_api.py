@@ -152,6 +152,34 @@ def test_create_and_patch_block(client):
     assert (b2["start_minute"], b2["end_minute"]) == (547, 607)
 
 
+@pytest.mark.parametrize("other_edit", [{"end_minute": 630}, {"start_minute": 555}])
+def test_planned_time_edit_requires_the_reviewed_interval(client, other_edit):
+    day = "/days/2026-04-13"
+    block = client.post(f"{day}/blocks", json={"start_minute": 540, "end_minute": 600}).json()["time_blocks"][0]
+    path = f"{day}/blocks/{block['id']}"
+    expected = {"timezone": "UTC", "start_at": block["start_at"], "end_at": block["end_at"]}
+    latest = client.patch(path, json=other_edit).json()["time_blocks"][0]
+
+    stale = client.patch(path, json={"start_minute": 525, "expected_times": expected})
+    assert stale.status_code == 409
+    assert "The saved times changed" in stale.json()["detail"]
+    assert client.get(day).json()["time_blocks"] == [latest]
+
+
+def test_planned_time_edit_checks_the_reporting_zone_but_ignores_metadata_changes(client):
+    day = "/days/2026-04-13"
+    block = client.post(f"{day}/blocks", json={"start_minute": 540, "end_minute": 600}).json()["time_blocks"][0]
+    path = f"{day}/blocks/{block['id']}"
+    expected = {"timezone": "UTC", "start_at": block["start_at"], "end_at": block["end_at"]}
+    assert client.patch(path, json={"note": "Saved in another tab"}).status_code == 200
+    stale = client.patch(path, json={"start_minute": 525, "expected_times": {**expected, "timezone": "Asia/Singapore"}})
+    assert stale.status_code == 409
+    result = client.patch(path, json={"start_minute": 525, "expected_times": expected})
+    assert result.status_code == 200, result.text
+    saved = result.json()["time_blocks"][0]
+    assert (saved["start_minute"], saved["end_minute"], saved["note"]) == (525, 600, "Saved in another tab")
+
+
 def test_taskless_planned_block_name_round_trips_and_defaults_to_unspecified(client):
     created = client.post(
         "/days/2026-04-19/blocks",

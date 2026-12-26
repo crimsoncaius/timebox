@@ -6,15 +6,6 @@ enum TimePickerLane {
     var color: Color { self == .planned ? .planned : .actual }
 }
 
-/// A preset above the wheels. `minute` is the minute of the day it lands on, for its selected state;
-/// `choose` applies it, so a caller can keep a date (for example a length that ends after midnight).
-struct TimeChip: Identifiable {
-    let label: String
-    let minute: Int
-    let choose: () -> Void
-    var id: String { label }
-}
-
 /// Timebox's one time picker, matching Android's `TimeboxTimePicker`: a kicker, the chosen time as
 /// the title, optional presets, hour and minute wheels and a minute step. The wheels edit the
 /// caller's draft through `minute`; Set commits it and Cancel or a swipe leave the value unchanged.
@@ -117,7 +108,7 @@ struct TimeboxTimePicker<Accessory: View>: View {
                     let on = chip.minute == minute % 1440
                     Button {
                         chip.choose()
-                        if chip.minute % step != 0 { chosenStep = 1 }
+                        if minute % step != 0 { chosenStep = 1 }
                     } label: {
                         Text(chip.label).font(.timeboxBody(12, weight: .medium)).monospacedDigit()
                             .foregroundStyle(on ? Color.planned : Color.ink)
@@ -229,19 +220,6 @@ struct TimePickerDraft<Value, Content: View>: View {
     var body: some View { content($draft) }
 }
 
-extension TimeChip {
-    /// Now and a few minutes back, for recorded time on today's date.
-    static func recent(calendar: Calendar, choose: @escaping (Date) -> Void) -> [TimeChip] {
-        let now = Date(timeIntervalSince1970: (Date.now.timeIntervalSince1970 / 60).rounded(.down) * 60)
-        return [0, 5, 15, 30].compactMap { back in
-            let at = now.addingTimeInterval(TimeInterval(-back * 60))
-            guard calendar.isDate(at, inSameDayAs: now) else { return nil }
-            let minute = calendar.component(.hour, from: at) * 60 + calendar.component(.minute, from: at)
-            return TimeChip(label: back == 0 ? "Now" : "−\(TimePicking.shortDuration(back))", minute: minute) { choose(at) }
-        }
-    }
-}
-
 /// Chooses between the two instants of a local time repeated when clocks go back.
 struct TimeOccurrencePicker: View {
     let title: String
@@ -263,35 +241,28 @@ struct TimeOccurrencePicker: View {
     }
 }
 
-/// A labelled time that opens the picker and keeps the date of `value`, such as a deadline time.
+/// Edit the wall minute independently of its date, including while correcting a skipped time.
 struct TimeboxTimeRow: View {
     let title: String
     let kicker: String
-    @Binding var value: Date
-    let zone: TimeZone
+    @Binding var minute: Int
     var subtitle: String? = nil
     var presets: [Int] = []
+    var problem: (Int) -> String? = { _ in nil }
     @State private var picking = false
-
-    private var calendar: Calendar { var c = Calendar(identifier: .gregorian); c.timeZone = zone; return c }
-    private func minute(_ date: Date) -> Int { calendar.component(.hour, from: date) * 60 + calendar.component(.minute, from: date) }
-    private func at(_ minuteOfDay: Int, on date: Date) -> Date {
-        calendar.date(bySettingHour: minuteOfDay / 60, minute: minuteOfDay % 60, second: 0, of: date) ?? date
-    }
 
     var body: some View {
         LabeledContent(title) {
-            Button(TimePicking.label(minute(value))) { picking = true }
+            Button(TimePicking.label(minute)) { picking = true }
                 .font(.timeboxBody(16).monospacedDigit()).buttonStyle(.bordered)
-                .accessibilityLabel(title).accessibilityValue(TimePicking.label(minute(value)))
+                .accessibilityLabel(title).accessibilityValue(TimePicking.label(minute))
         }
         .sheet(isPresented: $picking) {
-            TimePickerDraft(value) { $draft in
+            TimePickerDraft(minute) { $draft in
                 TimeboxTimePicker(
-                    kicker: kicker, minute: Binding(get: { minute(draft) }, set: { draft = at($0, on: draft) }),
-                    subtitle: subtitle,
-                    chips: presets.map { preset in TimeChip(label: TimePicking.label(preset), minute: preset) { draft = at(preset, on: draft) } },
-                    onCancel: { picking = false }, onConfirm: { value = draft; picking = false })
+                    kicker: kicker, minute: $draft, subtitle: subtitle,
+                    chips: presets.map { preset in TimeChip(label: TimePicking.label(preset), minute: preset) { draft = preset } },
+                    problem: problem, onCancel: { picking = false }, onConfirm: { minute = draft; picking = false })
             }
         }
     }
@@ -328,22 +299,16 @@ struct TimeboxDateTimeField: View {
         }
         .environment(\.timeZone, zone)
         .sheet(isPresented: $picking) {
-            TimePickerDraft(value) { $draft in
+            TimePickerDraft(TimeSelection(value, clock: ReportingClock(timeZone: zone))) { $draft in
                 TimeboxTimePicker(
-                    kicker: title, minute: Binding(get: { minute(draft) }, set: { draft = at($0, on: draft) }),
+                    kicker: title, minute: $draft.minute,
                     lane: actual ? .actual : nil,
-                    subtitle: draft.formatted(Date.FormatStyle(date: .abbreviated, time: .omitted, timeZone: zone)),
-                    meta: { _ in ago(draft) }, chips: nowChips($draft), preferredStep: actual ? 1 : 5,
-                    onCancel: { picking = false }, onConfirm: { value = draft; picking = false })
+                    subtitle: draft.instant.formatted(Date.FormatStyle(date: .abbreviated, time: .omitted, timeZone: zone)),
+                    meta: { _ in draft.isSkipped ? nil : ago(draft.instant) }, chips: nowChips($draft.instant), preferredStep: actual ? 1 : 5,
+                    problem: { _ in draft.isSkipped ? TimePicking.skippedTime : nil },
+                    onCancel: { picking = false }, onConfirm: { value = draft.instant; picking = false })
             }
         }
-    }
-
-    private func at(_ minuteOfDay: Int, on date: Date) -> Date {
-        var parts = calendar.dateComponents([.year, .month, .day], from: date)
-        parts.hour = minuteOfDay / 60
-        parts.minute = minuteOfDay % 60
-        return calendar.date(from: parts) ?? date
     }
 
     private func isToday(_ date: Date) -> Bool { actual && calendar.isDate(date, inSameDayAs: .now) }

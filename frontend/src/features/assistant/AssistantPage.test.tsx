@@ -1,10 +1,10 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { AssistantPage, ChangeHistoryPage } from './AssistantPage'
 import { AssistantTranscript } from './AssistantTranscript'
-import { fetchJson, fetchVoid } from '../../lib/api/client'
+import { ApiHttpError, fetchJson, fetchVoid } from '../../lib/api/client'
 import { TaskSubmissionStore } from './taskSubmissions'
 import { ids, taskProposalPayload, taskResult } from './taskFixtures'
 import type { ChangeHistoryEntry } from './ChangeHistory'
@@ -396,11 +396,100 @@ it('retries the exact correction after a lost response and preserves unedited ti
   vi.mocked(fetchJson).mockRejectedValueOnce(new Error('Connection lost'))
   await user.click(screen.getByRole('button', { name: 'Save correction' }))
   await screen.findByText('Connection lost')
+  for (const label of ['Name', 'Start']) expect(screen.getByLabelText(label)).toBeDisabled()
+  expect(screen.queryByRole('combobox', { name: 'Task Type' })).toBeNull()
   const first = vi.mocked(fetchJson).mock.calls.at(-1)!
   expect(JSON.parse(String(first[1]?.body)).start_at).toBe(record.start_at)
   vi.mocked(fetchJson).mockRejectedValueOnce(new Error('Connection lost again'))
-  await user.click(screen.getByRole('button', { name: 'Save correction' }))
+  await user.click(screen.getByRole('button', { name: 'Retry save' }))
   await waitFor(() => expect(fetchJson).toHaveBeenLastCalledWith(...first))
+  vi.mocked(fetchJson).mockRejectedValueOnce(new ApiHttpError(401, 'Sign in again'))
+  await user.click(await screen.findByRole('button', { name: 'Retry save' }))
+  await screen.findByText('Sign in again')
+  expect(screen.getByLabelText('Name')).toBeDisabled()
+  vi.mocked(fetchJson).mockRejectedValueOnce(new ApiHttpError(422, 'End must be after start.'))
+  await user.click(screen.getByRole('button', { name: 'Retry save' }))
+  await screen.findByText('End must be after start.')
+  expect(screen.getByLabelText('Name')).toBeEnabled()
+  expect(screen.getByLabelText('Name')).toHaveValue('Weights')
+  await user.click(screen.getByRole('button', { name: 'Save correction' }))
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  const sent = vi.mocked(fetchJson).mock.calls.filter(([path]) => path.endsWith('/correct')).map(([, init]) => JSON.parse(String(init?.body)))
+  expect(sent).toHaveLength(5)
+  expect(sent[4].operation_id).not.toBe(sent[0].operation_id)
+})
+
+it('asks before closing an edited correction or one with an unknown result', async () => {
+  const user = userEvent.setup()
+  render(<MemoryRouter><AssistantPage /></MemoryRouter>)
+  await user.click(screen.getByRole('button', { name: 'Review' }))
+  const open = async () => user.click(await screen.findByRole('button', { name: 'Correct' }))
+  const escape = () => fireEvent(screen.getByRole('dialog'), new Event('cancel', { cancelable: true }))
+  await open()
+  escape()
+  expect(screen.queryByRole('dialog')).toBeNull()
+  await open()
+  await user.type(screen.getByLabelText('Name'), ' plan')
+  escape()
+  expect(screen.getByRole('dialog', { name: 'Discard correction?' })).toBeVisible()
+  await user.click(screen.getByRole('button', { name: 'Keep editing' }))
+  expect(screen.getByLabelText('Name')).toHaveValue('Workout plan')
+  // Browsers can close a dialog on a repeated Escape without a cancelable event.
+  const panel = screen.getByRole('dialog', { name: 'Correct activity' })
+  panel.removeAttribute('open')
+  fireEvent(panel, new Event('close'))
+  expect(screen.getByRole('dialog', { name: 'Discard correction?' })).toBeVisible()
+  await user.click(screen.getByRole('button', { name: 'Keep editing' }))
+  vi.mocked(fetchJson).mockRejectedValueOnce(new Error('Connection lost'))
+  await user.click(screen.getByRole('button', { name: 'Save correction' }))
+  await screen.findByText('Connection lost')
+  await user.click(screen.getByRole('button', { name: 'Close' }))
+  expect(screen.getByRole('dialog', { name: 'Close before checking the save?' })).toBeVisible()
+  const reads = vi.mocked(fetchJson).mock.calls.length
+  await user.click(screen.getByRole('button', { name: 'Close' }))
+  expect(screen.queryByRole('dialog')).toBeNull()
+  await waitFor(() => expect(vi.mocked(fetchJson).mock.calls.length).toBeGreaterThan(reads))
+  await open()
+  await user.type(screen.getByLabelText('Name'), ' plan')
+  await user.click(screen.getByRole('button', { name: 'Cancel' }))
+  await user.click(screen.getByRole('button', { name: 'Discard correction' }))
+  expect(screen.queryByRole('dialog')).toBeNull()
+})
+
+it('waits for pending activity to sync before correcting or acknowledging a recording', async () => {
+  const user = userEvent.setup()
+  fake.repo.state = { ...fake.repo.state, pending: true }
+  render(<MemoryRouter><AssistantPage /></MemoryRouter>)
+  await user.click(screen.getByRole('button', { name: 'Review' }))
+  await user.click(await screen.findByRole('checkbox', { name: 'Select Gym now' }))
+  expect(screen.getByRole('button', { name: 'Correct' })).toBeDisabled()
+  expect(screen.getByRole('button', { name: 'Mark reviewed (1)' })).toBeDisabled()
+  await user.click(screen.getByRole('button', { name: 'Details' }))
+  const details = within(screen.getByRole('dialog'))
+  expect(details.getByRole('button', { name: 'Adjust' })).toBeDisabled()
+  expect(details.getByRole('button', { name: 'Looks right' })).toBeDisabled()
+  await user.click(details.getByRole('button', { name: 'Close' }))
+  await user.click(screen.getByRole('button', { name: 'Retry sync' }))
+  expect(fake.repo.refresh).toHaveBeenCalled()
+  vi.mocked(fetchJson).mockResolvedValueOnce({ ...page, items: [] })
+  act(() => { fake.repo.state = { ...fake.repo.state, pending: false }; fake.repo.publish() })
+  expect(await screen.findByText('No recorded activities to review')).toBeVisible()
+  expect(screen.queryByText(/waiting to sync/)).toBeNull()
+})
+
+it.each([true, false])('shows the saved stop time while its record is editable (%s)', async editable => {
+  const original = { ...record, end_at: '2026-10-23T21:19:00Z' }
+  const stopped = { ...row, correction_available: editable, record: { ...original, end_at: '2026-10-23T21:16:00Z' },
+    receipt: { question: 'Stop', action: 'stop', record: original, effective_at: original.end_at } }
+  vi.mocked(fetchJson).mockImplementation(async path => separateReviewFeed(path) ? emptyPage : { ...page, items: [stopped] })
+  const user = userEvent.setup()
+  render(<MemoryRouter><AssistantPage /></MemoryRouter>)
+  await user.click(screen.getByRole('button', { name: 'Review' }))
+  await user.click(await screen.findByRole('button', { name: 'Details' }))
+  const details = within(screen.getByRole('dialog'))
+  expect(details.getByText('Stopped at').nextElementSibling).toHaveTextContent(editable ? '9:16' : '9:19')
+  await user.click(details.getByRole('button', { name: 'Originally recorded' }))
+  expect(details.getByText(/^Stopped at .*9:19/)).toBeVisible()
 })
 
 const zoned = { ...page, timezone: 'America/New_York', items: [{ ...row, record: { ...record, start_at: '2026-10-23T14:00:00.123456Z', end_at: '2026-10-23T15:00:00Z' } }] }

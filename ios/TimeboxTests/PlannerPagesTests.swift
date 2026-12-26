@@ -5,6 +5,39 @@ import TimeboxCore
 
 @MainActor
 struct PlannerPagesTests {
+    @Test func taskSearchMatchesDescriptionsWithoutBypassingFilters() {
+        let trips: [JSON] = [
+            ["title": "Train to Ipoh", "description": "Locker 42", "urgency": "high"],
+            ["title": "Train to Ipoh", "description": "", "subtasks": [["title": "Pack"]]]
+        ]
+        let filter = TaskFilter()
+        #expect(trips.filter { filter.includes($0, search: "locker") } == [trips[0]])
+        #expect(trips.filter { filter.includes($0, search: "IPOH") } == trips)
+        #expect(trips.filter { filter.includes($0, search: "pack") } == [trips[1]])
+        #expect(!filter.includes(trips[0], search: "absent"))
+        #expect(!TaskFilter(urgency: ["low"]).includes(trips[0], search: "locker"))
+    }
+
+    @Test func battleViewCountsFilterCategoriesAndPreservesManualPositions() {
+        var filter = TaskFilter(urgency: ["high", "medium"], paths: ["work"])
+        #expect(filter.activeCount == 2)
+        filter.importance.insert("low")
+        #expect(filter.activeCount == 3)
+        #expect(TaskFilter().activeCount == 0)
+        let rows: [JSON] = [
+            ["id": 1, "position": 0, "urgency": "low", "importance": "high", "deadline_date": "2026-09-01"],
+            ["id": 2, "position": 1, "urgency": "high", "deadline_at": "2026-09-01T15:00:00Z"],
+            ["id": 3, "position": 2, "urgency": "high", "importance": "medium", "deadline_at": "2026-09-01T16:30:00Z"],
+            ["id": 4, "position": 3]
+        ]
+        let clock = ReportingClock(timeZone: TimeZone(identifier: "Asia/Singapore")!)
+        #expect(BattleSort.deadline.ordered(rows, clock: clock).map(\.id) == [2, 1, 3, 4])
+        #expect(BattleSort.urgency.ordered(rows, clock: clock).map(\.id) == [2, 3, 1, 4])
+        let sorted = BattleSort.importance.ordered(rows, clock: clock)
+        #expect(sorted.map(\.id) == [1, 3, 2, 4])
+        #expect(BattleSort.manual.ordered(sorted, clock: clock) == rows)
+    }
+
     @Test func typeFilterCountsIncludeChildrenWithoutMatchingSiblingNames() {
         let tasks: [JSON] = [
             ["task_type": ["name": "work"]],
@@ -49,7 +82,60 @@ struct PlannerPagesTests {
         #expect(!filter.includes(["task_type": ["name": "work"]]))
         filter.togglePath("office")
         #expect(filter.empty)
-        #expect(throws: PlannerFailure.invalid) { try PlannerStore.normalizedTypePath("work / / drawing") }
+        #expect(try PlannerStore.normalizedTypePath("work / / drawing") == "work/drawing")
+        #expect(throws: PlannerFailure.invalid) { try PlannerStore.normalizedTypePath(" / ") }
+    }
+
+    @Test func pastedPathsFindTheTypeThatAlreadyExists() throws {
+        let types: [JSON] = [["id": 17, "name": "planning/next steps"], ["id": 8, "name": "editing/long  form"]]
+        for query in ["planning / next steps", "Planning/next  steps", " planning//next steps / "] {
+            #expect(TaskTypeRules.search(types, query).map(\.id) == [17])
+            #expect(TypeOutlineRow.visible(types, search: query, collapsed: []).map(\.id) == [17])
+            #expect(TaskTypeRules.named(try PlannerStore.normalizedTypePath(query), in: types)?.id == 17)
+        }
+        #expect(TaskTypeRules.search(types, "steps").map(\.id) == [17])
+        #expect(TaskTypeRules.search(types, " ").map(\.id) == [8, 17])
+        // An older version saved the repeated space. Offer that type, not a lookalike.
+        #expect(TaskTypeRules.named("editing/long form", in: types)?.id == 8)
+        #expect(TaskTypeRules.named("editing", in: types) == nil)
+    }
+
+    @Test func emptyTaskTypeSearchRanksSelectedThenLifetimeBlockUsageAndName() {
+        let types: [JSON] = [
+            ["id": 1, "name": "admin"],
+            ["id": 2, "name": "storage", "usage_count": 1],
+            ["id": 3, "name": "research", "usage_count": 2],
+            ["id": 4, "name": "writing", "usage_count": 0],
+            ["id": 5, "name": "unspecified", "usage_count": 99]
+        ]
+        let task = TaskTypeRules.choices(types, allowUnset: true)
+        #expect(TaskTypeRules.search(task, "", selected: 4).map(\.id) == [4, 3, 2, 1])
+        #expect(TaskTypeRules.search(types, "").map(\.id) == [3, 2, 1, 4, 5])
+        #expect(TaskTypeRules.search(types, "research", selected: 4).map(\.id) == [3])
+    }
+
+    @Test func savingKeepsTheInferredTypeTheDraftShowed() throws {
+        let types: [JSON] = [["id": 1, "name": "unspecified"], ["id": 4, "name": "writing"]]
+        func shown(_ preview: JSON) -> InferredTaskType? {
+            InferredTaskType(preview, name: "Write abstract", choices: TaskTypeRules.choices(types, allowUnset: true), allowUnset: true)
+        }
+        let existing = try #require(shown(["task_type_id": 4]))
+        #expect(existing.fields(title: " Write  abstract ", types: types) == ["task_type_id": 4])
+        #expect(existing.fields(title: "Write abstracts", types: types) == [:])
+        #expect(existing.fields(title: "Write abstract", types: []) == [:])
+        #expect(shown(["new_path": "work"])?.fields(title: "Write abstract", types: types) == ["task_type_path": "work"])
+        #expect(shown(["task_type_id": 1]) == nil && shown(["new_path": "unspecified"]) == nil && shown([:]) == nil)
+    }
+
+    @Test func aDraftKeepsAnUnavailableChoiceForReview() {
+        func problem(_ draft: JSON) -> String? {
+            TaskDetail.unavailableChoice(draft, projects: [["id": 7]], types: [["id": 4]], resolve: { $0 == -1 ? 7 : $0 })
+        }
+        #expect(problem([:]) == nil)
+        #expect(problem(["project_id": -1, "task_type_id": 4]) == nil)
+        #expect(problem(["project_id": .null, "task_type_id": .null]) == nil)
+        #expect(problem(["project_id": 9]) == "This Project is no longer available. Choose another before adding the Task.")
+        #expect(problem(["project_id": 7, "task_type_id": 5]) == "This Task Type is no longer available. Choose another before adding the Task.")
     }
 
     @Test func battleFilterFollowsRenamedBranchAcrossDestinations() {
@@ -246,6 +332,8 @@ struct PlannerPagesTests {
         pages.calendarMonth = east.calendarDate("2026-11-01")
         pages.goalsWeek = east.calendarDate("2026-11-02")
         pages.habitsWeek = east.calendarDate("2026-10-26")
+        pages.appActivity.date = east.calendarDate("2026-11-04")
+        pages.appActivity.tab = .timeline
         pages.trends.period = "custom"
         pages.trends.start = east.calendarDate("2026-10-27")
         pages.trends.end = east.calendarDate("2026-11-02")
@@ -257,6 +345,8 @@ struct PlannerPagesTests {
         #expect(pages.calendarMonth == west.calendarDate("2026-11-01"))
         #expect(pages.goalsWeek == west.calendarDate("2026-11-02"))
         #expect(pages.habitsWeek == west.calendarDate("2026-10-26"))
+        #expect(pages.appActivity.date == west.calendarDate("2026-11-04"))
+        #expect(pages.appActivity.tab == .timeline)
         #expect(pages.trends.period == "custom")
         #expect(pages.trends.anchor == nil)
         #expect(pages.trends.start == west.calendarDate("2026-10-27"))

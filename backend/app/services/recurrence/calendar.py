@@ -26,7 +26,7 @@ from app.services.reporting import reporting_settings
 def _last_cycle_date(row) -> dt.date:
     """Bound count-limited schedules without enumerating a potentially huge span."""
     count = row.cycle_limit
-    start = row.start_date
+    start = row.generation_start_date
     try:
         if row.frequency.value == "daily":
             return start + dt.timedelta(days=(count - 1) * row.interval)

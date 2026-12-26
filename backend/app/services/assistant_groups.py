@@ -155,7 +155,7 @@ def decide(run_id, protocol, dismiss=False):
         if not job.request.get("group_supported"):
             raise HTTPException(409, "Please revise this request before saving.")
         try:
-            observations = {b["id"]: b for read in run.snapshots.values() for b in read.get("blocks", [])}
+            observations = assistant_day.observed_blocks(run.snapshots, planned_intervals.zone_name(db))
             seen = {
                 t.id: t.title
                 for t in db.scalars(
@@ -166,7 +166,7 @@ def decide(run_id, protocol, dismiss=False):
                 for target in read.get("rows", []):
                     if target.get("title"):
                         seen[target["id"]] = target["title"]
-            original, description, _ = assistant_day.apply_plan(db, plan, now, observations, seen)
+            original, description, _ = assistant_day.apply_plan(db, plan, now, observations, seen, bound_option=None)
             task_undo, change = assistant_day.apply_tasks(db, task, now, seen, expanded=True)
         except (ValueError, assistant_day.NeedsReview):
             raise HTTPException(409, "The group cannot be safely applied. Nothing was saved.") from None
@@ -210,7 +210,7 @@ def confirm_partial(db, plan, now):
     ]
     seen = {p["task_id"]: db.get(Task, p["task_id"]).title for p in plan.command["placements"]}
     try:
-        inverse, _, _ = assistant_day.apply_plan(db, plan, now, {}, seen)
+        inverse, _, _ = assistant_day.apply_plan(db, plan, now, {}, seen, bound_option=None)
     except (ValueError, assistant_day.NeedsReview):
         raise HTTPException(409, "This plan changed. Nothing was saved.") from None
     count = len(inverse["after"])

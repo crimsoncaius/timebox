@@ -37,10 +37,10 @@ def seed(engine):
         db.flush()
         tasks = {}
         for title, project, kind, extra in [
-            ("Fix calendar export", "Timebox", "Work/Coding", {"ready_to_plan": True, "deadline_date": today}),
+            ("Fix calendar export", "Timebox", "Work/Coding", {"status": TaskStatus.in_progress, "deadline_date": today}),
             ("Quarterly report", "Timebox", "Work/Admin", {"deadline_date": today + dt.timedelta(days=1)}),
             ("Weekly report", "Timebox", "Work/Admin", {}),
-            ("Review pull request", "Timebox", "Work/Coding", {"ready_to_plan": True}),
+            ("Review pull request", "Timebox", "Work/Coding", {"status": TaskStatus.in_progress}),
             ("Send invoice", "Timebox", "Work/Admin", {"deadline_date": today - dt.timedelta(days=2)}),
             ("Renew insurance", "Home", "Work/Admin", {"is_blocked": True, "blocking_reason": "Waiting for the quote"}),
             ("Buy groceries", "Home", None, {}),

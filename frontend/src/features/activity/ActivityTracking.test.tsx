@@ -268,6 +268,26 @@ it('retains calibrated action order through wall-clock reversal, restart, and re
   expect(JSON.parse(localStorage.getItem(localStorage.key(0)!)!).calibration.offset_ms).toBe(18000000)
 })
 
+it('rejects an overnight correction that would replace even a microsecond of the next recording', async () => {
+  const records = [
+    { id: 1, start_at: '2026-09-10T22:00:00.000002Z', end_at: '2026-09-11T01:00:00.000002Z' },
+    { id: 2, start_at: '2026-09-11T01:30:00.000001Z', end_at: '2026-09-11T01:45:00Z' },
+  ]
+  const snapshot = { protocol: 'activity-online-v1', offline_ready: true, cursor: 1,
+    server_at: '2026-09-11T10:00:00Z', reporting_timezone: 'UTC', current: null, records }
+  const fetch = vi.fn(async () => new Response(JSON.stringify(snapshot)))
+  vi.stubGlobal('fetch', fetch)
+  const repository = new ActivityRepository(localStorage, work => work())
+  await repository.refresh()
+  expect(await repository.correct('edit', 1, {
+    start_at: '2026-09-10T22:30:00.000002Z', end_at: '2026-09-11T01:30:00.000002Z',
+  })).toBe(false)
+  expect(repository.state.error).toContain('overlaps')
+  expect(repository.state.pending).toBe(false)
+  expect(repository.state.snapshot?.records).toEqual(records)
+  expect(fetch).toHaveBeenCalledTimes(1)
+})
+
 it('does not turn microsecond-separated canonical and pending actions into a device tie', () => {
   const start = '2026-09-11T12:00:00.000001Z'
   const row = { id: 9, name: 'Reading', start_at: start, end_at: null }

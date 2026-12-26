@@ -60,8 +60,13 @@ public struct TrackingPlan: Sendable {
         let plans = snapshot["plans"].array
         let match = plans.first { plan in
             guard same(plan), let range = TrackingTime.interval(plan) else { return false }
-            return range.start <= start && (range.end > start ||
-                (same(current) && current["planned_block_id"].int == plan.id))
+            guard range.start <= start else { return false }
+            if range.end > start { return true }
+            // An ended plan is extended only if no other plan has begun since.
+            return same(current) && current["planned_block_id"].int == plan.id && !plans.contains { other in
+                guard other.id != plan.id, let span = TrackingTime.interval(other) else { return false }
+                return span.start < start && span.end > range.end
+            }
         }
         matching = match
         affected = plans.filter { $0.id != match?.id && TrackingTime.overlaps($0, start: start, end: end) }

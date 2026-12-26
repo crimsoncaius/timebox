@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+    <key>CFBundleDisplayName</key>
+    <string>App Activity</string>
+    <key>TimeboxActivityGroup</key>
+    <string>$(TIMEBOX_ACTIVITY_GROUP)</string>
+    <key>EXAppExtensionAttributes</key>
+    <dict>
+        <key>EXExtensionPointIdentifier</key>
+        <string>com.apple.deviceactivityui.report-extension</string>
+    </dict>
+</dict>
+</plist>

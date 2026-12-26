@@ -252,6 +252,8 @@ def test_delivery_failure_does_not_break_save_or_log_content(capture, monkeypatc
     def unavailable(*args, **kwargs):
         raise httpx.ConnectError("sensitive details")
 
+    # Migration tests can disable existing loggers through Alembic fileConfig.
+    monkeypatch.setattr(analytics.log, "disabled", False)
     monkeypatch.setattr(analytics.httpx, "post", unavailable)
     client.post("/test", headers={"X-Timebox-Platform": "web"}).raise_for_status()
     assert "PostHog delivery failed" in caplog.text

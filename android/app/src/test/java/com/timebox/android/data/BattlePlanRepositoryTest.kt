@@ -3,6 +3,7 @@ package com.timebox.android.data
 import com.timebox.android.data.remote.BattleTaskDto
 import com.timebox.android.data.remote.ActualBlockDto
 import com.timebox.android.data.remote.ApiFactory
+import com.timebox.android.data.remote.CurrentDescriptionPatchDto
 import com.timebox.android.data.remote.BattleTaskListDto
 import com.timebox.android.data.remote.DueReminderDto
 import com.timebox.android.data.remote.DayDto
@@ -32,6 +33,23 @@ class BattlePlanRepositoryTest {
     private var recurringCreateBody: RecurringTemplateCreateDto? = null
     private var recurringPatchBody: JsonObject? = null
     private val repository = TimeboxRepository(fakeApi(), dayElapsedRealtime = { 0L })
+    private var descriptionBody: CurrentDescriptionPatchDto? = null
+
+    @Test fun currentDescriptionSendsOriginalTextAndRunningIdentityOnlyToGuardedEndpoint() = runBlocking {
+        val actual = actualDto().copy(endAt = null)
+        val snapshot = com.timebox.android.data.remote.ActivitySnapshotDto(
+            cursor = 1, serverAt = actual.startAt, reportingTimezone = "UTC", current = actual, records = listOf(actual),
+        )
+        repository.trackingState = { ActivityUiState(snapshot) }
+        repository.updateCurrentDescription(actual, "Original", "Draft").getOrThrow()
+        assertEquals(listOf("patchCurrentDescription"), calls)
+        assertEquals(CurrentDescriptionPatchDto(actual.id, actual.startAt, "Original", "Draft"), descriptionBody)
+        for (next in listOf(null, actual.copy(id = 45), actual.copy(taskId = 11))) {
+            repository.trackingState = { ActivityUiState(snapshot.copy(current = next)) }
+            assertTrue(repository.updateCurrentDescription(actual, "Original", "Draft").isFailure)
+        }
+        assertEquals(listOf("patchCurrentDescription"), calls)
+    }
 
     @Test fun `recovered parent barrier blocks child edits and lifecycle before HTTP`() = runBlocking {
         val journal = AssistantTaskJournal(object : TaskJournalStorage {
@@ -218,6 +236,16 @@ class BattlePlanRepositoryTest {
         assertEquals("null", recurringPatchBody?.get("preplanning_schedule")?.toString())
     }
 
+    @Test
+    fun `retry transmits the same series creation id`() = runBlocking {
+        val rule = RecurrenceRule(RecurrenceMode.Scheduled, RecurrenceFrequency.Daily, startDate = LocalDate.parse("2026-08-17"))
+        val draft = RecurringTemplateCreate("Daily", creationId = java.util.UUID.randomUUID().toString(), rule = rule)
+        repeat(2) {
+            repository.createRecurringTemplate(draft).getOrThrow()
+            assertEquals(draft.creationId, recurringCreateBody?.creationId)
+        }
+    }
+
     private fun fakeApi(): TimeboxApi {
         val project = projectDto()
         val task = taskDto(project)
@@ -233,6 +261,10 @@ class BattlePlanRepositoryTest {
                 recurringPatchBody = arguments?.get(1) as JsonObject
             }
             when (method.name) {
+                "patchCurrentDescription" -> {
+                    descriptionBody = arguments?.get(1) as CurrentDescriptionPatchDto
+                    task.copy(description = descriptionBody!!.description)
+                }
                 "listProjects" -> listOf(project)
                 "createProject", "patchProject" -> project
                 "listBattleTasks" -> BattleTaskListDto(

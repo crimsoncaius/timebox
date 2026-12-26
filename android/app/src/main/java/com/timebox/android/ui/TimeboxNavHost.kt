@@ -16,11 +16,17 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.flowWithLifecycle
 import androidx.compose.runtime.collectAsState
@@ -66,6 +72,7 @@ import com.timebox.android.ui.chronicle.ChronicleView
 import com.timebox.android.ui.chronicle.ChronicleScreen
 import com.timebox.android.ui.chronicle.ChronicleViewModel
 import com.timebox.android.ui.chronicle.TrendsScreen
+import com.timebox.android.ui.chronicle.AppActivityScreen
 import com.timebox.android.ui.chronicle.HabitsScreen
 import com.timebox.android.ui.chronicle.TimeGoalsViewModel
 import com.timebox.android.ui.chronicle.TimeGoalsScreen
@@ -78,6 +85,10 @@ import com.timebox.android.ui.settings.SettingsViewModel
 import com.timebox.android.ui.theme.ThemePreviewScreen
 import com.timebox.android.ui.types.TypesScreen
 import com.timebox.android.ui.types.TypesViewModel
+import com.timebox.android.ui.workouts.LocalWorkoutStore
+import com.timebox.android.ui.workouts.LocalWorkouts
+import com.timebox.android.ui.workouts.WorkoutScreen
+import com.timebox.android.ui.workouts.WorkoutSettingsPane
 import java.time.LocalDate
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -164,6 +175,16 @@ internal fun TimeboxNavHost(dependencies: TimeboxNavigationDependencies, startDe
     ) {
         dayRoute(dependencies)
         chronicleRoute(dependencies)
+        screen(dependencies, AppRoutes.AppActivity) {
+            val day = dependencies.models.dayViewModel
+            AppActivityScreen(
+                onOpenDay = { date, minute, reviewGap ->
+                    day.openAppActivity(date, minute, reviewGap)
+                    dependencies.navController.navigate(AppRoutes.day(date))
+                },
+                onCustomize = dependencies.options.value.onCustomize,
+            )
+        }
         battlePlanRoute(dependencies)
         taskDetailRoute(dependencies)
         recurringRoute(dependencies)
@@ -176,6 +197,7 @@ internal fun TimeboxNavHost(dependencies: TimeboxNavigationDependencies, startDe
         reviewRoute(dependencies, AppRoutes.TaskChangeHistoryPattern,
             listOf(navArgument(AppRoutes.TaskIdArg) { type = NavType.IntType }))
         settingsRoute(dependencies)
+        workoutsRoutes(dependencies)
         if (!BuildConfig.MULTI_USER) themePreviewRoute(dependencies)
     }
 }
@@ -223,6 +245,7 @@ private fun NavGraphBuilder.dayRoute(dependencies: TimeboxNavigationDependencies
                     onRetry = dayViewModel::retryPage,
                     onTapSlot = dayViewModel::startDraft,
                     onLogGap = dayViewModel::startActualDraft,
+                    onAppActivityOpened = dayViewModel::consumeAppActivityRequest,
                     onSelectBlock = dayViewModel::selectBlock,
                     onCommitMove = dayViewModel::moveBlock,
                     onDismissSheet = dayViewModel::closeSheet,
@@ -287,6 +310,7 @@ private fun NavGraphBuilder.chronicleRoute(dependencies: TimeboxNavigationDepend
                         trendsContent = {
                             TrendsScreen(
                                 chronicleState, chronicleViewModel,
+                                onOpenAppActivity = { navController.navigate(AppRoutes.AppActivity) },
                                 onOpenDay = { navController.navigate(AppRoutes.day(chronicleState.today)) },
                                 onOpenCalendar = { navController.navigate(AppRoutes.Chronicle) },
                             )
@@ -350,7 +374,7 @@ private fun NavGraphBuilder.battlePlanRoute(dependencies: TimeboxNavigationDepen
                         toggleImportance = battlePlanViewModel::toggleImportance,
                         toggleTaskType = battlePlanViewModel::toggleTaskType,
                         clearFilters = battlePlanViewModel::clearFilters,
-                        setHideCompleted = battlePlanViewModel::setHideCompleted,
+                        setDisplay = battlePlanViewModel::setDisplay,
                     ),
                     taskActions = BattlePlanTaskActions(
                         open = { taskId ->
@@ -377,7 +401,7 @@ private fun NavGraphBuilder.battlePlanRoute(dependencies: TimeboxNavigationDepen
                     ),
                     composerActions = BattlePlanComposerActions(
                         show = battlePlanViewModel::setComposerVisible,
-                        create = { _, _, _ -> battlePlanViewModel.createTask() },
+                        create = battlePlanViewModel::createTask,
                         changeDraft = battlePlanViewModel::updateComposerDraft,
                         changeReminderEnabled = battlePlanViewModel::setComposerReminderEnabled,
                         createTaskType = battlePlanViewModel::createComposerTaskType,
@@ -589,9 +613,8 @@ private fun NavGraphBuilder.typesRoute(dependencies: TimeboxNavigationDependenci
                     onAdd = typesViewModel::addType,
                     onToggleBranch = typesViewModel::toggleBranch,
                     onDelete = typesViewModel::deleteType,
-                    onConfirmCascade = typesViewModel::confirmCascadeDelete,
+                    onConfirmDelete = typesViewModel::confirmDelete,
                     onMigrateTarget = typesViewModel::setMigrateBlocksTo,
-                    onConfirmMigrate = typesViewModel::confirmMigrateDelete,
                     onDismissCascade = typesViewModel::dismissCascadePrompt,
                     onRetry = typesViewModel::load,
                     onRename = typesViewModel::beginRename,
@@ -660,9 +683,42 @@ private fun NavGraphBuilder.settingsRoute(dependencies: TimeboxNavigationDepende
                     onOpenThemePreview = { navController.navigate(AppRoutes.ThemePreview) },
                     onSignOut = currentOptions.onSignOut,
                     onCustomize = currentOptions.onCustomize,
+                    onOpenWorkoutPlugins = LocalWorkoutStore.current?.let {
+                        { navController.navigate(AppRoutes.WorkoutPlugins) }
+                    },
                 )
             }
         }
+    }
+}
+
+private fun NavGraphBuilder.workoutsRoutes(dependencies: TimeboxNavigationDependencies) {
+    val nav = dependencies.navController
+    screen(dependencies, AppRoutes.Workouts,
+        arguments = listOf(navArgument(AppRoutes.WorkoutIdArg) { type = NavType.StringType; nullable = true; defaultValue = null })) { entry ->
+        val store = LocalWorkoutStore.current ?: return@screen
+        WorkoutScreen(store, LocalWorkouts.current, entry.arguments?.getString(AppRoutes.WorkoutIdArg),
+            onOpenDay = { day, block -> nav.navigate(AppRoutes.day(day, block)) },
+            onOpenTypes = { nav.navigate(AppRoutes.Types) },
+            onOpenSettings = { nav.navigate(AppRoutes.WorkoutPlugins) },
+            onBackToSource = { if (!nav.popBackStack()) nav.navigate(AppRoutes.day(dependencies.models.dayViewModel.state.value.date)) })
+    }
+    screen(dependencies, AppRoutes.WorkoutPlugins) {
+        val store = LocalWorkoutStore.current ?: return@screen
+        val state = LocalWorkouts.current
+        var open by rememberSaveable { mutableStateOf(false) }
+        Column(Modifier.padding(horizontal = 12.dp)) {
+            ListItem(
+                headlineContent = { Text("Workouts") },
+                supportingContent = { Text(if (state.snapshot?.enabled == true) "Enabled" else "Optional plugin") },
+                trailingContent = {
+                    TextButton(onClick = { open = true }) {
+                        Text(if (state.snapshot?.enabled == true) "Manage" else "Set up")
+                    }
+                },
+            )
+        }
+        if (open) WorkoutSettingsPane(store, state, { open = false }, { nav.navigate(AppRoutes.Types) })
     }
 }
 
@@ -687,7 +743,8 @@ private fun NavGraphBuilder.screen(
     composable(route, arguments = arguments, deepLinks = deepLinks) { entry ->
         Column(Modifier.fillMaxSize().background(TimeboxTheme.colors.bg)) {
             if (route !in listOf(AppRoutes.DayPattern, AppRoutes.Assistant, AppRoutes.RecurringNew,
-                    AppRoutes.RecurringEditPattern, AppRoutes.RecurringDetailPattern)) {
+                    AppRoutes.RecurringEditPattern, AppRoutes.RecurringDetailPattern, AppRoutes.Workouts,
+                    AppRoutes.AppActivity)) {
                 val chronicle by dependencies.models.chronicleViewModel.state.collectAsState()
                 TimeboxTopBar(routeTitle(route, "", formatMonthTitle(chronicle.monthStart)))
                 if (route in listOf(AppRoutes.BattlePlan, AppRoutes.Recurring, AppRoutes.TimeGoals)) {

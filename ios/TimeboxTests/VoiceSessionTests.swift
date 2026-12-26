@@ -20,6 +20,9 @@ private final class QuickFixture: AuthenticatedAccountFixture, @unchecked Sendab
         var dismissals = [String]()
         var habitUndos = [String]()
         var typeChanges = [JSON]()
+        var savedType: Int?
+        var losesTypeReply = false
+        var offlineAfterType = false
 
         func snapshot() -> JSON {
             var value: JSON = [
@@ -29,8 +32,8 @@ private final class QuickFixture: AuthenticatedAccountFixture, @unchecked Sendab
                 "task_types": [["id": 7, "name": "Reading"]]
             ]
             if let command = operations.first, let id = command["operation_id"].string {
-                value["cursor"] = 1
-                value["records"] = [["id": 42, "task_type_id": 7, "start_at": command["effective"]["at"]]]
+                value["cursor"] = savedType == nil ? 1 : 2
+                value["records"] = [["id": 42, "task_type_id": .int(savedType ?? 7), "start_at": command["effective"]["at"]]]
                 value["provenance"]["42"] = .string(id)
                 value["operation_outcomes"][id] = ["outcome": "applied", "device_id": command["device_id"]]
                 value["acknowledgement"] = ["outcome": "applied", "operation_id": .string(id)]
@@ -123,7 +126,13 @@ private final class QuickFixture: AuthenticatedAccountFixture, @unchecked Sendab
             }
             respond(response)
         case let path where path.hasPrefix("/assistant/quick-tracking/") && path.hasSuffix("/type"):
-            Self.state.withLock { $0.typeChanges.append(body) }
+            let lost = Self.state.withLock { state -> Bool in
+                state.typeChanges.append(body)
+                state.savedType = body["task_type_id"].int
+                state.offline = state.offlineAfterType
+                return state.losesTypeReply
+            }
+            if lost { return respond(["detail": "Lost reply"], 504) }
             respond(["record": ["task_type_id": body["task_type_id"], "end_at": .null]])
         case let path where path.hasPrefix("/assistant/quick-tracking/") && path.hasSuffix("/undo"):
             Self.state.withLock { $0.habitUndos.append(path) }
@@ -457,12 +466,38 @@ struct VoiceSessionTests {
             let offer = try #require(voice.typeOffer)
             #expect(voice.status == "Tracking · Reading")
             #expect(offer.label == "Change type")
-            let id = UUID()
-            try await voice.changeType(["id": 8, "name": "unspecified"], offer: offer, operationID: id)
+            try await voice.changeType(["id": 8, "name": "unspecified"], offer: offer)
             #expect(voice.status == "Tracking · No Task Type")
             #expect(voice.typeOffer == nil && !voice.canUndo)
             #expect(QuickFixture.state.withLock { $0.operations.count } == 1)
-            #expect(QuickFixture.state.withLock { $0.typeChanges.first?["operation_id"].string } == id.uuidString.lowercased())
+            #expect(QuickFixture.state.withLock { $0.typeChanges.first?["operation_id"].string } != nil)
+        }
+    }
+
+    @Test(arguments: [false, true]) func lostTypeReplyIsCheckedBeforeUndo(offline: Bool) async throws {
+        try await withSession { voice in
+            voice.submit("Start reading now")
+            try await finish(voice)
+            if voice.preview != nil { voice.confirm(); try await finish(voice) }
+            let offer = try #require(voice.typeOffer)
+            let choice: JSON = ["id": 8, "name": "Meals"]
+            QuickFixture.state.withLock { $0.losesTypeReply = true; $0.offlineAfterType = offline }
+            if offline {
+                await #expect(throws: TrackingError.self) { try await voice.changeType(choice, offer: offer) }
+                await voice.undo()
+                #expect(voice.status == "Reconnect to check whether the type change saved, then try Undo again.")
+                #expect(voice.canUndo && !voice.tracking.hasPendingChanges)
+                QuickFixture.state.withLock { $0.offline = false }
+                await voice.undo()
+                #expect(voice.status?.contains("Undo is no longer available") == true)
+            } else {
+                try await voice.changeType(choice, offer: offer)
+                #expect(voice.status == "Tracking · Meals")
+            }
+            #expect(voice.typeOffer == nil && !voice.canUndo)
+            #expect(voice.tracking.current?["task_type_id"] == 8)
+            #expect(QuickFixture.state.withLock { $0.operations.count } == 1)
+            #expect(QuickFixture.state.withLock { $0.typeChanges.count } == 1)
         }
     }
 

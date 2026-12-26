@@ -18,6 +18,7 @@ import com.timebox.android.ui.plannerActivityRepository
 import com.timebox.android.ui.rememberRepository
 import com.timebox.android.data.ActivityRepository
 import com.timebox.android.data.remote.ActivityKind
+import com.timebox.android.data.remote.ActualBlockDto
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -48,9 +49,12 @@ fun ActivityActualEditor(state: DayUiState, onDismiss: () -> Unit,
                          onOpenPlanned: (Int) -> Unit = {}) {
     val snapshot by repository.state.collectAsState()
     val actual = snapshot.snapshot?.records?.find { it.id == state.selected?.id }
-    val openedRunning = remember(state.selected) { actual != null && actual.endAt == null }
+    val openedRunning = remember(state.selected?.id) { actual != null && actual.endAt == null }
     if (openedRunning) {
-        if (actual != null) RunningActualSheet(actual, repository, onDismiss, onOpenLinkedTask)
+        var notes by remember(repository, state.selected?.id) { mutableStateOf<ActualBlockDto?>(null) }
+        val original = notes
+        if (original != null) CurrentActivityNotesSheet(original, repository) { notes = null }
+        else if (actual != null) RunningActualSheet(actual, repository, onDismiss, onOpenLinkedTask) { notes = actual }
         else LaunchedEffect(Unit) { onDismiss() }
         return
     }
@@ -123,6 +127,7 @@ fun ActivityActualEditor(state: DayUiState, onDismiss: () -> Unit,
             onChooseType = { if (!saving) { pendingPath = null; type = it.id; typeQuery = it.name } },
             pendingPath = pendingPath, onCreateType = { pendingPath = it; type = null; typeQuery = it }, onName = { name = it.take(500) }, onNote = { note = it },
             onSave = save, onDismiss = onDismiss,
+            fromAppActivity = state.draft?.fromAppActivity == true,
         )
         return
     }
@@ -157,6 +162,7 @@ fun ActivityActualEditor(state: DayUiState, onDismiss: () -> Unit,
             else -> SheetPrimary.Action("Save changes", save)
         },
     ) {
+        com.timebox.android.ui.workouts.WorkoutLink(actual.id, onDismiss)
         ExactInterval(startAt, endAt).label(zone).explanation?.let { HelperText(it) }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Box(Modifier.weight(1f)) { ActivityTimeField("Start", start, zone, compact = true, actual = true, enabled = !saving, onChange = { start = it }) }

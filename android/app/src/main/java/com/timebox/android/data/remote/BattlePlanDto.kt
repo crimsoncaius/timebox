@@ -19,6 +19,8 @@ data class ProjectCreateDto(
 @Serializable
 data class BattleTaskDto(
     val id: Int,
+    /** A path queued with a new Task, before the server assigns its ID. */
+    @SerialName("task_type_path") val taskTypePath: String? = null,
     @SerialName("parent_id") val parentId: Int? = null,
     @SerialName("parent_title") val parentTitle: String? = null,
     @SerialName("project_id") val projectId: Int? = null,
@@ -62,6 +64,7 @@ data class BattleTaskDto(
     val subtasks: List<SubtaskDto> = emptyList(),
     @SerialName("session_tasks") val sessionTasks: List<BattleTaskDto> = emptyList(),
     @SerialName("outstanding_occurrence_count") val outstandingOccurrenceCount: Int = 1,
+    @SerialName("completion_generation") val completionGeneration: Int? = null,
 )
 
 @Serializable
@@ -286,6 +289,7 @@ data class RecurringTemplateCreateDto(
     @SerialName("track_as_habit") val trackAsHabit: Boolean = false,
     @SerialName("preplanning_mode") val preplanningMode: String? = null,
     @SerialName("preplanning_schedule") val preplanningSchedule: RecurringPreplanningScheduleWriteDto? = null,
+    @SerialName("creation_id") val creationId: String? = null,
 )
 
 @Serializable

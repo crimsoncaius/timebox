@@ -35,6 +35,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import retrofit2.HttpException
 
+private const val PendingWorkoutSignOut = "Pending workout changes stay on this device. Sign back in to this account to sync or review them."
+
 /** [label] names the result; [tone] is Destructive only when data is lost for good. */
 private class Confirmation(
     val title: String,
@@ -57,10 +59,12 @@ internal fun AccountSettings(
     var account by remember { mutableStateOf<AccountInfo?>(null) }
     var grants by remember { mutableStateOf<List<AssistantGrant>?>(null) }
     var confirmation by remember { mutableStateOf<Confirmation?>(null) }
+    var confirmWorkoutSignOut by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     var pickingFile by rememberSaveable { mutableStateOf(false) }
     var destination by remember { mutableStateOf<Uri?>(null) }
+    var openingAssistants by remember { mutableStateOf(false) }
 
     fun runAction(action: suspend () -> Unit) {
         if (busy || !planner.lease.active) return
@@ -81,11 +85,70 @@ internal fun AccountSettings(
         }
     }
 
+    fun signOutDevice() {
+        if (planner.localCommands.pending) {
+            confirmation = Confirmation(
+                "Discard unsent commands and sign out?",
+                "Stay signed in until sent, or discard local commands, recordings and unsynced Task changes.",
+                label = "Discard and sign out",
+                tone = DialogTone.Destructive,
+            ) {
+                check(planner.localCommands.discard())
+                onSignOut()
+            }
+            return
+        }
+        val sync = planner.battlePlanSync
+        if (sync == null) {
+            onSignOut()
+        } else scope.launch {
+            if (sync.eraseForSignOut(discard = false).isSuccess) {
+                onSignOut()
+            } else {
+                confirmation = Confirmation(
+                    "Discard local Task changes and sign out?",
+                    "Stay signed in to let changes sync, or discard the task changes saved on this device.",
+                    label = "Discard and sign out",
+                    tone = DialogTone.Destructive,
+                ) { onSignOut() }
+            }
+        }
+    }
+
+    suspend fun refreshGrants(): List<AssistantGrant> = try {
+        api.grants().also { grants = it }
+    } catch (error: Exception) {
+        // Never leave an outdated list on screen after a failed refresh.
+        grants = null
+        throw error
+    }
+
+    suspend fun changeAccess(disconnecting: List<AssistantGrant>? = null, change: suspend () -> Unit) {
+        val removed = removedNow(change)
+        val current = refreshGrants()
+        message = if (!removed) AccessAlreadyRemoved else disconnecting?.let { stillConnected(it, current) }
+    }
+
     fun reload() = runAction {
         account = api.account()
-        grants = api.grants()
+        refreshGrants()
     }
     LaunchedEffect(planner) { reload() }
+    LaunchedEffect(page) {
+        if (page == SettingsPage.Assistants) {
+            grants = null
+            openingAssistants = true
+        }
+    }
+    // Wait for any earlier request so its older list cannot replace this one.
+    LaunchedEffect(openingAssistants, busy) {
+        if (!openingAssistants || busy) return@LaunchedEffect
+        openingAssistants = false
+        runAction {
+            if (account == null) account = api.account()
+            refreshGrants()
+        }
+    }
 
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         if (!pickingFile) return@rememberLauncherForActivityResult
@@ -117,29 +180,18 @@ internal fun AccountSettings(
         }
     }
 
-    if (page == null) directory(account?.email, grants?.distinctBy { it.assistantId ?: it.id }?.size)
+    if (page == null) directory(account?.email, grants?.distinctBy { it.groupId }?.size)
     if (page == SettingsPage.Account) SettingsGroup(title = "Account", scope = "Google") {
         val identity = account
         SettingRow(identity?.email ?: "Timebox account", identity?.let {
             (if (it.admin) "Administrator" else "Member") + " · ${it.status} · This device"
         }) {
             TextButton(onClick = {
-                val sync = planner.battlePlanSync
-                if (planner.localCommands.pending) {
-                    confirmation = Confirmation("Discard unsent commands and sign out?",
-                        "Stay signed in until sent, or discard local commands, recordings and unsynced Task changes.",
-                        label = "Discard and sign out", tone = DialogTone.Destructive) {
-                        check(planner.localCommands.discard())
-                        onSignOut()
+                scope.launch {
+                    val pending = planner.workouts.hasPendingChanges()
+                    if (planner.lease.active) {
+                        if (pending) confirmWorkoutSignOut = true else signOutDevice()
                     }
-                } else if (sync == null) onSignOut() else scope.launch {
-                    if (sync.eraseForSignOut(discard = false).isSuccess) onSignOut()
-                    else confirmation = Confirmation(
-                        "Discard local Task changes and sign out?",
-                        "Stay signed in to let changes sync, or discard the task changes saved on this device.",
-                        label = "Discard and sign out",
-                        tone = DialogTone.Destructive,
-                    ) { onSignOut() }
                 }
             }) { Text("Sign out") }
         }
@@ -150,10 +202,14 @@ internal fun AccountSettings(
                         message = "Sync or review your task changes before signing out everywhere."
                         return@TextButton
                     }
-                    confirmation = Confirmation("Sign out everywhere?", "This ends all Timebox app and browser sessions for ${identity.email}. It does not revoke assistant access. Unsent commands and recordings on this device will be discarded.", label = "Sign out everywhere") {
-                        api.signOutAll()
-                        planner.localCommands.discard()
-                        if (planner.lease.active) onSignOut()
+                    runAction {
+                        val explanation = "This ends all Timebox app and browser sessions for ${identity.email}. Connected assistants keep their access. Unsent commands and recordings on this device will be discarded."
+                        val detail = if (planner.workouts.hasPendingChanges()) "$explanation\n\n$PendingWorkoutSignOut" else explanation
+                        confirmation = Confirmation("Sign out everywhere?", detail, label = "Sign out everywhere") {
+                            api.signOutAll()
+                            planner.localCommands.discard()
+                            if (planner.lease.active) onSignOut()
+                        }
                     }
                 }) { Text("Sign out all") }
             }
@@ -183,7 +239,7 @@ internal fun AccountSettings(
     if (page == SettingsPage.Assistants) grants?.let { connected ->
         SettingsGroup(title = "Connected assistants", scope = "All devices",
             description = if (connected.isEmpty()) "No assistants have access." else null) {
-            connected.groupBy { it.assistantId ?: it.id }.forEach { (id, connections) ->
+            connected.groupBy { it.groupId }.forEach { (id, connections) ->
                 val first = connections.first()
                 val name = first.client
                 val allowed = connections.any { "write" in it.permissions }
@@ -196,10 +252,7 @@ internal fun AccountSettings(
                 }) {
                     if (adjustable) TimeboxSwitch(checked = allowed, label = "Allow changes by $name",
                         onCheckedChange = { enabled ->
-                            runAction {
-                                api.setAssistantAccess(id, mapOf("allow_changes" to enabled))
-                                grants = api.grants()
-                            }
+                            runAction { changeAccess { api.setAssistantAccess(id, mapOf("allow_changes" to enabled)) } }
                         })
                 }
                 Row {
@@ -209,22 +262,15 @@ internal fun AccountSettings(
                     }
                     TextButton(enabled = !busy, onClick = {
                         confirmation = Confirmation("Disconnect $name?", "This removes all listed connections for $name.", label = "Disconnect") {
-                            if (first.assistantId == null) api.revokeGrant(first.id) else api.disconnectAssistant(id)
-                            grants = api.grants()
+                            changeAccess(disconnecting = connections) { api.disconnect(connections) }
                         }
                     }) { Text("Disconnect") }
                 }
                 if (expanded) connections.forEach { grant ->
-                    val access = when {
-                        grant.writePaused -> "Changes paused"
-                        "write" in grant.permissions -> "Read and write"
-                        else -> "Read only"
-                    }
-                    SettingRow(access, "Connected ${grant.createdAt.take(16).replace('T', ' ')} UTC") {
+                    SettingRow(grant.access, "Connected ${grant.connectionLabel(connections)}") {
                         TextButton(enabled = !busy, onClick = {
-                            confirmation = Confirmation("Revoke access?", "Remove only this connection for $name.", label = "Revoke access") {
-                                api.revokeGrant(grant.id)
-                                grants = api.grants()
+                            confirmation = Confirmation("Revoke access?", revokeExplanation(grant, connections), label = "Revoke access") {
+                                changeAccess { api.revokeGrant(grant.id) }
                             }
                         }) { Text("Revoke") }
                     }
@@ -234,7 +280,23 @@ internal fun AccountSettings(
     }
     if (page == SettingsPage.Account || page == SettingsPage.Assistants) {
         message?.let { Text(it, Modifier.padding(12.dp), style = TimeboxTheme.type.bodySmall, color = TimeboxTheme.colors.on) }
-        if (grants == null && !busy) TextButton(onClick = ::reload) { Text("Retry") }
+        if (grants == null) {
+            if (!busy && !openingAssistants) TextButton(onClick = ::reload) { Text("Retry") }
+            else if (page == SettingsPage.Assistants) Text("Loading assistants…", Modifier.padding(12.dp),
+                style = TimeboxTheme.type.bodySmall, color = TimeboxTheme.colors.on)
+        }
+    }
+    if (confirmWorkoutSignOut) {
+        TimeboxDialog(
+            title = "Sign out?",
+            body = PendingWorkoutSignOut,
+            onDismiss = { confirmWorkoutSignOut = false },
+            kicker = "Account",
+            primary = SheetPrimary.Action("Sign out") {
+                confirmWorkoutSignOut = false
+                signOutDevice()
+            },
+        )
     }
     confirmation?.let { pending ->
         TimeboxDialog(

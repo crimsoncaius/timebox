@@ -141,7 +141,11 @@ private final class AccountFixture: URLProtocol, @unchecked Sendable {
             {"id":"\(bobID)","client":"Reader","permissions":["read"],"created_at":"2026-12-13"},
             {"id":"\(newID)","client":"Example","permissions":["read"],"assistant_id":"example","created_at":"2026-12-14"}]
             """)
-        case "/account/assistants/example" where ["PATCH", "DELETE"].contains(request.httpMethod): send(204)
+        case "/account/assistants/example" where request.httpMethod == "PATCH": send(204)
+        case "/account/assistants/example" where request.httpMethod == "DELETE":
+            // Only the two connections the fixture listed for this assistant.
+            let listed = [aliceID, newID].map { "grant=\($0.uuidString.lowercased())" }.joined(separator: "&")
+            send(url.query == listed ? 204 : 400)
         case "/account/grants/\(bobID.uuidString.lowercased())" where request.httpMethod == "DELETE": send(204)
         case "/account/delete", "/account/sign-out-all":
             if bearer == "Bearer new" { return send(401) }
@@ -555,6 +559,30 @@ struct AccountSessionTests {
         }
         let file = try await account.export()
         #expect(file == Data(#"{"version":1,"records":{"tasks":[]}}"#.utf8))
+    }
+
+    @Test func connectionsApprovedInTheSameMinuteStayDistinguishable() throws {
+        func grant(_ id: UUID, _ second: Int, assistant: String? = "example") -> AssistantGrant {
+            AssistantGrant(id: id, client: "Example", permissions: ["read", "write"],
+                           created_at: "2026-12-26T01:03:\(second).123456Z", assistant_id: assistant, write_paused: false)
+        }
+        let first = grant(aliceID, 36), second = grant(bobID, 50)
+        #expect(first.connected == "2026-12-26 01:03:36 UTC")
+        #expect(second.connected == "2026-12-26 01:03:50 UTC")
+        #expect(second.revokeExplanation(in: [first, second])
+            == "Remove only this connection for Example. Read and write, connected 2026-12-26 01:03:50 UTC.")
+
+        let sameSecond = [first, grant(bobID, 36)]
+        #expect(first.connectionLabel(in: sameSecond) != sameSecond[1].connectionLabel(in: sameSecond))
+        #expect(first.revokeExplanation(in: sameSecond).contains(first.connectionLabel(in: sameSecond)))
+
+        let listed = try #require(AssistantGroup.grouped([first]).first)
+        let change = AccountChange.disconnect(listed)
+        #expect(change.stillConnected(in: []) == nil)
+        #expect(change.stillConnected(in: AssistantGroup.grouped([grant(newID, 51, assistant: "other")])) == nil)
+        #expect(change.stillConnected(in: AssistantGroup.grouped([second]))
+            == "Removed the listed connections. Example has a newer connection that still has access.")
+        #expect(AccountChange.revoke(first).stillConnected(in: [listed]) == nil)
     }
 
     @Test func hostedConfigurationRejectsCleartextSecretsAndCallbackPaths() {

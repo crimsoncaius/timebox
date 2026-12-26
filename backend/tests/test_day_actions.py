@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from app.core.config import get_settings
 from app.models.battle_plan import Task
 from app.models.time_block import TimeBlock
-from app.services import assistant_agent, assistant_ambient, assistant_plan_changes, planned_intervals
+from app.services import assistant_agent, assistant_ambient, assistant_plan_changes, assistant_reviews, planned_intervals
 from scripts.assistant_baseline import NOW, TODAY
 from scripts.day_ambient import CAPS, snapshot
 from scripts.day_scenarios import setup
@@ -287,6 +287,32 @@ def test_backfill_receipt_points_at_the_stored_actual(day):
     assert (target["start_minute"], target["end_minute"]) == (600, 660)
 
 
+@pytest.mark.parametrize("action", [
+    dict(action="track"), dict(action="backfill", hour=10, end_hour=11, date="today"),
+])
+def test_check_in_during_a_reply_keeps_the_day_action(day, monkeypatch, action):
+    client, _, _, send = day
+    read_cursor = assistant_reviews.activity_cursor
+
+    def then_check_in():
+        observed = read_cursor()
+        state = client.get("/activity").json()
+        saved = client.post("/activity/commands", json=dict(
+            operation_id=str(uuid4()), device_id="web", sequence=1, kind="check_in", action_at=state["server_at"],
+            calibration=dict(server_at=state["server_at"], offset_ms=0), base_cursor=state["cursor"],
+            effective=dict(mode="server_now"), target_id=None,
+            check_in=dict(action="observe", generation="old", rearm=0),
+        )).raise_for_status().json()
+        assert saved["cursor"] == observed + 1
+        return observed
+
+    monkeypatch.setattr(assistant_reviews, "activity_cursor", then_check_in)
+    events = send(READ, dict(tool="record_activity", args=dict(task_type_paths=["Reading"], **action)))
+    assert events["tracking_result"]["status"] == "recorded"
+    record, = client.get("/activity").json()["records"]
+    assert record["task_type"]["name"] == "Reading"
+
+
 def test_day_live_history_has_one_result_without_a_review(day):
     client, _, path, send = day
     events = send(READ, dict(tool="record_activity", args=dict(action="track", task_type_paths=["Reading"])))
@@ -310,6 +336,29 @@ def test_task_set_has_one_receipt_and_one_undo(day):
     assert {task[0] for task in snapshot(engine)["tasks"].values()} == {"Read", "Write"}
     assert client.post(f"/assistant/runs/{run_id}/undo").raise_for_status().json()["status"] == "undone"
     assert not snapshot(engine)["tasks"]
+
+
+@pytest.mark.parametrize("schedule", [False, True])
+def test_day_reopen_undo_checks_for_a_new_linked_plan(day, schedule):
+    client, _, _, send = day
+    task_id = client.post("/tasks", json={"title": "Draft"}).raise_for_status().json()["id"]
+    path = f"/tasks/{task_id}"
+    done = client.post(path + "/complete").raise_for_status().json()["task"]
+    run_id = str(uuid4())
+    read = dict(tool="read_tasks", args=dict(mode="get", task_ids=[task_id]))
+    reopen = dict(op="reopen_task", target=dict(id=task_id))
+    events = send(read, dict(tool="change_tasks", args=dict(operations=[reopen])), run_id=run_id)
+    assert events["tracking_result"]["undo_available"]
+    if not schedule:
+        client.post(f"/assistant/runs/{run_id}/undo").raise_for_status()
+        assert client.get(path).json()["completed_at"] == done["completed_at"]
+        return
+    tomorrow = f"/days/{TODAY + timedelta(days=1)}"
+    block = dict(task_id=task_id, start_minute=540, end_minute=585)
+    saved = client.post(tomorrow + "/blocks", json=block).raise_for_status().json()["planned_blocks"]
+    assert client.post(f"/assistant/runs/{run_id}/undo").status_code == 409
+    assert client.get(path).json()["status"] == "open"
+    assert client.get(tomorrow).json()["planned_blocks"] == saved
 
 
 @pytest.mark.parametrize("destination", ["battle_plan", "internal"])

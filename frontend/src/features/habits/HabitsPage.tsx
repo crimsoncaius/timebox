@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
+import { scheduledChecklistItems } from '../battle-plan/battlePlanState'
 import { TemplateForm } from '../battle-plan/RecurringPage'
 import { Layout } from '../../components/Layout'
 import { useModalFocus } from '../../components/useModalFocus'
@@ -473,7 +474,7 @@ function AddHabitDialog({ onClose, onSaved }: { onClose: () => void; onSaved: ()
     try {
       await api.patchRecurringTemplate(template.id, itemId === undefined
         ? { track_as_habit: true }
-        : { habit_checklist_item_ids: [...template.checklist_items.filter((item) => item.track_as_habit).map((item) => item.id), itemId] })
+        : { track_checklist_item_id: itemId })
       onSaved()
     } catch (cause) {
       setError(errorMessage(cause, 'Could not add this habit. Try again.'))
@@ -483,7 +484,7 @@ function AddHabitDialog({ onClose, onSaved }: { onClose: () => void; onSaved: ()
     }
   }
 
-  const candidates = templates?.filter((template) => !template.track_as_habit || template.checklist_items.some((item) => !item.track_as_habit))
+  const candidates = templates?.filter((template) => !template.track_as_habit || scheduledChecklistItems(template).some((item) => !item.track_as_habit))
 
   return (
     <HabitDialog title="Add habit" onClose={() => { if (!savingRef.current) onClose() }}>
@@ -501,7 +502,7 @@ function AddHabitDialog({ onClose, onSaved }: { onClose: () => void; onSaved: ()
                 {template.track_as_habit
                   ? <p className="px-3 py-2 text-sm font-medium">{template.title}</p>
                   : <button type="button" disabled={saving} className={`${neutralControl} w-full justify-between gap-3 text-left`} aria-label={`Track ${template.title} as a habit`} onClick={() => void add(template)}>{template.title}<Icon name="add" /></button>}
-                {template.checklist_items.filter((item) => !item.track_as_habit).map((item) => (
+                {scheduledChecklistItems(template).filter((item) => !item.track_as_habit).map((item) => (
                   <button type="button" key={item.id} disabled={saving} className={`${control} w-full justify-between gap-3 pl-6 text-left hover:bg-surface-container-low dark:hover:bg-dark-surface-container`}
                     aria-label={`Track ${item.title} from ${template.title} as a habit`} onClick={() => void add(template, item.id)}>
                     {item.title}<Icon name="add" />

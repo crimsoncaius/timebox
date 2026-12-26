@@ -53,6 +53,42 @@ final class AccountUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["No other projects available"].waitForNonExistence(timeout: 5))
     }
 
+    @MainActor func testTrashConfirmationLeavesNewTaskInHeader() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["TIMEBOX_ACCOUNT_FIXTURE"] == "1")
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["TIMEBOX_DEV_PORT"] = fixturePort
+        app.launchEnvironment["TIMEBOX_TEST_RUN"] = UUID().uuidString
+        app.launchArguments = ["-account-ui-tests", "-appearance", "Light"]
+        app.launch()
+
+        func tap(_ label: String) {
+            let button = app.buttons[label].firstMatch
+            XCTAssertTrue(button.waitForExistence(timeout: 8), label)
+            button.tap()
+        }
+        tap("signin.bob")
+        tap("shortcut.battlePlan")
+        let task = app.buttons["Update reading list"].firstMatch
+        XCTAssertTrue(task.waitForExistence(timeout: 8))
+        let add = app.buttons["battle.add"].firstMatch
+        XCTAssertTrue(add.waitForExistence(timeout: 5))
+        XCTAssertLessThanOrEqual(add.frame.maxY, task.frame.minY)
+        tap("Task actions")
+        tap("Move to Trash")
+        let message = app.staticTexts.containing(NSPredicate(
+            format: "label CONTAINS %@ AND label CONTAINS %@", "Update reading list", "30 days"
+        )).firstMatch
+        XCTAssertTrue(message.waitForExistence(timeout: 5))
+        XCTAssertGreaterThan(message.frame.minY, add.frame.maxY)
+        // Dismiss the native confirmation by tapping its backdrop.
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.15)).tap()
+        XCTAssertTrue(message.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(task.exists)
+        tap("battle.add")
+        XCTAssertTrue(app.textFields["task.title"].waitForExistence(timeout: 5))
+    }
+
     @MainActor func testConversationDockOffersTypingAndDoesNotSend() throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["TIMEBOX_ACCOUNT_FIXTURE"] == "1")
         continueAfterFailure = false
@@ -78,6 +114,54 @@ final class AccountUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Send"].isEnabled)
         XCTAssertEqual(app.buttons.matching(identifier: "Dictate message").count, 1)
         XCTAssertEqual(draft.value as? String, "An unsent draft")
+    }
+
+    /// Run with a fresh Assistant fixture, separate from the account and connector suites.
+    @MainActor func testReopeningConnectedAssistantsReloadsGrants() async throws {
+        guard let port = ProcessInfo.processInfo.environment["TIMEBOX_ASSISTANT_UI_PORT"].flatMap(UInt16.init) else {
+            throw XCTSkip("Needs a separate synthetic Assistant fixture")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["TIMEBOX_DEV_PORT"] = String(port)
+        app.launchEnvironment["TIMEBOX_TEST_RUN"] = UUID().uuidString
+        app.launchArguments = ["-account-ui-tests"]
+        app.launch()
+        func tap(_ id: String) {
+            let button = app.buttons[id].firstMatch
+            XCTAssertTrue(button.waitForExistence(timeout: 8), id)
+            for _ in 0..<3 where !button.isHittable { app.swipeUp() }
+            button.tap()
+        }
+        tap("signin.bob")
+        tap("shortcut.more")
+        tap("more.settings")
+        tap("Connected assistants")
+        let empty = app.staticTexts["No assistants have access."].firstMatch
+        XCTAssertTrue(empty.waitForExistence(timeout: 6))
+        app.navigationBars.buttons.firstMatch.tap()
+
+        // Connect from a second session while the phone stays in Settings.
+        let origin = "http://127.0.0.1:\(port)"
+        var login = URLRequest(url: try XCTUnwrap(URL(string: origin + "/auth/v1/token?grant_type=dev")))
+        login.httpMethod = "POST"
+        login.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        login.httpBody = Data(#"{"profile":"bob"}"#.utf8)
+        let (data, _) = try await URLSession.shared.data(for: login)
+        let session = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        let token = try XCTUnwrap(session?["access_token"] as? String)
+        var connect = URLRequest(url: try XCTUnwrap(URL(string: origin + "/ios-assistant-fixture/connector/connect")))
+        connect.httpMethod = "POST"
+        connect.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+        let (_, response) = try await URLSession.shared.data(for: connect)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+
+        tap("Connected assistants")
+        let group = app.buttons.containing(NSPredicate(format: "label CONTAINS %@", "Example")).firstMatch
+        XCTAssertTrue(group.waitForExistence(timeout: 8))
+        XCTAssertFalse(empty.exists)
+        group.tap()
+        XCTAssertTrue(app.buttons["Disconnect"].waitForExistence(timeout: 5))
     }
 
     @MainActor func testSettingsConfirmationOverridePreservesChoices() throws {
@@ -189,6 +273,15 @@ final class AccountUITests: XCTestCase {
         tap("tracking.focusOptions")
         XCTAssertTrue(app.switches["Keep display awake in Focus"].waitForExistence(timeout: 5))
         tap("Done")
+        // Stopping requires leaving Focus first, so its menu must not offer it.
+        tap("tracking.focusOptions")
+        tap("Activity actions")
+        XCTAssertTrue(app.buttons["Edit activity"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Plan Now"].exists)
+        XCTAssertFalse(app.buttons["Stop tracking"].exists)
+        tap("Edit activity")
+        XCTAssertTrue(app.buttons["tracking.startTime"].waitForExistence(timeout: 5))
+        tap("Cancel")
         tap("tracking.focusNotes")
         let note = app.descendants(matching: .any).matching(identifier: "tracking.note").firstMatch
         XCTAssertTrue(note.waitForExistence(timeout: 5))
@@ -361,16 +454,38 @@ final class AccountUITests: XCTestCase {
         tap("shortcut.battlePlan")
         XCTAssertTrue(app.buttons["Draft weekly plan"].waitForExistence(timeout: 6))
         tap("Filters")
+        let viewTabs = app.segmentedControls.firstMatch
+        XCTAssertTrue(viewTabs.waitForExistence(timeout: 5))
+        let compactY = viewTabs.frame.minY
+        viewTabs.buttons["Projects"].tap()
+        XCTAssertTrue(app.buttons["Admin"].waitForExistence(timeout: 4))
+        XCTAssertLessThan(viewTabs.frame.minY, compactY)
+        viewTabs.buttons["Filters"].tap()
+        XCTAssertTrue(app.buttons["Urgency"].waitForExistence(timeout: 4))
+        XCTAssertEqual(viewTabs.frame.minY, compactY, accuracy: 2)
+        tap("Urgency")
+        tap("High")
+        tap("Medium")
+        tap("Close")
+        XCTAssertEqual(app.buttons["Filters"].firstMatch.value as? String, "1 active filter")
+        tap("Filters")
+        tap("Clear filters")
+        tap("Task type")
         let searchTypes = app.textFields["battle.filterType"]
         XCTAssertTrue(searchTypes.waitForExistence(timeout: 5))
         XCTAssertTrue(searchTypes.isHittable)
-        let showTasks = app.buttons["Show 3 tasks"]
-        XCTAssertTrue(showTasks.isHittable)
-        XCTAssertLessThan(showTasks.frame.minY - searchTypes.frame.maxY, 230,
-                          "The filter sheet should fit its contents at the default text size.")
-        tap("Show 3 tasks")
+        XCTAssertTrue(app.staticTexts["3 tasks"].exists)
+        tap("Display")
+        let details = app.descendants(matching: .any)["Task details"].firstMatch
+        XCTAssertTrue(details.waitForExistence(timeout: 4))
+        details.tap()
+        tap("Hide")
+        XCTAssertEqual(details.value as? String, "Hide")
+        tap("Reset display")
+        XCTAssertEqual(details.value as? String, "Show")
+        tap("Close")
         tap("battle.projects")
-        tap("Recurring Tasks")
+        tap("Recurring")
         XCTAssertTrue(app.navigationBars["Recurring Tasks"].waitForExistence(timeout: 6))
         tap("Tasks")
         XCTAssertTrue(app.buttons["Draft weekly plan"].waitForExistence(timeout: 6))
@@ -388,6 +503,17 @@ final class AccountUITests: XCTestCase {
         tap("task.closeSubtask")
         let addedChild = app.buttons["task.editSubtask.0"]
         XCTAssertTrue(addedChild.waitForExistence(timeout: 5))
+        tap("Repeat")
+        tap("recurring.repeat")
+        let quota = app.buttons["Flexible quota"].firstMatch
+        XCTAssertTrue(quota.waitForExistence(timeout: 5))
+        XCTAssertFalse(quota.isEnabled)
+        XCTAssertTrue(app.buttons["On a schedule"].isSelected)
+        tap("Cancel")
+        XCTAssertTrue(app.buttons["recurring.repeat"].waitForExistence(timeout: 5))
+        tap("Cancel")
+        XCTAssertTrue(addedChild.waitForExistence(timeout: 5))
+        XCTAssertEqual(addedChild.label, "Pack labels")
         if !title.isHittable { app.swipeDown() }
         title.tap()
         title.typeText(task)

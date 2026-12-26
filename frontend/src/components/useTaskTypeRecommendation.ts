@@ -59,6 +59,7 @@ export function useAutomaticType(name: string | undefined, types: TaskType[], en
   const selected = types.find(t => t.id === reply?.task_type_id && t.name !== 'unspecified')
   return {
     busy: state.key === key && state.busy,
+    id: selected?.id,
     name: selected?.name ?? reply?.new_path,
     proposed: !!reply?.new_path,
     alternatives: types.filter(t => t.name !== 'unspecified' && t !== selected && reply?.alternatives?.includes(t.id)),

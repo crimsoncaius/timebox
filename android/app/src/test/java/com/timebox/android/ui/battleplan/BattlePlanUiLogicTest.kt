@@ -191,6 +191,30 @@ class BattlePlanUiLogicTest {
     }
 
     @Test
+    fun displaySortsVisibleTasksAndClearingFiltersDoesNotChangeTheDisplay() {
+        val tasks = listOf(
+            task(1, position = 0, urgency = PriorityLevel.Low, deadlineDate = LocalDate.parse("2026-09-01"))
+                .copy(importance = PriorityLevel.High),
+            task(2, position = 1, urgency = PriorityLevel.High).copy(deadlineAt = Instant.parse("2026-09-01T15:00:00Z")),
+            task(3, position = 2, urgency = PriorityLevel.High)
+                .copy(importance = PriorityLevel.Medium, deadlineAt = Instant.parse("2026-09-01T16:30:00Z")),
+            task(4, position = 3),
+        )
+        val state = BattlePlanUiState(tasks = tasks, timezone = "Asia/Singapore", hideCompleted = true,
+            urgencyFilter = setOf("high", "medium"), sort = BattlePlanSort.Deadline)
+        assertEquals(1, state.activeFilterCount)
+        assertEquals(3, state.copy(importanceFilter = setOf("low"), taskTypeFilter = setOf("7")).activeFilterCount)
+        assertEquals(listOf(TaskStatus.Open, TaskStatus.InProgress), state.visibleStatuses)
+        assertEquals(listOf(2, 3), state.filteredTasks.map { it.id })
+        val cleared = state.copy(urgencyFilter = emptySet())
+        assertEquals(0, cleared.activeFilterCount)
+        assertEquals(listOf(2, 1, 3, 4), cleared.visibleTasks.map { it.id })
+        assertEquals(listOf(2, 3, 1, 4), cleared.copy(sort = BattlePlanSort.Urgency).visibleTasks.map { it.id })
+        assertEquals(listOf(1, 3, 2, 4), cleared.copy(sort = BattlePlanSort.Importance).visibleTasks.map { it.id })
+        assertEquals(tasks, cleared.copy(sort = BattlePlanSort.Manual).visibleTasks)
+    }
+
+    @Test
     fun nullableFiltersUseExplicitUnsetToken() {
         assertEquals(true, setOf("unset").matches(null))
         assertEquals(false, setOf("high").matches(null))

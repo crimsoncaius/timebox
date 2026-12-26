@@ -1,3 +1,4 @@
+import { linkedWorkout, useWorkouts, workoutHref } from '../workouts/useWorkouts'
 import { Link } from 'react-router-dom'
 import type { ChronicleDay } from '../../lib/api'
 import { blockIdentityText, meaningfulTaskTypeName } from '../../lib/blockIdentity'
@@ -24,13 +25,16 @@ export function ChronicleMonthGrid({
   year, month, today, byDate, onPrevMonth, onNextMonth, canNextMonth, onThisMonth,
   highlightedDays, highlightedType,
 }: ChronicleMonthGridProps) {
+  const { snapshot } = useWorkouts()
   const cells = buildMonthGridUTC(year, month).map(cell => {
     const item = cell.inMonth ? byDate.get(cell.iso) : undefined
     const blocks = item?.actual_blocks ?? []
     return {
       ...cell, item, blocks,
       planned: (item?.planned_minutes ?? 0) * 60,
-      actual: blocks.reduce((sum, block) => sum + block.duration_minutes * 60, 0),
+      // Sum the clipped intervals before formatting, including sub-minute recordings.
+      actual: blocks.reduce((sum, block) =>
+        sum + Math.round((block.duration_seconds ?? block.duration_minutes * 60) * 1e6), 0) / 1e6,
     }
   })
   const totalActual = cells.reduce((sum, cell) => sum + cell.actual, 0)
@@ -78,14 +82,18 @@ export function ChronicleMonthGrid({
           const firstCategory = blocks[0] ? meaningfulTaskTypeName(blocks[0].actual_block) : null
           if (firstCategory) moreCategories.delete(firstCategory)
           const actualDuration = trendDuration(actual || (blocks.length ? 1 : 0))
-          const label = [iso, item ? `${item.planned_count} planned ${item.planned_count === 1 ? 'block' : 'blocks'}, ${item.actual_count} actual ${item.actual_count === 1 ? 'block' : 'blocks'}` : 'no Chronicle activity',
+          // Only this month's activity is loaded. An adjacent date is unknown, and a contribution already proves activity.
+          const noActivity = contribution === undefined && (inMonth ? 'no Chronicle activity' : 'Chronicle activity not loaded')
+          const label = [iso, item ? `${item.planned_count} planned ${item.planned_count === 1 ? 'block' : 'blocks'}, ${item.actual_count} actual ${item.actual_count === 1 ? 'block' : 'blocks'}` : noActivity,
             item?.has_completion && 'Task completed', actualIdentity, blocks.length > 0 && `${actualDuration} recorded`, planned > 0 && `${trendDuration(planned)} planned`,
             contribution !== undefined && `${highlightedType}, ${trendDuration(contribution)}`].filter(Boolean).join(', ')
 
+          const workouts = [...new Set(blocks.flatMap(({ actual_block }) => linkedWorkout(snapshot, actual_block.id) ?? []))]
           return (
-            <Link key={iso} to={`/day/${iso}`} aria-current={isToday ? 'date' : undefined} aria-label={label} title={item ? label : undefined}
+            <div key={iso} className="flex min-w-0 flex-col bg-surface-container-lowest">
+            <Link to={`/day/${iso}`} aria-current={isToday ? 'date' : undefined} aria-label={label} title={item ? label : undefined}
               data-testid={`chronicle-day-${iso}`}
-              className={`flex min-h-20 min-w-0 flex-col gap-1 px-1 py-1.5 tabular-nums focus-visible:z-10 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-planned sm:min-h-24 sm:px-2.5 ${
+              className={`flex min-h-20 flex-1 min-w-0 flex-col gap-1 px-1 py-1.5 tabular-nums focus-visible:z-10 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-planned sm:min-h-24 sm:px-2.5 ${
                 isToday ? 'bg-planned-surface ring-2 ring-planned ring-inset' :
                 inMonth ? 'bg-surface-container-lowest hover:bg-surface-container-low' : 'bg-surface [background-image:repeating-linear-gradient(135deg,var(--color-surface-container-low)_0_3px,transparent_3px_8px)]'} ${
                 contribution !== undefined && !isToday ? 'ring-2 ring-on-surface-variant ring-inset' : ''}`}>
@@ -112,6 +120,10 @@ export function ChronicleMonthGrid({
                 {item.has_completion && !actualIdentity && <span className="text-actual" aria-hidden><span className="material-symbols-outlined text-[15px]">check</span></span>}
               </>}
             </Link>
+            {workouts.map(workout => <Link key={workout.id} to={workoutHref(workout.id)}
+              aria-label={'Open workout ' + workout.name + ' on ' + iso}
+              className="truncate bg-done-tint px-1.5 py-1 text-xs text-done underline dark:bg-done-dark-tint dark:text-done-dark sm:px-2.5">{workout.name}</Link>)}
+            </div>
           )
         })}
       </div>

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import datetime as dt
+from collections import Counter
 from collections.abc import Callable
 
 from sqlalchemy import func, select
@@ -358,7 +359,9 @@ def _day_block_select(day_id: int, block_id: int, *, for_update: bool = False):
         .where(TimeBlock.id == block_id, (TimeBlock.day_id == day_id) | ((TimeBlock.lane == BlockLane.planned) & TimeBlock.start_at.is_not(None)))
         .limit(1)
     )
-    return stmt.with_for_update() if for_update else stmt
+    # An overnight plan can change under the other date's lock after this
+    # Day loaded it. Use the row returned by FOR UPDATE for the time check.
+    return stmt.with_for_update().execution_options(populate_existing=True) if for_update else stmt
 
 
 def get_block(
@@ -499,13 +502,22 @@ def _lock_schedule(db: Session, *dates: dt.date) -> dict[dt.date, Day]:
     return days
 
 
-def create_time_block(db: Session, date: dt.date, body: PlannedBlockCreate, *, commit: bool = True) -> TimeBlock:
-    _validate_minutes(body.start_minute, body.end_minute)
+def create_time_block(
+    db: Session, date: dt.date, body: PlannedBlockCreate, *, commit: bool = True,
+    interval: tuple[dt.datetime, dt.datetime] | None = None,
+) -> TimeBlock:
+    """Create a wall-clock plan, or an exact one on ``date`` when its minutes cannot express ``interval``."""
+    if interval is None:
+        _validate_minutes(body.start_minute, body.end_minute)
     task = _active_task(db, body.task_id, for_update=True)
     # Keep creation of a missing Day in the block transaction. An earlier
     # commit would reset the change history source before the first write.
     day = _lock_schedule(db, date)[date]
-    _assert_no_overlap(day, body.lane, body.start_minute, body.end_minute)
+    if interval is None:
+        _assert_no_overlap(day, body.lane, body.start_minute, body.end_minute)
+    else:
+        timezone = planned_intervals.zone_name(db)
+        planned_intervals.assert_no_overlap(db, *interval, timezone)
     _validate_recurrence_schedule(task, day)
     from app.services.task_type_inference import agent, preview_id
     clear = agent(db) and "task_type_id" in body.model_fields_set and body.task_type_id is None
@@ -526,6 +538,8 @@ def create_time_block(db: Session, date: dt.date, body: PlannedBlockCreate, *, c
         end_minute=body.end_minute,
     )
     db.add(block)
+    if interval is not None:
+        planned_intervals.set_interval(db, block, *interval, timezone)
     if task is None and body.lane == BlockLane.planned:
         from app.services.task_type_inference import enqueue
         enqueue(db, block, body)
@@ -556,7 +570,7 @@ def _planning_session_tasks(db, placements, *, lock=False):
 
 def _validate_planning_session(db, placements, tasks):
     zone = planned_intervals.zone_name(db)
-    staged_intervals: dict[dt.date, list[tuple[int, int]]] = {}
+    staged_intervals: list[tuple[dt.datetime, dt.datetime]] = []
     resolved: list[tuple[PlanningPlacementCreate, Task, TaskType | None]] = []
     for placement in placements:
         _validate_minutes(placement.start_minute, placement.end_minute)
@@ -567,20 +581,13 @@ def _validate_planning_session(db, placements, tasks):
         from app.services.task_type_inference import agent
         clear = (agent(db) or "inference_commit" in db.info) and "task_type_id" in placement.model_fields_set and placement.task_type_id is None
         task_type = _requested_planned_type(db, None if clear else task, placement.task_type_id)
-        midnight = dt.datetime.combine(placement.date, dt.time(), get_zone(zone))
-        planned_intervals.assert_no_overlap(
-            db, (midnight + dt.timedelta(minutes=placement.start_minute)).astimezone(dt.UTC),
-            (midnight + dt.timedelta(minutes=placement.end_minute)).astimezone(dt.UTC), zone,
+        start, end = planned_intervals.grid_interval(
+            placement.date, placement.start_minute, placement.end_minute, zone,
         )
-        for other_start, other_end in staged_intervals.setdefault(placement.date, []):
-            if _intervals_overlap(
-                placement.start_minute,
-                placement.end_minute,
-                other_start,
-                other_end,
-            ):
-                raise ValueError("Planned tasks overlap each other")
-        staged_intervals[placement.date].append((placement.start_minute, placement.end_minute))
+        planned_intervals.assert_no_overlap(db, start, end, zone)
+        if any(start < right and left < end for left, right in staged_intervals):
+            raise ValueError("Planned tasks overlap each other")
+        staged_intervals.append((start, end))
         resolved.append((placement, task, task_type))
     return resolved
 
@@ -751,14 +758,6 @@ def patch_time_block(
         block.task_id,
     ):
         activity_selection.detach_plan(db, block.id)
-        linked_actuals = db.execute(
-            select(TimeBlock)
-            .where(TimeBlock.planned_block_id == block.id)
-            .with_for_update()
-        ).scalars().all()
-        for linked_actual in linked_actuals:
-            actual_block_service.invalidate_record_actual_undo(db, linked_actual.id)
-            linked_actual.planned_block_id = None
     _touch_day(day)
     if target_day.id != day.id:
         _touch_day(target_day)
@@ -798,14 +797,6 @@ def delete_time_block(
             protect_task_occurrence(db, block.task_id)
         _mark_generated_planned_block(db, block, RecurringPlannedBlockState.deleted)
         activity_selection.detach_plan(db, block.id)
-        linked_actuals = db.execute(
-            select(TimeBlock)
-            .where(TimeBlock.planned_block_id == block.id)
-            .with_for_update()
-        ).scalars().all()
-        for linked_actual in linked_actuals:
-            actual_block_service.invalidate_record_actual_undo(db, linked_actual.id)
-            linked_actual.planned_block_id = None
     db.delete(block)
     _touch_day(day)
     db.commit() if commit else db.flush()
@@ -815,17 +806,31 @@ def delete_time_block(
 def list_recent_days(db: Session, limit: int = 60) -> list[tuple[Day, int]]:
     """Recent days, newest first, each paired with how many blocks it holds.
 
-    Merely opening a date creates the day, so the archive is full of empty rows; the
-    count rides along as a subquery to tell those apart without loading every block.
+    Grid and legacy blocks count on their owning Day. Exact plans count on
+    each reporting date they touch, even after a time zone change.
     """
     block_count = (
         select(func.count(TimeBlock.id))
-        .where(TimeBlock.day_id == Day.id)
+        .where(TimeBlock.day_id == Day.id,
+               (TimeBlock.lane != BlockLane.planned) | TimeBlock.start_at.is_(None))
         .correlate(Day)
         .scalar_subquery()
     )
     stmt = select(Day, block_count).order_by(Day.date.desc()).limit(limit)
-    return [(day, count) for day, count in db.execute(stmt).all()]
+    days = db.execute(stmt).all()
+    if not days:
+        return []
+    timezone = planned_intervals.zone_name(db)
+    start, _ = planned_intervals.bounds(days[-1][0].date, timezone)
+    _, end = planned_intervals.bounds(days[0][0].date, timezone)
+    exact = db.execute(select(TimeBlock.start_at, TimeBlock.end_at).where(
+        TimeBlock.lane == BlockLane.planned, TimeBlock.start_at < end, TimeBlock.end_at > start,
+    ))
+    counts = Counter(
+        date for left, right in exact
+        for date in planned_intervals.local_dates(left, right, timezone)
+    )
+    return [(day, count + counts[day.date]) for day, count in days]
 
 
 def validate_timezone(tz_name: str) -> None:

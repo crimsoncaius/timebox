@@ -15,6 +15,14 @@ export function BrowserCheckInHost() {
     return () => { adapter.stop(); clearInterval(timer); window.removeEventListener('online', refresh) }
   }, [])
   useEffect(() => {
+    // Route inside the open page so its draft guard still applies.
+    const open = (event: MessageEvent) => {
+      if (event.data?.type === 'activity-check-in') navigate(`/settings?activity_check_in=${encodeURIComponent(event.data.question)}`)
+    }
+    navigator.serviceWorker?.addEventListener('message', open)
+    return () => navigator.serviceWorker?.removeEventListener('message', open)
+  }, [navigate])
+  useEffect(() => {
     const id = new URLSearchParams(location.search).get('activity_check_in')
     if (!id) return
     let cancelled = false

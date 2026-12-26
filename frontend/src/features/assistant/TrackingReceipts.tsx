@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { Link } from 'react-router-dom'
 import { fetchJson } from '../../lib/api/client'
 import { errorMessage } from '../../lib/errors'
+import { getActivityRepository } from '../activity/activityRepository'
 import { canCorrectReview, reviewDay, reviewIdentity, type ReviewPage, type ReviewRow } from './reviewRows'
 
 export type OpenReceipt = { row: ReviewRow; page: ReviewPage; mode: 'details' | 'correct' }
@@ -12,6 +13,9 @@ export function TrackingReceipts({ reviewed, refreshKey, onOpen, onTimezone }: {
   onOpen: (receipt: OpenReceipt) => void
   onTimezone: (zone: string) => void
 }) {
+  const repository = getActivityRepository()
+  const unsynced = useSyncExternalStore(repository.subscribe, repository.hasPendingRecording)
+  const wasUnsynced = useRef(unsynced)
   const [page, setPage] = useState<ReviewPage | null>(null)
   const [selected, setSelected] = useState(new Set<number>())
   const [loading, setLoading] = useState(true)
@@ -44,6 +48,12 @@ export function TrackingReceipts({ reviewed, refreshKey, onOpen, onTimezone }: {
     return () => { loadId.current += 1 }
   }, [load, refreshKey])
 
+  useEffect(() => {
+    // The synced change may have edited or removed a listed recording.
+    if (wasUnsynced.current && !unsynced) void load()
+    wasUnsynced.current = unsynced
+  }, [load, unsynced])
+
   const zone = page?.timezone ?? 'UTC'
   const busy = loading || acknowledging
   const dateTime = new Intl.DateTimeFormat(undefined, { timeZone: zone, dateStyle: 'medium', timeStyle: 'short' })
@@ -57,7 +67,7 @@ export function TrackingReceipts({ reviewed, refreshKey, onOpen, onTimezone }: {
     setError('')
     try {
       const items = page.items.filter(row => selected.has(row.id)).map(({ id, revision }) => ({ id, revision }))
-      await fetchJson('/assistant/reviews/acknowledge', { method: 'POST', body: JSON.stringify({ items }) })
+      await repository.reviewWrite(() => fetchJson('/assistant/reviews/acknowledge', { method: 'POST', body: JSON.stringify({ items }) }))
       await load()
     } catch (cause) {
       setError(errorMessage(cause, 'Could not mark the tracking receipts reviewed.'))
@@ -69,10 +79,14 @@ export function TrackingReceipts({ reviewed, refreshKey, onOpen, onTimezone }: {
   return <section className="assistant-review-group" aria-label={reviewed ? 'Reviewed tracking receipts' : 'Tracking receipts'}>
     <h3 className="assistant-review-group-title">{reviewed ? 'Reviewed tracking receipts' : 'Tracking receipts'}</h3>
     {error && <p role="alert" className="change-history-error">{error}</p>}
+    {unsynced && <div className="change-history-empty">
+      <p role="status">Activity changes are waiting to sync. Review is available after sync.</p>
+      <button type="button" onClick={() => void repository.refresh()}>Retry sync</button>
+    </div>}
     {busy && <p role="status" className="change-history-empty">{acknowledging ? 'Marking tracking receipts reviewed…' : 'Loading tracking receipts…'}</p>}
     {!reviewed && !!page?.items.length && <div className="assistant-selection">
       <label><input type="checkbox" disabled={busy} checked={allSelected} onChange={event => setSelected(event.target.checked ? new Set(selectableIds) : new Set())} /> {page.items.length > 50 ? 'Select first 50' : 'Select loaded'}</label>
-      <button type="button" disabled={busy || !selected.size} onClick={() => void acknowledge()}>Mark reviewed ({selected.size})</button>
+      <button type="button" disabled={busy || unsynced || !selected.size} onClick={() => void acknowledge()}>Mark reviewed ({selected.size})</button>
     </div>}
     {page && !busy && !error && page.items.length === 0 && <p className="change-history-empty">{reviewed ? 'No reviewed activity yet' : 'No recorded activities to review'}</p>}
     {page?.items.map(row => {
@@ -96,7 +110,7 @@ export function TrackingReceipts({ reviewed, refreshKey, onOpen, onTimezone }: {
           <details><summary>Originally recorded</summary><p>{reviewIdentity(row.receipt.record)} · {time(row.receipt.record.start_at)} → {row.receipt.record.end_at ? time(row.receipt.record.end_at) : 'Running when recorded'}</p></details>
           <div className="assistant-row-actions">
             <button type="button" aria-haspopup="dialog" disabled={busy} onClick={() => onOpen({ row, page, mode: 'details' })}>Details</button>
-            <button type="button" aria-haspopup="dialog" disabled={!canCorrectReview(row) || busy} onClick={() => onOpen({ row, page, mode: 'correct' })}>Correct</button>
+            <button type="button" aria-haspopup="dialog" disabled={!canCorrectReview(row) || busy || unsynced} onClick={() => onOpen({ row, page, mode: 'correct' })}>Correct</button>
             <Link to={`/day/${reviewDay(record.start_at, zone)}`}>Open day →</Link>
           </div>
         </div>

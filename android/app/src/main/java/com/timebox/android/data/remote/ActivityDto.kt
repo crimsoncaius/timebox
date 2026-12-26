@@ -50,7 +50,17 @@ import kotlinx.serialization.Serializable
     @SerialName("quick_tracking_id") val quickTrackingId: String? = null,
     @SerialName("assistant_proposal_id") val assistantProposalId: String? = null,
     @SerialName("task_type_path") val taskTypePath: String? = null,
+    @SerialName("current_note_only") val currentNoteOnly: Boolean = false,
+    @SerialName("stop_if_unchanged") val stopIfUnchanged: Boolean = false,
 )
+@Serializable data class CurrentDescriptionPatchDto(
+    @SerialName("activity_id") val activityId: Int,
+    @SerialName("start_at") val startAt: String,
+    @SerialName("expected_description") val expectedDescription: String,
+    val description: String,
+)
+/** The title the person saw. The server leaves a Subtask renamed since then unchanged. */
+@Serializable data class SubtaskCheckDto(@SerialName("expected_title") val expectedTitle: String? = null)
 @Serializable data class ActivityAcknowledgementDto(
     @SerialName("operation_id") val operationId: String,
     val outcome: ActivityOutcome,

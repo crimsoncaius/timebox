@@ -47,6 +47,7 @@ data class BattlePlanPreferences(
     val urgency: Set<String> = emptySet(),
     val importance: Set<String> = emptySet(),
     val taskTypes: Set<String> = emptySet(),
+    val showDetails: Boolean = true,
 )
 
 /** Device-local Work Mode lifecycle. Actual Blocks remain authoritative server data. */
@@ -69,8 +70,13 @@ enum class BattlePlanSort(val wire: String) {
     }
 }
 
-data class DayViewPreferences(val calendar: Boolean = true, val tracking: Boolean = true, val untrackedGaps: Boolean = true)
-enum class DayViewSection { Calendar, Tracking, UntrackedGaps }
+data class DayViewPreferences(
+    val calendar: Boolean = true,
+    val tracking: Boolean = true,
+    val untrackedGaps: Boolean = true,
+    val appActivity: Boolean = false,
+)
+enum class DayViewSection { Calendar, Tracking, UntrackedGaps, AppActivity }
 
 class AppPreferences internal constructor(
     private val deviceStore: DataStore<Preferences>,
@@ -96,6 +102,7 @@ class AppPreferences internal constructor(
             calendar = prefs[dayVisibilityKey(DayViewSection.Calendar)] ?: true,
             tracking = prefs[dayVisibilityKey(DayViewSection.Tracking)] ?: true,
             untrackedGaps = prefs[dayVisibilityKey(DayViewSection.UntrackedGaps)] ?: true,
+            appActivity = prefs[dayVisibilityKey(DayViewSection.AppActivity)] ?: false,
         )
     }
 
@@ -119,6 +126,7 @@ class AppPreferences internal constructor(
         val battlePlanScope = stringPreferencesKey("battle_plan_scope")
         val battlePlanStatus = stringPreferencesKey("battle_plan_status")
         val battlePlanSort = stringPreferencesKey("battle_plan_sort")
+        val battlePlanShowDetails = booleanPreferencesKey("battle_plan_show_details")
         val battlePlanHideCompleted = booleanPreferencesKey("battle_plan_hide_completed")
         val battlePlanUrgency = stringPreferencesKey("battle_plan_urgency")
         val battlePlanImportance = stringPreferencesKey("battle_plan_importance")
@@ -147,6 +155,7 @@ class AppPreferences internal constructor(
                 ?.let { value -> TaskStatus.entries.firstOrNull { it.wire == value } }
                 ?: TaskStatus.Open,
             sort = BattlePlanSort.fromWire(prefs[Keys.battlePlanSort]),
+            showDetails = prefs[Keys.battlePlanShowDetails] ?: true,
             hideCompleted = prefs[Keys.battlePlanHideCompleted] ?: false,
             urgency = prefs[Keys.battlePlanUrgency].toPreferenceSet(),
             importance = prefs[Keys.battlePlanImportance].toPreferenceSet(),
@@ -318,6 +327,7 @@ class AppPreferences internal constructor(
             prefs[Keys.battlePlanStatus] = preferences.status.wire
             prefs[Keys.battlePlanSort] = preferences.sort.wire
             prefs[Keys.battlePlanHideCompleted] = preferences.hideCompleted
+            prefs[Keys.battlePlanShowDetails] = preferences.showDetails
             prefs[Keys.battlePlanUrgency] = preferences.urgency.toPreferenceString()
             prefs[Keys.battlePlanImportance] = preferences.importance.toPreferenceString()
             prefs[Keys.battlePlanTaskTypes] = preferences.taskTypes.toPreferenceString()

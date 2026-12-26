@@ -437,6 +437,10 @@ Primary buttons use the color their action earns and its paired content token (`
 
 Keep Planned and Actual headers blue and teal, with pale lane surfaces in light mode and near-black tinted surfaces in dark mode. Blocks use their lane's tint and outline, not a generic gray fill. Selection and dragging retain lane identity; Android uses stronger lane tints rather than whitening every selected block.
 
+Label the total **App usage**. Exclude identifiable Timebox builds, Settings, Home and system navigation throughout App Activity, including the Day lane and gap reviews. Everyday apps such as Camera, Photos, Phone and Maps count by default. In App Activity settings, show **Excluded apps** with the number of additional apps selected on this device. Save applies to past and future reports. Cancel discards edits. Clearing the selection preserves the built-in exclusions. Reserve **Screen Time** for Apple’s service.
+
+The optional Apps lane uses neutral surfaces beside Planned and Actual. Keep it off by default. Android shows estimated foreground sessions. On iPhone, label each hour with its Screen Time total, without implying a precise session start. Usage is read-only evidence. Reviewing a gap opens the regular Log time editor and only an explicit save creates recorded time.
+
 Block height represents duration, including very short blocks. As space shrinks, hide resize grooves and then text instead of enlarging a block to imply a longer duration. Tapping opens details; exact time fields provide an alternative to direct resizing. Both lanes share pinch zoom. View contains scale and Reset zoom; there is no standalone Zoom bar. See [short-block behavior](docs/design/short-blocks-170-167.md) and its [Zoom presentation revision](docs/design/remove-zoom-view-241.md).
 
 ### Feedback and accessibility

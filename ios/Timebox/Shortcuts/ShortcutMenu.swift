@@ -181,7 +181,7 @@ struct ShortcutEditor: View {
                     }
                 }
                 .onMove { offsets, target in draft.drop(from: offsets, to: target) }
-                Button { draft = ShortcutLayout() } label: {
+                Button { draft = ShortcutLayout().workoutsEnabled((draft.pinned + draft.more + draft.hidden).contains(.workouts)) } label: {
                     Text("Restore defaults").font(.timeboxBody(14, weight: .medium))
                         .padding(.horizontal, 12).frame(minHeight: 48).contentShape(Rectangle())
                 }

@@ -16,6 +16,8 @@ router = APIRouter(prefix="/habits", tags=["habits"])
 
 def _error(exc: ValueError) -> HTTPException:
     message = str(exc)
+    if message == habits.NOT_TRACKED:
+        return HTTPException(status_code=409, detail=message)
     status = 404 if message in {"Recurring template not found", habits.ITEM_NOT_FOUND} else 422
     return HTTPException(status_code=status, detail=message)
 

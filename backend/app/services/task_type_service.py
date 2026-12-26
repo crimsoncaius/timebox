@@ -1,17 +1,29 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import uuid
+from dataclasses import dataclass
 
-from sqlalchemy import delete, func, or_, select, update
+from sqlalchemy import delete, func, or_, select, text, update
 from sqlalchemy.dialects import postgresql, sqlite
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from app.core.time import utc_now
+from app.models.battle_plan import RecurringTemplate, Task
 from app.models.day import Day
 from app.models.task_type import TaskType
 from app.models.time_block import ActualBlockRecordOperation, BlockLane, TimeBlock
-from app.schemas.task_type import TaskTypeCreate, TaskTypePatch
+from app.models.time_goal import TimeGoal
+from app.schemas.task_type import (
+    TaskTypeCreate,
+    TaskTypeDeletePreview,
+    TaskTypeListItem,
+    TaskTypePatch,
+    TaskTypeRead,
+)
 from app.services.task_type_paths import canonicalize_task_type_path, path_prefixes
+from app.services.time_goal_review import goal_guard, goal_summary, goal_type_guard
 
 #: The fixed neutral category for otherwise unclassified Blocks. Never renamed or deleted.
 UNSPECIFIED_TASK_TYPE = "unspecified"
@@ -84,8 +96,21 @@ def resolve_task_type_id(db: Session, task_type_id: int | None) -> int | None:
     return row.id
 
 
+def lock_type_paths(db: Session) -> None:
+    # A row lock on existing descendants cannot see a child still being inserted.
+    # Serialize path reads and writes per planner, including offline replay.
+    # Delete and merge already hold exclusive request admission.
+    if db.get_bind().dialect.name == "postgresql":
+        db.execute(text("""
+            SELECT pg_advisory_xact_lock(157147, hashtext(
+                coalesce(current_setting('timebox.account_id', true), '')
+            ))
+        """))
+
+
 def create_task_type(db: Session, body: TaskTypeCreate, *, commit: bool = True) -> TaskType:
     path = canonicalize_task_type_path(body.name)
+    lock_type_paths(db)
     prefixes = path_prefixes(path)
     existing_rows = list(
         db.execute(select(TaskType).where(TaskType.name.in_(prefixes))).scalars().all()
@@ -108,7 +133,8 @@ def create_task_type(db: Session, body: TaskTypeCreate, *, commit: bool = True) 
 
 
 def patch_task_type(db: Session, task_type_id: int, body: TaskTypePatch, *, commit: bool = True) -> TaskType:
-    row = db.get(TaskType, task_type_id)
+    lock_type_paths(db)
+    row = db.get(TaskType, task_type_id, populate_existing=True)
     if row is None or row.is_merged:
         raise ValueError("Task type not found")
     if body.name is None:
@@ -170,49 +196,102 @@ def _touch_days(db: Session, day_ids: list[int]) -> None:
     db.execute(update(Day).where(Day.id.in_(day_ids)).values(updated_at=now))
 
 
-def delete_with_reference_resolution(
-    db: Session, task_type_id: int, *, clear_task_references: bool,
-    cascade_blocks: bool, migrate_blocks_to: int | None,
-    migrate_goals_to: int | None = None, delete_goals: bool = False,
-) -> None:
-    from app.services import battle_plan_service, recurrence_service
-
-    row = get_task_type(db, task_type_id)
-    if row is not None and row.name == UNSPECIFIED_TASK_TYPE:
-        raise ValueError("The unspecified task type cannot be deleted")
-    task_count = battle_plan_service.task_type_counts(db).get(task_type_id, 0)
-    template_count = recurrence_service.template_type_counts(db).get(task_type_id, 0)
-    if (task_count or template_count) and not clear_task_references:
-        raise ValueError("TASK_TYPE_USED_BY_TASKS")
-    if clear_task_references:
-        battle_plan_service.clear_task_type_references(db, task_type_id)
-        recurrence_service.clear_template_type_references(db, task_type_id)
-    delete_task_type(
-        db, task_type_id, cascade_blocks=cascade_blocks, migrate_blocks_to=migrate_blocks_to,
-        migrate_goals_to=migrate_goals_to, delete_goals=delete_goals,
-    )
+class StaleDeletionPreview(ValueError):
+    pass
 
 
-def delete_task_type(
-    db: Session,
-    task_type_id: int,
-    *,
-    cascade_blocks: bool = False,
-    migrate_blocks_to: int | None = None,
-    migrate_goals_to: int | None = None,
-    delete_goals: bool = False,
-) -> None:
-    """Delete within the caller-owned transaction, including reference changes."""
-    if cascade_blocks and migrate_blocks_to is not None:
-        raise ValueError("Cannot use cascade_blocks and migrate_blocks_to together")
+@dataclass
+class DeletionReview:
+    row: TaskType
+    goals: list[TimeGoal]
+    planned_count: int
+    preview: TaskTypeDeletePreview
 
+
+def review_deletion(db: Session, task_type_id: int) -> DeletionReview:
+    # A deletion never follows a merged ID to its survivor. Creation times
+    # distinguish a new type or goal even when SQLite reuses an integer ID.
     row = db.get(TaskType, task_type_id)
     if row is None or row.is_merged:
         raise ValueError("Task type not found")
     if row.name == UNSPECIFIED_TASK_TYPE:
         raise ValueError("The unspecified task type cannot be deleted")
-    from app.models.time_goal import TimeGoal
-    goals = db.scalars(select(TimeGoal).where(TimeGoal.task_type_id == task_type_id)).all()
+
+    tasks = db.execute(
+        select(Task.id, Task.archived_at, Task.deleted_at)
+        .where(Task.task_type_id == task_type_id).order_by(Task.id)
+    ).all()
+    series = db.execute(
+        select(RecurringTemplate.id, RecurringTemplate.created_at)
+        .where(RecurringTemplate.task_type_id == task_type_id).order_by(RecurringTemplate.id)
+    ).all()
+    blocks = db.execute(
+        select(TimeBlock.id, TimeBlock.lane, TimeBlock.created_at, TimeBlock.updated_at)
+        .where(TimeBlock.task_type_id == task_type_id).order_by(TimeBlock.id)
+    ).all()
+    goals = list(db.scalars(
+        select(TimeGoal).options(joinedload(TimeGoal.targets))
+        .where(TimeGoal.task_type_id == task_type_id).order_by(TimeGoal.id)
+    ).unique())
+    # Only the references being resolved belong here. In particular, target
+    # edits live on separate rows and need not update the parent goal.
+    facts = [
+        goal_type_guard(row),
+        [tuple(t) for t in tasks],
+        [tuple(s) for s in series],
+        [tuple(b) for b in blocks],
+        [goal_guard(goal) for goal in goals],
+    ]
+    token = hashlib.sha256(json.dumps(facts, default=str).encode()).hexdigest()
+    archived = sum(t.archived_at is not None and t.deleted_at is None for t in tasks)
+    trashed = sum(t.deleted_at is not None for t in tasks)
+    usage = TaskTypeListItem(
+        **TaskTypeRead.model_validate(row).model_dump(),
+        usage_count=len(blocks), task_usage_count=len(tasks),
+        active_task_usage_count=len(tasks) - archived - trashed,
+        archived_task_usage_count=archived, trashed_task_usage_count=trashed,
+        recurring_template_usage_count=len(series), time_goal_usage_count=len(goals),
+    )
+    preview = TaskTypeDeletePreview(
+        task_type=usage, preview_token=token, goal_summaries=[goal_summary(g) for g in goals],
+    )
+    return DeletionReview(row, goals, sum(b.lane == BlockLane.planned for b in blocks), preview)
+
+
+def cleanup_affects_actuals(db: Session, task_type_id: int) -> bool:
+    # Moving or removing a plan also detaches Actuals linked to it, even
+    # when the recorded work has since been assigned a different type.
+    plans = select(TimeBlock.id).where(
+        TimeBlock.task_type_id == task_type_id, TimeBlock.lane == BlockLane.planned
+    )
+    return db.scalar(select(TimeBlock.id).where(
+        TimeBlock.lane == BlockLane.actual,
+        or_(TimeBlock.task_type_id == task_type_id, TimeBlock.planned_block_id.in_(plans)),
+    ).limit(1)) is not None
+
+
+def delete_with_reference_resolution(
+    db: Session, task_type_id: int, *, preview_token: str | None, clear_task_references: bool,
+    cascade_blocks: bool, migrate_blocks_to: int | None,
+    migrate_goals_to: int | None = None, delete_goals: bool = False,
+) -> None:
+    """Recheck under exclusive writer admission before changing any references."""
+    from app.services import battle_plan_service, recurrence_service
+
+    review = review_deletion(db, task_type_id)
+    if not preview_token:
+        raise StaleDeletionPreview("Review this Task Type in the updated app before deleting it.")
+    if preview_token != review.preview.preview_token:
+        raise StaleDeletionPreview("The Task Type or its references changed. Review the updated details before deleting.")
+    row, goals = review.row, review.goals
+    usage = review.preview.task_type
+    if cascade_blocks and migrate_blocks_to is not None:
+        raise ValueError("Cannot use cascade_blocks and migrate_blocks_to together")
+    if (usage.task_usage_count or usage.recurring_template_usage_count) and not clear_task_references:
+        raise ValueError("TASK_TYPE_USED_BY_TASKS")
+    if clear_task_references:
+        battle_plan_service.clear_task_type_references(db, task_type_id)
+        recurrence_service.clear_template_type_references(db, task_type_id)
     if delete_goals and migrate_goals_to is not None:
         raise ValueError("Choose either deleting or retargeting Time Goals")
     if migrate_goals_to is not None:
@@ -241,10 +320,6 @@ def delete_task_type(
         migrate_blocks_to = target.id
         if migrate_blocks_to == task_type_id:
             raise ValueError("Cannot migrate blocks to the same task type")
-
-    in_use = db.execute(
-        select(TimeBlock.id).where(TimeBlock.task_type_id == task_type_id).limit(1)
-    ).scalar_one_or_none()
 
     if cascade_blocks:
         affected_day_ids = list(
@@ -307,7 +382,7 @@ def delete_task_type(
                 .values(task_type_id=migrate_blocks_to)
             )
             _touch_days(db, affected_day_ids)
-    elif in_use is not None:
+    elif usage.usage_count:
         raise ValueError("TASK_TYPE_IN_USE")
 
     db.delete(row)

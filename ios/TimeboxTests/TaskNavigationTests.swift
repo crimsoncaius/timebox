@@ -4,6 +4,22 @@ import TimeboxCore
 @testable import Timebox
 
 struct TaskNavigationTests {
+    @Test func deadlineRecoveryReadsOlderDraftsAndRetainsAnUnresolvedClockTime() throws {
+        let zone = ReportingClock(timeZone: try #require(TimeZone(identifier: "America/New_York")))
+        let stored = Data(#"{"original":{},"fields":{},"subtasks":"","due":0,"dateOnly":"2027-03-14","timed":false}"#.utf8)
+        let legacy = try JSONDecoder().decode(NewTaskDraft.self, from: stored)
+        var deadline = try #require(legacy.restoredDeadline(in: zone))
+        #expect(deadline.day.key == "2027-03-14")
+        #expect(deadline.mode == .date)
+        deadline.mode = .timed
+        deadline.minute = 135
+        let edited = NewTaskDraft(original: [:], fields: [:], subtasks: "", typePath: nil, deadline: deadline)
+        let reopened = try JSONDecoder().decode(NewTaskDraft.self, from: JSONEncoder().encode(edited))
+        let restored = try #require(reopened.restoredDeadline(in: zone))
+        #expect(restored == deadline)
+        #expect(restored.changes(from: [:], in: zone) == nil)
+    }
+
     @Test func plannedDatesUseReportingTodayAndNearestFutureThenMostRecentPast() throws {
         // Still Saturday in UTC, already Sunday in Singapore.
         let now = try Date("2026-12-19T17:29:00Z", strategy: .iso8601)

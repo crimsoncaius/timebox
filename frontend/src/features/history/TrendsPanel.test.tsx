@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
 import { TrendsPanel } from './TrendsPanel'
@@ -159,4 +159,109 @@ it('navigates across leap months and year boundaries without local timezone drif
   expect(canAdvanceTrendRange('2026-09-14', 'week', '2026-09-19')).toBe(false)
   expect(canAdvanceTrendRange('2026-08-01', 'month', '2026-09-19')).toBe(true)
   expect(canAdvanceTrendRange('2026-09-01', 'month', '2026-09-19')).toBe(false)
+})
+
+function deferred<T>() {
+  let resolve!: (value: T) => void, reject!: (cause: unknown) => void
+  const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail })
+  return { promise, resolve, reject }
+}
+
+it('keeps the newest refresh when older responses for the same range arrive late', async () => {
+  const requests: ReturnType<typeof deferred<TrendsReport>>[] = []
+  vi.spyOn(api, 'trends').mockImplementation(() => {
+    const request = deferred<TrendsReport>()
+    requests.push(request)
+    return request.promise
+  })
+  render(<TrendsPanel active onDrill={() => {}} />)
+  fireEvent.focus(window)
+  fireEvent.focus(window)
+  fireEvent.focus(window)
+  expect(requests).toHaveLength(4)
+  const empty = { ...report, duration_seconds: 0, types: [] }
+
+  // A slow connection still shows whatever has arrived while the newest request is pending.
+  await act(async () => requests[1].resolve(empty))
+  expect(screen.getByTestId('trends-total')).toHaveTextContent('0h 0m')
+  expect(screen.getByRole('status')).toBeInTheDocument()
+  await act(async () => requests[3].resolve(report))
+  expect(screen.getByTestId('trends-total')).toHaveTextContent('2h 0m')
+  await act(async () => requests[0].resolve(empty))
+  await act(async () => requests[2].reject(new Error('Offline')))
+  expect(screen.getByTestId('trends-total')).toHaveTextContent('2h 0m')
+  expect(screen.getByRole('button', { name: 'work' })).toBeInTheDocument()
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  expect(screen.queryByRole('status')).not.toBeInTheDocument()
+})
+
+it('keeps the report and refreshes it when unchanged custom days are shown again', async () => {
+  const get = vi.spyOn(api, 'trends').mockResolvedValue({ ...report, end: '2026-09-19' })
+  render(<TrendsPanel active onDrill={() => {}} initialRange={{ start: '2026-09-14', end: '2026-09-19' }} />)
+  const user = userEvent.setup()
+  await screen.findByTestId('trends-total')
+  const calls = get.mock.calls.length
+  get.mockResolvedValue({ ...report, end: '2026-09-19', duration_seconds: 9000 })
+
+  await user.click(screen.getByRole('button', { name: 'Choose days' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Show 6 days' }))
+  expect(screen.getByTestId('trends-total')).toHaveTextContent('2h 0m')
+  await waitFor(() => expect(screen.getByTestId('trends-total')).toHaveTextContent('2h 30m'))
+  expect(get).toHaveBeenCalledTimes(calls + 1)
+})
+
+it('lets a saved range beyond the new Today be corrected without loading another report', async () => {
+  let today = '2026-12-25'
+  vi.spyOn(api, 'health').mockImplementation(async () => ({ status: 'ok', today, timezone: 'UTC' }))
+  const get = vi.spyOn(api, 'trends').mockImplementation(async query => {
+    if (query.get('end')! > today) throw new Error('Choose a range no later than Today in the Reporting Time Zone')
+    return { ...report, start: query.get('start')!, end: query.get('end')!, today }
+  })
+  render(<TrendsPanel active onDrill={() => {}} initialRange={{ start: '2026-12-23', end: '2026-12-26' }} />)
+  const user = userEvent.setup()
+  expect(await screen.findByRole('alert')).toHaveTextContent('Choose a range no later than Today')
+  await user.click(screen.getByRole('button', { name: 'Choose days' }))
+  expect(screen.getByRole('button', { name: /December 26, 2026/ })).toBeDisabled()
+  expect(screen.getByRole('button', { name: /December 25, 2026, today, last day/ })).toBeEnabled()
+  expect(screen.getByRole('button', { name: /December 1, 2026/ })).toBeEnabled()
+  await user.click(screen.getByRole('button', { name: 'Previous month' }))
+  expect(screen.getByRole('button', { name: /November 30, 2026/ })).toBeEnabled()
+  await user.click(screen.getByRole('button', { name: 'Show 3 days' }))
+  expect(await screen.findByTestId('trends-total')).toBeInTheDocument()
+  expect(get.mock.calls.at(-1)?.[0].get('end')).toBe('2026-12-25')
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+
+  // Today can also move back while a loaded range stays open.
+  today = '2026-12-24'
+  fireEvent.focus(window)
+  expect(await screen.findByRole('alert')).toHaveTextContent('Choose a range no later than Today')
+  await user.click(screen.getByRole('button', { name: 'Choose days' }))
+  expect(screen.getByRole('button', { name: /December 25, 2026/ })).toBeDisabled()
+  await user.click(screen.getByRole('button', { name: 'Show 2 days' }))
+  await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument())
+})
+
+it('drills with the full Task Type path from the name, the duration and direct time', async () => {
+  const days = { '2026-09-18': 1800 }
+  const branch = (root: string) => ({ path: root, name: root, duration_seconds: 3600, direct_seconds: 0, days: { '2026-09-18': 3600 }, direct_days: {}, children: [
+    { path: `${root}/reading`, name: 'reading', duration_seconds: 3600, direct_seconds: 1800, days: { '2026-09-18': 3600 }, direct_days: days, children: [
+      { path: `${root}/reading/fiction`, name: 'fiction', duration_seconds: 1800, direct_seconds: 1800, days, direct_days: days, children: [] },
+    ] },
+  ] })
+  vi.spyOn(api, 'trends').mockResolvedValue({ ...report, types: [branch('home'), branch('school')] })
+  const onDrill = vi.fn()
+  render(<TrendsPanel active onDrill={onDrill} />)
+  const user = userEvent.setup()
+  for (const root of ['home', 'school']) {
+    await user.click(await screen.findByRole('button', { name: root }))
+    await user.click(screen.getByRole('button', { name: 'reading' }))
+    await user.click(screen.getByRole('button', { name: 'fiction' }))
+    await user.click(screen.getByRole('button', { name: 'Show contributing days for fiction' }))
+    await user.click(screen.getByRole('button', { name: 'Directly under reading' }))
+    await user.click(screen.getByRole('button', { name: 'Show contributing days for Directly under reading' }))
+    expect(onDrill.mock.calls.splice(0).map(call => call[0])).toEqual([
+      `${root}/reading/fiction`, `${root}/reading/fiction`, `Directly under ${root}/reading`, `Directly under ${root}/reading`,
+    ])
+    await user.click(screen.getByRole('button', { name: root }))
+  }
 })

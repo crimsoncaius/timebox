@@ -54,12 +54,14 @@ describe('RecurringPage', () => {
   let active: RecurringTemplate[]
   let paused: RecurringTemplate[]
   let applicationToday: string
+  let pastCycles: number
 
   beforeEach(() => {
     localStorage.clear()
     active = [template]
     paused = []
     applicationToday = '2099-08-16'
+    pastCycles = 0
     window.confirm = vi.fn(() => true)
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
@@ -73,8 +75,8 @@ describe('RecurringPage', () => {
       if (url.endsWith('/recurring-templates/preview')) {
         return response({
           upcoming: [{ key: 'scheduled:2099-08-17', start: '2099-08-17', end: '2099-08-17' }],
-          past_cycles: 0,
-          past_tasks: 0,
+          past_cycles: pastCycles,
+          past_tasks: pastCycles,
         })
       }
       if (url.endsWith('/recurring-templates') && method === 'POST') {
@@ -130,6 +132,77 @@ describe('RecurringPage', () => {
     const detail = within(await screen.findByRole('dialog', { name: 'Recurring task series Morning routine' }))
     expect(detail.getByRole('checkbox', { name: 'Track as habit' })).toBeChecked()
     expect(detail.getByRole('checkbox', { name: 'Stretch' })).toBeChecked()
+  })
+
+  it('keeps a checklist and its schedule until the checklist is deliberately cleared', async () => {
+    const user = userEvent.setup()
+    render(<MemoryRouter><RecurringPage /></MemoryRouter>)
+    await user.click(await screen.findByRole('button', { name: 'New recurring task' }))
+    await user.type(screen.getByLabelText('Title'), 'Garden maintenance')
+    await user.selectOptions(screen.getByLabelText('Pre-planning'), 'ready_to_plan')
+    await user.click(screen.getByLabelText('Track as habit'))
+    const checklist = screen.getByLabelText('Checklist (one title per line)')
+    await user.type(checklist, 'Water seedlings{Enter}Weed')
+    const quota = screen.getByRole('radio', { name: 'Times per period' })
+    expect(quota).toBeDisabled()
+    expect(quota).toHaveAccessibleDescription(/Checklist items need a schedule/)
+    await user.click(quota)
+    expect(screen.getByRole('radio', { name: 'On a schedule' })).toBeChecked()
+    expect(checklist).toHaveValue('Water seedlings\nWeed')
+    expect(screen.getByLabelText('Pre-planning')).toHaveValue('ready_to_plan')
+    expect(screen.getByLabelText('Track as habit')).toBeChecked()
+    await user.clear(checklist)
+    await user.type(checklist, '  {Enter}')
+    await user.click(quota)
+    expect(quota).toBeChecked()
+    expect(screen.queryByLabelText('Checklist (one title per line)')).not.toBeInTheDocument()
+    expect(screen.getByLabelText('Track as habit')).toBeChecked()
+  })
+
+  it.each(['Sun cream', 'Check\r\ninvoice'])('omits untouched checklist %j on a priority edit', async title => {
+    active = [{ ...template, mode: 'scheduled', frequency: 'daily', quota_count: null,
+      checklist_items: [{ id: 31, title, position: 0, track_as_habit: true }] }]
+    const user = userEvent.setup()
+    render(<MemoryRouter><RecurringPage /></MemoryRouter>)
+    await user.click(await screen.findByRole('button', { name: 'Gym' }))
+    await user.click(screen.getByRole('button', { name: 'Edit series' }))
+    const form = within(screen.getByRole('dialog', { name: 'Edit Gym' }))
+    await user.click(within(form.getByRole('radiogroup', { name: 'Importance' })).getByRole('radio', { name: 'High' }))
+    await user.click(form.getByRole('button', { name: 'Save changes' }))
+    const request = vi.mocked(globalThis.fetch).mock.calls.find(([, init]) => init?.method === 'PATCH')
+    const body = JSON.parse(String(request?.[1]?.body))
+    expect(body.importance).toBe('high')
+    expect(body).not.toHaveProperty('checklist_titles')
+  })
+
+  it('only promises backfill for new series', async () => {
+    pastCycles = 7
+    const user = userEvent.setup()
+    render(<MemoryRouter><RecurringPage /></MemoryRouter>)
+    await user.click(await screen.findByRole('button', { name: 'Gym' }))
+    await user.click(screen.getByRole('button', { name: 'Edit series' }))
+    expect(await screen.findByText(/Earlier tasks won’t be created/)).toBeVisible()
+    expect(screen.queryByText(/will be backfilled/)).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Close recurring form' }))
+    await user.click(screen.getByRole('button', { name: 'New recurring task' }))
+    expect(await screen.findByText(/7 past cycles .*will be backfilled/)).toBeVisible()
+  })
+
+  it('leaves unsupported legacy items alone when editing a quota', async () => {
+    active = [{ ...template, checklist_items: [{ id: 42, title: 'Journal', position: 0 }] }]
+    const user = userEvent.setup()
+    render(<MemoryRouter><RecurringPage /></MemoryRouter>)
+    await user.click(await screen.findByRole('button', { name: 'Gym' }))
+    const detail = within(screen.getByRole('dialog', { name: 'Recurring task series Gym' }))
+    expect(detail.queryByRole('checkbox', { name: 'Journal' })).not.toBeInTheDocument()
+    await user.click(detail.getByRole('button', { name: 'Edit series' }))
+    const form = within(screen.getByRole('dialog', { name: 'Edit Gym' }))
+    await user.click(form.getByLabelText('Track as habit'))
+    await user.click(form.getByRole('button', { name: 'Save changes' }))
+    const request = vi.mocked(globalThis.fetch).mock.calls.find(([, init]) => init?.method === 'PATCH')
+    const body = JSON.parse(String(request?.[1]?.body))
+    expect(body.track_as_habit).toBe(true)
+    expect(body).not.toHaveProperty('checklist_titles')
   })
 
   it('updates a single item in recurring details and retains the other tracked items', async () => {

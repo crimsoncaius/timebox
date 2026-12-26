@@ -22,6 +22,7 @@ from app.models.assistant_domain import AssistantDomainProposal
 from app.services import (
     assistant_changes,
     assistant_domain_proposals,
+    assistant_runs,
     assistant_storage,
     assistant_task_operations,
 )
@@ -182,7 +183,7 @@ def transcript(db, row):
     for proposal in db.scalars(select(AssistantDomainProposal).where(
         AssistantDomainProposal.conversation_id == row.id,
     ).order_by(AssistantDomainProposal.created_at, AssistantDomainProposal.id)):
-        domain_by_run[proposal.run_id].append(assistant_domain_proposals.public(proposal))
+        domain_by_run[proposal.run_id].append(assistant_domain_proposals.public(proposal, closed_at=row.closed_at))
     grouped = {key for key, job in jobs.items() if job.request.get("review_group")}
     result = {
         **metadata(row, attempts[0].question if attempts else None, attempts[-1].question if attempts else None,
@@ -269,10 +270,7 @@ def control(key, action, confirmed=False, run_id=None):
             for attempt in db.scalars(select(AssistantAttempt).where(
                     AssistantAttempt.conversation_id == key, AssistantAttempt.status == "running").with_for_update()):
                 attempt.stop_requested_at = now
-            assistant_task_operations.close_pending(db, key)
-            for review in db.scalars(select(AssistantDomainProposal).where(
-                    AssistantDomainProposal.conversation_id == key, AssistantDomainProposal.status == "pending")):
-                review.status, review.decided_at = "dismissed", now
+            assistant_storage.close_pending_proposals(db, row)
         db.commit()
         return {"conversation_id": key, "ask_before": row.ask_before}
 
@@ -290,12 +288,15 @@ def resume_conversation(key):
                 raise HTTPException(409, "Continue an Ambient exchange in a new conversation.")
             row.archived_at = None
             if row.closed_at is not None:
+                assistant_runs.reap(db, key)
                 stopping = db.scalar(select(AssistantAttempt.id).where(
                     AssistantAttempt.conversation_id == key,
                     AssistantAttempt.status == "running",
                 ).limit(1))
                 if stopping is not None:
                     raise HTTPException(409, "Wait for the previous response to finish stopping.")
+                # Older workers closed conversations without recording all proposal outcomes.
+                assistant_storage.close_pending_proposals(db, row)
                 row.closed_at = None
             row.resumed_at = dt.datetime.now(dt.UTC)
             db.commit()

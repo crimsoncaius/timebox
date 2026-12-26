@@ -6,6 +6,8 @@ import com.timebox.android.data.TaskType
 import com.timebox.android.data.TimeboxRepository
 import com.timebox.android.data.apiError
 import com.timebox.android.data.rankTaskTypes
+import com.timebox.android.data.remote.TaskTypeDeletePreview
+import com.timebox.android.data.toModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -25,8 +27,9 @@ data class TypesUiState(
     val saving: Boolean = false,
     val error: String? = null,
     val message: String? = null,
-    /** Set when a delete needs the user to confirm dropping its blocks too. */
-    val pendingCascade: TaskType? = null,
+    /** The immutable review stays separate from background planner updates. */
+    val pendingCascade: TaskTypeDeletePreview? = null,
+    val deletionChanged: Boolean = false,
     val migrateBlocksTo: Int? = null,
     val renaming: TaskType? = null,
     val renameInput: String = "",
@@ -185,7 +188,9 @@ class TypesViewModel(private val repository: TimeboxRepository) : ViewModel() {
 
     fun consumeMessage() = _state.update { it.copy(message = null) }
 
-    fun dismissCascadePrompt() = _state.update { it.copy(pendingCascade = null, migrateBlocksTo = null) }
+    fun dismissCascadePrompt() {
+        if (!_state.value.saving) _state.update { it.copy(pendingCascade = null, migrateBlocksTo = null) }
+    }
     fun setMigrateBlocksTo(id: Int?) = _state.update { it.copy(migrateBlocksTo = id) }
 
     fun addType() {
@@ -222,49 +227,58 @@ class TypesViewModel(private val repository: TimeboxRepository) : ViewModel() {
             _state.update { it.copy(message = "Delete saved subpaths under ${type.name} first.") }
             return
         }
-        if (type.totalUsageCount > 0) {
-            _state.update { it.copy(pendingCascade = type, migrateBlocksTo = null) }
+        if (type.id < 0) {
+            _state.update { it.copy(message = "Wait for this Task Type to sync.") }
             return
         }
-        performDelete(type)
+        _state.update { it.copy(saving = true) }
+        viewModelScope.launch { reviewDeletion(type) }
     }
 
-    fun confirmCascadeDelete() {
-        val type = _state.value.pendingCascade ?: return
-        _state.update { it.copy(pendingCascade = null, migrateBlocksTo = null) }
-        performDelete(type, cascade = type.usageCount > 0, clearReferences = type.hasTaskReferences)
+    private suspend fun reviewDeletion(type: TaskType, changed: Boolean = false) {
+        repository.previewTaskTypeDeletion(type.id).fold(
+            onSuccess = { preview ->
+                val current = preview.taskType
+                if (current.id != type.id || (type.createdAt != null && current.createdAt != type.createdAt)) {
+                    finishDeletion("This Task Type was replaced. Choose a Task Type again.")
+                    return
+                }
+                if (preview.previewToken.isBlank() || preview.goalSummaries.size != current.timeGoalUsageCount) {
+                    finishDeletion("Could not verify the affected Time Goals. Refresh and try again.")
+                    return
+                }
+                _state.update {
+                    it.copy(saving = false, pendingCascade = preview, migrateBlocksTo = null,
+                        deletionChanged = changed || current.name != type.name)
+                }
+                if (changed) load()
+            },
+            onFailure = { finishDeletion(it.apiError.message) },
+        )
     }
 
-    fun confirmMigrateDelete() {
+    fun confirmDelete(reviewedToken: String, migrateTo: Int?) {
         val state = _state.value
-        val type = state.pendingCascade ?: return
-        val target = state.migrateBlocksTo ?: return
-        _state.update { it.copy(pendingCascade = null, migrateBlocksTo = null) }
-        performDelete(type, migrateTo = target, clearReferences = type.hasTaskReferences)
-    }
-
-    private fun performDelete(
-        type: TaskType,
-        cascade: Boolean = false,
-        migrateTo: Int? = null,
-        clearReferences: Boolean = false,
-    ) {
+        val preview = state.pendingCascade ?: return
+        // A tap from the previous dialog cannot approve its replacement.
+        if (state.saving || preview.previewToken != reviewedToken) return
+        if (migrateTo != null && (state.migrateBlocksTo != migrateTo ||
+                state.groups.none { group -> group.items.any { it.id == migrateTo } })) return
         _state.update { it.copy(saving = true) }
         viewModelScope.launch {
-            repository.deleteTaskType(type.id, cascadeBlocks = cascade, migrateBlocksTo = migrateTo, clearTaskReferences = clearReferences,
-                migrateGoalsTo = migrateTo.takeIf { type.timeGoalUsageCount > 0 },
-                deleteGoals = migrateTo == null && type.timeGoalUsageCount > 0).fold(
-                onSuccess = {
-                    _state.update {
-                        it.copy(saving = false, message = "Deleted ${type.name}")
-                    }
-                    load()
-                },
-                onFailure = { e ->
-                    _state.update { it.copy(saving = false, message = e.apiError.message) }
+            repository.deleteTaskType(preview, migrateTo).fold(
+                onSuccess = { finishDeletion("Deleted ${preview.taskType.name}") },
+                onFailure = { error ->
+                    if (error.apiError.statusCode == 412) reviewDeletion(preview.taskType.toModel(), changed = true)
+                    else finishDeletion(error.apiError.message)
                 },
             )
         }
+    }
+
+    private fun finishDeletion(message: String) {
+        _state.update { it.copy(saving = false, pendingCascade = null, migrateBlocksTo = null, message = message) }
+        load()
     }
 }
 

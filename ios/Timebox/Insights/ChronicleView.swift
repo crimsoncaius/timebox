@@ -205,7 +205,8 @@ struct ChronicleView: View {
         .accessibilityLabel(date.formatted(Date.FormatStyle(date: .complete, time: .omitted,
                                                            calendar: dates.clock.calendar, timeZone: dates.clock.calendar.timeZone)))
         .accessibilityValue([today ? "Today" : nil, planned > 0 ? "\(planned) planned" : nil,
-                             actual > 0 ? "\(actual) actual" : nil, recorded ? "Time recorded" : "No time recorded",
+                             actual > 0 ? "\(actual) actual" : nil,
+                             InsightDates.recordingStatus(day, recorded: recorded, loadedMonth: report.value["month"].string),
                              item["has_completion"] == true ? "Completed" : nil,
                              highlighted ? "Contributing day" : nil].compactMap { $0 }.joined(separator: ", "))
     }
@@ -269,6 +270,9 @@ struct TrendsView: View {
                     HStack(spacing: 0) { rangeControls }
                 }
                 periods
+                Button("App Activity") { pages.selection = .appActivity }
+                    .font(.timeboxBody(13.5, weight: .medium)).foregroundStyle(Color.planned)
+                    .frame(minHeight: 44).accessibilityIdentifier("trends.appActivity")
                 InsightStatus(report: report, planner: planner, retry: load)
                 if !report.value.isNull {
                     if report.value["types"].array.isEmpty, report.issue == nil { empty }
@@ -336,8 +340,7 @@ struct TrendsView: View {
         let title = custom ? "Choose days" : current ? name : "Go to " + name.lowercased()
         Button {
             if custom {
-                draftStart = from
-                draftEnd = until
+                (draftStart, draftEnd) = dates.throughToday(from, until)
                 choosingDays = true
             } else { pages.trends.anchor = nil }
         } label: {

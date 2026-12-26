@@ -22,13 +22,19 @@ LocalDate = Annotated[dt.date, Field(strict=False)]
 BlockName = Annotated[str, Field(min_length=1, max_length=500)]
 SupportingNote = Annotated[str, Field(max_length=4000)]
 TypePath = Annotated[str, Field(min_length=1, max_length=200)]
+StartOccurrence = Annotated[
+    Literal["first", "second"],
+    Field(description="With duration_minutes only, when the clocks go back and start_minute occurs twice that day."),
+]
 
 
 class CreatePlannedOption(Strict):
     action: Literal["create_planned_block"]
     date: LocalDate
     start_minute: StartMinute
-    end_minute: EndMinute
+    end_minute: EndMinute | None = None
+    duration_minutes: DurationMinutes | None = Field(default=None, description="Elapsed length, instead of end_minute.")
+    start_occurrence: StartOccurrence | None = None
     name: BlockName | None = None
     task_id: SavedId | None = None
     task_type_id: SavedId | None = None
@@ -36,7 +42,11 @@ class CreatePlannedOption(Strict):
 
     @model_validator(mode="after")
     def ordered(self):
-        if self.end_minute <= self.start_minute:
+        if (self.end_minute is None) == (self.duration_minutes is None):
+            raise ValueError("Provide exactly one of end_minute or duration_minutes")
+        if self.start_occurrence and self.duration_minutes is None:
+            raise ValueError("start_occurrence needs duration_minutes")
+        if self.end_minute is not None and self.end_minute <= self.start_minute:
             raise ValueError("end_minute must be after start_minute")
         return self
 
@@ -185,6 +195,7 @@ class CreatePlannedTemplate(Strict):
     start_minute: StartMinute | None = None
     end_minute: EndMinute | None = None
     duration_minutes: DurationMinutes | None = None
+    start_occurrence: StartOccurrence | None = None
     name: BlockName | None = None
     task_id: SavedId | None = None
     task_type_id: SavedId | None = None
@@ -194,6 +205,10 @@ class CreatePlannedTemplate(Strict):
 class ResizePlannedTemplate(Strict):
     action: Literal["resize_planned_block"]
     block_id: SavedId
+    change: Literal["total", "extend", "shorten"] = Field(
+        default="total",
+        description="What the answer means: the block's new total length, or how much to extend or shorten it by.",
+    )
 
 
 DayPickerTemplate = Annotated[
@@ -254,7 +269,8 @@ class DayActionQuestion(DayQuestion):
                 if tpl.date is not None:
                     raise ValueError("Move template for kind='date' must omit date")
             elif isinstance(tpl, CreatePlannedTemplate):
-                if tpl.date is not None or tpl.start_minute is None or tpl.end_minute is None or tpl.end_minute <= tpl.start_minute:
+                if (tpl.date is not None or tpl.start_minute is None or tpl.end_minute is None
+                        or tpl.end_minute <= tpl.start_minute or tpl.start_occurrence is not None):
                     raise ValueError("Create template for kind='date' needs start_minute < end_minute and no date")
             else:
                 raise ValueError("kind='date' supports move_planned_block or create_planned_block templates")
@@ -276,6 +292,10 @@ or parameter remains, bind the typed action directly to ask_user so tapping exec
   `task_type_id` and `note` when scheduling a Task or classified block).
 - For an existing Planned Block missing just a start time, date or duration (when not using time_range),
   use kind="time", "date" or "duration" with `template`.
+- A duration answer to a resize_planned_block template sets the block's total length. Ask "How long should it last
+  in total?". To ask how much longer or shorter instead, set `change` to "extend" or "shorten" and say so in the prompt.
+- duration_minutes counts elapsed time across clock changes. If a start time occurs twice because the clocks go
+  back, ask which one with `choices` that set duration_minutes and `start_occurrence`.
 NEVER attach `choices`, `draft` or `template` to advisory, read-only, preference or "don't change anything"
 questions — use plain `options` (without `choices`/`template`) when the user did not ask to save a change.
 """
@@ -303,12 +323,14 @@ def _tracking_args(cmd: BaseModel):
     action = cmd.action
     if action == "backfill_actual":
         sh, sm = divmod(cmd.start_minute, 60)
+        eh, em = divmod(cmd.end_minute % 1440, 60)
         args = dict(
             action="backfill",
             date=cmd.date.isoformat(),
             hour=sh,
             minute=sm,
-            duration_minutes=cmd.end_minute - cmd.start_minute,
+            end_hour=eh,
+            end_minute=em,
             task_type_paths=list(cmd.task_type_paths),
             block_name=cmd.name,
             note=cmd.note,
@@ -330,7 +352,8 @@ def _tracking_args(cmd: BaseModel):
         if cmd.start_minute is not None:
             args["start_hour"], args["start_minute"] = divmod(cmd.start_minute, 60)
         if cmd.end_minute is not None:
-            args["end_hour"], args["end_minute"] = divmod(cmd.end_minute, 60)
+            # Midnight at the end of the day is 00:00, the first one after the start.
+            args["end_hour"], args["end_minute"] = divmod(cmd.end_minute % 1440, 60)
         if cmd.name is not None:
             args["block_name"] = cmd.name
         if cmd.note is not None:
@@ -342,14 +365,25 @@ def _tracking_args(cmd: BaseModel):
     raise ValueError(f"Unsupported tracking action: {action}")
 
 
+def _explicit_clock(args: dict) -> dict:
+    """Option hours are always 24-hour. Without a meridiem, tracking reads 9 as either 09:00 or 21:00."""
+    exact = dict(args)
+    for prefix in ("", "start_", "end_"):
+        hour = args.get(f"{prefix}hour")
+        if hour is not None:
+            exact[f"{prefix}hour"] = hour % 12 or 12
+            exact[f"{prefix}meridiem"] = "pm" if hour >= 12 else "am"
+    return exact
+
+
 def build_tracking_proposal(entry: dict, sent_at: dt.datetime, tracking_ctx: dict | None, db=None) -> dict:
     if not tracking_ctx:
         raise ValueError("Tracking context unavailable for recording option.")
     if entry["tool"] == "propose_tracking":
-        args = tracking_v2.ProposeTrackingV2Args.model_validate(entry["args"])
+        args = tracking_v2.ProposeTrackingV2Args.model_validate(_explicit_clock(entry["args"]))
         built = tracking_v2.propose(args, sent_at, tracking_ctx, db)
     else:
-        args = tracking_v2.BoundaryChangeArgs.model_validate(entry["args"])
+        args = tracking_v2.BoundaryChangeArgs.model_validate(_explicit_clock(entry["args"]))
         built = tracking_v2.propose_change(args, sent_at, tracking_ctx, db)
     if "error" in built:
         raise ValueError(built["error"])
@@ -392,7 +426,10 @@ class BoundQuestion(NamedTuple):
     private_bindings: dict[str, Any] | None
 
 
-def validate_and_bind(question: DayActionQuestion, sent_at: dt.datetime, tracking_ctx: dict | None) -> BoundQuestion:
+def validate_and_bind(
+    question: DayActionQuestion, sent_at: dt.datetime, tracking_ctx: dict | None,
+    *, block_guards: dict[int, str | None] | None = None,
+) -> BoundQuestion:
     now = utc_now()
     public = {
         "prompt": question.prompt,
@@ -410,6 +447,13 @@ def validate_and_bind(question: DayActionQuestion, sent_at: dt.datetime, trackin
                     _dry_run_command(db, entry, now, sent_at, tracking_ctx)
                 except ValueError as error:
                     raise ValueError(f"Invalid choice '{choice.label}': {error}") from error
+                command = choice.command
+                if isinstance(command, EditActualOption):
+                    entry["block_guard"] = (block_guards or {}).get(command.actual_block_id)
+                elif isinstance(command, DeletePlannedOption) or (
+                    isinstance(command, EditPlannedOption) and "note" in command.model_fields_set
+                ):
+                    entry["block_guard"] = (block_guards or {}).get(command.block_id)
                 mapped[choice.label] = entry
             bindings = {"mode": "choices", "choices": mapped}
         elif question.draft is not None:
@@ -510,11 +554,9 @@ def find_matching_bound_action(bindings: dict | None, message: str, selected_ran
                 cmd["start_minute"] = start
                 return {"kind": "plan", "command": cmd}
             if action == "create_planned_block":
-                duration = tpl.pop("duration_minutes", None)
-                if not duration or start + duration > 1440:
+                if not tpl.get("duration_minutes"):
                     return None
                 tpl["start_minute"] = start
-                tpl["end_minute"] = start + duration
                 return {"kind": "plan", "command": tpl}
         if kind == "date":
             match = _DATE_RE.match(message)
@@ -533,13 +575,17 @@ def find_matching_bound_action(bindings: dict | None, message: str, selected_ran
             if minutes is None:
                 return None
             if action == "create_planned_block":
-                start = tpl.get("start_minute")
-                if start is None or start + minutes > 1440:
+                if tpl.get("start_minute") is None:
                     return None
-                tpl["end_minute"] = start + minutes
+                tpl["duration_minutes"] = minutes
                 return {"kind": "plan", "command": tpl}
             if action == "resize_planned_block":
-                return {"kind": "plan", "command": {"action": "edit_planned_block", "block_id": tpl["block_id"], "delta_minutes": minutes}}
+                change = tpl.get("change", "total")
+                length = (
+                    {"duration_minutes": minutes} if change == "total"
+                    else {"delta_minutes": minutes if change == "extend" else -minutes}
+                )
+                return {"kind": "plan", "command": {"action": "edit_planned_block", "block_id": tpl["block_id"], **length}}
     return None
 
 

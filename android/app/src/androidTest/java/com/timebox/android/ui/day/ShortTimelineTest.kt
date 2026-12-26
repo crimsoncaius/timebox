@@ -8,19 +8,53 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import com.timebox.android.data.*
+import com.timebox.android.ui.chronicle.AppIdentity
+import com.timebox.android.ui.chronicle.AppSession
 import com.timebox.android.ui.theme.TimeboxTheme
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
 import java.time.LocalDate
+import java.time.ZoneOffset
 
 class ShortTimelineTest {
     @get:Rule val compose = createComposeRule()
+
+    @Test fun evenABriefSessionOpensReadOnlyDetailsWithoutSelectingATimeSlot() {
+        val date = LocalDate.of(2026, 9, 13)
+        val day = Day(date, emptyList(), timezone = "UTC", today = date.plusDays(1), serverNowMinute = null)
+        val start = date.atTime(0, 3).toInstant(ZoneOffset.UTC).toEpochMilli()
+        val usage = DayUsage(
+            date, ZoneOffset.UTC,
+            sessions = listOf(AppSession("maps", start, start + 5_000L)),
+            identities = mapOf("maps" to AppIdentity("Maps", null)),
+        )
+        var edits = 0
+        compose.setContent {
+            TimeboxTheme {
+                Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                    DayTimeline(
+                        day, null, null, onTapSlot = { _, _ -> edits++ }, onSelectBlock = { edits++ },
+                        apps = { modifier -> DayAppLane(usage, modifier) },
+                    )
+                }
+            }
+        }
+        compose.onNodeWithTag("day-lane-apps").performSemanticsAction(SemanticsActions.OnClick)
+        compose.onNodeWithText("Maps").assertIsDisplayed()
+        compose.onNodeWithText("00:03:00 – 00:03:05").assertIsDisplayed()
+        assertEquals(0, edits)
+        assertTrue(day.actualBlocks.isEmpty())
+    }
 
     @Test fun pinchEnlargesBothLanesWithoutEditingTheirTimes() {
         val zoom = TimelineZoom()

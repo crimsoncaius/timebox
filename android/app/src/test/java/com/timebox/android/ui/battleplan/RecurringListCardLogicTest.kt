@@ -3,6 +3,7 @@ package com.timebox.android.ui.battleplan
 import com.timebox.android.data.RecurrenceFrequency
 import com.timebox.android.data.RecurrenceMode
 import com.timebox.android.data.RecurrenceStatus
+import com.timebox.android.data.RecurrenceWindow
 import com.timebox.android.data.RecurringTemplate
 import java.time.Instant
 import java.time.LocalDate
@@ -20,8 +21,13 @@ class RecurringListCardLogicTest {
 
     @Test
     fun quotaSeriesShowPeriodEndOnTheThirdChip() {
-        val template = series(mode = RecurrenceMode.Quota, next = LocalDate.of(2026, 9, 21))
-        assertEquals("Period ends 21 Sep", recurringListTimingFact(template))
+        val start = LocalDate.of(2026, 9, 21)
+        for (lastDay in listOf(21, 27, 30)) {
+            val template = series(mode = RecurrenceMode.Quota, next = start).copy(
+                upcoming = listOf(RecurrenceWindow("quota:$start", start, start.withDayOfMonth(lastDay))),
+            )
+            assertEquals("Period ends $lastDay Sep", recurringListTimingFact(template))
+        }
     }
 
     @Test

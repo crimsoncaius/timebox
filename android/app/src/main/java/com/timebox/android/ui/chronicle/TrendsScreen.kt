@@ -58,7 +58,7 @@ internal fun trendDuration(seconds: Double): String {
 }
 
 @Composable
-fun TrendsScreen(state: ChronicleUiState, viewModel: ChronicleViewModel, onOpenDay: () -> Unit, onOpenCalendar: () -> Unit) {
+fun TrendsScreen(state: ChronicleUiState, viewModel: ChronicleViewModel, onOpenDay: () -> Unit, onOpenCalendar: () -> Unit, onOpenAppActivity: () -> Unit) {
     val colors = TimeboxTheme.colors
     val report = state.trends
     var choosingDays by rememberSaveable { mutableStateOf(false) }
@@ -113,6 +113,7 @@ fun TrendsScreen(state: ChronicleUiState, viewModel: ChronicleViewModel, onOpenD
                 }
             }
         }
+        TextButton(onClick = onOpenAppActivity) { Text("App Activity") }
         if (choosingDays && state.period == "custom") {
             CustomRangeSheet(
                 start = customStart,
@@ -249,7 +250,7 @@ private fun TrendColumns.TrendNode(node: TrendNodeDto, total: Double, depth: Int
         // Direct time participates in the same ranking as immediate children.
         val direct = if (node.directSeconds > 0) listOf(TrendNodeDto("${node.path}/", "Directly under ${node.name}", node.directSeconds, node.directSeconds, node.directDays, node.directDays)) else emptyList()
         (node.children + direct).sortedWith(compareByDescending<TrendNodeDto> { it.durationSeconds }.thenBy { it.path }).forEach { child -> key(child.path) {
-            if (child.path.endsWith('/')) TrendRow(child.name, "(direct)", child.durationSeconds, total, depth + 1, direct = true, onDays = onDays?.let { drill -> { drill(child.name, child.days) } })
+            if (child.path.endsWith('/')) TrendRow(child.name, "(direct)", child.durationSeconds, total, depth + 1, direct = true, onDays = onDays?.let { drill -> { drill("Directly under ${node.path}", child.days) } })
             else TrendNode(child, total, depth + 1, onDays)
         } }
     }

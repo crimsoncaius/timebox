@@ -96,9 +96,9 @@ def read_goal(db: Session, goal: TimeGoal, anchor: dt.date, week: dt.date,
     anchor = min(anchor, goal.end_date) if goal.end_date else anchor
     start, natural_end = period_bounds(goal, anchor)
     end = min(natural_end, goal.end_date) if goal.end_date else natural_end
-    days: dict[dt.date, float] = defaultdict(float)
+    days: dict[dt.date, dt.timedelta] = defaultdict(dt.timedelta)
     blocks = {}
-    duration = 0.0
+    duration = dt.timedelta()
     path = goal.task_type.name
     if segments is None:
         segments = actual_segments(db, min(start, week), max(end, week + dt.timedelta(days=6)), timezone, now)
@@ -107,19 +107,19 @@ def read_goal(db: Session, goal: TimeGoal, anchor: dt.date, week: dt.date,
             continue
         if day < goal.start_date or (goal.end_date and day > goal.end_date):
             continue
-        seconds = (right - left).total_seconds()
+        elapsed = right - left
         if week <= day <= week + dt.timedelta(days=6):
-            days[day] += seconds
+            days[day] += elapsed
         if start <= day <= end:
-            duration += seconds
+            duration += elapsed
             if record.id not in blocks:
                 blocks[record.id] = GoalBlock(
                     id=record.id, task_type=record.task_type.name, name=record.name or "",
                     start_at=record.start_at, end_at=record.end_at, credited_seconds=0,
                 )
-            blocks[record.id].credited_seconds += seconds
+            blocks[record.id].credited_seconds += elapsed.total_seconds()
     target = target_at(goal, start)
-    outcome = "met" if duration >= target * 60 else (
+    outcome = "met" if duration >= dt.timedelta(minutes=target) else (
         "upcoming" if start > today else
         "excused" if goal.end_date is not None and end == goal.end_date else
         "missed" if end < today else "in_progress"
@@ -131,9 +131,9 @@ def read_goal(db: Session, goal: TimeGoal, anchor: dt.date, week: dt.date,
         id=goal.id, task_type_id=goal.task_type_id, task_type=path, unit=goal.unit,
         interval=goal.interval, start_date=goal.start_date, end_date=goal.end_date,
         target_minutes=target_at(goal, current_start), next_target_minutes=pending, next_target_date=following,
-        period=GoalPeriod(start=start, end=end, target_minutes=target, duration_seconds=duration,
+        period=GoalPeriod(start=start, end=end, target_minutes=target, duration_seconds=duration.total_seconds(),
                           outcome=outcome, blocks=sorted(blocks.values(), key=lambda b: b.start_at)),
-        days=days,
+        days={day: elapsed.total_seconds() for day, elapsed in days.items()},
     )
 
 

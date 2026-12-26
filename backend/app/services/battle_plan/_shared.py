@@ -1,18 +1,36 @@
 from __future__ import annotations
 
 import datetime as dt
+from collections.abc import Iterable
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm.attributes import flag_modified
 
 from app.core.config import Settings
 from app.core.time import as_utc, get_zone, utc_now
+from app.models.activity import ActivityState
 from app.models.battle_plan import Project, Task, TaskStatus
 from app.models.task_type import TaskType
 from app.models.time_block import BlockLane, TimeBlock
 from app.schemas.battle_plan import ProjectRead, SubtaskRead, TaskOccurrenceIdentityRead, TaskRead
+from app.services import activity_reconciliation, planned_intervals
 
 TRASH_DAYS = 30
+
+
+def _delete_with_tasks(db: Session, state: ActivityState, rows: Iterable[Task | Project]) -> None:
+    """Include cascaded Tasks (notably Session Tasks) before the deletion flushes."""
+    with db.no_autoflush:
+        for row in rows:
+            db.delete(row)
+        deleted = [row for row in db.deleted if isinstance(row, Task)]
+        activity_reconciliation.detach_tasks(db, state, {row.id for row in deleted})
+        for task in deleted:
+            for block in task.time_blocks:
+                if block.lane == BlockLane.actual:
+                    # ORM unlinking would otherwise replace the journal's timestamp.
+                    flag_modified(block, "updated_at")
 
 
 def _clean_name(value: str) -> str:
@@ -175,6 +193,7 @@ def _to_read(
         completion_precision=task.completion_precision,
         completion_local_date=task.completion_local_date,
         completion_timezone=task.completion_timezone,
+        completion_generation=task.completion_generation,
         version=task.version,
         urgency=task.urgency,
         importance=task.importance,
@@ -191,9 +210,12 @@ def _to_read(
         overdue=_is_overdue(task, settings, now),
         planned_dates=sorted(
             {
-                block.day.date
+                date
                 for block in task.time_blocks
                 if block.lane == BlockLane.planned
+                for date in planned_intervals.plan_dates(
+                    block.day.date, block.start_at, block.end_at, settings.app_timezone
+                )
             }
         ),
         occurrence=(

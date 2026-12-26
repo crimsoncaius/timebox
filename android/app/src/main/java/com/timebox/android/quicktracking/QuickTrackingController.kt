@@ -11,6 +11,7 @@ import com.timebox.android.data.remote.ApiFactory
 import com.timebox.android.data.remote.TaskTypeDto
 import com.timebox.android.ui.assistant.HttpAssistantTransport
 import com.timebox.android.ui.assistant.AssistantStep
+import com.timebox.android.ui.assistant.ReviewRejectedException
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.serialization.encodeToString
@@ -20,7 +21,6 @@ import java.util.UUID
 
 data class QuickTypeOffer(
     val requestId: String, val selected: TaskTypeDto, val choices: List<TaskTypeDto>,
-    val operationId: String = UUID.randomUUID().toString(),
 ) {
     val action get() = if (selected.name == "unspecified") "Add type" else "Change type"
 }
@@ -261,6 +261,50 @@ class QuickTrackingController(context: Context, private val repository: TimeboxR
         }
     }
 
+    private class TypeAttempt(val requestId: String, val typeId: Int, val operationId: String, var unconfirmed: Boolean = false)
+    private var typeAttempt: TypeAttempt? = null
+
+    private suspend fun checkType(attempt: TypeAttempt) {
+        activity.refresh()
+        attempt.unconfirmed = activity.state.value.error != null
+    }
+
+    /** Returns only once the submitted type is saved. A lost reply is checked against the running recording. */
+    private suspend fun saveType(offer: QuickTypeOffer, choice: TaskTypeDto, settings: AppSettings) {
+        val earlier = typeAttempt?.takeIf { it.requestId == offer.requestId }
+        if (earlier?.unconfirmed == true) {
+            checkType(earlier)
+            if (earlier.typeId == choice.id && activity.quickTypeSaved(offer.requestId, choice.id)) return
+            check(!earlier.unconfirmed || earlier.typeId == choice.id) { "Reconnect to check the earlier type change first." }
+        }
+        check(!activity.state.value.pending && activity.canUndoQuick(offer.requestId)) { "This recording changed. Check the activity in Day." }
+        // A repeated choice reuses its operation. A different one is a new change.
+        val attempt = earlier?.takeIf { it.typeId == choice.id }
+            ?: TypeAttempt(offer.requestId, choice.id, UUID.randomUUID().toString())
+        typeAttempt = attempt
+        val reply = try {
+            transport(settings).reviewRequest("quick-tracking/${offer.requestId}/type", buildJsonObject {
+                put("operation_id", attempt.operationId)
+                put("task_type_id", choice.id)
+                put("task_type_name", choice.name)
+            })
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            val rejected = error is ReviewRejectedException && error.status in setOf(400, 404, 409, 422)
+            checkType(attempt)
+            if (rejected) attempt.unconfirmed = false
+            else if (activity.quickTypeSaved(offer.requestId, choice.id)) return
+            check(!attempt.unconfirmed) { "Could not confirm the type change. Reconnect and choose the same type to check it." }
+            throw error
+        }
+        activity.refresh()
+        val record = reply["record"]?.jsonObject
+        check(record?.get("task_type_id")?.jsonPrimitive?.intOrNull == choice.id && record?.get("end_at") == JsonNull) {
+            "This recording changed. Check the activity in Day."
+        }
+    }
+
     fun changeType(offer: QuickTypeOffer, choice: TaskTypeDto) {
         val saved = state.value
         if (saved.busy || saved.typeOffer != offer || choice.id == offer.selected.id || choice !in offer.choices) return
@@ -269,18 +313,9 @@ class QuickTrackingController(context: Context, private val repository: TimeboxR
         scope.launch {
             try {
                 val settings = repository.settings.first()
-                check(settings.assistantIdentity() == origin && !activity.state.value.pending &&
-                    activity.canUndoQuick(offer.requestId)) { "This recording changed. Check the activity in Day." }
-                val reply = transport(settings).reviewRequest("quick-tracking/${offer.requestId}/type", buildJsonObject {
-                    put("operation_id", offer.operationId)
-                    put("task_type_id", choice.id)
-                    put("task_type_name", choice.name)
-                })
-                activity.refresh()
-                val record = reply["record"]?.jsonObject
-                check(record?.get("task_type_id")?.jsonPrimitive?.intOrNull == choice.id && record?.get("end_at") == JsonNull) {
-                    "This recording changed. Check the activity in Day."
-                }
+                check(settings.assistantIdentity() == origin) { "This recording changed. Check the activity in Day." }
+                saveType(offer, choice, settings)
+                typeAttempt = null
                 if (state.value.typeOffer == offer && endpoint.value == origin)
                     mutableState.value = saved.copy(message = "Tracking · ${choice.quickLabel()}", typeOffer = null, undoId = null)
             } catch (error: CancellationException) {
@@ -320,6 +355,16 @@ class QuickTrackingController(context: Context, private val repository: TimeboxR
         }
         mutableState.value = QuickCaptureState(busy = true, message = "Undoing activity change…", undoFeedback = true)
         scope.launch {
+            val attempt = typeAttempt?.takeIf { it.requestId == id && it.unconfirmed }
+            if (attempt != null) {
+                checkType(attempt)
+                if (attempt.unconfirmed) {
+                    mutableState.value = previous.copy(message = "Reconnect to check whether the type change saved, then try Undo again.")
+                    delay(undoTimeoutMillis)
+                    clearUndo(id)
+                    return@launch
+                }
+            }
             var undoOperation: String? = null
             val result = activity.undoSwitch(id) { undoOperation = it }
             if (result.isSuccess) activity.refresh()
@@ -329,7 +374,10 @@ class QuickTrackingController(context: Context, private val repository: TimeboxR
             val error = if (changed) "The affected activity changed. Check it in Day." else sync.error.takeUnless { sync.offline && sync.pending }
             val message = result.fold(
                 onSuccess = { error ?: if (sync.pending) "Undo saved on this device." else "Activity change undone." },
-                onFailure = { "Could not undo this change. Check the activity in Day." },
+                onFailure = {
+                    val current = activity.state.value.snapshot?.current
+                    "Could not undo this change." + (current?.let { " ${it.name ?: it.taskType.name} is running." } ?: "") + " Check the activity in Day."
+                },
             )
             val feedback = QuickCaptureState(message = message, saved = result.isSuccess && error == null, undoFeedback = true)
             mutableState.value = feedback

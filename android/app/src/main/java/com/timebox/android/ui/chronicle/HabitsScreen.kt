@@ -406,7 +406,7 @@ fun HabitsScreen(viewModel: HabitsViewModel, state: HabitsUiState, onCreateRouti
                                     Icon(Icons.Outlined.Add, contentDescription = "Track ${candidate.title} as a habit", tint = colors.onVariant)
                                 }
                             }
-                            candidate.checklistItems.sortedBy { it.position }.filterNot { it.trackAsHabit }.forEach { item ->
+                            candidate.scheduledChecklistItems.sortedBy { it.position }.filterNot { it.trackAsHabit }.forEach { item ->
                                 Row(
                                     Modifier.fillMaxWidth().padding(start = 16.dp).clip(TimeboxShapes.field)
                                         .clickable { viewModel.addHabitItem(candidate, item.id); viewModel.dismissCandidates() }

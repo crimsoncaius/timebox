@@ -45,7 +45,7 @@ import java.time.format.DateTimeFormatter
 /** The running Actual's compact summary; corrections retain its open end. */
 @Composable
 internal fun RunningActualSheet(actual: ActualBlockDto, repository: ActivityRepository,
-                                onDismiss: () -> Unit, onOpenLinkedTask: (Int) -> Unit) {
+                                onDismiss: () -> Unit, onOpenLinkedTask: (Int) -> Unit, onNotes: () -> Unit) {
     val state by repository.state.collectAsState()
     LaunchedEffect(state.snapshot?.current?.id, actual.endAt) {
         if (state.snapshot?.current?.id != actual.id || actual.endAt != null) onDismiss()
@@ -139,10 +139,6 @@ internal fun RunningActualSheet(actual: ActualBlockDto, repository: ActivityRepo
             }, loadPlanTitles = loadPlanTitles)
         return
     }
-    if (action == "notes") {
-        CurrentActivityNotesSheet(actual, repository, onDismiss = { action = null })
-        return
-    }
     val started = parseActivityInstant(actual.startAt).atZone(zone)
     val clock = DateTimeFormatter.ofPattern(if (started.toLocalDate() == now.atZone(zone).toLocalDate()) "HH:mm" else "d MMM, HH:mm")
     val changed = name.trim() != actual.name.orEmpty() || note != actual.note.orEmpty() || typeId != actual.taskTypeId ||
@@ -170,6 +166,7 @@ internal fun RunningActualSheet(actual: ActualBlockDto, repository: ActivityRepo
         },
     ) {
         if (!editing) {
+            com.timebox.android.ui.workouts.WorkoutLink(actual.id, onDismiss)
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(title, style = TimeboxTheme.type.sectionTitle.copy(fontSize = 20.sp), color = colors.on)
                 actual.secondaryIdentity()?.let { Text(it, color = colors.onVariant, style = TimeboxTheme.type.bodySmall) }
@@ -177,7 +174,7 @@ internal fun RunningActualSheet(actual: ActualBlockDto, repository: ActivityRepo
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 SheetRowLink("Edit details", ::edit, enabled = enabled)
                 SheetRowLink(
-                    "Notes", { action = "notes" }, enabled = enabled,
+                    "Notes", onNotes, enabled = enabled,
                     detail = if (actual.taskId != null) "Task Description"
                         else actual.note?.lineSequence()?.firstOrNull { it.isNotBlank() } ?: "Add a note",
                 )

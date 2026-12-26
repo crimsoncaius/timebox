@@ -61,6 +61,10 @@ export class ApiHttpError extends Error {
   }
 }
 
+/** The server refused this exact write. Any other failure leaves its outcome unknown. */
+export const isWriteRejection = (error: unknown): error is ApiHttpError =>
+  error instanceof ApiHttpError && [400, 404, 409, 422].includes(error.status)
+
 function formatFastApiDetail(detail: unknown): string {
   if (typeof detail === 'string') return detail
   if (Array.isArray(detail)) {

@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from app.ai import providers
 from app.ai.chat import chat_model_ids
 from app.core.config import get_settings
+from app.core.time import utc_now
 from app.db.activity_admission import admission
 from app.db.session import get_engine
 from app.models.activity import ActivityOperation, ActivityState
@@ -26,6 +27,7 @@ from app.services import (
     activity_service,
     assistant_domain_reads,
     assistant_habit_decisions,
+    quick_habit_undo,
     quick_tracking_fast,
 )
 from app.services import assistant_domain_proposals as domain
@@ -36,7 +38,6 @@ from app.services.assistant_limits import TASK_ADMISSION_SECONDS
 from app.services.assistant_specialists import HANDOFF_DESTINATIONS
 from app.services.change_history import assistant_group
 from app.services.quick_tracking_selection import block_name, linked_task, task_title
-from app.services.recurrence import habits as habit_service
 
 tracer = trace.get_tracer(__name__)
 
@@ -180,7 +181,7 @@ async def interpret(body: QuickRequest):
 
 
 async def _interpret(body: QuickRequest):
-    received = dt.datetime.now(dt.UTC)
+    received = utc_now()
     reference = body.reference_at or received
     if reference > received + dt.timedelta(seconds=5):
         raise HTTPException(409, "The command time is ahead of the server. Check your device’s time and send a new command.")
@@ -196,6 +197,9 @@ async def _interpret(body: QuickRequest):
         activity = db.get(ActivityState, 1)
         from app.services.assistant_permissions import grant
         allowed = grant(db)
+        # Capture the revision before waiting for any interpreter. A later
+        # client refresh must not silently retarget this request.
+        activity_cursor = activity.cursor if activity else 0
         timezone = (activity.reporting_timezone if activity else None) or get_settings().app_timezone
         types = dict(db.execute(select(TaskType.id, TaskType.name).where(TaskType.is_merged.is_(False))).tuples().all())
     zone = ZoneInfo(timezone)
@@ -278,7 +282,8 @@ async def _interpret(body: QuickRequest):
         db.flush()
         db.add(AssistantAttempt(run_id=str(body.request_id), conversation_id=conversation, question=body.message,
             model=validation.get("interpreter") or chat_model_ids()[0], status="completed", tracking_mode="quick",
-            context_inputs={"request": request, "result": result, "validation": validation}))
+            context_inputs={"request": request, "result": result, "validation": validation,
+                            "activity_cursor": activity_cursor}))
         db.commit()
     return result
 
@@ -354,7 +359,9 @@ def _save_quick_habit(
         }])
         proposal_id = str(uuid4())
         try:
-            with Session(
+            # Domain services release their own savepoints. Keep a rollback
+            # boundary around the entire change in case we must save a noop.
+            with outer.begin_nested(), Session(
                 bind=outer.connection(),
                 join_transaction_mode="create_savepoint",
                 autoflush=False,
@@ -377,7 +384,7 @@ def _save_quick_habit(
                 db.add(proposal)
                 db.flush()
                 with assistant_group(db):
-                    applied = domain.apply_habit_ticks(db, proposal, received)
+                    applied = quick_habit_undo.apply(db, proposal, received)
                 proposal.receipt = {"outcome": "applied", "committed_at": received.isoformat(), **applied}
                 db.commit()
         except (ValueError, domain.Stale) as error:
@@ -413,83 +420,59 @@ def _save_quick_habit(
 
 def undo_habit(request_id: str, *, conversation=False) -> dict:
     """Reverse a today-only Quick Access habit tick if it still matches current state (ADR 0039)."""
-    now = dt.datetime.now(dt.UTC)
     with (
         admission(get_engine(), exclusive=True, timeout=TASK_ADMISSION_SECONDS) as connection,
         assistant_session(connection, autoflush=False) as outer,
     ):
+        now = utc_now()
         attempt = outer.scalar(select(AssistantAttempt).where(
             AssistantAttempt.run_id == request_id,
             (AssistantAttempt.tracking_mode != "quick" if conversation else AssistantAttempt.tracking_mode == "quick"),
         ))
+        if attempt is None or not attempt.tracking_result:
+            raise HTTPException(404, "Quick Habit tick not found.")
+        receipt = attempt.tracking_result
         proposal = outer.scalar(select(AssistantDomainProposal).where(
+            AssistantDomainProposal.id == receipt.get("proposal_id"),
             AssistantDomainProposal.run_id == request_id,
             AssistantDomainProposal.kind == "habit_ticks",
         ))
-        if attempt is None or proposal is None or (conversation and (attempt.tracking_result or {}).get("action") != "habit"):
+        if proposal is None or (conversation and receipt.get("action") != "habit"):
             raise HTTPException(404, "Quick Habit tick not found.")
-        if proposal.status == "undone" or (attempt.tracking_result or {}).get("status") == "undone":
-            return {"status": "undone", "message": "Habit tick undone."}
-        if proposal.status != "applied" or len(proposal.review.get("changes", [])) != 1:
+        if proposal.status == "undone" and receipt.get("status") == "undone":
+            return {"status": "undone", "message": receipt.get("message", "Habit tick undone.")}
+        if (proposal.status != "applied" or receipt.get("status") != "recorded"
+                or len(proposal.review.get("changes", [])) != 1):
             raise HTTPException(409, "This Habit tick can no longer be undone.")
 
-        change = proposal.review["changes"][0]
-        template_id = change["template_id"]
-        item_id = change["item_id"]
-        action = change["action"]
-        day = dt.date.fromisoformat(change["date"])
-
-        with Session(
-            bind=outer.connection(),
-            join_transaction_mode="create_savepoint",
-            autoflush=False,
-            expire_on_commit=False,
-        ) as db:
-            settings = domain.reporting(db)
-            today = domain.today_for(settings, now)
-            if day != today:
-                raise HTTPException(409, "This Habit tick is from an earlier day. Change it in Habits.")
-            try:
-                habit, title, cell = domain.habit_cell(db, settings, today, template_id, item_id, day)
-            except ValueError:
-                raise HTTPException(409, "This Habit changed since it was ticked. Check it in Habits.") from None
-
-            if item_id is not None:
-                if action == "tick" and cell.state != "met":
-                    raise HTTPException(409, f"{title} changed since it was ticked. Check it in Habits.")
-                if action == "untick" and cell.state != "open":
-                    raise HTTPException(409, f"{title} changed since it was unticked. Check it in Habits.")
-            elif habit.mode.value == "quota":
-                expected_after = change["after"]["count"]
-                if action == "tick" and cell.count < max(1, expected_after):
-                    raise HTTPException(409, f"{title} changed since it was ticked. Check it in Habits.")
-                if action == "untick" and cell.count != expected_after:
-                    raise HTTPException(409, f"{title} changed since it was unticked. Check it in Habits.")
-            else:
-                if action == "tick" and cell.state != "met":
-                    raise HTTPException(409, f"{title} changed since it was ticked. Check it in Habits.")
-                if action == "untick" and cell.state != "open":
-                    raise HTTPException(409, f"{title} changed since it was unticked. Check it in Habits.")
-
-            with assistant_group(db):
-                if item_id is not None:
-                    habit_service.set_item_checked(db, template_id, item_id, day, action == "untick", settings, today=today)
-                elif action == "tick":
-                    habit_service.untick(db, template_id, day, settings, today=today, match_daily_tracker=True)
-                else:
-                    habit_service.tick(db, template_id, day, settings, today=today, now=now)
-            db.commit()
-
+        # Start the enclosing write before any domain savepoint, also on SQLite.
+        # A conflict or a lost transaction rolls the claim back with the changes.
         proposal.status = "undone"
         proposal.decided_at = now
+        outer.flush()
+        try:
+            with Session(
+                bind=outer.connection(),
+                join_transaction_mode="create_savepoint",
+                autoflush=False,
+                expire_on_commit=False,
+            ) as db:
+                with assistant_group(db):
+                    message = quick_habit_undo.undo(db, proposal, now)
+                db.commit()
+        except domain.Stale as error:
+            raise HTTPException(409, str(error)) from None
+        except ValueError:
+            raise HTTPException(409, "This Habit or its linked work changed. Check it in Habits.") from None
         attempt.tracking_result = {
-            **(attempt.tracking_result or {}),
+            **receipt,
             "status": "undone",
+            "message": message,
             "undo_available": False,
             "undone_at": now.isoformat(),
         }
         outer.commit()
-        return {"status": "undone", "message": "Habit tick undone."}
+        return {"status": "undone", "message": message}
 
 
 def validate(db, body, timezone):
@@ -512,8 +495,9 @@ def validate(db, body, timezone):
     received = instant(result["received_at"])
     language.validate_instant(body.effective.at, received, timezone, end)
     zone = ZoneInfo(timezone)
-    if (not received <= body.action_at <= received + dt.timedelta(seconds=retry_window_seconds()) or
-            received.astimezone(zone).date() != body.action_at.astimezone(zone).date()):
+    saved = body.quick_journaled_at or body.action_at
+    if (not received <= body.action_at <= saved <= received + dt.timedelta(seconds=retry_window_seconds()) or
+            received.astimezone(zone).date() != saved.astimezone(zone).date()):
         raise ValueError("Quick tracking must be saved within the retry window on the original Reporting Day.")
     if body.effective.mode != ("range" if body.kind in {"edit", "add"} else "instant"):
         raise ValueError("Quick tracking requires its original explicit time.")
@@ -527,7 +511,12 @@ def validate(db, body, timezone):
         raise ValueError("Quick tracking selection does not match its interpretation.")
     if body.kind == "edit" and result["timing"] != "extract":
         raise ValueError("Start correction requires explicit timing.")
-    return attempt
+    guard = None
+    if body.kind in {"start", "switch", "stop"}:
+        # Older interpretations have only the installation's observed cursor.
+        cursor = attempt.context_inputs.get("activity_cursor", body.base_cursor)
+        guard = {"submitted_at": result["received_at"], "cursor": min(cursor, body.base_cursor)}
+    return attempt, guard
 
 
 def receipt(db, body, before, after, attempt):

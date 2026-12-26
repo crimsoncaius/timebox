@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 import TimeboxCore
 @testable import Timebox
@@ -17,13 +18,172 @@ private final class TrackingLinkFixture: AuthenticatedAccountFixture, @unchecked
                      "current": actual, "records": [actual], "plans": [plan]])
         case "/tasks/15":
             respond(["id": 15, "title": "Archived", "description": "Preserve", "archived_at": "2026-12-10T00:00:00Z"])
+        case "/tasks/12/current-description":
+            guard request.httpMethod == "PATCH",
+                  body == ["activity_id": 19, "start_at": "2026-12-20T00:00:00Z",
+                           "description": "Task only", "expected_description": "Original"] else {
+                return respond(["detail": "The Task Description changed."], 409)
+            }
+            respond(["id": 12, "description": "Task only"])
+        case "/sync/battle-plan/snapshot":
+            respond(["revision": 2, "writes_enabled": true, "receipts": [],
+                     "tasks": ["items": [["id": 12, "description": "Task only", "status": "open"]]]])
         default: respond([:], 503)
         }
     }
 }
 
+private final class FocusNotesFixture: AuthenticatedAccountFixture, @unchecked Sendable {
+    static let stopped = Mutex(false)
+
+    override func receive(_ url: URL, body: JSON) {
+        let saving = url.path == "/activity/commands"
+        if saving && Self.stopped.withLock({ $0 }) {
+            return respond(["detail": "The Current Activity changed."], 422)
+        }
+        var row: JSON = ["id": 42, "start_at": "2026-12-20T00:00:00Z", "end_at": .null, "note": "Original"]
+        var packet: JSON = ["protocol": "activity-online-v1", "cursor": 1, "server_at": "2026-12-20T00:20:00Z",
+                            "full_snapshot": true, "offline_ready": true, "reporting_timezone": "UTC"]
+        if saving {
+            guard body["current_note_only"] == true && body["target_id"] == 42 else { return respond([:], 400) }
+            row["note"] = body["note"]
+            packet["cursor"] = 2
+            packet["acknowledgement"] = ["operation_id": body["operation_id"], "outcome": "applied"]
+        }
+        if Self.stopped.withLock({ $0 }) {
+            packet["cursor"] = 3
+            row["end_at"] = "2026-12-20T00:19:00Z"
+        }
+        packet["records"] = [row]
+        packet["current"] = row["end_at"].isNull ? row : .null
+        respond(packet)
+    }
+}
+
+private final class CheckInFixture: AuthenticatedAccountFixture, @unchecked Sendable {
+    static let offline = Mutex(false)
+
+    override func receive(_ url: URL, body: JSON) {
+        if Self.offline.withLock({ $0 }) || url.path != "/activity" { return respond([:], 503) }
+        let row: JSON = ["id": 42, "start_at": "2026-12-20T00:00:00Z", "end_at": .null]
+        respond(["protocol": "activity-online-v1", "cursor": 1, "server_at": "2026-12-20T00:20:00Z",
+                 "full_snapshot": true, "offline_ready": true, "reporting_timezone": "UTC",
+                 "check_in": ["question": ["id": "remote", "activity_id": 42]],
+                 "current": row, "records": [row]])
+    }
+}
+
+private final class RejectedCorrectionFixture: AuthenticatedAccountFixture, @unchecked Sendable {
+    static let commands = Mutex<[JSON]>([])
+
+    override func receive(_ url: URL, body: JSON) {
+        if url.path == "/activity/commands" {
+            Self.commands.withLock { $0.append(body) }
+            if body["kind"] == "edit" { return respond(["detail": "Only active tasks can record Actual time"], 422) }
+            guard body["kind"] == "stop", body["target_id"] == 42, body["stop_if_unchanged"] == true else {
+                return respond([:], 400)
+            }
+        }
+        let end = Self.commands.withLock { $0.first { $0["kind"] == "stop" }?["effective"]["at"] ?? .null }
+        let past: JSON = ["id": 41, "task_id": 12, "start_at": "2026-12-20T00:00:00Z", "end_at": "2026-12-20T00:05:00Z"]
+        let row: JSON = ["id": 42, "start_at": "2026-12-20T00:10:00Z", "end_at": end]
+        var packet: JSON = ["protocol": "activity-online-v1", "cursor": end.isNull ? 1 : 2,
+                            "server_at": "2026-12-20T00:20:00Z", "full_snapshot": true, "offline_ready": true,
+                            "reporting_timezone": "UTC", "records": [past, row], "current": end.isNull ? row : .null]
+        if url.path == "/activity/commands" {
+            packet["acknowledgement"] = ["operation_id": body["operation_id"], "outcome": "applied"]
+        }
+        respond(packet)
+    }
+}
+
 @MainActor
 struct TrackingStoreTests {
+    @Test func rejectedCorrectionSendsTheIndependentStopInTheSameSync() async throws {
+        RejectedCorrectionFixture.commands.withLock { $0 = [] }
+        let session = await syntheticAccountSession(protocolClass: RejectedCorrectionFixture.self)
+        let account = try #require(session.active)
+        let storage = try AccountStorage(origin: account.origin, id: account.id)
+        let store = TrackingStore(account: account, storage: storage)
+        defer {
+            store.close()
+            storage.close()
+            try? AccountStorage.erase(origin: account.origin, id: account.id)
+            withExtendedLifetime(session) {}
+        }
+        await store.refresh()
+        let past = try #require(store.records.first)
+        let end = try #require(TrackingTime.parse("2026-12-20T00:19:01.123456Z"))
+        let edit = try store.submit(.edit, target: past, start: TrackingTime.parse(past["start_at"]),
+                                    end: TrackingTime.parse(past["end_at"]), fields: ["task_id": 12, "note": "Keep me"])
+        let stop = try store.submit(.stop, target: store.current, start: end)
+        await store.refresh()
+        let sent = RejectedCorrectionFixture.commands.withLock { $0 }
+        #expect(sent.map { $0["operation_id"].string } == [edit, stop])
+        #expect(store.issue == nil && store.needsReview && !store.hasPendingChanges)
+        #expect(store.rejected.map { $0["operation_id"].string } == [edit] && store.current == nil)
+        #expect(store.records.last?["end_at"] == TrackingTime.stamp(end))
+    }
+
+    @Test func omittedCheckInDoesNotNeedAttentionButSyncIssuesAndPendingChangesDo() async throws {
+        CheckInFixture.offline.withLock { $0 = false }
+        let session = await syntheticAccountSession(protocolClass: CheckInFixture.self)
+        let account = try #require(session.active)
+        let storage = try AccountStorage(origin: account.origin, id: account.id)
+        let store = TrackingStore(account: account, storage: storage)
+        defer {
+            store.close()
+            storage.close()
+            try? AccountStorage.erase(origin: account.origin, id: account.id)
+            withExtendedLifetime(session) {}
+        }
+        await store.refresh()
+        #expect(store.snapshot["check_in"]["question"]["id"] == "remote")
+        #expect(store.current?.id == 42 && !store.needsAttention)
+        CheckInFixture.offline.withLock { $0 = true }
+        await store.refresh()
+        #expect(store.issue != nil && store.needsAttention)
+        CheckInFixture.offline.withLock { $0 = false }
+        await store.refresh()
+        #expect(!store.needsAttention)
+        CheckInFixture.offline.withLock { $0 = true }
+        try store.submit(.stop, target: store.current, start: store.now)
+        #expect(store.hasPendingChanges && store.needsAttention)
+    }
+
+    @Test func focusKeepsOneEditorThroughARejectedSaveAndRemoteStopUntilDiscard() async throws {
+        FocusNotesFixture.stopped.withLock { $0 = false }
+        let session = await syntheticAccountSession(protocolClass: FocusNotesFixture.self)
+        let account = try #require(session.active)
+        let storage = try AccountStorage(origin: account.origin, id: account.id)
+        let store = TrackingStore(account: account, storage: storage)
+        defer {
+            store.close()
+            storage.close()
+            try? AccountStorage.erase(origin: account.origin, id: account.id)
+            withExtendedLifetime(session) {}
+        }
+        await store.refresh()
+        let original = try #require(store.current)
+        try await store.saveCurrentNote("Confirmed", activity: original)
+        let confirmed = try #require(store.current)
+        #expect(confirmed["note"] == "Confirmed" && !store.hasPendingChanges)
+        store.configureFocus(active: true)
+        store.showNotes(confirmed)
+        guard case .notes(let editor) = store.panel else { Issue.record("Expected Notes"); return }
+        editor.draft = "Keep me"
+        FocusNotesFixture.stopped.withLock { $0 = true }
+        await #expect(throws: HTTPFailure.self) { try await store.saveCurrentNote("Keep me", activity: confirmed) }
+        #expect(store.current == confirmed && !store.hasPendingChanges)
+        await store.refresh()
+        #expect(!store.focused && store.presentsFocus && store.current == nil)
+        guard case .notes(let retained) = store.panel else { Issue.record("Notes closed on Stop"); return }
+        #expect(retained === editor && retained.draft == "Keep me" && retained.changed)
+        await #expect(throws: TrackingError.self) { try await store.saveCurrentNote("Keep me", activity: confirmed) }
+        store.panel = nil
+        #expect(!store.presentsFocus && !store.hasPendingChanges)
+    }
+
     @Test func focusAndTrackingHaveDistinctElapsedLabels() {
         #expect(TrackingLabel.elapsed(0) == "0 secs")
         #expect(TrackingLabel.elapsed(3605) == "1 hour 5 secs")
@@ -171,31 +331,30 @@ struct TrackingStoreTests {
         #expect(item.sourceDate == "2026-12-19" && item.interval.duration == 3600)
         #expect(planner.operations.isEmpty)
         try await TrackingLinks.saveDescription("Task only", activity: current, baseline: baseline, store: store, planner: planner)
-        let edit = try #require(planner.operations.first?.action)
-        #expect(edit["kind"] == "edit" && edit["target"] == linked["id"])
-        #expect(edit["expected"] == ["description": "Original"])
-        #expect(edit["values"] == ["description": "Task only"])
+        #expect(planner.operations.isEmpty)
+        #expect(planner.tasks.first?["description"] == "Task only")
         #expect(store.current == current && !store.hasPendingChanges)
         await #expect(throws: TrackingError.self) {
             try await TrackingLinks.saveDescription("Stale", activity: current, baseline: baseline, store: store, planner: planner)
         }
-        #expect(planner.operations.count == 1)
+        #expect(planner.operations.isEmpty)
     }
 
     @Test func descriptionChangeRequiresTheOriginalTaskAndRunningActivity() throws {
         let task: JSON = ["id": 2, "description": "Initial", "status": "open"]
-        let activity: JSON = ["id": 3, "task_id": 2, "note": "Do not copy"]
+        let activity: JSON = ["id": 3, "task_id": 2, "note": "Do not copy", "start_at": "2026-12-20T00:00:00Z"]
         func patch(_ latest: JSON, _ current: JSON?) throws -> JSON {
             try TrackingLinks.descriptionPatch(activity: activity, baseline: task, current: current, latest: latest, text: "")
         }
-        #expect(try patch(task, activity) == ["description": ""])
+        #expect(try patch(task, activity) == ["description": "", "expected_description": "Initial",
+                                              "activity_id": 3, "start_at": activity["start_at"]])
         let changes: [JSON] = [["id": 8], ["archived_at": "now"], ["deleted_at": "now"],
                                ["description": "Updated elsewhere"], ["status": "completed"]]
         for change in changes {
             #expect(throws: TrackingError.self) { try patch(task.merging(change), activity) }
         }
         #expect(throws: TrackingError.self) { try patch(task, nil) }
-        for change: JSON in [["id": 4], ["task_id": 5], ["end_at": "now"]] {
+        for change: JSON in [["id": 4], ["task_id": 5], ["end_at": "now"], ["start_at": "later"]] {
             #expect(throws: TrackingError.self) { try patch(task, activity.merging(change)) }
         }
     }

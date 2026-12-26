@@ -26,6 +26,11 @@ public struct InsightDates: Sendable {
         return clock.calendar.dateInterval(of: component, for: date)?.start ?? date
     }
 
+    /// Today can move back with the Reporting Time Zone, leaving a saved range partly or wholly in the future.
+    public func throughToday(_ start: Date, _ end: Date) -> (start: Date, end: Date) {
+        (min(start, today), min(end, today))
+    }
+
     /// A shortened first period still uses the full target and follows calendar boundaries.
     public func periodEnd(from date: Date, every count: Int, unit: String) -> Date {
         shifted(shifted(start(date, unit: unit), by: count, unit: unit), by: -1)
@@ -34,6 +39,12 @@ public struct InsightDates: Sendable {
     public func grid(containing date: Date) -> [Date] {
         let first = start(start(date, unit: "month"), unit: "week")
         return (0..<42).map { shifted(first, by: $0) }
+    }
+
+    /// Only the loaded month can show that a date is empty. Adjacent dates are unknown unless Trends contributed them.
+    public static func recordingStatus(_ day: String, recorded: Bool, loadedMonth: String?) -> String {
+        if recorded { return "Time recorded" }
+        return String(day.prefix(7)) == loadedMonth ? "No time recorded" : "Recorded time not loaded"
     }
 
     public func canSelectGoalDay(_ day: Date, goal: JSON) -> Bool {

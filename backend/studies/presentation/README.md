@@ -55,6 +55,12 @@ cases, 30 untouched held-out cases and three published regressions. These are
 Train/validation/test families do not overlap. Runners do not load the held-out
 split. All cases use an isolated synthetic account and frozen clock.
 
+Manifest version 2 marks the two ordinary Ready to Plan Tasks as Active in
+the synthetic account. Version 1 used the old flag, which now applies only
+to recurring suggestions. The cases, expected answers and split files are
+unchanged. The held-out split received structural validation only. Use
+revision `b8e73437` to reproduce the earlier fixture.
+
 Older revisions are provenance, not additional training data. They are archived
 under `docs/experiments/assistant-presentation-315/datasets/`; v2-v4 broadened
 validation wording expectations. Do not combine all four revisions.

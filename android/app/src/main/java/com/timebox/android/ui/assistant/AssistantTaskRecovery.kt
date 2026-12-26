@@ -84,11 +84,13 @@ class AssistantTaskRecovery(
         reconcile(record, result)
         journal.resolve(record, checkNotNull(result.raw).toString())
         release(record)
-        if (record.kind == "undo" && result.receipt != null) {
+        val refused = result.receipt == null && result.submission?.optionalText("reason") == "undo_conflict"
+        if (record.kind == "undo" && (result.receipt != null || refused)) {
             journal.records(record.serverIdentity).filter { it.operationId == record.originalOperationId && it.result != null }.forEach { original ->
                 val saved = Json.parseToJsonElement(original.result!!).jsonObject
                 val updated = JsonObject(saved + ("undo_result" to buildJsonObject {
-                    put("operation_id", record.operationId); put("status", "applied"); put("receipt", result.receipt)
+                    put("operation_id", record.operationId); put("status", if (refused) "conflict" else "applied")
+                    result.receipt?.let { put("receipt", it) }
                 }))
                 TaskOperationResult.parse(updated)
                 journal.resolve(original, updated.toString())

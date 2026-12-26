@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import datetime as dt
 
+import pytest
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.db.session import get_engine
 from app.models.battle_plan import Task
+from tests.test_task_types_api import delete_type
 
 
 def create_task(client, title="Task", **extra):
@@ -228,15 +230,56 @@ def test_task_type_removal_warns_then_clears_task_reference(client):
     assert selected["usage_count"] == 0
     assert selected["task_usage_count"] == 1
 
-    warned = client.delete(f"/task-types/{task_type['id']}")
+    warned = delete_type(client, task_type["id"])
     assert warned.status_code == 409
     assert "tasks or recurring templates" in warned.json()["detail"]
-    assert client.delete(
-        f"/task-types/{task_type['id']}?clear_task_references=true"
-    ).status_code == 204
+    assert delete_type(client, task_type["id"], clear_task_references=True).status_code == 204
     refreshed = client.get("/tasks").json()["items"]
     assert refreshed[0]["id"] == task["id"]
     assert refreshed[0]["task_type_id"] is None
+
+
+@pytest.mark.parametrize(
+    ("original", "new_date"),
+    [
+        ({"deadline_date": "2099-01-13"}, "2099-02-13"),
+        ({"deadline_at": "2099-01-13T10:00:00Z"}, "2099-02-14"),
+    ],
+)
+def test_conflicting_deadlines_reject_creation_and_the_entire_edit(client, original, new_date):
+    task = create_task(client, reminder_at="2099-01-12T12:00:00Z", **original)
+    url = f"/tasks/{task['id']}"
+    changes = {"title": "Changed", "deadline_date": new_date, "deadline_at": "2099-02-13T11:00:00+08:00"}
+
+    for response in (client.post("/tasks", json=changes), client.patch(url, json=changes)):
+        assert response.status_code == 422, response.text
+        assert "Use either deadline_date or deadline_at, not both" in response.text
+    assert client.get(url).json() == task
+
+
+def test_deadline_edits_switch_kinds_and_honor_explicit_nulls(client):
+    date = "2099-02-13"
+    instant = "2099-02-13T03:00:00Z"
+    task = create_task(client, deadline_at=instant, reminder_at="2099-02-12T12:00:00Z")
+    url = f"/tasks/{task['id']}"
+    saved_instant = task["deadline_at"]
+    assert saved_instant is not None
+
+    for changes, expected_date, expected_at in [
+        ({"deadline_date": date}, date, None),
+        ({"deadline_at": None}, date, None),
+        ({"deadline_at": instant}, None, saved_instant),
+        ({"deadline_date": None}, None, saved_instant),
+        ({"deadline_at": None}, None, None),
+        ({"deadline_date": date, "deadline_at": None}, date, None),
+        ({"deadline_date": None, "deadline_at": instant}, None, saved_instant),
+        ({"deadline_date": None, "deadline_at": None}, None, None),
+    ]:
+        response = client.patch(url, json=changes)
+        assert response.status_code == 200, response.text
+        saved = client.get(url).json()
+        assert (saved["deadline_date"], saved["deadline_at"]) == (expected_date, expected_at)
+        assert saved["reminder_at"] == task["reminder_at"]
 
 
 def test_deadlines_overdue_and_reminders_deliver_once(client, monkeypatch):

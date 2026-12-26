@@ -14,6 +14,29 @@ import Testing
     #expect(dates.date("2024-02-30") == nil)
 }
 
+@Test func savedTrendsRangeStopsAtTodayAfterTheReportingZoneMovesBack() throws {
+    let now = try Date.ISO8601FormatStyle().parse("2026-12-25T18:00:00Z")
+    let dates = InsightDates(ReportingClock(timeZone: .gmt, now: { now }))
+    func keys(_ start: String, _ end: String) throws -> [String] {
+        let range = dates.throughToday(try #require(dates.date(start)), try #require(dates.date(end)))
+        return [dates.key(range.start), dates.key(range.end)]
+    }
+    #expect(try keys("2026-12-23", "2026-12-26") == ["2026-12-23", "2026-12-25"])
+    #expect(try keys("2026-12-26", "2026-12-26") == ["2026-12-25", "2026-12-25"])
+    #expect(try keys("2026-12-20", "2026-12-24") == ["2026-12-20", "2026-12-24"])
+}
+
+@Test func calendarCallsADayEmptyOnlyInTheLoadedMonth() {
+    func status(_ day: String, recorded: Bool = false, month: String? = "2026-08") -> String {
+        InsightDates.recordingStatus(day, recorded: recorded, loadedMonth: month)
+    }
+    #expect(status("2026-07-31", recorded: true) == "Time recorded")
+    #expect(status("2026-07-31") == "Recorded time not loaded")
+    #expect(status("2026-08-01", recorded: true) == "Time recorded")
+    #expect(status("2026-08-02") == "No time recorded")
+    #expect(status("2026-08-02", month: nil) == "Recorded time not loaded")
+}
+
 @Test func goalPeriodsStopAtTheLastActiveReportingDay() throws {
     let zone = try #require(TimeZone(identifier: "Asia/Singapore"))
     let now = try Date.ISO8601FormatStyle().parse("2026-12-19T17:30:00Z")
@@ -74,6 +97,16 @@ import Testing
     #expect(read.showsProgress && read.issue == nil && read.value.isNull)
     read.finish(next, result: ["goals": []])
     #expect(!read.showsProgress && read.value == ["goals": []])
+}
+
+@Test func olderRefreshOfTheSameRangeCannotReplaceANewerReport() {
+    var read = ReportRead()
+    let older = read.begin(selection: "custom")
+    let newer = read.begin(selection: "custom")
+    let recorded: JSON = ["duration_seconds": 5400]
+    read.finish(newer, result: recorded)
+    read.finish(older, result: ["duration_seconds": 0])
+    #expect(read.value == recorded && !read.loading && read.issue == nil)
 }
 
 @Test func habitTickSupersedesAnOlderBackgroundRead() {

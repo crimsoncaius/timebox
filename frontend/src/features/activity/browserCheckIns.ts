@@ -109,6 +109,8 @@ export class BrowserCheckIns {
   }
   private async sample() {
     if (!this.running || this.paused || this.sampling) return
+    // A resumed tab can sample before its queued storage events arrive.
+    this.repository.followCheckInPreferences()
     this.reconcile()
     const tick = performance.now()
     if (tick - this.lastTick > 45000 || tick < this.lastTick || Math.abs(Date.now() - this.lastWall - (tick - this.lastTick)) > 5000) this.reset()
@@ -146,9 +148,10 @@ export class BrowserCheckIns {
       if (!active && operation && epoch === this.epoch && typeof Notification !== 'undefined' && Notification.permission === 'granted' && navigator.serviceWorker) {
         try {
           const registration = await navigator.serviceWorker.getRegistration()
-          if (!registration) return
+          // An inactive worker cannot show anything, so keep the one attempt unclaimed.
+          if (!registration?.active) return
           const question = await this.repository.claimCheckInNotification(operation)
-          if (question) await registration.showNotification('Still doing this?', { body: 'Recording continues. Open Timebox to confirm or switch activity.', tag: `activity:${question.id}`, data: { activityQuestion: question.id }, renotify: false } as NotificationOptions)
+          if (question && this.repository.checkInPreferences().enabled) await registration.showNotification('Still doing this?', { body: 'Recording continues. Open Timebox to confirm or switch activity.', tag: `activity:${question.id}`, data: { activityQuestion: question.id }, renotify: false } as NotificationOptions)
         } catch { /* A consumed optional delivery attempt is never escalated again. */ }
       }
     } catch (error) { if (!abort.signal.aborted) { this.reset(); this.publish({ detail: `Device detection paused: ${errorMessage(error, 'unavailable')}` }) } }

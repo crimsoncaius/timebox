@@ -2,8 +2,16 @@ import SwiftUI
 import TimeboxCore
 
 extension EnvironmentValues {
+    @Entry var workoutStore: WorkoutStore?
+    @Entry var workoutTracking: TrackingStore?
+    @Entry var openWorkout = WorkoutNavigation { _ in }
     @Entry var openPlannerDay = DayNavigation { _ in }
     @Entry var retryQuickTracking = QuickNavigation { _ in }
+}
+
+struct WorkoutNavigation: Sendable {
+    let action: @MainActor @Sendable (String) -> Void
+    @MainActor func callAsFunction(_ id: String) { action(id) }
 }
 
 struct DayNavigation: Sendable {
@@ -20,6 +28,7 @@ struct AccountPlanner: View {
     let session: AccountSession
     let planner: PlannerStore
     let tracking: TrackingStore
+    @State private var workouts: WorkoutStore
     @Environment(\.scenePhase) private var phase
     @AppStorage("shortcuts") private var savedLayout = Data()
     @AppStorage("appearance") private var appearance = Appearance.system
@@ -48,6 +57,7 @@ struct AccountPlanner: View {
         self.session = session
         self.planner = planner
         self.tracking = tracking
+        _workouts = State(initialValue: WorkoutStore(account: planner.account, storage: planner.storage, tracking: tracking))
         _dayModel = State(initialValue: DayModel(planner: planner, tracking: tracking))
         let day = DayAssistant(planner: planner)
         _assistant = State(initialValue: AssistantSession(planner: planner, tracking: tracking, day: day))
@@ -62,8 +72,17 @@ struct AccountPlanner: View {
         }
     }
 
+    private func openWorkout(_ id: String) {
+        guard workouts.snapshot.enabled else { return }
+        linkedDay = false
+        tracking.panel = nil
+        workouts.request(id)
+        pages.selection = .workouts
+    }
+
     private func navigate(_ page: String, _ key: String?) {
         guard let target = Destination.allCases.first(where: { $0.assistantPage == page }) else { return }
+        guard target != .workouts || workouts.snapshot.enabled else { return }
         let style = Date.ISO8601FormatStyle(timeZone: planner.clock.calendar.timeZone).year().month().day()
         linkedDay = false
         anchorDestination = target
@@ -147,11 +166,16 @@ struct AccountPlanner: View {
         }
     }
 
+    private var storedLayout: ShortcutLayout {
+        (try? JSONDecoder().decode(ShortcutLayout.self, from: savedLayout)) ?? ShortcutLayout()
+    }
+
     private var layout: Binding<ShortcutLayout> {
         Binding {
-            (try? JSONDecoder().decode(ShortcutLayout.self, from: savedLayout)) ?? ShortcutLayout()
+            storedLayout.workoutsEnabled(workouts.snapshot.enabled)
         } set: { updated in
-            shortcutChanges.update(updated) { savedLayout = $0 }
+            let layout = workouts.snapshot.enabled ? updated : updated.preservingWorkoutShortcut(from: storedLayout)
+            shortcutChanges.update(layout) { savedLayout = $0 }
         }
     }
 
@@ -182,7 +206,7 @@ struct AccountPlanner: View {
                 ConversationView(session: assistant, voice: voice, keyboardVisible: keyboardVisible,
                                  focusRun: noticeTarget["run_id"].string)
             default:
-                AccountSettingsView(session: session, assistant: assistant, voice: voice, appearance: $appearance,
+                AccountSettingsView(session: session, assistant: assistant, voice: voice, workouts: workouts, appearance: $appearance,
                                     openQuick: { quick = true }, customize: { customizing = true })
             }
         }.background(Color.paper).toolbar(.hidden, for: .navigationBar)
@@ -196,6 +220,15 @@ struct AccountPlanner: View {
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     VStack(spacing: 4) {
                         waitingForAssistant
+                        if pages.selection != .workouts && !keyboardVisible && !assistant.expanded,
+                           workouts.snapshot.enabled, let active = workouts.snapshot.active {
+                            Button { openWorkout(active.id) } label: {
+                                Label("Open workout · \(active.name)", systemImage: "dumbbell")
+                                    .font(.subheadline).foregroundStyle(Color.actual)
+                                    .frame(maxWidth: .infinity, minHeight: 44)
+                            }
+                            .accessibilityIdentifier("workouts.resume")
+                        }
                         if planner.hasPendingChanges || planner.issue != nil || (planner.ready && !planner.writesEnabled && !planner.syncing) {
                             Button { reviewing = true } label: {
                                 Label(syncSummary, systemImage: planner.issue == nil ? "arrow.triangle.2.circlepath" : "icloud.slash")
@@ -274,6 +307,18 @@ struct AccountPlanner: View {
         .sheet(isPresented: $reviewing) { NavigationStack { PlannerSyncView(planner: planner) } }
         .sheet(isPresented: $quick) { QuickTrackingView(voice: voice, activation: quickActivation) }
         .trackingSheets(store: tracking, planner: planner)
+        .environment(\.workoutStore, workouts)
+        .environment(\.workoutTracking, tracking)
+        .environment(\.openWorkout, WorkoutNavigation { openWorkout($0) })
+        .task(id: activeAccount) {
+            if activeAccount { await workouts.observe() }
+        }
+        .task(id: tracking.snapshot["cursor"].int) {
+            if activeAccount { await workouts.refresh() }
+        }
+        .onChange(of: workouts.snapshot.enabled) { _, enabled in
+            if !enabled && pages.selection == .workouts { pages.selection = .day }
+        }
         .environment(\.openPlannerDay, DayNavigation { openDay($0) })
         .environment(\.notificationInbox, assistant.inbox)
         .onChange(of: pages.selection) { inbox.presented = false }
@@ -290,6 +335,7 @@ struct AccountPlanner: View {
             Task { @MainActor in extras = value; updateContext() }
         }
         .task(id: pages.selection) {
+            guard pages.selection != .appActivity else { return }
             await planner.account.screenViewed(pages.selection.assistantPage)
         }
         .onChange(of: pages.selection, initial: true) {
@@ -321,6 +367,8 @@ struct AccountPlanner: View {
             if let id { voice.sendHandoff(id, to: assistant, active: activeAccount) }
         }
         .onAppear {
+            tracking.workouts = workouts
+            assistant.decisions.workouts = workouts
             planner.decisions = assistant.decisions
             assistant.navigate = navigate
         }
@@ -375,14 +423,19 @@ struct AccountPlanner: View {
             case .battlePlan: BattlePlanView(planner: planner, tracking: tracking)
             case .calendar: ChronicleView(planner: planner)
             case .trends: TrendsView(planner: planner)
+            case .appActivity:
+                AppActivityView(clock: planner.clock, tracking: tracking, selection: $pages.appActivity) {
+                    customizing = true
+                }
             case .goals: GoalsView(planner: planner)
             case .history: HistoryView(planner: planner, tracking: tracking, openDay: openDay)
             case .conversation: ConversationView(session: assistant, voice: voice, keyboardVisible: keyboardVisible)
             case .habits: HabitsView(planner: planner)
             case .recurring: RecurringTasksView(planner: planner)
             case .types: TaskTypesView(planner: planner)
+            case .workouts: WorkoutsView(store: workouts, tracking: tracking)
             case .settings:
-                AccountSettingsView(session: session, assistant: assistant, voice: voice, appearance: $appearance,
+                AccountSettingsView(session: session, assistant: assistant, voice: voice, workouts: workouts, appearance: $appearance,
                                     openQuick: { quick = true }, customize: { customizing = true })
             }
         }
@@ -408,9 +461,18 @@ struct PlannerSyncView: View {
     @ViewBuilder private func summary(_ op: PlannerOperation) -> some View {
         let values = op.action["values"]
         let current = task(for: op)
-        let name = current?["title"].string ?? values["title"].string ?? values["name"].string
+        let review = PlannerReview(op, target: planner.resolved(op.localID), tasks: planner.tasks)
+        let name = review?.title ?? current?["title"].string ?? values["title"].string ?? values["name"].string
         Text(name ?? op.action["expected"]["title"].string ?? "Planner change")
             .font(.timeboxBody(weight: .semibold))
+        if op.rejection != nil, let review {
+            ForEach([("Your change", review.action + " · " + review.saved), ("In Tasks", review.current)], id: \.0) { label, text in
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(label).font(.caption).foregroundStyle(Color.muted)
+                    Text(text).textSelection(.enabled)
+                }
+            }
+        }
         if op.rejection != nil, op.action["kind"] == "edit" {
             ForEach(["title", "description", "blocking_reason"], id: \.self) { key in
                 if let saved = values.object[key] {

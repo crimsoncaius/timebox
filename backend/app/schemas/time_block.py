@@ -163,6 +163,7 @@ class ActualBlockDayProjectionRead(BaseModel):
     start_minute: int = Field(..., ge=0, le=1440)
     end_minute: int = Field(..., ge=0, le=1440)
     duration_minutes: int = Field(..., ge=0)
+    duration_seconds: float = Field(..., ge=0)
     day_length_minutes: int = 1440
 
 
@@ -221,3 +222,14 @@ class TimeBlockPatch(BaseModel):
         if self.end_at - self.start_at > dt.timedelta(hours=24):
             raise ValueError("A Planned Block can last at most 24 hours")
         return self
+
+
+class ExpectedBlockTimes(BaseModel):
+    timezone: str
+    start_at: AwareDatetime
+    end_at: AwareDatetime
+
+
+class DayBlockPatch(TimeBlockPatch):
+    # Direct Day writes can guard the interval. This is not a field to persist.
+    expected_times: ExpectedBlockTimes | None = Field(default=None, exclude=True)

@@ -1,12 +1,15 @@
 package com.timebox.android.data
 
 import com.timebox.android.BuildConfig
+import com.timebox.android.data.remote.SubtaskCheckDto
 import com.timebox.android.data.remote.ApiFactory
 import com.timebox.android.data.remote.ActualBlockCreateDto
+import com.timebox.android.data.remote.ActualBlockDto
 import com.timebox.android.data.remote.ActualBlockPatchDto
 import com.timebox.android.data.remote.ActualBlockStartDto
 import com.timebox.android.data.remote.BattleTaskCreateDto
 import com.timebox.android.data.remote.ChangeSource
+import com.timebox.android.data.remote.CurrentDescriptionPatchDto
 import com.timebox.android.data.remote.PatchField
 import com.timebox.android.data.remote.PlanningCommitDto
 import com.timebox.android.data.remote.PlanningPlacementDto
@@ -140,6 +143,9 @@ class TimeboxRepository private constructor(
             com.timebox.android.data.remote.ReportingTimezoneDto(java.time.ZoneId.systemDefault().id)) else response
     }
     suspend fun setReportingTimezone(zone: String) = confirmedChange { api().setReportingTimezone(com.timebox.android.data.remote.ReportingTimezoneDto(zone)) }
+    internal suspend fun getWorkouts() = api().workouts()
+    internal suspend fun changeWorkouts(command: JsonObject) = api().workout(command)
+
     suspend fun activityCommand(body: com.timebox.android.data.remote.ActivityCommandDto) = api().activityCommand(body)
     suspend fun planNow(body: com.timebox.android.data.remote.PlanNowRequestDto) = api().planNow(body)
     suspend fun undoPlanNow(id: String) = api().undoPlanNow(id)
@@ -242,15 +248,21 @@ class TimeboxRepository private constructor(
     suspend fun mergeTaskType(preview: com.timebox.android.data.remote.TaskTypeMergePreview): Result<com.timebox.android.data.remote.TaskTypeMergePreview> =
         onlineChange { api().mergeTaskType(preview.sourceId, com.timebox.android.data.remote.TaskTypeMergeRequest(preview.targetId, preview.previewToken)) }
 
+    suspend fun previewTaskTypeDeletion(id: Int) = call { api().previewTaskTypeDeletion(id) }
+
     suspend fun deleteTaskType(
-        id: Int,
-        cascadeBlocks: Boolean = false,
-        migrateBlocksTo: Int? = null,
-        clearTaskReferences: Boolean = false,
-        migrateGoalsTo: Int? = null,
-        deleteGoals: Boolean = false,
+        preview: com.timebox.android.data.remote.TaskTypeDeletePreview,
+        migrateTo: Int?,
     ): Result<Unit> = onlineChange {
-        api().deleteTaskType(id, cascadeBlocks.takeIf { it }, migrateBlocksTo, clearTaskReferences, migrateGoalsTo, deleteGoals)
+        val type = preview.taskType
+        api().deleteTaskType(
+            type.id, preview.previewToken,
+            cascadeBlocks = true.takeIf { migrateTo == null && type.usageCount > 0 },
+            migrateBlocksTo = migrateTo.takeIf { type.usageCount > 0 },
+            clearTaskReferences = type.taskUsageCount > 0 || type.recurringTemplateUsageCount > 0,
+            migrateGoalsTo = migrateTo.takeIf { type.timeGoalUsageCount > 0 },
+            deleteGoals = migrateTo == null && type.timeGoalUsageCount > 0,
+        )
     }
 
     suspend fun createBlock(
@@ -411,6 +423,26 @@ class TimeboxRepository private constructor(
         if (syncedTask(taskId) != null) localTransition(taskId,"edit",patch.toJson())
         else taskCall(listOf(taskId)) { api().patchBattleTask(taskId, patch.toJson()).toModel() }.onSuccess { onTaskChanged() }
 
+    // A Notes save is conditional on both the running activity and the text
+    // the user saw. Do not rebase it into a general, queued Task edit.
+    suspend fun updateCurrentDescription(
+        activity: ActualBlockDto, expected: String, description: String,
+    ): Result<Unit> {
+        val taskId = requireNotNull(activity.taskId)
+        return taskCall(listOf(taskId)) {
+            val tracking = trackingState()
+            check(!tracking.pending && (tracking.snapshot == null || tracking.snapshot.current?.matchesNotesTarget(activity) == true)) {
+                "The Current Activity changed. Reopen its notes to edit."
+            }
+            check(syncedTask(taskId)?.let { it.id == taskId && it.description == expected } != false) {
+                "The Task Description changed. Reopen it to review the latest text."
+            }
+            val body = CurrentDescriptionPatchDto(activity.id, activity.startAt, expected, description)
+            val saved = api().patchCurrentDescription(taskId, body)
+            check(saved.id == taskId && saved.description == description)
+        }.onSuccess { onTaskChanged() }
+    }
+
     suspend fun completeBattleTask(taskId: Int): Result<TaskCompletionResult> =
         syncedTask(taskId)?.let { task ->
             val activity = trackingState()
@@ -419,7 +451,7 @@ class TimeboxRepository private constructor(
             val operation = java.util.UUID.randomUUID().toString()
             val data = JsonObject(mapOf("captured_at" to JsonPrimitive(java.time.Instant.now().toString()),
                 "running_id" to JsonPrimitive(running?.id), "keep_id" to JsonPrimitive(running?.plannedBlockId)))
-            localTransition(taskId,"complete",data,operation).map { TaskCompletionResult(it,"local:$operation:${task.status.wire}",emptyList()) }
+            localTransition(taskId,"complete",data,operation).map { TaskCompletionResult(it,task.localUndoToken(operation),emptyList()) }
         } ?: taskCall(listOf(taskId, 0)) {
             api().completeBattleTask(taskId).let { response ->
                 TaskCompletionResult(
@@ -430,10 +462,11 @@ class TimeboxRepository private constructor(
             }
         }.onSuccess { onTaskChanged() }
 
-    suspend fun checkSubtask(subtaskId: Int) = setSubtaskChecked(subtaskId, true)
-    suspend fun uncheckSubtask(subtaskId: Int) = setSubtaskChecked(subtaskId, false)
+    /** With [expectedTitle], a Subtask renamed since the person saw it stays unchanged. */
+    suspend fun checkSubtask(subtaskId: Int, expectedTitle: String? = null) = setSubtaskChecked(subtaskId, true, expectedTitle)
+    suspend fun uncheckSubtask(subtaskId: Int, expectedTitle: String? = null) = setSubtaskChecked(subtaskId, false, expectedTitle)
 
-    private suspend fun setSubtaskChecked(id: Int, checked: Boolean): Result<Subtask> {
+    private suspend fun setSubtaskChecked(id: Int, checked: Boolean, expectedTitle: String?): Result<Subtask> {
         val sync = battlePlanSync
         fun projected(): Subtask? {
             val view = sync?.view?.value ?: return null
@@ -441,11 +474,18 @@ class TimeboxRepository private constructor(
             return view.tasks?.items?.asSequence()?.flatMap { it.subtasks }?.find { it.id == resolved }
         }
         if (sync != null && projected() != null) return call {
-            sync.action("check", JsonObject(mapOf("checked" to JsonPrimitive(checked))), id).getOrThrow()
+            sync.action("check", JsonObject(mapOf("checked" to JsonPrimitive(checked))), id,
+                expectedTitle = expectedTitle).getOrThrow()
             checkNotNull(projected())
         }
         return taskCall(listOf(id)) {
-            (if (checked) api().checkSubtask(id) else api().uncheckSubtask(id)).toModel()
+            val body = SubtaskCheckDto(expectedTitle)
+            try {
+                (if (checked) api().checkSubtask(id, body) else api().uncheckSubtask(id, body)).toModel()
+            } catch (error: HttpException) {
+                if (expectedTitle == null || error.code() != 409) throw error
+                throw IllegalStateException(SubtaskChangedMessage)
+            }
         }
     }
 
@@ -454,8 +494,8 @@ class TimeboxRepository private constructor(
         else taskCall(listOf(taskId)) { api().reopenBattleTask(taskId).toModel() }.onSuccess { onTaskChanged() }
 
     suspend fun undoBattleTaskCompletion(taskId: Int, undoToken: String): Result<BattleTask> =
-        if (undoToken.startsWith("local:")) localTransition(taskId,"undo",JsonObject(mapOf(
-            "operation" to JsonPrimitive(undoToken.split(":")[1]), "previous" to JsonPrimitive(undoToken.substringAfterLast(":")))))
+        if (undoToken.startsWith("local:")) localTransition(taskId,"undo",
+            plannerJson.parseToJsonElement(undoToken.removePrefix("local:")).jsonObject)
         else taskCall(listOf(taskId, 0)) { api().undoBattleTaskCompletion(taskId, TaskCompletionUndoDto(undoToken)).toModel() }.onSuccess { onTaskChanged() }
 
     suspend fun reorderBattleTasks(placements: List<TaskPlacement>): Result<Unit> =
@@ -521,6 +561,7 @@ class TimeboxRepository private constructor(
         val rule = request.rule
         api().createRecurringTemplate(
             RecurringTemplateCreateDto(
+                creationId = request.creationId,
                 title = request.title,
                 description = request.description,
                 taskTypeId = taskTypeSelection(request.taskTypeId, request.typeCleared),
@@ -758,6 +799,8 @@ class TimeboxRepository private constructor(
 
 /** Carries an [ApiError] through `Result.failure`. */
 class ApiErrorException(val error: ApiError) : Exception(error.message)
+
+internal const val SubtaskChangedMessage = "This Subtask changed. Review it before checking."
 
 val Throwable.apiError: ApiError
     get() = (this as? ApiErrorException)?.error ?: ApiError(message ?: "Something went wrong.")

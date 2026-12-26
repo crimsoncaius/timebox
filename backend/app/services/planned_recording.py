@@ -132,6 +132,9 @@ def undo(db, planned_id, token, now):
     operation = db.get(PlannedRecordingUndo, token)
     if operation is None or operation.payload.get("planned_id") != planned_id:
         return False  # Allow existing legacy Undo tokens to use their original path.
+    # Initialize before reading the inverse, as an old journal may need to
+    # detach a deleted Task from the saved ranges.
+    working, operations = context(db, state)
     saved = operation.payload
     start, end = rec.instant(saved["scope_start"]), rec.instant(saved["scope_end"]) if saved["scope_end"] else rec.INF
     if saved.get("undone") or digest([facts(r) for r in rows(db, start, end)]) != saved["after"]:
@@ -143,7 +146,6 @@ def undo(db, planned_id, token, now):
             plan = db.get(TimeBlock, data["planned_block_id"])
             if plan is None or (plan.task_type_id, plan.task_id) != (data["task_type_id"], data.get("task_id")):
                 raise ValueError("A linked plan changed; Undo is no longer available")
-    working, operations = context(db, state)
     apply(db, state, working, operations, saved["restore"], now, {"undo_of": token})
     operation.payload = {**saved, "undone": True}
     db.commit()

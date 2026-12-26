@@ -19,7 +19,7 @@ import {
 } from '../../lib/api'
 import { formatMinuteLabel24 } from '../../lib/time'
 import { BattlePlanSidebar } from './BattlePlanSidebar'
-import { persistBattlePlanScope, projectTaskCount, type BattlePlanScope } from './battlePlanState'
+import { persistBattlePlanScope, projectTaskCount, scheduledChecklistItems, type BattlePlanScope } from './battlePlanState'
 import { ProjectEditor } from './ProjectEditor'
 import { PriorityControl } from './TaskDetailPanel'
 import { TaskTypePathCombobox } from '../../components/TaskTypePathCombobox'
@@ -280,7 +280,8 @@ function TemplateRow({ template, today, selected, onSelect, onEdit, onLifecycle 
   const trigger = useRef<HTMLElement>(null)
   const metadataId = `series-${template.id}`
   const conflicts = template.preplanning_schedule?.unavailable_slots?.length ?? 0
-  const habit = template.track_as_habit ? 'Habit' : template.checklist_items.some((item) => item.track_as_habit) ? 'Checklist habits' : null
+  const items = scheduledChecklistItems(template)
+  const habit = template.track_as_habit ? 'Habit' : items.some((item) => item.track_as_habit) ? 'Checklist habits' : null
   const preplanning = template.preplanning_mode === 'ready_to_plan' ? 'Ready to Plan' : template.preplanning_schedule ? 'Pre-planned' : null
   const menuButton = 'block min-h-11 w-full rounded-md px-3 text-left text-sm hover:bg-surface-container-low focus-visible:outline-2 focus-visible:outline-accent dark:hover:bg-dark-surface-container-high'
 
@@ -294,8 +295,8 @@ function TemplateRow({ template, today, selected, onSelect, onEdit, onLifecycle 
       <button type="button" aria-label={template.title} aria-describedby={`${metadataId}-schedule ${metadataId}-next ${metadataId}-features`} onClick={onSelect} className={`grid min-h-11 min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 rounded-md py-2 text-left focus-visible:outline-2 focus-visible:outline-accent ${seriesColumns}`}>
         <span className="col-span-2 min-w-0 md:col-span-1">
           <span className="block wrap-anywhere text-sm font-medium">{template.title}</span>
-          {(template.task_type || template.checklist_items.length > 0) && <span className="mt-0.5 block wrap-anywhere text-xs text-on-surface-variant">
-            {[template.task_type?.name, template.checklist_items.length ? `${template.checklist_items.length} ${template.checklist_items.length === 1 ? 'item' : 'items'}` : null].filter(Boolean).join(' · ')}
+          {(template.task_type || items.length > 0) && <span className="mt-0.5 block wrap-anywhere text-xs text-on-surface-variant">
+            {[template.task_type?.name, items.length ? `${items.length} ${items.length === 1 ? 'item' : 'items'}` : null].filter(Boolean).join(' · ')}
           </span>}
           {conflicts > 0 && <span className="mt-0.5 block text-xs text-[#8a5300] dark:text-[#f0b86b]">{conflicts} planned {conflicts === 1 ? 'slot needs' : 'slots need'} attention</span>}
         </span>
@@ -378,7 +379,7 @@ function TemplateDetail({ template, today, onChanged, onHabitTrackingChanged, on
             ) : null}
           </section>
         ) : null}
-        <section className="mt-8"><h3 className="font-headline text-lg font-light">Next five</h3><div className="mt-3 space-y-2">{template.upcoming.map((window) => <div key={window.key} className="rounded-xl bg-surface-container-low px-3 py-2 text-sm dark:bg-dark-surface-container-low">{displayWindow(window.start, window.end)}</div>)}</div></section>
+        {template.upcoming.length > 0 && <section className="mt-8"><h3 className="font-headline text-lg font-light">Next five</h3><div className="mt-3 space-y-2">{template.upcoming.map((window) => <div key={window.key} className="rounded-xl bg-surface-container-low px-3 py-2 text-sm dark:bg-dark-surface-container-low">{displayWindow(window.start, window.end)}</div>)}</div></section>}
         {template.current_tasks.length ? <section className="mt-8"><h3 className="font-headline text-lg font-light">Current and overdue tasks</h3><div className="mt-3 space-y-2">{template.current_tasks.map((task) => <Link key={task.id} to={`/battle-plan?task=${task.id}`} className="flex items-center justify-between rounded-xl bg-surface-container-low px-3 py-2 text-sm hover:bg-surface-container-high dark:bg-dark-surface-container-low"><span>{task.title}</span><span className={task.overdue ? 'text-error' : 'text-on-surface-variant'}>{task.overdue ? 'Overdue' : displayDate(task.deadline_date)}</span></Link>)}</div></section> : null}
         <button type="button" className={`${buttonClass} mt-8 bg-primary text-on-primary`} onClick={onEdit}>Edit series</button>
       </aside>
@@ -512,6 +513,7 @@ export function TemplateForm({ initialMode, template, applicationToday, onClose,
   const heading = habit ? (template ? 'Edit habit' : 'New habit') : (template ? template.title : 'New recurring task')
   const initialTracking = template?.track_as_habit ?? Boolean(habit)
   const [mode, setMode] = useState<RecurrenceMode>(initialMode)
+  const [creationId] = useState(() => crypto.randomUUID())
   const [title, setTitle] = useState(template?.title ?? '')
   const [description, setDescription] = useState(template?.description ?? '')
   const [pendingPath, setPendingPath] = useState<string>()
@@ -527,7 +529,9 @@ export function TemplateForm({ initialMode, template, applicationToday, onClose,
   const [ending, setEnding] = useState<'never' | 'date' | 'cycles'>(template?.end_date ? 'date' : template?.cycle_limit ? 'cycles' : 'never')
   const [endDate, setEndDate] = useState(template?.end_date ?? '')
   const [cycleLimit, setCycleLimit] = useState(template?.cycle_limit ?? 10)
-  const [checklist, setChecklist] = useState(template?.checklist_items.map((item) => item.title).join('\n') ?? '')
+  const initialChecklist = template ? scheduledChecklistItems(template).map((item) => item.title).join('\n') : ''
+  const [checklist, setChecklist] = useState(initialChecklist)
+  const needsSchedule = !template && Boolean(checklist.trim())
   const [trackAsHabit, setTrackAsHabit] = useState(initialTracking)
   const [keepUnfinishedOverdue, setKeepUnfinishedOverdue] = useState(template?.keep_unfinished_overdue ?? false)
   const initialPreplanningMode = template?.preplanning_mode ?? (template?.preplanning_schedule ? 'planned_time' : 'none')
@@ -562,12 +566,12 @@ export function TemplateForm({ initialMode, template, applicationToday, onClose,
     || ending !== (template?.end_date ? 'date' : template?.cycle_limit ? 'cycles' : 'never')
     || endDate !== (template?.end_date ?? '')
     || cycleLimit !== (template?.cycle_limit ?? 10)
-    || checklist !== (template?.checklist_items.map((item) => item.title).join('\n') ?? '')
+    || checklist !== initialChecklist
     || trackAsHabit !== initialTracking
     || keepUnfinishedOverdue !== (template?.keep_unfinished_overdue ?? false)
     || preplanningMode !== initialPreplanningMode
     || JSON.stringify(preplanningSlots) !== JSON.stringify(initialPreplanningSlots(template))
-  ), [applicationToday, checklist, cycleLimit, description, endDate, ending, frequency, importance, initialMode, initialTracking, interval, keepUnfinishedOverdue, mode, monthDay, preplanningMode, initialPreplanningMode, preplanningSlots, quotaCount, startDate, taskTypeId, template, title, trackAsHabit, urgency, weekdays])
+  ), [applicationToday, checklist, cycleLimit, description, endDate, ending, frequency, importance, initialChecklist, initialMode, initialTracking, interval, keepUnfinishedOverdue, mode, monthDay, preplanningMode, initialPreplanningMode, preplanningSlots, quotaCount, startDate, taskTypeId, template, title, trackAsHabit, urgency, weekdays])
 
   const requestClose = useCallback(() => {
     if (saving) return
@@ -586,6 +590,7 @@ export function TemplateForm({ initialMode, template, applicationToday, onClose,
     cycle_limit: ending === 'cycles' ? cycleLimit : null,
   }), [mode, frequency, interval, weekdays, monthDay, quotaCount, startDate, ending, endDate, cycleLimit])
 
+  const [initialRule] = useState(rule)
   useEffect(() => {
     if (!startDate || (frequency === 'weekly' && mode === 'scheduled' && weekdays.length === 0) || (ending === 'date' && !endDate)) { setPreview(null); return }
     let active = true
@@ -596,7 +601,7 @@ export function TemplateForm({ initialMode, template, applicationToday, onClose,
   }, [rule, startDate, frequency, mode, weekdays.length, ending, endDate])
 
   const switchMode = (nextMode: RecurrenceMode) => {
-    if (template || nextMode === mode) return
+    if (template || nextMode === mode || (nextMode === 'quota' && needsSchedule)) return
     setMode(nextMode)
     setInterval(1)
     if (nextMode === 'scheduled') {
@@ -645,7 +650,11 @@ export function TemplateForm({ initialMode, template, applicationToday, onClose,
     && slot.start_minute < other.end_minute
     && other.start_minute < slot.end_minute
   )))
-  const preplanningError = mode === 'scheduled' && preplanningMode === 'planned_time' && scheduleSlots.length === 0
+  const needsSlotEdit = habit && scheduleSlots.some((slot, index) =>
+    slot.weekday !== (preplanningSlots[index].weekday ?? null))
+  const preplanningError = needsSlotEdit
+    ? 'This repeat change moves planned time. Open the habit by name and choose Edit series to adjust its planned blocks.'
+    : mode === 'scheduled' && preplanningMode === 'planned_time' && scheduleSlots.length === 0
     ? 'Add a Planned Block slot.' : invalidSlot
     ? 'A Planned Block must end at least 30 minutes after it starts.'
     : overlappingSlots ? 'Recurring Pre-planning Schedule slots cannot overlap.' : null
@@ -676,23 +685,30 @@ export function TemplateForm({ initialMode, template, applicationToday, onClose,
         ...rule, title: title.trim(), description,
         ...(pendingPath ? { task_type_path: pendingPath } : taskTypeId === undefined ? {} : { task_type_id: taskTypeId ? Number(taskTypeId) : null }),
         urgency, importance,
-        checklist_titles: mode === 'scheduled' ? checklist.split('\n').map((value) => value.trim()).filter(Boolean) : [],
         ...(!template || trackAsHabit !== (template.track_as_habit ?? false) ? { track_as_habit: trackAsHabit } : {}),
         confirm_backfill: confirmBackfill,
         keep_unfinished_overdue: mode === 'scheduled' && keepUnfinishedOverdue,
         ...(mode === 'scheduled' ? {
+          ...(!template || checklist !== initialChecklist ? {
+            checklist_titles: checklist.split('\n').map((value) => value.trim()).filter(Boolean),
+          } : {}),
           preplanning_mode: preplanningMode,
           preplanning_schedule: scheduleSlots.length ? { slots: scheduleSlots } : null,
         } : {}),
       }
-      const patchBody: Partial<RecurringTemplateWrite> = habit
-        ? { ...rule, title: body.title, confirm_backfill: confirmBackfill, track_as_habit: body.track_as_habit }
+      const patchBody: Partial<RecurringTemplateWrite> = habit && template
+        ? {
+            ...Object.fromEntries(Object.entries(rule).filter(([key, value]) =>
+              JSON.stringify(value) !== JSON.stringify(initialRule[key as keyof RecurrenceRuleWrite]))),
+            ...(body.title !== template.title ? { title: body.title } : {}),
+            track_as_habit: body.track_as_habit,
+          }
         : { ...body }
       if (template && (template.task_type_id ?? null) === body.task_type_id) delete patchBody.task_type_id
       delete patchBody.mode
       const saved = template
         ? await api.patchRecurringTemplate(template.id, patchBody)
-        : await api.createRecurringTemplate(body)
+        : await api.createRecurringTemplate({ ...body, creation_id: creationId })
       await onSaved(saved)
     } catch (cause) {
       setError(errorMessage(cause, 'Could not save the recurring task. Your changes are kept; try again.'))
@@ -721,14 +737,19 @@ export function TemplateForm({ initialMode, template, applicationToday, onClose,
             ['quota', 'Times per period'],
           ] as const).map(([value, label]) => {
             const selected = mode === value
+            const blocked = value === 'quota' && needsSchedule
             return (
-              <button key={value} type="button" role="radio" aria-checked={selected} disabled={Boolean(template)} onClick={() => switchMode(value)} className={`rounded-full border-0 px-4 py-[7px] text-[13px] transition-colors duration-120 ease-out focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--task-detail-secondary)] disabled:cursor-default ${selected ? 'bg-[var(--task-detail-input-surface)] font-medium text-[var(--task-detail-primary)] shadow-[0_1px_2px_rgba(45,52,53,0.08)]' : 'bg-transparent font-normal text-[var(--task-detail-muted)] hover:text-[var(--task-detail-primary)]'}`}>
+              <button key={value} type="button" role="radio" aria-checked={selected} disabled={Boolean(template) || blocked}
+                aria-describedby={blocked ? 'quota-checklist-hint' : undefined} onClick={() => switchMode(value)} className={`rounded-full border-0 px-4 py-[7px] text-[13px] transition-colors duration-120 ease-out focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--task-detail-secondary)] disabled:cursor-default ${selected ? 'bg-[var(--task-detail-input-surface)] font-medium text-[var(--task-detail-primary)] shadow-[0_1px_2px_rgba(45,52,53,0.08)]' : 'bg-transparent font-normal text-[var(--task-detail-muted)] enabled:hover:text-[var(--task-detail-primary)]'}`}>
                 {label}
               </button>
             )
           })}
         </div>
 
+        {needsSchedule && <p id="quota-checklist-hint" className="mx-5 -mt-3 mb-5 text-sm text-[var(--task-detail-muted)] sm:mx-7">
+          Checklist items need a schedule. Clear the checklist to choose Times per period.
+        </p>}
         {error ? <div role="alert" className="mx-5 mb-5 rounded-xl bg-error-container/20 px-4 py-3 text-sm text-on-error-container sm:mx-7">{error}</div> : null}
 
         <section className="border-t border-[var(--task-detail-divider)] px-5 py-[18px] sm:px-7 sm:py-[22px]">
@@ -886,7 +907,11 @@ export function TemplateForm({ initialMode, template, applicationToday, onClose,
             <span className="material-symbols-outlined mt-0.5 text-[18px] text-[var(--task-detail-muted)]" aria-hidden>event_repeat</span>
             <div>
               <p>{summary}</p>
-              {preview && preview.past_cycles > 0 ? <p className="mt-1 text-xs text-[var(--task-detail-muted)]">{preview.past_cycles} past cycles ({preview.past_tasks} tasks) will be backfilled — you&apos;ll be asked to confirm.</p> : null}
+              {habit && preplanningError && <p role="alert" className="mt-1 text-xs text-error">{preplanningError}</p>}
+              {preview && preview.past_cycles > 0 && <p className="mt-1 text-xs text-[var(--task-detail-muted)]">
+                {template ? 'Earlier tasks won’t be created when you edit a series.'
+                  : `${preview.past_cycles} past cycles (${preview.past_tasks} tasks) will be backfilled — you'll be asked to confirm.`}
+              </p>}
             </div>
           </div>
         </section>
@@ -895,7 +920,7 @@ export function TemplateForm({ initialMode, template, applicationToday, onClose,
           <label className="mx-7 mb-5 flex items-start gap-3 text-sm">
             <input type="checkbox" className="mt-1" checked={trackAsHabit} onChange={event => setTrackAsHabit(event.target.checked)} />
             <span>Track as habit
-              <span className="block text-xs text-[var(--task-detail-muted)]">Turning this off keeps the recurring task and its history.{template.checklist_items.length > 0 && ' It also stops tracking all checklist items.'}</span>
+              <span className="block text-xs text-[var(--task-detail-muted)]">Turning this off keeps the recurring task and its history.{initialChecklist && ' It also stops tracking all checklist items.'}</span>
             </span>
           </label>
         )}

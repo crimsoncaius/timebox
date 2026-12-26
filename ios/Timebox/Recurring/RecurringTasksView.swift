@@ -79,6 +79,15 @@ extension DayAxis {
         date.formatted(Date.FormatStyle(locale: .current, calendar: calendar, timeZone: zone).month(.abbreviated))
     }
 
+    func routineTiming(_ row: JSON) -> String {
+        if row["mode"] == "quota" {
+            guard let end = calendarDate(row["upcoming"].array.first?["end"].string) else { return "No current period" }
+            return "Period ends " + routineDate(end)
+        }
+        guard let next = calendarDate(row["next_occurrence"].string) else { return "No next occurrence" }
+        return "Next " + routineDate(next)
+    }
+
     func routineDate(_ date: Date) -> String {
         let month = routineMonth(date)
         return "\(calendar.component(.day, from: date)) \(month)"
@@ -292,14 +301,9 @@ struct RecurringTasksView: View {
 
     @ViewBuilder private func facts(_ row: JSON) -> some View {
         let axis = DayAxis(clock: planner.clock)
-        let quota = row["mode"] == "quota"
         if let type = row["task_type"]["name"].string { Label(type, systemImage: "tag") }
         if let cadence = row["cadence"].string { Label(cadence, systemImage: "repeat") }
-        if let next = axis.calendarDate(row["next_occurrence"].string) {
-            Label((quota ? "Period ends " : "Next ") + axis.routineDate(next), systemImage: "calendar")
-        } else {
-            Label(quota ? "No current period" : "No next occurrence", systemImage: "calendar")
-        }
+        Label(axis.routineTiming(row), systemImage: "calendar")
     }
 
     private func load() async {
@@ -392,6 +396,7 @@ struct RecurringEditor: View {
     @State private var previewLoading = false
     @State private var problem: String?
     @State private var busy = false
+    @State private var creationID = UUID()
     @State private var confirmBackfill = false
     @State private var confirming: String?
     @State private var savedMessage: String?
@@ -538,7 +543,7 @@ struct RecurringEditor: View {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("More details")
-                    Text("Description · Priorities · Subtasks · Upcoming")
+                    Text(draft.quota ? "Description · Priorities · Upcoming" : "Description · Priorities · Subtasks · Upcoming")
                         .font(.timeboxBody(12)).foregroundStyle(Color.muted)
                 }
                 Spacer(minLength: 0)
@@ -668,7 +673,7 @@ struct RecurringEditor: View {
     }
 
     private var tracking: some View {
-        let items = record["checklist_items"].array
+        let items = record.scheduledChecklistItems
         return VStack(alignment: .leading, spacing: 8) {
             Toggle(isOn: $draft.track) {
                 VStack(alignment: .leading, spacing: 4) {
@@ -824,7 +829,7 @@ struct RecurringEditor: View {
                 guard !preview.isNull else { throw DayIssue(previewError ?? "Preview the schedule to confirm past dates.") }
                 if preview["past_cycles"].int ?? 0 > 0 { confirmBackfill = true; return }
             }
-            let payload = id == nil ? draft.create(axis, backfill: backfill) : draft.patch(axis, original: original)
+            let payload = id == nil ? draft.create(axis, backfill: backfill, creationID: creationID) : draft.patch(axis, original: original)
             if id != nil {
                 let current = try await planner.request(.get, path)
                 guard current["updated_at"] == record["updated_at"], current["checklist_items"] == record["checklist_items"] else {

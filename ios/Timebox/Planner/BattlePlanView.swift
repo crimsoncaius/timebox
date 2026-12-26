@@ -22,7 +22,8 @@ struct TaskFilter: Equatable {
     var urgency = Set<String>()
     var importance = Set<String>()
     var paths = Set<String>()
-    var empty: Bool { urgency.isEmpty && importance.isEmpty && paths.isEmpty }
+    var activeCount: Int { [urgency, importance, paths].filter { !$0.isEmpty }.count }
+    var empty: Bool { activeCount == 0 }
 
     static func typeCounts(_ tasks: [JSON]) -> [String: Int] {
         var counts = [String: Int]()
@@ -58,11 +59,40 @@ struct TaskFilter: Equatable {
         paths = Set(updated.compactMap { selected.contains($0.id) ? $0["name"].string : nil })
         paths = paths.filter { !covers($0) }
     }
-    func includes(_ task: JSON) -> Bool {
+    func includes(_ task: JSON, search: String = "") -> Bool {
         let path = task["task_type"]["name"].string ?? ""
         return (urgency.isEmpty || urgency.contains(task["urgency"].string ?? ""))
             && (importance.isEmpty || importance.contains(task["importance"].string ?? ""))
             && (paths.isEmpty || paths.contains(path) || covers(path))
+            && (search.isEmpty || task["title"].string?.localizedCaseInsensitiveContains(search) == true
+                || task["description"].string?.localizedCaseInsensitiveContains(search) == true
+                || task["subtasks"].array.contains { $0["title"].string?.localizedCaseInsensitiveContains(search) == true })
+    }
+}
+
+enum BattleSort: String, CaseIterable {
+    case manual = "Manual order", deadline = "Deadline", urgency = "Urgency", importance = "Importance"
+
+    func ordered(_ tasks: [JSON], clock: ReportingClock) -> [JSON] {
+        guard self != .manual else { return tasks.sorted(by: BattleColumn.ordered) }
+        let dates = InsightDates(clock)
+        // Rank once per task. Date-only deadlines fall at the end of the reporting day.
+        func rank(_ row: JSON) -> Double {
+            if self == .deadline {
+                if let time = TrackingTime.parse(row["deadline_at"]) { return time.timeIntervalSince1970 }
+                guard let day = dates.date(row["deadline_date"].string) else { return .infinity }
+                return dates.shifted(day, by: 1).timeIntervalSince1970 - 1
+            }
+            switch row[self == .urgency ? "urgency" : "importance"].string {
+            case "high": return 0
+            case "medium": return 1
+            case "low": return 2
+            default: return 3
+            }
+        }
+        return tasks.map { (row: $0, rank: rank($0)) }.sorted {
+            $0.rank == $1.rank ? BattleColumn.ordered($0.row, $1.row) : $0.rank < $1.rank
+        }.map(\.row)
     }
 }
 
@@ -141,6 +171,10 @@ extension PlannerStore {
 struct BattlePlanView: View {
     let planner: PlannerStore
     let tracking: TrackingStore
+    @AppStorage("battle.sort") private var sort = BattleSort.manual
+    @AppStorage("battle.showDetails") private var showDetails = true
+    @State private var viewTab = BattleViewTab.projects
+    @State private var lastOptions = BattleViewTab.filters
     @AppStorage("battle.hideCompleted") private var hideCompleted = false
     @Environment(PlannerPages.self) private var pages
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -153,9 +187,10 @@ struct BattlePlanView: View {
     private var search: String { pages.battle.search }
     var focusTask: Int? = nil
     @State private var panel: Panel?
+    @State private var archiving = false
     @State private var showingRecurring = false
     @State private var message: String?
-    @State private var undoAction: UndoAction?
+    @State private var undoAction: PlannerStore.Completion?
     @State private var menuTask: JSON?
     @State private var choosingProject = false
     @State private var trashCandidate: JSON?
@@ -163,18 +198,15 @@ struct BattlePlanView: View {
     @State private var reason = ""
 
     private enum Panel: Identifiable {
-        case editor(JSON?), projects, filters, collection(String)
+        case editor(JSON?), projects, options, collection(String)
         var id: String {
             switch self {
             case let .editor(row): "editor-\(row?.id ?? 0)"
             case .projects: "projects"
-            case .filters: "filters"
+            case .options: "options"
             case let .collection(state): state
             }
         }
-    }
-    private enum UndoAction {
-        case queued(String), online(Int, JSON)
     }
     private var projectTasks: [JSON] {
         guard let project else { return planner.tasks }
@@ -183,12 +215,7 @@ struct BattlePlanView: View {
     }
 
     private var scope: [JSON] {
-        projectTasks.filter { row in
-            pages.battle.filter.includes(row)
-                && (search.isEmpty || (row["title"].string ?? "").localizedCaseInsensitiveContains(search)
-                    || (row["description"].string ?? "").localizedCaseInsensitiveContains(search)
-                    || row["subtasks"].array.contains { $0["title"].string?.localizedCaseInsensitiveContains(search) == true })
-        }
+        projectTasks.filter { pages.battle.filter.includes($0, search: search) }
     }
     private var scopeTitle: String {
         guard let project else { return "All Tasks" }
@@ -202,12 +229,11 @@ struct BattlePlanView: View {
 
     var body: some View {
         @Bindable var state = pages
-        let columns = Dictionary(grouping: scope, by: BattleColumn.of).mapValues { $0.sorted(by: BattleColumn.ordered) }
+        let columns = Dictionary(grouping: scope, by: BattleColumn.of).mapValues { sort.ordered($0, clock: planner.clock) }
         let rows = columns[column] ?? []
-        let done = hideCompleted ? [] : columns[.completed] ?? []
         VStack(spacing: 0) {
             boardHeader(columns)
-            if let message { feedback(message) }
+            if let message, undoAction.map(planner.canUndo) ?? true { feedback(message) }
             TabView(selection: $state.battle.column) {
                 ForEach(visibleColumns) { lane in
                     taskList(lane, rows: columns[lane] ?? [])
@@ -216,11 +242,6 @@ struct BattlePlanView: View {
                 }
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
-            .overlay(alignment: .bottomTrailing) {
-                if !rows.isEmpty && !searchFocused && !editMode.isEditing {
-                    newTaskButton(showPlus: true).padding(18)
-                }
-            }
         }
         .environment(\.editMode, $editMode)
         .background(Color.paper)
@@ -280,18 +301,19 @@ struct BattlePlanView: View {
                         }
                     }
                 case .projects: ProjectsView(planner: planner, selectedID: project.map(planner.resolved))
-                case .filters:
-                    BattleFilters(types: planner.types, counts: TaskFilter.typeCounts(projectTasks),
-                                  filter: $state.battle.filter, hideCompleted: $hideCompleted,
-                                  resultCount: scope.count - (hideCompleted ? columns[.completed]?.count ?? 0 : 0),
-                                  completedCount: done.count) {
-                        let placements: [JSON] = done.map { ["task_id": $0["id"], "title": $0["title"]] }
-                        attempt { try planner.submit(["kind": "archive", "values": ["placements": .array(placements)]]) }
+                case .options:
+                    BattleViewOptions(tab: $viewTab, title: scopeTitle, types: planner.types,
+                                      counts: TaskFilter.typeCounts(projectTasks), filter: $state.battle.filter,
+                                      sort: $sort, showDetails: $showDetails, hideCompleted: $hideCompleted,
+                                      resultCount: scope.count - (hideCompleted ? columns[.completed]?.count ?? 0 : 0)) {
+                        projectOptions(done: hideCompleted ? [] : columns[.completed] ?? [])
                     }
                 case let .collection(state): TaskCollection(planner: planner, state: state, project: project, filter: pages.battle.filter)
                 }
             }
         }
+        .onChange(of: sort) { editMode = .inactive }
+        .onChange(of: viewTab) { if viewTab != .projects { lastOptions = viewTab } }
         .onChange(of: column) { editMode = .inactive }
         .onChange(of: hideCompleted) { reconcileSelection() }
         .onChange(of: planner.projects, initial: true) { reconcileSelection() }
@@ -310,20 +332,19 @@ struct BattlePlanView: View {
             TimeboxTopBar("Tasks") {}
             Color.hairline.frame(height: 1)
             HStack(spacing: 4) {
-                projectsMenu
+                viewControl
                 Spacer(minLength: 0)
                 if editMode.isEditing {
                     Button("Done") { editMode = .inactive }
                         .frame(minWidth: 44, minHeight: 48)
                 }
-                Button { panel = .filters } label: {
-                    Image(systemName: "line.3.horizontal.decrease")
-                        .font(.system(size: 19, weight: .medium))
-                        .foregroundStyle(pages.battle.filter.empty ? Color.ink : Color.planned)
-                        .frame(width: 48, height: 48).contentShape(Rectangle())
+                Button { panel = .editor(nil) } label: {
+                    Image(systemName: "plus").font(.system(size: 18, weight: .medium))
+                        .frame(width: 48, height: 48).foregroundStyle(Color.ink)
+                        .background(Color.field, in: Circle())
                 }
-                .accessibilityLabel("Filters")
-                .accessibilityValue(pages.battle.filter.empty ? "" : "Applied")
+                .accessibilityLabel("New task")
+                .accessibilityIdentifier("battle.add")
             }
             .padding(.horizontal, 12).padding(.vertical, 6)
             if showSearch || !search.isEmpty {
@@ -401,15 +422,18 @@ struct BattlePlanView: View {
             }
             ForEach(rows, id: \.id) { row in
                 taskRow(row)
-                    .moveDisabled(lane == .completed)
+                    .moveDisabled(lane == .completed || sort != .manual)
                     .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
                     .listRowSeparator(.hidden)
                     .listRowBackground(
                         RoundedRectangle(cornerRadius: 14)
-                            .fill(Color.field).stroke(Color.hairline, lineWidth: 1)
+                            .fill(Color.field)
                             .padding(.horizontal, 12)
                     )
-            }.onMove { from, to in attempt { try planner.reorder(rows, from: from, to: to) } }
+            }.onMove { from, to in
+                guard sort == .manual else { return }
+                attempt { try planner.reorder(rows, from: from, to: to) }
+            }
         }
         .listStyle(.plain)
         .listRowSpacing(10)
@@ -418,21 +442,6 @@ struct BattlePlanView: View {
         .scrollContentBackground(.hidden)
         .scrollDismissesKeyboard(.interactively)
         .refreshable { await planner.refresh() }
-    }
-
-    private func newTaskButton(showPlus: Bool) -> some View {
-        Button { panel = .editor(nil) } label: {
-            HStack(spacing: 7) {
-                if showPlus { Image(systemName: "plus").font(.system(size: 15)) }
-                Text("New task")
-            }
-            .font(.timeboxBody(14, weight: .medium))
-            .padding(.horizontal, 24).padding(.vertical, 8).frame(minHeight: 48)
-            .foregroundStyle(Color.onAccent).background(Color.planned, in: Capsule())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("New task")
-        .accessibilityIdentifier("battle.add")
     }
 
     private func emptyColumn(_ lane: BattleColumn) -> some View {
@@ -451,7 +460,7 @@ struct BattlePlanView: View {
             if !search.isEmpty { Button("Clear search") { pages.battle.search = "" }.frame(minHeight: 44) }
             if !pages.battle.filter.empty { Button("Clear filters") { pages.battle.filter = TaskFilter() }.frame(minHeight: 44) }
             if lane == .todo {
-                newTaskButton(showPlus: false)
+                Button("New task") { panel = .editor(nil) }.buttonStyle(TimeboxPrimaryButton())
             } else {
                 Button("View To Do tasks") { pages.battle.column = .todo }
                     .font(.timeboxBody(14, weight: .medium)).padding(.horizontal, 24)
@@ -460,7 +469,6 @@ struct BattlePlanView: View {
                 if lane == .active {
                     Button("New task") { panel = .editor(nil) }
                         .font(.timeboxBody(14, weight: .medium)).frame(minHeight: 44)
-                        .accessibilityIdentifier("battle.add")
                 }
             }
         }
@@ -485,46 +493,100 @@ struct BattlePlanView: View {
         .background(Color.planSurface)
     }
 
-    private var projectsMenu: some View {
-        Menu {
-            Section("Tasks") {
-                Button("All Tasks", systemImage: "list.bullet.rectangle") { pages.battle.project = nil }
-                Button("Admin", systemImage: "tray") { pages.battle.project = 0 }
-                Button("Recurring Tasks", systemImage: "repeat") { showingRecurring = true }
+    private var viewControl: some View {
+        let count = pages.battle.filter.activeCount
+        return HStack(spacing: 0) {
+            Button {
+                viewTab = .projects
+                panel = .options
+            } label: {
+                HStack(spacing: 6) {
+                    Text(scopeTitle).font(.timeboxBody(16, weight: .medium)).lineLimit(1)
+                    Image(systemName: "chevron.down").font(.system(size: 12)).foregroundStyle(Color.muted)
+                }
+                .padding(.leading, 16).padding(.trailing, 12).frame(minHeight: 48).contentShape(Rectangle())
             }
-            Section("Projects") {
+            .accessibilityLabel("Projects").accessibilityValue(scopeTitle)
+            .accessibilityIdentifier("battle.projects")
+            Color.hairline.frame(width: 1, height: 22)
+            Button {
+                viewTab = lastOptions
+                panel = .options
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "line.3.horizontal.decrease").font(.system(size: 18, weight: .medium))
+                    if count > 0 {
+                        Text("\(count)").font(.timeboxBody(11, weight: .semibold)).foregroundStyle(Color.onAccent)
+                            .padding(.horizontal, 6).padding(.vertical, 2).background(Color.planned, in: Capsule())
+                    }
+                }
+                .padding(.horizontal, 14).frame(minWidth: 48, minHeight: 48).contentShape(Rectangle())
+            }
+            .fixedSize()
+            .accessibilityLabel("Filters")
+            .accessibilityHint("Opens filters and display settings")
+            .accessibilityValue(count == 1 ? "1 active filter" : "\(count) active filters")
+        }
+        .foregroundStyle(Color.ink).buttonStyle(.plain)
+        .background(Color.field, in: Capsule()).overlay(Capsule().strokeBorder(Color.hairline))
+    }
+
+    private func projectOptions(done: [JSON]) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            BattleOptionGroup("Tasks") {
+                scopeButton("All Tasks", icon: "list.bullet.rectangle", id: nil)
+                scopeButton("Admin", icon: "tray", id: 0)
+                Button("Recurring", systemImage: "repeat") { panel = nil; showingRecurring = true }
+            }
+            BattleOptionGroup("Projects") {
                 ForEach(planner.projects, id: \.id) { row in
-                    Button(row["name"].string ?? "", systemImage: "folder") { pages.battle.project = row.id }
+                    scopeButton(row["name"].string ?? "", icon: "folder", id: row.id)
                 }
                 Button("Manage Projects", systemImage: "folder.badge.gearshape") { panel = .projects }
             }
-            Section("Library") {
+            BattleOptionGroup("Library") {
                 Button("Archive", systemImage: "archivebox") { panel = .collection("archived") }
                 Button("Trash", systemImage: "trash") { panel = .collection("trash") }
+                if !done.isEmpty {
+                    Button("Archive completed (\(done.count))", systemImage: "archivebox") { archiving = true }
+                        .confirmationDialog("Archive \(done.count) completed Tasks?", isPresented: $archiving,
+                                            titleVisibility: .visible) {
+                            Button("Archive completed") {
+                                let placements: [JSON] = done.map { ["task_id": $0["id"], "title": $0["title"]] }
+                                attempt { try planner.submit(["kind": "archive", "values": ["placements": .array(placements)]]) }
+                                panel = nil
+                            }
+                        }
+                }
             }
-            Section {
-                Button("Search Tasks", systemImage: "magnifyingglass") { showSearch = true }
-                if column != .completed {
+            BattleOptionGroup("Actions") {
+                Button("Search Tasks", systemImage: "magnifyingglass") {
+                    panel = nil
+                    showSearch = true
+                }
+                if column != .completed && sort == .manual {
                     Button(editMode.isEditing ? "Done" : "Reorder Tasks", systemImage: "arrow.up.arrow.down") {
+                        panel = nil
                         editMode = editMode.isEditing ? .inactive : .active
                     }
                 }
             }
-        } label: {
-            let folder = project != nil && project != 0
-            HStack(spacing: 7) {
-                Image(systemName: folder ? "folder" : "list.bullet.rectangle")
-                    .font(.system(size: 16)).foregroundStyle(folder ? Color.projectInk : Color.ink)
-                Text(scopeTitle).font(.timeboxBody(14, weight: .medium)).lineLimit(1)
-                Image(systemName: "arrowtriangle.down.fill").font(.system(size: 9))
-            }
-            .padding(.horizontal, 12).frame(minHeight: 48).contentShape(Rectangle())
-            .foregroundStyle(Color.muted)
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Projects")
-        .accessibilityValue(scopeTitle)
-        .accessibilityIdentifier("battle.projects")
+    }
+
+    private func scopeButton(_ label: String, icon: String, id: Int?) -> some View {
+        let selected = project.map(planner.resolved) == id
+        return Button {
+            pages.battle.project = id
+            panel = nil
+        } label: {
+            HStack {
+                Label(label, systemImage: icon)
+                Spacer()
+                if selected { Image(systemName: "checkmark") }
+            }
+        }
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private func taskRow(_ row: JSON) -> some View {
@@ -591,10 +653,10 @@ struct BattlePlanView: View {
     private func details(_ row: JSON) -> some View {
         let name = row["title"].string ?? ""
         let done = BattleColumn.of(row) == .completed
-        let project = row["project"]["name"].string
+        let project = self.project == nil ? row["project"]["name"].string : nil
         let type = row["task_type"]["name"].string
         let due = deadline(row)
-        let status = signals(row)
+        let status = signals(row).filter { showDetails || $0 == "Blocked" }
         let ready = !done && !planner.pending(row.id) && DayPlanning.candidates([row], search: "").contains { $0.id == row.id }
         let context = [project, type, due, ready ? "Ready to Plan" : nil, row["blocking_reason"].string].compactMap { $0 }
         return Button { panel = .editor(row) } label: {
@@ -604,7 +666,7 @@ struct BattlePlanView: View {
                     .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                     .lineSpacing(3).padding(.vertical, 10).padding(.trailing, 12)
                     .frame(minHeight: 44, alignment: .leading)
-                if project != nil || type != nil || due != nil {
+                if showDetails && (project != nil || type != nil || due != nil) {
                     TaskMetadataFlow(gap: 10) {
                         if let project { contextLabel(project, "folder", .projectInk) }
                         if let type { contextLabel(type, "tag") }
@@ -691,7 +753,7 @@ struct BattlePlanView: View {
             }
 
         } else { Button("Reopen") { move(row, to: .todo) } }
-        if column != .completed {
+        if column != .completed && sort == .manual {
             Button("Move to top", systemImage: "arrow.up.to.line") { attempt { try planner.moveToBoundary(row, top: true) } }
             Button("Move to bottom", systemImage: "arrow.down.to.line") { attempt { try planner.moveToBoundary(row, top: false) } }
         }
@@ -717,7 +779,7 @@ struct BattlePlanView: View {
         }
     }
 
-    private func notify(_ text: String, undo: UndoAction? = nil) { message = text; undoAction = undo }
+    private func notify(_ text: String, undo: PlannerStore.Completion? = nil) { message = text; undoAction = undo }
     private func trash(_ row: JSON) {
         attempt { notify("Moved to Trash", undo: .queued(try planner.trash(row))) }
     }
@@ -736,25 +798,25 @@ struct BattlePlanView: View {
         if !row["recurring_template_id"].isNull && (completed || target == .completed) {
             Task {
                 do {
-                    let response = try await planner.request(.post, "tasks/\(row.id)/" + (completed ? "reopen" : "complete"))
-                    if !completed { notify("Task completed", undo: .online(row.id, response["undo_token"])) }
+                    if completed { try await planner.reopenLinkedTask(row) }
+                    else { notify("Task completed", undo: try await planner.completeLinkedTask(row)) }
                 } catch { notify((error as? HTTPFailure)?.detail ?? error.localizedDescription) }
             }
         } else if target == .completed {
             attempt { notify("Task completed", undo: .queued(try planner.complete(row))) }
         } else if completed {
-            attempt { try planner.submit(["kind": "reopen", "target": row["id"], "expected": row.fields(["status", "completed_at"])]) }
+            attempt { try planner.reopen(row) }
         } else {
             attempt { try planner.moveToColumn(row, to: target, visible: scope) }
         }
     }
-    private func undo(_ action: UndoAction) {
+    private func undo(_ action: PlannerStore.Completion) {
         message = nil
         switch action {
         case let .queued(id): attempt { try planner.undo(id) }
-        case let .online(id, token):
+        case .online:
             Task {
-                do { try await planner.request(.post, "tasks/\(id)/undo-completion", body: ["undo_token": token]) }
+                do { try await planner.undoCompletion(action) }
                 catch { notify(error.localizedDescription) }
             }
         }

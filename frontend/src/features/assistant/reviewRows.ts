@@ -25,9 +25,10 @@ export function resolveZoned(value: ZonedValue, zone: string) {
 export const reviewIdentity = (record: ReviewRecord) => record.name?.trim() || record.task_type.name
 export const isStopReview = (row: ReviewRow) => row.receipt.action === 'stop'
 export const canCorrectReview = (row: ReviewRow) => row.record != null && row.correction_available !== false
-/** The event a receipt recorded: its stop instant for Stop, otherwise its start. */
+/** The event as saved now, or as recorded when the receipt no longer has one editable record. */
 export function reviewEventTime(row: ReviewRow) {
   const shown = row.record ?? row.receipt.record
-  return isStopReview(row) ? row.receipt.effective_at ?? shown.end_at ?? row.receipt.record.end_at : shown.start_at
+  if (!isStopReview(row)) return shown.start_at
+  return canCorrectReview(row) && row.record?.end_at ? row.record.end_at : row.receipt.effective_at ?? shown.end_at ?? row.receipt.record.end_at
 }
 export const reviewDay = (instant: string, zone: string) => new Intl.DateTimeFormat('en-CA', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(instant))

@@ -18,7 +18,7 @@ class ReportingTimezoneSettingsTest {
                     signedIn = true, email = "alice@example.invalid", assistantCount = 0, plan = null,
                     settings = com.timebox.android.data.AppSettings("", "", null, alwaysConfirmChanges = true),
                     zone = "Asia/Singapore", savingZone = false, dark = false, syncStatus = null,
-                    open = { opened = it },
+                    pluginsAvailable = true, open = { opened = it },
                 )
             }
         }
@@ -27,6 +27,8 @@ class ReportingTimezoneSettingsTest {
         compose.onNodeWithText("Always ask").assertExists()
         compose.onNodeWithText("Account").performClick()
         compose.runOnIdle { assertEquals(SettingsPage.Account, opened) }
+        compose.onNodeWithText("Plugins").performClick()
+        compose.runOnIdle { assertEquals(SettingsPage.Plugins, opened) }
         compose.onNodeWithText("Assistant confirmations").performClick()
         compose.runOnIdle { assertEquals(SettingsPage.Assistant, opened) }
     }

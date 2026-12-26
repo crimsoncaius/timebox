@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from difflib import SequenceMatcher
+
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
@@ -32,18 +34,54 @@ def _checklist_assignment(row: RecurringTemplate, titles: list[str]):
 
     Clients edit a checklist as plain lines, so identity is inferred: a title that is
     still present keeps its item wherever it moved, and an edited line left in the same
-    place is a rename. Other old items are deleted; other new lines are new items, which
-    follow the series' habit switch (CONTEXT.md, Habit).
+    place is a rename. Equal titles keep their order. When the number of equal titles
+    changes, the surrounding lines decide which of them remain. Other old items are
+    deleted; other new lines are new items, which follow the series' habit switch
+    (CONTEXT.md, Habit).
     """
 
     cleaned = [title.strip() for title in titles if title.strip()]
-    unused = sorted(row.checklist_items, key=lambda item: (item.position, item.id or 0))
-    assigned: list[RecurringChecklistItem | None] = [None] * len(cleaned)
-    for index, title in enumerate(cleaned):
-        match = next((item for item in unused if item.title.strip().casefold() == title.casefold()), None)
-        if match is not None:
-            assigned[index] = match
-            unused.remove(match)
+    items = sorted(row.checklist_items, key=lambda item: (item.position, item.id or 0))
+    old = [item.title.strip() for item in items]
+    matched: dict[int, int] = {}  # New line to old item.
+
+    def groups(key):
+        lines: dict[str, tuple[list[int], list[int]]] = {}
+        taken = set(matched.values())
+        for i, title in enumerate(old):
+            if i not in taken:
+                lines.setdefault(key(title), ([], []))[0].append(i)
+        for j, title in enumerate(cleaned):
+            if j not in matched:
+                lines.setdefault(key(title), ([], []))[1].append(j)
+        return [group for group in lines.values() if all(group)]
+
+    # Titles differing only in case are distinct lines first and equal lines second.
+    for key in (str, str.casefold):
+        for before, after in groups(key):
+            if len(before) == len(after):
+                matched.update(zip(after, before))
+    if groups(str.casefold):
+        # Reserve unchanged positions on a rename. For insertions and removals,
+        # use adjacent matching lines to distinguish duplicates without building
+        # a matrix proportional to the product of the two checklist lengths.
+        taken = set(matched.values())
+        if len(old) == len(cleaned):
+            pairs = ((i, i) for i in range(len(old)) if old[i].casefold() == cleaned[i].casefold())
+        else:
+            blocks = SequenceMatcher(None, list(map(str.casefold, old)),
+                                     list(map(str.casefold, cleaned)), autojunk=False).get_matching_blocks()
+            pairs = ((a + k, b + k) for a, b, length in blocks for k in range(length))
+        for i, j in pairs:
+            if i not in taken and j not in matched:
+                matched[j] = i
+        for before, after in groups(str.casefold):
+            matched.update(zip(after, before))
+    assigned: list[RecurringChecklistItem | None] = [
+        items[matched[j]] if j in matched else None for j in range(len(cleaned))
+    ]
+    taken = set(matched.values())
+    unused = [item for i, item in enumerate(items) if i not in taken]
     for index in range(len(cleaned)):
         match = next((item for item in unused if item.position == index), None)
         if assigned[index] is None and match is not None:

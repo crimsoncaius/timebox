@@ -61,15 +61,28 @@ from app.services.recurrence.windows import iter_windows
 from app.services.reporting import reporting_settings
 
 
+def _series_title(value: str | None) -> str:
+    title = (value or "").strip()
+    if not title:
+        raise ValueError("Template title is required")
+    return title
+
+
+def _validate_checklist(
+    mode: RecurrenceMode, titles: list[str] | None, tracked_ids: list[int] | None = None,
+) -> None:
+    if mode == RecurrenceMode.quota and (titles or tracked_ids):
+        raise ValueError("Checklist Items require a scheduled Recurring Task Series")
+
+
 def create_template(
     db: Session, body: RecurringTemplateCreate, settings: Settings, *,
     commit: bool = True, now: dt.datetime | None = None,
 ) -> RecurringTemplate:
+    _validate_checklist(body.mode, body.checklist_titles)
     settings = reporting_settings(db, settings)
     _validate_refs(db, body.task_type_id)
-    title = body.title.strip()
-    if not title:
-        raise ValueError("Template title is required")
+    title = _series_title(body.title)
     today = _date_in_tz(now, settings.app_timezone) if now is not None else today_in_tz(settings.app_timezone)
     past, _ = _windows_for_preview(body, today)
     if past and not body.confirm_backfill:
@@ -102,9 +115,7 @@ def create_template(
     from app.services.task_type_inference import enqueue
     enqueue(db, row, body)
     db.flush()
-    _replace_checklist(
-        db, row, body.checklist_titles if body.mode == RecurrenceMode.scheduled else []
-    )
+    _replace_checklist(db, row, body.checklist_titles)
     if body.preplanning_schedule is not None:
         for position, slot in enumerate(body.preplanning_schedule.slots):
             db.add(RecurringPreplanningSlot(
@@ -124,6 +135,25 @@ def create_template(
     return _load_template(db, row.id)
 
 
+def resolve_slot_keys(
+    row: RecurringTemplate, schedule: RecurringPreplanningScheduleWrite,
+) -> list[RecurringPreplanningSlotWrite]:
+    """An unchanged slot keeps its exceptions even when a client omits its key."""
+    explicit = {slot.key for slot in schedule.slots if slot.key is not None}
+    available = {
+        (slot.weekday, slot.start_minute, slot.end_minute): slot.slot_key
+        for slot in row.preplanning_slots
+        if slot.removed_at is None and slot.slot_key not in explicit
+    }
+    resolved = []
+    for slot in schedule.slots:
+        key = available.pop((slot.weekday, slot.start_minute, slot.end_minute), None)
+        if slot.key is None and key is not None:
+            slot = slot.model_copy(update={"key": key})
+        resolved.append(slot)
+    return resolved
+
+
 def _replace_preplanning_schedule(
     db: Session,
     row: RecurringTemplate,
@@ -137,7 +167,7 @@ def _replace_preplanning_schedule(
         key=lambda slot: (slot.removed_at, slot.id),
         reverse=True,
     )
-    requested = schedule.slots if schedule is not None else []
+    requested = resolve_slot_keys(row, schedule) if schedule is not None else []
     requested_keys = {slot.key for slot in requested if slot.key is not None}
     unknown = requested_keys - active_by_key.keys()
     if unknown:
@@ -199,7 +229,18 @@ def patch_template(
 ) -> RecurringTemplate:
     settings = reporting_settings(db, settings)
     row = _load_template(db, template_id)
-    fields = body.model_fields_set - {"confirm_backfill"}
+    _validate_checklist(row.mode, body.checklist_titles, body.habit_checklist_item_ids)
+    fields = body.model_fields_set - {"confirm_backfill", "inherit_new_item_tracking"}
+    if "track_checklist_item_id" in fields:
+        if fields != {"track_checklist_item_id"} or body.track_checklist_item_id is None:
+            raise ValueError("Track one Checklist Item separately")
+        _validate_checklist(row.mode, None, [body.track_checklist_item_id])
+        item = next((item for item in row.checklist_items if item.id == body.track_checklist_item_id), None)
+        if item is None:
+            raise ValueError("Checklist item not found")
+        item.track_as_habit = True
+        fields.remove("track_checklist_item_id")
+    title = _series_title(body.title) if "title" in fields else row.title
     if fields & {"title", "task_type_id"}:
         row.inference_token = None
     _validate_refs(
@@ -240,25 +281,21 @@ def patch_template(
         return getattr(row, field) != getattr(body, field)
 
     cadence_fields = SCHEDULE_FIELDS - {"checklist_titles"}
-    cadence_changed = any(
-        schedule_value_changed(field) for field in fields & cadence_fields
-    )
+    cadence_changes = {field for field in fields & cadence_fields if schedule_value_changed(field)}
     checklist_changed = "checklist_titles" in fields and schedule_value_changed(
         "checklist_titles"
     )
-    if cadence_changed:
+    if cadence_changes:
         _cleanup_future(db, row, today, suppress=False)
         db.flush()
     for field in fields - {"weekdays", "checklist_titles", "preplanning_schedule", "habit_checklist_item_ids"}:
-        value = getattr(body, field)
-        if field == "title" and value is not None:
-            value = value.strip()
-        setattr(row, field, value)
+        setattr(row, field, title if field == "title" else getattr(body, field))
     if "weekdays" in fields:
         row.weekdays_json = json.dumps(sorted(set(body.weekdays or [])))
+    previous_items = set(row.checklist_items)
     if "checklist_titles" in fields:
         _replace_checklist(db, row, body.checklist_titles or [])
-    if row.track_as_habit != was_tracked:
+    if row.mode == RecurrenceMode.scheduled and row.track_as_habit != was_tracked:
         # The series switch opts every Checklist Item in or out, clearing individual choices.
         for item in row.checklist_items:
             item.track_as_habit = row.track_as_habit
@@ -267,7 +304,10 @@ def patch_template(
         if tracked - {item.id for item in row.checklist_items}:
             raise ValueError("Checklist item not found")
         for item in row.checklist_items:
-            item.track_as_habit = item.id in tracked
+            # New checklist lines had no ID in the editor. Their tracking
+            # follows the series, just as it does when appended separately.
+            if not body.inherit_new_item_tracking or item in previous_items:
+                item.track_as_habit = item.id in tracked
     active_schedule = RecurringPreplanningScheduleWrite(slots=[
         RecurringPreplanningSlotWrite(
             key=slot.slot_key,
@@ -299,7 +339,7 @@ def patch_template(
     )
     if fields & {"preplanning_schedule", "preplanning_mode"}:
         _replace_preplanning_schedule(db, row, next_preplanning_schedule)
-    if cadence_changed:
+    if cadence_changes - {"cycle_limit", "end_date"}:
         # New cadence starts now. Protected old-cadence occurrences coexist as
         # exceptions; they must never push the new generation window forward.
         row.generation_start_date = max(row.start_date, today)
@@ -461,7 +501,7 @@ def to_read(
             and window.start >= row.generation_start_date
             and window.key not in suppressed_keys
         )
-    ][:5]
+    ][:5] if row.status == RecurrenceStatus.active else []
     tasks = list(
         db.execute(
             select(Task)

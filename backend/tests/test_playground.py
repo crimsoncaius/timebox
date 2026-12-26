@@ -21,7 +21,7 @@ def test_scripted_trace():
     models = [r for r in trace["rows"] if r["kind"] == "model"]
     assert len(models) == 2
     assert all(0 <= m["ttft"] <= m["end"] - m["start"] + 0.001 for m in models)
-    assert trace["screen"]["tasks"]
+    assert [task["label"] for task in trace["screen"]["tasks"]] == ["Fix calendar export", "Review pull request"]
     assert "planned_block:1" in json.dumps(models[0])
     assert not models[0]["usage"]
     assert [r["details"]["accepted"] for r in trace["rows"] if r["kind"] == "router"] == [{"stay": "stay"}]

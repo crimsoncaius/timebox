@@ -4,7 +4,7 @@ import TimeboxCore
 
 enum TrackingPanel: Identifiable {
     case editor(JSON?, Date, Date?)
-    case notes(JSON)
+    case notes(TrackingNotesDraft)
     case taskDescription(JSON)
     case transition(JSON?, plan: JSON?, task: JSON?, stopping: Bool)
     case record(JSON)
@@ -14,7 +14,7 @@ enum TrackingPanel: Identifiable {
     var id: String {
         switch self {
         case .editor(let row, _, _): "actual-\(row?.id ?? 0)"
-        case .notes(let row): "notes-\(row.id)"
+        case .notes(let editor): "notes-\(editor.activity.id)"
         case .taskDescription(let row): "description-\(row.id)"
         case .transition(let current, _, _, let stopping): "\(stopping ? "stop" : "track")-\(current?.id ?? 0)"
         case .record(let plan): "record-\(plan.id)"
@@ -29,6 +29,7 @@ final class TrackingStore {
     let account: ActiveAccount
     private let storage: AccountStorage
     @ObservationIgnored weak var planner: PlannerStore?
+    @ObservationIgnored weak var workouts: WorkoutStore?
     private var journal: TrackingJournal
     private var anchor: (Date, ContinuousClock.Instant)?
     private var worker: Task<Void, Never>?
@@ -39,7 +40,9 @@ final class TrackingStore {
     private(set) var issue: String?
     var feedback: String?
     var panel: TrackingPanel?
-    var taskUndo: String?
+    private(set) var taskUndo: PlannerStore.Completion?
+    private(set) var changingTask = false
+    private(set) var taskProblem: String?
 
     init(account: ActiveAccount, storage: AccountStorage) {
         self.account = account
@@ -81,11 +84,22 @@ final class TrackingStore {
     var records: [JSON] { journal.timeline.records }
     var hasPendingChanges: Bool { journal.hasPending || onlineWrite || storageProblem != nil }
     var onlineMutation: Bool { onlineWrite || journal.planChange != nil }
-    var ready: Bool { !closed && storageProblem == nil && journal.ready && !onlineWrite && planner?.blocksTracking != true }
+    var ready: Bool {
+        !closed && storageProblem == nil && journal.ready && !onlineWrite && !changingTask && planner?.blocksTracking != true
+    }
     var syncing: Bool { worker != nil }
     var rejected: [JSON] { journal.rejected }
     var needsReview: Bool { !journal.reviewed && !rejected.isEmpty }
+    // Account builds omit inactivity check-ins, so a question from another
+    // client is nothing the person can act on here.
+    var needsAttention: Bool { needsReview || issue != nil || hasPendingChanges }
     var focused: Bool { journal.focusing && current != nil && !closed }
+    // Keep the same sheet presenter alive after a remote Stop. Day must not
+    // present a second copy of the editor while Focus is winding down.
+    var presentsFocus: Bool {
+        if case .notes(let editor) = panel, editor.inFocus { return !closed }
+        return focused
+    }
     var keepAwake: Bool { journal.keepAwake }
     var undoTarget: TrackingJournal.UndoTarget? { onlineWrite ? nil : journal.undoTarget }
     var currentPlan: JSON? {
@@ -97,9 +111,12 @@ final class TrackingStore {
     }
 
     func close() {
+        workouts?.close()
         closed = true
         worker?.cancel()
         panel = nil
+        taskUndo = nil
+        taskProblem = nil
         anchor = nil
         journal = TrackingJournal(account: account.id, origin: account.origin)
     }
@@ -196,8 +213,9 @@ final class TrackingStore {
                 var next = journal
                 next.rejectPending()
                 try save(next)
-                try? accept(await call(TimeboxRequest(.get, "activity")))
                 feedback = "Activity changed. Review the rejected changes."
+                if next.first != nil { continue }
+                try? accept(await call(TimeboxRequest(.get, "activity")))
                 throw failure
             }
         }
@@ -234,6 +252,28 @@ final class TrackingStore {
     func showRecord(plan: JSON) { panel = .record(plan) }
     func showPlanNow() { panel = .plan(snapshot) }
     func showReview() { panel = .review }
+    func showNotes(_ activity: JSON) {
+        panel = .notes(TrackingNotesDraft(activity: activity, inFocus: focused))
+    }
+
+    func saveCurrentNote(_ text: String, activity: JSON) async throws {
+        try await flush()
+        guard ready, issue == nil else { throw PlannerFailure.waiting }
+        var next = journal
+        let command = try next.currentNoteCommand(activity: activity, text: text, now: now)
+        try save(next)
+        onlineWrite = true
+        defer { onlineWrite = false }
+        let request = try TimeboxRequest(.post, "activity/commands", body: JSONEncoder().encode(command))
+        let response = try await call(request)
+        guard response["acknowledgement"]["operation_id"] == command["operation_id"] else {
+            throw TrackingError("Missing activity acknowledgement.")
+        }
+        try accept(response)
+        guard TrackingJournal.noteApplied(command, response: response), current == response["current"] else {
+            throw TrackingError(TrackingNotesDraft.Conflict.changed.message)
+        }
+    }
 
     func markReviewed() throws {
         var next = journal
@@ -275,6 +315,77 @@ final class TrackingStore {
         if let active { next.focusing = active }
         if let wake { next.keepAwake = wake }
         do { try save(next) } catch { feedback = Self.message(error) }
+    }
+
+    var focusTask: FocusTask? {
+        guard let planner else { return nil }
+        return FocusTask(timeline: journal.timeline, planner: planner.projection)
+    }
+
+    func completeFocusTask(_ expected: FocusTask) async throws {
+        guard !changingTask, let planner, planner.writesEnabled else { throw PlannerFailure.waiting }
+        func checkTarget() throws {
+            guard focused, expected.matches(focusTask) else {
+                throw TrackingError("The linked Task changed. Review it first.")
+            }
+        }
+        try checkTarget()
+        changingTask = true
+        defer { changingTask = false }
+        taskProblem = nil
+        taskUndo = nil
+        if planner.projection.canQueueCompletion(expected.task) {
+            try await flush()
+        } else {
+            // The online endpoint takes neither a completion generation nor
+            // a running_id. Check both before sending the Task ID.
+            await planner.refresh()
+            guard planner.issue == nil, planner.writesEnabled else {
+                throw TrackingError("Refresh the planner before completing this Task.")
+            }
+            await refresh()
+            guard issue == nil else { throw TrackingError("Connect to complete this Task.") }
+        }
+        try checkTarget()
+        let completion = try await planner.completeLinkedTask(expected.task, beforeSend: checkTarget)
+        if !closed { taskUndo = completion }
+    }
+
+    func checkTaskRejection(in operations: [PlannerOperation]) {
+        guard case let .queued(id) = taskUndo,
+              let reason = operations.first(where: { $0.id == id })?.rejection else { return }
+        taskUndo = nil
+        taskProblem = reason
+    }
+
+    /// Hides the Undo of a completion that was reopened on another surface.
+    var availableTaskUndo: PlannerStore.Completion? {
+        taskUndo.flatMap { planner?.canUndo($0) == true ? $0 : nil }
+    }
+
+    func dismissTaskFeedback(_ expected: PlannerStore.Completion?) {
+        guard !changingTask, taskUndo == expected else { return }
+        taskUndo = nil
+        taskProblem = nil
+    }
+
+    func undoTaskCompletion(_ expected: PlannerStore.Completion) async {
+        guard !changingTask, taskUndo == expected, let planner else { return }
+        changingTask = true
+        defer { changingTask = false }
+        taskProblem = nil
+        do {
+            try await planner.undoCompletion(expected) {
+                guard self.taskUndo == expected else { throw PlannerFailure.invalid }
+            }
+            taskUndo = nil
+        } catch let failure as HTTPFailure where [404, 409, 410, 422].contains(failure.status) {
+            taskUndo = nil
+            taskProblem = failure.detail ?? "This completion can no longer be undone."
+            await planner.refresh()
+            await refresh()
+        } catch is URLError { taskProblem = "Connect to undo this completion." }
+        catch { taskProblem = DayIssue.explain(error) }
     }
 
     // Plan Now and Undo carry stable save IDs. Record as planned uses a fingerprint

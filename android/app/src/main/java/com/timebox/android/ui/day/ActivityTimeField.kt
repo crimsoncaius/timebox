@@ -9,6 +9,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import com.timebox.android.data.Lane
+import com.timebox.android.ui.components.SkippedTimeProblem
 import com.timebox.android.ui.components.TimeChip
 import com.timebox.android.ui.components.TimeboxTimePicker
 import com.timebox.android.ui.components.shortDuration
@@ -55,12 +56,16 @@ data class ActivityTimeValue(val local: String, val occurrence: ReportingTime.Oc
     }
 }
 
+/** The wall time [minutesBack] before [now]. */
+internal fun recentTime(now: Instant, minutesBack: Long, zone: ZoneId): LocalDateTime =
+    now.minusSeconds(minutesBack * 60).atZone(zone).toLocalDateTime().withSecond(0).withNano(0)
+
 @Composable
 /**
  * [actual] marks recorded time: the picker opens at a 1-minute step with Now presets when the date is
- * today. Calendar event times leave it off.
+ * today. Calendar event times leave it off. [clock] is read again when a preset is tapped.
  */
-fun ActivityTimeField(label: String, value: ActivityTimeValue, zone: ZoneId, compact: Boolean = false, enabled: Boolean = true, actual: Boolean = false, onChange: (ActivityTimeValue) -> Unit) {
+fun ActivityTimeField(label: String, value: ActivityTimeValue, zone: ZoneId, compact: Boolean = false, enabled: Boolean = true, actual: Boolean = false, clock: () -> Instant = { Instant.now() }, onChange: (ActivityTimeValue) -> Unit) {
     val context = LocalContext.current
     val local = runCatching { LocalDateTime.parse(value.local) }.getOrNull()
     val candidates = local?.let { ReportingTime.candidates(it, zone) }.orEmpty()
@@ -79,11 +84,14 @@ fun ActivityTimeField(label: String, value: ActivityTimeValue, zone: ZoneId, com
         var pickingTime by remember { mutableStateOf(false) }
         val chooseTime = { pickingTime = true }
         if (pickingTime) {
-            val selected = local ?: LocalDateTime.now(zone)
-            val now = LocalDateTime.now(zone)
+            var now by remember { mutableStateOf(recentTime(clock(), 0, zone)) }
+            // A preset tapped after midnight moves to its own date.
+            var presetDate by remember { mutableStateOf<LocalDate?>(null) }
+            val opened = local ?: now
+            val selected = presetDate?.atTime(opened.toLocalTime()) ?: opened
             val today = actual && selected.toLocalDate() == now.toLocalDate()
             fun ago(time: LocalTime): String? {
-                val minutes = java.time.Duration.between(time, now.toLocalTime().withSecond(0).withNano(0)).toMinutes()
+                val minutes = java.time.Duration.between(selected.with(time), recentTime(clock(), 0, zone)).toMinutes()
                 return if (minutes > 0) "${elapsedDuration(minutes)} ago" else null
             }
             TimeboxTimePicker(
@@ -95,8 +103,13 @@ fun ActivityTimeField(label: String, value: ActivityTimeValue, zone: ZoneId, com
                 chips = if (!today) emptyList() else listOf(0L, 5L, 15L, 30L).mapNotNull { back ->
                     val at = now.minusMinutes(back)
                     if (at.toLocalDate() != now.toLocalDate()) null
-                    else TimeChip(if (back == 0L) "Now" else "−${shortDuration(back)}", at.toLocalTime())
+                    else TimeChip(if (back == 0L) "Now" else "−${shortDuration(back)}", at.toLocalTime()) {
+                        val instant = clock()
+                        now = recentTime(instant, 0, zone)
+                        recentTime(instant, back, zone).also { presetDate = it.toLocalDate() }.toLocalTime()
+                    }
                 },
+                problem = { if (ReportingTime.candidates(selected.with(it), zone).isEmpty()) SkippedTimeProblem else null },
                 preferredStep = if (actual) 1 else 5,
                 onConfirm = { time ->
                     pickingTime = false

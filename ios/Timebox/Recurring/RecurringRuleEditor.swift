@@ -114,7 +114,9 @@ struct RecurringRuleEditor: View {
     @ViewBuilder private var modes: some View {
         if creating {
             choice("On a schedule", subtitle: "Create tasks on particular dates", selected: !draft.quota) { draft.quota = false }
-            choice("Flexible quota", subtitle: "Complete a number of sessions each period", selected: draft.quota) { draft.quota = true }
+            choice("Flexible quota", subtitle: draft.quotaUnavailableReason ?? "Complete a number of sessions each period",
+                   selected: draft.quota) { draft.quota = true }
+                .disabled(draft.quotaUnavailableReason != nil)
         } else {
             Text(draft.quota ? "Flexible quota" : "On a schedule").font(.timeboxBody(13.5, weight: .medium))
             Text("Chosen when this routine was created.").font(.timeboxBody(12)).foregroundStyle(Color.muted)

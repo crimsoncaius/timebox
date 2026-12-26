@@ -64,7 +64,7 @@ System delivery is best effort. Without provider configuration or permission, us
 ## Configure an isolated account deployment
 
 From `backend/` install the locked dependencies and run `uv run alembic upgrade head`
-with the migration role through `060_notification_options` before starting the API.
+with the migration role through `061_assistant_series` before starting the API.
 Keep the Notification Centre enabled. Set `TIMEBOX_ASSISTANT_PUSH=1` on the
 account API workers only after configuring at least one provider. The switch
 defaults off. Delivery runs in the account API lifespan independently of
@@ -86,14 +86,17 @@ properties, supply all four public Firebase Gradle properties
 Use a device with Google Play services. On the built account APK, check that
 `android.permission.POST_NOTIFICATIONS` and `AssistantMessaging` are present.
 The [account manifest](../android/app/src/accountReview/AndroidManifest.xml)
-keeps local alarms and boot receivers disabled. The app receives [FCM data
+keeps local reminder alarms and their boot receiver disabled. WorkManager
+can still resume opt-in App Activity history after reboot. The app receives [FCM data
 messages](https://firebase.google.com/docs/cloud-messaging/android/receive-messages)
 and checks the login before posting in the **Assistant alerts** channel.
 
 ### iPhone
 
 Enable Push Notifications for the app identifier and regenerate the device
-profile with Push Notifications and Associated Domains. For a signed Review or
+profile with Push Notifications and Associated Domains. Keep Family Controls
+and the matching App Activity group on both the app and its report extension.
+For a signed Review or
 Beta build, set `TIMEBOX_PUSH_SUFFIX=Push` to select
 [the push entitlements](../ios/Config/TimeboxPush.entitlements). Leave the suffix
 unset for builds without push. The app includes the remote notification

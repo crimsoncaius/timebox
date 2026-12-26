@@ -2,7 +2,7 @@ import { DayViewOptions } from './DayViewOptions'
 import { useDayViewPreferences } from './dayViewPreferences'
 import { getFocusController } from '../activity/focusController'
 import { RecordingPreview } from './RecordingPreview'
-import type { PlannedRecordingResult } from '../../lib/api'
+import type { ActualBlock, PlannedRecordingResult, TimeBlockPatch } from '../../lib/api'
 import { activityDay } from '../activity/activityDay'
 import { ReportingDayActuals } from '../activity/ReportingDayActuals'
 import { DragDropProvider, type DragMoveEvent, type DragOverEvent, type DragEndEvent } from '@dnd-kit/react'
@@ -17,10 +17,11 @@ import {
 import type { UntrackedGap } from '../../components/DayTimelineGaps'
 import { Layout } from '../../components/Layout'
 import { TimeBlockInspectorContent } from '../../components/TimeBlockInspectorContent'
-import { api, type BattleTask, type BlockDraftPlacement, type BlockLane, type DayRead, type TaskType } from '../../lib/api'
+import { api, ApiHttpError, type BattleTask, type BlockDraftPlacement, type BlockLane, type DayRead, type TaskType } from '../../lib/api'
 import { actualPlacementEnd, nearestBlockStart, NO_NEARBY_BLOCK_SPACE, blockRangeAvailable } from '../../lib/blockPlacement'
 import { formatBlockDuration } from '../../lib/duration'
 import { captureTimelineCentre, needsElapsedDayView } from '../../lib/dayView'
+import { linkedWorkout, useWorkouts, workoutHref } from '../workouts/useWorkouts'
 import { ActivityTracking } from '../activity/ActivityTracking'
 import { getActivityRepository, type ActivityCorrection } from '../activity/activityRepository'
 import { useReadinessCoordinator } from '../readiness/readinessCoordinator'
@@ -37,13 +38,14 @@ import {
   zonedLocalDateTimeToIso,
 } from '../../lib/time'
 import { errorMessage } from '../../lib/errors'
+import { useDayNavigation } from './dayNavigation'
 import { useInspectorDismiss } from './useInspectorDismiss'
 import { GoogleCalendar } from '../calendar/GoogleCalendar'
 import { PlanningDraftEditor, PlanningDraftList, PlanningTimeEntry } from './PlanningDrafts'
 import { ReadyToPlanDrawer } from './ReadyToPlanDrawer'
 import { plannerSync } from '../battle-plan/plannerSync'
 import { planningTasks } from '../battle-plan/plannerActions'
-import { commitPlanningSession, plannedOccupancy, type PlanningPlacement, type PlanningSession } from './planningSession'
+import { commitPlanningSession, plannedOccupancy, UnconfirmedPlan, type PlanningPlacement, type PlanningSession } from './planningSession'
 
 const toolbarButton = 'inline-flex min-h-8 items-center justify-center gap-1 rounded-md px-2 text-sm whitespace-nowrap hover:bg-surface-container-low focus-visible:outline-2 focus-visible:outline-planned disabled:opacity-50 dark:hover:bg-dark-surface-container pointer-coarse:min-h-10 pointer-coarse:min-w-10'
 
@@ -83,6 +85,7 @@ export function TodayPage() {
   const { date } = useParams<{ date: string }>()
   const navigate = useNavigate()
   const [searchParams] = useSearchParams()
+  const { snapshot: workouts } = useWorkouts()
   const sync = useSyncExternalStore(plannerSync?.subscribe ?? (() => () => {}), plannerSync?.current ?? (() => undefined))
   const cache = sync?.data?.days?.find(d => d.date === date)
   const [remoteDay, storeDay] = useState<DayRead | null>(null)
@@ -107,11 +110,11 @@ export function TodayPage() {
   const [editingPlanTaskId, setEditingPlanTaskId] = useState<number | null>(null)
   const [readyTasksError, setReadyTasksError] = useState<string | null>(null)
   const planMode = planSession != null
-  const planSaving = planSession?.saving ?? false
+  const planSaving = !!(planSession?.saving || planSession?.unconfirmed)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const { notice, offer, dismiss } = useUndoNotice()
-  const [dayNotice, setDayNotice] = useState<string | null>(null)
+  const [dayNotice, setDayNotice] = useState<string | { recordedPlanId: number } | null>(null)
   const recordingOperation = useRef(0)
   const currentDate = useRef(date)
   useLayoutEffect(() => { currentDate.current = date }, [date])
@@ -130,11 +133,13 @@ export function TodayPage() {
     () => battleTasks.flatMap((task) => [task, ...(task.session_tasks ?? [])]),
     [battleTasks],
   )
-  const [selection, setSelectedBlockRef] = useState<{ id: number; lane: BlockLane } | null>(null)
+  const [selection, setSelectedBlockRef] = useState<{ id: number; lane: BlockLane; draftId?: number } | null>(null)
   const selectedBlockRef = useMemo(() => selection && selection.lane === 'planned' && sync?.ids[selection.id]
     ? {...selection,id:sync.ids[selection.id]} : selection,[selection,sync?.ids])
   const selectedBlockId = selectedBlockRef?.id ?? null
-  const [draft, setDraft] = useState<(BlockDraftPlacement & Partial<Pick<UntrackedGap, 'start_at' | 'end_at'>>) | null>(null)
+  // A draft owns one editor through time changes, creation and local ID reconciliation.
+  const nextDraftId = useRef(0)
+  const [draft, setDraft] = useState<(BlockDraftPlacement & Partial<Pick<UntrackedGap, 'start_at' | 'end_at'>> & { draftId: number }) | null>(null)
   const [inspectorDirty, setInspectorDirty] = useState(false)
   const [inspectorBusy, setInspectorBusy] = useState(false)
   const [inspectorIsRail, setInspectorIsRail] = useState(() => window.matchMedia?.('(min-width: 1280px)').matches ?? true)
@@ -243,48 +248,61 @@ export function TodayPage() {
   }, [load, activityRepository])
 
 
+  const landedBlock = useRef<URLSearchParams | null>(null)
   useEffect(() => {
+    setDayNotice(null)
+    landedBlock.current = null
     setSelectedBlockRef(null)
     setDraft(null)
     setInspectorDirty(false)
   }, [date])
 
+  const selectedActual = selectedBlockRef?.lane === 'actual'
+    ? day?.actual_blocks.find(p => p.actual_block.id === selectedBlockRef.id) : undefined
   const selectedBlock = useMemo(() => {
     if (!selectedBlockRef || !day) return null
     if (selectedBlockRef.lane === 'planned') {
       return day.time_blocks.find((block) => block.id === selectedBlockRef.id && block.lane === 'planned') ?? null
     }
-    const projection = day.actual_blocks.find(({ actual_block }) => actual_block.id === selectedBlockRef.id)
-    if (!projection) return null
+    if (!selectedActual) return null
     return {
-      ...projection.actual_block,
+      ...selectedActual.actual_block,
       lane: 'actual' as const,
-      start_minute: projection.start_minute,
-      end_minute: projection.end_minute,
+      start_minute: selectedActual.start_minute,
+      end_minute: selectedActual.end_minute,
     }
-  }, [day, selectedBlockRef])
+  }, [day, selectedBlockRef, selectedActual])
 
-  const inspectorOpen = selectedBlock != null || draft != null
+  // Keep the editor mounted if a refresh removes a recording with an unsaved draft.
+  const [editedActual, setEditedActual] = useState<ActualBlock>()
+  const onInspectorDirtyChange = useCallback((dirty: boolean) => {
+    setInspectorDirty(dirty)
+    if (!dirty) setEditedActual(undefined)
+    else if (selectedActual?.actual_block.end_at) setEditedActual(selectedActual.actual_block)
+  }, [selectedActual])
+  const unavailableActual = inspectorDirty && !selectedBlock && selectedBlockRef?.lane === 'actual'
+    && editedActual?.id === selectedBlockRef.id ? editedActual : undefined
+  const inspectorTarget = selectedBlock ?? (unavailableActual ? selectedBlockRef : null)
+
+  const selectedWorkout = selectedBlock?.lane === 'actual' ? linkedWorkout(workouts, selectedBlock.id) : undefined
+  const inspectorOpen = inspectorTarget != null || draft != null
   useEffect(() => {
     if (inspectorOpen && !inspectorIsRail) inspectorRef.current?.focus({ preventScroll: true })
   }, [inspectorIsRail, inspectorOpen])
 
   useEffect(() => {
-    if (!selectedBlockRef || !day) return
-    const exists = selectedBlockRef.lane === 'actual'
-      ? day.actual_blocks.some(({ actual_block }) => actual_block.id === selectedBlockRef.id)
-      : day.time_blocks.some((block) => block.id === selectedBlockRef.id && block.lane === 'planned')
-    if (!exists) setSelectedBlockRef(null)
-  }, [day, selectedBlockRef])
+    if (selectedBlockRef && day && !inspectorTarget) setSelectedBlockRef(null)
+  }, [day, selectedBlockRef, inspectorTarget])
 
 
   useEffect(() => {
-    if (!day || planMode) return
+    if (!day || planMode || landedBlock.current === searchParams) return
     const requestedId = Number(searchParams.get('block'))
     if (!Number.isInteger(requestedId)) return
     const planned = day.time_blocks.find((block) => block.id === requestedId)
     const actual = day.actual_blocks.find((projection) => projection.actual_block.id === requestedId)
     if (!planned && !actual) return
+    landedBlock.current = searchParams
     setDraft(null)
     if (planned) setSelectedBlockRef({ id: planned.id, lane: planned.lane })
     else if (actual) setSelectedBlockRef({ id: actual.actual_block.id, lane: 'actual' })
@@ -301,6 +319,8 @@ export function TodayPage() {
     if (!inspectorDirty) return true
     return confirmDiscardUnsaved()
   }, [inspectorDirty, inspectorBusy])
+
+  const navigationGuard = useDayNavigation(tryDiscardIfNeeded, inspectorDirty || inspectorBusy)
 
   const tryClosePanel = useCallback(() => {
     if (!tryDiscardIfNeeded()) return
@@ -403,7 +423,7 @@ export function TodayPage() {
           return
         }
         const range = DAY_MINUTE_RANGE
-        const occupied = lane === 'planned' ? day.time_blocks.filter(b => b.lane === 'planned') : day.actual_blocks
+        const occupied = lane === 'planned' ? plannedOccupancy(day, []) : day.actual_blocks
         const resolved = nearestBlockStart(occupied,
           startMin, SLOT_MINUTES, range.start, lane === 'actual' ? actualPlacementEnd(day) : range.end)
         if (resolved === null) { setError(NO_NEARBY_BLOCK_SPACE); return }
@@ -412,6 +432,7 @@ export function TodayPage() {
       }
       setError(null)
       setDraft({
+        draftId: ++nextDraftId.current,
         lane,
         start_minute: startMin,
         end_minute: endMin,
@@ -469,11 +490,12 @@ export function TodayPage() {
     setError(null)
     setInspectorDirty(false)
     setSelectedBlockRef(null)
-    setDraft({ lane: 'actual', ...gap })
+    setDraft({ draftId: ++nextDraftId.current, lane: 'actual', ...gap })
     requestAnimationFrame(() => inspectorRef.current?.focus({ preventScroll: true }))
   }
 
   const selectReadyTask = useCallback((taskId: number | null) => {
+    if (draft?.lane !== 'planned' && !tryDiscardIfNeeded()) return
     setPlanningTaskId(taskId)
     setDraft((current) => {
       if (current?.lane !== 'planned') return null
@@ -482,42 +504,44 @@ export function TodayPage() {
       return task ? { ...current, task_id: task.id, task_type_id: task.task_type_id } : current
     })
     setSelectedBlockRef(null)
-  }, [allBattleTasks])
+  }, [allBattleTasks, draft?.lane, tryDiscardIfNeeded])
 
   useInspectorDismiss(draft != null || selectedBlockId != null, timelineRef, tryClosePanel)
 
   const commitDraft = useCallback(
     async (payload: ActivityCorrection & { name: string | null; note: string | null }) => {
-      if (!date || !draft || draftCommitInFlightRef.current) return
+      if (!date || !draft || !day || draftCommitInFlightRef.current) throw new Error('Wait for the current block to finish saving.')
       draftCommitInFlightRef.current = true
       if (draft.lane === 'planned') setPlanningSaves((count) => count + 1)
       setError(null)
       try {
         if (draft.lane === 'actual') {
-          if (!day) return
           const repo = getActivityRepository()
           if (!await repo.correct('add', null, { ...payload, task_id: draft.task_id ?? null, start_at: payload.start_at ?? draft.start_at ?? zonedLocalDateTimeToIso(localDateTimeAtMinute(date, draft.start_minute), day.meta.timezone), end_at: payload.end_at ?? draft.end_at ?? zonedLocalDateTimeToIso(localDateTimeAtMinute(date, draft.end_minute), day.meta.timezone) })) throw new Error(repo.state.error ?? 'Could not save correction')
+          if (date !== currentDate.current || draft.draftId !== nextDraftId.current) return
           setDraft(null); setInspectorDirty(false); return
         }
         const next = await createPlanned(date, {
           lane: 'planned', task_type_path: payload.task_type_path, task_type_id: payload.task_type_id, task_id: draft.task_id ?? null,
           name: payload.name, note: payload.note ?? undefined, start_minute: draft.start_minute, end_minute: draft.end_minute,
         })
+        if (date !== currentDate.current || draft.draftId !== nextDraftId.current) return
         setDay(next)
-        const created = next.time_blocks.find(
-          (b) =>
-            b.lane === draft.lane &&
-            b.start_minute === draft.start_minute &&
-            b.end_minute === draft.end_minute &&
-            (payload.task_type_id == null || b.task_type_id === payload.task_type_id),
-        )
-        if (draft.task_id) {
-          if (!plannerSync?.day(date)) ingestBattleTasks((await api.listBattleTasks('active',date)).items)
-          setPlanningTaskId(null)
-        }
+        const known = new Set(day.time_blocks.map(b => b.id))
+        const added = next.time_blocks.filter(b => b.lane === 'planned' && !known.has(b.id))
+        // A daylight-saving gap can shift the saved time away from the submitted one.
+        const created = added.find(b => b.start_minute === draft.start_minute && b.end_minute === draft.end_minute)
+          ?? (added.length === 1 ? added[0] : undefined)
+        if (!created) throw new Error('Could not find the new block. Check Day before trying again.')
         setDraft(null)
-        setInspectorDirty(false)
-        if (created) setSelectedBlockRef({ id: created.id, lane: created.lane })
+        setSelectedBlockRef({ id: created.id, lane: created.lane, draftId: draft.draftId })
+        if (draft.task_id) {
+          setPlanningTaskId(null)
+          // Refreshing the queue is independent of the already saved block.
+          if (!plannerSync?.day(date)) void api.listBattleTasks('active', date).then(reply => {
+            if (date === currentDate.current) ingestBattleTasks(reply.items)
+          }).catch(() => {})
+        }
       } catch (e) {
         setError(errorMessage(e, 'Failed to create block'))
         throw e
@@ -532,15 +556,9 @@ export function TodayPage() {
   const patchBlock = useCallback(
     async (
       blockId: number,
-      patch: {
-        task_type_id?: number
-        task_id?: number | null
-        name?: string | null
-        note?: string | null
-        start_minute?: number
-        end_minute?: number
-      },
-      lane: BlockLane = 'planned',
+      patch: TimeBlockPatch,
+      lane: BlockLane,
+      source: 'timeline' | 'inspector' = 'timeline',
     ) => {
       if (!date) return
       if (lane === 'planned') setPlanningSaves((count) => count + 1)
@@ -558,6 +576,8 @@ export function TodayPage() {
           if (patch.task_type_id !== undefined) actualPatch.task_type_id = patch.task_type_id
           if (patch.name !== undefined) actualPatch.name = patch.name
           if (patch.note !== undefined) actualPatch.note = patch.note
+          if (patch.start_at != null) actualPatch.start_at = patch.start_at
+          if (patch.end_at != null) actualPatch.end_at = patch.end_at
           const projection = day.actual_blocks.find(p => p.actual_block.id === blockId)
           if (!projection) throw new Error('That activity is no longer available')
           const neighbors = day.actual_blocks.filter(p => p.actual_block.id !== blockId)
@@ -576,16 +596,27 @@ export function TodayPage() {
                 ?? zonedLocalDateTimeToIso(localDateTimeAtMinute(date, patch.end_minute), day.meta.timezone)
           }
           const repo = getActivityRepository()
-          if (!await repo.correct('edit', blockId, actualPatch)) throw new Error(repo.state.error ?? 'Could not save correction')
+          const saved = projection.actual_block
+          if (!await repo.correct('edit', blockId, actualPatch, {
+            guard: snapshot => snapshot.reporting_timezone === day.meta.timezone && snapshot.records.some(row =>
+              row.id === blockId && row.start_at === saved.start_at && row.end_at === saved.end_at),
+          })) throw new Error(repo.state.error ?? 'Could not save correction')
           return
         }
-        const send = () => api.patchBlock(date, blockId, patch)
-        const next = await (plannerSync?.block(date,blockId,patch,send) ?? send())
-        setDay(next)
+        if (!day) throw new Error('Reload Day before editing this Planned Block.')
+        setDay(await patchPlanned(day, blockId, patch))
       } catch (e) {
-        const msg = errorMessage(e, 'Failed to update block')
-        setError(msg)
-        void api.getDay(date).then(setDay).catch(() => {})
+        if (lane === 'planned' && e instanceof ApiHttpError && e.status === 409) {
+          // Refresh before offering "Use saved times". A still-open editor
+          // reports the conflict beside the draft, so avoid a second alert.
+          if (plannerSync?.day(date)) plannerSync.retry()
+          const latest = await api.getDay(date).catch(() => null)
+          if (latest) setDay(latest)
+          if (source === 'inspector' && latest?.time_blocks.some(b => b.id === blockId)) throw e
+        } else {
+          void api.getDay(date).then(setDay).catch(() => {})
+        }
+        setError(errorMessage(e, 'Failed to update block'))
         throw e
       } finally {
         if (lane === 'planned') setPlanningSaves((count) => count - 1)
@@ -611,37 +642,18 @@ export function TodayPage() {
     [setDay, date],
   )
 
-  const patchActual = useCallback(
-    async (blockId: number, patch: ActivityCorrection) => {
-      if (!date) return
-      setError(null)
-      try {
-        const repo = getActivityRepository()
-        if (!await repo.correct('edit', blockId, patch)) throw new Error(repo.state.error ?? 'Could not save correction')
-        setInspectorDirty(false)
-      } catch (cause) {
-        setError(errorMessage(cause, 'Failed to update Actual block'))
-        throw cause
-      }
-    },
-    [date],
-  )
-
-  const deleteActual = useCallback(
-    async (blockId: number) => {
-      if (!date) return
-      setError(null)
-      try {
-        const repo = getActivityRepository()
-        if (!await repo.correct('delete', blockId)) throw new Error(repo.state.error ?? 'Could not save correction')
-        setSelectedBlockRef(null); setInspectorDirty(false)
-      } catch (cause) {
-        setError(errorMessage(cause, 'Failed to delete Actual block'))
-        throw cause
-      }
-    },
-    [date],
-  )
+  async function changeActual(blockId: number, patch: ActivityCorrection | null) {
+    const record = selectedActual?.actual_block
+    if (!day || !record?.end_at || record.id !== blockId) throw new Error('Select an ended Actual Block.')
+    setError(null)
+    const saved = await activityRepository.correct(patch ? 'edit' : 'delete', blockId, patch ?? {}, {
+      expectedRecording: record,
+      guard: snapshot => snapshot.reporting_timezone === day.meta.timezone,
+    })
+    if (!saved) throw new Error(activityRepository.state.error ?? 'Could not save correction')
+    if (!patch) setSelectedBlockRef(null)
+    setInspectorDirty(false)
+  }
 
   const recordActualAsPlanned = useCallback(
     async (blockId: number, confirmation?: PlannedRecordingResult) => {
@@ -667,6 +679,7 @@ export function TodayPage() {
               await repo.refresh()
               if (repo.state.pending || repo.state.error) throw new Error('Sync pending activity before Undo.')
               await api.undoRecordActualAsPlanned(blockId, token)
+              setDayNotice(current => current && typeof current !== 'string' && current.recordedPlanId === blockId ? null : current)
               try {
                 await repo.refresh()
                 if (currentDate.current === date) setDay(await api.getDay(date))
@@ -674,7 +687,7 @@ export function TodayPage() {
             },
           })
           setDayNotice(null)
-        } else setDayNotice('Already recorded')
+        } else setDayNotice({ recordedPlanId: blockId })
         await getActivityRepository().refresh()
         setDay(await api.getDay(date))
       } catch (e) {
@@ -726,7 +739,7 @@ export function TodayPage() {
     )
   }
 
-  if (loading && !cache) {
+  if (loading && !cache && remoteDay?.date !== date) {
     return (
       <Layout>
         <p className="text-on-surface-variant">Loading…</p>
@@ -750,7 +763,7 @@ export function TodayPage() {
       if (iso === day.meta.today) setScrollToNowRequest((n) => n + 1)
       return
     }
-    if (!tryDiscardIfNeeded()) return
+    if (!navigationGuard && !tryDiscardIfNeeded()) return
     navigate(`/day/${iso}`)
   }
 
@@ -777,7 +790,7 @@ export function TodayPage() {
   const savePlanning = async () => {
     if (!planSession?.placements.length || planningTaskInFlightRef.current) return
     const unavailable = planSession.placements.find(({ task }) => !readiness.isSchedulable(task.id))
-    if (unavailable) {
+    if (unavailable && !planSession.unconfirmed) {
       setPlanSession({ ...planSession, error: `${unavailable.task.title} is unavailable to plan. Remove its draft or review it in Tasks.` })
       return
     }
@@ -786,8 +799,13 @@ export function TodayPage() {
     setPlanSession({ ...planSession, saving: true, error: null })
     setError(null)
     try {
-      const { days } = await commitPlanningSession(planSession.placements)
+      const { days, remaining } = await commitPlanningSession(planSession.placements, planSession.unconfirmed)
       for (const updated of days) setDay(updated)
+      if (remaining?.length) {
+        setPlanSession({ placements: remaining, saving: false,
+          error: 'These drafts were not found on the saved days. Review them before saving again.' })
+        return
+      }
       readiness.observeTasks(planSession.placements.map(({ task }) => ({ ...readiness.projectTask(task), ready_to_plan: false })))
       setPlanSession(null)
       setPlanningTaskId(null)
@@ -803,7 +821,9 @@ export function TodayPage() {
         }).catch(() => {})
       }
     } catch (cause) {
-      setPlanSession({ ...planSession, saving: false, error: errorMessage(cause, 'Could not save planning drafts') })
+      const unconfirmed = cause instanceof UnconfirmedPlan
+      setPlanSession({ ...planSession, saving: false, unconfirmed, error: errorMessage(cause, 'Could not save planning drafts') })
+      if (unconfirmed) return
       if (currentDate.current) void api.getDay(currentDate.current).then(updated => {
         if (planningAttempt.current === attempt) setDay(updated)
       }).catch(() => {})
@@ -847,21 +867,31 @@ export function TodayPage() {
         throw new Error(activityRepository.getSnapshot().error || 'Could not start tracking. Check the current activity.')
       }
     } : undefined,
-    onOpenActual: (id: number) => { if (!tryDiscardIfNeeded()) return; setSelectedBlockRef({ id, lane: 'actual' }); setInspectorDirty(false) },
+    recordings: activityState.snapshot?.records,
+    onOpenActual: (id: number, startDate: string) => {
+      if (!day.actual_blocks.some(p => p.actual_block.id === id) && startDate !== day.date) {
+        if (!navigationGuard && !tryDiscardIfNeeded()) return
+        navigate(`/day/${startDate}?block=${id}`)
+        return
+      }
+      if (!tryDiscardIfNeeded()) return
+      setSelectedBlockRef({ id, lane: 'actual' })
+      setInspectorDirty(false)
+    },
     day,
     taskTypes,
     onClose: tryClosePanel,
     onSave: (patch: ActivityCorrection) => {
       if (!selectedBlock) return Promise.resolve()
       return selectedBlock.lane === 'actual'
-        ? patchActual(selectedBlock.id, patch)
-        : patchBlock(selectedBlock.id, patch)
+        ? changeActual(selectedBlock.id, patch)
+        : patchBlock(selectedBlock.id, patch, 'planned', 'inspector')
     },
     onCreateFromDraft: commitDraft,
     onDelete: () => {
       if (!selectedBlock) return Promise.resolve()
       return selectedBlock.lane === 'actual'
-        ? deleteActual(selectedBlock.id)
+        ? changeActual(selectedBlock.id, null)
         : deleteBlock(selectedBlock.id)
     },
     onRecordActualAsPlanned:
@@ -869,7 +899,7 @@ export function TodayPage() {
         ? () => selectedBlock ? recordActualAsPlanned(selectedBlock.id) : Promise.resolve()
         : undefined,
     onCreateTaskTypePath: createTaskTypePath,
-    onDirtyChange: setInspectorDirty,
+    onDirtyChange: onInspectorDirtyChange,
     onBusyChange: setInspectorBusy,
     onCalendarChanged: (message?: string) => {
       if (message) setDayNotice(message)
@@ -901,7 +931,7 @@ export function TodayPage() {
     selectedTaskId={planningTaskId}
     dragInstance={inspectorIsRail ? 'desktop' : 'mobile'}
     busyTaskId={planningTaskBusyId}
-    disabled={planSaving}
+    disabled={planSaving || inspectorBusy}
     startCollapsed={!inspectorIsRail}
     onSelect={selectReadyTask}
   />
@@ -970,10 +1000,10 @@ export function TodayPage() {
             <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
               <p role="status" className="text-sm text-on-surface-variant">{planSession.placements.length === 0 ? 'Choose a task' : `${planSession.placements.length} ${planSession.placements.length === 1 ? 'draft' : 'drafts'}`}</p>
               <div className="ml-auto flex items-center gap-2">
-                <button type="button" disabled={planSaving} className="min-h-10 rounded-lg px-3 text-sm disabled:opacity-50" onClick={cancelPlanning}>Cancel planning</button>
-                <button type="button" disabled={planSaving || !planSession.placements.length}
+                <button type="button" disabled={planSession.saving} className="min-h-10 rounded-lg px-3 text-sm disabled:opacity-50" onClick={cancelPlanning}>Cancel planning</button>
+                <button type="button" disabled={planSession.saving || !planSession.placements.length}
                   className="min-h-10 rounded-lg bg-accent px-3 text-sm font-medium text-on-accent disabled:opacity-50 dark:bg-accent-dark dark:text-on-accent-dark"
-                  onClick={() => void savePlanning()}>{planSaving ? 'Saving plans…' : 'Save plan'}</button>
+                  onClick={() => void savePlanning()}>{planSession.saving ? 'Saving plans…' : planSession.unconfirmed ? 'Check save' : 'Save plan'}</button>
               </div>
             </div>
             {planSession.error && <p role="alert" className="mt-1 text-sm text-error dark:text-error-container">{planSession.error}</p>}
@@ -1003,7 +1033,7 @@ export function TodayPage() {
               </div>
             )}
 
-            {dayNotice && !notice ? <TransientFeedback floating title={dayNotice} /> : null}
+            {dayNotice && !notice ? <TransientFeedback floating title={typeof dayNotice === 'string' ? dayNotice : 'Already recorded'} /> : null}
             {notice && <UndoNotice key={notice.id} notice={notice}
               onDismiss={dismiss} onFailure={setError} />}
 
@@ -1051,12 +1081,12 @@ export function TodayPage() {
                 onZoomChange={setTimelineZoom}
                 ref={timelineRef}
                 day={needsElapsedDayView(day) ? { ...day, actual_blocks: [] } : day}
-                readOnly={planSaving}
+                readOnly={planSaving || (draft != null && inspectorBusy)}
                 savedBlocksReadOnly={planMode}
                 planningDrafts={dayPlanningDrafts.map(({ task, start_minute, end_minute }) => ({ id: task.id, title: task.title, start_minute, end_minute }))}
                 onPlanningDraftClick={taskId => setEditingPlanTaskId(taskId)}
                 draft={draft}
-                placementSelected={planningTask != null && !planSaving && !readyTaskDragging}
+                placementSelected={planningTask != null && !draft && !planSaving && !readyTaskDragging}
                 placementPreview={readyDropPreview?.start != null ? { start: readyDropPreview.start, end: readyDropPreview.start + SLOT_MINUTES } : null}
                 onPlacementError={setError}
                 selectedBlockId={selectedBlockId}
@@ -1078,20 +1108,24 @@ export function TodayPage() {
             ref={inspectorRef}
             tabIndex={-1}
             role={inspectorIsRail ? 'complementary' : 'dialog'}
-            aria-label={inspectorIsRail ? 'Block details' : draft?.lane === 'actual' ? 'New Actual Block' : selectedBlock?.lane === 'actual' ? 'Actual Block' : undefined}
+            aria-label={inspectorIsRail ? 'Block details' : draft?.lane === 'actual' ? 'New Actual Block' : inspectorTarget?.lane === 'actual' ? 'Actual Block' : undefined}
             aria-modal={!inspectorIsRail || undefined}
-            aria-labelledby={inspectorIsRail || (draft?.lane ?? selectedBlock?.lane) === 'actual' ? undefined : 'block-panel-title'}
+            aria-labelledby={inspectorIsRail || (draft?.lane ?? inspectorTarget?.lane) === 'actual' ? undefined : 'block-panel-title'}
             data-inspector={inspectorIsRail ? 'rail' : 'sheet'}
+            hidden={!inspectorIsRail && blockDragActive}
             data-testid="day-inspector-rail"
             className={`${inspectorIsRail
               ? 'sticky top-[calc(var(--app-header-height,52px)+var(--day-toolbar-height,46px))] z-30 w-80 shrink-0 flex-col border-l border-outline-variant/30 dark:border-dark-surface-container'
               : 'fixed inset-x-0 bottom-0 z-80 max-h-[min(80dvh,44rem)] overflow-y-auto rounded-t-xl border border-outline-variant/35 shadow-lg dark:border-dark-outline-variant'} ${inspectorIsRail && inspectorOpen ? 'flex h-[calc(100dvh-var(--app-header-height,52px)-var(--day-toolbar-height,46px))]' : ''} bg-white dark:bg-[#151413]${blockDragActive ? ' pointer-events-none' : ''}`}
           >
             {inspectorOpen && <div className={inspectorIsRail ? 'min-h-0 flex-1 overflow-y-auto' : undefined}>
+              {selectedWorkout && <Link className="mx-3 mt-3 inline-block rounded-lg bg-done-tint px-3 py-2 text-sm font-medium text-done dark:bg-done-dark-tint dark:text-done-dark"
+                to={workoutHref(selectedWorkout.id)}>Open workout · {selectedWorkout.name}</Link>}
               <TimeBlockInspectorContent
-                key={selectedBlock ? `block-${selectedBlock.lane}-${selectedBlock.id}` : `draft-${draft?.lane}-${draft?.start_minute}-${draft?.end_minute}`}
+                key={draft?.draftId ?? selection?.draftId ?? `block-${selection?.lane}-${selection?.id}`}
                 variant={inspectorIsRail ? 'rail' : 'sheet'}
                 block={selectedBlock}
+                unavailableActual={unavailableActual}
                 draft={draft}
                 {...inspectorSharedProps}
               />
@@ -1108,4 +1142,18 @@ export function TodayPage() {
 function createPlanned(date: string, body: Parameters<typeof api.createBlock>[1]) {
   const send = () => api.createBlock(date,body)
   return plannerSync?.block(date,undefined,body,send) ?? send()
+}
+
+function patchPlanned(day: DayRead, blockId: number, patch: TimeBlockPatch) {
+  const { date, meta } = day
+  const changesTimes = patch.start_minute != null || patch.end_minute != null || patch.start_at != null || patch.end_at != null
+  const send = () => {
+    if (!changesTimes) return api.patchBlock(date, blockId, patch)
+    const block = day.time_blocks.find(b => b.lane === 'planned' && b.id === blockId)
+    if (!block?.start_at || !block.end_at) throw new Error('Reload Day before editing this Planned Block.')
+    return api.patchBlock(date, blockId, {
+      ...patch, expected_times: { timezone: meta.timezone, start_at: block.start_at, end_at: block.end_at },
+    })
+  }
+  return plannerSync?.block(date, blockId, patch, send, changesTimes ? day : undefined) ?? send()
 }

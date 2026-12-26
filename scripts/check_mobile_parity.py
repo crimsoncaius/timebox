@@ -9,7 +9,7 @@ import sys
 ANDROID = tuple(f"android/app/src/{source}/" for source in (
     "main", "accountReview", "debug", "dev", "google", "localRouter", "noRouter",
 ))
-IOS = ("ios/Timebox/", "ios/TimeboxControls/", "ios/TimeboxCore/Sources/")
+IOS = ("ios/Timebox/", "ios/TimeboxControls/", "ios/ActivityReport/", "ios/TimeboxCore/Sources/")
 EXCEPTION = re.compile(
     r"^Mobile-parity: (user-only|already-aligned|platform-specific|blocked) - (\S[^\r\n]*)$",
     re.MULTILINE,

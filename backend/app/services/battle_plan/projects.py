@@ -5,7 +5,8 @@ from sqlalchemy.orm import Session
 
 from app.models.battle_plan import Project
 from app.schemas.battle_plan import ProjectCreate, ProjectPatch
-from app.services.battle_plan._shared import _clean_name
+from app.services import activity_journal
+from app.services.battle_plan._shared import _clean_name, _delete_with_tasks
 
 
 def list_projects(db: Session) -> list[Project]:
@@ -46,10 +47,11 @@ def patch_project(db: Session, project_id: int, body: ProjectPatch, *, commit: b
 
 
 def delete_project(db: Session, project_id: int, *, commit: bool = True) -> None:
-    row = db.get(Project, project_id)
+    state = activity_journal.lock(db)
+    row = db.get(Project, project_id, with_for_update=True)
     if row is None:
         raise ValueError("Project not found")
-    db.delete(row)
+    _delete_with_tasks(db, state, [row])
     db.commit() if commit else db.flush()
 
 

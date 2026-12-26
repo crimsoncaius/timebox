@@ -124,13 +124,22 @@ class ActivityRepositoryTest {
         val repository = ActivityRepository(transport, store)
         repository.refresh()
 
-        assertTrue(repository.updateCurrentNoteOnline(1, "Review this"))
+        repository.updateCurrentNoteOnline(row, "Review this").getOrThrow()
+        assertTrue(executed!!.currentNoteOnly)
+        assertNull(executed!!.taskTypeId)
+        assertNull(executed!!.name)
+        assertEquals("baseline:1", executed!!.targetSource)
+        assertEquals(at, executed!!.targetStartAt)
         assertEquals("Review this", executed!!.note)
         assertEquals("range", executed!!.effective.mode)
         assertEquals(at, executed!!.effective.at)
         assertEquals("Review this", repository.state.value.snapshot!!.current!!.note)
         assertFalse(repository.state.value.pending)
         assertEquals("Review this", ActivityRepository(transport, store).state.value.snapshot!!.current!!.note)
+        repository.updateCurrentNoteOnline(repository.state.value.snapshot!!.current!!, "").getOrThrow()
+        assertEquals(listOf("note"), executed!!.clear_fields)
+        assertNull(executed!!.note)
+        assertNull(repository.state.value.snapshot!!.current!!.note)
     }
 
     @Test fun failedOnlineCurrentNoteWriteIsNotQueued() = runTest {
@@ -147,11 +156,66 @@ class ActivityRepositoryTest {
         val repository = ActivityRepository(transport, store)
         repository.refresh()
 
-        assertFalse(repository.updateCurrentNoteOnline(1, "Unsaved"))
+        assertTrue(repository.updateCurrentNoteOnline(row, "Unsaved").isFailure)
         assertEquals("Original", repository.state.value.snapshot!!.current!!.note)
         assertFalse(repository.state.value.pending)
         assertTrue(repository.state.value.offline)
         assertEquals("Original", ActivityRepository(transport, store).state.value.snapshot!!.current!!.note)
+    }
+
+    @Test fun staleNotesCannotBeRetargetedBeforeOrAfterRefresh() = runTest {
+        val at = "2026-09-11T10:00:00Z"
+        val row = ActualBlockDto(1, 1, TaskTypeDto(1, "Design"), note = "Original", startAt = at, createdAt = at, updatedAt = at)
+        val initial = ActivitySnapshotDto(cursor = 1, serverAt = "2026-09-11T14:00:00Z", reportingTimezone = "UTC",
+            offlineReady = true, current = row, records = listOf(row))
+        for (next in listOf(null, row.copy(id = 2), row.copy(note = "Correction"), row.copy(taskId = 7))) {
+            var snapshot = initial
+            var writes = 0
+            val transport = object : ActivityTransport {
+                override suspend fun read() = snapshot
+                override suspend fun execute(command: ActivityCommandDto): ActivitySnapshotDto {
+                    writes++
+                    assertTrue(command.currentNoteOnly)
+                    assertEquals(1, command.baseCursor)
+                    throw retrofit2.HttpException(retrofit2.Response.error<Unit>(422, "{}".toResponseBody()))
+                }
+            }
+            val repository = ActivityRepository(transport, object : ActivityStorage {
+                override fun load(): String? = null
+                override fun save(value: String) {}
+            })
+            repository.refresh()
+            snapshot = initial.copy(cursor = 2, current = next, records = listOfNotNull(next))
+            assertTrue(repository.updateCurrentNoteOnline(row, "Draft").isFailure)
+            assertFalse(repository.state.value.pending)
+            repository.refresh()
+            assertTrue(repository.updateCurrentNoteOnline(row, "Draft").exceptionOrNull() is CurrentNoteChanged)
+            assertEquals(next, repository.state.value.snapshot!!.current)
+            assertEquals(1, writes)
+        }
+    }
+
+    @Test fun supersededOrMismatchedNoteIsNotReportedAsSaved() = runTest {
+        val at = "2026-09-11T10:00:00Z"
+        val row = ActualBlockDto(1, 1, TaskTypeDto(1, "Design"), startAt = at, createdAt = at, updatedAt = at)
+        val initial = ActivitySnapshotDto(cursor = 1, serverAt = "2026-09-11T14:00:00Z", reportingTimezone = "UTC",
+            offlineReady = true, current = row, records = listOf(row))
+        for (outcome in listOf(ActivityOutcome.Superseded, ActivityOutcome.Conflict, ActivityOutcome.Applied)) {
+            val other = row.copy(id = 2, note = "Other")
+            val repository = ActivityRepository(object : ActivityTransport {
+                override suspend fun read() = initial
+                override suspend fun execute(command: ActivityCommandDto) =
+                    initial.copy(cursor = 2, current = other, records = listOf(other),
+                        acknowledgement = ActivityAcknowledgementDto(command.operationId, outcome))
+            }, object : ActivityStorage {
+                override fun load(): String? = null
+                override fun save(value: String) {}
+            })
+            repository.refresh()
+            assertTrue(repository.updateCurrentNoteOnline(row, "Draft").exceptionOrNull() is CurrentNoteChanged)
+            assertEquals(other, repository.state.value.snapshot!!.current)
+            assertFalse(repository.state.value.pending)
+        }
     }
 
     @Test fun runningCorrectionSurvivesRestartWithoutEndingTracking() = runTest {

@@ -10,6 +10,7 @@ from app.api.errors import domain_http_error
 from app.core.config import Settings, get_settings
 from app.core.time import today_in_tz
 from app.db.session import get_db
+from app.models.time_block import BlockLane, TimeBlock
 from app.schemas.day import (
     ChronicleMonthRead,
     DayListItem,
@@ -19,8 +20,8 @@ from app.schemas.day import (
     PlanningCommitCreate,
     PlanningCommitRead,
 )
-from app.schemas.time_block import PlannedBlockCreate, TimeBlockPatch
-from app.services import activity_service, chronicle_service, day_service
+from app.schemas.time_block import DayBlockPatch, PlannedBlockCreate
+from app.services import activity_service, chronicle_service, day_service, planned_intervals
 
 router = APIRouter(prefix="/days", tags=["days"])
 
@@ -124,14 +125,28 @@ def create_block(
 @router.patch("/{date}/blocks/{block_id}", response_model=DayRead)
 def patch_block(
     block_id: int,
-    body: TimeBlockPatch,
+    body: DayBlockPatch,
     d: dt.date = Depends(day_date),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_reporting_settings),
 ) -> DayRead:
     day = day_service.get_or_create_day(db, d)
+
+    def check_times(block: TimeBlock | None) -> None:
+        expected = body.expected_times
+        if expected is None:
+            return
+        # Both grid and exact plans expose the full interval on every Day.
+        # Compare it under the write lock, before applying even a single edge.
+        if (
+            block is None or block.lane != BlockLane.planned
+            or expected.timezone != planned_intervals.zone_name(db)
+            or planned_intervals.interval(block, expected.timezone) != (expected.start_at, expected.end_at)
+        ):
+            raise HTTPException(409, "The saved times changed. Review the latest times before editing.")
+
     try:
-        day_service.patch_time_block(db, day, block_id, body)
+        day_service.patch_time_block(db, day, block_id, body, check_locked=check_times)
     except ValueError as exc:
         raise domain_http_error(exc) from exc
     return _read_after_mutation(db, d, settings)

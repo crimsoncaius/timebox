@@ -104,6 +104,7 @@ fun SettingsScreen(
     onSignOut: (() -> Unit)? = null,
     onChatGPTModel: (String) -> Unit = {},
     onCustomize: () -> Unit = {},
+    onOpenWorkoutPlugins: (() -> Unit)? = null,
 ) {
     var page by rememberSaveable { mutableStateOf<SettingsPage?>(null) }
     val directoryScroll = rememberScrollState()
@@ -128,8 +129,13 @@ fun SettingsScreen(
                 runCatching { planner.chatGPT.status() }.getOrNull()
             }
         }
-        SettingsDirectory(onSignOut != null, email, count, plan, settings, state.timezone, state.saving, isDark, syncStatus) {
-            if (it == SettingsPage.Shortcuts) onCustomize() else page = it
+        SettingsDirectory(onSignOut != null, email, count, plan, settings, state.timezone, state.saving, isDark, syncStatus,
+            pluginsAvailable = onOpenWorkoutPlugins != null) {
+            when (it) {
+                SettingsPage.Shortcuts -> onCustomize()
+                SettingsPage.Plugins -> onOpenWorkoutPlugins?.invoke()
+                else -> page = it
+            }
         }
     }
     Column(

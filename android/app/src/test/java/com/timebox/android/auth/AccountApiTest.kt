@@ -54,7 +54,7 @@ class AccountApiTest {
         assertEquals(listOf("read"), grant.permissions)
         assertTrue(grant.writePaused)
         api.setAssistantAccess(requireNotNull(grant.assistantId), mapOf("allow_changes" to true))
-        api.disconnectAssistant(grant.assistantId)
+        api.disconnectAssistant(grant.assistantId, listOf(grant.id, "two"))
         api.revokeGrant(grant.id)
         api.exportAccount().use { assertEquals("""{"records":{}}""", it.string()) }
         val failure = runCatching { api.deleteAccount() }.exceptionOrNull() as HttpException
@@ -64,6 +64,8 @@ class AccountApiTest {
         lease.close()
         assertTrue(runCatching { api.account() }.isFailure)
         assertEquals(11, requests.size)
+        val disconnect = requests.single { it.method == "DELETE" && "assistants" in it.url.pathSegments }
+        assertEquals(listOf("one", "two"), disconnect.url.queryParameterValues("grant"))
         requests.forEach { request ->
             assertEquals("android", request.header("X-Timebox-Platform"))
             assertEquals("Bearer session", request.header("Authorization"))

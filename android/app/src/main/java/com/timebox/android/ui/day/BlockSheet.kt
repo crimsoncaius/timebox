@@ -62,7 +62,10 @@ import com.timebox.android.ui.theme.TimeboxShapes
 import com.timebox.android.ui.theme.TimeboxTheme
 import java.time.Duration
 import java.time.Instant
+import java.time.LocalDate
 import java.time.LocalTime
+import com.timebox.android.data.ReportingTime
+import com.timebox.android.ui.components.SkippedTimeProblem
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
@@ -130,7 +133,10 @@ fun BlockSheet(
         label?.explanation?.let { SheetHelp(it) }
         if (block != null) {
             if (block.googleCalendar == null) {
-                PlannedTimeFields(state.sheetStart, state.sheetEnd, label, enabled = !state.saving) { start, end ->
+                PlannedTimeFields(
+                    state.sheetStart, state.sheetEnd, label, state.sheetDate,
+                    ZoneId.of(state.sheetDay?.timezone ?: "UTC"), enabled = !state.saving,
+                ) { start, end ->
                     onChangeTimes(block.id, start, end)
                 }
                 ContextualHelp("Adjust block time", "Drag the block on the timeline to move it, or pull its grooves to resize.")
@@ -169,7 +175,11 @@ fun BlockSheet(
         )
         TaskTypePicker(
             rowLabel = "Task Type",
-            pendingPath = state.draft?.pendingTypePath, automatic = block == null && state.draft?.taskId == null, recommendationName = state.nameInput, recommendationLinkedTaskName = block?.task?.title ?: state.readyTasks.find { it.id == state.draft?.taskId }?.title, recommendationEnabled = !state.saving,
+            pendingPath = state.draft?.pendingTypePath ?: block?.takeIf { block ->
+                // The path was saved with the block but has no catalog entry until it syncs.
+                block.id < 0 && state.typeInput == null && state.taskTypes.none { it.name == block.taskTypeName }
+            }?.taskTypeName,
+            automatic = block == null && state.draft?.taskId == null, recommendationName = state.nameInput, recommendationLinkedTaskName = block?.task?.title ?: state.readyTasks.find { it.id == state.draft?.taskId }?.title, recommendationEnabled = !state.saving,
             taskTypes = state.taskTypes,
             query = state.typeQuery,
             onQueryChange = onTypeQueryChange,
@@ -251,8 +261,17 @@ internal fun plannedTimesError(block: TimeBlock, day: Day?, start: Int, end: Int
     else -> null
 }
 
+internal fun plannedTimeProblem(day: LocalDate, zone: ZoneId, minute: Int): String? {
+    // End at 00:00 is minute 1440 on the plan, midnight of the following date.
+    val local = day.atStartOfDay().plusMinutes(minute.toLong())
+    return if (ReportingTime.candidates(local, zone).isEmpty()) SkippedTimeProblem else null
+}
+
 @Composable
-private fun PlannedTimeFields(start: Int, end: Int, label: DayClockLabel?, enabled: Boolean, onChange: (Int, Int) -> Unit) {
+private fun PlannedTimeFields(
+    start: Int, end: Int, label: DayClockLabel?, day: LocalDate, zone: ZoneId,
+    enabled: Boolean, onChange: (Int, Int) -> Unit,
+) {
     // null when closed; true while choosing the start, false while choosing the end.
     var pickingStart by remember { mutableStateOf<Boolean?>(null) }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -272,6 +291,7 @@ private fun PlannedTimeFields(start: Int, end: Int, label: DayClockLabel?, enabl
                 val length = if (isStart) end - (time.hour * 60 + time.minute) else endMinute(time) - start
                 if (length > 0) elapsedDuration(length.toLong()) else null
             },
+            problem = { plannedTimeProblem(day, zone, if (isStart) it.hour * 60 + it.minute else endMinute(it)) },
             chips = if (isStart) emptyList() else plannedEndChips(start),
             onConfirm = { time ->
                 pickingStart = null

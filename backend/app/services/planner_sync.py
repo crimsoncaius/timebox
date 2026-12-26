@@ -7,10 +7,12 @@ from uuid import UUID
 import sqlalchemy as sa
 from fastapi import HTTPException
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, TypeAdapter
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings
-from app.models.battle_plan import Project, Task
+from app.models.assistant import AssistantTaskProposal
+from app.models.battle_plan import Project, Task, TaskCompletionOperation
 from app.models.day import Day
 from app.models.task_type import TaskType
 from app.models.time_block import TimeBlock
@@ -62,16 +64,55 @@ def require(condition):
         raise HTTPException(409, "The planner changed. Review the saved change.")
 
 
+def assigned(rows, *fields):
+    """Report server-chosen values of new records, in the order of their IDs.
+
+    A client can queue an edit before it learns them. It replaces its guess in
+    that edit's expected fields, so a later change by another device still conflicts.
+    """
+    return {"created": [{field: getattr(row, field) for field in fields} for row in rows]}
+
+
 def matches(row, expected, fields):
     require(row is not None and fields == expected.keys())
     for field in fields:
         actual = getattr(row, field)
         value = expected[field]
-        if isinstance(actual, dt.datetime):
+        # An empty field on either side has no date to parse. Compare it as is, so
+        # a value another device added or removed is a conflict, not bad input.
+        if value is None or actual is None:
+            pass
+        elif isinstance(actual, dt.datetime):
             value = TypeAdapter(AwareDatetime).validate_python(value)
         elif isinstance(actual, dt.date):
             value = dt.date.fromisoformat(str(value))
         require(actual == value)
+
+
+def matches_completion(db: Session, row: Task, expected: dict) -> None:
+    fields = {"status", "completed_at"}
+    if "completion_generation" in expected:
+        require(type(expected["completion_generation"]) is int)
+        matches(row, expected, fields | {"completion_generation"})
+        return
+
+    # Older queues didn't record a generation. Never infer one from the
+    # snapshot at reconnect. Reopen left the previous status behind, while
+    # Undo restored it but retained the original completion record.
+    matches(row, expected, fields)
+    require(row.completion_generation == 0)
+    if row.completed_at is None:
+        require(row.last_non_completed_status is None)
+        prior = sa.exists().where(TaskCompletionOperation.root_task_id == row.id)
+        # Dated Assistant completions used only a proposal receipt. Two
+        # transitions since creation are needed to return to an open Task.
+        if row.version >= 3:
+            instants = AssistantTaskProposal.receipt["effects"]["completion_instants"]
+            prior |= sa.exists().where(
+                AssistantTaskProposal.undo_receipt["outcome"].as_string() == "applied",
+                sa.cast(instants, JSONB).contains([{"target_id": row.id}]),
+            )
+        require(not db.scalar(sa.select(prior)))
 
 
 def change_type(db: Session, body: Action):
@@ -86,6 +127,7 @@ def change_type(db: Session, body: Action):
     require(isinstance(paths, list) and all(isinstance(path, str) for path in paths))
     require(paths == [p for p in prefixes if p in paths])
     require((name in paths) == creating)
+    task_type_service.lock_type_paths(db)
     rows = db.scalars(sa.select(TaskType).order_by(TaskType.id).with_for_update()).all()
     existing = {row.name for row in rows if not row.is_merged}
     require(all(p in existing or p in paths for p in prefixes[:-1]))
@@ -117,7 +159,8 @@ def apply(db: Session, body: Action, settings: Settings, now: dt.datetime, owner
         require(target is not None)
     if kind == "create":
         require(data.keys() <= TaskCreate.model_fields.keys())
-        return tasks.create_task(db, TaskCreate(**data), settings, commit=False).id, {}
+        row = tasks.create_task(db, TaskCreate(**data), settings, commit=False)
+        return row.id, assigned([row], "position", "task_type_id")
     if kind in ("type_create", "type_edit"):
         return change_type(db, body)
     if kind == "project_create":
@@ -175,9 +218,9 @@ def apply(db: Session, body: Action, settings: Settings, now: dt.datetime, owner
         if kind == "plan":
             placements = PlanningCommitCreate(**data).placements
             committed = days.commit_planning_session(db, placements, commit=False)
-            ids = [
+            blocks = [
                 next(
-                    b.id
+                    b
                     for d in committed
                     if d.date == p.date
                     for b in d.time_blocks
@@ -185,13 +228,15 @@ def apply(db: Session, body: Action, settings: Settings, now: dt.datetime, owner
                 )
                 for p in placements
             ]
-            return ids[0], {"ids": ids}
+            ids = [b.id for b in blocks]
+            return ids[0], {"ids": ids} | assigned(blocks, "task_type_id")
         require(body.date is not None)
         if kind == "block_create":
             create = PlannedBlockCreate(**data)
             if create.task_id:
                 matches(db.get(Task, create.task_id, with_for_update=True), expected, {"ready_to_plan"})
-            return days.create_time_block(db, body.date, create, commit=False).id, {}
+            block = days.create_time_block(db, body.date, create, commit=False)
+            return block.id, assigned([block], "task_type_id")
         activity_journal.lock(db)
         day = db.scalar(sa.select(Day).where(Day.date == body.date))
         require(day is not None and target)
@@ -237,10 +282,23 @@ def apply(db: Session, body: Action, settings: Settings, now: dt.datetime, owner
         for group in ({"deadline_at", "deadline_date"}, {"is_blocked", "blocking_reason"}):
             if fields & group:
                 fields |= group
+        if (
+            "task_type_id" in data
+            and expected.get("task_type_id", target) is None
+            and (row.inference_token or "").startswith("applied:")
+        ):
+            # Only automatic classification has set this type since the person saw
+            # it empty. Their explicit choice, including Unset, takes precedence.
+            expected = expected | {"task_type_id": row.task_type_id}
         matches(row, expected, fields)
         tasks.patch_task(db, target, TaskPatch(**data), settings, commit=False)
     elif kind == "check":
-        matches(row, expected, {"checked"})
+        # Newer clients also send the title the person saw. Queued checks from
+        # older ones carry only the previous state.
+        fields = {"checked"} | (expected.keys() & {"title"})
+        if isinstance(expected.get("title"), str):
+            expected = expected | {"title": expected["title"].strip()}
+        matches(row, expected, fields)
         require(isinstance(data.get("checked"), bool))
         completion.set_subtask_checked(db, target, checked=data["checked"], commit=False)
     elif kind == "undo":
@@ -253,7 +311,7 @@ def apply(db: Session, body: Action, settings: Settings, now: dt.datetime, owner
         completion.undo_task_completion(db, target, token, commit=False)
     else:
         require(not row.parent_id and not row.recurring_template_id and not row.recurrence_kind)
-        matches(row, expected, {"status", "completed_at"})
+        matches_completion(db, row, expected)
         if kind == "reopen":
             completion.reopen_task(db, target, commit=False)
         else:

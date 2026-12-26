@@ -85,9 +85,15 @@ it('edits start, name, Task Type and Supporting Note through the journal and kee
 })
 
 it('saves a standalone Supporting Note without rounding the start or closing the running block', async () => {
-  vi.stubGlobal('fetch', vi.fn(async (input: string) => {
+  let online = false
+  let retried
+  vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
     if (input.endsWith('/activity')) return response(snapshot())
-    throw new Error('Offline')
+    if (!online) throw new Error('Offline')
+    const command = JSON.parse(String(init?.body))
+    retried = command
+    return response({ ...snapshot({ ...current, note: null }), cursor: 2,
+      acknowledgement: { operation_id: command.operation_id, outcome: 'applied' } })
   }))
   const repository = new ActivityRepository(localStorage, work => work())
   render(<CurrentActivityControl repository={repository} />)
@@ -97,7 +103,54 @@ it('saves a standalone Supporting Note without rounding the start or closing the
   await user.clear(note)
   await user.click(screen.getByRole('button', { name: 'Save note' }))
   await screen.findByRole('dialog', { name: 'Current Activity' })
-  expect(repository.getSnapshot().snapshot?.current).toMatchObject({ id: current.id, note: null, start_at: current.start_at, end_at: null })
+  expect(repository.getSnapshot().snapshot?.current).toMatchObject({ ...current, note: null, updated_at: expect.any(String) })
+  expect(repository.getSnapshot().pending).toBe(true)
+  online = true
+  const restarted = new ActivityRepository(localStorage, work => work())
+  await restarted.refresh()
+  expect(retried).toMatchObject({ current_note_only: true, target_id: current.id, clear_fields: ['note'] })
+  expect(restarted.getSnapshot().snapshot?.current).toEqual({ ...current, note: null })
+  expect(restarted.getSnapshot().pending).toBe(false)
+})
+
+it('keeps the draft when the server reports a superseded note', async () => {
+  vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
+    if (input.endsWith('/activity')) return response(snapshot())
+    const command = JSON.parse(String(init?.body))
+    return response({ ...snapshot({ ...current, note: 'Newer correction' }), cursor: 2,
+      acknowledgement: { operation_id: command.operation_id, outcome: 'superseded' } })
+  }))
+  const repository = new ActivityRepository(localStorage, work => work())
+  render(<CurrentActivityControl repository={repository} />)
+  const user = await openPanel(/Notes Supporting Note/)
+  await user.type(screen.getByLabelText('Supporting Note'), ' retained')
+  await user.click(screen.getByRole('button', { name: 'Save note' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent('You can still copy your text.')
+  expect(screen.getByLabelText('Supporting Note')).toHaveValue('Original note retained')
+  expect(repository.getSnapshot().snapshot?.current?.note).toBe('Newer correction')
+  expect(repository.getSnapshot().pending).toBe(false)
+})
+
+it('confirms an online note against its exact running activity without changing its selection', async () => {
+  let sent
+  vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
+    if (input.endsWith('/activity')) return response(snapshot())
+    const command = JSON.parse(String(init?.body))
+    sent = command
+    return response({ ...snapshot({ ...current, note: command.note }), cursor: 2,
+      acknowledgement: { operation_id: command.operation_id, outcome: 'applied' } })
+  }))
+  const repository = new ActivityRepository(localStorage, work => work())
+  render(<CurrentActivityControl repository={repository} />)
+  const user = await openPanel(/Notes Supporting Note/)
+  await user.type(screen.getByLabelText('Supporting Note'), ' saved')
+  await user.click(screen.getByRole('button', { name: 'Save note' }))
+  await screen.findByRole('dialog', { name: 'Current Activity' })
+  expect(sent).toMatchObject({ current_note_only: true, target_id: current.id, target_start_at: current.start_at,
+    base_cursor: 1, note: 'Original note saved', effective: { mode: 'range', at: current.start_at } })
+  for (const key of ['name', 'task_id', 'task_type_id', 'planned_block_id']) expect(sent).not.toHaveProperty(key)
+  expect(repository.getSnapshot().snapshot?.current).toEqual({ ...current, note: 'Original note saved' })
+  expect(repository.getSnapshot().pending).toBe(false)
 })
 
 it('edits only the linked Task Description', async () => {
@@ -105,7 +158,7 @@ it('edits only the linked Task Description', async () => {
   let description = 'A Task Description'
   const fetch = vi.fn(async (input: string, init?: RequestInit) => {
     if (input.endsWith('/activity')) return response(snapshot(linked))
-    if (!input.endsWith(`/tasks/${linkedTask.id}`)) throw new Error('Unexpected request')
+    if (!input.includes(`/tasks/${linkedTask.id}`)) throw new Error('Unexpected request')
     if (init?.method === 'PATCH') description = JSON.parse(String(init.body)).description
     return response({ ...linkedTask, description })
   })
@@ -119,9 +172,63 @@ it('edits only the linked Task Description', async () => {
   await user.type(field, 'New Task Description')
   await user.click(screen.getByRole('button', { name: 'Save description' }))
   await screen.findByRole('dialog', { name: 'Current Activity' })
-  expect(fetch).toHaveBeenCalledWith(`/api/tasks/${linkedTask.id}`, expect.objectContaining({ method: 'PATCH', body: '{"description":"New Task Description"}' }))
+  expect(fetch).toHaveBeenCalledWith(`/api/tasks/${linkedTask.id}/current-description`, expect.objectContaining({
+    method: 'PATCH', body: JSON.stringify({ activity_id: current.id, start_at: current.start_at,
+      expected_description: 'A Task Description', description: 'New Task Description' }),
+  }))
   expect(repository.getSnapshot().snapshot?.current).toEqual(linked)
   expect(repository.getSnapshot().pending).toBe(false)
+})
+
+it.each([false, true])('keeps a draft after rejection before Switch refresh (linked %s)', async linked => {
+  const original = linked ? { ...current, task_id: linkedTask.id, task: linkedTask } : current
+  const other = { ...current, id: 20, name: 'B', note: 'Keep B', start_at: '2026-12-11T11:30:00Z' }
+  let saved = snapshot(original)
+  let writes = 0
+  vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
+    if (input.endsWith('/activity')) return response(saved)
+    if (init?.method === 'PATCH' || init?.method === 'POST') {
+      writes++
+      saved = { ...snapshot(other), cursor: 2, records: [earlier, { ...original, end_at: other.start_at }, other] }
+      return new Response('{"detail":"The Current Activity changed."}', { status: linked ? 409 : 422 })
+    }
+    return response({ ...linkedTask, description: 'Original' })
+  }))
+  const repository = new ActivityRepository(localStorage, work => work())
+  render(<CurrentActivityControl repository={repository} />)
+  const user = await openPanel(/Notes/)
+  const field = await screen.findByRole('textbox')
+  await user.clear(field)
+  await user.type(field, 'Copy this draft')
+  const save = screen.getByRole('button', { name: linked ? 'Save description' : 'Save note' })
+  await user.click(save)
+  await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('This activity ended'))
+  expect(save).toBeDisabled()
+  expect(field).toHaveValue('Copy this draft')
+  expect(repository.getSnapshot().snapshot?.current).toEqual(other)
+  expect(repository.getSnapshot().pending).toBe(false)
+  expect(writes).toBe(1)
+})
+
+it('retains the draft after Stop refresh until the user confirms discard', async () => {
+  let saved = snapshot()
+  const confirm = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true)
+  vi.stubGlobal('confirm', confirm)
+  vi.stubGlobal('fetch', vi.fn(async () => response(saved)))
+  const repository = new ActivityRepository(localStorage, work => work())
+  render(<CurrentActivityControl repository={repository} />)
+  const user = await openPanel(/Notes Supporting Note/)
+  const field = screen.getByLabelText('Supporting Note')
+  await user.type(field, ' retained')
+  saved = { ...saved, cursor: 2, current: null, records: [] }
+  await act(() => repository.refresh())
+  expect(screen.getByRole('alert')).toHaveTextContent('You can still copy your text.')
+  expect(screen.getByRole('button', { name: 'Save note' })).toBeDisabled()
+  await user.click(screen.getByRole('button', { name: 'Cancel' }))
+  expect(field).toHaveValue('Original note retained')
+  await user.click(screen.getByRole('button', { name: 'Close activity notes' }))
+  expect(confirm).toHaveBeenCalledTimes(2)
+  expect(screen.queryByRole('dialog')).toBeNull()
 })
 
 it('shows an archived Task Description as read-only even when the activity snapshot is stale', async () => {

@@ -4,6 +4,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.lifecycle.ViewModelStore
+import com.timebox.android.data.RecurrenceMode
 import com.timebox.android.data.TimeboxRepository
 import com.timebox.android.data.remote.*
 import com.timebox.android.ui.theme.TimeboxTheme
@@ -86,6 +87,40 @@ class RoutineScreenTest {
         compose.onNodeWithText("Add subtask").performScrollTo().assertExists()
         compose.onNodeWithText("Every day").performScrollTo().performClick()
         compose.onNodeWithText("Keep unfinished", substring = true).performScrollTo().assertExists()
+    }
+
+    @Test fun repeatKeepsSubtasksAndScheduleUntilTheUserRemovesThem() {
+        val draft = RecurringEditorUiState(title = "Garden maintenance", checklistText = "Water seedlings",
+            interval = "2", keepUnfinishedOverdue = true, trackAsHabit = true, queuePreplanning = true)
+        show(creating = true, draft = draft)
+        compose.onNodeWithText("Every 2 days").performScrollTo().performClick()
+        compose.onNodeWithText("Flexible quota").assertIsNotEnabled()
+        compose.onNodeWithText("Subtasks need a schedule.", substring = true).assertExists()
+        compose.onNodeWithText("Set repeat").performClick()
+        compose.runOnIdle {
+            val state = editor.state.value
+            assertEquals(RecurrenceMode.Scheduled, state.mode)
+            assertEquals(draft.checklistText, state.checklistText)
+            assertEquals(draft.interval, state.interval)
+            assertEquals(draft.keepUnfinishedOverdue, state.keepUnfinishedOverdue)
+            assertEquals(draft.queuePreplanning, state.queuePreplanning)
+            assertEquals(draft.trackAsHabit, state.trackAsHabit)
+        }
+        compose.onNodeWithText("More details").performScrollTo().performClick()
+        compose.onNodeWithContentDescription("Remove Water seedlings").performScrollTo().performClick()
+        compose.onNodeWithText("Every 2 days").performScrollTo().performClick()
+        compose.onNodeWithText("Flexible quota").assertIsEnabled().performClick()
+        compose.onNodeWithText("Set repeat").performClick()
+        compose.onNodeWithText("Add subtask").assertDoesNotExist()
+        compose.runOnIdle { assertEquals(RecurrenceMode.Quota, editor.state.value.mode) }
+    }
+
+    @Test fun quotaDetailsDoNotOfferSubtasks() {
+        show(creating = true, draft = routineRuleSample(quota = true))
+        compose.onNodeWithText("Description · Priorities · Upcoming").assertExists()
+        compose.onNodeWithText("More details").performScrollTo().performClick()
+        compose.onNodeWithText("Add subtask").assertDoesNotExist()
+        compose.onNodeWithText("Subtasks").assertDoesNotExist()
     }
 
     @Test fun endRequiresExplicitConfirmation() {

@@ -13,13 +13,29 @@ export class FocusController {
     this.storage = storage
     try { this.state.recovery = storage.getItem(`${key}:legacy-recovery`) ?? '' } catch { /* Keep the source in place if storage cannot be read. */ }
     try { const saved = JSON.parse(storage.getItem(key) ?? '{}'); this.state = { ...this.state, active: saved.active === true, wake: saved.wake !== false } } catch { /* Optional preference storage does not gate tracking. */ }
+    window.addEventListener('storage', event => { if (event.key === key || event.key === null) this.followWake() })
+  }
+  /** Each tab owns its Focus surface, but the display choice belongs to the browser. */
+  private followWake() {
+    let wake: boolean
+    try { wake = this.readSaved().wake !== false } catch { return }
+    if (wake === this.state.wake) return
+    this.state = { ...this.state, wake }
+    this.listeners.forEach(listener => listener())
+  }
+  private readSaved(): { active?: boolean; wake?: boolean } {
+    const raw = this.storage.getItem(key)
+    try { return (raw && JSON.parse(raw)) || {} } catch { return {} }
   }
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener) } }
   getSnapshot = () => this.state
   private update(patch: Partial<typeof this.state>) {
     let saved = true
     this.state = { ...this.state, ...patch }
-    try { this.storage.setItem(key, JSON.stringify({ active: this.state.active, wake: this.state.wake })) } catch { saved = false; this.state = { ...this.state, error: 'Focus preference could not be saved on this device.' } }
+    // Save only what this action changed. Another tab may hold a newer choice for the rest.
+    const { active, wake } = patch
+    const change = { ...(active !== undefined && { active }), ...(wake !== undefined && { wake }) }
+    try { if (Object.keys(change).length) this.storage.setItem(key, JSON.stringify({ ...this.readSaved(), ...change })) } catch { saved = false; this.state = { ...this.state, error: 'Focus preference could not be saved on this device.' } }
     this.listeners.forEach(listener => listener())
     return saved
   }

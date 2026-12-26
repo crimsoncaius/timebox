@@ -9,6 +9,7 @@ private let runID = "f0000000-0000-4000-9000-000000000002"
 private let proposal = "f0000000-0000-4000-9000-000000000003"
 private let operation = "f0000000-0000-4000-9000-000000000004"
 private let submission = "f0000000-0000-4000-9000-000000000005"
+private let undoOperation = "f0000000-0000-4000-9000-000000000006"
 private let slot = "assistant-confirmation.v1"
 private let reviewPath = "task-proposals/" + proposal
 private let submitBody: JSON = ["revision": 1, "operation_id": .string(operation), "submission_id": .string(submission)]
@@ -30,6 +31,10 @@ private final class DecisionTransport: URLProtocol, @unchecked Sendable {
         var failRefresh = false
         var transcriptStatus = "interrupted"
         var closed = false
+        /// The reason and HTTP status for a refused Undo.
+        var refusal: (reason: String, code: Int)?
+        var mismatched = false
+        var undoStatus = "available"
         var calls = [String]()
         var submitted: [JSON] = []
     }
@@ -100,7 +105,19 @@ private final class DecisionTransport: URLProtocol, @unchecked Sendable {
             let observed: JSON = ["submission_id": .string(submission), "operation_id": .string(operation),
                                   "state": "not_seen", "conclusive": false]
             respond(["operations": [ids.merging(["status": .string(state.status), "submission": observed,
+                "undo_result": ["operation_id": .string(undoOperation), "status": .string(state.undoStatus), "receipt": .null],
                 "receipt": state.status == "applied" ? receipt : .null])]])
+        case "/assistant/task-operations/" + operation + "/undo":
+            let body = input()
+            guard let refusal = state.refusal else { respond(["detail": "Unexpected Undo"], code: 500); return }
+            Self.scenario.withLock {
+                $0.submitted.append(body)
+                if refusal.reason == "undo_conflict" { $0.undoStatus = "conflict" }
+            }
+            respond(["proposal_id": .string(proposal), "operation_id": .string(undoOperation), "status": "pending",
+                     "receipt": .null, "submission": ["operation_id": .string(undoOperation), "state": "rejected",
+                         "submission_id": state.mismatched ? .string(submission) : body["submission_id"],
+                         "reason": .string(refusal.reason)]], code: refusal.code)
         case "/assistant/" + reviewPath:
             respond(review)
         case "/assistant/" + reviewPath + "/confirm":
@@ -185,6 +202,42 @@ struct ProposalDecisionTests {
             #expect(beforePost.contains("/assistant/" + reviewPath))
             #expect(scenario.submitted == [submitBody])
             #expect(!session.decisions.pending)
+        }
+    }
+
+    private func appliedReview() throws -> AssistantReview {
+        try AssistantReview(family: .task, proposal: ["proposal_id": .string(proposal), "operation_id": .string(operation),
+            "conversation_id": .string(conversation), "originating_run_id": .string(runID), "status": "applied",
+            "schema_version": 1, "revision": 1, "content_hash": "checked", "review_targets": [["title": "Draft notes"]],
+            "expires_at": TrackingTime.stamp(.now.addingTimeInterval(300))], conversation: conversation, run: runID)
+    }
+
+    @Test func refusedUndoExplainsTheConflictAndLetsEditsContinue() async throws {
+        try await run { session in
+            DecisionTransport.scenario.withLock { $0 = .init(status: "applied", refusal: ("undo_conflict", 409)) }
+            let review = try appliedReview()
+            await session.decisions.perform("check", review, historical: false)
+            try #require(session.decisions.results[proposal]?["undo_result"]["status"] == "available")
+            await session.decisions.perform("undo", review, historical: false)
+            #expect(DecisionTransport.scenario.withLock { $0.submitted.count } == 1)
+            let result = try #require(session.decisions.results[proposal])
+            #expect(result["undo_result"]["status"] == "conflict")
+            #expect(result["status"] == "applied" && !result["receipt"].isNull)
+            #expect(!session.decisions.pending && session.decisions.issue == nil)
+            #expect(session.planner.writesEnabled && !session.planner.blocksTracking)
+            #expect(try session.planner.storage.read(slot) == nil)
+        }
+    }
+
+    @Test func mismatchedRefusalKeepsRecoveryAvailable() async throws {
+        try await run { session in
+            DecisionTransport.scenario.withLock {
+                $0 = .init(status: "applied", refusal: ("undo_conflict", 409), mismatched: true)
+            }
+            await session.decisions.perform("undo", try appliedReview(), historical: false)
+            #expect(session.decisions.pending && session.decisions.issue != nil)
+            #expect(!session.planner.writesEnabled)
+            #expect(try session.planner.storage.read(slot) != nil)
         }
     }
 

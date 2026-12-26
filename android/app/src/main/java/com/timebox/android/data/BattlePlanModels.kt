@@ -149,6 +149,9 @@ data class Subtask(
     val updatedAt: Instant,
 )
 
+/** Names a Session Task with its quota, since sessions share titles across quotas. */
+val BattleTask.label: String get() = parentTitle?.takeIf(String::isNotBlank)?.let { "$it · $title" } ?: title
+
 data class BattleTaskList(
     val items: List<BattleTask>,
     val timezone: String,
@@ -225,7 +228,11 @@ data class RecurringTemplate(
     val preplanningSchedule: RecurringPreplanningSchedule? = null,
     val preplanningMode: String = if (preplanningSchedule == null) "none" else "planned_time",
     val trackAsHabit: Boolean = false,
-)
+) {
+    /** Older servers let quotas store items. Keep them out of editors and Habit choices. */
+    val scheduledChecklistItems: List<RecurringChecklistItem>
+        get() = if (mode == RecurrenceMode.Scheduled) checklistItems else emptyList()
+}
 
 data class ProjectCreate(
     val name: String,
@@ -305,6 +312,7 @@ data class RecurringTemplateCreate(
     val trackAsHabit: Boolean = false,
     val preplanningSchedule: RecurringPreplanningSchedule? = null,
     val preplanningMode: String = if (preplanningSchedule == null) "none" else "planned_time",
+    val creationId: String? = null,
 )
 
 data class RecurringTemplatePatch(
@@ -327,6 +335,7 @@ data class RecurringTemplatePatch(
     val trackAsHabit: PatchField<Boolean> = PatchField.Absent,
     /** The complete set of Checklist Items tracked as Habits. */
     val habitChecklistItemIds: PatchField<List<Int>> = PatchField.Absent,
+    val trackChecklistItemId: PatchField<Int> = PatchField.Absent,
     val preplanningSchedule: PatchField<RecurringPreplanningSchedule> = PatchField.Absent,
     val preplanningMode: PatchField<String> = PatchField.Absent,
 )

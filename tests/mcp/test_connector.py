@@ -126,6 +126,18 @@ class HostedConnectorTests(unittest.TestCase):
     def call(self, tool_name, **arguments):
         return self.rpc("tools/call", {"name": tool_name, "arguments": arguments}).json()["result"]
 
+    def test_workout_correction_replays_same_identity(self):
+        self.backend_response = httpx.Response(200, json={"revision": 4})
+        self.call("read_workouts")
+        self.assertEqual(self.backend_calls[-1].url.path, "/activity/workouts")
+        body = dict(operation_id="85643c66-e6c0-4e65-99c8-c05436864791", revision=4, action="edit",
+                    workout="push", exercise="bench", set_id="second", sets=[dict(weight=70, reps=10)])
+        for _ in range(2):
+            self.call("record_workout", **body)
+            req = self.backend_calls[-1]
+            self.assertEqual((req.method, req.url.path), ("POST", "/activity/workouts"))
+            self.assertEqual(json.loads(req.content), body)
+
     def test_sparse_series_patch_and_week_defaults(self):
         self.backend_response = httpx.Response(200, json={"id": 7, "description": "private"})
         result = self.call(
@@ -139,6 +151,25 @@ class HostedConnectorTests(unittest.TestCase):
         self.assertEqual(json.loads(req.content), {"end_date": None, "habit_checklist_item_ids": [3]})
         self.call("get_habits")
         self.assertEqual(str(self.backend_calls[-1].url), "https://api.example.test/habits")
+
+    def test_quota_checklist_errors_reach_the_caller_on_create_and_update(self):
+        message = "Checklist Items require a scheduled Recurring Task Series"
+        checklist = {"checklist_titles": ["Journal", "Stretch"]}
+        created = self.call(
+            "create_recurring_series", title="Training",
+            rule={"mode": "quota", "frequency": "weekly", "quota_count": 2, "start_date": "2026-12-01"},
+            options=checklist,
+        )
+        self.assertTrue(created["isError"])
+        self.assertIn(message, created["content"][0]["text"])
+        self.assertEqual(self.backend_calls, [])
+
+        self.backend_response = httpx.Response(422, json={"detail": message})
+        for changes in (checklist, {"track_as_habit": False, "habit_checklist_item_ids": [3]}):
+            updated = self.call("update_recurring_series", series_id=7, changes=changes)
+            self.assertTrue(updated["isError"])
+            self.assertIn(message, updated["content"][0]["text"])
+            self.assertEqual(json.loads(self.backend_calls[-1].content), changes)
 
     def test_habit_targets_and_task_restore(self):
         self.backend_response = httpx.Response(200, json={"habits": []})
