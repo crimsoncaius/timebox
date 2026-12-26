@@ -57,6 +57,14 @@ def export_planner(db: Session) -> dict:
     if state and state.workouts:
         from app.services import workouts
         records["workouts"] = workouts.snapshot(db, export=True)
+    # Only resolved choices belong to the export, not pending questions
+    # or any internal inference metadata.
+    preferences = {}
+    for name, choice in ((state.type_preferences if state else None) or {}).items():
+        if choice.get("skip"):
+            preferences[name] = {"skip": True}
+        elif "id" in choice and "path" in choice:
+            preferences[name] = {"id": choice["id"], "path": choice["path"]}
     check_in = state.check_in if state and state.check_in else {}
     calendar = db.scalar(select(GoogleCalendarConnection.data)) or {}
     return {
@@ -66,6 +74,7 @@ def export_planner(db: Session) -> dict:
         "settings": {
             "timezone": reporting_settings(db, get_settings()).app_timezone,
             "activity_tracking": bool(state and state.enabled),
+            "type_preferences": preferences,
             "check_in_enabled": check_in.get("enabled", True),
             "check_in_threshold_minutes": check_in.get("threshold_minutes", 60),
             "selected_calendars": calendar.get("selected", []),
