@@ -28,13 +28,17 @@ def zone_name(db, fallback=None):
 def interval(row, timezone):
     if row.start_at is not None:
         return utc(row.start_at), utc(row.end_at)
-    midnight = dt.datetime.combine(row.day.date, dt.time(), get_zone(timezone))
-    start = (midnight + dt.timedelta(minutes=row.start_minute)).astimezone(dt.UTC)
-    end = (midnight + dt.timedelta(minutes=row.end_minute)).astimezone(dt.UTC)
-    # Spring-forward repeats one local hour, so a range that crosses the repeat
-    # comes back with the end before the start. Keep the span the grid asked for.
-    if end < start:
-        end = start + dt.timedelta(minutes=row.end_minute - row.start_minute)
+    return grid_interval(row.day.date, row.start_minute, row.end_minute, timezone)
+
+
+def grid_interval(date, start_minute, end_minute, timezone):
+    """Project a wall-clock plan identically for display and conflict checks."""
+    midnight = dt.datetime.combine(date, dt.time(), get_zone(timezone))
+    start = (midnight + dt.timedelta(minutes=start_minute)).astimezone(dt.UTC)
+    end = (midnight + dt.timedelta(minutes=end_minute)).astimezone(dt.UTC)
+    # A start in the spring gap can resolve at or after the requested end.
+    if end <= start:
+        end = start + dt.timedelta(minutes=end_minute - start_minute)
     return start, end
 
 
@@ -112,6 +116,8 @@ def set_interval(db, row, start, end, timezone):
     start, end = utc(start), utc(end)
     if end <= start:
         raise ValueError("Planned Block end must be after its start")
+    if end - start > dt.timedelta(hours=24):
+        raise ValueError("A Planned Block can last at most 24 hours")
     zone = get_zone(timezone)
     covered = local_dates(start, end, timezone)
     first = covered[0]
@@ -163,7 +169,5 @@ def grid_overlap(day, start, end, exclude_ids):
     if db is None:
         return False
     timezone = zone_name(db)
-    midnight = dt.datetime.combine(day.date, dt.time(), get_zone(timezone))
-    assert_no_overlap(db, (midnight + dt.timedelta(minutes=start)).astimezone(dt.UTC),
-                      (midnight + dt.timedelta(minutes=end)).astimezone(dt.UTC), timezone, exclude_ids)
+    assert_no_overlap(db, *grid_interval(day.date, start, end, timezone), timezone, exclude_ids)
     return True

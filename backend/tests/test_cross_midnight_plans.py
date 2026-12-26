@@ -176,3 +176,60 @@ def test_spring_forward_interval_is_stored_as_given(client):
     assert (on_saturday["start_minute"], on_saturday["end_minute"], on_saturday["minutes_in_day"]) == (1380, 1440, 60)
     # Sunday lost 01:00-02:00 BST, so 00:00 GMT to 02:30 BST is 90 elapsed minutes.
     assert (on_sunday["start_minute"], on_sunday["end_minute"], on_sunday["minutes_in_day"]) == (0, 150, 90)
+
+
+def test_minute_resize_enforces_the_whole_overnight_limit(client):
+    block = plan(client, FRI, 1200, 1290)
+    original = {"start_at": "2026-11-13T20:00:00Z", "end_at": "2026-11-14T04:00:00Z"}
+    client.patch(f"/days/{FRI}/blocks/{block}", json=original).raise_for_status()
+    path = f"/days/{SAT}/blocks/{block}"
+    assert client.patch(path, json={"end_minute": 1201}).status_code == 422
+    assert shown(client, SAT, block)[1]["duration_minutes"] == 480
+    client.patch(path, json={"end_minute": 1200}).raise_for_status()
+    assert shown(client, FRI, block)[1]["duration_minutes"] == 1440
+    assert client.patch(f"/days/{FRI}/blocks/{block}", json={"start_minute": 1199}).status_code == 422
+    assert shown(client, SAT, block)[1]["duration_minutes"] == 1440
+
+
+@pytest.fixture
+def spring_day():
+    with Session(get_engine()) as db:
+        db.add(ActivityState(id=1, reporting_timezone="America/New_York"))
+        db.commit()
+    return dt.date(2026, 3, 8)
+
+
+def test_grid_move_across_gap_preserves_a_positive_span(client, spring_day):
+    previous = spring_day - dt.timedelta(days=1)
+    block = plan(client, previous, 150, 210)
+    client.patch(f"/days/{previous}/blocks/{block}", json={"date": str(spring_day)}).raise_for_status()
+    assert shown(client, previous, block)[1] is None
+    saved = shown(client, spring_day, block)[1]
+    assert (saved["start_minute"], saved["end_minute"], saved["duration_minutes"]) == (210, 270, 60)
+
+
+def test_grid_move_checks_overlap_after_spring_projection(client, spring_day):
+    previous = spring_day - dt.timedelta(days=1)
+    block = plan(client, previous, 170, 190)
+    other = plan(client, spring_day, 240, 270, "Run")
+    response = client.patch(f"/days/{previous}/blocks/{block}", json={"date": str(spring_day)})
+    assert response.status_code == 422
+    assert shown(client, previous, block)[1]["duration_minutes"] == 20
+    assert shown(client, spring_day, block)[1] is None
+    assert shown(client, spring_day, other)[1]["duration_minutes"] == 30
+
+
+def test_plan_batch_checks_elapsed_intervals_before_saving_any_task(client, spring_day):
+    tasks = [client.post("/tasks", json={"title": title, "ready_to_plan": True}).json() for title in ("Read", "Run")]
+    placements = [
+        {"date": str(spring_day), "task_id": task["id"], "start_minute": start, "end_minute": start + 30}
+        for task, start in zip(tasks, [120, 180], strict=True)
+    ]
+    for order in (placements, placements[::-1]):
+        assert client.post("/days/plan", json={"placements": order}).status_code == 422
+        assert not client.get(f"/days/{spring_day}").json()["planned_blocks"]
+        assert all(client.get(f"/tasks/{task['id']}").json()["ready_to_plan"] for task in tasks)
+    placements[1].update(start_minute=210, end_minute=240)
+    client.post("/days/plan", json={"placements": placements}).raise_for_status()
+    saved = client.get(f"/days/{spring_day}").json()["planned_blocks"]
+    assert [(b["start_minute"], b["end_minute"]) for b in saved] == [(180, 210), (210, 240)]

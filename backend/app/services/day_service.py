@@ -558,7 +558,7 @@ def _planning_session_tasks(db, placements, *, lock=False):
 
 def _validate_planning_session(db, placements, tasks):
     zone = planned_intervals.zone_name(db)
-    staged_intervals: dict[dt.date, list[tuple[int, int]]] = {}
+    staged_intervals: list[tuple[dt.datetime, dt.datetime]] = []
     resolved: list[tuple[PlanningPlacementCreate, Task, TaskType | None]] = []
     for placement in placements:
         _validate_minutes(placement.start_minute, placement.end_minute)
@@ -569,20 +569,13 @@ def _validate_planning_session(db, placements, tasks):
         from app.services.task_type_inference import agent
         clear = (agent(db) or "inference_commit" in db.info) and "task_type_id" in placement.model_fields_set and placement.task_type_id is None
         task_type = _requested_planned_type(db, None if clear else task, placement.task_type_id)
-        midnight = dt.datetime.combine(placement.date, dt.time(), get_zone(zone))
-        planned_intervals.assert_no_overlap(
-            db, (midnight + dt.timedelta(minutes=placement.start_minute)).astimezone(dt.UTC),
-            (midnight + dt.timedelta(minutes=placement.end_minute)).astimezone(dt.UTC), zone,
+        start, end = planned_intervals.grid_interval(
+            placement.date, placement.start_minute, placement.end_minute, zone,
         )
-        for other_start, other_end in staged_intervals.setdefault(placement.date, []):
-            if _intervals_overlap(
-                placement.start_minute,
-                placement.end_minute,
-                other_start,
-                other_end,
-            ):
-                raise ValueError("Planned tasks overlap each other")
-        staged_intervals[placement.date].append((placement.start_minute, placement.end_minute))
+        planned_intervals.assert_no_overlap(db, start, end, zone)
+        if any(start < right and left < end for left, right in staged_intervals):
+            raise ValueError("Planned tasks overlap each other")
+        staged_intervals.append((start, end))
         resolved.append((placement, task, task_type))
     return resolved
 
