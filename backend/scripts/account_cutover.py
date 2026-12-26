@@ -108,7 +108,7 @@ def rehearse(
         connection.exec_driver_sql("SET LOCAL search_path = public, pg_catalog")
         connection.exec_driver_sql("SET LOCAL lock_timeout = '5s'")
         connection.exec_driver_sql("SET LOCAL TIME ZONE 'UTC'")
-        if connection.scalars(sa.text("SELECT version_num FROM alembic_version")).all() != ["057_completion_generation"]:
+        if connection.scalars(sa.text("SELECT version_num FROM alembic_version")).all() != ["058_series_creation"]:
             raise ValueError("Unexpected migration revision")
         inspector = sa.inspect(connection)
         if set(inspector.get_table_names()) != {

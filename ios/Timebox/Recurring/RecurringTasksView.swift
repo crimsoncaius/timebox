@@ -396,6 +396,7 @@ struct RecurringEditor: View {
     @State private var previewLoading = false
     @State private var problem: String?
     @State private var busy = false
+    @State private var creationID = UUID()
     @State private var confirmBackfill = false
     @State private var confirming: String?
     @State private var savedMessage: String?
@@ -828,7 +829,7 @@ struct RecurringEditor: View {
                 guard !preview.isNull else { throw DayIssue(previewError ?? "Preview the schedule to confirm past dates.") }
                 if preview["past_cycles"].int ?? 0 > 0 { confirmBackfill = true; return }
             }
-            let payload = id == nil ? draft.create(axis, backfill: backfill) : draft.patch(axis, original: original)
+            let payload = id == nil ? draft.create(axis, backfill: backfill, creationID: creationID) : draft.patch(axis, original: original)
             if id != nil {
                 let current = try await planner.request(.get, path)
                 guard current["updated_at"] == record["updated_at"], current["checklist_items"] == record["checklist_items"] else {

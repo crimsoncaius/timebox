@@ -513,6 +513,7 @@ export function TemplateForm({ initialMode, template, applicationToday, onClose,
   const heading = habit ? (template ? 'Edit habit' : 'New habit') : (template ? template.title : 'New recurring task')
   const initialTracking = template?.track_as_habit ?? Boolean(habit)
   const [mode, setMode] = useState<RecurrenceMode>(initialMode)
+  const [creationId] = useState(() => crypto.randomUUID())
   const [title, setTitle] = useState(template?.title ?? '')
   const [description, setDescription] = useState(template?.description ?? '')
   const [pendingPath, setPendingPath] = useState<string>()
@@ -707,7 +708,7 @@ export function TemplateForm({ initialMode, template, applicationToday, onClose,
       delete patchBody.mode
       const saved = template
         ? await api.patchRecurringTemplate(template.id, patchBody)
-        : await api.createRecurringTemplate(body)
+        : await api.createRecurringTemplate({ ...body, creation_id: creationId })
       await onSaved(saved)
     } catch (cause) {
       setError(errorMessage(cause, 'Could not save the recurring task. Your changes are kept; try again.'))

@@ -90,6 +90,7 @@ class RecurringEditorViewModel(private val repository: TimeboxRepository, privat
     val state: StateFlow<RecurringEditorUiState> = _state.asStateFlow()
     private var previewJob: Job? = null
     private var loadJob: Job? = null
+    private var creationId = java.util.UUID.randomUUID().toString()
     private var baseline: RecurringEditorUiState? = null
 
     fun addUnavailableToReady(taskId: Int) {
@@ -153,6 +154,7 @@ class RecurringEditorViewModel(private val repository: TimeboxRepository, privat
     }
 
     fun open(templateId: Int?, newHabit: Boolean = false) {
+        creationId = java.util.UUID.randomUUID().toString()
         loadJob?.cancel()
         previewJob?.cancel()
         baseline = null
@@ -273,6 +275,7 @@ class RecurringEditorViewModel(private val repository: TimeboxRepository, privat
     fun save(confirmBackfill: Boolean = false) {
         val current = _state.value
         if (current.saving) return
+        val draftId = creationId
         val validation = validateRecurrenceDraft(current, requireTitle = true)
         if (validation != null) {
             _state.update { it.copy(message = validation, saveError = validation) }
@@ -284,6 +287,7 @@ class RecurringEditorViewModel(private val repository: TimeboxRepository, privat
             val result = if (current.templateId == null) {
                 repository.createRecurringTemplate(
                     RecurringTemplateCreate(
+                        creationId = draftId,
                         title = current.title.trim(),
                         description = current.description.trim(),
                         taskTypeId = current.taskTypeId, typeCleared = current.typeCleared, pendingTypePath = current.pendingTypePath,

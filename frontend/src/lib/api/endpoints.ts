@@ -256,7 +256,7 @@ export const api = {
   getRecurringTemplate: (id: number) =>
     fetchJson<RecurringTemplate>(`/recurring-templates/${id}`),
 
-  createRecurringTemplate: (body: RecurringTemplateWrite) =>
+  createRecurringTemplate: (body: RecurringTemplateWrite & { creation_id: string }) =>
     fetchJson<RecurringTemplate>('/recurring-templates', {
       method: 'POST', body: JSON.stringify(body),
     }),

@@ -309,6 +309,7 @@ data class RecurringTemplateCreate(
     val trackAsHabit: Boolean = false,
     val preplanningSchedule: RecurringPreplanningSchedule? = null,
     val preplanningMode: String = if (preplanningSchedule == null) "none" else "planned_time",
+    val creationId: String? = null,
 )
 
 data class RecurringTemplatePatch(

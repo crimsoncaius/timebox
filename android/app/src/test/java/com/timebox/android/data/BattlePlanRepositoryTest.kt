@@ -236,6 +236,16 @@ class BattlePlanRepositoryTest {
         assertEquals("null", recurringPatchBody?.get("preplanning_schedule")?.toString())
     }
 
+    @Test
+    fun `retry transmits the same series creation id`() = runBlocking {
+        val rule = RecurrenceRule(RecurrenceMode.Scheduled, RecurrenceFrequency.Daily, startDate = LocalDate.parse("2026-08-17"))
+        val draft = RecurringTemplateCreate("Daily", creationId = java.util.UUID.randomUUID().toString(), rule = rule)
+        repeat(2) {
+            repository.createRecurringTemplate(draft).getOrThrow()
+            assertEquals(draft.creationId, recurringCreateBody?.creationId)
+        }
+    }
+
     private fun fakeApi(): TimeboxApi {
         val project = projectDto()
         val task = taskDto(project)

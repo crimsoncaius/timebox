@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import UTC, date, datetime
 from typing import Literal
+from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -365,6 +366,7 @@ def validate_preplanning_mode(
 
 
 class RecurringTemplateCreate(RecurrenceRuleFields):
+    creation_id: UUID | None = None
     model_config = ConfigDict(extra="forbid")
 
     title: str = Field(..., min_length=1, max_length=500)

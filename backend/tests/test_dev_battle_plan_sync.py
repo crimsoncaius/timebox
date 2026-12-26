@@ -1531,3 +1531,20 @@ def test_undo_accepts_the_state_a_client_shows_while_waiting(api):
     send("edit", task, {"title": "Review final invoice", "blocking_reason": "Receipt missing"},
          {"title": "Review invoice"} | restored)
     assert read_task(snapshot(api, headers).json(), task)["blocking_reason"] == "Receipt missing"
+
+
+def test_series_creation_retry_is_scoped_to_its_planner(api):
+    alice, _ = account(api, "alice")
+    bob, _ = account(api, "bob")
+    body = {"creation_id": str(uuid4()), "mode": "scheduled", "frequency": "daily",
+            "start_date": today_in_tz("Asia/Singapore").isoformat(), "cycle_limit": 1}
+
+    def submit(headers, title):
+        return api.post("/recurring-templates", headers=headers, json={**body, "title": title}).raise_for_status().json()
+
+    first = submit(alice, "Alice reading")
+    second = submit(bob, "Bob reading")
+    assert first["title"] == "Alice reading"
+    assert second["title"] == "Bob reading"
+    assert submit(alice, "Alice reading")["current_tasks"] == first["current_tasks"]
+    assert submit(bob, "Bob reading")["current_tasks"] == second["current_tasks"]

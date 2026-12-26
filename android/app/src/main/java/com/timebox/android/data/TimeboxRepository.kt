@@ -561,6 +561,7 @@ class TimeboxRepository private constructor(
         val rule = request.rule
         api().createRecurringTemplate(
             RecurringTemplateCreateDto(
+                creationId = request.creationId,
                 title = request.title,
                 description = request.description,
                 taskTypeId = taskTypeSelection(request.taskTypeId, request.typeCleared),

@@ -79,6 +79,8 @@ class Project(Base):
     )
 class RecurringTemplate(Base):
     __tablename__ = "recurring_templates"
+    creation_id: Mapped[str | None] = mapped_column(String(36), unique=True, index=True)
+    creation_digest: Mapped[str | None] = mapped_column(String(64))
     inference_token: Mapped[str | None] = mapped_column(Text)
 
     preplanning_mode: Mapped[str] = mapped_column(Text, nullable=False, default="none", server_default="none")

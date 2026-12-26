@@ -287,6 +287,7 @@ data class RecurringTemplateCreateDto(
     @SerialName("track_as_habit") val trackAsHabit: Boolean = false,
     @SerialName("preplanning_mode") val preplanningMode: String? = null,
     @SerialName("preplanning_schedule") val preplanningSchedule: RecurringPreplanningScheduleWriteDto? = null,
+    @SerialName("creation_id") val creationId: String? = null,
 )
 
 @Serializable

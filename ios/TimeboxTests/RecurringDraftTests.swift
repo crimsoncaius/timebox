@@ -14,6 +14,16 @@ struct RecurringDraftTests {
         ]
     ]
 
+    @Test func createRetriesKeepOneIdentityWithoutChangingEdits() {
+        let draft = RecurringDraft(template, axis: axis)
+        let id = UUID()
+        let payload = draft.create(axis, backfill: true, creationID: id)
+        #expect(payload["creation_id"].string == id.uuidString.lowercased())
+        #expect(draft.create(axis, backfill: true, creationID: id) == payload)
+        #expect(draft.create(axis, backfill: true, creationID: UUID()) != payload)
+        #expect(draft.patch(axis, original: draft).object["creation_id"] == nil)
+    }
+
     @Test func quotaCardsUseTheInclusiveWindowEnd() throws {
         for end in ["2026-12-21", "2026-12-27", "2026-12-31"] {
             let row: JSON = ["mode": "quota", "next_occurrence": "2026-12-21",

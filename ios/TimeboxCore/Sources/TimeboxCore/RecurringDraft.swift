@@ -182,8 +182,9 @@ public struct RecurringDraft: Equatable, Sendable {
         return body
     }
 
-    public func create(_ axis: DayAxis, backfill: Bool) -> JSON {
+    public func create(_ axis: DayAxis, backfill: Bool, creationID: UUID? = nil) -> JSON {
         var body = payload(axis)
+        if let creationID { body["creation_id"] = .string(creationID.uuidString.lowercased()) }
         body["confirm_backfill"] = .bool(backfill)
         if taskTypeID == nil && (pendingTypePath != nil || !typeCleared) {
             body = .object(body.object.filter { $0.key != "task_type_id" })
