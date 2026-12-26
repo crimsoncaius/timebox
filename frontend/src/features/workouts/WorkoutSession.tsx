@@ -437,7 +437,7 @@ export function WorkoutSession({ snapshot, workout, close, pin, start, compare, 
       </div> : <div className="grid gap-3">
         <Field label="Attach recorded time"><select className={input} value={attach} onChange={event => setAttach(event.target.value)}>
           <option value="">Choose a recorded session</option>
-          {attachable.map(item => <option value={item.activity ?? ''} key={item.id}>{item.name} · {dayLabel(item.start, snapshot.timezone)}</option>)}
+          {attachable.map(item => <option value={item.activity ?? ''} key={item.id}>{item.name} · {recordDate(item.intervals[0].start, snapshot.timezone)}</option>)}
         </select></Field>
         <button className={primary} disabled={!attach} onClick={async () => {
           if (await store.submit({ action: 'relink', workout: workout.id, attach: Number(attach) })) setPanel(null)

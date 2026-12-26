@@ -369,11 +369,17 @@ struct WorkoutStoreTests {
             await store.refresh()
             // Day edits do not advance the Workouts revision, so the server would accept this discard.
             saveElsewhere(benchPractice([Self.firstSet], end: "2026-10-15T12:00:00Z"), bumpsRevision: false)
-            store.submit(["action": "discard", "workout": "push", "delete_time": true])
+            store.submit(["action": "discard", "workout": "push", "delete_time": true], at: Date(timeIntervalSince1970: 1_790_000_000))
             await store.refresh()
             #expect(submissions.isEmpty)
             let review = try heldReview(store)
             #expect(review.contents.first?.lines.contains("Changed · Recorded time: 3:00:00") == true)
+            let reviewedAt = Date.now.addingTimeInterval(-1)
+            store.retry(review)
+            await store.refresh()
+            let submittedAt = try #require(TrackingTime.parse(submissions.last?["at"] ?? .null))
+            #expect(submittedAt >= reviewedAt)
+            #expect(savedWorkout.isNull)
         }
     }
 

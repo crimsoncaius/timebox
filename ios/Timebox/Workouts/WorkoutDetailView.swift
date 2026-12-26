@@ -153,7 +153,7 @@ struct WorkoutDetailView: View {
                 Menu("Link to another time entry") {
                     ForEach(snapshot.workouts.filter { !$0.detached && !$0.active && $0.exercises.isEmpty && $0.intervals.count == 1 }) { other in
                         if let block = other.activity {
-                            Button("\(other.name) · \(other.date.formatted(.dateTime.day().month()))") {
+                            Button("\(other.name) · \(snapshot.recordDate(other.intervals[0]["start"]))") {
                                 submit("relink", session, extra: ["attach": .int(block)])
                             }
                         }

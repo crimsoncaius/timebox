@@ -118,6 +118,9 @@ export class WorkoutStore {
             const lift = seen.workouts[write.workout]?.exercises.find(item => item.id === write.exercise)
             write.expected_set = lift?.sets.find(set => set.id === write.set_id)
           }
+          // A reviewed deletion must follow the Day edit that caused the conflict.
+          // Automatic retries keep the original timestamp for receipt replay.
+          if (write.action === 'discard' && write.delete_time) write.at = new Date().toISOString()
           if (write.action === 'start') write.expected_current = seen.current
           return [pendingRow(write, seen)]
         }),

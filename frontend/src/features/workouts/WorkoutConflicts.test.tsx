@@ -273,3 +273,43 @@ test('enabling keeps a weight unit that another device chose while the form was 
   expect(sent.at(-1)).toMatchObject({ action: 'configure', settings: { enabled: true, task_type_ids: [7] } })
   expect(server.settings.unit).toBe('lb')
 })
+
+test('retrying a reviewed deletion orders it after the Day correction', async () => {
+  online = false
+  await store.submit({ action: 'discard', workout: 'push', delete_time: true }, end)
+  await vi.waitFor(() => expect(store.getState().error).toBe('Offline'))
+  server.workouts.push.intervals[0].end = '2026-10-15T10:30:00Z'
+  server.workouts.push.duration_seconds = 5400
+  online = true
+  await store.refresh()
+  const held = store.getState().conflict!
+  expect(sent).toHaveLength(0)
+  const reviewedAt = Date.now()
+  await store.review(true, { id: held.id, snapshot: store.getServerSnapshot()! })
+  await vi.waitFor(() => expect(sent).toHaveLength(1))
+  expect(Date.parse(sent[0].at)).toBeGreaterThanOrEqual(reviewedAt)
+  expect(sent[0]).toMatchObject({ action: 'discard', delete_time: true, operation_id: held.id })
+})
+
+test('reconnect distinguishes same-name recordings by start time in the reporting zone', async () => {
+  server.timezone = 'Asia/Singapore'
+  for (const [id, hour] of [[51, '00'], [52, '09']] as const) {
+    const from = `2026-10-15T${hour}:00:00Z`, to = `2026-10-15T${hour}:30:00Z`
+    server.workouts[String(id)] = {
+      ...server.workouts.push, id: String(id), activity: id, name: 'Gym session', exercises: [],
+      start: from, end: to, intervals: [{ id, start: from, end: to }],
+    }
+  }
+  server.workouts.push.status = 'detached'
+  server.workouts.push.intervals = []
+  await store.refresh()
+  const user = open()
+  await click(user, 'Reconnect recorded time')
+  const options = screen.getAllByRole('option', { name: /Gym session/ })
+  expect(options).toHaveLength(2)
+  expect(options.find(o => o.getAttribute('value') === '51')).toHaveTextContent(/8:00/)
+  expect(options.find(o => o.getAttribute('value') === '52')).toHaveTextContent(/5:00 PM|17:00/)
+  await user.selectOptions(screen.getByRole('combobox'), '52')
+  await click(user, 'Attach to workout')
+  await waitFor(() => expect(sent[0]).toMatchObject({ action: 'relink', attach: 52 }))
+})

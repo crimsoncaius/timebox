@@ -168,3 +168,19 @@ def test_discard_allows_reverted_correction_and_unrelated_activity(planner):
     planner.post("/activity/commands", json=other).raise_for_status()
     assert confirm(planner, proposal).json()["status"] == "applied"
     assert [b["name"] for b in planner.get("/activity").json()["records"]] == ["Walk"]
+
+
+def test_explicit_retry_after_day_correction_can_delete_reviewed_interval(planner):
+    workout = history(planner, count=1)
+    original = planner.get("/activity").json()
+    discard = dict(action="discard", delete_time=True, workout=workout, operation_id=str(uuid4()),
+                   at=original["server_at"], revision=read(planner)["revision"])
+    saved = correct(planner, end="2025-11-10T10:30Z", note="Changed in Day")
+    assert planner.post("/activity/workouts", json=discard).status_code == 409
+    assert planner.get("/activity").json()["records"] == saved["records"]
+    assert read(planner)["workouts"][workout]["duration_seconds"] == 5400
+    discard["at"] = planner.get("/activity").json()["server_at"]
+    for _ in range(2):
+        planner.post("/activity/workouts", json=discard).raise_for_status()
+    assert not read(planner)["workouts"]
+    assert not planner.get("/activity").json()["records"]

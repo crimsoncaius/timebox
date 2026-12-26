@@ -194,7 +194,7 @@ internal fun WorkoutDetail(
         val options = snapshot.history.filter { it.id != workout.id && it.activity != null && it.exercises.isEmpty() && it.intervals.size == 1 }
         WorkoutSheet("Reconnect workout", { recovery = false }) {
             Text("Reconnect the workout to an existing Actual Block, or restore its linked Task Type.")
-            if (options.isNotEmpty()) WorkoutChoiceMenu("Choose recorded block", options, { "${it.name} · ${snapshot.day(it)}" }) {
+            if (options.isNotEmpty()) WorkoutChoiceMenu("Choose recorded block", options, { "${it.name} · ${snapshot.recordDate(it.intervals.single().start)}" }) {
                 change("relink", mapOf("attach" to JsonPrimitive(it.activity!!))) { recovery = false }
             }
             WorkoutButton("Restore linked Task Type") { change("relink", mapOf("restore_type" to JsonPrimitive(true))) { recovery = false } }

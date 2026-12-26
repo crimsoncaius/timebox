@@ -147,6 +147,10 @@ final class WorkoutStore {
             updated.baseline = source.guardFor(updated.command)
             var fields = updated.command.object
             fields.removeValue(forKey: "revision")
+            // A reviewed deletion is newer than the Day correction that held it.
+            if updated.action == "discard", fields["delete_time"] == true {
+                fields["at"] = Date.now.workoutTimestamp
+            }
             if fields["expected_set"] != nil { fields["expected_set"] = updated.baseline }
             if updated.action == "start", fields["expected_current"] != nil {
                 fields["expected_current"] = source.fields["current"]

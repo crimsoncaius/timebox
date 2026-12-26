@@ -9,7 +9,8 @@ import org.junit.Test
 /** Another client changes a workout while this one confirms, edits or reviews it. */
 class WorkoutReviewTest {
     private val service = WorkoutService()
-    private val store = WorkoutStore(service::read, service::post, JournalStorage(), now = { firstDay })
+    private var clock = firstDay
+    private val store = WorkoutStore(service::read, service::post, JournalStorage(), now = { clock })
     private val first = WorkoutSet("first", "55", reps = 8, completed = "2026-12-10T09:00:00Z")
     private val newer = WorkoutSet("second", "55", reps = 6, notes = "Newer set", completed = "2026-12-10T09:30:00Z")
     private val newerLine = "2. New · 55 kg × 6 reps · working · Completed · Notes: Newer set"
@@ -104,6 +105,10 @@ class WorkoutReviewTest {
         store.refresh()
         assertTrue(service.requests.isEmpty())
         assertTrue("Changed · Recorded time: 3:00:00" in held().contents.first().lines)
+        clock = firstDay.plusSeconds(7500)
+        store.resolve(held(), retry = true)
+        assertEquals(clock.toString(), service.requests.last().text("at"))
+        assertNull(service.snapshot.workouts["push"])
     }
 
     @Test fun discardAcceptsTheServersFormatForTimesRecordedOffline() = runTest {

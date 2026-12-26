@@ -265,6 +265,10 @@ internal class WorkoutStore(
                     val parts = first.command.toMutableMap()
                     if (expected != null) parts["expected_set"] = workoutJson.encodeToJsonElement(WorkoutSet.serializer(), expected)
                     else parts.remove("expected_set")
+                    // Review authors a new delete after the conflicting Day edit.
+                    if (first.command.text("action") == "discard" && first.command.flag("delete_time") == true) {
+                        parts["at"] = JsonPrimitive(now().toString())
+                    }
                     if (first.command.text("action") == "start") {
                         parts["expected_current"] = snapshot.current?.let(::JsonPrimitive) ?: kotlinx.serialization.json.JsonNull
                     }

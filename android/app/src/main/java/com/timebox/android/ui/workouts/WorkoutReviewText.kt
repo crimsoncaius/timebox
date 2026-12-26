@@ -150,7 +150,7 @@ private fun WorkoutSnapshot.exerciseName(id: String?) = library[id]?.name ?: id.
 private fun WorkoutSnapshot.mode(exercise: String?) = library[exercise]?.mode ?: "total"
 
 private val recordDate = DateTimeFormatter.ofPattern("d MMM yyyy, HH:mm", Locale.ENGLISH)
-private fun WorkoutSnapshot.recordDate(value: String?) =
+internal fun WorkoutSnapshot.recordDate(value: String?) =
     value?.let { parseActivityInstant(it).atZone(zone).format(recordDate) } ?: "now"
 
 /** Repetitions are always named, so a value reads on its own away from the set list. */
