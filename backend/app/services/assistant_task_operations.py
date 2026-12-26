@@ -567,7 +567,7 @@ def build_review(db, operations, anchor, now, zone):
                 if kind == "scheduled" and date > period.cycle_end:
                     keeps_overdue = db.scalar(select(RecurringTemplate.keep_unfinished_overdue)
                         .where(RecurringTemplate.id == period.template_id))
-                    has_future_plan = _has_future_planned_block(db, key, now.astimezone(ZoneInfo(zone)).date())
+                    has_future_plan = _has_future_planned_block(db, key, now.astimezone(ZoneInfo(zone)).date(), zone)
                     if period.skipped or not (keeps_overdue or has_future_plan):
                         raise ValueError("Record a completion dated within the Skipped Task Occurrence's period")
                     guards[str(key)]["carry"] = [keeps_overdue, has_future_plan]

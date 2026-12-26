@@ -204,7 +204,8 @@ def test_failed_planning_date_lookup_rolls_back_materialization(conversation):
         assert db.scalar(select(RecurrenceOccurrence.id)) is None
 
 
-def test_saved_recurrence_uses_day_carry_oldest_and_never_generates(conversation):
+@pytest.mark.parametrize("overnight", [False, True])
+def test_saved_recurrence_uses_day_carry_oldest_and_never_generates(conversation, overnight):
     with Session(get_engine()) as db:
         kind = TaskType(name="work"); db.add(kind); db.flush()
         scheduled = RecurringTemplate(title="Routine", mode="scheduled", frequency="daily", start_date=NOW.date(), generation_start_date=NOW.date())
@@ -218,11 +219,23 @@ def test_saved_recurrence_uses_day_carry_oldest_and_never_generates(conversation
         db.add_all([RecurrenceOccurrence(template_id=scheduled.id, task_id=carry.id, occurrence_key="old", cycle_start=NOW.date()-dt.timedelta(days=1), cycle_end=NOW.date()-dt.timedelta(days=1)),
                     RecurrenceOccurrence(template_id=scheduled.id, task_id=current.id, occurrence_key="current", cycle_start=NOW.date(), cycle_end=NOW.date()),
                     Task(title="Past session", parent_id=tracker.id, recurrence_kind="quota_session", recurring_template_id=quota.id)])
-        day = Day(date=NOW.date()); db.add(day); db.flush()
-        db.add(TimeBlock(task_id=carry.id, day_id=day.id, task_type_id=kind.id, lane="planned", start_minute=0, end_minute=30))
+        midnight = NOW.replace(hour=0)
+        day = Day(date=NOW.date() - dt.timedelta(days=int(overnight)))
+        db.add(day)
+        db.flush()
+        db.add(TimeBlock(
+            task_id=carry.id, day_id=day.id, task_type_id=kind.id, lane="planned",
+            start_minute=1410 if overnight else 0, end_minute=1440 if overnight else 30,
+            start_at=midnight - dt.timedelta(minutes=30) if overnight else None,
+            end_at=midnight + dt.timedelta(minutes=30) if overnight else None,
+        ))
         db.commit(); carry_id = carry.id
     result = read(conversation, mode="search")
     assert [r["id"] for r in result["rows"]] == [carry_id]
+    expected = [str(NOW.date())]
+    if overnight:
+        expected.insert(0, str(NOW.date() - dt.timedelta(days=1)))
+    assert result["rows"][0]["planned_dates"] == expected
     assert "unverified_readiness" in result["limitations"]
     history = read(conversation, mode="search", scope="history", kinds=["quota_tracker", "session"], filters={"completion": "any"})
     assert {r["kind"] for r in history["rows"]} == {"quota_tracker", "session"}

@@ -27,6 +27,7 @@ from app.models.battle_plan import Project, RecurrenceOccurrence, RecurringTempl
 from app.models.day import Day
 from app.models.task_type import TaskType
 from app.models.time_block import BlockLane, TimeBlock
+from app.services import planned_intervals
 from app.services.account_context import current_owner
 from app.services.activity_service import reporting_settings
 from app.services.assistant_db import assistant_session
@@ -340,7 +341,7 @@ def read_session(*, materialize=False):
             db.commit()
 
 
-def _base(today, *, state="active", now=None):
+def _base(today, zone, *, state="active", now=None):
     parent = aliased(Task)
     occurrence = RecurrenceOccurrence
     period_start = func.coalesce(occurrence.cycle_start, Task.quota_period_start, parent.quota_period_start)
@@ -350,7 +351,7 @@ def _base(today, *, state="active", now=None):
                 (Task.recurrence_kind.is_not(None), "occurrence"), else_="ordinary")
     carry = and_(kind == "occurrence", or_(RecurringTemplate.keep_unfinished_overdue.is_(True),
         select(TimeBlock.id).join(Day).where(TimeBlock.task_id == Task.id,
-            TimeBlock.lane == BlockLane.planned, Day.date >= today).exists()))
+            TimeBlock.lane == BlockLane.planned, planned_intervals.on_or_after(today, zone)).exists()))
     expired = and_(period_end < today, ~carry)
     session = aliased(Task)
     completed_sessions = select(func.count()).where(session.parent_id == Task.id,
@@ -435,6 +436,31 @@ def _description(record, args):
     return result
 
 
+def _planned_dates(db, task_id, zone):
+    # Limit distinct dates, not blocks. Multiple exact plans may share a date.
+    linked = (TimeBlock.task_id == task_id, TimeBlock.lane == BlockLane.planned)
+    dates = set(db.scalars(
+        select(Day.date).join(TimeBlock).where(*linked, TimeBlock.start_at.is_(None))
+        .distinct().order_by(Day.date).limit(MAX_TASK_MANIFEST + 1)
+    ))
+    exact = (
+        select(TimeBlock.start_at, TimeBlock.end_at)
+        .where(*linked, TimeBlock.start_at.is_not(None))
+        .order_by(TimeBlock.start_at, TimeBlock.id)
+    )
+    projected = set()
+    batch = MAX_TASK_MANIFEST + 1
+    offset = 0
+    while len(projected) < batch:
+        rows = db.execute(exact.offset(offset).limit(batch)).all()
+        for start, end in rows:
+            projected.update(planned_intervals.local_dates(start, end, zone))
+        if len(rows) < batch:
+            break
+        offset += batch
+    return sorted(dates | projected)
+
+
 def _project(db, record, zone, now, manifests, include_description=False, state="active", description_args=None):
     r = dict(record)
     result = {"id": r["id"], "kind": r["kind"], "availability": "available", "title": r["title"],
@@ -454,8 +480,7 @@ def _project(db, record, zone, now, manifests, include_description=False, state=
                       completion_precision=(r["completion_precision"] or "unknown") if r["completed_at"] else None,
                       completion_local_date=r["completion_local_date"].isoformat() if r["completion_local_date"] else None,
                       completion_timezone=r["completion_timezone"])
-        dates = list(db.scalars(select(Day.date).join(TimeBlock).where(TimeBlock.task_id == r["id"],
-                     TimeBlock.lane == BlockLane.planned).distinct().order_by(Day.date).limit(MAX_TASK_MANIFEST + 1)))
+        dates = _planned_dates(db, r["id"], zone)
         result.update(planned_dates=[d.isoformat() for d in dates[:MAX_TASK_MANIFEST]],
                       planned_dates_complete=len(dates) <= MAX_TASK_MANIFEST)
         result["field_coverage"]["planned_dates"] = "fetched" if result["planned_dates_complete"] else "truncated"
@@ -497,7 +522,7 @@ def _project(db, record, zone, now, manifests, include_description=False, state=
 
 
 def project_ids(db, identities, zone, now, manifests, include_description=False, state="active", *, description_args=None):
-    query = _base(now.astimezone(ZoneInfo(zone)).date(), state=state, now=now).where(Task.id.in_([i["id"] for i in identities]))
+    query = _base(now.astimezone(ZoneInfo(zone)).date(), zone, state=state, now=now).where(Task.id.in_([i["id"] for i in identities]))
     if description_args is not None:
         source = (func.convert_to(Task.description, "UTF8") if db.bind.dialect.name == "postgresql"
                   else cast(Task.description, LargeBinary))
@@ -513,7 +538,7 @@ def project_ids(db, identities, zone, now, manifests, include_description=False,
 
 def _search(db, args, zone, now, only_ids=None):
     today = now.astimezone(ZoneInfo(zone)).date()
-    base = _base(today, state=args.state, now=now).subquery()
+    base = _base(today, zone, state=args.state, now=now).subquery()
     c = base.c
     query = select(base).where(c.kind.in_(args.kinds or ["ordinary", "occurrence", "quota_tracker"]))
     if only_ids is not None:
@@ -662,7 +687,7 @@ def read_tasks(args, conversation_id, *, choices=False, now=None):
         elif args.mode == "search":
             manifest = _manifest(normalized, _search(db, args, zone, now), zone, now)
         elif args.mode == "children":
-            parent = db.execute(_base(now.astimezone(ZoneInfo(zone)).date(), state=args.state, now=now)
+            parent = db.execute(_base(now.astimezone(ZoneInfo(zone)).date(), zone, state=args.state, now=now)
                                 .where(Task.id == args.parent_id)).mappings().first()
             if parent is None:
                 raise ValueError("Parent is unavailable")

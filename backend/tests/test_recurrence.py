@@ -2012,3 +2012,24 @@ def test_quota_series_cannot_enable_carry_over(client):
 
     assert response.status_code == 422
     assert response.json()["detail"] == "Quota shortfalls cannot carry into the next period"
+
+
+@pytest.mark.parametrize("end_time, remains_current", [("00:00", False), ("00:01", True)])
+def test_exact_plan_protects_occurrence_only_on_days_it_touches(client, end_time, remains_current):
+    today = dt.date.fromisoformat(client.get("/health").json()["today"])
+    tomorrow = today + dt.timedelta(days=1)
+    kind = client.post("/task-types", json={"name": "Overnight"}).json()["id"]
+    client.post("/recurring-templates", json=_daily_body(
+        today.isoformat(), checklist_titles=[], task_type_id=kind,
+    )).raise_for_status()
+    current = client.get("/tasks").json()["items"][0]
+    block = _planned_block(client, today, current, kind)
+    client.patch(f"/days/{today}/blocks/{block['id']}", json={
+        "start_at": f"{today}T23:00:00Z", "end_at": f"{tomorrow}T{end_time}:00Z",
+    }).raise_for_status()
+    with Session(get_engine()) as db:
+        synchronize(db, get_settings(), today=tomorrow)
+        occurrence = db.scalar(select(RecurrenceOccurrence).where(
+            RecurrenceOccurrence.task_id == current["id"],
+        ))
+        assert occurrence.skipped is not remains_current

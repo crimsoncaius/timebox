@@ -14,7 +14,7 @@ from app.models.battle_plan import Project, Task, TaskStatus
 from app.models.task_type import TaskType
 from app.models.time_block import BlockLane, TimeBlock
 from app.schemas.battle_plan import ProjectRead, SubtaskRead, TaskOccurrenceIdentityRead, TaskRead
-from app.services import activity_reconciliation
+from app.services import activity_reconciliation, planned_intervals
 
 TRASH_DAYS = 30
 
@@ -210,9 +210,12 @@ def _to_read(
         overdue=_is_overdue(task, settings, now),
         planned_dates=sorted(
             {
-                block.day.date
+                date
                 for block in task.time_blocks
                 if block.lane == BlockLane.planned
+                for date in planned_intervals.plan_dates(
+                    block.day.date, block.start_at, block.end_at, settings.app_timezone
+                )
             }
         ),
         occurrence=(

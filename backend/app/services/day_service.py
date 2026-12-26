@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import datetime as dt
+from collections import Counter
 from collections.abc import Callable
 
 from sqlalchemy import func, select
@@ -794,17 +795,31 @@ def delete_time_block(
 def list_recent_days(db: Session, limit: int = 60) -> list[tuple[Day, int]]:
     """Recent days, newest first, each paired with how many blocks it holds.
 
-    Merely opening a date creates the day, so the archive is full of empty rows; the
-    count rides along as a subquery to tell those apart without loading every block.
+    Grid and legacy blocks count on their owning Day. Exact plans count on
+    each reporting date they touch, even after a time zone change.
     """
     block_count = (
         select(func.count(TimeBlock.id))
-        .where(TimeBlock.day_id == Day.id)
+        .where(TimeBlock.day_id == Day.id,
+               (TimeBlock.lane != BlockLane.planned) | TimeBlock.start_at.is_(None))
         .correlate(Day)
         .scalar_subquery()
     )
     stmt = select(Day, block_count).order_by(Day.date.desc()).limit(limit)
-    return [(day, count) for day, count in db.execute(stmt).all()]
+    days = db.execute(stmt).all()
+    if not days:
+        return []
+    timezone = planned_intervals.zone_name(db)
+    start, _ = planned_intervals.bounds(days[-1][0].date, timezone)
+    _, end = planned_intervals.bounds(days[0][0].date, timezone)
+    exact = db.execute(select(TimeBlock.start_at, TimeBlock.end_at).where(
+        TimeBlock.lane == BlockLane.planned, TimeBlock.start_at < end, TimeBlock.end_at > start,
+    ))
+    counts = Counter(
+        date for left, right in exact
+        for date in planned_intervals.local_dates(left, right, timezone)
+    )
+    return [(day, count + counts[day.date]) for day, count in days]
 
 
 def validate_timezone(tz_name: str) -> None:

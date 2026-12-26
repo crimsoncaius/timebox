@@ -143,12 +143,28 @@ def set_interval(db, row, start, end, timezone):
 def local_dates(start, end, timezone):
     """Each Reporting Time Zone date that an interval ending at ``end`` (exclusive) touches."""
     zone = get_zone(timezone)
-    date, last = start.astimezone(zone).date(), (end - dt.timedelta(microseconds=1)).astimezone(zone).date()
+    date = utc(start).astimezone(zone).date()
+    last = (utc(end) - dt.timedelta(microseconds=1)).astimezone(zone).date()
     dates = []
     while date <= last:
         dates.append(date)
         date += dt.timedelta(days=1)
     return dates
+
+
+def plan_dates(owner_date, start, end, timezone):
+    if start is None:
+        return [owner_date]
+    return local_dates(start, end, timezone)
+
+
+def on_or_after(date, timezone):
+    """SQL predicate for a plan touching this reporting date or a later one."""
+    start, _ = bounds(date, timezone)
+    return or_(
+        and_(TimeBlock.start_at.is_(None), Day.date >= date),
+        and_(TimeBlock.start_at.is_not(None), TimeBlock.end_at > start),
+    )
 
 
 def first_overlap(db, start, end, timezone, exclude_ids=()):

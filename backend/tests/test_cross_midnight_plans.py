@@ -233,3 +233,32 @@ def test_plan_batch_checks_elapsed_intervals_before_saving_any_task(client, spri
     client.post("/days/plan", json={"placements": placements}).raise_for_status()
     saved = client.get(f"/days/{spring_day}").json()["planned_blocks"]
     assert [(b["start_minute"], b["end_minute"]) for b in saved] == [(180, 210), (210, 240)]
+
+
+@pytest.mark.parametrize("zone, expected", [
+    ("UTC", [FRI, SAT]),
+    ("Asia/Singapore", [SAT]),
+    ("America/Los_Angeles", [FRI]),
+])
+def test_task_dates_follow_exact_plan_on_each_reporting_day(client, zone, expected):
+    kind = client.post("/task-types", json={"name": "Reading"}).json()["id"]
+    task = client.post("/tasks", json={"title": "Read", "task_type_id": kind}).json()["id"]
+    saved = client.post(f"/days/{FRI}/blocks", json={
+        "task_type_id": kind, "task_id": task, "start_minute": 1380, "end_minute": 1410,
+    })
+    block = saved.json()["planned_blocks"][0]["id"]
+    edit = client.patch(f"/days/{FRI}/blocks/{block}", json={
+        "start_at": f"{FRI}T23:00:00Z", "end_at": f"{SAT}T00:30:00Z",
+    })
+    assert edit.status_code == 200, edit.text
+    with Session(get_engine()) as db:
+        db.merge(ActivityState(id=1, reporting_timezone=zone))
+        db.commit()
+    assert [day for day in (FRI, SAT) if shown(client, day, block)[1]] == expected
+    edit = client.patch(f"/days/{expected[-1]}/blocks/{block}", json={"note": "Keep the dates"})
+    assert edit.status_code == 200, edit.text
+    assert client.get(f"/tasks/{task}").json()["planned_dates"] == list(map(str, expected))
+    assert client.get("/tasks").json()["items"][0]["planned_dates"] == list(map(str, expected))
+    counts = {row["date"]: row["block_count"] for row in client.get("/days").json()}
+    for day in (FRI, SAT):
+        assert counts[str(day)] == int(day in expected)
