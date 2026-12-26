@@ -14,6 +14,18 @@ import Testing
     #expect(dates.date("2024-02-30") == nil)
 }
 
+@Test func savedTrendsRangeStopsAtTodayAfterTheReportingZoneMovesBack() throws {
+    let now = try Date.ISO8601FormatStyle().parse("2026-12-25T18:00:00Z")
+    let dates = InsightDates(ReportingClock(timeZone: .gmt, now: { now }))
+    func keys(_ start: String, _ end: String) throws -> [String] {
+        let range = dates.throughToday(try #require(dates.date(start)), try #require(dates.date(end)))
+        return [dates.key(range.start), dates.key(range.end)]
+    }
+    #expect(try keys("2026-12-23", "2026-12-26") == ["2026-12-23", "2026-12-25"])
+    #expect(try keys("2026-12-26", "2026-12-26") == ["2026-12-25", "2026-12-25"])
+    #expect(try keys("2026-12-20", "2026-12-24") == ["2026-12-20", "2026-12-24"])
+}
+
 @Test func goalPeriodsStopAtTheLastActiveReportingDay() throws {
     let zone = try #require(TimeZone(identifier: "Asia/Singapore"))
     let now = try Date.ISO8601FormatStyle().parse("2026-12-19T17:30:00Z")
@@ -74,6 +86,16 @@ import Testing
     #expect(read.showsProgress && read.issue == nil && read.value.isNull)
     read.finish(next, result: ["goals": []])
     #expect(!read.showsProgress && read.value == ["goals": []])
+}
+
+@Test func olderRefreshOfTheSameRangeCannotReplaceANewerReport() {
+    var read = ReportRead()
+    let older = read.begin(selection: "custom")
+    let newer = read.begin(selection: "custom")
+    let recorded: JSON = ["duration_seconds": 5400]
+    read.finish(newer, result: recorded)
+    read.finish(older, result: ["duration_seconds": 0])
+    #expect(read.value == recorded && !read.loading && read.issue == nil)
 }
 
 @Test func habitTickSupersedesAnOlderBackgroundRead() {

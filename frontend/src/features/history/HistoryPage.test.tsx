@@ -88,6 +88,34 @@ describe('HistoryPage', () => {
     expect(await screen.findByTestId('chronicle-month-heading')).toHaveTextContent('January 1980')
   })
 
+  it('refreshes the same month when Trends opens its contributing days', async () => {
+    const date = '1980-02-12'
+    const trends = { start: '1980-02-01', end: '1980-02-29', today: '1980-02-27', timezone: 'Pacific/Kiritimati', captured_at: '1980-02-27T00:00:00Z', duration_seconds: 1800,
+      types: [{ path: 'work', name: 'work', duration_seconds: 1800, direct_seconds: 1800, days: { [date]: 1800 }, direct_days: { [date]: 1800 }, children: [] }] }
+    const load = globalThis.fetch
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) =>
+      String(input).includes('/trends?') ? response(trends) : load(input, init)) as typeof fetch
+    days = [{ date, planned_count: 1, planned_minutes: 30, actual_count: 0, has_completion: false, actual_blocks: [] }]
+    const user = userEvent.setup()
+    render(<MemoryRouter initialEntries={['/history?date=1980-02-01']}><HistoryPage /></MemoryRouter>)
+    expect(await screen.findByText('recorded across 0 active days · 0h 30m planned')).toBeVisible()
+
+    // Another tab records the plan after Calendar has loaded this month.
+    days = [{ ...days[0], actual_count: 1, actual_blocks: [{
+      date, start_minute: 600, end_minute: 630, duration_minutes: 30,
+      actual_block: { id: 4, task_type_id: 3, task_type: { id: 3, name: 'work', created_at: '', updated_at: '' }, task_id: null, task: null, name: null, note: null,
+        planned_block_id: 1, start_at: `${date}T10:00:00Z`, end_at: `${date}T10:30:00Z`, created_at: '', updated_at: '' },
+    }] }]
+    await user.click(screen.getByRole('tab', { name: 'Trends' }))
+    await user.click(await screen.findByRole('button', { name: 'Show contributing days for work' }))
+    // The old month never appears beside the new highlight.
+    expect(screen.queryByText(/recorded across 0 active days/)).not.toBeInTheDocument()
+    expect(await screen.findByText('recorded across 1 active day · 0h 30m planned')).toBeVisible()
+    expect(screen.getByTestId(`chronicle-day-${date}`)).toHaveAccessibleName(/1 actual block.*work, 0h 30m/)
+    await user.click(screen.getByRole('button', { name: 'Clear' }))
+    expect(screen.getByText('recorded across 1 active day · 0h 30m planned')).toBeVisible()
+  })
+
   it('uses the reporting month when the Chronicle has no activity', async () => {
     render(<MemoryRouter initialEntries={['/history']}><HistoryPage /></MemoryRouter>)
 

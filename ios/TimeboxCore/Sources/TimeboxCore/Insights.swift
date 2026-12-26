@@ -26,6 +26,11 @@ public struct InsightDates: Sendable {
         return clock.calendar.dateInterval(of: component, for: date)?.start ?? date
     }
 
+    /// Today can move back with the Reporting Time Zone, leaving a saved range partly or wholly in the future.
+    public func throughToday(_ start: Date, _ end: Date) -> (start: Date, end: Date) {
+        (min(start, today), min(end, today))
+    }
+
     /// A shortened first period still uses the full target and follows calendar boundaries.
     public func periodEnd(from date: Date, every count: Int, unit: String) -> Date {
         shifted(shifted(start(date, unit: unit), by: count, unit: unit), by: -1)

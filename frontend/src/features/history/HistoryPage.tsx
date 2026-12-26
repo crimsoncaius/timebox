@@ -43,7 +43,9 @@ export function HistoryPage() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
 
+  // Trends can show recordings saved since this month loaded, so read it again whenever Calendar opens.
   useEffect(() => {
+    if (view !== 'calendar') return
     let active = true
     void api.chronicleMonth(month).then((data) => {
       if (!active) return
@@ -57,7 +59,7 @@ export function HistoryPage() {
       setLoading(false)
     })
     return () => { active = false }
-  }, [month])
+  }, [month, view])
 
   const visibleMonth = viewMonth ?? applicationMonth
 
@@ -116,6 +118,7 @@ export function HistoryPage() {
           const latest = Object.keys(days).sort().at(-1)
           if (!latest) return
           setHighlight({ name, days, range })
+          setLoading(true)
           setSearchParams({ date: latest }, { replace: true })
         }} />
       </div>

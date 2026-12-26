@@ -339,8 +339,7 @@ struct TrendsView: View {
         let title = custom ? "Choose days" : current ? name : "Go to " + name.lowercased()
         Button {
             if custom {
-                draftStart = from
-                draftEnd = until
+                (draftStart, draftEnd) = dates.throughToday(from, until)
                 choosingDays = true
             } else { pages.trends.anchor = nil }
         } label: {

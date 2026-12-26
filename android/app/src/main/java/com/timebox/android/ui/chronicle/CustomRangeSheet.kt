@@ -65,6 +65,10 @@ internal data class RangeDraft(val start: LocalDate, val end: LocalDate?)
 internal fun nextRangeDraft(draft: RangeDraft, date: LocalDate): RangeDraft =
     if (draft.end != null || date < draft.start) RangeDraft(date, null) else RangeDraft(draft.start, date)
 
+/** Today can move back with the Reporting Time Zone, leaving a saved range partly or wholly in the future. */
+internal fun rangeThroughToday(start: LocalDate, end: LocalDate, today: LocalDate) =
+    RangeDraft(minOf(start, today), minOf(end, today))
+
 internal fun dayCountLabel(start: LocalDate, end: LocalDate): String {
     val days = ChronoUnit.DAYS.between(start, end) + 1
     return if (days == 1L) "1 day" else "$days days"
@@ -105,9 +109,10 @@ internal fun CustomRangeSheet(
     onShow: (LocalDate, LocalDate) -> Unit,
 ) {
     val colors = TimeboxTheme.colors
-    var draftStart by rememberSaveable { mutableStateOf(start.toEpochDay()) }
-    var draftEnd by rememberSaveable { mutableStateOf<Long?>(end.toEpochDay()) }
-    var shownMonth by rememberSaveable { mutableStateOf(YearMonth.from(end).toString()) }
+    val initial = rangeThroughToday(start, end, today)
+    var draftStart by rememberSaveable { mutableStateOf(initial.start.toEpochDay()) }
+    var draftEnd by rememberSaveable { mutableStateOf<Long?>(initial.end?.toEpochDay()) }
+    var shownMonth by rememberSaveable { mutableStateOf(YearMonth.from(initial.end ?: today).toString()) }
     val draft = RangeDraft(LocalDate.ofEpochDay(draftStart), draftEnd?.let(LocalDate::ofEpochDay))
     val month = YearMonth.parse(shownMonth)
     val canShowNextMonth = month < YearMonth.from(today)

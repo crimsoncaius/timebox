@@ -97,6 +97,12 @@ export function dayCountLabel(days: number) {
 /** A custom range being chosen on the calendar: the last day is null until it is picked. */
 export type RangeDraft = { start: string; end: string | null }
 
+/** Today can move back with the Reporting Time Zone, leaving a saved range partly or wholly in the future. */
+export function rangeThroughToday(start: string, end: string, today: string) {
+  const limit = (iso: string) => today && iso > today ? today : iso
+  return { start: limit(start), end: limit(end) }
+}
+
 /** A tap starts a new range, unless it picks the last day of one already started. */
 export function nextRangeDraft(draft: RangeDraft, iso: string): RangeDraft {
   if (draft.end !== null || iso < draft.start) return { start: iso, end: null }
