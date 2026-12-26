@@ -7,6 +7,14 @@ its block ID, notes and plan link. An earlier start can replace recorded time. A
 must fit in a gap. Interpretation requires a connection. Once interpreted,
 the activity journal keeps pending changes on this device until they sync.
 
+When a live reply arrives, web checks for changes to the affected time.
+If someone stopped or switched on another device while Quick Tracking was
+checking the command, review Day and submit a fresh command if needed.
+The journal checks the original request time and revision again when saving
+and replaying delayed commands. Web keeps the local save time separately
+from the submission time. A change already saved offline can still record
+the time before a later switch or stop.
+
 Web, Android and iOS send `ambient_v1`. Older requests use the same
 interpretation policy. This flag controls whether a handoff can include a destination.
 Web keeps the submitted text available for clarification. If the request
@@ -289,6 +297,15 @@ minutes and the same reporting date; already-journaled actions can sync later.
 
 Backend tests cover interpretation routing, time zone/DST boundaries, failed
 extraction, stable operation identities, corrections, and receipt atomicity.
+To check [delayed replies](../backend/tests/test_delayed_quick_tracking.py),
+open the same planner in two separate browser profiles. Start one
+activity and confirm both profiles show it.
+Hold the first profile's Quick switch reply. Stop tracking in the second
+profile, then release the reply and reload both. Check that the original
+recording keeps its ID and end time. Repeat with a Quick Stop in the first
+profile and with a later Quick switch in the second. The later switch should
+keep its ID and start time, with no Undo for the declined command.
+
 Android unit tests cover continuation versus start correction and durable
 offline execution/restart. The opt-in `QuickTrackingEntryTest` uses a final speech
 recognition callback against an isolated live backend; it verifies automatic

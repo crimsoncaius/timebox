@@ -163,6 +163,37 @@ class QuickTrackingTest {
         assertTrue(runCatching { restored.applyQuick(result(), "stale fingerprint") }.isFailure)
     }
 
+    @Test fun delayedQuickConflictKeepsTheOtherDevicesRecordingAcrossRestart() = runTest {
+        for (stop in listOf(false, true)) for (laterStop in listOf(false, true)) {
+            var durable: String? = null
+            val storage = object : ActivityStorage {
+                override fun load() = durable
+                override fun save(value: String) { durable = value }
+            }
+            val boundary = now.plusSeconds(2).toString()
+            val later = if (laterStop) null else row.copy(id = 2, startAt = boundary, name = "Later")
+            val records = listOfNotNull(row.copy(endAt = boundary), later)
+            val transport = object : ActivityTransport {
+                override suspend fun read() = snapshot
+                override suspend fun execute(command: ActivityCommandDto) = snapshot.copy(
+                    cursor = 2, records = records, current = later,
+                    acknowledgement = ActivityAcknowledgementDto(command.operationId, ActivityOutcome.Conflict))
+            }
+            fun open() = ActivityRepository(transport, storage, { now.toEpochMilli() }, { 0L })
+            val repo = open()
+            repo.refresh()
+            val quick = result(if (stop) "stop" else "track", now.toString(), "now")
+                .copy(blockName = if (stop) null else "Early")
+            assertTrue(runCatching { repo.applyQuick(quick, repo.quickFingerprint()) }.isFailure)
+            assertFalse(repo.canUndoQuick(quick.requestId))
+            val restored = open().state.value
+            assertEquals(records, restored.snapshot!!.records)
+            assertEquals(later, restored.snapshot!!.current)
+            assertEquals(listOf(QuickLocalReview(quick, true)), restored.quickReviews)
+            assertFalse(restored.pending)
+        }
+    }
+
     @Test fun earlierStartAndUndoPreserveOneRunningBlockOffline() = runTest {
         var durable: String? = null
         val transport = object : ActivityTransport {

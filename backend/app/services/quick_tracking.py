@@ -193,6 +193,9 @@ async def _interpret(body: QuickRequest):
                 raise HTTPException(409, "Request ID already used.")
             return {**existing.context_inputs["result"], "retry_window_seconds": retry_window_seconds()}
         activity = db.get(ActivityState, 1)
+        # Capture the revision before waiting for any interpreter. A later
+        # client refresh must not silently retarget this request.
+        activity_cursor = activity.cursor if activity else 0
         timezone = (activity.reporting_timezone if activity else None) or get_settings().app_timezone
         types = dict(db.execute(select(TaskType.id, TaskType.name).where(TaskType.is_merged.is_(False))).tuples().all())
     zone = ZoneInfo(timezone)
@@ -259,7 +262,8 @@ async def _interpret(body: QuickRequest):
         db.flush()
         db.add(AssistantAttempt(run_id=str(body.request_id), conversation_id=conversation, question=body.message,
             model=validation.get("interpreter") or chat_model_ids()[0], status="completed", tracking_mode="quick",
-            context_inputs={"request": request, "result": result, "validation": validation}))
+            context_inputs={"request": request, "result": result, "validation": validation,
+                            "activity_cursor": activity_cursor}))
         db.commit()
     return result
 
@@ -454,8 +458,9 @@ def validate(db, body, timezone):
     received = instant(result["received_at"])
     language.validate_instant(body.effective.at, received, timezone, end)
     zone = ZoneInfo(timezone)
-    if (not received <= body.action_at <= received + dt.timedelta(seconds=retry_window_seconds()) or
-            received.astimezone(zone).date() != body.action_at.astimezone(zone).date()):
+    saved = body.quick_journaled_at or body.action_at
+    if (not received <= body.action_at <= saved <= received + dt.timedelta(seconds=retry_window_seconds()) or
+            received.astimezone(zone).date() != saved.astimezone(zone).date()):
         raise ValueError("Quick tracking must be saved within the retry window on the original Reporting Day.")
     if body.effective.mode != ("range" if body.kind in {"edit", "add"} else "instant"):
         raise ValueError("Quick tracking requires its original explicit time.")
@@ -469,7 +474,12 @@ def validate(db, body, timezone):
         raise ValueError("Quick tracking selection does not match its interpretation.")
     if body.kind == "edit" and result["timing"] != "extract":
         raise ValueError("Start correction requires explicit timing.")
-    return attempt
+    guard = None
+    if body.kind in {"start", "switch", "stop"}:
+        # Older interpretations have only the installation's observed cursor.
+        cursor = attempt.context_inputs.get("activity_cursor", body.base_cursor)
+        guard = {"submitted_at": result["received_at"], "cursor": min(cursor, body.base_cursor)}
+    return attempt, guard
 
 
 def receipt(db, body, before, after, attempt):

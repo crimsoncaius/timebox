@@ -365,6 +365,28 @@ private func assistantJournal(_ rows: [JSON]) throws -> TrackingJournal {
     #expect(state.timeline.records.first?["end_at"] == TrackingTime.stamp(at(5)))
 }
 
+@Test(arguments: [false, true], [false, true])
+func delayedQuickConflictKeepsTheOtherDevicesRecording(stop: Bool, laterStop: Bool) throws {
+    let original = row(1, 1)
+    var state = try journal([original])
+    let op = UUID()
+    var fields: JSON = ["quick_tracking_id": .string(op.uuidString.lowercased()),
+                        "quick_received_at": TrackingTime.stamp(at(2))]
+    if !stop { fields["task_type_id"] = 7; fields["name"] = "Early" }
+    let id = try state.append(stop ? .stop : .switch, now: at(4), target: original,
+                              start: at(2), fields: fields, operation: op)
+    let command = try #require(state.first)
+    let rows = laterStop ? [row(1, 1, 3)] : [row(1, 1, 3), row(2, 3).merging(["name": "Later"])]
+    var saved = snapshot(rows, cursor: 2)
+    saved["acknowledgement"] = ["operation_id": .string(id), "outcome": "conflict"]
+    try state.accept(saved, acknowledging: id)
+    #expect(state.timeline.records == rows && state.undoID == nil)
+    var restored = try JSONDecoder().decode(TrackingJournal.self, from: JSONEncoder().encode(state))
+    try restored.accept(snapshot(rows, cursor: 2))
+    #expect(restored.rejected == [command] && !restored.hasPending && restored.undoID == nil)
+    #expect(restored.timeline.records == rows)
+}
+
 @Test func trackingDraftPathOnlyTravelsWithItsOwningActivity() throws {
     var state = try journal()
     let plan: JSON = ["id": 24, "task_id": 9, "task_type_id": 7]

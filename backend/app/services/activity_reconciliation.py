@@ -36,8 +36,10 @@ def stamp(value):
 
 
 def order(operation):
-    return (instant(operation.envelope["action_at"]), operation.device_id,
-            operation.sequence, operation.operation_id)
+    # Evaluate a live Quick guard at its local save, so it can see all
+    # decisions made while waiting, even when they arrive out of order.
+    saved = operation.envelope.get("quick_journaled_at") or operation.envelope["action_at"]
+    return (instant(saved), operation.device_id, operation.sequence, operation.operation_id)
 
 
 def paint(pieces, start, end, data, owner):
@@ -76,6 +78,29 @@ def _guard_matches(pieces, guard):
     return scope_digest(pieces, guard["start"], guard.get("end")) == guard["digest"]
 
 
+def _quick_changed(pieces, owners, start, guard, authored):
+    """An unseen decision made while Quick was interpreting owns the overlap.
+
+    Some clients journal at reply time. Compare both requests by submission
+    time, including the empty ranges left by a Stop. Later journal entries
+    still reconcile normally against work already saved offline.
+    """
+    submitted = (instant(guard["submitted_at"]), *authored[1:])
+    if submitted == authored:
+        return False
+    for part in pieces:
+        if part["end"] and instant(part["end"]) <= start:
+            continue
+        owner = owners.get(part["owner"])
+        if not owner or owner.cursor <= guard["cursor"]:
+            continue
+        other = owner.intent.get("quick_guard")
+        made = instant(other["submitted_at"] if other else owner.envelope["action_at"])
+        if (made, owner.device_id, owner.sequence, owner.operation_id) > submitted:
+            return True
+    return False
+
+
 def replay(baseline, operations, invalid_undos=None, *, visible=None, on_valid_guard=None, repair_guard=None):
     def valid(op, key):
         # Check a note's inherited scope at the correction's original turn.
@@ -101,14 +126,17 @@ def replay(baseline, operations, invalid_undos=None, *, visible=None, on_valid_g
         if visible is None or visible(op):
             ordered.append(op)
     ordered.sort(key=order)
+    owners = {op.operation_id: op for op in ordered}
     for operation in ordered:
         key = "undo_guard" if operation.intent.get("undo_guard") else "correction_guard"
         vacant = operation.intent.get("quick_add_guard")
+        quick = operation.intent.get("quick_guard")
         # A late Switch or start correction can sort before a recovered Stop.
         # Never paint a gap over a different open piece, even with the same ID.
         stop_owner = operation.intent.get("stop_owner")
         if (stop_owner and not any(p["data"] and p["end"] is None and p["owner"] == stop_owner
                                    and identity(p) == operation.envelope["target_id"] for p in pieces) or
+                quick and _quick_changed(pieces, owners, instant(operation.effective_at), quick, order(operation)) or
                 vacant and occupied(pieces, instant(vacant["start"]), instant(vacant["end"])) or
                 operation.intent.get(key) and not valid(operation, key)):
             if invalid_undos is not None:
@@ -480,7 +508,7 @@ def _explicit_type_choice(db, body, target, data):
             "previous_id": previous, "chosen_id": chosen}
 
 
-def prepare(db, state, body, operations, timezone="UTC"):
+def prepare(db, state, body, operations, timezone="UTC", *, quick_guard=None):
     if body.base_cursor > state.cursor:
         raise ValueError("Observed revision is ahead of the server")
     if body.stop_if_unchanged and body.base_cursor < state.reconciliation["cursor"]:
@@ -591,6 +619,16 @@ def prepare(db, state, body, operations, timezone="UTC"):
             raise ValueError("Transition must follow the observed activity start")
         if body.kind == "stop" and not body.quick_tracking_id and any(p["data"] and p["end"] and start < instant(p["end"]) for p in known):
             raise ValueError("Activity instant overlaps known history")
+        if quick_guard and quick_guard["cursor"] < state.cursor:
+            # Check before resolving selections or creating a recording receipt.
+            # Only actions ordered before this journal entry can be overwritten.
+            authored = (body.quick_journaled_at or body.action_at, body.device_id, body.sequence, str(body.operation_id))
+            prior = {op.operation_id: op for op in operations if op.intent and order(op) < authored}
+            if any(op.cursor > quick_guard["cursor"] for op in prior.values()) and _quick_changed(
+                replay(state.reconciliation["baseline"], operations, visible=lambda op: op.operation_id in prior),
+                prior, start, quick_guard, authored,
+            ):
+                return None, None
     data = None
     if body.kind not in {"stop", "delete"}:
         data = dict(target["data"]) if target and body.kind == "edit" else {}
@@ -652,6 +690,8 @@ def prepare(db, state, body, operations, timezone="UTC"):
                 data[field] = None
     ranges = [{"start": stamp(start), "end": None if end == INF else stamp(end), "data": data}]
     intent = {"ranges": ranges}
+    if quick_guard:
+        intent["quick_guard"] = quick_guard
     if body.stop_if_unchanged:
         intent["stop_owner"] = current["owner"]
     # Older phones and the general editor send a complete selection even for
