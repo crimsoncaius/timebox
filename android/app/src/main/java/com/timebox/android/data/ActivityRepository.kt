@@ -72,6 +72,43 @@ class AndroidActivityStorage(context: Context) : ActivityStorage {
     val calibration: ActivityCalibrationDto? = null,
 )
 @Serializable private data class SwitchRestore(val start: String, val records: List<ActualBlockDto>, val provenance: Map<String, String>, val end: String? = null)
+
+// A bounded Quick Tracking Undo still names the synced running block. Never
+// detach a Stop from a live transition, running edit or open-ended Undo.
+private fun ActivityJournal.independentStop(latest: ActivitySnapshotDto?): ActivityCommandDto? {
+    val index = outbox.indexOfFirst { it.kind == ActivityKind.Stop }
+    if (index <= 0) return null
+    val stop = outbox[index]
+    val at = stop.effective.at?.let(::parseActivityInstant) ?: return null
+    if (stop.deviceId != device || stop.effective.mode != "instant") return null
+    val before = outbox.subList(0, index)
+    val undo = before.lastOrNull { it.kind == ActivityKind.UndoSwitch }
+    if (stop.predecessorId != undo?.operationId || (undo != null && stop.targetId != null)) return null
+    val target = (undo ?: stop).targetId ?: return null
+    if (target <= 0 || (latest != null && latest.current?.id != target)) return null
+    // A linked Task title or Task Type usage count can change independently.
+    val observed = snapshot?.current
+    if (observed != null && latest?.current?.copy(task = observed.task, taskType = observed.taskType) != observed) return null
+    for (command in before) {
+        if (command.deviceId != stop.deviceId || command.sequence >= stop.sequence) return null
+        // Automatic check-ins can land between two offline user actions.
+        if (command.kind == ActivityKind.CheckIn && command !== before.first()) continue
+        val end = when (command.kind) {
+            ActivityKind.UndoSwitch -> {
+                if (command.targetId != target || command.baseCursor != stop.baseCursor) return null
+                undoRestorations[command.operationId]?.end
+            }
+            ActivityKind.Add, ActivityKind.Edit, ActivityKind.Delete -> {
+                if (command.targetId == target || command.effective.mode != "range") return null
+                command.effective.end
+            }
+            else -> return null
+        }
+        if (end == null || parseActivityInstant(end) > at) return null
+    }
+    return stop.copy(targetId = target, predecessorId = null, stopIfUnchanged = true)
+}
+
 data class ActivitySwitchUndo(val operationId: String, val name: String, val at: String, val kind: ActivityKind = ActivityKind.Switch, val planChange: Boolean = false)
 private data class SwitchOpportunity(val offer: ActivitySwitchUndo, val restore: SwitchRestore, val fingerprint: String)
 private fun switchScope(snapshot: ActivitySnapshotDto, start: String, end: String? = null): String = snapshot.records
@@ -330,6 +367,13 @@ class ActivityRepository(private val transport: ActivityTransport, private val s
             publish(state.value.error)
         }
     }
+    private fun rejectPending(snapshot: ActivitySnapshotDto? = journal.snapshot): Boolean {
+        val stop = journal.independentStop(snapshot)
+        save(journal.copy(snapshot = snapshot, undoRestorations = emptyMap(), outbox = listOfNotNull(stop),
+            rejectedOutbox = journal.rejectedOutbox + journal.outbox.filterNot { it.operationId == stop?.operationId },
+            rejectedRecoveryReviewed = false))
+        return stop != null
+    }
     private suspend fun drain() {
         drainPlan()
         while (journal.outbox.isNotEmpty()) {
@@ -338,21 +382,22 @@ class ActivityRepository(private val transport: ActivityTransport, private val s
             catch (cancelled: CancellationException) { throw cancelled }
             catch (error: Exception) {
                 if (error is retrofit2.HttpException && error.code() == 422) {
-                    save(journal.copy(rejectedOutbox = journal.rejectedOutbox + journal.outbox, outbox = emptyList(), rejectedRecoveryReviewed = false))
+                    offline = false
+                    if (rejectPending() || command.stopIfUnchanged) continue
                 }
                 offline = error is java.io.IOException
                 throw error
             }
             val ack = checkNotNull(response.acknowledgement) { "Activity acknowledgement missing" }
             check(ack.operationId == command.operationId) { "Activity acknowledgement does not match" }
-            val applied = ack.outcome == ActivityOutcome.Applied || ack.outcome == ActivityOutcome.Superseded
-            save(journal.copy(snapshot = if (newer(response)) response else journal.snapshot,
-                undoRestorations = if (applied) journal.undoRestorations - command.operationId else emptyMap(),
-                outbox = if (applied) journal.outbox.drop(1) else emptyList(),
-                rejectedOutbox = if (applied) journal.rejectedOutbox else journal.rejectedOutbox + journal.outbox,
-                rejectedRecoveryReviewed = applied && journal.rejectedRecoveryReviewed))
+            val snapshot = if (newer(response)) response else journal.snapshot
             offline = false
-            check(applied) { "Activity changed on another device. Pending changes were retained for review." }
+            if (ack.outcome == ActivityOutcome.Conflict) {
+                if (rejectPending(snapshot)) continue
+                error("Activity changed on another device. Pending changes were retained for review.")
+            }
+            save(journal.copy(snapshot = snapshot, undoRestorations = journal.undoRestorations - command.operationId,
+                outbox = journal.outbox.drop(1)))
         }
     }
     private suspend fun drainPlan() {

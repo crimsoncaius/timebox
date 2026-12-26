@@ -51,6 +51,7 @@ import kotlinx.serialization.Serializable
     @SerialName("assistant_proposal_id") val assistantProposalId: String? = null,
     @SerialName("task_type_path") val taskTypePath: String? = null,
     @SerialName("current_note_only") val currentNoteOnly: Boolean = false,
+    @SerialName("stop_if_unchanged") val stopIfUnchanged: Boolean = false,
 )
 @Serializable data class CurrentDescriptionPatchDto(
     @SerialName("activity_id") val activityId: Int,

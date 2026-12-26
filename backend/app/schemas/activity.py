@@ -60,6 +60,8 @@ class ActivityCommand(BaseModel):
     selection_snapshot: bool = False
     # A Notes save must fail closed on servers that only understand range edits.
     current_note_only: bool = False
+    # Only for an unsent Stop separated from a permanently rejected history change.
+    stop_if_unchanged: bool = False
     task_type_id: int | None = None
     task_type_path: str | None = None
     name: str | None = Field(default=None, max_length=500)

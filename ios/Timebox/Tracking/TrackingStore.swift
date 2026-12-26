@@ -204,8 +204,9 @@ final class TrackingStore {
                 var next = journal
                 next.rejectPending()
                 try save(next)
-                try? accept(await call(TimeboxRequest(.get, "activity")))
                 feedback = "Activity changed. Review the rejected changes."
+                if next.first != nil { continue }
+                try? accept(await call(TimeboxRequest(.get, "activity")))
                 throw failure
             }
         }

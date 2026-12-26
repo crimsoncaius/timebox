@@ -104,7 +104,12 @@ def replay(baseline, operations, invalid_undos=None, *, visible=None, on_valid_g
     for operation in ordered:
         key = "undo_guard" if operation.intent.get("undo_guard") else "correction_guard"
         vacant = operation.intent.get("quick_add_guard")
-        if (vacant and occupied(pieces, instant(vacant["start"]), instant(vacant["end"])) or
+        # A late Switch or start correction can sort before a recovered Stop.
+        # Never paint a gap over a different open piece, even with the same ID.
+        stop_owner = operation.intent.get("stop_owner")
+        if (stop_owner and not any(p["data"] and p["end"] is None and p["owner"] == stop_owner
+                                   and identity(p) == operation.envelope["target_id"] for p in pieces) or
+                vacant and occupied(pieces, instant(vacant["start"]), instant(vacant["end"])) or
                 operation.intent.get(key) and not valid(operation, key)):
             if invalid_undos is not None:
                 invalid_undos.add(operation.operation_id)
@@ -478,6 +483,8 @@ def _explicit_type_choice(db, body, target, data):
 def prepare(db, state, body, operations, timezone="UTC"):
     if body.base_cursor > state.cursor:
         raise ValueError("Observed revision is ahead of the server")
+    if body.stop_if_unchanged and body.base_cursor < state.reconciliation["cursor"]:
+        raise ValueError("Cannot verify the Current Activity before the first saved revision.")
     # Delivery may reorder a device's outbox. Validate against both neighbors,
     # without rejecting a lower sequence merely because it arrived later.
     for op in operations:
@@ -502,7 +509,8 @@ def prepare(db, state, body, operations, timezone="UTC"):
 
     def observed(op):
         return op.cursor <= body.base_cursor or (
-            not body.current_note_only and op.device_id == body.device_id and op.sequence < body.sequence
+            not body.current_note_only and not body.stop_if_unchanged
+            and op.device_id == body.device_id and op.sequence < body.sequence
         )
 
     known = replay(state.reconciliation["baseline"], operations, visible=observed)
@@ -570,6 +578,11 @@ def prepare(db, state, body, operations, timezone="UTC"):
         if not body.predecessor_id:
             if ((body.kind == "start") == (current is not None) and not (body.quick_tracking_id and body.kind == "stop")) or body.target_id != (identity(current) if current else None):
                 raise ValueError("Transition does not match the observed activity")
+        # The observed cursor proves this recording was already synced. Compare
+        # the whole open piece under the admission lock, including owner and start.
+        if body.stop_if_unchanged and (not current or start < instant(current["start"]) or
+                current not in replay(state.reconciliation["baseline"], operations)):
+            raise ValueError("The Current Activity changed. Review the saved Stop.")
         if body.kind != "switch" and not body.quick_tracking_id and current and start < instant(current["start"]):
             raise ValueError("Transition must follow the observed activity start")
         if body.kind == "stop" and not body.quick_tracking_id and any(p["data"] and p["end"] and start < instant(p["end"]) for p in known):
@@ -635,6 +648,8 @@ def prepare(db, state, body, operations, timezone="UTC"):
                 data[field] = None
     ranges = [{"start": stamp(start), "end": None if end == INF else stamp(end), "data": data}]
     intent = {"ranges": ranges}
+    if body.stop_if_unchanged:
+        intent["stop_owner"] = current["owner"]
     # Older phones and the general editor send a complete selection even for
     # a note-only edit. Compare the resolved change, keeping explicit timeline
     # edits on the ordinary range path.
