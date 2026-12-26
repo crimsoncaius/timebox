@@ -20,6 +20,7 @@ from app.models.assistant_domain import AssistantDomainProposal
 from app.services import (
     assistant_changes,
     assistant_domain_proposals,
+    assistant_runs,
     assistant_storage,
     assistant_task_operations,
 )
@@ -195,6 +196,7 @@ def resume_conversation(key):
         with assistant_storage.write_session("current", key) as db:
             row = get_conversation(db, key, lock=True)
             if row.closed_at is not None:
+                assistant_runs.reap(db, key)
                 stopping = db.scalar(select(AssistantAttempt.id).where(
                     AssistantAttempt.conversation_id == key,
                     AssistantAttempt.status == "running",

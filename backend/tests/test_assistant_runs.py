@@ -14,11 +14,18 @@ from app.api.routes import assistant
 from app.core.time import as_utc, utc_now
 from app.db.session import get_engine
 from app.models.assistant import AssistantAttempt, AssistantTaskProposal
-from app.services import assistant_runs, assistant_storage
+from app.services import (
+    assistant_agent,
+    assistant_history,
+    assistant_reviews,
+    assistant_runs,
+    assistant_storage,
+)
 from app.services import assistant_task_operations as ops
 from app.services.assistant_sessions import Conversations, conversations
 from app.services.assistant_task_intents import ProposeTaskChangesArgs
 from tests.test_assistant import decode, isolated_assistant, send  # noqa: F401 -- autouse fixture
+from tests.test_assistant_reliability import answer, model
 
 
 @pytest.fixture(autouse=True)
@@ -129,6 +136,167 @@ def test_conversation_closed_on_another_worker_stops_the_stream(client, monkeypa
     frames = decode(send(client, key))
     assert frames[-1][0] == "stopped"
     assert attempt(frames[0][1]["run_id"]).status == "stopped"
+
+
+@pytest.mark.parametrize("close", ["delete", "replace"])
+@pytest.mark.parametrize("reply", ["graph", "command"])
+@pytest.mark.parametrize("local", [False, True])
+def test_close_before_heartbeat_keeps_only_the_last_checkpoint(client, monkeypatch, close, reply, local):
+    # Close after a real checkpoint, before the next graph delta or the fast
+    # command's completion. Neither outcome may depend on the heartbeat.
+    monkeypatch.setattr(assistant_runs, "HEARTBEAT_SECONDS", 60)
+    closer = conversations if local else Conversations(worker_id="worker-b")
+    key = client.post("/assistant/conversations").json()["conversation_id"]
+    uri = f"/assistant/conversations/{key}"
+    run = str(uuid4())
+    scripted = model(answer("New answer"))
+    if reply == "graph":
+        scripted.script.insert(0, ["First line.", " Late line.", answer("")])
+    monkeypatch.setattr(assistant_agent, "create_models", lambda: [scripted])
+
+    async def command(*, message, **kwargs):
+        return {"text": "First line."} if message == "Cancelled question" else None
+
+    monkeypatch.setattr(assistant.providers, "turn_structured_ready", lambda: True)
+    monkeypatch.setattr(assistant.assistant_commands, "decide", command)
+    events = assistant.response_events
+
+    async def close_after_first(*args, **kwargs):
+        async for kind, data in events(*args, **kwargs):
+            yield kind, data
+            if kind == "text_delta" and data["text"] == "First line.":
+                if close == "delete":
+                    await closer.delete(key)
+                else:
+                    await closer.create(previous_conversation_id=key)
+
+    monkeypatch.setattr(assistant, "response_events", close_after_first)
+    capabilities = ["answer_reset_v1"] if reply == "graph" else ["domain_proposals_v1"]
+    frames = decode(client.post(f"{uri}/messages", json={
+        "message": "Cancelled question", "run_id": run, "capabilities": capabilities,
+    }))
+    assert [kind for kind, _ in frames] == ["started", "text_delta", "stopped"]
+    assert frames[1][1]["text"] == "First line."
+    assert client.get(uri).json()["closed_at"]
+    saved, = client.post(f"{uri}/resume").raise_for_status().json()["attempts"]
+    assert (saved["status"], saved["answer"], saved["error"]) == ("stopped", "First line.", None)
+    assert client.post(f"{uri}/runs/{run}/ack").status_code == 204
+    assert not attempt(run).acknowledged
+    follow_up = decode(send(client, key))
+    assert follow_up[-1][0] == "completed"
+    assert not scripted.script
+    context = attempt(follow_up[0][1]["run_id"]).context_inputs["messages"]
+    assert [m["content"] for m in context if m["type"] in ("human", "ai")] == ["Today's plan?"]
+
+
+@pytest.mark.parametrize("late_event", ["failure", "reset"])
+def test_close_wins_over_a_late_failure_or_retraction(client, monkeypatch, late_event):
+    monkeypatch.setattr(assistant_runs, "HEARTBEAT_SECONDS", 60)
+    key = client.post("/assistant/conversations").json()["conversation_id"]
+
+    async def reply(messages, snapshots):
+        yield "text_delta", {"text": "Partial"}
+        await Conversations().delete(key)
+        if late_event == "failure":
+            raise RuntimeError("Provider failed after close")
+        yield "answer_reset", {}
+
+    monkeypatch.setattr(assistant, "agent_events", reply)
+    frames = decode(send(client, key))
+    assert [kind for kind, _ in frames] == ["started", "text_delta", "stopped"]
+    saved = attempt(frames[0][1]["run_id"])
+    assert (saved.status, saved.answer, saved.error) == ("stopped", "Partial", None)
+
+
+@pytest.mark.parametrize("close", ["delete", "replace"])
+@pytest.mark.parametrize("expiry", ["lease", "stop_grace", "before_stop_requests"])
+def test_resume_settles_only_expired_owners_without_restart(client, monkeypatch, close, expiry):
+    path = "/assistant/conversations"
+    key = client.post(path).json()["conversation_id"]
+    uri = f"{path}/{key}"
+    run = str(uuid4())
+    assistant_storage.begin(key, run, "Unfinished question", "test", owner="dead-worker")
+    assistant_storage.capture(run, "Saved partial", {}, None)
+    assistant_reviews.configure(run, "review_later")
+    if close == "delete":
+        assert client.delete(uri).status_code == 204
+        other = client.post(path).json()["conversation_id"]
+    else:
+        other = client.post(path, json={"previous_conversation_id": key}).json()["conversation_id"]
+    assert client.post(f"{uri}/resume").status_code == 409
+    assert client.get(uri).json()["closed_at"]
+    active = attempt(run)
+    assert active.status == "running" and active.stop_requested_at is not None
+    assert not assistant_runs.heartbeat(run, "dead-worker")
+    assert attempt(run).lease_expires_at == active.lease_expires_at
+    with pytest.raises(assistant_storage.OwnershipLost):
+        assistant_storage.capture_inputs(run, {"ask_user": "Late question"})
+    if expiry == "stop_grace":
+        past = utc_now() - dt.timedelta(seconds=assistant_runs.STOP_GRACE_SECONDS + 1)
+        age(run, stop_requested_at=past)
+        assert client.delete(uri).status_code == 204  # A repeat must not restart the grace period.
+    else:
+        if expiry == "before_stop_requests":  # Conversations closed by older workers.
+            age(run, stop_requested_at=None)
+            with pytest.raises(assistant_storage.OwnershipLost):
+                assistant_storage.capture(run, "Late answer", {}, None, "completed")
+        age(run, lease_expires_at=utc_now() - dt.timedelta(seconds=1))
+
+    other_run = str(uuid4())
+    assistant_storage.begin(other, other_run, "Unrelated", "test", owner="another-worker")
+    age(other_run, lease_expires_at=utc_now() - dt.timedelta(seconds=1))
+    expected = "interrupted" if expiry == "before_stop_requests" else "stopped"
+    reopened = client.post(f"{uri}/resume").raise_for_status().json()
+    assert reopened["conversation_id"] == key and reopened["closed_at"] is None
+    saved, = reopened["attempts"]
+    assert (saved["status"], saved["answer"], saved["acknowledged"]) == (expected, "Saved partial", False)
+    assert saved["tracking_result"]["status"] == "not_recorded"
+    assert client.post(f"{uri}/resume").json()["attempts"] == [saved]
+    assert assistant_runs.heartbeat(run, "dead-worker") is False
+    assert attempt(other_run).status == "running"
+
+    async def follow_up(messages, snapshots):
+        assert [m.content for m in messages if m.type == "human"] == ["Today's plan?"]
+        yield "text_delta", {"text": "A new answer"}
+
+    monkeypatch.setattr(assistant, "agent_events", follow_up)
+    assert decode(send(client, key))[-1][0] == "completed"
+    # A delayed cancellation cleanup from the original worker must not rewrite recovery.
+    assistant_storage.capture(run, "Late output", {}, None, "stopped")
+    assert client.get(uri).json()["attempts"][0] == saved
+
+
+@pytest.mark.parametrize("close", ["delete", "replace"])
+def test_delayed_close_cleanup_does_not_cancel_a_new_owner(monkeypatch, close):
+    async def scenario():
+        key = await conversations.create()
+        started, release = Event(), Event()
+        method = "close" if close == "delete" else "create"
+        original = getattr(assistant_storage, method)
+
+        def delayed(*args):
+            result = original(*args)
+            started.set()
+            assert release.wait(5)
+            return result
+
+        monkeypatch.setattr(assistant_storage, method, delayed)
+        closing = asyncio.create_task(conversations.delete(key) if close == "delete"
+                                      else conversations.create(previous_conversation_id=key))
+        try:
+            assert await asyncio.to_thread(started.wait, 5)
+            # The close committed. Another client can already resume and send.
+            assistant_history.resume_conversation(key)
+            run = str(uuid4())
+            item = conversations.reserve(key, run)
+            assistant_storage.begin(key, run, "New question", "test", owner=conversations.worker_id)
+        finally:
+            release.set()
+        await closing
+        assert conversations.get(key) is item and not item.stop_requested
+        assert assistant_runs.heartbeat(run, conversations.worker_id)
+
+    asyncio.run(scenario())
 
 
 def test_one_live_run_per_conversation_across_workers_and_lease_expiry():

@@ -295,8 +295,11 @@ specify the capabilities supported by its sending client.
 a title from the first message, a preview from the latest message, and timestamps.
 `GET /assistant/conversations/{id}` returns the transcript, including for closed
 conversations. `POST /assistant/conversations/{id}/resume` reopens the same
-conversation and returns its transcript. New conversation closes the old one and
-cancels its pending Task proposals. Reopening preserves that cancellation.
+conversation and returns its transcript. New conversation closes the old one,
+stops its active reply and cancels its pending Task proposals. While a live
+worker is stopping, resume returns 409. Once the worker stops or its lease or
+stop grace period expires, resume keeps the saved partial answer and allows
+a new message. It never restarts the reply or restores cancelled proposals.
 
 Historical Tracking Proposals are read-only. History shows the saved Review later
 execution outcome when available. Android and Web restore Task, Planning, and
@@ -752,13 +755,16 @@ single-process: its writer admission is a process-local lock.
 - A running response attempt is leased to the worker streaming it, which renews
   the lease every 2 seconds. The one-active-response rule is checked in the
   database when the message is saved, so it holds across workers.
-- Stop and New conversation may reach any worker. A run live on another worker
-  gets a stop request in the database, which its owner honours at its next
-  heartbeat (about 2 seconds), capturing the attempt as `stopped`.
+- Stop and New conversation may reach any worker. Closing by DELETE or
+  replacing a conversation records a stop request in the same transaction.
+  The owner sees it on its next write or heartbeat (about 2 seconds).
+  Only the last saved output survives closure. A stopped reply cannot enter
+  later response context.
 - A worker that dies mid-response leaves its lease to lapse after 45 seconds, or
   15 seconds after an unhonoured Stop. The attempt is then ended with its partial
   output kept (`interrupted`, or `stopped` if Stop was requested). This happens
-  when the next message is sent, a proposal is kept, or any worker starts.
+  when a closed conversation is resumed, the next message is sent, a proposal
+  is kept, or any worker starts.
   Generation never resumes; retry is a new message.
 - Worker startup ends only runs no live worker owns. Other workers' streams continue.
 - Each response reloads its context from stored acknowledged exchanges, so an
