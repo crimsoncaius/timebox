@@ -123,6 +123,7 @@ def change_type(db: Session, body: Action):
     require(isinstance(paths, list) and all(isinstance(path, str) for path in paths))
     require(paths == [p for p in prefixes if p in paths])
     require((name in paths) == creating)
+    task_type_service.lock_type_paths(db)
     rows = db.scalars(sa.select(TaskType).order_by(TaskType.id).with_for_update()).all()
     existing = {row.name for row in rows if not row.is_merged}
     require(all(p in existing or p in paths for p in prefixes[:-1]))

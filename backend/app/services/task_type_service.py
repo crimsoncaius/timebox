@@ -5,7 +5,7 @@ import json
 import uuid
 from dataclasses import dataclass
 
-from sqlalchemy import delete, func, or_, select, update
+from sqlalchemy import delete, func, or_, select, text, update
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.orm import Session, joinedload
 
@@ -96,8 +96,21 @@ def resolve_task_type_id(db: Session, task_type_id: int | None) -> int | None:
     return row.id
 
 
+def lock_type_paths(db: Session) -> None:
+    # A row lock on existing descendants cannot see a child still being inserted.
+    # Serialize path reads and writes per planner, including offline replay.
+    # Delete and merge already hold exclusive request admission.
+    if db.get_bind().dialect.name == "postgresql":
+        db.execute(text("""
+            SELECT pg_advisory_xact_lock(157147, hashtext(
+                coalesce(current_setting('timebox.account_id', true), '')
+            ))
+        """))
+
+
 def create_task_type(db: Session, body: TaskTypeCreate, *, commit: bool = True) -> TaskType:
     path = canonicalize_task_type_path(body.name)
+    lock_type_paths(db)
     prefixes = path_prefixes(path)
     existing_rows = list(
         db.execute(select(TaskType).where(TaskType.name.in_(prefixes))).scalars().all()
@@ -120,7 +133,8 @@ def create_task_type(db: Session, body: TaskTypeCreate, *, commit: bool = True) 
 
 
 def patch_task_type(db: Session, task_type_id: int, body: TaskTypePatch, *, commit: bool = True) -> TaskType:
-    row = db.get(TaskType, task_type_id)
+    lock_type_paths(db)
+    row = db.get(TaskType, task_type_id, populate_existing=True)
     if row is None or row.is_merged:
         raise ValueError("Task type not found")
     if body.name is None:
