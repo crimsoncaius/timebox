@@ -1,5 +1,5 @@
 import { plannerKey, plannerSession } from '../../lib/plannerSession'
-import { ApiHttpError, fetchJson } from '../../lib/api/client'
+import { ApiHttpError, fetchJson, isWriteRejection } from '../../lib/api/client'
 import type { ActualBlock, TaskType } from '../../lib/api'
 import { errorMessage } from '../../lib/errors'
 import { instantMicroseconds as instant } from '../../lib/time'
@@ -184,6 +184,11 @@ export class ActivityRepository {
   private undoneListeners = new Set<(operationId: string) => void>()
   /** Undo means the change never happened; Assistant Tracking Proposals return to pending. */
   subscribeUndone = (listener: (operationId: string) => void) => { this.undoneListeners.add(listener); return () => { this.undoneListeners.delete(listener) } }
+  private undoRejectedListeners = new Set<(message: string) => void>()
+  /** Undo is queued before it syncs, so a refusal can arrive after its notice closed. */
+  subscribeUndoRejected = (listener: (message: string) => void) => { this.undoRejectedListeners.add(listener); return () => { this.undoRejectedListeners.delete(listener) } }
+  private undoRejected: 'read' | 'known' | null = null
+  private typeAttempt: { requestId: string; operationId: string; typeId: number; unconfirmed: boolean } | null = null
   private switchUndo: (ActivitySwitchUndo & { restore: SwitchRestore; fingerprint: string }) | null = null
   bootstrappedThisRun = false
   private startListeners = new Set<() => void>()
@@ -206,8 +211,10 @@ export class ActivityRepository {
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener) } }
   getSnapshot = () => this.state
   recoveryData = () => this.journal.rejected ? JSON.stringify(this.journal.rejected, null, 2) : ''
-  private rejectPending(snapshot = this.journal.snapshot) {
+  private rejectPending(latest?: ActivitySnapshot | null) {
+    const snapshot = latest ?? this.journal.snapshot
     const stop = independentStop(this.journal, snapshot)
+    if (this.journal.outbox.some(command => command.kind === 'undo_switch')) this.undoRejected = latest ? 'known' : 'read'
     const previous = this.journal.rejected
     const rejected = [...(Array.isArray(previous) ? previous : previous ? [previous] : []),
       ...this.journal.outbox.filter(command => command.operation_id !== stop?.operation_id)]
@@ -470,7 +477,48 @@ export class ActivityRepository {
         this.bootstrappedThisRun = true
         this.publish()
       })
-    } catch (error) { this.publish(errorMessage(error, 'Could not refresh activity')) }
+    } catch (error) {
+      if (this.undoRejected === 'read') await this.readAfterRejectedUndo()
+      this.publish(errorMessage(error, 'Could not refresh activity'))
+    }
+    if (this.undoRejected) {
+      this.undoRejected = null
+      const message = `Undo was not saved because the activity changed.${this.runningActivity()}`
+      this.undoRejectedListeners.forEach(listener => listener(message))
+    }
+  }
+  private async readAfterRejectedUndo() {
+    try {
+      const snapshot = await fetchJson<ActivitySnapshot>('/activity')
+      await this.exclusive(async () => {
+        this.journal = this.readJournal()
+        if (this.newer(snapshot)) this.save({ ...this.journal, snapshot })
+      })
+    } catch { /* Keep the last confirmed snapshot. */ }
+  }
+  private runningActivity() {
+    const current = this.project()?.current
+    return current ? ` ${current.name || current.task_type.name} is running.` : ''
+  }
+  /** Pending changes to recorded time. Automatic check-ins never alter a recording. */
+  hasPendingRecording = () => !!this.journal.planNow || !!this.journal.planUndoPending ||
+    this.journal.outbox.some(command => command.kind !== 'check_in')
+  /** Review writes keep the journal lock, so an Undo queued in any tab syncs first. */
+  async reviewWrite<T>(write: () => Promise<T>): Promise<T> {
+    try {
+      return await this.exclusive(async () => {
+        if (this.storageError) throw new Error(this.storageError)
+        this.journal = this.readJournal()
+        if (this.hasPendingRecording()) {
+          try { await this.drain() }
+          catch (error) {
+            if (this.hasPendingRecording()) throw new Error('Reconnect and finish syncing activity before saving this review.')
+            throw error
+          } finally { this.publish() }
+        }
+        return write()
+      })
+    } finally { if (this.undoRejected) void this.refresh() }
   }
   checkInPreferences = (): CheckInPreferences => this.journal.checkInPreferences ?? { enabled: true, thresholdMinutes: 60 }
   async setCheckInPreferences(preferences: CheckInPreferences) {
@@ -669,16 +717,45 @@ export class ActivityRepository {
     }
     return null
   }
-  async changeQuickType(requestId: string, operationId: string, type: TaskType) {
+  private quickTypeSaved(requestId: string, typeId: number) {
+    const snapshot = this.journal.snapshot
+    return !!snapshot?.current && snapshot.provenance?.[snapshot.current.id] === requestId && snapshot.current.task_type_id === typeId
+  }
+  private finishQuickType(requestId: string) {
+    this.typeAttempt = null
+    if (this.switchUndo?.operationId === requestId) this.switchUndo = null
+  }
+  async changeQuickType(requestId: string, type: TaskType) {
+    const earlier = this.typeAttempt?.requestId === requestId ? this.typeAttempt : null
+    if (earlier?.unconfirmed) {
+      await this.refresh()
+      earlier.unconfirmed = !!this.state.error
+      if (this.quickTypeSaved(requestId, earlier.typeId) && earlier.typeId === type.id) return this.finishQuickType(requestId)
+      if (earlier.unconfirmed && earlier.typeId !== type.id) throw new Error('Reconnect to check the earlier type change first.')
+    }
     const offer = this.switchUndo
     if (!offer?.quickType || offer.operationId !== requestId || !this.state.snapshot ||
         this.state.pending || switchScope(this.state.snapshot, offer.restore) !== offer.fingerprint) {
       throw new Error('This recording changed. Check the activity in Day.')
     }
-    const result = await fetchJson<{ record: ActualBlock | null }>(`/assistant/quick-tracking/${requestId}/type`, {
-      method: 'POST', body: JSON.stringify({ operation_id: operationId, task_type_id: type.id, task_type_name: type.name }),
-    })
-    if (this.switchUndo === offer) this.switchUndo = null
+    // A repeated choice reuses its operation. A different one is a new change.
+    const attempt = earlier?.typeId === type.id ? earlier
+      : { requestId, operationId: crypto.randomUUID(), typeId: type.id, unconfirmed: false }
+    this.typeAttempt = attempt
+    let result: { record: ActualBlock | null }
+    try {
+      result = await fetchJson<{ record: ActualBlock | null }>(`/assistant/quick-tracking/${requestId}/type`, {
+        method: 'POST', body: JSON.stringify({ operation_id: attempt.operationId, task_type_id: type.id, task_type_name: type.name }),
+      })
+    } catch (error) {
+      const rejected = isWriteRejection(error)
+      await this.refresh()
+      attempt.unconfirmed = !rejected && !!this.state.error
+      if (!rejected && this.quickTypeSaved(requestId, type.id)) return this.finishQuickType(requestId)
+      if (attempt.unconfirmed) throw new Error('Could not confirm the type change. Reconnect and choose the same type to check it.')
+      throw error
+    }
+    this.finishQuickType(requestId)
     await this.refresh()
     if (result.record?.task_type_id !== type.id || result.record.end_at !== null) {
       throw new Error('This recording changed. Check the activity in Day.')
@@ -695,12 +772,18 @@ export class ActivityRepository {
       })
       return
     }
+    const attempt = this.typeAttempt
+    if (attempt?.requestId === operationId && attempt.unconfirmed) {
+      await this.refresh()
+      attempt.unconfirmed = !!this.state.error
+      if (attempt.unconfirmed) throw new Error('Reconnect to check whether the type change saved, then try Undo again.')
+    }
     await this.exclusive(async () => {
       this.journal = this.readJournal()
       const opportunity = this.switchUndo
       if (opportunity) settleTypes(opportunity, this.journal.snapshot)
       const snapshot = this.project()
-      if (!opportunity || opportunity.operationId !== operationId || !snapshot || switchScope(snapshot, opportunity.restore) !== opportunity.fingerprint || snapshot.operation_outcomes?.[operationId]?.outcome === 'superseded') throw new ApiHttpError(409, 'The affected activity changed. Undo is no longer available.')
+      if (!opportunity || opportunity.operationId !== operationId || !snapshot || switchScope(snapshot, opportunity.restore) !== opportunity.fingerprint || snapshot.operation_outcomes?.[operationId]?.outcome === 'superseded') throw new ApiHttpError(409, `The affected activity changed. Undo is no longer available.${this.runningActivity()}`)
       const action = Math.max(this.now(), this.journal.lastAction + 1)
       const command: Command = { operation_id: crypto.randomUUID(), device_id: this.journal.device, sequence: this.journal.sequence + 1,
         action_at: new Date(action).toISOString(), calibration: this.journal.calibration!, base_cursor: this.journal.snapshot!.cursor,

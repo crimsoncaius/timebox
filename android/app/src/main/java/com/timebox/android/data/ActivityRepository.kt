@@ -595,6 +595,12 @@ class ActivityRepository(private val transport: ActivityTransport, private val s
         return message
     }
 
+    /** Whether the running recording from this Quick request has the submitted type on the server. */
+    fun quickTypeSaved(id: String, taskTypeId: Int): Boolean {
+        val snapshot = journal.snapshot ?: return false
+        val current = snapshot.current ?: return false
+        return snapshot.provenance[current.id.toString()] == id && current.taskTypeId == taskTypeId
+    }
     fun canUndoQuick(id: String): Boolean {
         val opportunity = switchOpportunity?.withResolvedTypes(journal.snapshot) ?: return false
         val snapshot = project() ?: return false

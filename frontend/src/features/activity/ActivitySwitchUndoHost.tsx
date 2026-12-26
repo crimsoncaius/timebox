@@ -26,6 +26,7 @@ export function ActivitySwitchUndoHost() {
       undo: () => repository.undoSwitch(change.operationId),
     })
   }), [repository, offer])
+  useEffect(() => repository.subscribeUndoRejected(setError), [repository])
   useEffect(() => { dismiss() }, [location.key, dismiss])
   useEffect(() => {
     const close = () => dismiss()
@@ -41,20 +42,19 @@ export function ActivitySwitchUndoHost() {
     onDismiss={dismiss} onFailure={setError} />}
     {notice && quick?.quickType && editing && <QuickTypePicker selected={quick.quickType}
       types={repository.state.snapshot?.task_types ?? []} close={() => setEditing(false)}
-      save={async (operationId, type) => {
-        await repository.changeQuickType(quick.operationId, operationId, type)
+      save={async type => {
+        await repository.changeQuickType(quick.operationId, type)
         dismiss(notice.id)
       }} />}
     {error && <TransientFeedback floating error title={error} onDismiss={() => setError('')} />}</>
 }
 
 function QuickTypePicker({ selected, types, close, save }: {
-  selected: TaskType; types: TaskType[]; close: () => void; save: (id: string, type: TaskType) => Promise<void>
+  selected: TaskType; types: TaskType[]; close: () => void; save: (type: TaskType) => Promise<void>
 }) {
   const [search, setSearch] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const [operationId] = useState(() => crypto.randomUUID())
   const label = (type: TaskType) => type.name === 'unspecified' ? 'No Task Type' : type.name
   return <ActivitySwitchDialog open title={selected.name === 'unspecified' ? 'Add type' : 'Change type'}
     onClose={() => { if (!busy) close() }}>
@@ -67,7 +67,7 @@ function QuickTypePicker({ selected, types, close, save }: {
         className="block min-h-11 w-full rounded-lg px-3 text-left hover:bg-surface-container disabled:opacity-60"
         onClick={async () => {
           setBusy(true)
-          try { await save(operationId, type) }
+          try { await save(type) }
           catch (cause) { setError(errorMessage(cause, 'Check the activity in Day.')); setBusy(false) }
         }}>{label(type)}{type.id === selected.id && ' ✓'}</button>)}
   </ActivitySwitchDialog>

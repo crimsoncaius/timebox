@@ -34,6 +34,13 @@ final class VoiceCapture {
         let selected: JSON
         var label: String { selected["name"] == "unspecified" ? "Add type" : "Change type" }
     }
+    private struct TypeAttempt {
+        let requestID: String
+        let type: Int?
+        let operationID: String
+        var unconfirmed = false
+    }
+    private var typeAttempt: TypeAttempt?
     private(set) var typeOffer: TypeOffer?
     private(set) var undoID: String?
     private(set) var habitUndoID: String?
@@ -549,24 +556,70 @@ final class VoiceCapture {
         return "Tracking · " + (path == "unspecified" ? "No Task Type" : path)
     }
 
-    func changeType(_ choice: JSON, offer: TypeOffer, operationID: UUID) async throws {
-        guard !busy, typeOffer?.requestID == offer.requestID,
-              !tracking.hasPendingChanges, !tracking.needsReview else {
+    private func quickTypeSaved(_ request: String, type: Int?) -> Bool {
+        guard let type, let current = tracking.current else { return false }
+        return tracking.snapshot["provenance"]["\(current.id)"].string == request && current["task_type_id"].int == type
+    }
+
+    /// Reads the server's recording after a type change with no reply.
+    private func checkType() async {
+        await tracking.refresh()
+        typeAttempt?.unconfirmed = tracking.issue != nil
+    }
+
+    private func finishType(_ choice: JSON) {
+        typeAttempt = nil
+        typeOffer = nil
+        undoID = nil
+        status = Self.typeStatus(choice)
+    }
+
+    func changeType(_ choice: JSON, offer: TypeOffer) async throws {
+        guard !busy, typeOffer?.requestID == offer.requestID else {
             throw TrackingError("Sync and check this activity in Day.")
         }
         let run = generation
-        let response = try await api(.post, "quick-tracking/\(offer.requestID)/type", body: [
-            "operation_id": .string(operationID.uuidString.lowercased()),
-            "task_type_id": choice["id"], "task_type_name": choice["name"]
-        ])
+        if typeAttempt?.requestID != offer.requestID { typeAttempt = nil }
+        if let earlier = typeAttempt, earlier.unconfirmed {
+            await checkType()
+            guard run == generation, typeOffer?.requestID == offer.requestID else { throw CancellationError() }
+            if earlier.type == choice.id, quickTypeSaved(offer.requestID, type: choice.id) { return finishType(choice) }
+            if typeAttempt?.unconfirmed == true, earlier.type != choice.id {
+                throw TrackingError("Reconnect to check the earlier type change first.")
+            }
+        }
+        guard !tracking.hasPendingChanges, !tracking.needsReview else {
+            throw TrackingError("Sync and check this activity in Day.")
+        }
+        // A repeated choice reuses its operation. A different one is a new change.
+        if typeAttempt?.type != choice.id {
+            typeAttempt = TypeAttempt(requestID: offer.requestID, type: choice.id,
+                                      operationID: UUID().uuidString.lowercased())
+        }
+        guard let attempt = typeAttempt else { return }
+        let response: JSON
+        do {
+            response = try await api(.post, "quick-tracking/\(offer.requestID)/type", body: [
+                "operation_id": .string(attempt.operationID),
+                "task_type_id": choice["id"], "task_type_name": choice["name"]
+            ])
+        } catch {
+            let rejected = (error as? HTTPFailure).map { [400, 404, 409, 422].contains($0.status) } ?? false
+            await checkType()
+            guard run == generation, typeOffer?.requestID == offer.requestID else { throw CancellationError() }
+            if rejected { typeAttempt?.unconfirmed = false }
+            else if quickTypeSaved(offer.requestID, type: choice.id) { return finishType(choice) }
+            if typeAttempt?.unconfirmed == true {
+                throw TrackingError("Could not confirm the type change. Reconnect and choose the same type to check it.")
+            }
+            throw error
+        }
         await tracking.refresh()
         guard run == generation, typeOffer?.requestID == offer.requestID else { throw CancellationError() }
         guard response["record"]["task_type_id"] == choice["id"], response["record"]["end_at"].isNull else {
             throw TrackingError("This recording changed. Check the activity in Day.")
         }
-        typeOffer = nil
-        undoID = nil
-        status = Self.typeStatus(choice)
+        finishType(choice)
     }
 
     func undo() async {
@@ -584,9 +637,28 @@ final class VoiceCapture {
             }
             return
         }
+        progress = "Undoing activity change…"
+        defer { progress = nil }
+        if let attempt = typeAttempt, attempt.unconfirmed, attempt.requestID == undoID {
+            await checkType()
+            if typeAttempt?.unconfirmed == true {
+                status = "Reconnect to check whether the type change saved, then try Undo again."
+                return
+            }
+        }
+        let available = canUndo
+        typeAttempt = nil
         typeOffer = nil
         undoID = nil
+        guard available else {
+            let current = tracking.current
+            let type = tracking.snapshot["task_types"].array.first { $0.id == current?["task_type_id"].int }
+            let running = (current?["name"].string ?? type?["name"].string).map { " \($0) is running." } ?? ""
+            status = "The affected activity changed. Undo is no longer available.\(running)"
+            return
+        }
         await tracking.undo()
+        try? await tracking.flush()
         status = tracking.feedback ?? tracking.issue ?? "Check the updated activity in Day."
     }
 

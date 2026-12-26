@@ -214,7 +214,6 @@ private struct QuickTypePicker: View {
     @State private var search = ""
     @State private var saving = false
     @State private var failure: String?
-    @State private var operationID = UUID()
 
     var body: some View {
         NavigationStack {
@@ -228,7 +227,7 @@ private struct QuickTypePicker: View {
                             saving = true
                             Task {
                                 do {
-                                    try await voice.changeType(type, offer: offer, operationID: operationID)
+                                    try await voice.changeType(type, offer: offer)
                                     dismiss()
                                 } catch {
                                     failure = error.localizedDescription

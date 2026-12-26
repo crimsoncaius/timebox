@@ -415,7 +415,6 @@ it.each(['Work', 'unspecified'])('offers a type-only correction for synced Quick
   repository.subscribeSwitch(value => offers.push(value))
   let snapshot: ActivitySnapshot = { ...initial, records: [], current: null, task_types: [selected, meals] }
   const writes: string[] = []
-  const operation = crypto.randomUUID()
   vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
     if (path.endsWith('/activity')) return Response.json(snapshot)
     const body = JSON.parse(String(init?.body))
@@ -430,7 +429,7 @@ it.each(['Work', 'unspecified'])('offers a type-only correction for synced Quick
       return Response.json(snapshot)
     }
     expect(path).toContain('/quick-tracking/' + offers[0].operationId + '/type')
-    expect(body).toEqual({ operation_id: operation, task_type_id: 3, task_type_name: 'Meals' })
+    expect(body).toEqual({ operation_id: expect.any(String), task_type_id: 3, task_type_name: 'Meals' })
     const record = { ...snapshot.current!, task_type_id: 3, task_type: meals }
     snapshot = { ...snapshot, cursor: 3, records: [record], current: record }
     return Response.json({ record })
@@ -440,10 +439,126 @@ it.each(['Work', 'unspecified'])('offers a type-only correction for synced Quick
   expect(offers[0].quickLabel).toBe(name === 'Work' ? 'Tracking · Work' : 'Tracking · No Task Type')
   expect(offers[0].quickType).toEqual(selected)
   const start = snapshot.current?.start_at
-  await repository.changeQuickType(offers[0].operationId, operation, meals)
+  await repository.changeQuickType(offers[0].operationId, meals)
   expect(repository.state.snapshot?.current).toMatchObject({ name: 'Lunch', task_type_id: 3, start_at: start })
   await expect(repository.undoSwitch(offers[0].operationId)).rejects.toThrow('Undo is no longer available')
   expect(writes).toHaveLength(2)
+})
+
+async function typeChange() {
+  const reading = { ...type, id: 3, name: 'Reading' }
+  const meals = { ...type, id: 4, name: 'Meals' }
+  const server = {
+    snapshot: { ...initial, records: [], current: null, task_types: [type, reading, meals] } as ActivitySnapshot,
+    online: true, deliver: true, reply: true, commands: [] as string[], types: [] as Record<string, unknown>[],
+  }
+  const retype = (choice: typeof type) => {
+    const current = { ...server.snapshot.current!, task_type_id: choice.id, task_type: choice }
+    server.snapshot = { ...server.snapshot, cursor: server.snapshot.cursor + 1, current, records: [current] }
+  }
+  vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
+    if (!server.online) throw new TypeError('Failed to fetch')
+    if (path.endsWith('/activity')) return Response.json(server.snapshot)
+    const body = JSON.parse(String(init?.body))
+    if (path.endsWith('/quick-tracking')) return Response.json({ request_id: body.request_id,
+      action: 'track', task_type_id: 1, block_name: null, task_id: null, received_at: body.reference_at,
+      effective_at: body.reference_at, timezone: 'UTC' })
+    if (path.endsWith('/activity/commands')) {
+      server.commands.push(body.kind)
+      if (body.kind === 'undo_switch' && server.snapshot.current?.task_type_id !== 1) {
+        return Response.json({ detail: 'The affected activity changed' }, { status: 422 })
+      }
+      const current = body.kind === 'undo_switch' ? null : { ...b, name: null, note: null, start_at: body.effective.at }
+      server.snapshot = { ...server.snapshot, cursor: server.snapshot.cursor + 1, current, records: current ? [current] : [],
+        provenance: { 2: body.operation_id } }
+      return Response.json({ ...server.snapshot, acknowledgement: { operation_id: body.operation_id, outcome: 'applied' } })
+    }
+    server.types.push(body)
+    if (server.deliver) retype([type, reading, meals].find(choice => choice.id === body.task_type_id)!)
+    if (!server.reply) throw new TypeError('Failed to fetch')
+    return Response.json({ record: server.snapshot.current })
+  }))
+  const repository = new ActivityRepository(localStorage, work => work())
+  const offers: ActivitySwitchUndo[] = []
+  repository.subscribeSwitch(value => offers.push(value))
+  await repository.refresh()
+  expect(await repository.quickTrack('Work')).toBeNull()
+  return { repository, server, id: offers[0].operationId, reading, meals, retype }
+}
+
+it('confirms a saved Task Type when only its reply is lost', async () => {
+  const { repository, server, id, reading } = await typeChange()
+  server.reply = false
+  await repository.changeQuickType(id, reading)
+  expect(repository.state.snapshot?.current?.task_type.name).toBe('Reading')
+  await expect(repository.undoSwitch(id)).rejects.toThrow('Undo is no longer available. Reading is running.')
+  expect(server.commands).toEqual(['start'])
+})
+
+it('checks an unconfirmed Task Type before Undo or a different choice', async () => {
+  const { repository, server, id, reading, meals } = await typeChange()
+  vi.mocked(fetch).mockImplementationOnce(async (_path, init) => {
+    // The change commits, then the connection drops before its reply.
+    const body = JSON.parse(String(init?.body))
+    expect(body.task_type_id).toBe(3)
+    const current = { ...server.snapshot.current!, task_type_id: 3, task_type: reading }
+    server.snapshot = { ...server.snapshot, cursor: 9, current, records: [current] }
+    server.online = false
+    throw new TypeError('Failed to fetch')
+  })
+  await expect(repository.changeQuickType(id, reading)).rejects.toThrow('Could not confirm the type change')
+  await expect(repository.undoSwitch(id)).rejects.toThrow('Reconnect to check whether the type change saved')
+  await expect(repository.changeQuickType(id, meals)).rejects.toThrow('Reconnect to check the earlier type change')
+  expect(repository.state.pending).toBe(false)
+  server.online = true
+  await expect(repository.undoSwitch(id)).rejects.toThrow('Undo is no longer available. Reading is running.')
+  expect(server.commands).toEqual(['start'])
+  expect(server.types).toEqual([])
+})
+
+it('keeps Undo and the exact retry when a Task Type change never arrived', async () => {
+  const { repository, server, id, reading, meals } = await typeChange()
+  server.deliver = false
+  server.reply = false
+  await expect(repository.changeQuickType(id, reading)).rejects.toThrow('Cannot reach Timebox')
+  await expect(repository.changeQuickType(id, reading)).rejects.toThrow('Cannot reach Timebox')
+  await expect(repository.changeQuickType(id, meals)).rejects.toThrow('Cannot reach Timebox')
+  const operations = server.types.map(body => body.operation_id)
+  expect(operations[1]).toBe(operations[0])
+  expect(operations[2]).not.toBe(operations[0])
+  await repository.undoSwitch(id)
+  await vi.waitFor(() => expect(repository.state.pending).toBe(false))
+  expect(repository.state.snapshot?.current).toBeNull()
+})
+
+it('reports a refused Undo with the activity that is still running', async () => {
+  const { repository, server, id, reading, retype } = await typeChange()
+  const failures: string[] = []
+  repository.subscribeUndoRejected(message => failures.push(message))
+  retype(reading)
+  await repository.undoSwitch(id)
+  await vi.waitFor(() => expect(failures).toEqual(['Undo was not saved because the activity changed. Reading is running.']))
+  expect(server.commands).toEqual(['start', 'undo_switch'])
+  expect(repository.state.snapshot?.current?.task_type.name).toBe('Reading')
+  await repository.refresh()
+  expect(failures).toHaveLength(1)
+})
+
+it('syncs an Undo queued in another tab before a review write', async () => {
+  const { repository, server, id } = await typeChange()
+  const other = new ActivityRepository(localStorage, work => work())
+  server.online = false
+  await repository.undoSwitch(id)
+  await repository.refresh()
+  expect(repository.hasPendingRecording()).toBe(true)
+  expect(other.hasPendingRecording()).toBe(false)
+  const write = vi.fn(async () => server.commands.at(-1))
+  await expect(other.reviewWrite(write)).rejects.toThrow('Reconnect and finish syncing')
+  expect(write).not.toHaveBeenCalled()
+  server.online = true
+  expect(await other.reviewWrite(write)).toBe('undo_switch')
+  expect(other.hasPendingRecording()).toBe(false)
+  expect(other.state.snapshot?.current).toBeNull()
 })
 
 // The server names the operation that owns each piece of time, so a type it

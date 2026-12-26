@@ -212,6 +212,40 @@ class QuickTrackingTest {
         assertEquals(listOf(row), repository.state.value.snapshot!!.records)
     }
 
+    @Test fun aSavedTypeChangeIsFoundAfterItsReplyIsLostAndInvalidatesUndo() = runTest {
+        var durable: String? = null
+        val meals = TaskTypeDto(99, "Meals")
+        var server = snapshot.copy(current = null, records = emptyList())
+        val commands = mutableListOf<ActivityKind>()
+        val transport = object : ActivityTransport {
+            override suspend fun read() = server
+            override suspend fun execute(command: ActivityCommandDto): ActivitySnapshotDto {
+                commands += command.kind
+                val current = row.copy(id = 30, name = command.name, taskId = command.taskId, plannedBlockId = null, note = null,
+                    startAt = checkNotNull(command.effective.at), endAt = null)
+                server = server.copy(cursor = server.cursor + 1, current = current, records = listOf(current),
+                    provenance = mapOf("30" to command.operationId))
+                return server.copy(acknowledgement = ActivityAcknowledgementDto(command.operationId, ActivityOutcome.Applied))
+            }
+        }
+        val storage = object : ActivityStorage { override fun load() = durable; override fun save(value: String) { durable = value } }
+        val repository = ActivityRepository(transport, storage, { now.toEpochMilli() }, { 0L })
+        repository.refresh()
+        val command = result()
+        repository.applyQuick(command, repository.quickFingerprint())
+        repository.refresh()
+        assertTrue(repository.canUndoQuick(command.requestId))
+        assertFalse(repository.quickTypeSaved(command.requestId, meals.id))
+        val changed = server.current!!.copy(taskTypeId = meals.id, taskType = meals)
+        server = server.copy(cursor = server.cursor + 1, current = changed, records = listOf(changed))
+        repository.refresh()
+        assertTrue(repository.quickTypeSaved(command.requestId, meals.id))
+        assertFalse(repository.quickTypeSaved("another request", meals.id))
+        assertFalse(repository.canUndoQuick(command.requestId))
+        assertTrue(repository.undoSwitch(command.requestId).isFailure)
+        assertEquals(listOf(ActivityKind.Start), commands)
+    }
+
     @Test fun undoAQuickHistoricalRangeLeavesCurrentActivityUnchanged() = runTest {
         var durable: String? = null
         val transport = object : ActivityTransport {
