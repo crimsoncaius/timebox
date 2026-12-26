@@ -74,6 +74,12 @@ def configure(db, data, patch):
 
 
 def snapshot(db, timezone=None, *, external=False, export=False):
+    result, _ = snapshot_with_timeline(db, timezone, external=external, export=export)
+    return result
+
+
+def snapshot_with_timeline(db, timezone=None, *, external=False, export=False):
+    """Keep the source rows for server-side review without exposing them in the snapshot."""
     state = db.get(ActivityState, 1)
     if external and not enabled(state):
         raise Disabled()
@@ -107,7 +113,7 @@ def snapshot(db, timezone=None, *, external=False, export=False):
         current=None,
     )
     if not prefs.enabled and not export:
-        return result
+        return result, None
     allowed = matching_types(types, prefs.task_type_ids)
     now = datetime.now(UTC)
     timeline = Timeline(db, allowed, deepcopy(data), reading_at=now)
@@ -122,7 +128,7 @@ def snapshot(db, timezone=None, *, external=False, export=False):
                 entry.setdefault("right_reps", None)
         result["workouts"][key] = projected
     workout_progress.annotate(result["workouts"], result["library"], prefs.unit)
-    return result
+    return result, timeline
 
 
 def start_session(data, c, key, timeline, journal, prefs):

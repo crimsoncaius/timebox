@@ -14,7 +14,8 @@ from app.models.assistant_domain import AssistantDomainProposal
 from app.schemas.workouts import Command
 from app.services import activity_service, workouts
 from app.services.assistant_db import assistant_session
-from app.services.workout_activity import require
+from app.services.assistant_task_operations import digest, wire
+from app.services.workout_activity import require, source
 
 
 def available():
@@ -58,9 +59,31 @@ def describe_set(entry):
     return " · ".join(parts)
 
 
+def _discard_guard(timeline, workout):
+    # Activity edits don't increment the workout revision. Bind the review to
+    # the exact records, without retaining Supporting Notes or elapsed time.
+    return digest(
+        [
+            (
+                b.id,
+                source(b),
+                wire(b.created_at),
+                wire(b.start_at),
+                wire(b.end_at),
+                b.task_type_id,
+                b.task_id,
+                b.planned_block_id,
+                b.name,
+                b.note,
+            )
+            for b in timeline.intervals(timeline.sessions[workout])
+        ]
+    )
+
+
 def propose(db, c):
     require(c.action != "configure", "Only the account holder can configure Workouts in Settings.")
-    before = workouts.snapshot(db, external=True)
+    before, timeline = workouts.snapshot_with_timeline(db, external=True)
     require(c.revision == before["revision"], "Read Workouts again before making a change.")
     session = before["workouts"].get(c.workout or c.resume)
     if c.action not in {"start", "historical", "create"}:
@@ -122,22 +145,29 @@ def propose(db, c):
         if c.action not in {"log", "edit", "delete"}
         else c.action.capitalize() + " workout sets"
     )
-    return (
-        dict(title=title, changes=[{"summary": s} for s in details or [title]], notes=[], live_sets=live),
-        dict(
-            command=c.model_dump(mode="json", exclude_unset=True),
-            previous=previous,
-            added=added,
-            activity=session and session["activity"],
-        ),
+    review = dict(title=title, changes=[{"summary": s} for s in details or [title]], notes=[], live_sets=live)
+    guards = dict(
+        command=c.model_dump(mode="json", exclude_unset=True),
+        previous=previous,
+        added=added,
+        activity=session and session["activity"],
     )
+    if c.action == "discard" and c.delete_time:
+        guards["recordings"] = _discard_guard(timeline, c.workout)
+    return review, guards
 
 
 def apply(db, row, now):
+    from app.services.assistant_domain_proposals import Stale
+
     c = Command.model_validate(row.guards["command"])
     activity_service._lock(db)
-    before = workouts.snapshot(db, external=True)
+    before, timeline = workouts.snapshot_with_timeline(db, external=True)
     session = before["workouts"].get(c.workout or c.resume)
+    if c.action == "discard" and c.delete_time:
+        # Older pending reviews have no proof of which recordings they covered.
+        if not session or row.guards.get("recordings") != _discard_guard(timeline, c.workout):
+            raise Stale("The recorded time for this workout needs a fresh review.")
     require(
         before["revision"] == c.revision and (session and session["activity"]) == row.guards["activity"],
         "This workout changed. Read it again before confirming.",

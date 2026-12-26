@@ -24,7 +24,7 @@ Start **Rest** manually or turn on automatic rest in Workout settings. The timer
 **Finish** stops tracking. Use the summary to change the name, add notes or mark the workout partial. If another activity interrupts training, continue within two hours or merge the sessions later. Only linked training intervals count toward duration. Explicitly finishing closes the session.
 
 - If you change an activity to an unrelated type, its saved exercises remain available. Restore the linked type, link another time entry or keep the records detached. Reconnecting to a single time entry without exercises combines notes and keeps any Habit credit.
-- Discarding keeps the time by default. Choose deletion of recorded time only if you also want to remove the linked intervals.
+- Discarding keeps the time by default. Choose deletion of recorded time only if you also want to remove the linked intervals. If a linked Actual Block changes after the Assistant prepares a deletion review, the workout and its time stay in place. Ask the Assistant again to review the current recordings.
 - Habit credit is optional. Choose a Habit, a minimum duration (20 minutes by default) and whether time-only sessions qualify. Credit uses the existing Habit rules and can complete associated Tasks. Editing history does not award credit.
 - After an initial sync, queued changes retain their original times and identifiers across app restarts. Reconnect the same account to sync them. Review conflicting edits before retrying. Opening the hosted site from a cold browser still requires access to the app and account.
 
