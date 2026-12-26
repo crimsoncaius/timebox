@@ -642,6 +642,10 @@ private fun TaskScheduleEditor(draft: TaskDetailDraft, reminder: Boolean, timezo
         initial = time ?: LocalTime.of(if (reminder) 9 else 17, 0),
         subtitle = date?.format(scheduleDateFormat),
         chips = TaskTimeChips,
+        problem = { picked ->
+            if (!reminder && date != null && deadlineInstant(date.atTime(picked), ZoneId.of(timezone)) == null)
+                "Time unavailable" else null
+        },
         onConfirm = { picked -> pickingTime = false; onChange(withScheduleTime(draft, reminder, picked)) },
         onDismiss = { pickingTime = false },
     )

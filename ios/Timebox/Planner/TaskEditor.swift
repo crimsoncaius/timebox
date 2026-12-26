@@ -111,9 +111,9 @@ struct TaskEditor: View {
     @State private var saving = false
     @State private var draft: JSON = [:]
     @State private var loaded = false
-    @State private var due = Date.now
+    @State private var defaultDue = Date.now
+    @State private var editedDeadline: TaskDeadlineDraft?
     @State private var choosingDue = false
-    @State private var deadline = "None"
     @State private var subtask = ""
     @State private var pendingSubtasks = ""
     @State private var showingDraftSubtask = false
@@ -124,8 +124,6 @@ struct TaskEditor: View {
     @State private var draftError: String?
     @State private var discard = false
     @State private var initialDraft: JSON = .null
-    @State private var initialDeadline = "None"
-    @State private var initialDue = Date.now
     @State private var editingChild: JSON?
     @State private var childName = ""
     @State private var message: String?
@@ -138,9 +136,24 @@ struct TaskEditor: View {
     private var completed: Bool { original?["status"] == "completed" }
     private var blocked: Bool { draft["is_blocked"] == true }
     private var trimmedChild: String { childName.trimmingCharacters(in: .whitespacesAndNewlines) }
+    // Re-render an untouched instant in the current Reporting Time Zone. A date-only
+    // deadline and an explicit picker choice keep the civil day the person selected.
+    private var deadline: TaskDeadlineDraft {
+        editedDeadline ?? TaskDeadlineDraft(initialDraft, clock: planner.clock, defaultDue: defaultDue)
+    }
+    private var deadlineBinding: Binding<TaskDeadlineDraft> {
+        Binding(get: { deadline }, set: { selection in
+            editedDeadline = selection.changes(from: initialDraft, in: planner.clock) == [:] ? nil : selection
+        })
+    }
+    private var deadlineChanges: JSON? {
+        guard let editedDeadline else { return [:] }
+        return editedDeadline.changes(from: initialDraft, in: planner.clock)
+    }
+    private let skippedTime = "That time doesn’t exist on this date. Choose another time."
     private var dirty: Bool {
-        loaded && !completed && (draft != initialDraft || deadline != initialDeadline ||
-            (deadline != "None" && due != initialDue) || pendingPath != nil || !pendingSubtasks.isEmpty || !subtask.isEmpty)
+        loaded && !completed && (draft != initialDraft || deadlineChanges != [:] ||
+            pendingPath != nil || !pendingSubtasks.isEmpty || !subtask.isEmpty)
     }
     private var childTitles: [String] {
         pendingSubtasks.split(whereSeparator: \.isNewline)
@@ -156,9 +169,7 @@ struct TaskEditor: View {
         // with the Task or copied to the Checklist Items of a new series.
         let input = showingDraftSubtask && subtask != (selectedSubtask ?? "") ? subtask : nil
         return NewTaskDraft(original: initialDraft, fields: draft, subtasks: pendingSubtasks,
-                            typePath: pendingPath, due: due,
-                            dateOnly: deadline == "Date" ? planner.clock.dateKey(for: due) : nil,
-                            timed: deadline == "Date and time", subtaskInput: input,
+                            typePath: pendingPath, deadline: editedDeadline, subtaskInput: input,
                             subtaskIndex: input == nil ? nil : draftSubtaskIndex)
     }
     private var recurringSeed: JSON {
@@ -171,7 +182,7 @@ struct TaskEditor: View {
     // or an accessibility size needs the full height, with actions above the keyboard.
     private static let newTaskHeight = PresentationDetent.height(586)
     private var compact: Bool {
-        !expanded && !blocked && deadline == "None" && draftError == nil &&
+        !expanded && !blocked && deadline.mode == .none && draftError == nil &&
             typeSize <= .large && heightClass != .compact
     }
     private var sheetHeight: Binding<PresentationDetent> {
@@ -359,27 +370,32 @@ struct TaskEditor: View {
             }
         }
         fieldMenu("Deadline", value: deadlineLabel) {
-            Picker("Deadline", selection: $deadline) {
-                ForEach(["None", "Date", "Date and time"], id: \.self) { Text($0) }
+            Picker("Deadline", selection: deadlineBinding.mode) {
+                Text("None").tag(TaskDeadlineDraft.Mode.none)
+                Text("Date").tag(TaskDeadlineDraft.Mode.date)
+                Text("Date and time").tag(TaskDeadlineDraft.Mode.timed)
             }
         }
-        if deadline != "None" && !completed {
+        if deadline.mode != .none && !completed {
             Button { choosingDue = true } label: {
-                LabeledContent("Due", value: InsightDates(planner.clock).label(due, "EEE d MMM yyyy"))
+                LabeledContent("Due", value: deadline.day.label("EEE d MMM yyyy"))
                     .labeledContentStyle(TaskFieldLabelStyle())
             }
             .accessibilityLabel("Due date")
-            .accessibilityValue(InsightDates(planner.clock).label(due, "EEEE d MMMM yyyy"))
+            .accessibilityValue(deadline.day.label("EEEE d MMMM yyyy"))
             .accessibilityIdentifier("task.due")
             .sheet(isPresented: $choosingDue) {
-                TimeboxDatePickerSheet(kicker: "Deadline", initial: due, clock: planner.clock) { day in
-                    due = day.keepingTime(of: due, in: planner.clock)
+                TimeboxDatePickerSheet(kicker: "Deadline", initial: deadline.day, clock: planner.clock) { day in
+                    deadlineBinding.day.wrappedValue = day
                 }
             }
-            if deadline == "Date and time" {
-                TimeboxTimeRow(title: "Time", kicker: "Deadline time", value: $due, zone: planner.clock.calendar.timeZone,
-                               subtitle: due.formatted(Date.FormatStyle(date: .abbreviated, time: .omitted, timeZone: planner.clock.calendar.timeZone)),
-                               presets: [9 * 60, 12 * 60, 17 * 60])
+            if deadline.mode == .timed {
+                TimeboxTimeRow(title: "Time", kicker: "Deadline time", minute: deadlineBinding.minute,
+                               subtitle: deadline.day.label("EEE d MMM"), presets: [9 * 60, 12 * 60, 17 * 60],
+                               problem: { deadline.instant(at: $0, in: planner.clock) == nil ? "Time unavailable" : nil })
+                if deadlineChanges == nil {
+                    Text(skippedTime).foregroundStyle(Color.nowLine)
+                }
             }
         }
         if draft["recurrence_kind"] != "quota_parent" {
@@ -431,8 +447,9 @@ struct TaskEditor: View {
     }
 
     private var deadlineLabel: String {
-        guard deadline != "None" else { return "Add deadline" }
-        return InsightDates(planner.clock).label(due, deadline == "Date" ? "EEE d MMM" : "EEE d MMM · HH:mm")
+        guard deadline.mode != .none else { return "Add deadline" }
+        let day = deadline.day.label("EEE d MMM")
+        return deadline.mode == .date ? day : "\(day) · \(TimePicking.label(deadline.minute))"
     }
 
     private var statusLabel: String {
@@ -455,7 +472,7 @@ struct TaskEditor: View {
 
     @ViewBuilder private var footer: some View {
         let enabled = !(draft["title"].string ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
-            (editingOccurrence ? dirty : planner.writesEnabled)
+            deadlineChanges != nil && (editingOccurrence ? dirty : planner.writesEnabled)
         if original != nil && !dirty {
             Button(action: discardAndClose) {
                 Text("Close").font(.timeboxBody(14, weight: .medium))
@@ -508,32 +525,22 @@ struct TaskEditor: View {
             expanded = showingDraftSubtask || !pendingSubtasks.isEmpty || !(draft["description"].string ?? "").isEmpty ||
                 draft["urgency"].string != nil || draft["importance"].string != nil
             pendingPath = saved.typePath
-            due = InsightDates(planner.clock).date(saved.dateOnly) ?? saved.due
-            deadline = saved.dateOnly != nil ? "Date" : saved.timed ? "Date and time" : "None"
+            editedDeadline = saved.restoredDeadline(in: planner.clock)
             return
         }
         draft = original ?? (column == .completed ? BattleColumn.todo : column).changes
         if original == nil, let project, project != 0 { draft["project_id"] = .int(project) }
-        if let instant = TrackingTime.parse(draft["deadline_at"]) {
-            deadline = "Date and time"
-            due = instant
-        } else if let date = draft["deadline_date"].string {
-            deadline = "Date"
-            let style = Date.ISO8601FormatStyle(timeZone: planner.clock.calendar.timeZone).year().month().day()
-            due = (try? style.parse(date)) ?? .now
-        }
         initialDraft = draft
-        initialDue = due
-        initialDeadline = deadline
     }
 
     private func save() {
         perform {
             var fields = ["title", "description", "project_id", "is_blocked", "blocking_reason", "status",
-                          "urgency", "importance", "deadline_date", "deadline_at"]
+                          "urgency", "importance"]
             if !draft["recurrence_kind"].isNull { fields.append("ready_to_plan") }
             if pendingPath == nil && draft.object["task_type_id"] != nil { fields.append("task_type_id") }
-            var values = draft.fields(fields)
+            guard let deadlineChanges else { message = skippedTime; return }
+            var values = draft.fields(fields).merging(deadlineChanges)
             if let pendingPath { values["task_type_path"] = .string(pendingPath) }
             let title = (draft["title"].string ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard (1...500).contains(title.unicodeScalars.count) else {
@@ -550,10 +557,6 @@ struct TaskEditor: View {
                 }
                 values["blocking_reason"] = clean.isEmpty ? .null : .string(clean)
             }
-            values["deadline_date"] = deadline == "Date" ? .string(planner.clock.dateKey(for: due)) : .null
-            let originalInstant = TrackingTime.parse(initialDraft["deadline_at"])
-            if deadline != "Date and time" { values["deadline_at"] = .null }
-            else if originalInstant != due { values["deadline_at"] = TrackingTime.stamp(due) }
             if editingOccurrence {
                 saveOccurrence(values)
                 return

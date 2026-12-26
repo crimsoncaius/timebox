@@ -12,6 +12,16 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TaskComposerValidationTest {
+    @Test fun restoredDeadlineInASkippedHourCannotBeCreatedUntilCorrected() {
+        val draft = TaskComposerDraft(title = "Task", deadlineMode = TaskDeadlineMode.DateTime,
+            deadlineDate = "2027-03-14", deadlineTime = "02:15")
+        val zone = "America/New_York"
+        assertEquals(TaskComposerValidation.Invalid("That time doesn’t exist on this date. Choose another time."),
+            validateTaskComposer(draft, zone))
+        val valid = validateTaskComposer(draft.copy(deadlineTime = "03:15"), zone) as TaskComposerValidation.Valid
+        assertEquals(Instant.parse("2027-03-14T07:15:00Z"), valid.request.deadlineAt)
+    }
+
     @Test fun reminderWithoutDeadlineIsAccepted() {
         val result = validateTaskComposer(TaskComposerDraft(title = "Task", reminderEnabled = true,
             reminderDate = "2099-09-19", reminderTime = "09:00"), "Asia/Singapore") as TaskComposerValidation.Valid
