@@ -318,6 +318,7 @@ async def send(conversation_id: str, body: MessageRequest, request: Request = No
     if quick_id:
         destination, sent_at = await asyncio.to_thread(assistant_storage.quick_destination, quick_id, body.message)
     day_client = ambient and screen.get("page") == "day" and "day_actions_v1" in body.capabilities
+    day_options = day_client and "day_option_actions_v1" in body.capabilities
     protocol = request.headers.get("X-Timebox-Protocol") if request else None
     cursor = None
     continue_schedule = bool(body.reply_to and body.continue_day_scheduling and day_client and not body.cancels_question)
@@ -344,7 +345,7 @@ async def send(conversation_id: str, body: MessageRequest, request: Request = No
             bound_reads = reply.pop("seen_reads", {}) if reply else {}
             bound_action = (
                 assistant_day_options.find_matching_bound_action(day_option_bindings, body.message, body.selected_range)
-                if day_client and destination == "day" and not body.cancels_question
+                if day_options and destination == "day" and not body.cancels_question
                 else None
             )
             mode = "review_later" if continue_schedule and eligible else body.tracking_mode
@@ -418,7 +419,7 @@ async def send(conversation_id: str, body: MessageRequest, request: Request = No
                     read_context[assistant_changes.CAPABILITY] = assistant_changes.CAPABILITY in capabilities
                     read_context["day_actions"] = day_client
                     read_context["day_ranges"] = day_client and "day_ranges_v1" in body.capabilities
-                    read_context["day_option_actions"] = day_client and "day_option_actions_v1" in body.capabilities
+                    read_context["day_option_actions"] = day_options
                     task_read_context.set(read_context)
                     try:
                         async with asyncio.timeout(TASK_READ_TIMEOUT):

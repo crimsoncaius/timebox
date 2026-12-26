@@ -82,8 +82,11 @@ the same object for completed questions. Show controls only on the latest
 completed turn in an open, idle conversation. Acknowledge that run, then send
 the answer as a new message with `reply_to` set to its run ID and tracking mode
 `confirm`. Stale answers return 409. Ambient replies resume the specialist with
-the original screen, even after navigation. Check the saved transcript after
-reloading, then verify that a second answer to the same question is rejected.
+the original screen, even after navigation. A handoff to Internal blocks a
+second answer while it runs. Once the reply finishes in Internal, the original
+Ambient question is answered. A stopped or interrupted reply can be retried.
+Reload the transcript and check that answering the same question twice
+returns 409.
 
 Both Android agents use the same question controls. Tap a single answer to
 send it immediately. For multiple answers, select the rows and tap **Send
@@ -208,7 +211,10 @@ Cancelling, switching to Always confirm, or replying without the flag ends
 this permission. Older clients and servers keep the review flow.
 
 On Android and iOS, a Day question marked `direct_actions` can apply the
-selected option without a second model call. Before saving, Day checks the
+selected option without a second model call only when the answering client
+sends `day_option_actions_v1`. A client that resumes without this capability
+uses the ordinary question flow above. Moving or removing an existing Planned
+Block then requires review. Before saving a direct option, Day checks the
 selected block against the original read. A corrected recording or a changed
 Supporting Note on a Planned Block marked for removal requires review. Older
 options that cannot verify the original recording or note also require review.

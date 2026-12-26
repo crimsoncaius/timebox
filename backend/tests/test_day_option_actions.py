@@ -26,6 +26,8 @@ from scripts.presentation_replay import FixtureModel
 from tests.test_activity_api import command
 from tests.test_assistant import decode
 
+LEGACY_DAY_CAPS = [cap for cap in suite.DAY_CAPS if cap != "day_option_actions_v1"]
+
 
 @pytest.mark.parametrize("case", suite.CASES, ids=lambda case: case["id"])
 def test_scripted_day_option_cases(case):
@@ -295,6 +297,100 @@ def ask_about_block(send, lane, label, action, alternative=None, *, include_text
     assert asked_question(events)["direct_actions"]
     assert "block_guard" not in str(events)
     return run
+
+
+def reload_ambient(client, capabilities):
+    conversations.items.clear()
+    key = client.post("/assistant/conversations", json=dict(
+        surface="ambient", capabilities=capabilities,
+    )).raise_for_status().json()["conversation_id"]
+    path = f"/assistant/conversations/{key}"
+    return path, client.get(path).raise_for_status().json()
+
+
+def plan_steps(change):
+    return [
+        dict(tool="read_activity", args=dict(lane="planned", when=TODAY.isoformat())),
+        dict(tool="change_plan", args=dict(change=change)),
+        dict(answer="Review your change."),
+    ]
+
+
+@pytest.mark.parametrize(("label", "change", "expected_starts"), [
+    ("Remove Reading", dict(action="delete_planned_block", block_id=1), []),
+    ("Move Reading to 17:00", dict(action="move_planned_block", block_id=1, start_minute=1020), [1020]),
+])
+def test_older_day_client_resuming_a_direct_choice_reviews_existing_plan(options_day, label, change, expected_starts):
+    client, engine, send, reply = options_day
+    suite.setup_fixture("today_conflict", client, engine)
+    run = ask_about_block(send, "planned", label, change)
+    before = client.get(f"/days/{TODAY}").raise_for_status().json()["planned_blocks"]
+
+    _, saved = reload_ambient(client, LEGACY_DAY_CAPS)
+    pending = saved["attempts"][-1]
+    assert pending["run_id"] == run and pending["ask_user"]["options"][0] == label
+    _, events = reply(run, label, capabilities=LEGACY_DAY_CAPS, steps=plan_steps(change))
+    assert events[-1][0] == "completed", events
+    assert "confirmation_required" in dict(events) and "tracking_result" not in dict(events)
+    proposal = dict(events)["planning_proposal"]
+    assert proposal["action"] == change["action"]
+    assert client.get(f"/days/{TODAY}").raise_for_status().json()["planned_blocks"] == before
+    url = f"/assistant/planning-proposals/{proposal['proposal_id']}/confirm"
+    assert client.post(url).raise_for_status().json()["status"] == "applied"
+    after = client.get(f"/days/{TODAY}").raise_for_status().json()["planned_blocks"]
+    assert [block["start_minute"] for block in after] == expected_starts
+
+
+def test_older_day_client_can_still_schedule_one_new_block_from_a_range(options_day):
+    client, engine, send, reply = options_day
+    suite.setup_fixture("today_conflict", client, engine)
+    before = snapshot(engine)
+    draft = dict(name="Workout", date=TODAY.isoformat(), start_minute=990, end_minute=1020)
+    run, events = send("Plan a workout after Reading", steps=ask_range(draft))
+    assert asked_question(events)["direct_actions"]
+    change = dict(draft, action="create_planned_block", date=dict(kind="absolute", date=draft["date"]),
+                  task_type_id=TYPES["Workout"])
+    answer, events = reply(run, "Schedule Workout 16:30 to 17:00", capabilities=LEGACY_DAY_CAPS,
+                           selected_range=draft, steps=plan_steps(change))
+    assert events[-1][0] == "completed" and "tool_started" in dict(events), events
+    result = dict(events)["tracking_result"]
+    assert result["undo_available"] and result["block_targets"] == [
+        dict(draft, id=result["planned_block_ids"][0], lane="planned"),
+    ]
+    assert client.post(f"/assistant/runs/{answer}/undo").raise_for_status().json()["status"] == "undone"
+    assert snapshot(engine) == before
+
+
+def test_completed_internal_handoff_consumes_the_ambient_day_question(options_day):
+    client, engine, send, reply = options_day
+    suite.setup_fixture("today_conflict", client, engine)
+    run = ask_about_block(send, "planned", "Remove Reading", dict(action="delete_planned_block", block_id=1))
+    before = client.get(f"/days/{TODAY}").raise_for_status().json()["planned_blocks"]
+    answer, events = reply(run, "Compare Reading with my goals instead. Keep everything.", steps=[
+        dict(tool="handoff_to_internal", args={}),
+        dict(answer="Your plan is unchanged."),
+    ])
+    assert events[-1][0] == "completed" and "tracking_result" not in dict(events), events
+    internal = dict(events)["handoff"]["conversation_id"]
+    client.post(f"/assistant/conversations/{internal}/runs/{answer}/ack").raise_for_status()
+    path, saved = reload_ambient(client, suite.DAY_CAPS)
+    assert saved["attempts"][-1]["run_id"] == run
+    assert saved["handoffs"][-1]["run_id"] == answer and saved["handoffs"][-1]["status"] == "completed"
+    assert client.get(f"/days/{TODAY}").raise_for_status().json()["planned_blocks"] == before
+
+    stale = client.post(path + "/messages", json=dict(
+        run_id=str(uuid4()), reply_to=run, message="Remove Reading", capabilities=suite.DAY_CAPS,
+        screen=dict(page="day", date=TODAY.isoformat()), tracking_mode="confirm", continue_day_scheduling=True,
+    ))
+    assert stale.status_code == 409
+    assert "question is no longer current" in stale.json()["detail"]
+    assert client.get(path).raise_for_status().json()["attempts"] == saved["attempts"]
+    assert client.get(f"/days/{TODAY}").raise_for_status().json()["planned_blocks"] == before
+
+    fresh = ask_about_block(send, "planned", "Remove Reading", dict(action="delete_planned_block", block_id=1))
+    _, events = reply(fresh, "Remove Reading")
+    assert dict(events)["tracking_result"]["undo_available"]
+    assert not client.get(f"/days/{TODAY}").raise_for_status().json()["planned_blocks"]
 
 
 def restore_legacy_options(engine, run):

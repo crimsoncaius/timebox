@@ -2,9 +2,10 @@ from uuid import uuid4
 
 import pytest
 
-from app.services import assistant_agent
+from app.services import assistant_agent, assistant_storage
 from tests.test_ambient_conversations import DAY, PATH, ambient, submit
-from tests.test_assistant import decode, isolated_assistant as isolated_assistant
+from tests.test_assistant import decode
+from tests.test_assistant import isolated_assistant as isolated_assistant
 from tests.test_assistant_reliability import answer, model, tool_call
 
 QUESTION = {"prompt": "Which workout?", "kind": "single", "options": ["Run", "Gym"], "recommended": "Run"}
@@ -27,6 +28,26 @@ def test_question_survives_reload_and_reply_is_scoped(client, monkeypatch, is_am
     assert reply[-1][0] == "completed", reply
     assert reply[-2][1]["text"] == "Gym selected."
     assert submit(client, key, "Gym", reply_to=run, capabilities=caps).status_code == 409
+
+
+@pytest.mark.parametrize("status", ["interrupted", "stopped"])
+def test_ambient_question_is_retryable_only_after_a_live_handoff_fails(client, monkeypatch, status):
+    scripted = model(tool_call("ask_user", QUESTION), answer("Gym selected."))
+    monkeypatch.setattr(assistant_agent, "create_models", lambda: [scripted])
+    key = ambient(client)
+    caps = ["questions_v1", "ambient_v1"]
+    run, handoff = str(uuid4()), str(uuid4())
+    events = decode(submit(client, key, "Move my workout", run_id=run, capabilities=caps))
+    assert events[-2][1]["ask_user"] == QUESTION
+    client.post(f"{PATH}/{key}/runs/{run}/ack").raise_for_status()
+
+    # A different worker now owns the reply, under the new Internal conversation.
+    assistant_storage.begin(key, handoff, "Compare with goals", "test", owner="other", screen=DAY, reply_to=run)
+    assistant_storage.select_owner(key, handoff, "other", "internal", {})
+    assert submit(client, key, "Gym", reply_to=run, capabilities=caps).status_code == 409
+    assistant_storage.capture(handoff, "", {}, None, status)
+    retry = decode(submit(client, key, "Gym", reply_to=run, capabilities=caps).raise_for_status())
+    assert retry[-1][0] == "completed" and retry[-2][1]["text"] == "Gym selected."
 
 
 def test_invalid_question_cannot_publish_or_mix_with_read(client, monkeypatch):

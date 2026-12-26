@@ -218,12 +218,25 @@ def answer_without_schedule(attempt):
     return answer
 
 
+def _has_later_handoff(db, key, attempt_id, now):
+    # A handoff moves the attempt to Internal but still counts in the Ambient
+    # transcript. An interrupted or stopped answer leaves the question retryable.
+    return db.scalar(select(AssistantAttempt.id).join(
+        AssistantAmbientTurn, AssistantAmbientTurn.run_id == AssistantAttempt.run_id,
+    ).where(
+        AssistantAmbientTurn.origin_id == key, AssistantAmbientTurn.destination == "internal",
+        AssistantAttempt.id > attempt_id,
+        or_(AssistantAttempt.status == "completed", assistant_runs.live(now)),
+    ).limit(1)) is not None
+
+
 def begin(key, run_id, question, model, owner=None, capabilities=None, *, screen=None, quick_request_id=None, reply_to=None):
     """Save the question; with an ``owner`` the attempt is a leased run that
     excludes any other live run of the conversation on every worker."""
     try:
         with write_session(key) as db:
-            lease = assistant_runs.admit(db, key, owner, dt.datetime.now(dt.UTC)) if owner else {}
+            now = dt.datetime.now(dt.UTC)
+            lease = assistant_runs.admit(db, key, owner, now) if owner else {}
             row = db.get(AssistantConversation, key, with_for_update=True)
             if owner and (row is None or row.closed_at is not None or (row.surface == "ambient") != (screen is not None)):
                 raise HTTPException(409, "The conversation does not match this entry point.")
@@ -233,7 +246,8 @@ def begin(key, run_id, question, model, owner=None, capabilities=None, *, screen
                     AssistantAttempt.conversation_id == key, AssistantAttempt.status == "completed"
                 ).order_by(AssistantAttempt.id.desc()).limit(1))
                 if (not previous or previous.run_id != reply_to or not previous.acknowledged
-                        or not (previous.context_inputs or {}).get("ask_user")):
+                        or not (previous.context_inputs or {}).get("ask_user")
+                        or (row.surface == "ambient" and _has_later_handoff(db, key, previous.id, now))):
                     raise HTTPException(409, "This question is no longer current. Refresh the conversation.")
                 inputs = previous.context_inputs
                 reply = {**inputs["question_origin"], "question": inputs["ask_user"],
