@@ -16,7 +16,7 @@ def test_chronicle_excludes_opened_dates_and_reports_saved_plans(client):
     response = client.get("/days/chronicle?month=2026-05")
     assert response.status_code == 200
     assert response.json()["days"] == [{
-        "date": "2026-05-03", "planned_count": 1, "actual_count": 0,
+        "date": "2026-05-03", "planned_count": 1, "planned_minutes": 60, "actual_count": 0,
         "has_completion": False, "actual_blocks": [],
     }]
 
