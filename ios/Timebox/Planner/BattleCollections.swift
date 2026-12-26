@@ -467,8 +467,7 @@ struct TaskCollection: View {
     private var visible: [JSON] {
         let id = project.map(planner.resolved)
         return rows.filter { task in
-            (id == nil || (task["project_id"].int ?? 0) == id) && filter.includes(task) &&
-            (search.isEmpty || task["title"].string?.localizedCaseInsensitiveContains(search) == true)
+            (id == nil || (task["project_id"].int ?? 0) == id) && filter.includes(task, search: search)
         }
     }
 
@@ -513,7 +512,7 @@ struct TaskCollection: View {
     @ViewBuilder private var emptyCollection: some View {
         if !search.isEmpty || !filter.empty || project != nil {
             TimeboxEmptyState(icon: "magnifyingglass", title: "No matching Tasks",
-                              detail: "Try changing your search or your board filters.") {
+                              detail: search.isEmpty ? "Try changing your board filters." : "Try a different title or description.") {
                 if !search.isEmpty { Button("Clear search") { search = "" }.frame(minHeight: 44) }
             }
         } else if state == "trash" {

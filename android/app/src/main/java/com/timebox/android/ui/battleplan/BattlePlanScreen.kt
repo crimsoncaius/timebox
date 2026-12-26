@@ -51,6 +51,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Archive
+import androidx.compose.material.icons.outlined.Cancel
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.DeleteOutline
@@ -1133,19 +1135,44 @@ private fun UtilityTaskList(
                 modifier = Modifier.padding(start = 8.dp),
             )
         }
-        if (state.visibleTasks.isEmpty()) {
+        var search by remember(state.collection) { mutableStateOf("") }
+        OutlinedTextField(
+            value = search, onValueChange = { search = it }, singleLine = true,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            label = { Text("Search") },
+            leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
+            trailingIcon = {
+                if (search.isNotEmpty()) {
+                    IconButton(onClick = { search = "" }) { Icon(Icons.Outlined.Cancel, contentDescription = "Clear search") }
+                }
+            },
+        )
+        val matches = state.visibleTasks.filter { task ->
+            search.isEmpty() || task.title.contains(search, ignoreCase = true) ||
+                task.description.contains(search, ignoreCase = true) ||
+                task.subtasks.any { it.title.contains(search, ignoreCase = true) }
+        }
+        if (matches.isEmpty()) {
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = LocalNavigationDockInset.current)) {
                 val archived = state.collection == TaskCollection.Archived
-                CenteredEmptyState(
-                    icon = if (archived) Icons.Outlined.Archive else Icons.Outlined.Delete,
-                    title = if (archived) "No archived tasks" else "Trash is empty",
-                    description = if (archived) "Completed tasks you archive appear here. You can restore them to the board any time."
-                        else "Tasks you delete stay here for 30 days, so you have time to restore them.",
-                )
+                val filtered = state.activeFilterCount > 0 || state.selectedScope != BattlePlanScope.All || state.hideCompleted
+                if (search.isNotEmpty() || filtered) {
+                    CenteredEmptyState(
+                        icon = Icons.Outlined.Search, title = "No matching Tasks",
+                        description = if (search.isEmpty()) "Try changing your board filters." else "Try a different title or description.",
+                    )
+                } else {
+                    CenteredEmptyState(
+                        icon = if (archived) Icons.Outlined.Archive else Icons.Outlined.Delete,
+                        title = if (archived) "No archived tasks" else "Trash is empty",
+                        description = if (archived) "Completed tasks you archive appear here. You can restore them to the board any time."
+                            else "Tasks you delete stay here for 30 days, so you have time to restore them.",
+                    )
+                }
             }
         } else {
             LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                items(state.visibleTasks, key = { it.id }) { task ->
+                items(matches, key = { it.id }) { task ->
                     Column(Modifier.fillMaxWidth().clip(TimeboxShapes.card).background(TimeboxTheme.colors.low).padding(14.dp)) {
                         Text(task.title, style = TimeboxTheme.type.label)
                         Text(task.project?.name ?: "Admin", style = TimeboxTheme.type.bodySmall, color = TimeboxTheme.colors.onVariant)

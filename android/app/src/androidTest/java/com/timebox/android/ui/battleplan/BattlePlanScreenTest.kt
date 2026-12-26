@@ -34,6 +34,7 @@ import androidx.compose.ui.test.performTextInput
 import com.timebox.android.data.BattleTask
 import com.timebox.android.data.PriorityLevel
 import com.timebox.android.data.Project
+import com.timebox.android.data.TaskCollection
 import com.timebox.android.data.TaskStatus
 import com.timebox.android.data.TaskType
 import com.timebox.android.ui.theme.TimeboxTheme
@@ -670,6 +671,32 @@ class BattlePlanScreenTest {
         compose.onNodeWithContentDescription("Actions for Task 1").performClick()
         compose.onNodeWithText("Move to Trash").performClick()
         compose.runOnIdle { check(trashRequested == 1) }
+    }
+
+    @Test
+    fun trashSearchMatchesDescriptionsAndTitlesAndCanBeCleared() {
+        compose.setContent {
+            TimeboxTheme(darkTheme = false) {
+                BattlePlanScreen(
+                    state = BattlePlanUiState(
+                        loading = false, collection = TaskCollection.Trash,
+                        tasks = listOf(
+                            battleTask(1).copy(title = "Train to Ipoh", description = "Locker 42"),
+                            battleTask(2).copy(title = "Train to Ipoh"),
+                        ),
+                    ),
+                    onRetry = {},
+                )
+            }
+        }
+
+        compose.onNode(hasSetTextAction()).performTextInput("locker")
+        compose.onNodeWithText("Train to Ipoh").fetchSemanticsNode()
+        compose.onNode(hasSetTextAction()).performTextInput(" missing")
+        compose.onNodeWithText("Try a different title or description.").fetchSemanticsNode()
+        compose.onNodeWithContentDescription("Clear search").performClick()
+        compose.onNode(hasSetTextAction()).performTextInput("IPOH")
+        check(compose.onAllNodesWithText("Train to Ipoh").fetchSemanticsNodes().size == 2)
     }
 
     @Test

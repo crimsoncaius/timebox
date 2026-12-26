@@ -59,11 +59,14 @@ struct TaskFilter: Equatable {
         paths = Set(updated.compactMap { selected.contains($0.id) ? $0["name"].string : nil })
         paths = paths.filter { !covers($0) }
     }
-    func includes(_ task: JSON) -> Bool {
+    func includes(_ task: JSON, search: String = "") -> Bool {
         let path = task["task_type"]["name"].string ?? ""
         return (urgency.isEmpty || urgency.contains(task["urgency"].string ?? ""))
             && (importance.isEmpty || importance.contains(task["importance"].string ?? ""))
             && (paths.isEmpty || paths.contains(path) || covers(path))
+            && (search.isEmpty || task["title"].string?.localizedCaseInsensitiveContains(search) == true
+                || task["description"].string?.localizedCaseInsensitiveContains(search) == true
+                || task["subtasks"].array.contains { $0["title"].string?.localizedCaseInsensitiveContains(search) == true })
     }
 }
 
@@ -214,12 +217,7 @@ struct BattlePlanView: View {
     }
 
     private var scope: [JSON] {
-        projectTasks.filter { row in
-            pages.battle.filter.includes(row)
-                && (search.isEmpty || (row["title"].string ?? "").localizedCaseInsensitiveContains(search)
-                    || (row["description"].string ?? "").localizedCaseInsensitiveContains(search)
-                    || row["subtasks"].array.contains { $0["title"].string?.localizedCaseInsensitiveContains(search) == true })
-        }
+        projectTasks.filter { pages.battle.filter.includes($0, search: search) }
     }
     private var scopeTitle: String {
         guard let project else { return "All Tasks" }

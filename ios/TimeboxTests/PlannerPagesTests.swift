@@ -5,6 +5,19 @@ import TimeboxCore
 
 @MainActor
 struct PlannerPagesTests {
+    @Test func taskSearchMatchesDescriptionsWithoutBypassingFilters() {
+        let trips: [JSON] = [
+            ["title": "Train to Ipoh", "description": "Locker 42", "urgency": "high"],
+            ["title": "Train to Ipoh", "description": "", "subtasks": [["title": "Pack"]]]
+        ]
+        let filter = TaskFilter()
+        #expect(trips.filter { filter.includes($0, search: "locker") } == [trips[0]])
+        #expect(trips.filter { filter.includes($0, search: "IPOH") } == trips)
+        #expect(trips.filter { filter.includes($0, search: "pack") } == [trips[1]])
+        #expect(!filter.includes(trips[0], search: "absent"))
+        #expect(!TaskFilter(urgency: ["low"]).includes(trips[0], search: "locker"))
+    }
+
     @Test func battleViewCountsFilterCategoriesAndPreservesManualPositions() {
         var filter = TaskFilter(urgency: ["high", "medium"], paths: ["work"])
         #expect(filter.activeCount == 2)
