@@ -537,6 +537,10 @@ def prepare(db, state, body, operations, timezone="UTC"):
                          (data.get("task_id") and db.get(Task, data["task_id"]) is None) or
                          (data.get("planned_block_id") and db.get(TimeBlock, data["planned_block_id"]) is None)):
                 raise ValueError("Undo is unavailable because a referenced item was removed")
+            # Task eligibility can change without changing the journal. Check it
+            # only when admitting a request to resume a running Actual Block.
+            if data and part["end"] is None and data.get("task_id") is not None:
+                actuals.validate_item(db, data["task_type_id"], data["task_id"], for_update=True)
         return {"ranges": saved["ranges"],
                 "undo_guard": {k: saved[k] for k in ("start", "end", "digest") if k in saved}}, start
     target = next((p for p in known if p["data"] and identity(p) == body.target_id), None)

@@ -1,6 +1,9 @@
 import pytest
 
+from tests.test_activity_api import command
 from tests.test_activity_reconciliation import at, make, ranges, send, tracking  # noqa: F401
+from tests.test_activity_task_deletion import linked_task
+from tests.test_completion_tracking import assert_replay_agrees
 
 
 def history(client):
@@ -36,6 +39,92 @@ def test_offline_chain_undo_uses_predecessor_and_same_base(tracking):
     request = undo(before, operation)
     request.update(predecessor_id=operation['operation_id'], target_id=None)
     assert send(tracking, request)['records'] == before['records']
+
+
+def switch_from_task(client):
+    task = linked_task(client)
+    first = send(client, make(client.get('/activity').json(), 'start', 8, task_id=task['id'], note='Draft'))
+    change = make(first, 'switch', 9, sequence=2, name='Break', note='Keep this')
+    switched = send(client, change)
+    return task['id'], first, switched
+
+
+@pytest.mark.parametrize('state', ['completed', 'archived', 'trashed'])
+@pytest.mark.parametrize('queued', [False, True], ids=['immediate', 'queued'])
+def test_switch_undo_cannot_resume_inactive_work(tracking, state, queued):
+    task_id, first, switched = switch_from_task(tracking)
+    switch_id = switched['acknowledgement']['operation_id']
+    url = f'/tasks/{task_id}'
+    if state == 'trashed':
+        assert tracking.delete(url).status_code == 200
+    else:
+        assert tracking.post(f'{url}/complete').status_code == 200
+        if state == 'archived':
+            assert tracking.post('/tasks/archive-completed', json={'task_ids': [task_id]}).status_code == 204
+
+    task = tracking.get(url).json()
+    saved = tracking.get('/activity').json()
+    history_before = tracking.get('/change-history').json()
+    if queued:
+        # Authored before the Task changed, without the switch's server Block ID.
+        request = make(first, 'undo_switch', 10, sequence=3, undo_operation_id=switch_id,
+                       predecessor_id=switch_id, target_id=None)
+    else:
+        request = command(saved, 'undo_switch', sequence=3, undo_operation_id=switch_id,
+                          effective={'mode': 'instant', 'at': saved['server_at']})
+    rejected = tracking.post('/activity/commands', json=request)
+    assert rejected.status_code == 422, rejected.text
+    assert ('reopen' if state == 'completed' else 'Only active tasks') in rejected.text
+    after = tracking.get('/activity').json()
+    assert after['current'] == switched['current']
+    assert after['records'] == saved['records']
+    assert after['cursor'] == saved['cursor']
+    assert after['operation_outcomes'] == saved['operation_outcomes']
+    assert tracking.get(url).json() == task
+    assert tracking.get('/change-history').json() == history_before
+
+    stopped = send(tracking, command(after, 'stop', sequence=4))
+    assert stopped['current'] is None
+    assert stopped['records'] == [
+        saved['records'][0], {**switched['current'], 'end_at': stopped['acknowledgement']['effective_at']},
+    ]
+    assert_replay_agrees(tracking)
+
+
+@pytest.mark.parametrize('reopen', [False, True])
+def test_switch_undo_can_resume_eligible_work_and_retry_after_completion(tracking, reopen):
+    task_id, first, switched = switch_from_task(tracking)
+    request = make(switched, 'undo_switch', 10, sequence=3,
+                   undo_operation_id=switched['acknowledgement']['operation_id'])
+    if reopen:
+        assert tracking.post(f'/tasks/{task_id}/complete').status_code == 200
+        assert tracking.post(f'/tasks/{task_id}/reopen').status_code == 200
+    other = tracking.post('/tasks', json={'title': 'Other'}).json()
+    assert tracking.post(f"/tasks/{other['id']}/complete").status_code == 200
+    restored = send(tracking, request)
+    assert restored['current'] == first['current']
+    assert restored['records'] == first['records']
+
+    # Retrying an already applied Undo must return its receipt without restarting time.
+    assert tracking.post(f'/tasks/{task_id}/complete').status_code == 200
+    ended = tracking.get('/activity').json()
+    assert ended['current'] is None
+    retry = send(tracking, request)
+    assert retry['current'] is None
+    assert retry['records'] == ended['records']
+    assert retry['cursor'] == ended['cursor']
+    assert_replay_agrees(tracking)
+
+
+def test_switch_undo_can_restore_closed_history_for_an_inactive_task(tracking):
+    task_id, _, _ = switch_from_task(tracking)
+    assert tracking.delete(f'/tasks/{task_id}').status_code == 200
+    before = tracking.get('/activity').json()
+    change = make(before, 'switch', 8, 30, action_at=at(10), sequence=3, name='Replacement')
+    switched = send(tracking, change)
+    restored = send(tracking, make(switched, 'undo_switch', 11, sequence=4, undo_operation_id=change['operation_id']))
+    assert restored['records'] == before['records']
+    assert restored['current'] == before['current']
 
 
 @pytest.mark.parametrize('late', [False, True])

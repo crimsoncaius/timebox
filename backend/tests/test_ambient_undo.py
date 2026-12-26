@@ -101,6 +101,24 @@ def test_undo_refuses_to_change_newer_activity(task_type_id):
     assert after.cursor == stopped.cursor
 
 
+def test_switch_undo_preserves_the_receipt_when_the_previous_task_is_done(client, task_type_id):
+    task = client.post("/tasks", json={"title": "Draft", "task_type_id": task_type_id}).json()
+    start = run_for(task_type_id, task={"id": task["id"]}, block_name="Draft")
+    assert reviews.execute_run(start)["action"] == "start"
+    run_id = run_for(task_type_id)
+    recorded = reviews.execute_run(run_id, expected_cursor=reviews.activity_cursor())
+    assert recorded["action"] == "switch" and recorded["undo_available"]
+    assert client.post(f"/tasks/{task['id']}/complete").status_code == 200
+    before = snapshot()
+
+    with pytest.raises(HTTPException) as error:
+        reviews.undo_run(run_id)
+    assert error.value.status_code == 409 and "reopen" in error.value.detail
+    assert reviews.result(run_id) == recorded
+    after = snapshot()
+    assert after.records == before.records and after.cursor == before.cursor
+
+
 def test_legacy_recording_cannot_use_ambient_undo(task_type_id):
     run_id = run_for(task_type_id)
     assert "undo_available" not in reviews.execute_run(run_id)
