@@ -255,10 +255,6 @@ def undo_run(run_id: str, protocol=None) -> dict[str, str]:
             inverse = operation.intent.get("switch_undo") if operation and operation.intent else None
             if not inverse or operation.device_id != ASSISTANT_ONLINE_DEVICE:
                 raise ValueError("Undo is unavailable for this tracking request.")
-            for part in inverse["ranges"]:
-                data = part["data"]
-                if data and data.get("task_id") is not None and part["end"] is None:
-                    actual_block_service.validate_item(db, data["task_type_id"], data["task_id"])
             command = _command(db, state, kind="undo_switch", operation_id=uuid4(),
                 at=dt.datetime.now(dt.UTC), undo_operation_id=operation.operation_id)
             capture(db, "assistant")
