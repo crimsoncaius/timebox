@@ -77,10 +77,17 @@ def ensure_current(capabilities, *, surface="internal"):
         raise HTTPException(503, "Conversation could not be opened. Please retry.") from None
 
 
+def close_pending_proposals(db, conversation):
+    """Retire unconfirmed reviews while holding the conversation's scope lock."""
+    from app.services import assistant_changes, assistant_domain_proposals, assistant_task_operations
+
+    assistant_task_operations.close_pending(db, conversation.id)
+    assistant_changes.close_pending(db, conversation.id)
+    assistant_domain_proposals.close_pending(db, conversation.id, conversation.closed_at)
+
+
 def _close(db, conversation):
     """Close and fence the active response in the same conversation transaction."""
-    from app.services.assistant_task_operations import close_pending
-
     now = dt.datetime.now(dt.UTC)
     conversation.closed_at = conversation.closed_at or now
     # An owner can checkpoint or finish before its next heartbeat. Preserve any
@@ -92,7 +99,7 @@ def _close(db, conversation):
         .returning(AssistantAttempt.run_id)
     )
     stopping = db.scalars(stop).all()
-    close_pending(db, conversation.id)
+    close_pending_proposals(db, conversation)
     return stopping
 
 

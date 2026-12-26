@@ -157,7 +157,7 @@ def transcript(db, row):
     for proposal in db.scalars(select(AssistantDomainProposal).where(
         AssistantDomainProposal.conversation_id == row.id,
     ).order_by(AssistantDomainProposal.created_at, AssistantDomainProposal.id)):
-        domain_by_run[proposal.run_id].append(assistant_domain_proposals.public(proposal))
+        domain_by_run[proposal.run_id].append(assistant_domain_proposals.public(proposal, closed_at=row.closed_at))
     return {
         **metadata(row, attempts[0].question if attempts else None, attempts[-1].question if attempts else None,
                    max((attempt.updated_at for attempt in attempts), default=None)),
@@ -203,6 +203,8 @@ def resume_conversation(key):
                 ).limit(1))
                 if stopping is not None:
                     raise HTTPException(409, "Wait for the previous response to finish stopping.")
+                # Older workers closed conversations without recording all proposal outcomes.
+                assistant_storage.close_pending_proposals(db, row)
                 row.closed_at = None
             row.resumed_at = dt.datetime.now(dt.UTC)
             db.commit()
