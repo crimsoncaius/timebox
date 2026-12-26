@@ -24,7 +24,7 @@ final class PlannerStore {
     @ObservationIgnored weak var decisions: ProposalDecisions?
     private var snapshot: JSON
     private var journal: PlannerJournal
-    private var projection: PlannerProjection
+    private(set) var projection: PlannerProjection
     private let now: () -> Date
     private var windowReadAt: Date?
     private var closed = false
@@ -285,6 +285,7 @@ final class PlannerStore {
                 var next = journal
                 next.reject(op.id, reason: error.detail ?? "The planner changed. Review this edit.")
                 try save(next)
+                tracking?.checkTaskRejection(in: next.operations)
             } catch is CancellationError { throw CancellationError() }
             catch { failure = error }
 
@@ -370,6 +371,31 @@ final class PlannerStore {
     func check(_ subtask: JSON) throws {
         try submit(["kind": "check", "target": subtask["id"], "expected": subtask.fields(["checked"]),
                     "values": ["checked": .bool(subtask["checked"].bool != true)]])
+    }
+
+    enum Completion: Equatable {
+        case queued(String)
+        case online(Int, String)
+    }
+
+    func completeLinkedTask(_ task: JSON, beforeSend: (() throws -> Void)? = nil) async throws -> Completion {
+        if projection.canQueueCompletion(task) { return .queued(try complete(task)) }
+        let result = try await request(.post, "tasks/\(task.id)/complete", beforeSend: beforeSend)
+        guard result["task"].id == task.id, result["task"]["status"] == "completed",
+              let token = result["undo_token"].string, !token.isEmpty else { throw PlannerFailure.inconsistent }
+        return .online(task.id, token)
+    }
+
+    func undoCompletion(_ completion: Completion, beforeSend: (() throws -> Void)? = nil) async throws {
+        switch completion {
+        case let .queued(operation): try undo(operation)
+        case let .online(id, token):
+            let task = try await request(.post, "tasks/\(id)/undo-completion", body: ["undo_token": .string(token)],
+                                         beforeSend: beforeSend)
+            guard task.id == id, task["status"] == "open" || task["status"] == "in_progress" else {
+                throw PlannerFailure.inconsistent
+            }
+        }
     }
 
     @discardableResult func complete(_ task: JSON, keep: Int? = nil) throws -> String {
