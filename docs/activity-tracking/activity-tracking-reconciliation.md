@@ -89,8 +89,16 @@ replay before repairing such a guard. The correction must still own time or
 a gap, the remote replacement must remain in effect and the projected Block
 must match the saved record. If a start was corrected more than once, each
 guard must confirm the preceding version. The outcome stays `superseded` and
-Undo stays unavailable. Fully displaced corrections and ambiguous history
-stay untouched.
+Undo stays unavailable. The server leaves ambiguous history untouched.
+
+A Supporting Note can own the whole saved Block and still depend on the
+corrected start. If the saved record and preview confirm that chain, the
+note keeps the guard for its observed owner. Replay checks the guard at the
+original correction and checks the open Block again when applying the note.
+A Stop or Switch between those actions preserves the start and prevents the
+note from reopening the Block. The displaced correction's own guard stays
+unchanged. Older full-range edits have no such dependency.
+
 If an older replay already changed recorded time, compare Day and Change
 History before correcting the affected intervals. See the
 [merge regressions](../../backend/tests/test_activity_type_merge.py).
