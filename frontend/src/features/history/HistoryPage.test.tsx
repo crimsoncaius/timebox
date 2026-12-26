@@ -148,6 +148,32 @@ describe('HistoryPage', () => {
     expect(screen.getByTestId('chronicle-month-heading')).toHaveTextContent('February 1980')
   })
 
+  it.each(['Retry', 'This month'])('lets %s recover a failed month without reporting zero time', async action => {
+    const user = userEvent.setup()
+    days = [{ date: '1980-02-12', planned_count: 1, planned_minutes: 45, actual_count: 0, actual_blocks: [], has_completion: false }]
+    const load = globalThis.fetch
+    let fail = action === 'Retry'
+    globalThis.fetch = vi.fn(async (url, init) => {
+      if (fail && String(url).includes('/days/chronicle')) return new Response('', { status: 503 })
+      return load(url, init)
+    })
+    render(<MemoryRouter initialEntries={['/history']}><HistoryPage /></MemoryRouter>)
+    if (!fail) {
+      await user.click(await screen.findByRole('button', { name: 'Previous month' }))
+      expect(await screen.findByTestId('chronicle-month-heading')).toHaveTextContent('January')
+      fail = true
+      await user.click(screen.getByRole('button', { name: 'This month' }))
+    }
+    const error = await screen.findByRole('alert')
+    expect(screen.queryByText(/No planned, recorded/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/recorded across/)).not.toBeInTheDocument()
+    fail = false
+    await user.click(screen.getByRole('button', { name: action }))
+    expect(await screen.findByTestId('chronicle-month-heading')).toHaveTextContent('February')
+    expect(screen.getByText(/0h 45m planned/)).toBeInTheDocument()
+    expect(error).not.toBeInTheDocument()
+  })
+
   it('adds seconds before formatting the Calendar day and month', async () => {
     const date = '1980-02-12'
     days = [{
