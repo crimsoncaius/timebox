@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -8,6 +8,7 @@ from app.db.session import get_db
 from app.models.time_goal import TimeGoal
 from app.schemas.task_type import (
     TaskTypeCreate,
+    TaskTypeDeletePreview,
     TaskTypeListItem,
     TaskTypeMergePreview,
     TaskTypeMergeRequest,
@@ -85,9 +86,19 @@ def patch_task_type(
     return TaskTypeRead.model_validate(row)
 
 
+@router.get("/{task_type_id}/delete-preview", response_model=TaskTypeDeletePreview)
+def preview_deletion(task_type_id: int, response: Response, db: Session = Depends(get_db)):
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return task_type_service.review_deletion(db, task_type_id).preview
+    except ValueError as e:
+        raise HTTPException(404 if str(e) == "Task type not found" else 422, str(e)) from e
+
+
 @router.delete("/{task_type_id}", status_code=204)
 def delete_task_type(
     task_type_id: int,
+    preview_token: str | None = Query(None),
     cascade_blocks: bool = Query(False),
     migrate_blocks_to: int | None = Query(None),
     clear_task_references: bool = Query(False),
@@ -104,6 +115,7 @@ def delete_task_type(
         task_type_service.delete_with_reference_resolution(
             db,
             task_type_id,
+            preview_token=preview_token,
             clear_task_references=clear_task_references,
             cascade_blocks=cascade_blocks,
             migrate_blocks_to=migrate_blocks_to,
@@ -111,6 +123,9 @@ def delete_task_type(
             delete_goals=delete_goals,
         )
         db.commit()
+    except task_type_service.StaleDeletionPreview as e:
+        db.rollback()
+        raise HTTPException(status_code=412, detail=str(e)) from e
     except ValueError as e:
         db.rollback()
         msg = str(e)
@@ -135,6 +150,7 @@ def delete_task_type(
     except Exception:
         db.rollback()
         raise
+
 
 @router.post("/{task_type_id}/merge-preview", response_model=TaskTypeMergePreview)
 def preview_merge(task_type_id: int, body: TaskTypeMergeRequest, db: Session = Depends(get_db)):

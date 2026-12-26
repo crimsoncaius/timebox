@@ -15,6 +15,7 @@ from tests.test_assistant import isolated_assistant as isolated_assistant
 from tests.test_assistant_domain import TODAY, confirm, draft
 from tests.test_assistant_reliability import answer, model, tool_call
 from tests.test_task_type_merge import category, merge, preview
+from tests.test_task_types_api import delete_type
 from tests.test_time_goals import goal
 
 REVIEWED_TYPES = [
@@ -100,7 +101,7 @@ def test_approval_never_follows_merged_types_even_if_the_survivor_has_the_review
 @pytest.mark.parametrize("recreate", [False, True])
 def test_removed_destination_cannot_be_replaced_by_a_new_type_with_the_same_path(client, recreate):
     proposal = review(client, "replace")
-    assert client.delete(f"/task-types/{types(client)['piano']}").status_code == 204
+    assert delete_type(client, types(client)["piano"]).status_code == 204
     if recreate:
         category(client, "piano")  # SQLite can also reuse the deleted integer ID.
     assert_stale(client, proposal)

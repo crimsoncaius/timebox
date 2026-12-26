@@ -245,15 +245,21 @@ class TimeboxRepository private constructor(
     suspend fun mergeTaskType(preview: com.timebox.android.data.remote.TaskTypeMergePreview): Result<com.timebox.android.data.remote.TaskTypeMergePreview> =
         onlineChange { api().mergeTaskType(preview.sourceId, com.timebox.android.data.remote.TaskTypeMergeRequest(preview.targetId, preview.previewToken)) }
 
+    suspend fun previewTaskTypeDeletion(id: Int) = call { api().previewTaskTypeDeletion(id) }
+
     suspend fun deleteTaskType(
-        id: Int,
-        cascadeBlocks: Boolean = false,
-        migrateBlocksTo: Int? = null,
-        clearTaskReferences: Boolean = false,
-        migrateGoalsTo: Int? = null,
-        deleteGoals: Boolean = false,
+        preview: com.timebox.android.data.remote.TaskTypeDeletePreview,
+        migrateTo: Int?,
     ): Result<Unit> = onlineChange {
-        api().deleteTaskType(id, cascadeBlocks.takeIf { it }, migrateBlocksTo, clearTaskReferences, migrateGoalsTo, deleteGoals)
+        val type = preview.taskType
+        api().deleteTaskType(
+            type.id, preview.previewToken,
+            cascadeBlocks = true.takeIf { migrateTo == null && type.usageCount > 0 },
+            migrateBlocksTo = migrateTo.takeIf { type.usageCount > 0 },
+            clearTaskReferences = type.taskUsageCount > 0 || type.recurringTemplateUsageCount > 0,
+            migrateGoalsTo = migrateTo.takeIf { type.timeGoalUsageCount > 0 },
+            deleteGoals = migrateTo == null && type.timeGoalUsageCount > 0,
+        )
     }
 
     suspend fun createBlock(

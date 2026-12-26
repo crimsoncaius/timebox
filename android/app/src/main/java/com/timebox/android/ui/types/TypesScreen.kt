@@ -39,6 +39,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -58,6 +59,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.timebox.android.data.TaskType
 import com.timebox.android.data.taskTypePathParts
+import com.timebox.android.data.toModel
 import com.timebox.android.ui.components.ErrorState
 import com.timebox.android.ui.components.EmptyStateCard
 import com.timebox.android.ui.components.Hairline
@@ -73,9 +75,8 @@ fun TypesScreen(
     onAdd: () -> Unit,
     onToggleBranch: (Int) -> Unit,
     onDelete: (TaskType) -> Unit,
-    onConfirmCascade: () -> Unit,
+    onConfirmDelete: (String, Int?) -> Unit,
     onMigrateTarget: (Int?) -> Unit,
-    onConfirmMigrate: () -> Unit,
     onDismissCascade: () -> Unit,
     onRetry: () -> Unit,
     onRename: (TaskType) -> Unit = {},
@@ -197,9 +198,13 @@ fun TypesScreen(
     if (state.renaming != null) {
         RenameTaskTypeSheet(state, onRenameChange, onSaveRename, onCancelRename, onConfirmMerge, onBackFromMerge)
     }
-    val pending = state.pendingCascade
-    if (pending != null) {
-        val otherTypes = state.groups.flatMap { it.items }.filter { it.id != pending.id }
+    val preview = state.pendingCascade
+    if (preview != null) key(preview.previewToken) {
+        val pending = preview.taskType.toModel()
+        val hasGoals = pending.timeGoalUsageCount > 0
+        val hasBlocks = pending.usageCount > 0
+        val otherTypes = state.groups.flatMap { it.items }.filter { it.id > 0 && it.id != pending.id }
+        val destination = otherTypes.firstOrNull { it.id == state.migrateBlocksTo }
         var migrateMenu by remember { mutableStateOf(false) }
         TimeboxDialog(
             title = "Delete ${pending.name}?",
@@ -207,33 +212,65 @@ fun TypesScreen(
             onDismiss = onDismissCascade,
             kicker = "Task Type",
             tone = DialogTone.Destructive,
+            busy = state.saving,
             primary = SheetPrimary.Action(
-                if (pending.timeGoalUsageCount > 0) "Delete goals, blocks and type" else if (pending.usageCount > 0) "Delete blocks and type" else "Clear references and delete",
-                onConfirmCascade,
+                when {
+                    state.saving -> "Deleting…"
+                    hasGoals && hasBlocks -> "Delete type, blocks and goals"
+                    hasGoals -> "Delete type and goals"
+                    hasBlocks -> "Delete blocks and type"
+                    pending.hasTaskReferences -> "Clear references and delete"
+                    else -> "Delete Task Type"
+                },
+                { onConfirmDelete(preview.previewToken, null) },
             ),
         ) {
+            if (state.deletionChanged) {
+                Text(
+                    "The Task Type or its references changed. Nothing was deleted. Review the updated details before deleting.",
+                    style = TimeboxTheme.type.bodySmall, color = colors.error,
+                )
+            }
             Text(
                 text = buildString {
-                    append("Used by ${pending.usageCount} block(s), ${pending.taskUsageCount - pending.archivedTaskUsageCount - pending.trashedTaskUsageCount} active task(s), ${pending.archivedTaskUsageCount} archived task(s), ${pending.trashedTaskUsageCount} trashed task(s), and ${pending.recurringTemplateUsageCount} recurring template(s). ")
-                    if (pending.hasTaskReferences) append("Affected tasks and Recurring Task Series will become Unset. ")
-                    if (pending.taskUsageCount > 0) append("Restoring archived or trashed tasks will not restore their type. ")
-                    if (pending.timeGoalUsageCount > 0) append("${pending.timeGoalUsageCount} Time Goal(s), including ended history, must be deleted or retargeted. Retargeting recalculates their historical progress. ")
-                    append("This cannot be undone. ")
-                    if (pending.usageCount > 0) append("Blocks are classified independently of tasks. Delete all blocks using this type, or move them to the selected type.")
+                    if (pending.hasTaskReferences) {
+                        val active = pending.taskUsageCount - pending.archivedTaskUsageCount - pending.trashedTaskUsageCount
+                        append("$active active, ${pending.archivedTaskUsageCount} archived and ${pending.trashedTaskUsageCount} trashed Tasks · ${pending.recurringTemplateUsageCount} Recurring Task Series. ")
+                        append("Affected Tasks and Recurring Task Series will become Unset. ")
+                        if (pending.taskUsageCount > 0) append("Restoring a Task will not restore its type. ")
+                    }
+                    if (hasBlocks) append("${pending.usageCount} time blocks. Delete all blocks using this type or move them to another type. ")
+                    if (hasGoals) {
+                        append(if (pending.timeGoalUsageCount == 1) "1 Time Goal. " else "${pending.timeGoalUsageCount} Time Goals. ")
+                        append("Deleting goals removes their targets and results, including ended goals. Retargeting recalculates historical progress. ")
+                    }
+                    append("This cannot be undone.")
                 },
                 style = TimeboxTheme.type.bodySmall,
                 color = colors.onVariant,
             )
-            if ((pending.usageCount > 0 || pending.timeGoalUsageCount > 0) && otherTypes.isNotEmpty()) {
+            preview.goalSummaries.forEach { goal ->
+                Text(goal, style = TimeboxTheme.type.bodySmall, color = colors.on)
+            }
+            if ((hasBlocks || hasGoals) && otherTypes.isNotEmpty()) {
                 Box {
-                    TextButton(onClick = { migrateMenu = true }) {
-                        Text(otherTypes.firstOrNull { it.id == state.migrateBlocksTo }?.name ?: "Choose migration target")
+                    TextButton(enabled = !state.saving, onClick = { migrateMenu = true }) {
+                        Text(destination?.name ?: "Choose migration target")
                     }
                     DropdownMenu(migrateMenu, { migrateMenu = false }) {
                         otherTypes.forEach { target -> DropdownMenuItem({ Text(target.name) }, { migrateMenu = false; onMigrateTarget(target.id) }) }
                     }
                 }
-                TextButton(enabled = state.migrateBlocksTo != null, onClick = onConfirmMigrate) { Text(if (pending.timeGoalUsageCount > 0) "Retarget goals and blocks, delete type" else "Migrate blocks and delete") }
+                TextButton(
+                    enabled = !state.saving && destination != null,
+                    onClick = { destination?.let { onConfirmDelete(preview.previewToken, it.id) } },
+                ) {
+                    Text(when {
+                        hasGoals && hasBlocks -> "Retarget goals and blocks, delete type"
+                        hasGoals -> "Retarget goals and delete type"
+                        else -> "Migrate blocks and delete"
+                    })
+                }
             }
         }
     }

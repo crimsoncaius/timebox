@@ -1,15 +1,17 @@
 import { useEffect, useRef, useState } from 'react'
-import type { TaskType } from '../lib/api'
+import type { TaskType, TaskTypeDeletePreview } from '../lib/api'
 
 export function DeleteTaskTypeResolutionModal({
-  taskType,
+  preview,
+  changed,
   migrateTargets,
   busy,
   onClose,
   onCascade,
   onMigrate,
 }: {
-  taskType: TaskType
+  preview: TaskTypeDeletePreview
+  changed: boolean
   migrateTargets: TaskType[]
   busy: boolean
   onClose: () => void
@@ -17,12 +19,15 @@ export function DeleteTaskTypeResolutionModal({
   onMigrate: (targetId: number) => void
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null)
+  const heading = useRef<HTMLHeadingElement>(null)
   const [migrateToId, setMigrateToId] = useState<number | null>(null)
 
   useEffect(() => {
     if (!dialogRef.current?.open) dialogRef.current?.showModal()
+    heading.current?.focus()
   }, [])
 
+  const { task_type: taskType, goal_summaries: goals } = preview
   const {
     name: taskTypeName,
     usage_count: blockUsageCount = 0,
@@ -34,6 +39,7 @@ export function DeleteTaskTypeResolutionModal({
   } = taskType
   const hasBlocks = blockUsageCount > 0
   const hasGoals = goalUsageCount > 0
+  const unused = !hasGoals && !hasBlocks && taskUsageCount === 0 && seriesUsageCount === 0
   const selectedMigrateToId = migrateTargets.some((target) => target.id === migrateToId)
     ? migrateToId
     : (hasGoals ? null : (migrateTargets[0]?.id ?? null))
@@ -47,19 +53,22 @@ export function DeleteTaskTypeResolutionModal({
     <dialog
       ref={dialogRef}
       aria-labelledby="delete-task-type-resolve-title"
-      className="max-w-lg rounded-2xl border border-outline-variant/20 bg-surface-container-lowest p-0 text-on-surface shadow-xl backdrop:bg-black/40 dark:border-dark-outline-variant dark:bg-dark-surface-container-lowest dark:text-dark-on-surface"
+      className="m-auto max-h-[90dvh] max-w-lg overflow-y-auto rounded-2xl border border-outline-variant/20 bg-surface-container-lowest p-0 text-on-surface shadow-xl backdrop:bg-black/40 dark:border-dark-outline-variant dark:bg-dark-surface-container-lowest dark:text-dark-on-surface"
       onCancel={(e) => {
         e.preventDefault()
         if (!busy) onClose()
       }}
     >
       <div className="border-b border-outline-variant/15 px-5 py-4 dark:border-dark-outline-variant/25">
-        <h2 id="delete-task-type-resolve-title" className="font-headline text-lg font-light tracking-tight">
+        <h2 ref={heading} tabIndex={-1} id="delete-task-type-resolve-title" className="font-headline text-lg font-light tracking-tight outline-none">
           Remove task type?
         </h2>
-        <p className="mt-2 font-body text-sm font-light leading-relaxed text-on-surface-variant dark:text-dark-on-surface-variant">
-          <span className="text-on-surface dark:text-dark-on-surface">{taskTypeName}</span> is used by{' '}
-          {[
+        {changed && <p role="alert" className="mt-2 text-sm text-error">
+          The Task Type or its references changed. Nothing was deleted. Review the updated details before deleting.
+        </p>}
+        <p className="mt-2 wrap-anywhere font-body text-sm font-light leading-relaxed text-on-surface-variant dark:text-dark-on-surface-variant">
+          <span className="text-on-surface dark:text-dark-on-surface">{taskTypeName}</span>
+          {unused ? ' has no references' : ' is used by ' + [
             blockUsageCount > 0 && `${blockUsageCount} time block${blockUsageCount === 1 ? '' : 's'}`,
             taskUsageCount > 0 && `${activeTaskUsageCount} active task${activeTaskUsageCount === 1 ? '' : 's'}, ${archivedTaskUsageCount} archived task${archivedTaskUsageCount === 1 ? '' : 's'}, and ${trashedTaskUsageCount} trashed task${trashedTaskUsageCount === 1 ? '' : 's'}`,
             seriesUsageCount > 0 && `${seriesUsageCount} Recurring Task Series`,
@@ -70,6 +79,9 @@ export function DeleteTaskTypeResolutionModal({
           {hasBlocks && ' Blocks are classified independently of tasks. Only blocks using this type are affected.'}
           {hasGoals && ' The choice applies to active and ended goals.'}
         </p>
+        {hasGoals && <ul aria-label="Affected Time Goals" className="mt-3 space-y-1 text-sm">
+          {goals.map((goal, index) => <li key={index}>{goal}</li>)}
+        </ul>}
       </div>
       <div className="flex flex-col gap-3 px-5 py-4">
         <button

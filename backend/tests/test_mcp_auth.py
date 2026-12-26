@@ -184,6 +184,9 @@ def test_grant_scope_and_immediate_independent_revocation(api):
     read, tokens, client_id = issue(api)
     write, _, _ = issue(api, write=True)
     assert api.get("/task-types/clarifications", headers=read).status_code == 200
+    for grant in (read, write):
+        assert api.get("/task-types/1/delete-preview", headers=grant).status_code == 403
+        assert api.delete("/task-types/1", headers=grant).status_code == 403
     assert api.post("/activity/workouts", headers=read, json={}).status_code == 403
     answer = {"name": "Tennis", "task_type_id": None}
     assert api.put("/task-types/clarifications", headers=read, json=answer).status_code == 403

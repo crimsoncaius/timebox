@@ -5,11 +5,12 @@ Create a category path and verify that Timebox stores the hierarchy.
 ## Sub-features
 
 - `task-types.create-path` creates a nested type and its missing ancestor.
-- `task-types.filter` finds a saved type by entering a matching name in the composer.
+- `task-types.filter` finds a saved type by entering a matching name in the filter.
+- `task-types.delete` requires fresh approval when the reviewed type or its goals change.
 
 ## How to get to it (user POV)
 
-- From the Tasks sidebar, select **Task Types**, or open `/task-types` directly. Use **Search or add (e.g. work)** to find or create a path.
+- From the Tasks sidebar, select **Task Types**, or open `/task-types` directly. Use **Filter task types** to search and **Add type** to create a path.
 
 ## Android outline
 
@@ -19,9 +20,15 @@ Open **Task Types** from the navigation shelf. Add `coding/ai/tools` and `coding
 
 Preconditions: neither `verification` nor `verification/planning` exists. Use a fresh database.
 
-- **Create:** fill the textbox labeled `Filter saved types or enter a new task type name` with `Verification/Planning`. Click the exact `Add` button in the `Task type` region. Check for `Task type verification/planning` in the saved list.
-- **Filter:** enter `verification/planning` in the same field and confirm the exact child row remains available. Clear the field and reload.
+- **Create:** select **Add type**, enter `Verification/Planning` in **New task type path** and choose **Add**. Check for `Task type verification/planning` in the saved list.
+- **Filter:** enter `verification/planning` in **Filter task types** and confirm the exact child row remains available. Clear the field and reload.
 - **Proof:** compare the reloaded saved list with `GET /api/task-types`. The API includes the rows named `verification` and `verification/planning`.
+
+## Permanent deletion
+
+On disposable data, give `notes` a weekly Time Goal and `writing` a daily one. Open **Delete notes**. Leave the review showing one goal open and merge `writing` into `notes` in another tab. Confirm the original deletion. The updated review must show both goals and their target histories. Check that both period reads still succeed after a reload. Only a fresh confirmation may remove them. See the [two-tab test](../../../../frontend/e2e/task-type-deletion.spec.ts).
+
+Repeat on Android and iPhone with an edit to a goal target while deletion is open. Check the new target and the reset choices. Cancel and confirm the goal still exists.
 
 ## Gotchas
 

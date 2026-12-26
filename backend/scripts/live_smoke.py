@@ -37,6 +37,17 @@ def find_available_start(day: dict[str, Any]) -> int:
     raise RuntimeError("No free 30-minute planned slot is available on the requested smoke-test date.")
 
 
+def remove_smoke_type(base_url: str, created: dict[str, Any], suffix: str) -> None:
+    path = f"/task-types/{created['id']}"
+    preview = request(base_url, "GET", f"{path}/delete-preview")
+    current = preview["task_type"]
+    if current["created_at"] != created["created_at"] or current["name"] not in {
+        f"qa/live-smoke-{suffix}", f"qa/live-smoke-updated-{suffix}",
+    }:
+        raise RuntimeError("The smoke-test Task Type changed. Review it before cleanup.")
+    request(base_url, "DELETE", f"{path}?preview_token={preview['preview_token']}")
+
+
 def main() -> int:
     if os.environ.get("TIMEBOX_LIVE_SMOKE_CONFIRM") != CONFIRMATION:
         print(
@@ -101,7 +112,7 @@ def main() -> int:
 
         request(base_url, "DELETE", f"/days/{smoke_date}/blocks/{block_id}")
         block_id = None
-        request(base_url, "DELETE", f"/task-types/{task_type_id}")
+        remove_smoke_type(base_url, task_type, suffix)
         task_type_id = None
         passed = True
     except HTTPError as error:
@@ -118,7 +129,7 @@ def main() -> int:
                 cleanup_errors.append(f"block {block_id}: {error}")
         if task_type_id is not None:
             try:
-                request(base_url, "DELETE", f"/task-types/{task_type_id}")
+                remove_smoke_type(base_url, task_type, suffix)
             except Exception as error:  # noqa: BLE001
                 cleanup_errors.append(f"task type {task_type_id}: {error}")
 

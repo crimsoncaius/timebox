@@ -8,6 +8,7 @@ from app.core.config import Settings, get_settings
 from app.db.base import Base
 from app.db.session import get_engine
 from app.main import app
+from tests.test_task_types_api import delete_type
 
 
 def snapshot():
@@ -64,7 +65,7 @@ def test_failed_delete_preserves_every_row(deletion_client, failure):
     if failure == 'tasks-in-use':
         query = {}
     before = snapshot()
-    response = client.delete(f'/task-types/{tid}', params=query)
+    response = delete_type(client, tid, **query)
     assert response.status_code == expected, response.text
     assert snapshot() == before
 
@@ -81,7 +82,7 @@ def test_successful_delete_updates_all_references(deletion_client, mode):
         }).status_code == 200
         query.update({'cascade_blocks': 'true'} if mode == 'cascade' else {'migrate_blocks_to': target})
     before = snapshot()
-    response = client.delete(f'/task-types/{tid}', params=query)
+    response = delete_type(client, tid, **query)
     if gated and mode != 'clear':
         assert response.status_code == 409
         assert snapshot() == before
@@ -108,5 +109,5 @@ def test_unexpected_delete_failure_rolls_back_reference_changes(client, monkeypa
 
     monkeypatch.setattr(Session, 'delete', fail_delete)
     with pytest.raises(RuntimeError, match='simulated storage failure'):
-        client.delete(f'/task-types/{tid}', params={'clear_task_references': 'true'})
+        delete_type(client, tid, clear_task_references=True)
     assert snapshot() == before
