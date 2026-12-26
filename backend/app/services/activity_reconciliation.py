@@ -76,8 +76,12 @@ def _guard_matches(pieces, guard):
     return scope_digest(pieces, guard["start"], guard.get("end")) == guard["digest"]
 
 
-def replay(baseline, operations, invalid_undos=None, *, on_valid_guard=None, repair_guard=None):
+def replay(baseline, operations, invalid_undos=None, *, visible=None, on_valid_guard=None, repair_guard=None):
     def valid(op, key):
+        # Check a note's inherited scope at the correction's original turn.
+        # A subsequent Stop or Switch must still precede the note.
+        if key == "correction_guard" and op.operation_id in note_guards:
+            op, key = note_guards[op.operation_id], "current_note_owner_guard"
         if not _guard_matches(pieces, op.intent[key]):
             return repair_guard is not None and repair_guard(op, pieces, key)
         if on_valid_guard:
@@ -85,10 +89,19 @@ def replay(baseline, operations, invalid_undos=None, *, on_valid_guard=None, rep
         return True
 
     pieces = baseline
-    ordered = sorted(operations, key=order)
-    for operation in ordered:
-        if not operation.intent:
+    ordered = []
+    note_guards = {}
+    for op in operations:
+        if not op.intent:
             continue
+        # A queued Stop can have seen the corrected start before the note
+        # that confirmed it. Keep that proof without replaying the later text.
+        if "current_note_owner_guard" in op.intent:
+            note_guards[op.intent["current_note_owner"]] = op
+        if visible is None or visible(op):
+            ordered.append(op)
+    ordered.sort(key=order)
+    for operation in ordered:
         key = "undo_guard" if operation.intent.get("undo_guard") else "correction_guard"
         vacant = operation.intent.get("quick_add_guard")
         if (vacant and occupied(pieces, instant(vacant["start"]), instant(vacant["end"])) or
@@ -97,6 +110,20 @@ def replay(baseline, operations, invalid_undos=None, *, on_valid_guard=None, rep
                 invalid_undos.add(operation.operation_id)
             continue
         for part in operation.intent["ranges"]:
+            if owner := operation.intent.get("current_note_owner"):
+                # A delayed Stop, Switch or correction can sort before this
+                # note. Only patch the text on the exact open piece it saw.
+                current = next((p for p in pieces if p["owner"] == owner and p["start"] == part["start"]
+                                and p["end"] is None and p["data"]), None)
+                if current is None:
+                    if invalid_undos is not None:
+                        invalid_undos.add(operation.operation_id)
+                    break
+                data = {**current["data"], "note": part["data"]["note"],
+                        "updated_at": part["data"]["updated_at"]}
+                updated = {**current, "data": data, "owner": operation.operation_id}
+                pieces = [updated if p is current else p for p in pieces]
+                continue
             pieces = paint(pieces, instant(part["start"]), instant(part["end"]) if part["end"] else INF,
                            part["data"], operation.operation_id)
 
@@ -149,13 +176,23 @@ def initialize(db, state):
 
 
 def _retained_corrections(db, state, operations, saved_record, matches):
-    """A remote Stop supersedes the open tail even when a corrected start survives."""
+    """Find the operation that still needs each superseded start correction."""
     candidates = {op.operation_id for op in operations if op.outcome == "superseded"
                   and op.intent and "correction_guard" in op.intent}
     if not candidates:
-        return set()
+        return {}
     by_id = {op.operation_id: op for op in operations}
     previous = {}
+    notes = {}
+
+    def before_notes(owner):
+        # Each note in the preview matched its exact open owner. A complete
+        # range edit breaks the chain, even if it kept the same ID and start.
+        while (note := by_id.get(owner)) and (parent := note.intent.get("current_note_owner")):
+            owner = parent
+            if owner in candidates:
+                notes[owner] = note
+        return owner
 
     # Preview with the original guards, without changing any saved intent.
     def preview(op, pieces, key):
@@ -163,8 +200,8 @@ def _retained_corrections(db, state, operations, saved_record, matches):
             return False
         # A second correction's exact digest proves which first correction it
         # observed. It can only replay if that same version precedes it.
-        if key == "correction_guard" and pieces and pieces[-1]["owner"] in candidates:
-            previous[op.operation_id] = pieces[-1]["owner"]
+        if key == "correction_guard" and pieces:
+            previous[op.operation_id] = before_notes(pieces[-1]["owner"])
         return True
 
     projected = replay(state.reconciliation["baseline"], operations, repair_guard=preview)
@@ -180,6 +217,7 @@ def _retained_corrections(db, state, operations, saved_record, matches):
                 candidates.discard(gap["owner"])
 
     confirmed = set()
+    dependencies = set()
     for part in projected:
         if not part["data"]:
             continue
@@ -194,17 +232,22 @@ def _retained_corrections(db, state, operations, saved_record, matches):
             values["task_id"] = None
         if _record_matches(row, values):
             confirmed.add((key, part["data"]["source"], part["start"]))
+            dependencies.add(before_notes(part["owner"]))
 
-    retained = set()
-    for owner in owners & candidates:
+    retained = {}
+    # The final correction may still be applied even though it superseded
+    # the other device's corrected start. Follow its verified predecessors.
+    chain = candidates | {key for key in previous if by_id[key].outcome == "applied"}
+    for owner in (owners | dependencies) & chain:
         corrected = by_id[owner].intent["ranges"][-1]
         if (identity(corrected), corrected["data"]["source"], corrected["start"]) not in confirmed:
             continue
-        while owner in candidates and owner not in retained:
-            op = by_id[owner]
-            if not any(replacements(op, op.intent["ranges"], projected, by_id)):
-                break
-            retained.add(owner)
+        while owner in chain and owner not in retained:
+            if owner in candidates:
+                op = by_id[owner]
+                if not any(replacements(op, op.intent["ranges"], projected, by_id)):
+                    break
+                retained[owner] = op if owner in owners else notes.get(owner, op)
             owner = previous.get(owner)
     return retained
 
@@ -256,12 +299,17 @@ def _repair_merge_guards(db, state):
 
         def repair(op, pieces, key):
             nonlocal repaired
-            if op.outcome != "applied" and not (key == "correction_guard" and op.operation_id in retained):
+            dependent = retained.get(op.operation_id) if key == "correction_guard" else None
+            if op.outcome != "applied" and dependent is None:
                 return False
             if not matches(op, pieces, key):
                 return False
             guard = op.intent[key]
             digest = scope_digest(pieces, guard["start"], guard.get("end"))
+            if dependent is not None and dependent is not op:
+                # Keep a fully displaced correction's own guard unchanged.
+                # Its confirmed note carries the scope for that dependency.
+                op, key = dependent, "current_note_owner_guard"
             op.intent = {**op.intent, key: {**guard, "digest": digest}}
             repaired = True
             return True
@@ -451,7 +499,13 @@ def prepare(db, state, body, operations, timezone="UTC"):
     start = instant(start)
     if start > dt.datetime.now(dt.UTC) + dt.timedelta(seconds=5):
         raise ValueError("Activity instant is in the future; check the device clock")
-    known = replay(state.reconciliation["baseline"], [op for op in operations if op.cursor <= body.base_cursor or (op.device_id == body.device_id and op.sequence < body.sequence)])
+
+    def observed(op):
+        return op.cursor <= body.base_cursor or (
+            not body.current_note_only and op.device_id == body.device_id and op.sequence < body.sequence
+        )
+
+    known = replay(state.reconciliation["baseline"], operations, visible=observed)
     if body.kind == "move_boundary":
         return boundary_intent(db, state, body, operations, known, start, timezone), start
     if body.kind == "undo_switch":
@@ -480,6 +534,9 @@ def prepare(db, state, body, operations, timezone="UTC"):
     target = next((p for p in known if p["data"] and identity(p) == body.target_id), None)
     if body.target_source is not None:
         target = next((p for p in known if p["data"] and p["data"]["source"] == body.target_source and instant(p["start"]) == body.target_start_at), None)
+    if body.current_note_only and (not target or target["end"] is not None or identity(target) != body.target_id or
+            instant(target["start"]) != start or target["data"].get("task_id") is not None):
+        raise ValueError("The Current Activity changed. Reopen its notes to edit.")
     historical = body.kind in {"add", "edit", "delete"}
     if historical:
         running_edit = body.kind == "edit" and target is not None and target["end"] is None and body.effective.end is None
@@ -576,11 +633,30 @@ def prepare(db, state, body, operations, timezone="UTC"):
                 data[field] = getattr(body, field)
             if historical and field in body.clear_fields:
                 data[field] = None
-    ranges = []
-    if body.kind == "edit":
-        ranges.append({"start": target["start"], "end": target["end"], "data": None})
-    ranges.append({"start": stamp(start), "end": None if end == INF else stamp(end), "data": data})
+    ranges = [{"start": stamp(start), "end": None if end == INF else stamp(end), "data": data}]
     intent = {"ranges": ranges}
+    # Older phones and the general editor send a complete selection even for
+    # a note-only edit. Compare the resolved change, keeping explicit timeline
+    # edits on the ordinary range path.
+    if (body.kind == "edit" and running_edit and start == instant(target["start"])
+            and ("note" in body.model_fields_set or "note" in body.clear_fields)
+            and all(data.get(k) == target["data"].get(k) for k in ("name", "task_type_id", "task_id", "planned_block_id"))):
+        # A delayed timeline correction can invalidate a subsequent Undo.
+        # Other changes (including a newer note) must always win over a
+        # stale draft, regardless of either device's clock.
+        latest = operations
+        if not body.current_note_only:
+            authored = (body.action_at, body.device_id, body.sequence, str(body.operation_id))
+            latest = [op for op in operations if not (
+                (op.intent or {}).get("undo_guard") and order(op) > authored and op.cursor > body.base_cursor
+            )]
+        if target not in replay(state.reconciliation["baseline"], latest):
+            raise ValueError("The Current Activity changed. Reopen its notes to edit.")
+        intent["current_note_owner"] = target["owner"]
+    elif body.current_note_only:
+        raise ValueError("Save only the Supporting Note of the observed Current Activity.")
+    elif body.kind == "edit":
+        ranges.insert(0, {"start": target["start"], "end": target["end"], "data": None})
     if data:
         choice = _explicit_type_choice(db, body, target, data)
         if choice:

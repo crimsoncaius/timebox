@@ -14,6 +14,7 @@ from app.services import activity_reconciliation, quick_tracking, task_type_merg
 from tests.test_activity_reconciliation import at, make, send, tracking  # noqa: F401
 from tests.test_activity_task_deletion import delete_task, old_deletion, replace_task
 from tests.test_completion_tracking import assert_replay_agrees
+from tests.test_current_activity_notes import note_edit
 from tests.test_quick_tracking import interpreted
 from tests.test_task_type_merge import category, merge, preview
 
@@ -369,6 +370,94 @@ def test_legacy_merge_replaces_the_correction_but_keeps_any_remaining_gap(tracki
     with Session(get_engine()) as db:
         guard = db.get(ActivityOperation, edit["operation_id"]).intent["correction_guard"]
         assert (guard == original) == (minutes == 40)
+    assert_replay_agrees(tracking)
+
+
+@pytest.mark.parametrize("transition", ["stop", "switch"])
+@pytest.mark.parametrize("before_correction", [False, True])
+def test_legacy_merge_preserves_a_corrected_note_until_a_delayed_transition(
+    tracking, quick_command, transition, before_correction
+):
+    work, focus, final = (category(tracking, name) for name in ("work", "focus", "writing"))
+    first = send(tracking, quick_command(tracking.get("/activity").json(), "start", 30, 1))
+    correction = quick_command(first, "edit", 40, 2)
+    corrected = send(tracking, correction)
+    fields = {"name": "Break", "note": "Keep this"} if transition == "switch" else {}
+    observed = first if before_correction else corrected
+    action = "2026-09-10T10:01:30Z" if before_correction else at(10, 4)
+    # At 09:25 only a device that saw the corrected start can Stop.
+    minute = 58 if before_correction else 25
+    delayed = make(observed, transition, 9, minute, device="tablet", action_at=action, **fields)
+    saved = send(tracking, note_edit(corrected, "First", action=11))
+    latest = note_edit(saved, "Second", action=12, sequence=3)
+    send(tracking, latest)
+    legacy_merge(tracking, work, focus)
+    fresh = tracking.get("/activity").json()
+    part, = fresh["coverage"]
+    assert part["order"][-1] == latest["operation_id"]
+    assert part["start"] == activity_reconciliation.stamp(corrected["current"]["start_at"])
+    consolidate(tracking, focus, final)
+    after = unrelated_write(tracking, tracking.get("/activity").json())
+    assert after["current"]["note"] == "Second"
+    assert after["current"]["task_type_id"] == final
+    assert after["operation_outcomes"][correction["operation_id"]]["outcome"] == "superseded"
+    stale = note_edit(corrected, "Stale", device="laptop")
+    assert tracking.post("/activity/commands", json=stale).status_code == 422
+    assert tracking.get("/activity").json()["records"] == after["records"]
+
+    # Only a transition before the correction invalidates the corrected start.
+    result = send(tracking, delayed)
+    row = result["records"][1]
+    assert row["start_at"] == observed["current"]["start_at"]
+    assert row["end_at"] == f"2026-09-10T09:{minute}:00Z"
+    assert row["note"] is None
+    assert result["operation_outcomes"][latest["operation_id"]]["outcome"] == "superseded"
+    if transition == "switch":
+        assert result["current"]["note"] == "Keep this"
+    else:
+        assert result["current"] is None
+    assert_replay_agrees(tracking)
+
+
+@pytest.mark.parametrize("stopped", [False, True])
+def test_legacy_merge_preserves_a_note_between_two_quick_corrections(tracking, quick_command, stopped):
+    work, focus = category(tracking, "work"), category(tracking, "focus")
+    first = send(tracking, quick_command(tracking.get("/activity").json(), "start", 30, 1))
+    earlier = send(tracking, quick_command(first, "edit", 40, 2))
+    saved = send(tracking, {**note_edit(earlier, "Keep"), "action_at": at(10, 3)})
+    corrected = send(tracking, {**quick_command(saved, "edit", 45, 4), "device_id": "phone", "note": "Keep"})
+    if stopped:
+        send(tracking, make(corrected, "stop", 9, 58, device="tablet", action_at=at(10, 5)))
+    legacy_merge(tracking, work, focus)
+    after = unrelated_write(tracking, tracking.get("/activity").json())
+    row = after["records"][-1]
+    assert row["start_at"] == corrected["current"]["start_at"]
+    assert row["note"] == "Keep"
+    assert_replay_agrees(tracking)
+
+
+def test_legacy_merge_keeps_an_independent_pre_upgrade_note_edit(tracking, quick_command):
+    work, focus = category(tracking, "work"), category(tracking, "focus")
+    first = send(tracking, quick_command(tracking.get("/activity").json(), "start", 30, 1))
+    correction = quick_command(first, "edit", 40, 2)
+    corrected = send(tracking, correction)
+    edit = note_edit(corrected, "Saved before upgrade", legacy=True)
+    send(tracking, edit)
+    # Older journals stored a complete range edit and no note dependency.
+    with Session(get_engine()) as db:
+        operation = db.get(ActivityOperation, edit["operation_id"])
+        part, = operation.intent["ranges"]
+        operation.intent = {"ranges": [{**part, "data": None}, part]}
+        operation.envelope = {k: v for k, v in operation.envelope.items() if k != "current_note_only"}
+        original = db.get(ActivityOperation, correction["operation_id"]).intent["correction_guard"]
+        db.commit()
+    legacy_merge(tracking, work, focus)
+    after = unrelated_write(tracking, tracking.get("/activity").json())
+    assert after["current"]["start_at"] == corrected["current"]["start_at"]
+    assert after["current"]["note"] == "Saved before upgrade"
+    assert send(tracking, edit)["records"] == after["records"]
+    with Session(get_engine()) as db:
+        assert db.get(ActivityOperation, correction["operation_id"]).intent["correction_guard"] == original
     assert_replay_agrees(tracking)
 
 

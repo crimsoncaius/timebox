@@ -24,6 +24,13 @@ import kotlinx.serialization.json.contentOrNull
 @Serializable data class CheckInPreferences(val enabled: Boolean = true, val thresholdMinutes: Int = 60)
 data class CheckInSubmission(val saved: Boolean, val operationId: String? = null, val deviceId: String? = null, val acknowledged: Boolean = false)
 
+internal class CurrentNoteChanged : IllegalStateException("The Current Activity changed. Reopen its notes to edit.")
+
+internal fun ActualBlockDto.matchesNotesTarget(original: ActualBlockDto): Boolean =
+    id == original.id && original.endAt == null && endAt == null && startAt == original.startAt && taskId == original.taskId &&
+        (taskId != null || (updatedAt == original.updatedAt && taskTypeId == original.taskTypeId &&
+            name == original.name && note == original.note && plannedBlockId == original.plannedBlockId))
+
 interface ActivityTransport {
     suspend fun planNow(body: PlanNowRequestDto): ActivitySnapshotDto = error("Update the server to plan from now.")
     suspend fun undoPlanNow(id: String): ActivitySnapshotDto = error("Update the server to undo this plan.")
@@ -672,19 +679,17 @@ class ActivityRepository(private val transport: ActivityTransport, private val s
     }
     suspend fun moveBoundaryOnline(targetId: Int, at: String, proposalId: String, cursor: Int): Boolean =
         onlineCorrection(ActivityKind.MoveBoundary, targetId, ActivityEffectiveDto("instant", at)) { snapshot, command ->
-            check(journal.planNow == null && journal.planUndoPending == null && snapshot.cursor == cursor &&
+            check(snapshot.cursor == cursor &&
                 snapshot.records.any { it.id == targetId && it.endAt != null }) { "Refresh Day before moving this boundary." }
             command.copy(assistantProposalId = proposalId)
-        }
+        }.isSuccess
 
-    suspend fun updateCurrentNoteOnline(targetId: Int, note: String): Boolean =
-        onlineCorrection(ActivityKind.Edit, targetId, ActivityEffectiveDto("range")) { snapshot, command ->
-            val target = checkNotNull(snapshot.current?.takeIf { it.id == targetId }) {
-                "The current activity changed. Close this sheet and review it."
-            }
+    suspend fun updateCurrentNoteOnline(target: ActualBlockDto, note: String): Result<Unit> =
+        onlineCorrection(ActivityKind.Edit, target.id, ActivityEffectiveDto("range", target.startAt)) { snapshot, command ->
+            if (target.id <= 0 || target.taskId != null || snapshot.current?.matchesNotesTarget(target) != true)
+                throw CurrentNoteChanged()
             command.copy(
-                effective = ActivityEffectiveDto("range", target.startAt),
-                taskTypeId = target.taskTypeId, name = target.name, taskId = target.taskId,
+                currentNoteOnly = true,
                 note = note.takeUnless(String::isBlank),
                 targetSource = snapshot.provenance[target.id.toString()] ?: "baseline:${target.id}",
                 targetStartAt = target.startAt,
@@ -693,11 +698,13 @@ class ActivityRepository(private val transport: ActivityTransport, private val s
         }
 
     private suspend fun onlineCorrection(kind: ActivityKind, targetId: Int, effective: ActivityEffectiveDto,
-        build: (ActivitySnapshotDto, ActivityCommandDto) -> ActivityCommandDto): Boolean = mutex.withLock {
+        build: (ActivitySnapshotDto, ActivityCommandDto) -> ActivityCommandDto): Result<Unit> = mutex.withLock {
         try {
             checkEndpoint()
             checkTaskRecovery()
-            check(journal.outbox.isEmpty()) { "Reconnect to confirm pending Activity Tracking changes first." }
+            check(journal.outbox.isEmpty() && journal.planNow == null && journal.planUndoPending == null) {
+                "Reconnect to confirm pending Activity Tracking changes first."
+            }
             val snapshot = checkNotNull(journal.snapshot) { "Connect before editing activity." }
             val calibration = checkNotNull(journal.calibration) { "Connect before editing activity." }
             val action = maxOf(now().toEpochMilli(), journal.lastAction + 1)
@@ -710,6 +717,8 @@ class ActivityRepository(private val transport: ActivityTransport, private val s
                 baseCursor = snapshot.cursor,
                 effective = effective, targetId = targetId, kind = kind,
             ))
+            // A lost reply may still have committed. Never reuse that sequence.
+            save(journal.copy(sequence = command.sequence, lastAction = action))
             val response = try {
                 transport.execute(command)
             } catch (cancelled: CancellationException) {
@@ -720,13 +729,9 @@ class ActivityRepository(private val transport: ActivityTransport, private val s
             }
             val acknowledgement = checkNotNull(response.acknowledgement) { "Activity acknowledgement missing" }
             check(acknowledgement.operationId == command.operationId) { "Activity acknowledgement does not match" }
-            val applied = acknowledgement.outcome == ActivityOutcome.Applied ||
-                (kind == ActivityKind.Edit && acknowledgement.outcome == ActivityOutcome.Superseded)
             val server = parseActivityInstant(response.serverAt).toEpochMilli()
             save(
                 journal.copy(
-                    sequence = command.sequence,
-                    lastAction = action,
                     snapshot = if (newer(response)) response else snapshot,
                     calibration = ActivityCalibrationDto(response.serverAt, server - wallTime()),
                 )
@@ -734,15 +739,19 @@ class ActivityRepository(private val transport: ActivityTransport, private val s
             serverAnchor = server
             monotonicAnchor = monotonicTime()
             offline = false
-            check(applied) { "Activity changed on another device. Review the current activity." }
+            val current = journal.snapshot?.current
+            if (command.currentNoteOnly && (acknowledgement.outcome != ActivityOutcome.Applied ||
+                    current == null || current.id != targetId || current.endAt != null || current.taskId != null ||
+                    current.startAt != command.targetStartAt || current.note != command.note)) throw CurrentNoteChanged()
+            check(acknowledgement.outcome == ActivityOutcome.Applied) { "Activity changed on another device. Review the current activity." }
             publish()
-            true
+            Result.success(Unit)
         } catch (cancelled: CancellationException) {
             publish()
             throw cancelled
         } catch (error: Exception) {
             publish(errorDetail(error) ?: "Could not save activity. Reconnect and check Day.")
-            false
+            Result.failure(error)
         }
     }
     /** Links the matching Current Activity to [plan] without switching, so it stays one continuous Actual Block. */

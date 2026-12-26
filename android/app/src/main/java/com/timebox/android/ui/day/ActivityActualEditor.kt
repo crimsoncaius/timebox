@@ -18,6 +18,7 @@ import com.timebox.android.ui.plannerActivityRepository
 import com.timebox.android.ui.rememberRepository
 import com.timebox.android.data.ActivityRepository
 import com.timebox.android.data.remote.ActivityKind
+import com.timebox.android.data.remote.ActualBlockDto
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -48,9 +49,12 @@ fun ActivityActualEditor(state: DayUiState, onDismiss: () -> Unit,
                          onOpenPlanned: (Int) -> Unit = {}) {
     val snapshot by repository.state.collectAsState()
     val actual = snapshot.snapshot?.records?.find { it.id == state.selected?.id }
-    val openedRunning = remember(state.selected) { actual != null && actual.endAt == null }
+    val openedRunning = remember(state.selected?.id) { actual != null && actual.endAt == null }
     if (openedRunning) {
-        if (actual != null) RunningActualSheet(actual, repository, onDismiss, onOpenLinkedTask)
+        var notes by remember(repository, state.selected?.id) { mutableStateOf<ActualBlockDto?>(null) }
+        val original = notes
+        if (original != null) CurrentActivityNotesSheet(original, repository) { notes = null }
+        else if (actual != null) RunningActualSheet(actual, repository, onDismiss, onOpenLinkedTask) { notes = actual }
         else LaunchedEffect(Unit) { onDismiss() }
         return
     }

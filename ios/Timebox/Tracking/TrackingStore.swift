@@ -4,7 +4,7 @@ import TimeboxCore
 
 enum TrackingPanel: Identifiable {
     case editor(JSON?, Date, Date?)
-    case notes(JSON)
+    case notes(TrackingNotesDraft)
     case taskDescription(JSON)
     case transition(JSON?, plan: JSON?, task: JSON?, stopping: Bool)
     case record(JSON)
@@ -14,7 +14,7 @@ enum TrackingPanel: Identifiable {
     var id: String {
         switch self {
         case .editor(let row, _, _): "actual-\(row?.id ?? 0)"
-        case .notes(let row): "notes-\(row.id)"
+        case .notes(let editor): "notes-\(editor.activity.id)"
         case .taskDescription(let row): "description-\(row.id)"
         case .transition(let current, _, _, let stopping): "\(stopping ? "stop" : "track")-\(current?.id ?? 0)"
         case .record(let plan): "record-\(plan.id)"
@@ -87,6 +87,12 @@ final class TrackingStore {
     var rejected: [JSON] { journal.rejected }
     var needsReview: Bool { !journal.reviewed && !rejected.isEmpty }
     var focused: Bool { journal.focusing && current != nil && !closed }
+    // Keep the same sheet presenter alive after a remote Stop. Day must not
+    // present a second copy of the editor while Focus is winding down.
+    var presentsFocus: Bool {
+        if case .notes(let editor) = panel, editor.inFocus { return !closed }
+        return focused
+    }
     var keepAwake: Bool { journal.keepAwake }
     var undoTarget: TrackingJournal.UndoTarget? { onlineWrite ? nil : journal.undoTarget }
     var currentPlan: JSON? {
@@ -236,6 +242,28 @@ final class TrackingStore {
     func showRecord(plan: JSON) { panel = .record(plan) }
     func showPlanNow() { panel = .plan(snapshot) }
     func showReview() { panel = .review }
+    func showNotes(_ activity: JSON) {
+        panel = .notes(TrackingNotesDraft(activity: activity, inFocus: focused))
+    }
+
+    func saveCurrentNote(_ text: String, activity: JSON) async throws {
+        try await flush()
+        guard ready, issue == nil else { throw PlannerFailure.waiting }
+        var next = journal
+        let command = try next.currentNoteCommand(activity: activity, text: text, now: now)
+        try save(next)
+        onlineWrite = true
+        defer { onlineWrite = false }
+        let request = try TimeboxRequest(.post, "activity/commands", body: JSONEncoder().encode(command))
+        let response = try await call(request)
+        guard response["acknowledgement"]["operation_id"] == command["operation_id"] else {
+            throw TrackingError("Missing activity acknowledgement.")
+        }
+        try accept(response)
+        guard TrackingJournal.noteApplied(command, response: response), current == response["current"] else {
+            throw TrackingError(TrackingNotesDraft.Conflict.changed.message)
+        }
+    }
 
     func markReviewed() throws {
         var next = journal

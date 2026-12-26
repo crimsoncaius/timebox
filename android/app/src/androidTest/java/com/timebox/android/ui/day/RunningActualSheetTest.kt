@@ -28,7 +28,7 @@ class RunningActualSheetTest {
         }, object : ActivityStorage { override fun load() = stored; override fun save(value: String) { stored = value } },
             monotonicTime = monotonic::get)
         runBlocking { repository.refresh() }
-        compose.setContent { TimeboxTheme(darkTheme = false) { RunningActualSheet(row, repository, {}, {}) } }
+        compose.setContent { TimeboxTheme(darkTheme = false) { RunningActualSheet(row, repository, {}, {}, {}) } }
         compose.onNodeWithText("45 mins").assertIsDisplayed()
         monotonic.set(1_000_000_000)
         compose.waitUntil(5000) { compose.onAllNodesWithText("46 mins").fetchSemanticsNodes().isNotEmpty() }
@@ -52,7 +52,7 @@ class RunningActualSheetTest {
             override suspend fun execute(command: ActivityCommandDto): ActivitySnapshotDto = error("Offline")
         }, object : ActivityStorage { override fun load() = stored; override fun save(value: String) { stored = value } })
         runBlocking { repository.refresh() }
-        compose.setContent { TimeboxTheme(darkTheme = true) { RunningActualSheet(row, repository, {}, {}) } }
+        compose.setContent { TimeboxTheme(darkTheme = true) { RunningActualSheet(row, repository, {}, {}, {}) } }
         compose.onNodeWithText("Draft").assertIsDisplayed()
         compose.onNodeWithText("Keep this note").assertIsDisplayed()
         compose.onNodeWithText("Switch activity").assertIsDisplayed()

@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import UTC, date, datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.models.battle_plan import (
     PriorityLevel,
@@ -153,6 +153,14 @@ class TaskCreate(DeadlineFields):
     urgency: PriorityLevel | None = None
     importance: PriorityLevel | None = None
     reminder_at: datetime | None = None
+
+
+class CurrentTaskDescriptionPatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    activity_id: int = Field(gt=0)
+    start_at: AwareDatetime
+    expected_description: str
+    description: str
 
 
 class TaskPatch(DeadlineFields):

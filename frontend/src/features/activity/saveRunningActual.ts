@@ -3,7 +3,9 @@ import type { ActivityCorrection, ActivityRepository } from './activityRepositor
 
 export function isSameRunningActual(current: ActualBlock | null | undefined, actual: ActualBlock) {
   return current?.id === actual.id && current.start_at === actual.start_at && current.end_at === null &&
-    current.updated_at === actual.updated_at && current.task_id === actual.task_id
+    current.updated_at === actual.updated_at && current.task_id === actual.task_id &&
+    current.note === actual.note && current.name === actual.name && current.task_type_id === actual.task_type_id &&
+    current.planned_block_id === actual.planned_block_id
 }
 
 export async function saveRunningActual(repository: ActivityRepository, actual: ActualBlock, patch: ActivityCorrection) {

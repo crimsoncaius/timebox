@@ -13,8 +13,14 @@ from app.models.battle_plan import (
     Task,
     TaskStatus,
 )
-from app.models.time_block import TimeBlock
-from app.schemas.battle_plan import TaskCreate, TaskPatch, TaskPlacement, TaskRead
+from app.models.time_block import BlockLane, TimeBlock
+from app.schemas.battle_plan import (
+    CurrentTaskDescriptionPatch,
+    TaskCreate,
+    TaskPatch,
+    TaskPlacement,
+    TaskRead,
+)
 from app.services import activity_journal
 from app.services.battle_plan._shared import (
     TRASH_DAYS,
@@ -133,8 +139,25 @@ def create_task(db: Session, body: TaskCreate, settings: Settings, *,
     return _load_task(db, row.id)
 
 
-def patch_task(db: Session, task_id: int, body: TaskPatch, settings: Settings, *, commit: bool = True) -> Task:
+def patch_task(db: Session, task_id: int, body: TaskPatch | CurrentTaskDescriptionPatch,
+               settings: Settings, *, commit: bool = True) -> Task:
+    if isinstance(body, CurrentTaskDescriptionPatch):
+        # Same lock order as completion. Hold both locks through the ordinary
+        # Task mutation so a concurrent Switch or text edit cannot slip in.
+        activity_journal.lock(db)
+        start = db.scalar(select(TimeBlock.start_at).where(
+            TimeBlock.lane == BlockLane.actual,
+            TimeBlock.id == body.activity_id,
+            TimeBlock.task_id == task_id,
+            TimeBlock.end_at.is_(None),
+        ))
+        if start is None or as_utc(start) != body.start_at:
+            raise ValueError("The Current Activity changed. Reopen its notes to edit.")
     row = _load_task_for_mutation(db, task_id)
+    if isinstance(body, CurrentTaskDescriptionPatch):
+        if row.description != body.expected_description:
+            raise ValueError("The Task Description changed. Reopen it to review the latest text.")
+        body = TaskPatch(description=body.description)
     fields = body.model_fields_set
     if fields & {"title", "task_type_id"}:
         row.inference_token = None

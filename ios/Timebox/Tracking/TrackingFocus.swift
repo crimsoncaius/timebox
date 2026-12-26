@@ -60,11 +60,12 @@ struct TrackingFocus: View {
         .interactiveDismissDisabled()
         .onChange(of: phase, initial: true) { _, _ in updateIdleTimer() }
         .onChange(of: store.keepAwake) { _, _ in updateIdleTimer() }
+        .onChange(of: store.focused) { _, _ in updateIdleTimer() }
         .onDisappear { restoreIdleTimer() }
     }
 
     private func updateIdleTimer() {
-        guard phase == .active && store.keepAwake else { restoreIdleTimer(); return }
+        guard phase == .active && store.focused && store.keepAwake else { restoreIdleTimer(); return }
         if previousIdleSetting == nil { previousIdleSetting = UIApplication.shared.isIdleTimerDisabled }
         UIApplication.shared.isIdleTimerDisabled = true
     }
@@ -92,7 +93,7 @@ struct TrackingFocus: View {
 
     private func actions(_ activity: JSON) -> some View {
         VStack(spacing: 0) {
-            Button("Notes") { store.panel = .notes(activity) }
+            Button("Notes") { store.showNotes(activity) }
                 .buttonStyle(FocusOutlineButton())
                 .accessibilityIdentifier("tracking.focusNotes")
                 .disabled(!store.ready).padding(.top, 12)

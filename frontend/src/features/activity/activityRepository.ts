@@ -4,6 +4,7 @@ import type { ActualBlock, TaskType } from '../../lib/api'
 import { errorMessage } from '../../lib/errors'
 import { instantMicroseconds as instant } from '../../lib/time'
 import { quickTrackingKind, type QuickInterpretation } from './quickTracking'
+import { isSameRunningActual } from './saveRunningActual'
 
 export interface ActivityPlan {
   task_title?: string | null
@@ -49,6 +50,7 @@ interface Command {
   calibration: { server_at: string; offset_ms: number }; base_cursor: number
   effective: { mode: 'server_now' | 'instant' | 'range'; at?: string; end?: string }; target_id: number | null
   selection_snapshot?: boolean; task_id?: number | null; planned_block_id?: number | null; note?: string | null
+  current_note_only?: boolean; clear_fields?: ['note']
   undo_operation_id?: string
   quick_tracking_id?: string
   assistant_proposal_id?: string
@@ -167,6 +169,14 @@ export class ActivityRepository {
       const target = pieces.find(p => p.row && (command.target_source ? (snapshot.provenance?.[p.row.id] ?? `baseline:${p.row.id}`) === command.target_source && p.start === instant(command.target_start_at!) : p.row.id === command.target_id))?.row ?? pieces.find(p => p.row?.id === command.target_id)?.row
       const historical = command.effective.mode === 'range'
       const order: Piece['order'] = [instant(command.action_at), command.device_id, command.sequence, command.operation_id]
+      if (command.current_note_only) {
+        // An offline note can only change text on its original open piece.
+        pieces = pieces.map(piece => piece.row && piece.row.id === command.target_id && piece.row.task_id == null &&
+          piece.start === start && piece.end === infinity
+          ? { ...piece, order, row: { ...piece.row, note: command.note ?? null, updated_at: command.action_at } }
+          : piece)
+        continue
+      }
       if (command.kind === 'undo_switch') {
         const restore = this.journal.undoRestorations?.[command.operation_id]
         if (!restore) continue
@@ -249,16 +259,21 @@ export class ActivityRepository {
       this.feedback = 'A newer change on another device updated this time.'
     }
   }
-  private async drain() {
+  private async drain(offlineNoteId?: string) {
     await this.drainPlan()
     while (this.journal.outbox.length) {
       const command = this.journal.outbox[0]
       let response: ActivitySnapshot
       try { response = await fetchJson<ActivitySnapshot>('/activity/commands', { method: 'POST', body: JSON.stringify(command) }) }
       catch (error) {
-        if (error instanceof ApiHttpError && error.status === 422) {
-            this.save({ ...this.journal, rejected: this.retainRejected(this.journal.outbox), outbox: [] })
-        } else this.offline = true
+        if (error instanceof ApiHttpError && (error.status === 422 || (command.current_note_only && error.status === 409))) {
+          this.save({ ...this.journal, rejected: this.retainRejected(this.journal.outbox), outbox: [] })
+        } else {
+          this.offline = true
+          // A transport failure can leave a web note queued. Never treat a
+          // rejection or an invalid acknowledgement as a confirmed save.
+          if (offlineNoteId === command.operation_id && !(error instanceof ApiHttpError)) return
+        }
         throw error
       }
       if (response.acknowledgement?.operation_id !== command.operation_id) throw new Error('Activity acknowledgement is missing')
@@ -270,6 +285,11 @@ export class ActivityRepository {
         outbox: applied ? this.journal.outbox.slice(1) : [], rejected: applied ? this.journal.rejected : this.retainRejected(this.journal.outbox) })
       this.offline = false
       if (!applied) throw new Error('Activity changed on another device. Pending changes were retained for review.')
+      if (command.current_note_only && (response.acknowledgement.outcome !== 'applied' || !response.current ||
+        response.current.id !== command.target_id || response.current.start_at !== command.target_start_at ||
+        response.current.task_id != null || response.current.end_at != null || response.current.note !== (command.note ?? null))) {
+        throw new Error('The Current Activity changed. Reopen its notes to edit.')
+      }
     }
   }
   private async drainPlan() {
@@ -560,6 +580,31 @@ export class ActivityRepository {
     this.undoneListeners.forEach(listener => listener(operationId))
     void this.refresh()
   }
+  async saveCurrentNote(actual: ActualBlock, note: string | null) {
+    await this.exclusive(async () => {
+      if (this.storageError) throw new Error(this.storageError)
+      this.journal = this.readJournal()
+      const { snapshot, calibration, outbox, planNow, planUndoPending } = this.journal
+      if (!snapshot?.offline_ready || !calibration || outbox.length || planNow || planUndoPending || actual.id <= 0) {
+        throw new Error('Sync this activity before saving notes.')
+      }
+      if (actual.task_id != null || !isSameRunningActual(snapshot.current, actual)) {
+        throw new Error('The Current Activity changed. Reopen its notes to edit.')
+      }
+      const action = Math.max(this.now(), this.journal.lastAction + 1)
+      const command: Command = {
+        operation_id: crypto.randomUUID(), device_id: this.journal.device, sequence: this.journal.sequence + 1,
+        action_at: new Date(action).toISOString(), calibration, base_cursor: snapshot.cursor,
+        kind: 'edit', current_note_only: true, effective: { mode: 'range', at: actual.start_at },
+        target_id: actual.id, target_source: snapshot.provenance?.[actual.id] ?? `baseline:${actual.id}`,
+        target_start_at: actual.start_at, ...(note == null ? { clear_fields: ['note'] } : { note }),
+      }
+      this.save({ ...this.journal, sequence: command.sequence, lastAction: action, outbox: [command] })
+      try { await this.drain(command.operation_id) }
+      finally { this.publish() }
+    })
+  }
+
   async correct(kind: 'add' | 'edit' | 'delete', targetId: number | null, patch: ActivityCorrection = {}, options?: { guard: ActivityGuard; onOperation?: (id: string) => void; allowRunningEdit?: boolean; assistantProposalId?: string }) {
     try {
       await this.exclusive(async () => {

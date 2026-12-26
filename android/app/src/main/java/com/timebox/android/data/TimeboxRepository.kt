@@ -3,10 +3,12 @@ package com.timebox.android.data
 import com.timebox.android.BuildConfig
 import com.timebox.android.data.remote.ApiFactory
 import com.timebox.android.data.remote.ActualBlockCreateDto
+import com.timebox.android.data.remote.ActualBlockDto
 import com.timebox.android.data.remote.ActualBlockPatchDto
 import com.timebox.android.data.remote.ActualBlockStartDto
 import com.timebox.android.data.remote.BattleTaskCreateDto
 import com.timebox.android.data.remote.ChangeSource
+import com.timebox.android.data.remote.CurrentDescriptionPatchDto
 import com.timebox.android.data.remote.PatchField
 import com.timebox.android.data.remote.PlanningCommitDto
 import com.timebox.android.data.remote.PlanningPlacementDto
@@ -413,6 +415,26 @@ class TimeboxRepository private constructor(
     suspend fun patchBattleTask(taskId: Int, patch: BattleTaskPatch): Result<BattleTask> =
         if (syncedTask(taskId) != null) localTransition(taskId,"edit",patch.toJson())
         else taskCall(listOf(taskId)) { api().patchBattleTask(taskId, patch.toJson()).toModel() }.onSuccess { onTaskChanged() }
+
+    // A Notes save is conditional on both the running activity and the text
+    // the user saw. Do not rebase it into a general, queued Task edit.
+    suspend fun updateCurrentDescription(
+        activity: ActualBlockDto, expected: String, description: String,
+    ): Result<Unit> {
+        val taskId = requireNotNull(activity.taskId)
+        return taskCall(listOf(taskId)) {
+            val tracking = trackingState()
+            check(!tracking.pending && (tracking.snapshot == null || tracking.snapshot.current?.matchesNotesTarget(activity) == true)) {
+                "The Current Activity changed. Reopen its notes to edit."
+            }
+            check(syncedTask(taskId)?.let { it.id == taskId && it.description == expected } != false) {
+                "The Task Description changed. Reopen it to review the latest text."
+            }
+            val body = CurrentDescriptionPatchDto(activity.id, activity.startAt, expected, description)
+            val saved = api().patchCurrentDescription(taskId, body)
+            check(saved.id == taskId && saved.description == description)
+        }.onSuccess { onTaskChanged() }
+    }
 
     suspend fun completeBattleTask(taskId: Int): Result<TaskCompletionResult> =
         syncedTask(taskId)?.let { task ->

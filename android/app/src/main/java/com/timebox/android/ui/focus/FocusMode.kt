@@ -22,7 +22,9 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.timebox.android.ui.day.ActivityTracking
-import com.timebox.android.ui.plannerActivityRepository
+import com.timebox.android.ui.day.CurrentActivityNotesSheet
+import com.timebox.android.data.ActivityRepository
+import com.timebox.android.data.remote.ActualBlockDto
 import com.timebox.android.ui.plannerFocusController
 import com.timebox.android.ui.plannerUndoLifecycle
 import com.timebox.android.ui.rememberRepository
@@ -41,7 +43,15 @@ import com.timebox.android.ui.theme.TimeboxTheme
     }
 }
 
-@Composable fun FocusMode(onTaskChanged: () -> Unit = {}) {
+@Composable fun FocusMode(active: Boolean, repository: ActivityRepository, onTaskChanged: () -> Unit = {}) {
+    // A remote Stop exits Focus. Keep the original editor alive until the
+    // user saves or deliberately discards the draft.
+    var notes by remember(repository) { mutableStateOf<ActualBlockDto?>(null) }
+    if (active) RunningFocus(repository, onTaskChanged) { notes = it }
+    notes?.let { actual -> CurrentActivityNotesSheet(actual, repository) { notes = null } }
+}
+
+@Composable private fun RunningFocus(repository: ActivityRepository, onTaskChanged: () -> Unit, onNotes: (ActualBlockDto) -> Unit) {
     val controller = plannerFocusController()
     val state by controller.state.collectAsState()
     val owner = LocalLifecycleOwner.current
@@ -67,13 +77,14 @@ import com.timebox.android.ui.theme.TimeboxTheme
             }
             wakeMessage?.let { Text(it, style = TimeboxTheme.type.bodySmall, color = TimeboxTheme.colors.onVariant) }
             state.error?.let { Text(it, color = TimeboxTheme.colors.error) }
-            ActivityTracking(taskTypes = emptyList(), onChanged = {}, focus = true, focusTask = { elapsed -> FocusTask(onTaskChanged, elapsed) })
+            ActivityTracking(taskTypes = emptyList(), onChanged = {}, repository = repository, focus = true,
+                onFocusNotes = onNotes, focusTask = { elapsed -> FocusTask(repository, onTaskChanged, elapsed) })
         }
     }
 }
 
-@Composable private fun FocusTask(onTaskChanged: () -> Unit, elapsed: @Composable () -> Unit) {
-    val activity by plannerActivityRepository().state.collectAsState()
+@Composable private fun FocusTask(activityRepository: ActivityRepository, onTaskChanged: () -> Unit, elapsed: @Composable () -> Unit) {
+    val activity by activityRepository.state.collectAsState()
     val repository = rememberRepository()
     val taskCompletion = rememberTaskCompletion()
     val undoLifecycle = plannerUndoLifecycle()

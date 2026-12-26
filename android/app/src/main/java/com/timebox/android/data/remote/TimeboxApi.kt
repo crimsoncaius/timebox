@@ -270,6 +270,9 @@ interface TimeboxApi {
     @PATCH("tasks/{taskId}")
     suspend fun patchBattleTask(@Path("taskId") taskId: Int, @Body body: JsonObject): BattleTaskDto
 
+    @PATCH("tasks/{taskId}/current-description")
+    suspend fun patchCurrentDescription(@Path("taskId") taskId: Int, @Body body: CurrentDescriptionPatchDto): BattleTaskDto
+
     @POST("tasks/{taskId}/complete")
     suspend fun completeBattleTask(@Path("taskId") taskId: Int): TaskCompletionResponseDto
 

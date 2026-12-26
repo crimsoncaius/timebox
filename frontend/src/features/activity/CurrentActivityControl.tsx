@@ -1,7 +1,7 @@
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import { api, type ActualBlock, type BattleTask } from '../../lib/api'
 import { plannerSync } from '../battle-plan/plannerSync'
-import { fetchJson } from '../../lib/api/client'
+import { ApiHttpError, fetchJson } from '../../lib/api/client'
 import { blockIdentityText } from '../../lib/blockIdentity'
 import { formatBlockDuration, formatRunningTime } from '../../lib/duration'
 import { errorMessage } from '../../lib/errors'
@@ -10,7 +10,7 @@ import { ActivitySwitchDialog } from './ActivitySwitchDialog'
 import { ActivityTrackingStatus } from './ActivityTrackingStatus'
 import { getActivityRepository, type ActivityRepository } from './activityRepository'
 import { localActivityTime } from './activityTime'
-import { isSameRunningActual, saveRunningActual } from './saveRunningActual'
+import { isSameRunningActual } from './saveRunningActual'
 
 type ActivityPanel = { view: 'summary' } | { view: 'details' | 'notes'; actual: ActualBlock; timezone: string }
 
@@ -30,6 +30,7 @@ function RunningTime({ actual, repository, compact = false }: { actual: ActualBl
 export function CurrentActivityControl({ repository = getActivityRepository() }: { repository?: ActivityRepository } = {}) {
   const { snapshot, offline, pending, busy: syncing, error } = useSyncExternalStore(repository.subscribe, repository.getSnapshot)
   const [panel, setPanel] = useState<ActivityPanel | null>(null)
+  const [notesDirty, setNotesDirty] = useState(false)
   const [busy, setBusy] = useState(false)
   const [stopError, setStopError] = useState('')
   useEffect(() => {
@@ -39,8 +40,15 @@ export function CurrentActivityControl({ repository = getActivityRepository() }:
   const current = snapshot?.current
   const timezone = snapshot?.reporting_timezone ?? 'UTC'
   const identity = current ? blockIdentityText(current) : null
-  const close = () => { if (!busy) setPanel(null) }
-  const back = () => setPanel({ view: 'summary' })
+  const notesTitle = panel?.view === 'notes' && !isSameRunningActual(current, panel.actual) ? 'Activity notes' : 'Current activity notes'
+  const discardNotes = () => !notesDirty || panel?.view !== 'notes' ||
+    window.confirm(`Discard ${panel.actual.task_id == null ? 'Supporting Note' : 'Task Description'} changes?`)
+  const close = () => {
+    if (busy || !discardNotes()) return
+    setNotesDirty(false)
+    setPanel(null)
+  }
+  const back = () => { setNotesDirty(false); setPanel({ view: 'summary' }) }
 
   async function stop() {
     if (!current || busy || syncing) return
@@ -65,7 +73,7 @@ export function CurrentActivityControl({ repository = getActivityRepository() }:
         className="grid size-11 shrink-0 place-items-center rounded-full hover:bg-done-border disabled:opacity-50 sm:size-9 dark:hover:bg-done-dark-border"><span className="size-3 rounded-xs bg-current" aria-hidden /></button>
     </div>}
     {stopError && <div role="alert" className="absolute top-full right-2 max-w-sm rounded-lg border border-outline-variant bg-surface p-3 text-sm shadow-lg">{stopError} <button className="underline" onClick={() => setStopError('')}>Dismiss</button></div>}
-    {panel && <ActivitySwitchDialog open onClose={close} title={panel.view === 'details' ? 'Edit current activity' : panel.view === 'notes' ? 'Current activity notes' : 'Current Activity'}>
+    {panel && <ActivitySwitchDialog open onClose={close} title={panel.view === 'details' ? 'Edit current activity' : panel.view === 'notes' ? notesTitle : 'Current Activity'}>
       {panel.view === 'summary' && (current ? (
         <div className="space-y-3">
           <p className="wrap-anywhere font-headline text-lg">{identity}</p>
@@ -92,13 +100,15 @@ export function CurrentActivityControl({ repository = getActivityRepository() }:
         }}
         onBusyChange={setBusy} onClose={back}
       />}
-      {panel.view === 'notes' && <CurrentActivityNotes actual={panel.actual} repository={repository} onClose={back} onBusyChange={setBusy} />}
+      {panel.view === 'notes' && <CurrentActivityNotes actual={panel.actual} repository={repository}
+        onDirtyChange={setNotesDirty} onCancel={() => { if (discardNotes()) back() }} onSaved={back} onBusyChange={setBusy} />}
     </ActivitySwitchDialog>}
   </>
 }
 
-function CurrentActivityNotes({ actual, repository, onClose, onBusyChange }: {
-  actual: ActualBlock; repository: ActivityRepository; onClose: () => void; onBusyChange: (busy: boolean) => void
+function CurrentActivityNotes({ actual, repository, onCancel, onSaved, onBusyChange, onDirtyChange }: {
+  actual: ActualBlock; repository: ActivityRepository; onCancel: () => void; onSaved: () => void
+  onBusyChange: (busy: boolean) => void; onDirtyChange: (dirty: boolean) => void
 }) {
   const taskId = actual.task_id
   const [task, setTask] = useState<BattleTask | null>(null)
@@ -106,6 +116,7 @@ function CurrentActivityNotes({ actual, repository, onClose, onBusyChange }: {
   const [saving, setSaving] = useState(false)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [saveError, setSaveError] = useState<string | null>(null)
+  const [rejected, setRejected] = useState(false)
   const [loadAttempt, setLoadAttempt] = useState(0)
   useEffect(() => {
     if (taskId == null) return
@@ -114,6 +125,7 @@ function CurrentActivityNotes({ actual, repository, onClose, onBusyChange }: {
     const read = cached ? Promise.resolve(cached) : fetchJson<BattleTask>(`/tasks/${taskId}`, { signal: controller.signal })
     void read.then(result => {
       if (controller.signal.aborted) return
+      if (result.id !== taskId) { setLoadError('The linked Task changed.'); return }
       setTask(result)
       setDraft(result.description ?? '')
     }, cause => {
@@ -124,31 +136,45 @@ function CurrentActivityNotes({ actual, repository, onClose, onBusyChange }: {
 
   const label = taskId == null ? 'Supporting Note' : 'Task Description'
   const baseline = taskId == null ? actual.note ?? '' : task?.description ?? ''
+  const planner = useSyncExternalStore(plannerSync?.subscribe ?? (() => () => {}), plannerSync?.current ?? (() => undefined))
+  const synced = planner?.data?.tasks.items.find(row => row.id === taskId)
   const latest = repository.getSnapshot().snapshot?.current
   const latestTask = latest?.id === actual.id && latest?.task_id === taskId ? latest.task : actual.task
   const readOnlyReason = task?.deleted_at || latestTask?.deleted_at ? 'This linked Task is in Trash.'
     : task?.archived_at || latestTask?.archived_at ? 'This linked Task is archived.'
       : task?.status === 'completed' || latestTask?.status === 'completed' ? 'This linked Task is completed.' : null
   const ready = taskId == null || task !== null
+  let conflict: string | null = null
+  if (!latest || latest.id !== actual.id || latest.end_at != null) {
+    conflict = 'This activity ended. You can still copy your text.'
+  } else if (task && synced && synced.description !== baseline) {
+    conflict = 'The Task Description changed. You can still copy your text.'
+  } else if (!isSameRunningActual(latest, actual) || rejected) {
+    conflict = 'The activity or its notes changed. You can still copy your text.'
+  }
 
   async function save() {
-    if (!ready || readOnlyReason || saving || draft === baseline) return
+    if (!ready || readOnlyReason || conflict || saving || draft === baseline) return
     setSaving(true)
     onBusyChange(true)
     setSaveError(null)
     try {
-      if (taskId == null) await saveRunningActual(repository, actual, { note: draft.trim() ? draft : null })
+      if (taskId == null) await repository.saveCurrentNote(actual, draft.trim() ? draft : null)
       else {
-        if (!isSameRunningActual(repository.getSnapshot().snapshot?.current, actual)) throw new Error('The Current Activity changed. Reopen its notes to edit.')
-        if (plannerSync && task && !task.recurrence_kind) {
-          await plannerSync.action({
-            kind: 'edit', target: taskId, values: { description: draft }, expected: { description: baseline },
-          }, task.title)
-        } else await api.patchBattleTask(taskId, { description: draft })
+        const saved = await fetchJson<BattleTask>(`/tasks/${taskId}/current-description`, {
+          method: 'PATCH', body: JSON.stringify({
+            activity_id: actual.id, start_at: actual.start_at, expected_description: baseline, description: draft,
+          }),
+        })
+        if (saved.id !== taskId || saved.description !== draft) throw new Error('Could not confirm the Task Description.')
       }
-      onClose()
+      onSaved()
     } catch (cause) {
-      setSaveError(errorMessage(cause, `Could not save the ${label}.`))
+      if (cause instanceof ApiHttpError && [409, 422].includes(cause.status)) {
+        setRejected(true)
+        if (taskId != null) plannerSync?.retry()
+        void repository.refresh()
+      } else setSaveError(errorMessage(cause, `Could not save the ${label}.`))
     } finally {
       setSaving(false)
       onBusyChange(false)
@@ -156,17 +182,22 @@ function CurrentActivityNotes({ actual, repository, onClose, onBusyChange }: {
   }
 
   return <form className="space-y-4" onSubmit={event => { event.preventDefault(); void save() }}>
-    {(task?.title || latestTask?.title) && <p className="wrap-anywhere font-headline text-lg">{task?.title || latestTask?.title}</p>}
+    <p className="wrap-anywhere font-headline text-lg">{task?.title || blockIdentityText(actual)}</p>
     {ready ? <label className="block font-medium">{label}<textarea readOnly={Boolean(readOnlyReason)} disabled={saving}
       className="mt-1 block w-full rounded-lg border border-outline-variant bg-surface-container-lowest p-3 font-normal dark:border-dark-outline-variant dark:bg-dark-surface"
-      rows={5} value={draft} onChange={event => { setDraft(event.target.value); setSaveError(null) }} /></label>
+      rows={5} value={draft} onChange={event => {
+        setDraft(event.target.value)
+        onDirtyChange(event.target.value !== baseline)
+        setSaveError(null)
+      }} /></label>
       : loadError ? <p role="alert">{loadError} <button type="button" className="min-h-11 underline" onClick={() => { setLoadError(null); setLoadAttempt(attempt => attempt + 1) }}>Retry</button></p>
         : <p role="status">Loading {label}…</p>}
     {readOnlyReason && <p className="text-on-surface-variant dark:text-dark-on-surface-variant">{readOnlyReason} Its Task Description is read-only.</p>}
-    {saveError && <p role="alert" className="text-error">{saveError} Your changes are kept.</p>}
+    {conflict ? <p role="alert" className="text-error">{conflict}</p>
+      : saveError && <p role="alert" className="text-error">{saveError} Your changes are kept.</p>}
     <div className="flex justify-end gap-2">
-      <button type="button" disabled={saving} className="min-h-11 px-3" onClick={onClose}>{readOnlyReason ? 'Back' : 'Cancel'}</button>
-      {!readOnlyReason && <button type="submit" disabled={!ready || saving || draft === baseline}
+      <button type="button" disabled={saving} className="min-h-11 px-3" onClick={onCancel}>{readOnlyReason ? 'Back' : 'Cancel'}</button>
+      {!readOnlyReason && <button type="submit" disabled={!ready || !!conflict || saving || draft === baseline}
         className="min-h-11 rounded-lg bg-accent px-4 text-on-accent disabled:opacity-40 dark:bg-accent-dark dark:text-on-accent-dark">
         {saving ? 'Saving…' : taskId == null ? 'Save note' : 'Save description'}
       </button>}

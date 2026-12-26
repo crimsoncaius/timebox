@@ -23,10 +23,10 @@ private struct TrackingPresentation: ViewModifier {
                     catch { return }
                 }
             }
-            .sheet(item: Binding(get: { store.focused ? nil : store.panel }, set: { store.panel = $0 })) {
+            .sheet(item: Binding(get: { store.presentsFocus ? nil : store.panel }, set: { store.panel = $0 })) {
                 TrackingSheet(panel: $0, store: store, planner: planner)
             }
-            .fullScreenCover(isPresented: Binding(get: { store.focused }, set: {
+            .fullScreenCover(isPresented: Binding(get: { store.presentsFocus }, set: {
                 if !$0 { store.configureFocus(active: false) }
             })) {
                 TrackingFocus(store: store, planner: planner)
@@ -44,8 +44,8 @@ struct TrackingSheet: View {
             switch panel {
             case .editor, .transition, .plan:
                 TrackingEditor(store: store, planner: planner, panel: panel)
-            case .notes(let activity):
-                TrackingNotesSheet(store: store, planner: planner, activity: activity)
+            case .notes(let editor):
+                TrackingNotesSheet(store: store, planner: planner, editor: editor)
             case .taskDescription(let activity):
                 TrackingTaskLink(planner: planner, store: store, activity: activity, editingDescription: true)
             case .record(let plan):
@@ -215,7 +215,7 @@ struct TrackingBar: View {
                 Spacer(minLength: 0)
                 HStack(spacing: 4) {
                     roundAction("Notes", id: "tracking.notes", icon: "text.alignleft") {
-                        store.panel = .notes(current)
+                        store.showNotes(current)
                     }
                     roundAction("Focus", id: "tracking.focus", icon: "viewfinder") {
                         store.configureFocus(active: true)

@@ -87,6 +87,14 @@ def read(db: Session, timezone: str) -> ActivitySnapshot:
 
 
 def execute(db: Session, body: ActivityCommand, timezone: str, *, commit: bool = True, credit_workout: bool = True) -> ActivitySnapshot:
+    if body.current_note_only and (body.kind != "edit" or body.effective.mode != "range" or
+            body.effective.end is not None or body.target_id is None or body.target_start_at is None or
+            body.effective.at != body.target_start_at or not body.target_source or body.selection_snapshot or
+            body.quick_tracking_id or body.assistant_proposal_id or body.predecessor_id or
+            body.undo_operation_id or body.check_in or
+            body.clear_fields != (["note"] if body.note is None else []) or
+            any(key in body.model_fields_set for key in ("name", "task_id", "task_type_id", "task_type_path", "planned_block_id"))):
+        raise ValueError("Save only the Supporting Note of the observed Current Activity.")
     state = _lock(db)
     timezone = state.reporting_timezone or timezone
     envelope = body.model_dump(mode="json")
