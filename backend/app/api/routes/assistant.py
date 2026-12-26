@@ -667,8 +667,8 @@ async def send(conversation_id: str, body: MessageRequest, request: Request = No
                             # The streamed answer and its cards were retracted; proposals remain.
                             output, answer_started = "", False
                             cards.clear()
-                            queue.put_nowait((kind, {}))
                             await write(assistant_storage.capture, run_id, output, reads, cards, proposal=proposal)
+                            queue.put_nowait((kind, {}))
                             continue
                         if kind == "read_error":
                             captured_inputs["read_errors"].append(data)
@@ -743,11 +743,16 @@ async def send(conversation_id: str, body: MessageRequest, request: Request = No
                         visible = kind in ("tool_started", "tool_completed") or (
                             not pending_day and not (kind == "text_delta" and (proposal or automatic_workout) and review_later)
                         )
-                        if visible and current_owner.get() is None:
-                            queue.put_nowait((kind, data))
                         if not pending_day and kind in ("plan_card", "task_card", "text_delta"):
-                            await write(assistant_storage.capture, run_id, output, reads, cards, proposal=proposal)
-                        if visible and current_owner.get() is not None:
+                            try:
+                                await write(assistant_storage.capture, run_id, output, reads, cards, proposal=proposal)
+                            except assistant_storage.OwnershipLost:
+                                raise  # The closed conversation never accepted this event.
+                            except assistant_storage.CaptureError:
+                                if visible and current_owner.get() is None:
+                                    queue.put_nowait((kind, data))
+                                raise
+                        if visible:
                             queue.put_nowait((kind, data))
                     if not navigation and not output.strip() and not cards and proposal is None and task_proposal is None and not planning_proposal and domain_proposal is None:
                         raise RuntimeError("Empty response")
@@ -818,7 +823,11 @@ async def send(conversation_id: str, body: MessageRequest, request: Request = No
             except Exception as error:
                 message = public_error(error)
                 try:
-                    await write(assistant_storage.capture, run_id, output, reads, cards, "interrupted", message, proposal=proposal, terminal=True)
+                    status = await write(assistant_storage.capture, run_id, output, reads, cards, "interrupted", message, proposal=proposal, terminal=True)
+                    if status == "stopped":
+                        outcome = "stopped"
+                        queue.put_nowait(("stopped", {}))
+                        return
                 except AccessDenied:
                     message = "Access denied"
                 except assistant_storage.CaptureError as save_error:
