@@ -195,3 +195,19 @@ def test_preplanned_tick_does_not_lock_the_day_ahead_of_the_task(client, postgre
             # A planner edit holding the Task must still be able to lock its Day.
             assert planner.scalar(select(Day.id).where(Day.date == TODAY).with_for_update(nowait=True))
         assert tick.result(timeout=10).is_success
+
+
+def test_two_concurrent_quota_edits_each_change_one_session(client, postgres):
+    key, root = routine(client, quota=3)
+    path = f"/habits/{key}/days/{TODAY}"
+    with ThreadPoolExecutor(2) as pool:
+        for method, expected in [(client.post, 2), (client.delete, 0)]:
+            with postgres.begin() as writer:
+                writer.scalar(select(RecurringTemplate.id).where(RecurringTemplate.id == key).with_for_update())
+                requests = [pool.submit(method, path) for _ in range(2)]
+                wait_for_blocked_tick(writer, requests[0])
+            for request in requests:
+                request.result(timeout=12).raise_for_status()
+            saved = task(client, root)
+            assert saved["quota_completed"] == expected
+            assert sum(s["status"] == "completed" for s in saved["session_tasks"]) == expected
