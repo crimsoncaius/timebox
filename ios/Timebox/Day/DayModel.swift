@@ -20,11 +20,7 @@ final class DayModel {
     var notice: String?
     var loadProblem: String?
     var taskProblem: String?
-    enum Completion {
-        case queued(String)
-        case online(Int, JSON)
-    }
-    var completion: Completion?
+    var completion: PlannerStore.Completion?
 
     init(planner: PlannerStore, tracking: TrackingStore) {
         self.planner = planner
@@ -149,12 +145,8 @@ final class DayModel {
 
     func linkedTask(_ item: DayItem) -> JSON? {
         guard let id = item.record["task_id"].int else { return nil }
-        if let row = planner.tasks.first(where: { $0.id == id }) { return row }
         let dated = planner.recurring[item.sourceDate] ?? datedTasks[item.sourceDate] ?? []
-        if let row = dated.first(where: { $0.id == id }) { return row }
-        for row in dated + planner.tasks {
-            if let session = row["session_tasks"].array.first(where: { $0.id == id }) { return session }
-        }
+        if let row = planner.projection.linkedTask(id, dated: dated) { return row }
         return item.record["task"].id == id ? item.record["task"] : nil
     }
 
@@ -167,20 +159,15 @@ final class DayModel {
               current["deleted_at"].isNull, current["archived_at"].isNull else {
             throw DayIssue("The linked Task changed. Reopen this block to review it.")
         }
-        let done = current["status"] == "completed"
-        if current["recurring_template_id"].isNull, planner.tasks.contains(where: { $0.id == task.id }) {
-            if done {
-                try planner.reopen(current)
-                completion = nil
-            } else {
-                // Only an active recording protects its plan during completion.
-                completion = .queued(try planner.complete(current))
-            }
+        if current["status"] == "completed" {
+            if planner.projection.canQueueCompletion(current) { try planner.reopen(current) }
+            else { try await planner.request(.post, "tasks/\(current.id)/reopen") }
+            completion = nil
         } else {
-            let path = "tasks/\(current.id)/" + (done ? "reopen" : "complete")
-            let response = try await planner.request(.post, path)
-            completion = done || response["undo_token"].isNull ? nil : .online(current.id, response["undo_token"])
-            if cached(item.sourceDate) == nil { await load(item.interval.start) }
+            completion = try await planner.completeLinkedTask(current)
+        }
+        if cached(item.sourceDate) == nil, !planner.projection.canQueueCompletion(current) {
+            await load(item.interval.start)
         }
     }
 
@@ -189,11 +176,7 @@ final class DayModel {
         saving = true
         defer { saving = false }
         do {
-            switch completion {
-            case let .queued(operation): try planner.undo(operation)
-            case let .online(id, token):
-                try await planner.request(.post, "tasks/\(id)/undo-completion", body: ["undo_token": token])
-            }
+            try await planner.undoCompletion(completion)
             self.completion = nil
         } catch { notice = DayIssue.explain(error) }
     }
