@@ -478,6 +478,9 @@ def reopen_task(db: Session, task_id: int, *, commit: bool = True) -> Task:
     _assert_completable(row)
     if row.status != TaskStatus.completed:
         raise ValueError("Only completed tasks can be reopened")
+    if (row.recurrence_kind == "quota_session" and row.parent is not None
+            and (row.session_index or 0) > (row.parent.expected_sessions or 0)):
+        raise ValueError("Remove extra sessions in Habits")
 
     row.status = TaskStatus.open
     protect_task_occurrence(db, row)

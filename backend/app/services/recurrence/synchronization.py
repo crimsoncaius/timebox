@@ -315,6 +315,9 @@ def _is_pristine(db: Session, task: Task, *, excluding_blocks=()) -> bool:
     children = list(db.execute(select(Task).where(Task.parent_id == task.id)).scalars())
     return all(
         child.status == TaskStatus.open
+        and child.deleted_at is None
+        and child.archived_at is None
+        and not child.is_blocked
         and not child.checked
         and not _json_list(child.recurrence_overrides_json)
         for child in children

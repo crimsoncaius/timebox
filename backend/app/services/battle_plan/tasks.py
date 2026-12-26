@@ -85,6 +85,8 @@ def create_task(db: Session, body: TaskCreate, settings: Settings, *,
         parent = _load_task(db, body.parent_id, for_update=True)
         if parent.parent_id is not None:
             raise ValueError("Subtasks cannot contain subtasks")
+        if parent.recurrence_kind == "quota_parent":
+            raise ValueError("Quota Trackers contain Session Tasks, not Subtasks")
         if parent.deleted_at is not None or parent.archived_at is not None:
             raise ValueError("Cannot add a subtask to an inactive task")
         if parent.status == TaskStatus.completed:
@@ -476,6 +478,8 @@ def trash_task(db: Session, task_id: int, *, commit: bool = True, now: dt.dateti
     row = _load_task_for_mutation(db, task_id)
     if row.parent is not None and row.parent.status == TaskStatus.completed:
         raise ValueError("Completed Tasks and their Subtasks are read-only until reopen")
+    if row.deleted_at is not None:
+        return row
     now = now or utc_now()
     row.deleted_at = now
     protect_task_occurrence(db, row)
@@ -483,24 +487,41 @@ def trash_task(db: Session, task_id: int, *, commit: bool = True, now: dt.dateti
     row.reminder_claim_until = None
     if row.parent_id is None:
         for child in row.subtasks:
+            if child.deleted_at is not None:
+                continue
             child.deleted_at = now
             child.reminder_claim_token = None
             child.reminder_claim_until = None
+    _refresh_session_tracker(db, row)
     db.commit() if commit else db.flush()
     return _load_task(db, task_id)
 
 
+def _refresh_session_tracker(db: Session, row: Task) -> None:
+    if row.recurrence_kind == "quota_session":
+        from app.services.recurrence.synchronization import _derive_quota_parents
+
+        _derive_quota_parents(db, row.recurring_template_id)
+
+
 def restore_task(db: Session, task_id: int, *, commit: bool = True) -> None:
     row = _load_task_for_mutation(db, task_id)
-    if row.parent is not None and row.parent.status == TaskStatus.completed:
-        raise ValueError("Completed Tasks and their Subtasks are read-only until reopen")
+    deleted_at = row.deleted_at
+    if deleted_at is None:
+        return
+    if row.parent is not None:
+        if row.parent.deleted_at is not None:
+            raise ValueError("Restore the parent task first")
+        if row.parent.status == TaskStatus.completed:
+            raise ValueError("Completed Tasks and their Subtasks are read-only until reopen")
     row.deleted_at = None
     protect_task_occurrence(db, row)
     if row.parent_id is None:
+        # Only children deleted in this parent's Trash operation belong to its Undo.
         for child in row.subtasks:
-            child.deleted_at = None
-    elif row.parent is not None and row.parent.deleted_at is not None:
-        raise ValueError("Restore the parent task first")
+            if child.deleted_at == deleted_at:
+                child.deleted_at = None
+    _refresh_session_tracker(db, row)
     db.commit() if commit else db.flush()
 
 
