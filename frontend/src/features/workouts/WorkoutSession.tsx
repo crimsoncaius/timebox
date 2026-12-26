@@ -79,17 +79,27 @@ function SetFields({ value, onChange, exercise, increment, expanded }: {
 }
 
 function useSetDraft(draftKey: string) {
-  const [edited, setEdited] = useState<SetInput | null>(() => {
+  const [draft, setDraft] = useState<SetInput | null>(() => {
     try { const saved = localStorage.getItem(draftKey); return saved ? JSON.parse(saved) : null } catch { return null }
   })
-  function change(next: SetInput | null) {
-    setEdited(next)
-    try {
-      if (next) localStorage.setItem(draftKey, JSON.stringify(next))
-      else localStorage.removeItem(draftKey)
-    } catch { /* The current tab keeps the draft. */ }
+  const latest = useRef(draft)
+  function changeDraft(next: SetInput) {
+    latest.current = next
+    setDraft(next)
+    try { localStorage.setItem(draftKey, JSON.stringify(next)) } catch { /* The current tab keeps the draft. */ }
   }
-  return [edited, change] as const
+  function clearSubmittedDraft() {
+    // Each edit replaces the draft, even when copying a previous set during a save.
+    if (latest.current !== draft) return false
+    latest.current = null
+    setDraft(null)
+    try {
+      // The editor may have reopened and written a newer draft under the same key.
+      if (draft && localStorage.getItem(draftKey) === JSON.stringify(draft)) localStorage.removeItem(draftKey)
+    } catch { /* Storage is unavailable. */ }
+    return true
+  }
+  return { draft, changeDraft, clearSubmittedDraft }
 }
 
 function DraftSet({ value, exercise, increment, change, confirm }: {
@@ -153,7 +163,7 @@ function LiftCard({ workout, lift, snapshot, index, startRest, openExercise }: {
   const [panel, setPanel] = useState<'actions' | 'remove' | { notesFrom: Snapshot } | WorkoutSet | null>(null)
   const [undo, setUndo] = useState<string | null>(null)
   const [adding, setAdding] = useState(false)
-  const [draft, changeDraft] = useSetDraft(plannerKey('workouts:draft:' + workout.id + ':' + lift.id))
+  const { draft, changeDraft, clearSubmittedDraft } = useSetDraft(plannerKey('workouts:draft:' + workout.id + ':' + lift.id))
   const editor = useRef<HTMLDivElement>(null)
   const active = workout.status === 'active'
   const previous = useMemo(() => active ? previousWork(snapshot, workout, lift.id) : [], [active, snapshot, workout, lift.id])
@@ -250,8 +260,7 @@ function LiftCard({ workout, lift, snapshot, index, startRest, openExercise }: {
       {(active || adding) && <div ref={editor} tabIndex={-1} className="scroll-my-44 rounded-lg border-t border-outline-variant/40 pt-2 focus-visible:outline-accent dark:border-dark-outline-variant">
         <DraftSet value={draft ?? suggestion} change={changeDraft} exercise={exercise} increment={snapshot.settings.increment}
           confirm={async entry => {
-            if (!await log(entry)) return false
-            changeDraft(null)
+            if (!await log(entry) || !clearSubmittedDraft()) return false
             setAdding(false)
             return true
           }} />

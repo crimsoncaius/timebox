@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react'
+import { act, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { ReactNode } from 'react'
 import { MemoryRouter } from 'react-router-dom'
@@ -6,14 +6,16 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { WorkoutsPage } from './WorkoutsPage'
 import { activeWorkout, measure, previousWork, type Snapshot, type Workout, type WorkoutSet } from './workoutModel'
 import { progressMetrics, topSet, workoutVolume } from './workoutPresentation'
+import type { WorkoutStore } from './workoutStore'
 
 vi.mock('../../components/Layout', () => ({ Layout: ({ children }: { children: ReactNode }) => <main>{children}</main> }))
 vi.mock('./useWorkouts', () => ({
   useWorkoutClock: () => Date.now(),
-  useWorkouts: () => ({ snapshot, active: activeWorkout(snapshot) }),
+  useWorkouts: () => ({ snapshot, active: activeWorkout(snapshot), context: { store: { submit } } }),
 }))
 
 let snapshot: Snapshot
+const submit = vi.fn<WorkoutStore['submit']>()
 const set: WorkoutSet = {
   id: '1', done: true, kind: 'working', weight: '70', unit: 'kg', reps: 9,
   left_reps: null, right_reps: null, seconds: null, notes: '', completed: null,
@@ -43,12 +45,68 @@ beforeEach(() => {
     },
   }
 })
-afterEach(() => { vi.useRealTimers() })
+afterEach(() => {
+  vi.useRealTimers()
+  submit.mockReset()
+  localStorage.clear()
+})
 
 function browse(path = '/workouts') {
   render(<MemoryRouter initialEntries={[path]}><WorkoutsPage /></MemoryRouter>)
   return userEvent.setup()
 }
+
+function delaySetSave() {
+  let finish!: (id: string) => void
+  submit.mockReturnValueOnce(new Promise<string>(resolve => { finish = resolve }))
+  return () => act(async () => { finish('first') })
+}
+
+test('a delayed confirmation preserves the next set and its notes across reopening the workout', async () => {
+  snapshot.workouts = { now: { ...session('now', '2026-12-25T09:00:00Z', []), status: 'active' } }
+  const finishSave = delaySetSave()
+  submit.mockResolvedValueOnce('second')
+  const user = browse()
+  const reps = screen.getByLabelText('Reps')
+  const confirm = screen.getByRole('button', { name: 'Confirm set' })
+  await user.type(screen.getByLabelText('Weight'), '70')
+  await user.type(reps, '10')
+  await user.click(confirm)
+  expect(confirm).toBeDisabled()
+  await user.clear(reps)
+  await user.type(reps, '9')
+  await user.click(screen.getByRole('button', { name: 'Increase weight' }))
+  await user.selectOptions(screen.getByLabelText('Set unit'), 'lb')
+  await user.click(screen.getByRole('button', { name: 'Type and notes' }))
+  await user.selectOptions(screen.getByLabelText('Set type'), 'drop')
+  await user.type(screen.getByLabelText('Set notes'), 'Slow descent')
+  await finishSave()
+
+  expect(confirm).toBeEnabled()
+  expect(reps).toHaveValue(9)
+  expect(screen.getByLabelText('Set notes')).toHaveValue('Slow descent')
+  await user.click(screen.getByRole('button', { name: 'Back to workouts' }))
+  await user.click(screen.getByRole('button', { name: /Open Push/ }))
+  await user.click(screen.getByRole('button', { name: 'Confirm set' }))
+  expect(submit.mock.calls.map(([command]) => command)).toMatchObject([
+    { action: 'log', sets: [{ weight: '70', unit: 'kg', reps: 10, kind: 'working', notes: '' }] },
+    { action: 'log', sets: [{ weight: '72.5', unit: 'lb', reps: 9, kind: 'drop', notes: 'Slow descent' }] },
+  ])
+  expect(localStorage.getItem('workouts:draft:now:bench')).toBeNull()
+})
+
+test('a save from a closed editor leaves a newer draft copied from Previous in storage', async () => {
+  snapshot.workouts.now = { ...session('now', '2026-12-25T09:00:00Z', [{ ...set, reps: 10 }]), status: 'active' }
+  const finishSave = delaySetSave()
+  const user = browse()
+  await user.click(screen.getByRole('button', { name: 'Increase weight' }))
+  await user.click(screen.getByRole('button', { name: 'Confirm set' }))
+  await user.click(screen.getByRole('button', { name: 'Back to workouts' }))
+  await user.click(screen.getByRole('button', { name: /Open Push/ }))
+  await user.click(screen.getByRole('button', { name: /Copy previous set 1/ }))
+  await finishSave()
+  expect(JSON.parse(localStorage.getItem('workouts:draft:now:bench')!)).toMatchObject({ weight: '70', reps: 9 })
+})
 
 test('the week opens all sessions on a reporting day and includes completed warm-ups in the summary', async () => {
   const user = browse()
