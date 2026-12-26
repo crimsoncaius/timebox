@@ -13,6 +13,8 @@ import json
 
 from sqlalchemy import select
 
+from app.models.activity import ActivityOperation, PlannedRecordingUndo
+from app.models.battle_plan import Task
 from app.models.time_block import BlockLane, TimeBlock
 from app.schemas.time_block import ActualBlockRead
 from app.services import actual_block_service as actuals
@@ -68,7 +70,7 @@ def occupied(pieces, start, end):
                for p in pieces)
 
 
-def replay(baseline, operations, invalid_undos=None):
+def replay(baseline, operations, invalid_undos=None, *, on_valid_guard=None):
     pieces = baseline
     for operation in sorted(operations, key=order):
         if not operation.intent:
@@ -80,6 +82,8 @@ def replay(baseline, operations, invalid_undos=None):
             if invalid_undos is not None:
                 invalid_undos.add(operation.operation_id)
             continue
+        if guard and on_valid_guard:
+            on_valid_guard(operation, pieces, guard)
         for part in operation.intent["ranges"]:
             pieces = paint(pieces, instant(part["start"]), instant(part["end"]) if part["end"] else INF,
                            part["data"], operation.operation_id)
@@ -93,6 +97,12 @@ def identity(piece):
     return stable_id(data["source"] + ":" + piece["start"])
 
 
+def _activity_source(data, key):
+    if data["source"].startswith("baseline:") and key == data["id"]:
+        return data.get("activity_source")
+    return data["source"]
+
+
 def stable_id(key):
     # Positive 31-bit IDs are supported by both native Int and existing APIs.
     # A collision aborts admission instead of silently merging identities.
@@ -101,6 +111,8 @@ def stable_id(key):
 
 def initialize(db, state):
     if state.reconciliation is not None:
+        if not state.reconciliation.get("task_links_checked"):
+            _repair_task_links(db, state)
         return
     baseline = []
     for row in db.scalars(select(TimeBlock).where(TimeBlock.lane == BlockLane.actual)):
@@ -108,7 +120,97 @@ def initialize(db, state):
         data.update(source=f"baseline:{row.id}", origin_start=stamp(row.start_at), activity_source=row.activity_source)
         baseline.append({"start": stamp(row.start_at), "end": stamp(row.end_at) if row.end_at else None,
                          "data": data, "owner": f"baseline:{row.id}"})
-    state.reconciliation = {"baseline": baseline, "cursor": state.cursor, "tombstones": [], "provenance": {}}
+    state.reconciliation = {"baseline": baseline, "cursor": state.cursor, "tombstones": [], "provenance": {},
+                            "task_links_checked": True}
+
+
+def _repair_task_links(db, state):
+    """Once, under the journal lock, reconcile deletions made by older servers."""
+    operations = list(db.scalars(select(ActivityOperation)))
+    existing = set(db.scalars(select(Task.id)))
+    detached = {
+        (row.id, row.activity_source)
+        for row in db.execute(select(TimeBlock.id, TimeBlock.activity_source).where(
+            TimeBlock.lane == BlockLane.actual, TimeBlock.task_id.is_(None)))
+    }
+    # A reused ID still exists. Match the saved, detached record to the exact
+    # version replay would restore, leaving genuine new links alone.
+    stale_versions = set()
+    if existing and detached:
+        for part in replay(state.reconciliation["baseline"], operations):
+            data = part["data"]
+            if data and data.get("task_id") in existing:
+                key = identity(part)
+                if (key, _activity_source(data, key)) in detached:
+                    stale_versions.add((data["source"], data["task_id"], data["updated_at"]))
+
+    def stale(data):
+        task_id = data.get("task_id")
+        return task_id is not None and (
+            task_id not in existing or (data["source"], task_id, data["updated_at"]) in stale_versions
+        )
+
+    _detach_task_links(db, state, operations, stale)
+    state.reconciliation = {**state.reconciliation, "task_links_checked": True}
+
+
+def detach_tasks(db, state, task_ids):
+    """Mirror ON DELETE SET NULL in replay and Undo, never in original receipts."""
+    if not task_ids:
+        return
+    operations = list(db.scalars(select(ActivityOperation))) if state.reconciliation else []
+    _detach_task_links(db, state, operations, lambda data: data.get("task_id") in task_ids)
+
+
+def _detach_task_links(db, state, operations, matches):
+    def detached(ranges):
+        result = []
+        for part in ranges:
+            data = part["data"]
+            if data and matches(data):
+                data = {**data, "task_id": None}
+                if "task" in data:
+                    data["task"] = None
+                part = {**part, "data": data}
+            result.append(part)
+        return result
+
+    changed = False
+    for undo in db.scalars(select(PlannedRecordingUndo)):
+        restore = detached(undo.payload["restore"])
+        if restore != undo.payload["restore"]:
+            undo.payload = {**undo.payload, "restore": restore}
+            changed = True
+
+    baseline = (state.reconciliation or {}).get("baseline", [])
+    updated = detached(baseline)
+    edits = {}
+    for op in operations:
+        if not op.intent:
+            continue
+        intent = {**op.intent, "ranges": detached(op.intent["ranges"])}
+        if undo := intent.get("switch_undo"):
+            intent["switch_undo"] = {**undo, "ranges": detached(undo["ranges"])}
+        if intent != op.intent:
+            edits[op] = intent
+    if not changed and not edits and updated == baseline:
+        return
+
+    # Recompute a saved Undo or correction guard only if it still matched
+    # before unlinking. A stale action must never overwrite a later edit.
+    def rebase(operation, pieces, guard):
+        digest = scope_digest(detached(pieces), guard["start"], guard.get("end"))
+        if digest != guard["digest"]:
+            key = "undo_guard" if "undo_guard" in operation.intent else "correction_guard"
+            edits[operation] = {**edits.get(operation, operation.intent), key: {**guard, "digest": digest}}
+
+    if any(op.intent and ("undo_guard" in op.intent or "correction_guard" in op.intent) for op in operations):
+        replay(baseline, operations, on_valid_guard=rebase)
+    if updated != baseline:
+        state.reconciliation = {**state.reconciliation, "baseline": updated}
+    for op, intent in edits.items():
+        op.intent = intent
+    state.cursor += 1
 
 
 def boundary_intent(db, state, body, operations, known, at, timezone):
@@ -208,7 +310,6 @@ def prepare(db, state, body, operations, timezone="UTC"):
         if original.outcome == "superseded" or scope_digest(actual, saved["start"], saved.get("end")) != saved["digest"]:
             raise ValueError("Undo is unavailable because the affected activity changed")
         # References may have been removed outside the activity journal.
-        from app.models.battle_plan import Task
         from app.models.task_type import TaskType
         for part in saved["ranges"]:
             data = part["data"]
@@ -269,7 +370,6 @@ def prepare(db, state, body, operations, timezone="UTC"):
                 from app.services.task_type_service import get_or_create_unspecified
                 type_id = get_or_create_unspecified(db).id
             elif body.kind == "add" and body.task_id and type_id is None:
-                from app.models.battle_plan import Task
                 from app.services.task_type_service import get_or_create_unspecified
                 task = db.get(Task, body.task_id)
                 if task is None:
@@ -375,7 +475,7 @@ def materialize(db, state, operations):
         if key in desired:
             raise ValueError("Activity fragment identity collision")
         desired[key] = dict(lane=BlockLane.actual, start_at=instant(p["start"]),
-                            activity_source=data.get("activity_source") if data["source"].startswith("baseline:") and key == data["id"] else data["source"],
+                            activity_source=_activity_source(data, key),
                             end_at=instant(p["end"]) if p["end"] else None,
                             **{k: data.get(k) for k in ("task_type_id", "task_id", "planned_block_id", "name", "note")},
                             created_at=instant(data["created_at"]), updated_at=instant(data["updated_at"]))
