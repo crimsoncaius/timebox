@@ -1,11 +1,12 @@
 import { FocusHost } from './features/activity/FocusMode'
 import { BrowserCheckInHost } from './features/activity/BrowserCheckInHost'
-import { BrowserRouter, Navigate, Route, Routes, useLocation, useSearchParams } from 'react-router-dom'
+import { createBrowserRouter, RouterProvider, useBlocker, Navigate, Route, Routes, useLocation, useSearchParams } from 'react-router-dom'
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef } from 'react'
 import { HistoryPage } from './features/history/HistoryPage'
 import { HomeRedirect } from './features/home/HomeRedirect'
 import { SettingsPage } from './features/settings/SettingsPage'
 import { TaskTypesPage } from './features/task-types/TaskTypesPage'
+import { DayNavigation } from './features/today/dayNavigation'
 import { TodayPage } from './features/today/TodayPage'
 import { BattlePlanPage } from './features/battle-plan/BattlePlanPage'
 import { ReminderWatcher } from './components/ReminderWatcher'
@@ -85,10 +86,18 @@ function BattlePlanRoute() {
     : <BattlePlanPage />
 }
 
+function BrowserRoutes() {
+  const canLeave = useRef<(() => boolean) | null>(null)
+  const blocker = useBlocker(() => canLeave.current?.() === false)
+  useEffect(() => {
+    if (blocker.state === 'blocked') blocker.reset()
+  }, [blocker])
+  return <DayNavigation.Provider value={canLeave}><AppRoutes /></DayNavigation.Provider>
+}
+
+let router: ReturnType<typeof createBrowserRouter> | undefined
+
 export default function App() {
-  return (
-    <BrowserRouter>
-      <AppRoutes />
-    </BrowserRouter>
-  )
+  router ??= createBrowserRouter([{ path: '*', element: <BrowserRoutes /> }])
+  return <RouterProvider router={router} />
 }

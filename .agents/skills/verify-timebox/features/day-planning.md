@@ -39,6 +39,9 @@ Preconditions: an open task in Tasks and an empty Planned slot on the server's `
 - Edit the same field in both tabs. Save the second tab first. The first must keep the draft and show the saved value for review. **Use saved values** discards only conflicting edits. **Keep my edits** still requires a separate save. The [browser tests](../../../../frontend/e2e/actual-editor.spec.ts) also exercise a correction arriving during Save.
 - Delete the recording in the other tab while a draft is open. Check that the draft stays available to copy and cannot recreate the recording. On a fresh plan, use **Record Actual as planned**, open the recording without changing anything and verify **Undo** still removes it.
 
+- Edit a recording note and cancel navigation to Chronicle by mouse, keyboard and Back. Check the draft survives and can be saved. Repeat with a failed Planned Block save and use **Retry**. Read the saved note after both checks.
+- Record the same plan twice. Use the original Undo and check that the Actual disappears and “Already recorded” stays hidden, including after changing dates.
+
 ## Overnight blocks on web
 
 - With an isolated UTC fixture, open the second date of a Planned Block spanning 22:30 to 00:45. Check both dates in Block details. Enter 02:00 and 02:45. Both fields should show the open date. Save, read both dates, then Undo and verify the original instants.

@@ -7,6 +7,9 @@ const KEEPS_SELECTION = [
   '[data-ready-drawer]',
   '[data-plan-mode-control]',
   '[data-day-view]',
+  '[data-day-toolbar] button',
+  'a[href]',
+  '[aria-label="Open navigation"]',
 ]
 
 /**

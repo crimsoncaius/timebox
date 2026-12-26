@@ -40,8 +40,8 @@ const test = base.extend<{ read: () => Promise<ActualBlock | undefined> }>({
 
 test.use({ timezoneId: 'UTC', viewport: { width: 1440, height: 900 } })
 
-async function open(page: Page) {
-  await page.goto('/day/' + date)
+async function open(page: Page, navigate = true) {
+  if (navigate) await page.goto('/day/' + date)
   await page.getByRole('button', { name: 'Edit actual block' }).click()
   const form = page.getByRole('form', { name: 'Edit Actual Block' })
   await expect(form.getByRole('textbox', { name: 'Note', exact: true })).toHaveValue('Original note')
@@ -197,7 +197,11 @@ test('submitting an unchanged recording leaves Record Actual as planned Undo ava
   try {
     await page.goto('/day/' + date)
     await page.getByRole('button', { name: 'Edit planned block' }).click()
-    await page.getByRole('button', { name: 'Record Actual as planned' }).click()
+    const record = page.getByRole('button', { name: 'Record Actual as planned' })
+    await record.click()
+    await expect(page.getByRole('button', { name: 'Undo', exact: true })).toBeVisible()
+    await record.click()
+    await expect(record).toBeEnabled()
     await page.getByRole('button', { name: 'Edit actual block' }).click()
     const form = page.getByRole('form', { name: 'Edit Actual Block' })
     await expect(form.getByRole('button', { name: 'Save changes' })).toBeDisabled()
@@ -206,7 +210,62 @@ test('submitting an unchanged recording leaves Record Actual as planned Undo ava
     await expect(page.getByRole('button', { name: 'Edit actual block' })).toHaveCount(0)
     const saved: DayRead = await (await request.get(url, { headers })).json()
     expect(saved.actual_blocks).toEqual([])
+    await expect(page.getByText('Already recorded')).toHaveCount(0)
     expect(saved.time_blocks).toContainEqual(expect.objectContaining({ id, name: 'Proofread' }))
+  } finally {
+    await request.delete(url + '/blocks/' + id, { headers })
+  }
+})
+
+test('canceling Chronicle navigation preserves a recording draft on click, Enter and Back', async ({ page, read }) => {
+  await page.goto('/day/2025-06-17')
+  await page.getByRole('button', { name: 'Next day' }).click()
+  const editor = await open(page, false)
+  const note = 'First line\nSecond line'
+  await editor.note.fill(note)
+  const chronicle = page.getByRole('link', { name: 'Chronicle', exact: true })
+  const prompts: string[] = []
+  page.on('dialog', async dialog => {
+    prompts.push(dialog.message())
+    await dialog.dismiss()
+  })
+  await chronicle.click()
+  await expect(editor.note).toHaveValue(note)
+  await chronicle.press('Enter')
+  await expect(editor.note).toHaveValue(note)
+  await page.goBack()
+  await expect.poll(() => prompts.length).toBe(3)
+  await expect(page).toHaveURL(new RegExp('/day/' + date + '$'))
+  await expect(editor.note).toHaveValue(note)
+  await editor.save.click()
+  await expect.poll(read).toMatchObject({ note })
+  await chronicle.click()
+  await expect(page).toHaveURL(/\/history$/)
+  expect(prompts).toEqual(Array(3).fill('Discard unsaved changes?'))
+})
+
+test('canceling navigation keeps a failed plan save available for Retry', async ({ page, request }) => {
+  const url = '/api/days/' + date
+  const created = await request.post(url + '/blocks', {
+    headers, data: { name: 'Proofread', start_minute: 615, end_minute: 675 },
+  })
+  const { id } = (await created.json()).planned_blocks.find((b: { name: string }) => b.name === 'Proofread')
+  try {
+    await page.goto('/day/' + date + '?block=' + id)
+    const note = page.locator('#block-note')
+    await page.route('**' + url + '/blocks/' + id, route => route.abort(), { times: 1 })
+    await note.fill('Retry the plan')
+    await note.blur()
+    const retry = page.getByRole('button', { name: 'Retry save' })
+    await expect(retry).toBeVisible()
+    page.once('dialog', dialog => dialog.dismiss())
+    await page.getByRole('link', { name: 'Chronicle', exact: true }).click()
+    await expect(note).toHaveValue('Retry the plan')
+    await retry.click()
+    await expect.poll(async () => {
+      const day: DayRead = await (await request.get(url, { headers })).json()
+      return day.planned_blocks?.find(b => b.id === id)?.note
+    }).toBe('Retry the plan')
   } finally {
     await request.delete(url + '/blocks/' + id, { headers })
   }

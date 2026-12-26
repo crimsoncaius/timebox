@@ -38,6 +38,7 @@ import {
   zonedLocalDateTimeToIso,
 } from '../../lib/time'
 import { errorMessage } from '../../lib/errors'
+import { useDayNavigation } from './dayNavigation'
 import { useInspectorDismiss } from './useInspectorDismiss'
 import { GoogleCalendar } from '../calendar/GoogleCalendar'
 import { PlanningDraftEditor, PlanningDraftList, PlanningTimeEntry } from './PlanningDrafts'
@@ -113,7 +114,7 @@ export function TodayPage() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const { notice, offer, dismiss } = useUndoNotice()
-  const [dayNotice, setDayNotice] = useState<string | null>(null)
+  const [dayNotice, setDayNotice] = useState<string | { recordedPlanId: number } | null>(null)
   const recordingOperation = useRef(0)
   const currentDate = useRef(date)
   useLayoutEffect(() => { currentDate.current = date }, [date])
@@ -249,6 +250,7 @@ export function TodayPage() {
 
   const landedBlock = useRef<URLSearchParams | null>(null)
   useEffect(() => {
+    setDayNotice(null)
     landedBlock.current = null
     setSelectedBlockRef(null)
     setDraft(null)
@@ -317,6 +319,8 @@ export function TodayPage() {
     if (!inspectorDirty) return true
     return confirmDiscardUnsaved()
   }, [inspectorDirty, inspectorBusy])
+
+  const navigationGuard = useDayNavigation(tryDiscardIfNeeded, inspectorDirty || inspectorBusy)
 
   const tryClosePanel = useCallback(() => {
     if (!tryDiscardIfNeeded()) return
@@ -675,6 +679,7 @@ export function TodayPage() {
               await repo.refresh()
               if (repo.state.pending || repo.state.error) throw new Error('Sync pending activity before Undo.')
               await api.undoRecordActualAsPlanned(blockId, token)
+              setDayNotice(current => current && typeof current !== 'string' && current.recordedPlanId === blockId ? null : current)
               try {
                 await repo.refresh()
                 if (currentDate.current === date) setDay(await api.getDay(date))
@@ -682,7 +687,7 @@ export function TodayPage() {
             },
           })
           setDayNotice(null)
-        } else setDayNotice('Already recorded')
+        } else setDayNotice({ recordedPlanId: blockId })
         await getActivityRepository().refresh()
         setDay(await api.getDay(date))
       } catch (e) {
@@ -758,7 +763,7 @@ export function TodayPage() {
       if (iso === day.meta.today) setScrollToNowRequest((n) => n + 1)
       return
     }
-    if (!tryDiscardIfNeeded()) return
+    if (!navigationGuard && !tryDiscardIfNeeded()) return
     navigate(`/day/${iso}`)
   }
 
@@ -1011,7 +1016,7 @@ export function TodayPage() {
               </div>
             )}
 
-            {dayNotice && !notice ? <TransientFeedback floating title={dayNotice} /> : null}
+            {dayNotice && !notice ? <TransientFeedback floating title={typeof dayNotice === 'string' ? dayNotice : 'Already recorded'} /> : null}
             {notice && <UndoNotice key={notice.id} notice={notice}
               onDismiss={dismiss} onFailure={setError} />}
 
