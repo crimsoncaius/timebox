@@ -35,7 +35,7 @@ from app.services.battle_plan.tasks import create_task, maintain_task_list, patc
 from app.services.change_history import capture
 from app.services.reporting import reporting_settings
 from app.services.task_queries import task_select
-from app.services.task_type_service import list_task_types
+from app.services.task_type_service import block_counts_by_task_type, list_task_types
 
 
 # One LISTEN connection per worker. No transaction or pool slot per waiting client.
@@ -153,6 +153,10 @@ class Receipt(BaseModel):
     revision: int
 
 
+class PlannerTaskType(TaskTypeRead):
+    usage_count: int
+
+
 class Snapshot(BaseModel):
     days: list[DayRead] = []
     recurring: dict[str, list[TaskRead]] = {}
@@ -161,7 +165,7 @@ class Snapshot(BaseModel):
     writes_enabled: bool
     tasks: TaskListRead | None
     projects: list[ProjectRead]
-    task_types: list[TaskTypeRead]
+    task_types: list[PlannerTaskType]
     receipts: list[Receipt]
 
 
@@ -378,7 +382,14 @@ def snapshot(
                         server_now_iso=now.isoformat(),
                     )
                 projects = [ProjectRead.model_validate(row) for row in list_projects(db)]
-                task_types = [TaskTypeRead.model_validate(row) for row in list_task_types(db)]
+                counts = block_counts_by_task_type(db)
+                task_types = [
+                    PlannerTaskType(
+                        id=row.id, name=row.name, created_at=row.created_at, updated_at=row.updated_at,
+                        usage_count=counts.get(row.id, 0),
+                    )
+                    for row in list_task_types(db)
+                ]
                 receipts = []
                 if body.operations:
                     rows = db.execute(

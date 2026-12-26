@@ -368,7 +368,7 @@ def test_snapshot_projection_and_query_cost(api, sync_app):
     assert task["task_type"] == kind
     assert day in task["planned_dates"]
     assert baseline["projects"] == [project]
-    assert kind in baseline["task_types"]
+    assert (kind | {"usage_count": 1}) in baseline["task_types"]
 
     with planner_session(runtime, owner) as db, db.begin():
         db.execute(sa.text("UPDATE tasks SET title = title WHERE id = :id"), {"id": task_id})
@@ -385,7 +385,7 @@ def test_snapshot_projection_and_query_cost(api, sync_app):
     }).raise_for_status().json()
     retyped = snapshot(api, alice, moved["revision"]).json()
     assert retyped["revision"] > moved["revision"]
-    assert renamed_kind in retyped["task_types"]
+    assert (renamed_kind | {"usage_count": 1}) in retyped["task_types"]
     assert read_task(retyped, task_id)["task_type"] == renamed_kind
     api.delete(f'/projects/{project["id"]}', headers=alice).raise_for_status()
     ungrouped = snapshot(api, alice, retyped["revision"]).json()
@@ -1577,3 +1577,26 @@ def test_an_explicit_type_choice_beats_classification_it_never_saw(sync_app, api
             row = read_task(snapshot(api, headers).json(), task)
             assert (row["task_type_id"], row["description"]) == (
                 (choice, "Add captions") if automatic else (writing, ""))
+
+
+def test_planner_types_include_lifetime_block_usage_even_without_task_changes(api):
+    alice, _ = account(api, "alice")
+    bob, _ = account(api, "bob")
+    def add_type(headers, name):
+        return api.post("/task-types", headers=headers, json={"name": name}).raise_for_status().json()["id"]
+
+    research, storage, writing = [add_type(alice, name) for name in ("research", "storage", "writing")]
+    other = add_type(bob, "research")
+    for day, kind in enumerate((research, storage, research), start=1):
+        api.post(f"/days/2025-01-0{day}/blocks", headers=alice, json={
+            "task_type_id": kind, "start_minute": 810, "end_minute": 830,
+        }).raise_for_status()
+    first = snapshot(api, alice).json()
+    again = snapshot(api, alice, first["revision"]).json()
+    assert again["tasks"] is None
+    window = api.post(SNAPSHOT, headers=alice, json={"window": True, "operations": [], "revision": None}).raise_for_status().json()
+    for response in (first, again, window):
+        counts = {row["id"]: row["usage_count"] for row in response["task_types"]}
+        assert [counts[kind] for kind in (research, storage, writing)] == [2, 1, 0]
+        assert other not in counts
+    assert next(row for row in snapshot(api, bob).json()["task_types"] if row["id"] == other)["usage_count"] == 0

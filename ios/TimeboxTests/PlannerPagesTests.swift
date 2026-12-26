@@ -94,10 +94,24 @@ struct PlannerPagesTests {
             #expect(TaskTypeRules.named(try PlannerStore.normalizedTypePath(query), in: types)?.id == 17)
         }
         #expect(TaskTypeRules.search(types, "steps").map(\.id) == [17])
-        #expect(TaskTypeRules.search(types, " ") == types)
+        #expect(TaskTypeRules.search(types, " ").map(\.id) == [8, 17])
         // An older version saved the repeated space. Offer that type, not a lookalike.
         #expect(TaskTypeRules.named("editing/long form", in: types)?.id == 8)
         #expect(TaskTypeRules.named("editing", in: types) == nil)
+    }
+
+    @Test func emptyTaskTypeSearchRanksSelectedThenLifetimeBlockUsageAndName() {
+        let types: [JSON] = [
+            ["id": 1, "name": "admin"],
+            ["id": 2, "name": "storage", "usage_count": 1],
+            ["id": 3, "name": "research", "usage_count": 2],
+            ["id": 4, "name": "writing", "usage_count": 0],
+            ["id": 5, "name": "unspecified", "usage_count": 99]
+        ]
+        let task = TaskTypeRules.choices(types, allowUnset: true)
+        #expect(TaskTypeRules.search(task, "", selected: 4).map(\.id) == [4, 3, 2, 1])
+        #expect(TaskTypeRules.search(types, "").map(\.id) == [3, 2, 1, 4, 5])
+        #expect(TaskTypeRules.search(types, "research", selected: 4).map(\.id) == [3])
     }
 
     @Test func savingKeepsTheInferredTypeTheDraftShowed() throws {

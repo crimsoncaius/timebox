@@ -20,8 +20,16 @@ enum TaskTypeRules {
         input.split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
 
-    static func search(_ types: [JSON], _ query: String) -> [JSON] {
-        guard let path = canonical(query) else { return types }
+    static func search(_ types: [JSON], _ query: String, selected: Int? = nil) -> [JSON] {
+        guard let path = canonical(query) else {
+            return types.sorted { left, right in
+                if (left.id == selected) != (right.id == selected) { return left.id == selected }
+                let a = left["name"].string ?? "", b = right["name"].string ?? ""
+                if (a == neutral) != (b == neutral) { return b == neutral }
+                let first = left["usage_count"].int ?? 0, second = right["usage_count"].int ?? 0
+                return first == second ? a < b : first > second
+            }
+        }
         return types.filter { ($0["name"].string.flatMap(canonical) ?? "").localizedCaseInsensitiveContains(path) }
     }
 
@@ -265,12 +273,26 @@ struct TaskTypeField: View {
         .accessibilityAction(.escape) { picking = false }
     }
 
+    private func typeOption(_ row: JSON) -> some View {
+        Button { choose(row.id) } label: {
+            HStack {
+                Text(row["name"].string ?? "")
+                if recommendation["task_type_id"].int == row.id { Image(systemName: "sparkles") }
+                Spacer()
+                if row.id == selection.map(planner.resolved) { Image(systemName: "checkmark") }
+            }
+        }
+    }
+
     private var results: some View {
         List {
-            if allowUnset { Button(unsetLabel) { choose(nil) } }
-            else if automatic && !choices.contains(where: { $0["name"].string == TaskTypeRules.neutral }) {
-                Button(TaskTypeRules.neutral) { create(TaskTypeRules.neutral) }
-            }
+            let selected = selection.map(planner.resolved)
+            let rows = TaskTypeRules.search(choices, query, selected: selected)
+            let emptyQuery = TaskTypeRules.canonical(query) == nil
+            let showUnset = allowUnset && emptyQuery
+            let pinned = emptyQuery && rows.first?.id == selected ? rows.first : nil
+            if let pinned { typeOption(pinned) }
+            else if showUnset { Button(unsetLabel) { choose(nil) } }
             if let error { Text(error).foregroundStyle(.red) }
             if let name = hint { Text(name).foregroundStyle(.secondary) }
             if let suggested = choices.first(where: { $0.id == recommendation["task_type_id"].int }),
@@ -290,16 +312,12 @@ struct TaskTypeField: View {
                     }
                 }
             }
-            let rows = TaskTypeRules.search(choices, query)
-            ForEach(rows, id: \.id) { row in
-                Button { choose(row.id) } label: {
-                    HStack {
-                        Text(row["name"].string ?? "")
-                        if recommendation["task_type_id"].int == row.id { Image(systemName: "sparkles") }
-                        Spacer()
-                        if row.id == selection.map(planner.resolved) { Image(systemName: "checkmark") }
-                    }
-                }
+            ForEach(rows.dropFirst(pinned == nil ? 0 : 1), id: \.id) { row in
+                typeOption(row)
+            }
+            if showUnset && pinned != nil { Button(unsetLabel) { choose(nil) } }
+            if !allowUnset && automatic && !choices.contains(where: { $0["name"].string == TaskTypeRules.neutral }) {
+                Button(TaskTypeRules.neutral) { create(TaskTypeRules.neutral) }
             }
             if let candidate = try? PlannerStore.normalizedTypePath(query),
                !allowUnset || candidate != TaskTypeRules.neutral,
