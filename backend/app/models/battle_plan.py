@@ -274,6 +274,9 @@ class RecurringPlannedBlockRealization(Base):
 
 class Task(Base):
     __tablename__ = "tasks"
+    # History and pending proposals keep Task IDs after permanent deletion.
+    __table_args__ = {"sqlite_autoincrement": True}
+
     inference_token: Mapped[str | None] = mapped_column(Text)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
