@@ -185,8 +185,13 @@ export const api = {
       method: 'POST',
     }),
 
-  checkSubtask: (id: number) => fetchJson<Subtask>(`/subtasks/${id}/check`, { method: 'POST' }),
-  uncheckSubtask: (id: number) => fetchJson<Subtask>(`/subtasks/${id}/uncheck`, { method: 'POST' }),
+  /** With the title the person saw, a Subtask renamed since then returns 409 unchanged. */
+  checkSubtask: (id: number, expectedTitle?: string) => fetchJson<Subtask>(`/subtasks/${id}/check`, {
+    method: 'POST', ...(expectedTitle == null ? {} : { body: JSON.stringify({ expected_title: expectedTitle }) }),
+  }),
+  uncheckSubtask: (id: number, expectedTitle?: string) => fetchJson<Subtask>(`/subtasks/${id}/uncheck`, {
+    method: 'POST', ...(expectedTitle == null ? {} : { body: JSON.stringify({ expected_title: expectedTitle }) }),
+  }),
 
   reopenBattleTask: (id: number) =>
     fetchJson<BattleTask>(`/tasks/${id}/reopen`, { method: 'POST' }),

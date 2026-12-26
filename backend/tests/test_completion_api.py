@@ -1057,3 +1057,25 @@ def test_undo_restores_recurring_slot_for_later_moves_and_removal(client, captur
     client.patch(path, json={"preplanning_schedule": None}).raise_for_status()
     for date in dates:
         assert client.get(f"/days/{date}").json()["planned_blocks"] == []
+
+
+@pytest.mark.parametrize(("action", "before"), [("check", False), ("uncheck", True)])
+def test_expected_title_leaves_a_renamed_subtask_unchanged(client, action, before):
+    task = _task(client)
+    subtask = _task(client, "Check brief", parent_id=task["id"])
+    path = f"/subtasks/{subtask['id']}"
+    if before:
+        assert client.post(f"{path}/check").status_code == 200
+    renamed = client.patch(f"/tasks/{subtask['id']}", json={"title": "Send signed quote"})
+    assert renamed.status_code == 200, renamed.text
+
+    def saved():
+        return client.get(f"/tasks/{task['id']}").json()["subtasks"][0]
+
+    assert client.post(f"{path}/{action}", json={"expected_title": "Check brief"}).status_code == 409
+    assert (saved()["title"], saved()["checked"]) == ("Send signed quote", before)
+    accepted = client.post(f"{path}/{action}", json={"expected_title": "Send signed quote"})
+    assert accepted.status_code == 200, accepted.text
+    assert saved()["checked"] is not before
+    # Clients that send no title keep the unconditional contract.
+    assert client.post(f"{path}/check").status_code == 200

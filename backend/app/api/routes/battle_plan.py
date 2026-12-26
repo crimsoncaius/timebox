@@ -21,6 +21,7 @@ from app.schemas.battle_plan import (
     ReminderClaimRead,
     ReminderClaimRequest,
     ReminderRead,
+    SubtaskCheck,
     SubtaskRead,
     TaskCompletionRead,
     TaskCompletionUndo,
@@ -148,20 +149,32 @@ def patch_task(
         raise domain_http_error(exc) from exc
 
 
-@router.post("/subtasks/{subtask_id}/check", response_model=SubtaskRead)
-def check_subtask(subtask_id: int, db: Session = Depends(get_db)) -> SubtaskRead:
+def _set_subtask_checked(
+    db: Session, subtask_id: int, body: SubtaskCheck | None, *, checked: bool
+) -> SubtaskRead:
     try:
-        return task_completion_service.set_subtask_checked(db, subtask_id, checked=True)
+        return task_completion_service.set_subtask_checked(
+            db, subtask_id, checked=checked, expected_title=body.expected_title if body else None
+        )
+    except task_completion_service.SubtaskChanged as exc:
+        db.rollback()
+        raise HTTPException(409, str(exc)) from exc
     except ValueError as exc:
         raise domain_http_error(exc) from exc
+
+
+@router.post("/subtasks/{subtask_id}/check", response_model=SubtaskRead)
+def check_subtask(
+    subtask_id: int, body: SubtaskCheck | None = None, db: Session = Depends(get_db)
+) -> SubtaskRead:
+    return _set_subtask_checked(db, subtask_id, body, checked=True)
 
 
 @router.post("/subtasks/{subtask_id}/uncheck", response_model=SubtaskRead)
-def uncheck_subtask(subtask_id: int, db: Session = Depends(get_db)) -> SubtaskRead:
-    try:
-        return task_completion_service.set_subtask_checked(db, subtask_id, checked=False)
-    except ValueError as exc:
-        raise domain_http_error(exc) from exc
+def uncheck_subtask(
+    subtask_id: int, body: SubtaskCheck | None = None, db: Session = Depends(get_db)
+) -> SubtaskRead:
+    return _set_subtask_checked(db, subtask_id, body, checked=False)
 
 
 @router.post("/tasks/{task_id}/complete", response_model=TaskCompletionRead)

@@ -181,8 +181,12 @@ def _subtask_read(task: Task) -> SubtaskRead:
     )
 
 
+class SubtaskChanged(ValueError):
+    """The Subtask no longer has the title the person saw."""
+
+
 def set_subtask_checked(
-    db: Session, subtask_id: int, *, checked: bool, commit: bool = True
+    db: Session, subtask_id: int, *, checked: bool, expected_title: str | None = None, commit: bool = True
 ) -> SubtaskRead:
     snapshot = db.execute(
         select(Task).where(Task.id == subtask_id)
@@ -200,6 +204,8 @@ def set_subtask_checked(
         # The parent is already locked above. PostgreSQL cannot lock the
         # nullable side of joinedload's outer join.
         .with_for_update(of=Task)
+        # Compare with the locked row, not the copy read before waiting.
+        .execution_options(populate_existing=True)
     ).scalar_one_or_none()
     if row is None:
         raise ValueError("Subtask not found")
@@ -215,6 +221,8 @@ def set_subtask_checked(
         raise ValueError("Inactive Subtasks are read-only")
     if row.parent.status == TaskStatus.completed:
         raise ValueError("Completed Tasks and their Subtasks are read-only until reopen")
+    if expected_title is not None and row.title != expected_title:
+        raise SubtaskChanged("The Subtask changed. Review it before checking.")
 
     row.checked = checked
     protect_task_occurrence(db, row)

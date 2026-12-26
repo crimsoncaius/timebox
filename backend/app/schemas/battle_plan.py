@@ -197,6 +197,11 @@ class TaskCompletionRead(BaseModel):
     removed_planned_block_ids: list[int]
 
 
+class SubtaskCheck(BaseModel):
+    expected_title: str | None = None
+    """The title the person saw. A renamed Subtask is left unchanged."""
+
+
 class TaskCompletionUndo(BaseModel):
     undo_token: str = Field(..., min_length=1)
 
