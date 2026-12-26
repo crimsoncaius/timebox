@@ -87,9 +87,8 @@ export function TaskDetailPanel({
   onTrash: (id: number) => Promise<void>
   onCreateTaskTypePath: (path: string) => Promise<TaskType>
 }) {
-  const original = useRef(task).current
-  const initialDraftRef = useRef<TaskDraft>(draftFromTask(task, timezone))
-  const initialDraft = initialDraftRef.current
+  // A refreshed Task can include other clients' edits while this draft is open.
+  const [initialDraft] = useState(() => draftFromTask(task, timezone))
   const [draft, setDraft] = useState<TaskDraft>(initialDraft)
   const [subtaskTitle, setSubtaskTitle] = useState('')
   const [isAddingSubtask, setIsAddingSubtask] = useState(false)
@@ -113,13 +112,17 @@ export function TaskDetailPanel({
     setDraft((current) => ({ ...current, [key]: value }))
   }
 
-  const isDirty = JSON.stringify(draft) !== JSON.stringify(initialDraft)
-  const reminderChanged = draft.reminder !== initialDraft.reminder
+  const title = draft.title.trim()
+  const changedFields = new Set((Object.keys(initialDraft) as (keyof TaskDraft)[]).filter((key) =>
+    key === 'title' ? title !== initialDraft.title.trim() : draft[key] !== initialDraft[key],
+  ))
+  const isDirty = changedFields.size > 0
+  const reminderChanged = changedFields.has('reminder')
   const reminderInstant = reminderChanged && draft.reminder.includes('T') ? zonedLocalToIso(draft.reminder, timezone) : ''
   const reminderError = reminderChanged && draft.reminder
     ? !reminderInstant ? 'Choose a reminder time' : Date.parse(reminderInstant) <= Date.now() ? 'Reminder must be in the future' : null
     : null
-  const canSave = !reminderError && isDirty && !isSaving && Boolean(draft.title.trim())
+  const canSave = !reminderError && isDirty && !isSaving && Boolean(title)
 
   const requestClose = useCallback(() => {
     if (isSaving) return
@@ -181,41 +184,36 @@ export function TaskDetailPanel({
     setIsSaving(true)
     setSaveError(null)
     try {
-      if (onRename && draft.title !== initialDraft.title &&
-          JSON.stringify({ ...draft, title: initialDraft.title }) === JSON.stringify(initialDraft)) {
-        await onRename(draft.title.trim(), initialDraft.title)
+      if (onRename && changedFields.size === 1 && changedFields.has('title')) {
+        await onRename(title, initialDraft.title)
         onClose()
         return
       }
       if (onRename) {
         const latest = draftFromTask(task, timezone)
-        for (const key of Object.keys(initialDraft) as (keyof TaskDraft)[]) {
-          if (draft[key] !== initialDraft[key] && latest[key] !== initialDraft[key])
+        for (const key of changedFields) {
+          if (latest[key] !== initialDraft[key])
             throw Error('This field changed. Reopen this Task before saving.')
         }
       }
       if (task.status === 'completed' && draft.status !== 'completed') {
         await onSetCompletion(task.id, false)
       }
-      const changes: Partial<BattleTaskWrite> = {
-        title: draft.title.trim(),
-        description: draft.description,
-        ...(draft.status !== taskColumn(task) && draft.status !== 'completed' ? taskColumnChange(draft.status) : {}),
-        project_id: draft.locationId ? Number(draft.locationId) : null,
-        ...(draft.taskTypeId === initialDraft.taskTypeId ? {} : { task_type_id: draft.taskTypeId ? Number(draft.taskTypeId) : null }),
-        urgency: draft.urgency,
-        importance: draft.importance,
-        ...(draft.deadline === initialDraft.deadline ? { deadline_date: task.deadline_date, deadline_at: task.deadline_at }
-          : draft.deadline.includes('T') ? { deadline_date: null, deadline_at: zonedLocalToIso(draft.deadline, timezone) }
-          : { deadline_date: draft.deadline || null, deadline_at: null }),
-        reminder_at: reminderChanged ? reminderInstant || null : task.reminder_at,
+      const patch: Partial<BattleTaskWrite> = changedFields.has('status') && draft.status !== 'completed'
+        ? taskColumnChange(draft.status) : {}
+      if (changedFields.has('title')) patch.title = title
+      if (changedFields.has('description')) patch.description = draft.description
+      if (changedFields.has('locationId')) patch.project_id = draft.locationId ? Number(draft.locationId) : null
+      if (changedFields.has('taskTypeId')) patch.task_type_id = draft.taskTypeId ? Number(draft.taskTypeId) : null
+      if (changedFields.has('urgency')) patch.urgency = draft.urgency
+      if (changedFields.has('importance')) patch.importance = draft.importance
+      if (changedFields.has('deadline')) {
+        const timed = draft.deadline.includes('T')
+        patch.deadline_date = timed ? null : draft.deadline || null
+        patch.deadline_at = timed ? zonedLocalToIso(draft.deadline, timezone) : null
       }
-      if (onRename) {
-        for (const key of Object.keys(changes) as (keyof BattleTaskWrite)[])
-          if (key !== 'task_type_path' && changes[key] === original[key]) delete changes[key]
-        if (draft.status === initialDraft.status) { delete changes.status; delete changes.is_blocked }
-      }
-      await onPatch(task.id,changes)
+      if (reminderChanged) patch.reminder_at = reminderInstant || null
+      if (Object.keys(patch).length) await onPatch(task.id, patch)
       if (task.status !== 'completed' && draft.status === 'completed') {
         await onSetCompletion(task.id, true)
       }

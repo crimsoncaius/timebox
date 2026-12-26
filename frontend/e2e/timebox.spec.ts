@@ -2,6 +2,43 @@ import { expect, test } from '@playwright/test'
 
 const apiBase = 'http://127.0.0.1:18001'
 
+test('saving Done in an older Task dialog preserves another tab’s edits through Undo', async ({ page, context, request }) => {
+  const created = await request.post(`${apiBase}/tasks`, {
+    data: { title: 'Pack documents', description: 'Original packing list', task_type_id: null },
+  })
+  expect(created.ok()).toBeTruthy()
+  const { id } = await created.json()
+  const path = `/battle-plan?task=${id}`
+  const taskUrl = `${apiBase}/tasks/${id}`
+  const updated = { title: 'Pack shipping documents', description: 'Add customs forms and stamps' }
+  try {
+    await page.goto(path)
+    await page.getByLabel('Status', { exact: true }).selectOption('completed')
+
+    const other = await context.newPage()
+    await other.goto(path)
+    await other.getByLabel('Title', { exact: true }).fill(updated.title)
+    await other.getByLabel('Description', { exact: true }).fill(updated.description)
+    await other.getByRole('button', { name: 'Save', exact: true }).click()
+    await expect(other.getByRole('dialog', { name: 'Task details' })).toBeHidden()
+    expect(await (await request.get(taskUrl)).json()).toMatchObject({ ...updated, status: 'open' })
+
+    await page.getByRole('button', { name: 'Save', exact: true }).click()
+    const notice = page.getByRole('status', { name: 'Task completion undo' })
+    await notice.hover()
+    expect(await (await request.get(taskUrl)).json()).toMatchObject({ ...updated, status: 'completed' })
+    await notice.getByRole('button', { name: 'Undo' }).click()
+    await expect(notice).toBeHidden()
+
+    await page.goto(path)
+    await expect(page.getByLabel('Status', { exact: true })).toHaveValue('open')
+    await expect(page.getByLabel('Title', { exact: true })).toHaveValue(updated.title)
+    await expect(page.getByLabel('Description', { exact: true })).toHaveValue(updated.description)
+  } finally {
+    await request.delete(taskUrl)
+  }
+})
+
 test('Tasks creates a dated project task, persists subtask progress, trashes, and restores it', async ({ page, request }) => {
   const base = apiBase
   const uniq = `${Date.now()}-${Math.floor(Math.random() * 1e9)}`
