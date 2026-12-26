@@ -184,6 +184,51 @@ class _Habit:
             return []
         return [task for task in self.sessions.get(tracker.id, []) if _done(task)]
 
+    def open_sessions(self, tracker: Task, availability: dict[int, bool] | None = None) -> list[Task]:
+        projected = availability or {}
+        return [task for task in self.sessions.get(tracker.id, []) if projected.get(task.id, not _done(task))]
+
+    def is_extra(self, task: Task) -> bool:
+        parent = self.tasks.get(task.parent_id) if task.parent_id else None
+        return (task.session_index or 0) > ((parent.expected_sessions if parent else None) or 0)
+
+    def sessions_to_remove(self, tracker: Task, day: dt.date, match_daily_tracker: bool) -> list[Task]:
+        daily = self.template.frequency == RecurrenceFrequency.daily
+        if daily and match_daily_tracker:
+            completed = self.completed_sessions(tracker)
+        else:
+            completed = [
+                task for children in self.sessions.values() for task in children
+                if _done(task) and task.completed_at is not None and _date_in_tz(task.completed_at, self.tz) == day
+            ]
+            if not completed and daily:
+                completed = self.completed_sessions(tracker)
+        return sorted(completed, key=lambda task: (self.is_extra(task), task.session_index or 0, task.id), reverse=True)
+
+    def review_targets(self, day: dt.date, item_id: int | None, tick: bool, count: int,
+                       availability: dict[int, bool] | None) -> tuple[Task, list[Task]]:
+        """Resolve the existing Tasks this change will touch, in mutation order."""
+        window = self.window_for(day)
+        root = self.root_task(window) if window else None
+        if root is None:
+            raise ValueError(NO_PERIOD)
+        if item_id is not None:
+            subtask = self.subtask(root, item_id)
+            if subtask is None:
+                raise ValueError(NO_PERIOD)
+            return root, [subtask]
+        if self.scheduled:
+            return root, [root]
+        # Several dates can use one tracker. Each date appears only once, so
+        # earlier changes affect which sessions can be added, never which of
+        # this day's completions can be removed. New extras have no prior work.
+        sessions = self.open_sessions(root, availability) if tick else self.sessions_to_remove(root, day, match_daily_tracker=True)
+        targets = sessions[:count]
+        if availability is not None:
+            for task in targets:
+                availability[task.id] = not tick and not self.is_extra(task)
+        return root, targets
+
     def target(self, tracker: Task | None) -> int:
         return (tracker.expected_sessions if tracker else None) or self.template.quota_count or 0
 
@@ -375,6 +420,24 @@ def _to_read(habit: _Habit, week_start: dt.date, items: list[HabitItemRead]) -> 
     )
 
 
+def _week_row(db, template, week_start, tz, today) -> tuple[_Habit, HabitRead] | None:
+    habit = _Habit.load(db, template, week_start + dt.timedelta(days=6), tz, today)
+    if not habit.visible_in(week_start):
+        return None
+    items = _item_rows(habit, [week_start + dt.timedelta(days=offset) for offset in range(7)])
+    # A series that is not a Habit only appears to head its tracked items.
+    if template.track_as_habit or items:
+        return habit, _to_read(habit, week_start, items)
+    return None
+
+
+def read_for_review(db, template_id, day, settings, *, today) -> tuple[_Habit, HabitRead] | None:
+    """Use the same ledger for the reviewed Habit row and the Tasks behind it."""
+    synchronize(db, settings, today=today)
+    template = db.get(RecurringTemplate, template_id)
+    return _week_row(db, template, _monday(day), settings.app_timezone, today) if template else None
+
+
 def read_week(
     db: Session, week: dt.date | None, settings: Settings, *, today: dt.date | None = None
 ) -> HabitsWeekRead:
@@ -393,17 +456,10 @@ def read_week(
     current = _monday(today)
     earliest = min([_monday(_habit_start(t)) for t in templates] + [current])
     week_start = min(max(_monday(week or today), earliest), current)
-    through = week_start + dt.timedelta(days=6)
-    days = [week_start + dt.timedelta(days=offset) for offset in range(7)]
     habits = []
     for template in templates:
-        habit = _Habit.load(db, template, through, tz, today)
-        if not habit.visible_in(week_start):
-            continue
-        items = _item_rows(habit, days)
-        # A series that is not a Habit only appears to head its tracked items.
-        if template.track_as_habit or items:
-            habits.append(_to_read(habit, week_start, items))
+        if row := _week_row(db, template, week_start, tz, today):
+            habits.append(row[1])
     return HabitsWeekRead(today=today, week_start=week_start, earliest_week_start=earliest, habits=habits)
 
 
@@ -471,7 +527,7 @@ def tick(
             return
         target_id = root.id
     else:
-        open_sessions = [task for task in habit.sessions.get(root.id, []) if not _done(task)]
+        open_sessions = habit.open_sessions(root)
         created = not open_sessions
         target_id = (open_sessions[0] if open_sessions else _extra_session(db, habit, window, root, commit=commit)).id
 
@@ -511,23 +567,10 @@ def untick(
         if _done(root):
             target = root
     else:
-        daily = habit.template.frequency == RecurrenceFrequency.daily
-        if daily and match_daily_tracker:
-            completed = habit.completed_sessions(root)
-        else:
-            completed = [
-                task for children in habit.sessions.values() for task in children
-                if _done(task) and task.completed_at is not None and _date_in_tz(task.completed_at, tz) == day
-            ]
-            if not completed and daily:
-                completed = habit.completed_sessions(root)
+        completed = habit.sessions_to_remove(root, day, match_daily_tracker)
         if completed:
-            def is_extra(task: Task) -> bool:
-                parent = habit.tasks.get(task.parent_id) if task.parent_id else None
-                return (task.session_index or 0) > ((parent.expected_sessions if parent else None) or 0)
-
-            target = max(completed, key=lambda task: (is_extra(task), task.session_index or 0, task.id))
-            extra = is_extra(target)
+            target = completed[0]
+            extra = habit.is_extra(target)
 
     change = None
     if target is not None:

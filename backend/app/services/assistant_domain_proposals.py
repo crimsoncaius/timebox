@@ -31,6 +31,7 @@ from app.services.assistant_db import assistant_session
 from app.services.assistant_domain_reads import OUTCOMES, PLANNED_BLOCK_LEADS, DeviceSettings, SettingName
 from app.services.assistant_limits import DOMAIN_PROPOSAL_SECONDS, MAX_HABIT_CHANGES, TASK_ADMISSION_SECONDS
 from app.services.assistant_task_intents import DateIntent, resolve_date
+from app.services.assistant_task_operations import digest, effects_for, wire
 from app.services.change_history import assistant_group
 from app.services.recurrence import habits
 from app.services.reporting import reporting_settings
@@ -171,10 +172,10 @@ def _save(db, conversation_id, run_id, kind, applier, review, guards, now):
 # Habits ---------------------------------------------------------------------------------
 
 def habit_cell(db, settings, today, template_id, item_id, day):
-    result = habits.read_week(db, day, settings, today=today)
-    habit = next((h for h in result.habits if h.template_id == template_id), None)
-    if habit is None:
+    result = habits.read_for_review(db, template_id, day, settings, today=today)
+    if result is None:
         raise ValueError(f"No Habit {template_id} has a Habit Period in the week of {day}. Use read_habits for IDs.")
+    source, habit = result
     if item_id is None:
         if not habit.tracked:
             raise ValueError(f"{habit.title} is not itself a Habit; tick one of its Checklist Item Habits.")
@@ -187,12 +188,97 @@ def habit_cell(db, settings, today, template_id, item_id, day):
     cell = next((c for c in cells if c.date == day), None)
     if cell is None:
         raise ValueError(f"{title} has no Habit Period on {day}.")
-    return habit, title, cell
+    return source, title, cell
 
 
-def habit_guard(change, habit, cell):
-    return {"template_id": change["template_id"], "item_id": change["item_id"], "date": change["date"],
-            "state": cell.state, "count": cell.count, "mode": habit.mode.value, "target": cell.target}
+def _plan_time(plan, zone):
+    if plan["start_at"]:
+        start, end = (dt.datetime.fromisoformat(plan[k]).astimezone(zone) for k in ("start_at", "end_at"))
+        precision = "seconds" if start.second or end.second else "minutes"
+        until = "" if start.date() == end.date() else f"{end.date()} "
+        return f"{start.date()} {start.time().isoformat(precision)}–{until}{end.time().isoformat(precision)}"
+    start, end = plan["start_minute"], plan["end_minute"]
+    return f"{plan['day_date']} {start // 60:02}:{start % 60:02}–{end // 60:02}:{end % 60:02}"
+
+
+def _habit_completion(db, task, settings, now, *, dated):
+    # Dated completions clear Task fields too, but keep plans and recording (ADR 0015).
+    guard = {key: wire(getattr(task, key)) for key in (
+        "ready_to_plan", "is_blocked", "reminder_at", "reminder_delivered_at", "reminder_skipped_at",
+    )}
+    guard["blocking_reason_hash"] = digest(task.blocking_reason)
+    if not dated:
+        _, guard["blocks"] = effects_for(db, task.id, now, settings, dated=False)
+    return guard
+
+
+def _completion_notes(label, completion, zone):
+    if completion["reminder_at"]:
+        reminder = dt.datetime.fromisoformat(completion["reminder_at"]).astimezone(zone)
+        yield f"{label} clears the Task Reminder for {reminder:%Y-%m-%d %H:%M}."
+    if completion["is_blocked"]:
+        yield f"{label} clears the blocked status and its reason."
+    if completion["ready_to_plan"]:
+        yield f"{label} removes the Task from Ready to Plan."
+    if blocks := completion.get("blocks"):
+        for plan in blocks["plans"]:
+            name = f" “{plan['name']}”" if plan["name"] else ""
+            note = " and its Supporting Note" if plan["has_note"] else ""
+            yield f"{label} removes the Planned Block{name} ({_plan_time(plan, zone)}){note}."
+        if blocks["actuals"]:
+            yield f"{label} detaches linked Actual Blocks and keeps their recorded time."
+        if running := blocks["running_actual"]:
+            start = dt.datetime.fromisoformat(running["start_at"]).astimezone(zone)
+            name = f" “{running['name']}”" if running["name"] else ""
+            yield f"{label} stops the recording{name} that started at {start:%Y-%m-%d %H:%M}."
+
+
+def habit_guard(db, settings, now, change, habit, cell, *, availability=None):
+    item_id, day = change["item_id"], cell.date
+    tick = change["action"] == "tick"
+    root, targets = habit.review_targets(day, item_id, tick, change["count"], availability)
+    guard = {"template_id": habit.template.id, "item_id": item_id, "date": day.isoformat(),
+             "state": cell.state, "count": cell.count, "mode": habit.template.mode.value, "target": cell.target,
+             "series": habit.template.title, "root_id": root.id, "root_title": root.title}
+    if item_id is not None:
+        # A reorder can rebuild unprotected Subtasks. The occurrence and stable
+        # Checklist Item identify the work, even when the Subtask has its own title.
+        item, = targets
+        guard["subtask"] = item.title
+        return guard
+    guard["tasks"] = []
+    for task in targets:
+        # A completed Session Task is available for a tick only if an earlier
+        # untick in this proposal will reopen it and advance its generation.
+        generation = task.completion_generation
+        if tick and task.completed_at is not None:
+            generation += 1
+        target = {"id": task.id, "title": task.title, "completion_generation": generation}
+        if tick:
+            target["completion"] = _habit_completion(db, task, settings, now, dated=day < habit.today)
+        else:
+            target["completed_at"] = wire(task.completed_at)
+            target["extra"] = not habit.scheduled and habit.is_extra(task)
+        guard["tasks"].append(target)
+    return guard
+
+
+def _habit_notes(change, guard, zone):
+    label = f"{change['label']} on {change['date_label']}"
+    if guard["root_title"] != guard["series"]:
+        yield f"{label} applies to “{guard['root_title']}”."
+    if change["item_id"] is not None:
+        if change["label"] != f"{guard['series']} · {guard['subtask']}":
+            yield f"{label} changes the Subtask “{guard['subtask']}”."
+        yield "Checking a Checklist Item never completes its Task Occurrence or reverses a skip."
+        return
+    if guard["mode"] == "quota" and guard["tasks"]:
+        sessions = ", ".join(f"“{task['title']}”" for task in guard["tasks"])
+        yield f"{label} includes {sessions}."
+    for task in guard["tasks"]:
+        if "completion" in task:
+            action = f"Completing {task['title']} for {label}" if guard["mode"] == "quota" else f"Ticking {label}"
+            yield from _completion_notes(action, task["completion"], zone)
 
 
 def habit_transition(habit, title, cell, requested, day, today):
@@ -200,7 +286,7 @@ def habit_transition(habit, title, cell, requested, day, today):
     if not cell.tickable:
         raise ValueError(f"{title}: {date_label(day)} has no recordable Habit Period ({OUTCOMES.get(cell.state, cell.state)}).")
     before = {"state": cell.state, "outcome": OUTCOMES.get(cell.state, cell.state), "count": cell.count}
-    if habit.mode.value == "quota" and requested.item_id is None:
+    if not habit.scheduled and requested.item_id is None:
         if action == "untick" and count > cell.count:
             raise ValueError(f"{title} on {date_label(day)}: requested removals ({count}) exceed the recorded session count ({cell.count}).")
         after_count = cell.count + (count if action == "tick" else -count)
@@ -224,8 +310,10 @@ def habit_transition(habit, title, cell, requested, day, today):
 def propose_habit_ticks(db, args: ProposeHabitTicksArgs, anchor, now):
     settings = reporting(db)
     today = today_for(settings, now)
+    zone = ZoneInfo(settings.app_timezone)
     changes, guards, seen = [], [], set()
     notes = set()
+    availability = {}
     for requested in args.changes:
         day = resolve_date(requested.date.model_dump(), anchor, settings.app_timezone)
         key = (requested.template_id, requested.item_id, day)
@@ -240,13 +328,12 @@ def propose_habit_ticks(db, args: ProposeHabitTicksArgs, anchor, now):
                   "date_label": date_label(day), "action": requested.action, "count": requested.count, "label": title,
                   "before": before, "after": after, "summary": summary}
         changes.append(change)
-        guards.append(habit_guard(change, habit, cell))
-        if requested.item_id is not None:
-            notes.add("Checking a Checklist Item never completes its Task Occurrence or reverses a skip.")
-        elif requested.action == "tick" and day < today:
-            notes.add("A backdated tick records a Task Completion dated that day and can reverse a Skipped Task Occurrence.")
-        elif requested.action == "tick":
-            notes.add("Ticks for today complete Task Occurrences or Session Tasks.")
+        guard = habit_guard(db, settings, now, change, habit, cell, availability=availability)
+        guards.append(guard)
+        notes.update(_habit_notes(change, guard, zone))
+        if requested.item_id is None and requested.action == "tick":
+            notes.add("A backdated tick records a Task Completion dated that day and can reverse a Skipped Task Occurrence."
+                      if day < today else "Ticks for today complete Task Occurrences or Session Tasks.")
     days = sum("state" in c["after"] for c in changes)
     sessions = sum(c["count"] for c in changes if "count" in c["after"])
     day_label = f"{days} Habit day{'s' if days != 1 else ''}"
@@ -262,27 +349,31 @@ def propose_habit_ticks(db, args: ProposeHabitTicksArgs, anchor, now):
     else:
         title = f"Change {day_label} and {session_label}"
     review = {"title": title, "changes": changes, "notes": sorted(notes)}
-    return review, {"today": today.isoformat(), "habits": guards}
+    return review, {"today": today.isoformat(), "timezone": settings.app_timezone, "habits": guards}
 
 
 def apply_habit_ticks(db, row, now, *, mutations: list[habits.HabitMutation] | None = None):
     settings = reporting(db)
     today = today_for(settings, now)
-    if row.guards["today"] != today.isoformat():
+    if row.guards.get("today") != today.isoformat():
         raise Stale("Today changed since this proposal was made.")
+    # A legacy review cannot establish which Tasks and effects were reviewed.
+    if (row.guards.get("timezone") != settings.app_timezone
+            or len(row.guards.get("habits", [])) != len(row.review["changes"])):
+        raise Stale("These Habit changes need a fresh review.")
     for guard, change in zip(row.guards["habits"], row.review["changes"], strict=True):
-        day = dt.date.fromisoformat(guard["date"])
-        template_id, item_id = guard["template_id"], guard["item_id"]
+        day = dt.date.fromisoformat(change["date"])
+        template_id, item_id = change["template_id"], change["item_id"]
+        message = f"{change['label']} on {change['date_label']} needs a fresh review."
         try:
-            habit, _, cell = habit_cell(db, settings, today, template_id, item_id, day)
-        except ValueError as error:
-            raise Stale(str(error)) from None
-        current = habit_guard(change, habit, cell)
-        if not cell.tickable or any(current[key] != value for key, value in guard.items()):
-            raise Stale(f"{change['label']} changed on {change['date_label']}.")
+            habit, title, cell = habit_cell(db, settings, today, template_id, item_id, day)
+            current = habit_guard(db, settings, now, change, habit, cell)
+        except ValueError:
+            raise Stale(message) from None
+        if not cell.tickable or title != change["label"] or current != guard:
+            raise Stale(message)
         tick = change["action"] == "tick"
-        # Pending proposals saved before counted ticks represent one write per Habit day.
-        for _ in range(change.get("count", 1)):
+        for _ in range(change["count"]):
             if item_id is not None:
                 saved = habits.set_item_checked(db, template_id, item_id, day, tick, settings, today=today)
             elif tick:
