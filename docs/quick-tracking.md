@@ -17,6 +17,24 @@ Use **Undo** while the confirmation is visible. If another edit changed the
 affected time, inspect it in **Day**. Undo preserves the original receipt in
 **Assistant → Review**.
 
+## Quick Habit Undo
+
+On Android and iOS, Quick Access can tick or untick one Habit for today when
+immediate changes are enabled. **Undo** restores the same Task, Session Task
+or Checklist Item. Undoing a completion also restores its prior status,
+blocking reason, reminder and removed Planned Blocks. If completing the Task
+stopped its recording, the recorded time stays saved and the timer stays stopped.
+
+To verify, complete only Session 3 of a weekly quota. Plan Session 1 for later
+today and start recording it. Remove a session through Quick Access, tap
+**Undo** and reload. Session 3 should have its original completion time.
+Session 1 should still be planned and running. Repeat with a scheduled Habit
+and add a plan to its reopened Task from another device before tapping **Undo**.
+The app should report a conflict and leave the Task open with the new plan.
+
+The [API tests](../backend/tests/test_quick_habit_undo.py) also cover retries
+of `POST /assistant/quick-tracking/{request_id}/undo` and a changed Reporting Day.
+
 ## Task Type selection
 
 With `SUBQ_API_KEY` configured, a [single SubQ Snap 1.3 call](../backend/app/services/quick_tracking_fast.py)

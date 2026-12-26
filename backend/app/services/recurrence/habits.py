@@ -12,6 +12,7 @@ import datetime as dt
 from collections import Counter
 from dataclasses import dataclass
 
+from pydantic import BaseModel
 from sqlalchemy import exists, or_, select
 from sqlalchemy.orm import Session
 
@@ -43,6 +44,26 @@ from app.services.recurrence.windows import iter_windows
 
 NO_PERIOD = "No Habit Period on this day"
 ITEM_NOT_FOUND = "Checklist item not found"
+
+
+class ReopenedCompletion(BaseModel):
+    """Fields cleared by reopen or changed by the following recurrence sync."""
+
+    completed_at: dt.datetime | None
+    completion_precision: str | None
+    completion_local_date: dt.date | None
+    completion_timezone: str | None
+    ready_to_plan: bool
+
+
+class HabitMutation(BaseModel):
+    """The actual write, including the identity chosen by the Habit rules."""
+
+    task_id: int
+    completion_token: str | None = None
+    extra_session: bool = False
+    reopened: ReopenedCompletion | None = None
+    previous_check: bool | None = None
 
 
 def _monday(day: dt.date) -> dt.date:
@@ -438,22 +459,25 @@ def tick(
     today: dt.date | None = None,
     now: dt.datetime | None = None,
     commit: bool = True,
-) -> None:
+) -> HabitMutation | None:
     """Record the Habit as done on ``day``: one occurrence, or one more session."""
 
     tz = settings.app_timezone
     today = today or today_in_tz(tz)
     habit, window, root = _recordable(db, template_id, day, settings, today, commit=commit)
+    created = False
     if habit.scheduled:
         if _done(root):
             return
         target_id = root.id
     else:
         open_sessions = [task for task in habit.sessions.get(root.id, []) if not _done(task)]
+        created = not open_sessions
         target_id = (open_sessions[0] if open_sessions else _extra_session(db, habit, window, root, commit=commit)).id
 
+    token = None
     if day == today:
-        task_completion_service.complete_task(db, target_id, now or utc_now(), settings, commit=commit)
+        _, token, _ = task_completion_service.complete_task(db, target_id, now or utc_now(), settings, commit=commit)
     else:
         task_completion_service.record_dated_completion(db, target_id, _completion_instant(day, tz), commit=commit)
 
@@ -464,6 +488,7 @@ def tick(
         # A completion dated inside the period reverses the skip (CONTEXT.md).
         occurrence.skipped = False
         db.commit() if commit else db.flush()
+    return HabitMutation(task_id=target_id, completion_token=token, extra_session=created)
 
 
 def untick(
@@ -474,15 +499,17 @@ def untick(
     *,
     today: dt.date | None = None,
     match_daily_tracker: bool = False,
-) -> None:
+) -> HabitMutation | None:
     """Remove the Habit's record on ``day``: reopen the occurrence, or one session."""
 
     tz = settings.app_timezone
     today = today or today_in_tz(tz)
     habit, _, root = _recordable(db, template_id, day, settings, today)
+    target = None
+    extra = False
     if habit.scheduled:
         if _done(root):
-            task_completion_service.reopen_task(db, root.id)
+            target = root
     else:
         daily = habit.template.frequency == RecurrenceFrequency.daily
         if daily and match_daily_tracker:
@@ -499,16 +526,25 @@ def untick(
                 parent = habit.tasks.get(task.parent_id) if task.parent_id else None
                 return (task.session_index or 0) > ((parent.expected_sessions if parent else None) or 0)
 
-            session = max(completed, key=lambda task: (is_extra(task), task.session_index or 0, task.id))
-            if is_extra(session):
-                # Extra Session Tasks exist only once recorded as done.
-                session.deleted_at = utc_now()
-                _derive_quota_parents(db)
-                db.commit()
-            else:
-                task_completion_service.reopen_task(db, session.id)
+            target = max(completed, key=lambda task: (is_extra(task), task.session_index or 0, task.id))
+            extra = is_extra(target)
+
+    change = None
+    if target is not None:
+        if extra:
+            # Extra Session Tasks exist only once recorded as done.
+            change = HabitMutation(task_id=target.id, extra_session=True)
+            target.deleted_at = utc_now()
+            _derive_quota_parents(db)
+            db.commit()
+        else:
+            change = HabitMutation(
+                task_id=target.id, reopened=ReopenedCompletion.model_validate(target, from_attributes=True),
+            )
+            task_completion_service.reopen_task(db, target.id)
     # An ended period that is no longer met becomes skipped again.
     synchronize(db, settings, today=today)
+    return change
 
 
 def set_item_checked(
@@ -520,7 +556,7 @@ def set_item_checked(
     settings: Settings,
     *,
     today: dt.date | None = None,
-) -> None:
+) -> HabitMutation | None:
     """Tick or untick a Checklist Item Habit: check its Subtask on that day's occurrence.
 
     Unlike a Battle Plan check, this works on a completed occurrence. It never completes
@@ -538,7 +574,9 @@ def set_item_checked(
         raise ValueError(NO_PERIOD)
     if subtask.checked == checked:
         return
+    change = HabitMutation(task_id=subtask.id, previous_check=subtask.checked)
     subtask.checked = checked
     # A checked Subtask customizes its occurrence, so a checklist edit must not rebuild it.
     protect_task_occurrence(db, subtask)
     db.commit()
+    return change
