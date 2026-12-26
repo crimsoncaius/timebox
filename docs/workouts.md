@@ -57,7 +57,7 @@ Read with `read_workouts` before submitting `record_workout`. Use the latest `re
 | Action | Fields |
 | --- | --- |
 | configure | App only. Supply a partial `settings` object. First activation accepts `enabled` with `create_type` or `task_type_ids`. |
-| start | Optional `name`, `task_type_id`, `planned_block_id`, `repeat` or `resume`. To switch, confirm the current activity and include its ID in `expected_current`. |
+| start | Optional `name`, `task_type_id`, `planned_block_id`, `repeat` or `resume`. Use an offset-aware `at` for an earlier start. To switch, confirm the current activity and include its ID in `expected_current`. |
 | historical | Include offset-aware `start` and `end` in a free interval. Include `exercise` and `sets` to record a batch with the workout. |
 | finish, discard | Supply `workout`. Discard keeps time unless `delete_time` is true. |
 | merge, relink | Merge `workout` with `other`. Relink a detached workout with `restore_type` or an `attach` block ID. |
@@ -65,9 +65,13 @@ Read with `read_workouts` before submitting `record_workout`. Use the latest `re
 | add, move, remove | Supply `workout` and `exercise`. Add accepts `exercises` for a batch. Move uses a zero-based `position`. |
 | log | Supply `workout`, `exercise` and ordered `sets`. Set `add_if_missing` to add a library exercise with its first sets. A set can contain weight, unit, reps, left_reps, right_reps, seconds, kind, notes and done. |
 | edit, delete | Supply the exercise and workout IDs, `set_id` and the observed `expected_set`. Edit takes a single full replacement in `sets`. Omit the server's `completed` field from the replacement. |
-| update | Supply `workout` and any of name, notes or partial. Include `exercise` for exercise notes. |
+| update | Supply `workout` and any of `name`, `notes` or `partial`. Include `exercise` for exercise notes. Omit `notes` to preserve them. Empty or whitespace-only text clears them. |
 
 While the plugin is enabled, Assistant tracing omits model payloads and response text to keep workout history out of telemetry. The Assistant presents a confirmation card for changes. With review-later enabled, logging or correcting sets in the active workout can save immediately with Undo. An external connector needs a write grant and must confirm destructive actions with the user.
+
+The Assistant checks each action before offering a review or logging sets immediately. Use `exercise` for a single exercise and `exercises` only to add a batch. A past workout can include one exercise with its sets. Conflicting selectors and fields that the action would ignore require a new request.
+
+For a live start, the Assistant accepts `start` as an alias for `at`. If both are present they must identify the same instant. The review and receipt show that time for both starting and switching. Without an explicit time, tracking starts on confirmation. A review that clears notes names the workout or exercise affected. If an older pending review leaves out an effect, ask for a fresh review.
 
 ## Verify a workout
 
