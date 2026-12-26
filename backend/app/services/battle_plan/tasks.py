@@ -15,9 +15,11 @@ from app.models.battle_plan import (
 )
 from app.models.time_block import TimeBlock
 from app.schemas.battle_plan import TaskCreate, TaskPatch, TaskPlacement, TaskRead
+from app.services import activity_journal
 from app.services.battle_plan._shared import (
     TRASH_DAYS,
     _clean_title,
+    _delete_with_tasks,
     _load_task,
     _next_position,
     _to_read,
@@ -31,19 +33,20 @@ from app.services.reporting import reporting_settings
 
 def _purge_expired_trash(db: Session, now: dt.datetime, *, commit: bool) -> None:
     cutoff = as_utc(now) - dt.timedelta(days=TRASH_DAYS)
-    expired = list(
-        db.execute(select(Task).where(Task.deleted_at.is_not(None), Task.deleted_at < cutoff)).scalars()
-    )
+    if db.scalar(select(Task.id).where(Task.deleted_at < cutoff).limit(1)) is None:
+        return
+    # Take the journal lock before Task locks, then recheck for concurrent restores.
+    state = activity_journal.lock(db)
+    expired = list(db.scalars(select(Task).where(Task.deleted_at < cutoff).order_by(Task.id).with_for_update()))
     expired_ids = {row.id for row in expired}
-    for row in expired:
-        if row.parent_id not in expired_ids:
-            db.execute(
-                update(RecurrenceOccurrence)
-                .where(RecurrenceOccurrence.task_id == row.id)
-                .values(task_id=None, suppressed=True, structurally_protected=True)
-            )
-            db.delete(row)
+    roots = [row for row in expired if row.parent_id not in expired_ids]
     if expired:
+        db.execute(
+            update(RecurrenceOccurrence)
+            .where(RecurrenceOccurrence.task_id.in_([row.id for row in roots]))
+            .values(task_id=None, suppressed=True, structurally_protected=True)
+        )
+        _delete_with_tasks(db, state, roots)
         db.commit() if commit else db.flush()
 
 
@@ -479,6 +482,7 @@ def restore_task(db: Session, task_id: int, *, commit: bool = True) -> None:
 
 
 def permanently_delete_task(db: Session, task_id: int, *, commit: bool = True) -> None:
+    state = activity_journal.lock(db)
     row = _load_task_for_mutation(db, task_id)
     if row.parent is not None and row.parent.status == TaskStatus.completed:
         raise ValueError("Completed Tasks and their Subtasks are read-only until reopen")
@@ -490,7 +494,7 @@ def permanently_delete_task(db: Session, task_id: int, *, commit: bool = True) -
         .where(RecurrenceOccurrence.task_id == row.id)
         .values(task_id=None, suppressed=True, structurally_protected=True)
     )
-    db.delete(row)
+    _delete_with_tasks(db, state, [row])
     db.commit() if commit else db.flush()
 
 
