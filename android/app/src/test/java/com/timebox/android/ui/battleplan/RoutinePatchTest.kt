@@ -25,6 +25,13 @@ class RoutinePatchTest {
         assertEquals(PatchField.Absent, patch.trackAsHabit)
         assertTrue(patch.toJson().toString().contains("\"habit_checklist_item_ids\":[3]"))
     }
+    @Test fun `new lines follow series tracking when another item is opted out`() {
+        val before = baseline.copy(trackAsHabit = true, checklistText = "Tea\nRead", trackedChecklistItemIds = setOf(3, 1))
+        val after = before.copy(checklistText = "Tea\nRead\nStretch", trackedChecklistItemIds = setOf(3))
+        val patch = recurringDraftPatch(before, after, false).toJson()
+        assertEquals("true", patch["inherit_new_item_tracking"].toString())
+        assertEquals("[3]", patch["habit_checklist_item_ids"].toString())
+    }
     @Test fun `clearing optional fields sends null and leaves others absent`() {
         val before = baseline.copy(importance = PriorityLevel.High, taskTypeId = 4)
         val patch = recurringDraftPatch(before, before.copy(importance = null, taskTypeId = null), false)

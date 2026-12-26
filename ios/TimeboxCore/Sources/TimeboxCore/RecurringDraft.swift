@@ -201,6 +201,9 @@ public struct RecurringDraft: Equatable, Sendable {
         var body = JSON.object(payload(axis).object.filter { (key, value) in key != "mode" && old[key] != value })
         if trackedItems != defaultTrackedItems {
             body["habit_checklist_item_ids"] = .array(trackedItems.sorted().map(JSON.int))
+            if !body["checklist_titles"].isNull {
+                body["inherit_new_item_tracking"] = true
+            }
         }
         return body
     }

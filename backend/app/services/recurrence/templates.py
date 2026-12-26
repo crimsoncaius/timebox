@@ -211,7 +211,7 @@ def patch_template(
     settings = reporting_settings(db, settings)
     row = _load_template(db, template_id)
     _validate_checklist(row.mode, body.checklist_titles, body.habit_checklist_item_ids)
-    fields = body.model_fields_set - {"confirm_backfill"}
+    fields = body.model_fields_set - {"confirm_backfill", "inherit_new_item_tracking"}
     if "track_checklist_item_id" in fields:
         if fields != {"track_checklist_item_id"} or body.track_checklist_item_id is None:
             raise ValueError("Track one Checklist Item separately")
@@ -287,7 +287,7 @@ def patch_template(
         for item in row.checklist_items:
             # New checklist lines had no ID in the editor. Their tracking
             # follows the series, just as it does when appended separately.
-            if item in previous_items:
+            if not body.inherit_new_item_tracking or item in previous_items:
                 item.track_as_habit = item.id in tracked
     active_schedule = RecurringPreplanningScheduleWrite(slots=[
         RecurringPreplanningSlotWrite(

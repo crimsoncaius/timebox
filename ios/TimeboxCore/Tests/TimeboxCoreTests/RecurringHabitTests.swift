@@ -118,6 +118,12 @@ func recurringDefaultsMatchNewSeriesAndHabits(track: Bool) throws {
         ]
     ], axis: axis)
     var draft = original
+    draft.trackedItems.remove(5)
+    draft.checklist += "\nStretch"
+    let combined = draft.patch(axis, original: original)
+    #expect(combined["inherit_new_item_tracking"] == true)
+    #expect(combined["habit_checklist_item_ids"] == [])
+    draft = original
     draft.track = false
     #expect(draft.trackedItems.isEmpty)
     #expect(draft.patch(axis, original: original) == ["track_as_habit": false])

@@ -410,6 +410,8 @@ class RecurringTemplatePatch(BaseModel):
     track_as_habit: bool | None = None
     # The complete set of this series' Checklist Items tracked as Habits.
     habit_checklist_item_ids: list[int] | None = None
+    # Editors cannot select IDs for lines being created in the same request.
+    inherit_new_item_tracking: bool = False
     # Add one item without replacing other clients' tracking choices.
     track_checklist_item_id: int | None = Field(None, ge=1)
     preplanning_schedule: RecurringPreplanningScheduleWrite | None = None

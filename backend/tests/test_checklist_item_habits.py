@@ -326,7 +326,7 @@ def test_new_item_inherits_series_when_an_existing_item_is_toggled(client, track
     original = items(client, key)
     choice = "Read" if tracking else "Tea"
     patch(client, key, checklist_titles=["Tea", "Read", "Stretch"],
-          habit_checklist_item_ids=[original[choice]["id"]])
+          habit_checklist_item_ids=[original[choice]["id"]], inherit_new_item_tracking=True)
     saved = items(client, key)
     assert {title: item["track_as_habit"] for title, item in saved.items()} == {
         "Tea": not tracking, "Read": tracking, "Stretch": tracking,
