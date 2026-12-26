@@ -23,7 +23,7 @@ from app.models.google_calendar import GoogleCalendarConnection
 from app.models.task_type import TaskType
 from app.models.time_block import BlockLane, TimeBlock
 from app.services import account_controls
-from app.services.account_controls import require_recent, run_maintenance
+from app.services.account_controls import recover, require_recent, run_maintenance
 from app.services.account_export import export_planner
 from app.services.accounts import AccessDenied, GoogleIdentity, active_owner, planner_session, sign_in
 
@@ -64,6 +64,46 @@ def test_revoked_session_cannot_reopen_or_claim_an_invitation():
             with pytest.raises(AccessDenied), db.begin():
                 active_owner(db, stale)
         assert db.get(Invitation, identity.email)
+
+
+def test_stale_recovery_accepts_an_account_already_restored_elsewhere():
+    now = utc_now()
+    identity = GoogleIdentity(uuid4(), "one", "test@example.invalid", now)
+    with Session(get_engine()) as db:
+        with db.begin():
+            account = Account(
+                supabase_id=identity.supabase_id,
+                email=identity.email,
+                google_subject=identity.subject,
+                created_at=now - dt.timedelta(days=60),
+                status="pending_deletion",
+                revoked_at=now - dt.timedelta(days=1),
+                deletion_requested_at=now - dt.timedelta(days=1),
+            )
+            db.add(account)
+        # The second client can still be showing Recover account.
+        for _ in range(2):
+            with db.begin():
+                recover(db, identity)
+        assert account.status == "active" and account.deletion_requested_at is None
+        assert db.scalars(select(SecurityEvent.action)).all() == ["recovered"]
+        db.rollback()
+        for denied in [
+            replace(identity, subject="impostor"),
+            replace(identity, supabase_id=uuid4()),
+            replace(identity, authenticated_at=now - dt.timedelta(days=1)),
+        ]:
+            with pytest.raises(AccessDenied), db.begin():
+                recover(db, denied)
+        with db.begin():
+            account.status = "suspended"
+        with pytest.raises(AccessDenied), db.begin():
+            recover(db, identity)
+        with db.begin():
+            account.status = "pending_deletion"
+            account.deletion_requested_at = now - dt.timedelta(days=30)
+        with pytest.raises(AccessDenied), db.begin():
+            recover(db, identity)
 
 
 def test_export_uses_allowlisted_columns_and_settings():
@@ -256,6 +296,8 @@ def test_account_lifecycle_with_rls(monkeypatch):
             assert client.post("/account/recover").status_code == 403
             current = replace(bob, authenticated_at=now)
             assert client.post("/account/recover").is_success
+            assert client.post("/account/recover").is_success
+            assert client.post("/auth/session", json=login).json()["account_id"] == str(owner)
             assert "Only Bob" in client.get("/account/export").text
             assert client.post("/account/delete").is_success
             now += dt.timedelta(days=30)
