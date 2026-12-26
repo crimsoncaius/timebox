@@ -135,6 +135,33 @@ def local_minute(date, minute, timezone):
     return candidate
 
 
+def duration_start(date, minute, timezone, occurrence=None):
+    """Where a fixed duration starts. A repeated local time needs an explicit occurrence."""
+    start = local_minute(date, minute, timezone)
+    local = dt.datetime.combine(date, dt.time()) + dt.timedelta(minutes=minute)
+    repeated = local.replace(tzinfo=timezone, fold=1).astimezone(dt.UTC)
+    if repeated == start:
+        return start
+    if occurrence is None:
+        raise ValueError(f"{local:%H:%M} occurs twice on {date} because the clocks go back. "
+                         "Ask whether to start at the first or second one")
+    return repeated if occurrence == "second" else start
+
+
+def grid_minutes(date, start, end, zone):
+    """Wall-clock minutes for an interval within one day, or None when only exact instants can express it."""
+    _, midnight = plans.bounds(date, zone)
+    if end > midnight:
+        raise ValueError("That duration would end after midnight")
+    def minute(value):
+        local = value.astimezone(ZoneInfo(zone))
+        return local.hour * 60 + local.minute
+    left, right = minute(start), 1440 if end == midnight else minute(end)
+    if left < right and plans.grid_interval(date, left, right, zone) == (start, end):
+        return left, right
+    return None
+
+
 def prepare_commit_plan(db, command, *, apply=False):
     placements = [PlanningPlacementCreate.model_validate(row) for row in command["placements"]]
     if apply:
@@ -202,7 +229,7 @@ def prepare(db, command, now, *, apply=False):
             else:
                 start = local_minute(date, minute, timezone)
             return google_calendar_move.prepare(db, block, source, start, now)
-        if source and ("date" in command or {"start_minute", "end_minute", "delta_minutes", "name"} & data.keys()):
+        if source and ("date" in command or {"start_minute", "end_minute", "delta_minutes", "duration_minutes", "name"} & data.keys()):
             raise ValueError("Change Google meeting names and times in Google Calendar")
     else:
         current = None
@@ -218,9 +245,10 @@ def prepare(db, command, now, *, apply=False):
     delta = data.pop("delta_minutes", None)
     if delta == 0:
         raise ValueError("Specify how many minutes to extend or shorten the block")
-    if delta is not None and not exact:
-        data["end_minute"] = block.end_minute + delta
-    timing_changed = block is None or "date" in command or delta is not None or bool({"start_minute", "end_minute"} & data.keys())
+    length = data.pop("duration_minutes", None)
+    occurrence = data.pop("start_occurrence", None)
+    elapsed = delta is not None or length is not None
+    timing_changed = block is None or "date" in command or elapsed or bool({"start_minute", "end_minute"} & data.keys())
     if exact:
         shift = date - old_a.astimezone(timezone).date()
         a, b = old_a, old_b
@@ -240,6 +268,18 @@ def prepare(db, command, now, *, apply=False):
             b = local_minute(date, data.pop("end_minute"), timezone)
         if delta is not None:
             b += dt.timedelta(minutes=delta)
+        if length is not None:
+            b = a + dt.timedelta(minutes=length)
+    elif elapsed:
+        # Durations are elapsed time, so the end follows the start through a clock change.
+        a = old_a if block else duration_start(date, data["start_minute"], timezone, occurrence)
+        b = a + dt.timedelta(minutes=length) if length is not None else old_b + dt.timedelta(minutes=delta)
+        minutes = grid_minutes(date, a, b, zone)
+        exact = minutes is None
+        if minutes:
+            data["end_minute"] = minutes[1]
+        elif block is None:
+            data["end_minute"] = data["start_minute"]
     elif timing_changed:
         start = data.get("start_minute", block.start_minute if block else None)
         end = data.get("end_minute", block.end_minute if block else None)
@@ -300,7 +340,7 @@ def prepare(db, command, now, *, apply=False):
             if task.ready_to_plan:
                 details.append("The Task will leave Ready to Plan.")
         if apply:
-            day.create_time_block(db, date, body)
+            day.create_time_block(db, date, body, interval=(a, b) if exact else None)
     if appended is not None:
         details.append(f"Add to the Supporting Note · {appended.strip()}" if block.note else f"Supporting Note · {appended.strip()}")
     elif "note" in data:

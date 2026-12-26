@@ -220,6 +220,14 @@ Supporting Note on a Planned Block marked for removal requires review. Older
 options that cannot verify the original recording or note also require review.
 Moving a block preserves a newer note, including through Undo.
 
+A bound duration answer sets an existing block's total length unless the question
+asks how much to extend or shorten it (`change`). Durations count elapsed minutes,
+including when the clocks change. A plan that wall-clock minutes cannot express is
+saved with exact instants. If the start occurs twice, Day asks which one before
+saving. A skipped start or a duration past midnight also returns to the model.
+Recording choices use the exact 24-hour times on the button. `end_minute: 1440`
+means midnight at the end of the day.
+
 Android sends `day_actions_v1` on Ambient messages from Day. When Day owns
 the response and `tracking_mode` is `review_later`, the server can save
 reversible plan edits, Ready to Plan placements, ordinary Task changes, live

@@ -502,13 +502,22 @@ def _lock_schedule(db: Session, *dates: dt.date) -> dict[dt.date, Day]:
     return days
 
 
-def create_time_block(db: Session, date: dt.date, body: PlannedBlockCreate, *, commit: bool = True) -> TimeBlock:
-    _validate_minutes(body.start_minute, body.end_minute)
+def create_time_block(
+    db: Session, date: dt.date, body: PlannedBlockCreate, *, commit: bool = True,
+    interval: tuple[dt.datetime, dt.datetime] | None = None,
+) -> TimeBlock:
+    """Create a wall-clock plan, or an exact one on ``date`` when its minutes cannot express ``interval``."""
+    if interval is None:
+        _validate_minutes(body.start_minute, body.end_minute)
     task = _active_task(db, body.task_id, for_update=True)
     # Keep creation of a missing Day in the block transaction. An earlier
     # commit would reset the change history source before the first write.
     day = _lock_schedule(db, date)[date]
-    _assert_no_overlap(day, body.lane, body.start_minute, body.end_minute)
+    if interval is None:
+        _assert_no_overlap(day, body.lane, body.start_minute, body.end_minute)
+    else:
+        timezone = planned_intervals.zone_name(db)
+        planned_intervals.assert_no_overlap(db, *interval, timezone)
     _validate_recurrence_schedule(task, day)
     from app.services.task_type_inference import agent, preview_id
     clear = agent(db) and "task_type_id" in body.model_fields_set and body.task_type_id is None
@@ -529,6 +538,8 @@ def create_time_block(db: Session, date: dt.date, body: PlannedBlockCreate, *, c
         end_minute=body.end_minute,
     )
     db.add(block)
+    if interval is not None:
+        planned_intervals.set_interval(db, block, *interval, timezone)
     if task is None and body.lane == BlockLane.planned:
         from app.services.task_type_inference import enqueue
         enqueue(db, block, body)

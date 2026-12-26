@@ -82,9 +82,13 @@ def clock_candidates(hour: int, minute: int, meridiem: str | None, dates, zone: 
 
 def first_after(hour, minute, meridiem, after: dt.datetime, zone: str) -> dt.datetime:
     """The first occurrence of a clock time strictly after an instant, within a day."""
-    local = after.astimezone(ZoneInfo(zone)).date()
+    tz = ZoneInfo(zone)
+    began = after.astimezone(tz).replace(tzinfo=None)
+    local = began.date()
     dates = [local - dt.timedelta(days=1), local, local + dt.timedelta(days=1)]
-    found = [c for c in clock_candidates(hour, minute, meridiem, dates, zone) if after < c <= after + MAX_SPAN]
+    # Compare wall times too, so an end that daylight saving skips cannot mean the next day's.
+    found = [c for c in clock_candidates(hour, minute, meridiem, dates, zone)
+             if after < c <= after + MAX_SPAN and c.astimezone(tz).replace(tzinfo=None) - began <= MAX_SPAN]
     if not found:
         raise ProposalError("That end time does not exist in the Reporting Time Zone on that date.")
     return found[0]
