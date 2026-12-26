@@ -11,6 +11,8 @@ export function fakeActivityRepository(initial: ActivitySnapshot | null, now: nu
     getSnapshot: () => repo.state,
     now: () => now,
     refresh: vi.fn(async () => {}),
+    hasPendingRecording: () => repo.state.pending,
+    reviewWrite: <T,>(write: () => Promise<T>) => write(),
     command: vi.fn<ActivityRepository['command']>(async () => true),
     correct: vi.fn<ActivityRepository['correct']>(async () => true),
     countTowardPlan: vi.fn<ActivityRepository['countTowardPlan']>(async () => true),

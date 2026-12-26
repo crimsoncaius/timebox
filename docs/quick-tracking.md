@@ -22,7 +22,9 @@ belongs in Assistant, the command bar tells you where to continue and leaves
 the activity journal unchanged.
 
 Use **Undo** while the confirmation is visible. If another edit changed the
-affected time, inspect it in **Day**. Undo preserves the original receipt in
+affected time, inspect it in **Day**. If the reply to **Change type** is lost,
+the app checks the running activity before it allows Undo or another type.
+A saved type change makes the original Undo unavailable. Undo preserves the original receipt in
 **Assistant → Review**.
 
 ## Quick Habit Undo
@@ -246,7 +248,8 @@ Review corrections require connectivity and a synced local journal. Failed
 validation preserves an editable draft. A lost reply preserves the exact
 operation for explicit Retry; fields are locked until its outcome is known.
 Closing an edited draft asks before discarding it. Neither a retained draft nor
-reconnecting automatically applies a correction. Unsynced quick tracking remains
+reconnecting automatically applies a correction. On web, a pending change made in
+any tab syncs before Review saves. If it cannot sync, nothing is reviewed. Unsynced quick tracking remains
 in the existing durable activity journal and cannot be marked reviewed early.
 
 ## Setup

@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { Link } from 'react-router-dom'
 import { fetchJson } from '../../lib/api/client'
 import { errorMessage } from '../../lib/errors'
 import { formatDuration } from '../../lib/duration'
+import { getActivityRepository } from '../activity/activityRepository'
 import { canCorrectReview, isStopReview, reviewDay, reviewEventTime, reviewIdentity as identity, type ReviewRow } from './reviewRows'
 import './proposals.css'
 
@@ -11,6 +12,8 @@ export function ReviewDetailsDialog({ row, zone, onAdjust, onClose, onReviewed }
   row: ReviewRow; zone: string; onAdjust: () => void; onClose: () => void; onReviewed: () => void
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
+  const repository = getActivityRepository()
+  const unsynced = useSyncExternalStore(repository.subscribe, repository.hasPendingRecording)
   const [history, setHistory] = useState(false)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
@@ -19,7 +22,7 @@ export function ReviewDetailsDialog({ row, zone, onAdjust, onClose, onReviewed }
     setError('')
     try {
       const items = [{ id: row.id, revision: row.revision }]
-      await fetchJson('/assistant/reviews/acknowledge', { method: 'POST', body: JSON.stringify({ items }) })
+      await repository.reviewWrite(() => fetchJson('/assistant/reviews/acknowledge', { method: 'POST', body: JSON.stringify({ items }) }))
       onReviewed()
     } catch (cause) {
       setError(errorMessage(cause, 'Could not mark reviewed. Reopen the receipt to check for changes.'))
@@ -52,12 +55,13 @@ export function ReviewDetailsDialog({ row, zone, onAdjust, onClose, onReviewed }
     <button type="button" aria-expanded={history} onClick={() => setHistory(h => !h)}>{history ? 'Hide original recording' : 'Originally recorded'}</button>
     {history ? <div><p>{identity(original)}{identity(original) !== original.task_type.name ? ` · ${original.task_type.name}` : ''}</p>
       <p>{verb} at {moment(row.receipt.effective_at ?? (isStopReview(row) ? original.end_at : original.start_at))}</p></div> : null}
+    {unsynced && <p role="status">Activity changes are waiting to sync. Review is available after sync.</p>}
     {error && <p role="alert" className="change-history-error">{error}</p>}
     <footer>
       <Link to={`/day/${reviewDay(shown.start_at, zone)}`} onClick={onClose}>Open day →</Link>
       <button type="button" disabled={saving} onClick={onClose}>Close</button>
-      {correctable && <button type="button" disabled={saving} onClick={onAdjust}>Adjust</button>}
-      {!row.reviewed && <button type="button" disabled={saving} onClick={() => void acknowledge()}>{saving ? 'Marking reviewed…' : 'Looks right'}</button>}
+      {correctable && <button type="button" disabled={saving || unsynced} onClick={onAdjust}>Adjust</button>}
+      {!row.reviewed && <button type="button" disabled={saving || unsynced} onClick={() => void acknowledge()}>{saving ? 'Marking reviewed…' : 'Looks right'}</button>}
     </footer>
   </dialog>
 }
