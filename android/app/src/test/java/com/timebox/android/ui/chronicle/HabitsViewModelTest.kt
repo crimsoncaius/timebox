@@ -360,5 +360,8 @@ class HabitsViewModelTest {
         assertTrue(template(true, 1 to true, 2 to false).hasHabitCandidate())
         assertFalse(template(true, 1 to true).hasHabitCandidate())
         assertFalse(template(true).hasHabitCandidate())
+        val quota = template(true, 2 to false).copy(mode = RecurrenceMode.Quota, quotaCount = 2)
+        assertFalse(quota.hasHabitCandidate())
+        assertTrue(quota.copy(trackAsHabit = false).hasHabitCandidate())
     }
 }

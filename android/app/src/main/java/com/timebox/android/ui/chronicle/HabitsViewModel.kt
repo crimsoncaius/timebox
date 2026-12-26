@@ -173,7 +173,7 @@ class HabitsViewModel(private val repository: TimeboxRepository) : ViewModel() {
 
 /** A routine offers Add habit something while it or any of its Checklist Items is untracked. */
 internal fun RecurringTemplate.hasHabitCandidate(): Boolean =
-    !trackAsHabit || checklistItems.any { !it.trackAsHabit }
+    !trackAsHabit || scheduledChecklistItems.any { !it.trackAsHabit }
 
 internal fun currentWeekStart(week: HabitsWeek): LocalDate =
     week.today.minusDays((week.today.dayOfWeek.value - 1).toLong())

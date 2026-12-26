@@ -225,7 +225,11 @@ data class RecurringTemplate(
     val preplanningSchedule: RecurringPreplanningSchedule? = null,
     val preplanningMode: String = if (preplanningSchedule == null) "none" else "planned_time",
     val trackAsHabit: Boolean = false,
-)
+) {
+    /** Older servers let quotas store items. Keep them out of editors and Habit choices. */
+    val scheduledChecklistItems: List<RecurringChecklistItem>
+        get() = if (mode == RecurrenceMode.Scheduled) checklistItems else emptyList()
+}
 
 data class ProjectCreate(
     val name: String,

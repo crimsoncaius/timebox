@@ -538,7 +538,7 @@ struct RecurringEditor: View {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("More details")
-                    Text("Description · Priorities · Subtasks · Upcoming")
+                    Text(draft.quota ? "Description · Priorities · Upcoming" : "Description · Priorities · Subtasks · Upcoming")
                         .font(.timeboxBody(12)).foregroundStyle(Color.muted)
                 }
                 Spacer(minLength: 0)
@@ -668,7 +668,7 @@ struct RecurringEditor: View {
     }
 
     private var tracking: some View {
-        let items = record["checklist_items"].array
+        let items = record.scheduledChecklistItems
         return VStack(alignment: .leading, spacing: 8) {
             Toggle(isOn: $draft.track) {
                 VStack(alignment: .leading, spacing: 4) {

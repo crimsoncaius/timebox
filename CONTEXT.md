@@ -168,7 +168,7 @@ A recurrence rule and template that produces Task Occurrences. It represents an 
 _Avoid_: Recurring template, recurring parent task
 
 **Checklist Item**:
-A Subtask title on a Recurring Task Series that each of its Task Occurrences receives as a Subtask. It keeps its identity when renamed or reordered, and a Subtask renamed on one Task Occurrence still belongs to it. A Subtask added to a single Task Occurrence is not a Checklist Item. Ticking a Checklist Item Habit may check or uncheck its Subtask even on a completed Task Occurrence; checking never completes the Task Occurrence nor reverses a Skipped Task Occurrence.
+A Subtask title on a scheduled Recurring Task Series that each of its Task Occurrences receives as a Subtask. Flexible quotas do not support Checklist Items. A Checklist Item keeps its identity when renamed or reordered, and a Subtask renamed on one Task Occurrence still belongs to it. A Subtask added to a single Task Occurrence is not a Checklist Item. Ticking a Checklist Item Habit may check or uncheck its Subtask even on a completed Task Occurrence. Checking never completes the Task Occurrence or reverses a Skipped Task Occurrence.
 _Avoid_: Checklist entry, template subtask, recurring subtask
 
 **Recurring Pre-planning**:

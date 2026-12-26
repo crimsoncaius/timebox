@@ -245,6 +245,7 @@ struct TaskEditor: View {
                 if original == nil {
                     if expanded {
                         draftSubtasks
+                        let repeatHint = "Start a series with this title, description, Task Type and priorities. Subtasks need a schedule."
                         NavigationLink {
                             RecurringEditor(planner: planner, prefill: recurringSeed) {
                                 converted = true
@@ -253,13 +254,13 @@ struct TaskEditor: View {
                         } label: {
                             VStack(alignment: .leading, spacing: 3) {
                                 Text("Repeat").foregroundStyle(Color.ink)
-                                Text("Start a series with this title, description, Task Type, priorities and Subtasks.")
+                                Text(repeatHint)
                                     .font(.timeboxBody(12)).foregroundStyle(Color.muted)
                             }
                             .padding(.vertical, 10)
                         }
                         .accessibilityLabel("Repeat")
-                        .accessibilityHint("Start a recurring series from this draft.")
+                        .accessibilityHint(repeatHint)
                         .listRowSeparator(.hidden)
                         .listRowInsets(EdgeInsets(top: 0, leading: 34, bottom: 0, trailing: 34))
                         .listRowBackground(RoundedRectangle(cornerRadius: 12).fill(Color.card).padding(.horizontal, 20))

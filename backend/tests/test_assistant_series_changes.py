@@ -65,6 +65,18 @@ def test_preview_and_confirm_backdated_quota_creation_once(client):
         assert db.scalar(select(func.count()).select_from(RecurrenceOccurrence).where(RecurrenceOccurrence.skipped)) == 2
 
 
+def test_quota_checklists_are_refused_before_review(client):
+    checklist = {"checklist_titles": ["Journal"]}
+    with pytest.raises(ValueError, match="Checklist Items require a scheduled"):
+        stage(create(mode="quota", quota_count=2, options=checklist))
+    assert confirm(client, stage(create(mode="quota", quota_count=2)))["status"] == "applied"
+    with Session(get_engine()) as db:
+        series_id = db.scalars(select(RecurringTemplate.id)).one()
+    for fields in (checklist, {"habit_checklist_item_ids": [1]}):
+        with pytest.raises(ValueError, match="Checklist Items require a scheduled"):
+            stage({"action": "patch_series", "series_id": series_id, "set": fields})
+
+
 def test_active_series_edit_reviews_generated_plan_changes_and_stales_on_conflict(client):
     original = stage(create(cycle_limit=3, options={"preplanning_schedule": {"slots": [
         {"start_minute": 540, "end_minute": 600},

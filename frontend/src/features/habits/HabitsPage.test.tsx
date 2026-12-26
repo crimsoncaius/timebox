@@ -227,11 +227,15 @@ describe('HabitsPage', () => {
       if (path === '/recurring-templates?status=active') return [{
         id: 31,
         title: 'Morning routine',
+        mode: 'scheduled',
         track_as_habit: false,
         checklist_items: [
           { id: 77, title: 'Coffee', track_as_habit: true },
           { id: 81, title: 'Stretch', track_as_habit: false },
         ],
+      }, {
+        id: 32, title: 'Swim', mode: 'quota', track_as_habit: true,
+        checklist_items: [{ id: 82, title: 'Legacy item', track_as_habit: false }],
       }]
       if (path === '/recurring-templates/31' && method === 'PATCH') {
         selected.push(body)
@@ -244,6 +248,8 @@ describe('HabitsPage', () => {
     await user.click(await screen.findByRole('button', { name: 'Track an existing task or checklist item' }))
     const dialog = within(screen.getByRole('dialog', { name: 'Add habit' }))
     expect(await dialog.findByRole('button', { name: 'Track Morning routine as a habit' })).toBeInTheDocument()
+    expect(dialog.queryByText('Swim')).not.toBeInTheDocument()
+    expect(dialog.queryByText('Legacy item')).not.toBeInTheDocument()
     expect(dialog.queryByRole('button', { name: /Track Coffee/ })).not.toBeInTheDocument()
     await user.click(dialog.getByRole('button', { name: 'Track Stretch from Morning routine as a habit' }))
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Add habit' })).not.toBeInTheDocument())

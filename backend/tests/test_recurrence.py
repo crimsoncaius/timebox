@@ -12,6 +12,7 @@ from app.models.battle_plan import (
     RecurrenceFrequency,
     RecurrenceMode,
     RecurrenceOccurrence,
+    RecurringChecklistItem,
     RecurringPlannedBlockRealization,
     RecurringPreplanningSlot,
     RecurringTemplate,
@@ -1252,6 +1253,65 @@ def test_past_start_requires_confirmation_then_backfills(client):
             RecurrenceOccurrence.skipped.is_(True),
         )).scalar_one()
     assert skipped == 3
+
+
+@pytest.mark.parametrize("frequency", ["daily", "weekly", "monthly"])
+def test_quota_rejects_checklists_before_creating_or_changing_work(client, frequency):
+    today = client.get("/health").json()["today"]
+    body = _daily_body(
+        today, mode="quota", frequency=frequency, quota_count=2,
+        track_as_habit=True, task_type_id=None,
+    )
+    refused = client.post("/recurring-templates", json=body)
+    assert refused.status_code == 422
+    assert "Checklist Items require a scheduled Recurring Task Series" in refused.text
+    assert client.get("/recurring-templates").json() == []
+    assert client.get("/tasks").json()["items"] == []
+
+    # Clients can send an empty list for a quota with no Checklist Items.
+    created = client.post("/recurring-templates", json=body | {"checklist_titles": []})
+    assert created.status_code == 201, created.text
+    path = f"/recurring-templates/{created.json()['id']}"
+    before = client.get(path).json()
+    tasks = client.get("/tasks").json()["items"]
+    refused = client.patch(path, json={
+        "title": "Changed", "quota_count": 3, "track_as_habit": False,
+        "checklist_titles": ["Journal", "Stretch"],
+    })
+    assert refused.status_code == 422
+    assert "Checklist Items require a scheduled Recurring Task Series" in refused.text
+    assert client.get(path).json() == before
+    assert client.get("/tasks").json()["items"] == tasks
+    updated = client.patch(path, json={
+        "track_as_habit": False, "checklist_titles": [], "habit_checklist_item_ids": [],
+    })
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["track_as_habit"] is False
+
+
+def test_quota_rejects_tracking_even_an_existing_legacy_checklist_item(client):
+    today = client.get("/health").json()["today"]
+    created = client.post("/recurring-templates", json=_daily_body(
+        today, mode="quota", quota_count=2, checklist_titles=[], track_as_habit=True,
+    )).json()
+    # Older versions accepted these on PATCH. A real item ID must not bypass validation.
+    with Session(get_engine()) as db:
+        item = RecurringChecklistItem(template_id=created["id"], title="Journal", position=0)
+        db.add(item)
+        db.commit()
+        item_id = item.id
+    path = f"/recurring-templates/{created['id']}"
+    before = client.get(path).json()
+    assert before["checklist_items"][0]["id"] == item_id
+    refused = client.patch(path, json={"track_as_habit": False, "habit_checklist_item_ids": [item_id]})
+    assert refused.status_code == 422
+    assert "Checklist Items require a scheduled Recurring Task Series" in refused.text
+    assert client.get(path).json() == before
+    for tracked in (False, True):
+        updated = client.patch(path, json={"track_as_habit": tracked})
+        assert updated.status_code == 200, updated.text
+        assert updated.json()["track_as_habit"] is tracked
+        assert updated.json()["checklist_items"] == before["checklist_items"]
 
 
 def test_quota_sessions_drive_parent_and_cannot_be_scheduled_early(client):

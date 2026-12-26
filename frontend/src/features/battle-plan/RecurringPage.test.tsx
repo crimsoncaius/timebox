@@ -132,6 +132,48 @@ describe('RecurringPage', () => {
     expect(detail.getByRole('checkbox', { name: 'Stretch' })).toBeChecked()
   })
 
+  it('keeps a checklist and its schedule until the checklist is deliberately cleared', async () => {
+    const user = userEvent.setup()
+    render(<MemoryRouter><RecurringPage /></MemoryRouter>)
+    await user.click(await screen.findByRole('button', { name: 'New recurring task' }))
+    await user.type(screen.getByLabelText('Title'), 'Garden maintenance')
+    await user.selectOptions(screen.getByLabelText('Pre-planning'), 'ready_to_plan')
+    await user.click(screen.getByLabelText('Track as habit'))
+    const checklist = screen.getByLabelText('Checklist (one title per line)')
+    await user.type(checklist, 'Water seedlings{Enter}Weed')
+    const quota = screen.getByRole('radio', { name: 'Times per period' })
+    expect(quota).toBeDisabled()
+    expect(quota).toHaveAccessibleDescription(/Checklist items need a schedule/)
+    await user.click(quota)
+    expect(screen.getByRole('radio', { name: 'On a schedule' })).toBeChecked()
+    expect(checklist).toHaveValue('Water seedlings\nWeed')
+    expect(screen.getByLabelText('Pre-planning')).toHaveValue('ready_to_plan')
+    expect(screen.getByLabelText('Track as habit')).toBeChecked()
+    await user.clear(checklist)
+    await user.type(checklist, '  {Enter}')
+    await user.click(quota)
+    expect(quota).toBeChecked()
+    expect(screen.queryByLabelText('Checklist (one title per line)')).not.toBeInTheDocument()
+    expect(screen.getByLabelText('Track as habit')).toBeChecked()
+  })
+
+  it('leaves unsupported legacy items alone when editing a quota', async () => {
+    active = [{ ...template, checklist_items: [{ id: 42, title: 'Journal', position: 0 }] }]
+    const user = userEvent.setup()
+    render(<MemoryRouter><RecurringPage /></MemoryRouter>)
+    await user.click(await screen.findByRole('button', { name: 'Gym' }))
+    const detail = within(screen.getByRole('dialog', { name: 'Recurring task series Gym' }))
+    expect(detail.queryByRole('checkbox', { name: 'Journal' })).not.toBeInTheDocument()
+    await user.click(detail.getByRole('button', { name: 'Edit series' }))
+    const form = within(screen.getByRole('dialog', { name: 'Edit Gym' }))
+    await user.click(form.getByLabelText('Track as habit'))
+    await user.click(form.getByRole('button', { name: 'Save changes' }))
+    const request = vi.mocked(globalThis.fetch).mock.calls.find(([, init]) => init?.method === 'PATCH')
+    const body = JSON.parse(String(request?.[1]?.body))
+    expect(body.track_as_habit).toBe(true)
+    expect(body).not.toHaveProperty('checklist_titles')
+  })
+
   it('updates a single item in recurring details and retains the other tracked items', async () => {
     active = [{
       ...template,

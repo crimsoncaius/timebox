@@ -136,15 +136,15 @@ fun RoutineScreen(
                             Text("Track as habit", color = colors.on)
                             Text(when {
                                 !fromHabits -> "Show in Habits"
-                                template?.checklistItems.isNullOrEmpty() -> "Turning this off keeps the recurring task and its history."
+                                template?.scheduledChecklistItems.isNullOrEmpty() -> "Turning this off keeps the recurring task and its history."
                                 else -> "Turning this off keeps the task and its history, and stops tracking all checklist items."
                             }, style = TimeboxTheme.type.bodySmall, color = colors.onVariant)
                         }
                         Switch(state.trackAsHabit, { commit(state.copy(trackAsHabit = it)) }, enabled = editable,
                             modifier = Modifier.semantics { contentDescription = "Track as habit" })
                     }
-                    val savedItems = template?.checklistItems?.sortedBy { it.position }.orEmpty()
-                    if (state.mode == RecurrenceMode.Scheduled && savedItems.isNotEmpty()) {
+                    val savedItems = template?.scheduledChecklistItems?.sortedBy { it.position }.orEmpty()
+                    if (savedItems.isNotEmpty()) {
                         ChecklistHabitSwitches(savedItems, state.trackedChecklistItemIds, editable) { ids ->
                             commit(state.copy(trackedChecklistItemIds = ids))
                         }
@@ -170,15 +170,19 @@ fun RoutineScreen(
                             SheetProperty("Urgency", state.urgency?.label ?: "Not set", enabled = editable) { open("Urgency") }
                         }
                     }
+                    val scheduled = state.mode == RecurrenceMode.Scheduled
                     if (!details) {
-                        SheetRowLink("More details", { details = true }, detail = "Description · Priorities · Subtasks · Upcoming")
+                        SheetRowLink("More details", { details = true }, detail = if (scheduled)
+                            "Description · Priorities · Subtasks · Upcoming" else "Description · Priorities · Upcoming")
                     } else {
                         SheetRowLink("Description", { open("Description") }, detail = state.description.ifBlank { null }, enabled = editable)
-                        val names = state.checklistText.lineSequence().filter { it.isNotBlank() }.toList()
-                        TaskSubtasks(emptyList(), editable, busy, state.saveError, {}, {}, { commit(state.copy(checklistText = (names + it).joinToString("\n"))) },
-                            draftNames = names, onRemoveDraft = { index -> commit(state.copy(checklistText = names.filterIndexed { i, _ -> i != index }.joinToString("\n"))) },
-                            headingHelp = { ContextualHelp("Checklist inheritance", "Each ${if (state.mode == RecurrenceMode.Quota) "Session Task" else "Task Occurrence"} receives these Checklist Items as Subtasks.") },
-                        )
+                        if (scheduled) {
+                            val names = state.checklistText.lineSequence().filter { it.isNotBlank() }.toList()
+                            TaskSubtasks(emptyList(), editable, busy, state.saveError, {}, {}, { commit(state.copy(checklistText = (names + it).joinToString("\n"))) },
+                                draftNames = names, onRemoveDraft = { index -> commit(state.copy(checklistText = names.filterIndexed { i, _ -> i != index }.joinToString("\n"))) },
+                                headingHelp = { ContextualHelp("Checklist inheritance", "Each Task Occurrence receives these Checklist Items as Subtasks.") },
+                            )
+                        }
                         if (creating) PreviewCard(state, viewModel::refreshPreview)
                     }
                     if (template != null) {

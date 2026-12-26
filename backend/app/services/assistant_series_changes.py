@@ -69,6 +69,7 @@ Read matching series with read_tasks mode=series before patching or resuming. Om
 Supply DateIntent for start_date and end_date. Recurrence weekdays use Monday=0 through Sunday=6.
 Preview a backdated rule first and explain the past cycles and tasks. Confirming the creation card approves the stated backfill.
 Preserve omitted series fields. Checklist titles and habit_checklist_item_ids replace their entire lists.
+Only scheduled series support Checklist Items. If a request combines a quota with Checklist Items, ask which to keep.
 Keep slot keys from the series read for slots the user is retaining or moving. Submit the complete edited schedule.
 track_as_habit changes the series and all its Checklist Items on toggle. Use habit_checklist_item_ids to select which
 existing Checklist Items are tracked independently.
@@ -479,16 +480,12 @@ def prepare(db, command, now, *, apply=False):
     write = {"commit": False, "now": now}
     if action == "create_series":
         body = RecurringTemplateCreate.model_validate(fields | {"confirm_backfill": True})
-        if body.mode.value == "quota" and body.checklist_titles:
-            raise ValueError("Checklist Items require a scheduled Recurring Task Series")
         if not apply:
             backfill = preview(body, today)
         label, title = "Create series", f"Create Recurring Task Series · {body.title}"
         mutate = partial(templates.create_template, db, body, settings, **write)
     elif action == "patch_series":
         body = RecurringTemplatePatch.model_validate(fields)
-        if row.mode.value == "quota" and body.checklist_titles:
-            raise ValueError("Checklist Items require a scheduled Recurring Task Series")
         label, title = "Update series", f"Update Recurring Task Series · {row.title}"
         mutate = partial(templates.patch_template, db, row.id, body, settings, synchronize_series=True, **write)
     else:

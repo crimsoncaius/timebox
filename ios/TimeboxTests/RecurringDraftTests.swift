@@ -59,6 +59,7 @@ struct RecurringDraftTests {
 
     @Test func quotaUsesCalendarPeriodsOnly() throws {
         var draft = RecurringDraft(template, axis: axis)
+        draft.checklist = ""
         draft.quota = true
         draft.interval = 3
         draft.keepOverdue = true

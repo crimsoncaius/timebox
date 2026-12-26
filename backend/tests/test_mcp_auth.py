@@ -389,6 +389,25 @@ def test_shared_host_exchanges_tokens_and_routes_tools_under_rls(monkeypatch):
             task = saved.json()["result"]["structuredContent"]
             assert task["status"] == "open" and task["subtasks"][0]["checked"]
 
+            quota = call(
+                writer, "create_recurring_series", title="Training",
+                rule={"mode": "quota", "frequency": "weekly", "quota_count": 2, "start_date": today},
+                options={"track_as_habit": True, "task_type_id": None},
+            ).json()["result"]["structuredContent"]
+            for changes in (
+                {"checklist_titles": ["Journal", "Stretch"]},
+                {"track_as_habit": False, "habit_checklist_item_ids": [item]},
+            ):
+                refused = call(
+                    writer, "update_recurring_series", series_id=quota["id"], changes=changes,
+                ).json()["result"]
+                assert refused["isError"] and "Checklist Items require a scheduled" in refused["content"][0]["text"]
+            saved_quota = call(writer, "get_recurring_series", series_id=quota["id"])
+            assert saved_quota.json()["result"]["structuredContent"] == quota
+            habits = call(writer, "get_habits").json()["result"]["structuredContent"]["habits"]
+            tracked = next(row for row in habits if row["template_id"] == quota["id"])
+            assert tracked["tracked"] and tracked["items"] == []
+
             grant = client.get("/account/grants", headers=ALICE).json()[0]
             assert client.delete("/account/grants/" + grant["id"], headers=ALICE).status_code == 204
             assert call(writer, "list_projects").status_code == 401

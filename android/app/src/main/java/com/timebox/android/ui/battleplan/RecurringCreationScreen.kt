@@ -90,7 +90,7 @@ internal fun CreationMode(title: String, subtitle: String, selected: Boolean, en
                 Text(title, style = TimeboxTheme.type.sectionTitle)
                 Text(subtitle, style = TimeboxTheme.type.bodySmall, color = colors.onVariant)
             }
-            RadioButton(selected, null)
+            RadioButton(selected, null, enabled = enabled)
         }
     }
 }

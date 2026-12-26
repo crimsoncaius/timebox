@@ -636,7 +636,7 @@ private struct HabitPicker: View {
     var body: some View {
         let series = read.value.array.filter { $0["status"].string == status }
         let candidates = series.filter { row in
-            row["track_as_habit"] != true || row["checklist_items"].array.contains { $0["track_as_habit"] != true }
+            row["track_as_habit"] != true || row.scheduledChecklistItems.contains { $0["track_as_habit"] != true }
         }
         VStack(alignment: .leading, spacing: 12) {
             Text("Track an existing task")
@@ -684,7 +684,7 @@ private struct HabitPicker: View {
     @ViewBuilder private func candidate(_ row: JSON) -> some View {
         let title = row["title"].string ?? "Recurring task"
         let tracked = row["track_as_habit"] == true
-        let items = row["checklist_items"].array
+        let items = row.scheduledChecklistItems
         Button {
             track(row, values: ["track_as_habit": true])
         } label: {

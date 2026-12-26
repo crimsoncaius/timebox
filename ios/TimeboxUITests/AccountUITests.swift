@@ -410,6 +410,17 @@ final class AccountUITests: XCTestCase {
         tap("task.closeSubtask")
         let addedChild = app.buttons["task.editSubtask.0"]
         XCTAssertTrue(addedChild.waitForExistence(timeout: 5))
+        tap("Repeat")
+        tap("recurring.repeat")
+        let quota = app.buttons["Flexible quota"].firstMatch
+        XCTAssertTrue(quota.waitForExistence(timeout: 5))
+        XCTAssertFalse(quota.isEnabled)
+        XCTAssertTrue(app.buttons["On a schedule"].isSelected)
+        tap("Cancel")
+        XCTAssertTrue(app.buttons["recurring.repeat"].waitForExistence(timeout: 5))
+        tap("Cancel")
+        XCTAssertTrue(addedChild.waitForExistence(timeout: 5))
+        XCTAssertEqual(addedChild.label, "Pack labels")
         if !title.isHittable { app.swipeDown() }
         title.tap()
         title.typeText(task)

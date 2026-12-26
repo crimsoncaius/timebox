@@ -152,6 +152,25 @@ class HostedConnectorTests(unittest.TestCase):
         self.call("get_habits")
         self.assertEqual(str(self.backend_calls[-1].url), "https://api.example.test/habits")
 
+    def test_quota_checklist_errors_reach_the_caller_on_create_and_update(self):
+        message = "Checklist Items require a scheduled Recurring Task Series"
+        checklist = {"checklist_titles": ["Journal", "Stretch"]}
+        created = self.call(
+            "create_recurring_series", title="Training",
+            rule={"mode": "quota", "frequency": "weekly", "quota_count": 2, "start_date": "2026-12-01"},
+            options=checklist,
+        )
+        self.assertTrue(created["isError"])
+        self.assertIn(message, created["content"][0]["text"])
+        self.assertEqual(self.backend_calls, [])
+
+        self.backend_response = httpx.Response(422, json={"detail": message})
+        for changes in (checklist, {"track_as_habit": False, "habit_checklist_item_ids": [3]}):
+            updated = self.call("update_recurring_series", series_id=7, changes=changes)
+            self.assertTrue(updated["isError"])
+            self.assertIn(message, updated["content"][0]["text"])
+            self.assertEqual(json.loads(self.backend_calls[-1].content), changes)
+
     def test_habit_targets_and_task_restore(self):
         self.backend_response = httpx.Response(200, json={"habits": []})
         self.call("record_habit", series_id=2, day="2026-12-01", tick=True)

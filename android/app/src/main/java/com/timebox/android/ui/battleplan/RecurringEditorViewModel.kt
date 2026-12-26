@@ -218,6 +218,7 @@ class RecurringEditorViewModel(private val repository: TimeboxRepository, privat
     fun setImportance(value: PriorityLevel?) = edit { copy(importance = value) }
     fun setMode(value: RecurrenceMode) {
         if (_state.value.templateId != null) return
+        if (value == RecurrenceMode.Quota && _state.value.quotaUnavailableReason != null) return
         edit {
             copy(
                 mode = value,
@@ -365,8 +366,12 @@ class RecurringEditorViewModel(private val repository: TimeboxRepository, privat
     }
 }
 
+internal val RecurringEditorUiState.quotaUnavailableReason: String?
+    get() = if (checklistText.isBlank()) null else "Subtasks need a schedule. To use a quota, remove them in More details."
+
 internal fun validateRecurrenceDraft(state: RecurringEditorUiState, requireTitle: Boolean): String? {
     if (requireTitle && state.title.isBlank()) return "Title is required."
+    if (state.mode == RecurrenceMode.Quota) state.quotaUnavailableReason?.let { return it }
     val start = runCatching { LocalDate.parse(state.startDate.trim()) }.getOrNull()
         ?: return "Use YYYY-MM-DD for the start date."
     if (state.mode == RecurrenceMode.Scheduled) {
@@ -490,10 +495,10 @@ internal fun RecurringTemplate.toEditorState(taskTypes: List<TaskType>) = Recurr
     },
     endDate = endDate?.toString().orEmpty(),
     cycleLimit = cycleLimit?.toString().orEmpty(),
-    checklistText = checklistItems.sortedBy { it.position }.joinToString("\n") { it.title },
+    checklistText = scheduledChecklistItems.sortedBy { it.position }.joinToString("\n") { it.title },
     keepUnfinishedOverdue = keepUnfinishedOverdue,
     trackAsHabit = trackAsHabit,
-    trackedChecklistItemIds = checklistItems.filter { it.trackAsHabit }.map { it.id }.toSet(),
+    trackedChecklistItemIds = scheduledChecklistItems.filter { it.trackAsHabit }.map { it.id }.toSet(),
     queuePreplanning = preplanningMode == "ready_to_plan",
     preplanningSlots = preplanningSchedule?.slots?.sortedBy { it.position }?.map { slot ->
         RecurringPreplanningSlotDraft(

@@ -2,6 +2,10 @@ package com.timebox.android.ui.battleplan
 
 import com.timebox.android.data.RecurrenceFrequency
 import com.timebox.android.data.RecurrenceMode
+import com.timebox.android.data.remote.PatchField
+import com.timebox.android.data.remote.RecurringChecklistItemDto
+import com.timebox.android.data.remote.RecurringTemplateDto
+import com.timebox.android.data.toModel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -47,6 +51,37 @@ class RecurringEditorLogicTest {
             assertTrue(rule.weekdays.isEmpty())
             assertNull(rule.monthDay)
         }
+    }
+
+    @Test
+    fun `quota rejects a checklist before repeat preview or submission`() {
+        val scheduled = base().copy(checklistText = " Water seedlings\n \nWeed ", trackAsHabit = true)
+        assertNull(validateRecurrenceDraft(scheduled, requireTitle = true))
+        val quota = scheduled.copy(mode = RecurrenceMode.Quota)
+        val message = "Subtasks need a schedule. To use a quota, remove them in More details."
+        assertEquals(message, scheduled.quotaUnavailableReason)
+        assertEquals(message, validateRecurrenceDraft(quota, requireTitle = false))
+        assertEquals(message, validateRecurrenceDraft(quota, requireTitle = true))
+        assertNull(quota.toRule())
+        val cleared = quota.copy(checklistText = " \n\t")
+        assertNull(cleared.quotaUnavailableReason)
+        assertNull(validateRecurrenceDraft(cleared, requireTitle = true))
+    }
+
+    @Test
+    fun `changing quota tracking leaves legacy items untouched`() {
+        val saved = RecurringTemplateDto(
+            id = 9, title = "Read", description = "", mode = "quota", status = "active",
+            frequency = "daily", interval = 1, quotaCount = 2, cadence = "2 per day",
+            startDate = "2026-09-08", createdAt = "2026-09-08T00:00:00Z", updatedAt = "2026-09-08T00:00:00Z",
+            checklistItems = listOf(RecurringChecklistItemDto(5, "Journal", 0, trackAsHabit = true)),
+        ).toModel().toEditorState(emptyList())
+        assertTrue(saved.checklistText.isEmpty())
+        assertTrue(saved.trackedChecklistItemIds.isEmpty())
+        val patch = recurringDraftPatch(saved, saved.copy(trackAsHabit = true), confirmBackfill = false)
+        assertEquals(PatchField.of(true), patch.trackAsHabit)
+        assertEquals(PatchField.Absent, patch.checklistTitles)
+        assertEquals(PatchField.Absent, patch.habitChecklistItemIds)
     }
 
     @Test

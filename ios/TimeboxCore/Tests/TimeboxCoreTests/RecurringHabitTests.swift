@@ -3,6 +3,49 @@ import Testing
 @testable import TimeboxCore
 
 @Test(arguments: [false, true])
+func quotaProtectsEnteredAndCopiedSubtasks(copied: Bool) throws {
+    let axis = DayAxis(clock: ReportingClock(timeZone: .gmt))
+    let seed: JSON = [
+        "title": "Garden maintenance", "description": "Before breakfast", "importance": "high",
+        "checklist_items": copied ? [["title": "Water seedlings"], ["title": "Weed"]] : []
+    ]
+    var draft = RecurringDraft(seed, axis: axis)
+    if !copied { draft.checklist = " Water seedlings\n \nWeed " }
+    draft.interval = 2
+    draft.keepOverdue = true
+    draft.destination = "planned_time"
+    draft.track = true
+    let original = draft
+    #expect(draft.quotaUnavailableReason != nil)
+    draft.quota = true
+    #expect(throws: DayIssue.self) { try draft.validateSchedule() }
+    #expect(throws: DayIssue.self) { try draft.validate() }
+    #expect(draft.create(axis, backfill: false)["checklist_titles"] == ["Water seedlings", "Weed"])
+    draft.quota = false
+    #expect(draft == original)
+    try draft.validate()
+    #expect(draft.create(axis, backfill: false)["checklist_titles"] == ["Water seedlings", "Weed"])
+
+    draft.checklist = " \n\t"
+    #expect(draft.quotaUnavailableReason == nil)
+    draft.quota = true
+    try draft.validate()
+    #expect(draft.create(axis, backfill: false)["checklist_titles"] == [])
+}
+
+@Test func editingAnExistingQuotaLeavesLegacyItemsUntouched() throws {
+    let axis = DayAxis(clock: ReportingClock(timeZone: .gmt))
+    let row: JSON = ["id": 9, "title": "Read", "mode": "quota", "quota_count": 2,
+                     "checklist_items": [["id": 5, "title": "Journal"]]]
+    #expect(row.scheduledChecklistItems.isEmpty)
+    let saved = RecurringDraft(row, axis: axis)
+    var edited = saved
+    edited.track = true
+    try edited.validate()
+    #expect(edited.patch(axis, original: saved) == ["track_as_habit": true])
+}
+
+@Test(arguments: [false, true])
 func recurringDefaultsMatchNewSeriesAndHabits(track: Bool) throws {
     let axis = DayAxis(clock: ReportingClock(timeZone: try #require(TimeZone(identifier: "Asia/Singapore"))))
     var draft = RecurringDraft(habit: track, axis: axis)

@@ -16,7 +16,7 @@ Change History labels MCP changes **External agent** and puts them in **Needs re
 | Day Planning | `get_day`, `get_day_summary` | `create_planned_block`, `update_planned_block`, `delete_planned_block`, `commit_plan` |
 | Reports | `get_chronicle`, `get_trends` | — |
 | Recurring Tasks | `list_recurring_series`, `get_recurring_series`, `get_routine_calendar`, `preview_recurrence` | `create_recurring_series`, `update_recurring_series`, `change_recurring_status` |
-| Habits | `get_habits` | `record_habit`. Use `update_recurring_series` to configure tracking for the series or individual Checklist Items. |
+| Habits | `get_habits` | `record_habit`. Use `update_recurring_series` to track a series. Only scheduled series support individual Checklist Items. Quotas track sessions. |
 | Time Goals | `get_time_goals`, `get_goal_period` | `create_time_goal`, `change_goal_target`, `replace_time_goal`, `delete_time_goal` |
 | Activity Tracking | `get_activity`, `get_day` | `change_tracking`, `undo_tracking_switch`, `record_actual_block`, `update_actual_block`, `delete_actual_block` |
 | Shared settings | `get_shared_settings` | `set_reporting_timezone` |

@@ -61,10 +61,18 @@ from app.services.recurrence.windows import iter_windows
 from app.services.reporting import reporting_settings
 
 
+def _validate_checklist(
+    mode: RecurrenceMode, titles: list[str] | None, tracked_ids: list[int] | None = None,
+) -> None:
+    if mode == RecurrenceMode.quota and (titles or tracked_ids):
+        raise ValueError("Checklist Items require a scheduled Recurring Task Series")
+
+
 def create_template(
     db: Session, body: RecurringTemplateCreate, settings: Settings, *,
     commit: bool = True, now: dt.datetime | None = None,
 ) -> RecurringTemplate:
+    _validate_checklist(body.mode, body.checklist_titles)
     settings = reporting_settings(db, settings)
     _validate_refs(db, body.task_type_id)
     title = body.title.strip()
@@ -102,9 +110,7 @@ def create_template(
     from app.services.task_type_inference import enqueue
     enqueue(db, row, body)
     db.flush()
-    _replace_checklist(
-        db, row, body.checklist_titles if body.mode == RecurrenceMode.scheduled else []
-    )
+    _replace_checklist(db, row, body.checklist_titles)
     if body.preplanning_schedule is not None:
         for position, slot in enumerate(body.preplanning_schedule.slots):
             db.add(RecurringPreplanningSlot(
@@ -199,6 +205,7 @@ def patch_template(
 ) -> RecurringTemplate:
     settings = reporting_settings(db, settings)
     row = _load_template(db, template_id)
+    _validate_checklist(row.mode, body.checklist_titles, body.habit_checklist_item_ids)
     fields = body.model_fields_set - {"confirm_backfill"}
     if fields & {"title", "task_type_id"}:
         row.inference_token = None
@@ -258,7 +265,7 @@ def patch_template(
         row.weekdays_json = json.dumps(sorted(set(body.weekdays or [])))
     if "checklist_titles" in fields:
         _replace_checklist(db, row, body.checklist_titles or [])
-    if row.track_as_habit != was_tracked:
+    if row.mode == RecurrenceMode.scheduled and row.track_as_habit != was_tracked:
         # The series switch opts every Checklist Item in or out, clearing individual choices.
         for item in row.checklist_items:
             item.track_as_habit = row.track_as_habit
