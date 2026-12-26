@@ -392,7 +392,10 @@ class BoundQuestion(NamedTuple):
     private_bindings: dict[str, Any] | None
 
 
-def validate_and_bind(question: DayActionQuestion, sent_at: dt.datetime, tracking_ctx: dict | None) -> BoundQuestion:
+def validate_and_bind(
+    question: DayActionQuestion, sent_at: dt.datetime, tracking_ctx: dict | None,
+    *, block_guards: dict[int, str | None] | None = None,
+) -> BoundQuestion:
     now = utc_now()
     public = {
         "prompt": question.prompt,
@@ -410,6 +413,13 @@ def validate_and_bind(question: DayActionQuestion, sent_at: dt.datetime, trackin
                     _dry_run_command(db, entry, now, sent_at, tracking_ctx)
                 except ValueError as error:
                     raise ValueError(f"Invalid choice '{choice.label}': {error}") from error
+                command = choice.command
+                if isinstance(command, EditActualOption):
+                    entry["block_guard"] = (block_guards or {}).get(command.actual_block_id)
+                elif isinstance(command, DeletePlannedOption) or (
+                    isinstance(command, EditPlannedOption) and "note" in command.model_fields_set
+                ):
+                    entry["block_guard"] = (block_guards or {}).get(command.block_id)
                 mapped[choice.label] = entry
             bindings = {"mode": "choices", "choices": mapped}
         elif question.draft is not None:

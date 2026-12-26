@@ -193,7 +193,18 @@ async def read_today_plan_tool() -> dict:
 async def read_activity_tool(**arguments) -> dict:
     """Read blocks for one date or Task Type totals over dates/periods/ranges, by lane, detail and optional subtree."""
     try:
-        result = await asyncio.to_thread(read_activity, ReadActivityArgs.model_validate(arguments))
+        args = ReadActivityArgs.model_validate(arguments)
+        context = task_read_context.get()
+        if context and context.get("day_option_actions"):
+            guards = {}
+            result = await asyncio.to_thread(read_activity, args, block_guards=guards)
+            # Concurrent reads can finish in either order. Disagreement requires review.
+            seen = context.setdefault("day_block_guards", {})
+            for key, guard in guards.items():
+                if seen.setdefault(key, guard) != guard:
+                    seen[key] = None
+        else:
+            result = await asyncio.to_thread(read_activity, args)
         return result if "error" in result else snapshot(result)
     except Exception:
         raise RuntimeError("Activity could not be read. Please retry.") from None
@@ -511,6 +522,7 @@ second approval or claim success before a receipt. If the action fails, explain 
                         question,
                         context["sent_at"],
                         tracking["context"] if tracking else None,
+                        block_guards=context.get("day_block_guards"),
                     )
                     payload = bound.public_payload
                     bindings = bound.private_bindings

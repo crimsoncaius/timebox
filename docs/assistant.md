@@ -199,13 +199,20 @@ slot** changes the preview only. **Schedule** sends the chosen `selected_range`
 as part of the reply. An immediate save must match the selected name, date and
 interval or the transaction rolls back to review. Dismissal writes no block.
 
-When answering a Day question, Android keeps the `confirm` wire mode and sends
+When answering a Day question, Android and iOS keep the `confirm` wire mode and send
 `continue_day_scheduling: true` only if immediate saves remain enabled.
 The server checks the stored permission from the previous question at every
-turn. Only a single new Planned Block can save this way. Choosing a free
-slot leaves the original block in place. Cancelling, switching to Always
-confirm, or replying without the flag ends this permission. Older clients
-and servers keep the review flow.
+turn. For replies processed by the model, only a single new Planned Block
+can save this way. Choosing a free slot leaves the original block in place.
+Cancelling, switching to Always confirm, or replying without the flag ends
+this permission. Older clients and servers keep the review flow.
+
+On Android and iOS, a Day question marked `direct_actions` can apply the
+selected option without a second model call. Before saving, Day checks the
+selected block against the original read. A corrected recording or a changed
+Supporting Note on a Planned Block marked for removal requires review. Older
+options that cannot verify the original recording or note also require review.
+Moving a block preserves a newer note, including through Undo.
 
 Android sends `day_actions_v1` on Ambient messages from Day. When Day owns
 the response and `tracking_mode` is `review_later`, the server can save

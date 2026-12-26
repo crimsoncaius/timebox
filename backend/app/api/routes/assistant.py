@@ -553,6 +553,7 @@ async def send(conversation_id: str, body: MessageRequest, request: Request = No
                                         result = await write(
                                             assistant_day.finish, run_id, bound_reads, None, protocol, cursor,
                                             body.selected_range, seen_screen_tasks=reply["screen"].get("tasks", []),
+                                            bound_option=bound_action,
                                             terminal=True,
                                         )
                                     if result:
@@ -589,7 +590,7 @@ async def send(conversation_id: str, body: MessageRequest, request: Request = No
                                             await write(assistant_storage.capture, run_id, "", bound_reads, [], "running",
                                                         proposal=proposal)
                                             result = await write(assistant_day.finish, run_id, bound_reads, proposal,
-                                                                 protocol, cursor, terminal=True)
+                                                                 protocol, cursor, bound_option=bound_action, terminal=True)
                                         if result:
                                             output = result["message"]
                                             queue.put_nowait(("tracking_result", result))

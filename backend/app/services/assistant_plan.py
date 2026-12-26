@@ -21,6 +21,7 @@ from app.models.time_block import BlockLane, TimeBlock
 from app.services.activity_service import reporting_settings
 from app.services.assistant_calendar import connection_facts, provenance
 from app.services.assistant_db import assistant_session
+from app.services.google_calendar import digest
 
 TEXT_LIMIT = 2000
 
@@ -84,7 +85,15 @@ class ReadActivityArgs(BaseModel):
     include_text: bool = False
 
 
-def read_activity(args: ReadActivityArgs) -> dict:
+def option_block_guard(block: TimeBlock) -> str:
+    """Keep identity and full plan notes out of model reads. Recording edits preserve newer notes."""
+    return digest([
+        block.lane.value, block.id, as_utc(block.created_at), block.task_type_id,
+        block.note if block.lane == BlockLane.planned else block.activity_source,
+    ])
+
+
+def read_activity(args: ReadActivityArgs, *, block_guards: dict[int, str] | None = None) -> dict:
     """Read stored blocks only; the same captured instant bounds every running block."""
     now = utc_now()
     with assistant_session(get_engine(), autoflush=False) as db:
@@ -127,6 +136,8 @@ def read_activity(args: ReadActivityArgs) -> dict:
         for block, kind, task, google in db.execute(rows.where(or_(*lanes) if lanes else False)):
             if path is not None and kind != path and not kind.startswith(path + "/"):
                 continue
+            if block_guards is not None:
+                block_guards[block.id] = option_block_guard(block)
             if block.lane == BlockLane.planned:
                 from app.services.planned_intervals import interval
                 block_start, block_end = interval(block, zone)

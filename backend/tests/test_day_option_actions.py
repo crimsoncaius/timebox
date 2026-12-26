@@ -1,4 +1,5 @@
 from collections import Counter
+from datetime import timedelta
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -13,14 +14,16 @@ from app.models.assistant_change import AssistantChange
 from app.models.day import Day
 from app.models.task_type import TaskType
 from app.models.time_block import BlockLane, TimeBlock
-from app.services import assistant_agent, assistant_changes
+from app.services import assistant_agent, assistant_changes, assistant_day_options
+from app.services.assistant_sessions import conversations
 from scripts import day_option_benchmark as suite
 from scripts.assistant_baseline import NOW, TODAY
 from scripts.day_ambient import snapshot
-from scripts.day_scenarios import TYPES
+from scripts.day_scenarios import TYPES, setup
 from scripts.presentation_eval import isolated_client
 from scripts.presentation_fixtures import instant
 from scripts.presentation_replay import FixtureModel
+from tests.test_activity_api import command
 from tests.test_assistant import decode
 
 
@@ -278,6 +281,259 @@ def asked_question(events):
     assert events[-1][0] == "completed", events
     question, = [data["ask_user"] for _, data in events if "ask_user" in data]
     return question
+
+
+def ask_about_block(send, lane, label, action, alternative=None, *, include_text=False):
+    choices = [
+        dict(label=label, command=action),
+        alternative or dict(label="Keep it", command=dict(action="keep_unchanged")),
+    ]
+    run, events = send("Change my Reading session", steps=[
+        dict(tool="read_activity", args=dict(lane=lane, when=TODAY.isoformat(), include_text=include_text)),
+        dict(tool="ask_user", args=dict(kind="single", prompt="Which session?", choices=choices)),
+    ])
+    assert asked_question(events)["direct_actions"]
+    assert "block_guard" not in str(events)
+    return run
+
+
+def restore_legacy_options(engine, run):
+    """Reopen a persisted question with the private binding shape from before block guards."""
+    with Session(engine) as db:
+        attempt = db.scalar(select(AssistantAttempt).where(AssistantAttempt.run_id == run))
+        inputs = attempt.context_inputs
+        bindings = inputs["day_option_bindings"]
+        choices = {
+            label: {key: value for key, value in entry.items() if key != "block_guard"}
+            for label, entry in bindings["choices"].items()
+        }
+        assert choices != bindings["choices"]
+        attempt.context_inputs = {**inputs, "day_option_bindings": {**bindings, "choices": choices}}
+        db.commit()
+    conversations.items.clear()
+
+
+def correct_recording(client, block_id, end, **fields):
+    current = client.get("/activity").raise_for_status().json()
+    target = next(row for row in current["records"] if row["id"] == block_id)
+    # Sync an edit from another device before the reply, keeping journal order unambiguous on the frozen clock.
+    body = command(current, "edit", device="other-client", sequence=current["cursor"] + 1,
+                   action_at=(NOW - timedelta(seconds=1)).isoformat(), target_id=block_id,
+                   effective=dict(mode="range", at=target["start_at"], end=instant(TODAY, end).isoformat()), **fields)
+    result = client.post("/activity/commands", json=body).raise_for_status().json()
+    assert result["acknowledgement"]["outcome"] == "applied"
+
+
+def ask_about_recordings(send):
+    return ask_about_block(
+        send, "actual", "Morning (09:00–09:30)", dict(action="edit_actual", actual_block_id=1, end_minute=560),
+        dict(label="Afternoon (13:00–13:30)", command=dict(action="edit_actual", actual_block_id=2, end_minute=800)),
+    )
+
+
+@pytest.mark.parametrize(("end", "fields"), [
+    (600, dict(task_type_id=TYPES["Writing"], name="Invoice checks")),
+    (615, {}),
+    (570, dict(task_type_id=TYPES["Writing"])),
+    (570, dict(name="Invoice checks")),
+])
+def test_recording_choice_reviews_the_corrected_activity(options_day, end, fields):
+    client, engine, send, reply = options_day
+    suite.setup_fixture("AT14", client, engine)
+    run = ask_about_recordings(send)
+    correct_recording(client, 1, end, **fields)
+    before = client.get("/activity").raise_for_status().json()
+    morning = next(row for row in before["records"] if row["id"] == 1)
+    conversations.items.clear()
+    answer, events = reply(run, "Morning (09:00–09:30)")
+    assert [kind for kind, _ in events] == [
+        "started", "confirmation_required", "tracking_proposal", "text_delta", "completed",
+    ], events
+    target = dict(events)["tracking_proposal"]["target"]
+    assert target["id"] == morning["id"] and target["name"] == morning["name"]
+    assert target["task_type"]["id"] == morning["task_type_id"]
+    assert target["end_at"] == morning["end_at"]
+    after = client.get("/activity").raise_for_status().json()
+    assert (after["records"], after["cursor"]) == (before["records"], before["cursor"])
+    assert client.post(f"/assistant/runs/{answer}/undo").status_code == 409
+
+
+def test_recording_choice_and_undo_preserve_unrelated_corrections(options_day):
+    client, engine, send, reply = options_day
+    suite.setup_fixture("AT14", client, engine)
+    run = ask_about_recordings(send)
+    correct_recording(client, 2, 825, name="Revised afternoon")
+    correct_recording(client, 1, 570, note="Keep my note")
+    before = snapshot(engine)
+    answer, events = reply(run, "Morning (09:00–09:30)")
+    assert dict(events)["tracking_result"]["undo_available"]
+    saved = snapshot(engine)
+    assert saved["blocks"][1] == ("actual", "Reading", 540, 560, "Keep my note", None)
+    assert saved["blocks"][2] == before["blocks"][2]
+    assert saved["names"] == before["names"]
+    assert client.post(f"/assistant/runs/{answer}/undo").raise_for_status().json()["status"] == "undone"
+    assert snapshot(engine)["blocks"] == before["blocks"]
+
+
+def test_recording_choice_does_not_reinterpret_clock_times_in_a_new_zone(options_day):
+    client, engine, send, reply = options_day
+    suite.setup_fixture("AT14", client, engine)
+    run = ask_about_recordings(send)
+    client.put("/activity/reporting-timezone", json={"timezone": "Asia/Bangkok"}).raise_for_status()
+    before = snapshot(engine)
+    _, events = reply(run, "Morning (09:00–09:30)")
+    assert "tracking_proposal" in dict(events) and "tracking_result" not in dict(events)
+    assert snapshot(engine) == before
+
+
+def test_recording_choice_rechecks_the_type_id_when_a_path_is_reused(options_day):
+    client, engine, send, reply = options_day
+    suite.setup_fixture("AT14", client, engine)
+    client.patch(f"/task-types/{TYPES['Reading']}", json={"name": "reading"}).raise_for_status()
+    run = ask_about_recordings(send)
+    client.patch(f"/task-types/{TYPES['Reading']}", json={"name": "Books"}).raise_for_status()
+    client.patch(f"/task-types/{TYPES['Writing']}", json={"name": "Reading"}).raise_for_status()
+    correct_recording(client, 1, 570, task_type_id=TYPES["Writing"])
+    before = snapshot(engine)
+    assert before["blocks"][1][1] == "reading"
+    _, events = reply(run, "Morning (09:00–09:30)")
+    assert "tracking_proposal" in dict(events) and "tracking_result" not in dict(events)
+    assert snapshot(engine) == before
+
+
+def test_older_recording_choice_without_original_type_id_requires_review(options_day):
+    client, engine, send, reply = options_day
+    suite.setup_fixture("AT14", client, engine)
+    run = ask_about_recordings(send)
+    restore_legacy_options(engine, run)
+    before = snapshot(engine)
+    _, events = reply(run, "Morning (09:00–09:30)")
+    assert "tracking_proposal" in dict(events) and "tracking_result" not in dict(events)
+    assert snapshot(engine) == before
+
+
+def test_recording_choice_cannot_edit_a_formerly_linked_actual_block(options_day):
+    client, engine, send, reply = options_day
+    setup("DP3", client, engine)
+    run = ask_about_block(send, "actual", "Morning", dict(action="edit_actual", actual_block_id=2, end_minute=625))
+    correct_recording(client, 2, 635, planned_block_id=None)
+    before = snapshot(engine)
+    assert before["names"][2][1] is None
+    _, events = reply(run, "Morning")
+    assert "tracking_proposal" in dict(events) and "tracking_result" not in dict(events)
+    assert snapshot(engine) == before
+
+
+@pytest.mark.parametrize(("old_note", "new_note", "include_text"), [
+    (None, "Added on another device", False),
+    ("Private note", "Revised note", False),
+    ("x" * 2000 + " first", "x" * 2000 + " revised", True),
+    ("Private note", None, False),
+], ids=["added", "changed", "beyond-text-limit", "cleared"])
+def test_removal_choice_requires_review_after_a_note_change(options_day, old_note, new_note, include_text):
+    client, engine, send, reply = options_day
+    suite.setup_fixture("today_conflict", client, engine)
+    path = f"/days/{TODAY}/blocks/1"
+    if old_note:
+        client.patch(path, json={"note": old_note}).raise_for_status()
+    run = ask_about_block(
+        send, "planned", "Remove Reading", dict(action="delete_planned_block", block_id=1), include_text=include_text,
+    )
+    client.patch(path, json={"note": new_note}).raise_for_status()
+    before = snapshot(engine)
+    conversations.items.clear()
+    answer, events = reply(run, "Remove Reading")
+    assert [kind for kind, _ in events] == [
+        "started", "confirmation_required", "planning_proposal", "text_delta", "completed",
+    ], events
+    assert snapshot(engine) == before
+    assert client.get(f"/days/{TODAY}").json()["planned_blocks"][0]["note"] == new_note
+    assert client.post(f"/assistant/runs/{answer}/undo").status_code == 409
+    proposal = dict(events)["planning_proposal"]
+    assert proposal["action"] == "delete_planned_block"
+    client.patch(path, json={"note": "Yet another change"}).raise_for_status()
+    url = f"/assistant/planning-proposals/{proposal['proposal_id']}/confirm"
+    assert client.post(url).raise_for_status().json()["status"] == "stale"
+    assert snapshot(engine)["blocks"][1][4] == "Yet another change"
+
+
+def test_older_removal_choice_without_private_note_guard_requires_review(options_day):
+    client, engine, send, reply = options_day
+    suite.setup_fixture("today_conflict", client, engine)
+    note = "Keep this note private"
+    client.patch(f"/days/{TODAY}/blocks/1", json={"note": note}).raise_for_status()
+    remove = dict(action="delete_planned_block", block_id=1)
+    run = ask_about_block(send, "planned", "Remove Reading", remove)
+    with Session(engine) as db:
+        attempt = db.scalar(select(AssistantAttempt).where(AssistantAttempt.run_id == run))
+        conversation = attempt.conversation_id
+        inputs = attempt.context_inputs
+        bindings = inputs["day_option_bindings"]
+        guard = bindings["choices"]["Remove Reading"]["block_guard"]
+        assert guard and note not in str((inputs, attempt.snapshots))
+        assert guard not in str((inputs["messages"], inputs["ask_user"], attempt.snapshots))
+    transcript = client.get(f"/assistant/conversations/{conversation}").raise_for_status().text
+    assert note not in transcript and guard not in transcript and "day_option_bindings" not in transcript
+    restore_legacy_options(engine, run)
+    _, events = reply(run, "Remove Reading")
+    assert "confirmation_required" in dict(events) and "tracking_result" not in dict(events)
+    assert snapshot(engine)["blocks"][1][4] == note
+    proposal_id = dict(events)["planning_proposal"]["proposal_id"]
+    result = client.post(f"/assistant/planning-proposals/{proposal_id}/confirm").raise_for_status().json()
+    assert result["status"] == "applied" and not snapshot(engine)["blocks"]
+
+
+@pytest.mark.parametrize("stage", ["binding", "proposal"])
+def test_removal_compares_the_note_from_the_original_read(options_day, monkeypatch, stage):
+    client, engine, send, reply = options_day
+    suite.setup_fixture("today_conflict", client, engine)
+    module, name = ((assistant_day_options, "validate_and_bind") if stage == "binding"
+                    else (assistant_changes, "propose_command"))
+    original = getattr(module, name)
+
+    def change_note_first(*args, **kwargs):
+        client.patch(f"/days/{TODAY}/blocks/1", json={"note": "Just saved"}).raise_for_status()
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(module, name, change_note_first)
+    run = ask_about_block(send, "planned", "Remove Reading", dict(action="delete_planned_block", block_id=1))
+    _, events = reply(run, "Remove Reading")
+    assert "planning_proposal" in dict(events) and "tracking_result" not in dict(events)
+    assert snapshot(engine)["blocks"][1][4] == "Just saved"
+
+
+def test_move_choice_and_undo_keep_a_new_supporting_note(options_day):
+    client, engine, send, reply = options_day
+    suite.setup_fixture("today_conflict", client, engine)
+    run = ask_about_block(send, "planned", "Move Reading", dict(
+        action="move_planned_block", block_id=1, start_minute=1020,
+    ))
+    client.patch(f"/days/{TODAY}/blocks/1", json={"note": "New note"}).raise_for_status()
+    before = snapshot(engine)
+    answer, events = reply(run, "Move Reading")
+    assert dict(events)["tracking_result"]["undo_available"]
+    assert snapshot(engine)["blocks"][1][2:5] == (1020, 1050, "New note")
+    assert client.post(f"/assistant/runs/{answer}/undo").raise_for_status().json()["status"] == "undone"
+    assert snapshot(engine) == before
+
+
+@pytest.mark.parametrize("note", [None, "Private note"])
+def test_removal_choice_still_saves_and_undo_restores_the_original_note(options_day, note):
+    client, engine, send, reply = options_day
+    suite.setup_fixture("today_conflict", client, engine)
+    path = f"/days/{TODAY}/blocks"
+    if note:
+        client.patch(f"{path}/1", json={"note": note}).raise_for_status()
+    run = ask_about_block(send, "planned", "Remove Reading", dict(action="delete_planned_block", block_id=1))
+    client.post(path, json=dict(start_minute=1020, end_minute=1050, task_type_id=TYPES["Writing"],
+                                note="Keep this too")).raise_for_status()
+    before = snapshot(engine)
+    conversations.items.clear()
+    answer, events = reply(run, "Remove Reading")
+    assert dict(events)["tracking_result"]["undo_available"]
+    assert snapshot(engine)["blocks"] == {2: before["blocks"][2]}
+    assert client.post(f"/assistant/runs/{answer}/undo").raise_for_status().json()["status"] == "undone"
+    assert snapshot(engine) == before
 
 
 def test_overlapping_editable_range_previews_then_saves_adjusted_range(options_day):
