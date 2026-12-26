@@ -53,6 +53,42 @@ final class AccountUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["No other projects available"].waitForNonExistence(timeout: 5))
     }
 
+    @MainActor func testTrashConfirmationLeavesNewTaskInHeader() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["TIMEBOX_ACCOUNT_FIXTURE"] == "1")
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["TIMEBOX_DEV_PORT"] = fixturePort
+        app.launchEnvironment["TIMEBOX_TEST_RUN"] = UUID().uuidString
+        app.launchArguments = ["-account-ui-tests", "-appearance", "Light"]
+        app.launch()
+
+        func tap(_ label: String) {
+            let button = app.buttons[label].firstMatch
+            XCTAssertTrue(button.waitForExistence(timeout: 8), label)
+            button.tap()
+        }
+        tap("signin.bob")
+        tap("shortcut.battlePlan")
+        let task = app.buttons["Update reading list"].firstMatch
+        XCTAssertTrue(task.waitForExistence(timeout: 8))
+        let add = app.buttons["battle.add"].firstMatch
+        XCTAssertTrue(add.waitForExistence(timeout: 5))
+        XCTAssertLessThanOrEqual(add.frame.maxY, task.frame.minY)
+        tap("Task actions")
+        tap("Move to Trash")
+        let message = app.staticTexts.containing(NSPredicate(
+            format: "label CONTAINS %@ AND label CONTAINS %@", "Update reading list", "30 days"
+        )).firstMatch
+        XCTAssertTrue(message.waitForExistence(timeout: 5))
+        XCTAssertGreaterThan(message.frame.minY, add.frame.maxY)
+        // Dismiss the native confirmation by tapping its backdrop.
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.15)).tap()
+        XCTAssertTrue(message.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(task.exists)
+        tap("battle.add")
+        XCTAssertTrue(app.textFields["task.title"].waitForExistence(timeout: 5))
+    }
+
     @MainActor func testConversationDockOffersTypingAndDoesNotSend() throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["TIMEBOX_ACCOUNT_FIXTURE"] == "1")
         continueAfterFailure = false
