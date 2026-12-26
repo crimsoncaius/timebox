@@ -135,6 +135,25 @@ def create_template(
     return _load_template(db, row.id)
 
 
+def resolve_slot_keys(
+    row: RecurringTemplate, schedule: RecurringPreplanningScheduleWrite,
+) -> list[RecurringPreplanningSlotWrite]:
+    """An unchanged slot keeps its exceptions even when a client omits its key."""
+    explicit = {slot.key for slot in schedule.slots if slot.key is not None}
+    available = {
+        (slot.weekday, slot.start_minute, slot.end_minute): slot.slot_key
+        for slot in row.preplanning_slots
+        if slot.removed_at is None and slot.slot_key not in explicit
+    }
+    resolved = []
+    for slot in schedule.slots:
+        key = available.pop((slot.weekday, slot.start_minute, slot.end_minute), None)
+        if slot.key is None and key is not None:
+            slot = slot.model_copy(update={"key": key})
+        resolved.append(slot)
+    return resolved
+
+
 def _replace_preplanning_schedule(
     db: Session,
     row: RecurringTemplate,
@@ -148,7 +167,7 @@ def _replace_preplanning_schedule(
         key=lambda slot: (slot.removed_at, slot.id),
         reverse=True,
     )
-    requested = schedule.slots if schedule is not None else []
+    requested = resolve_slot_keys(row, schedule) if schedule is not None else []
     requested_keys = {slot.key for slot in requested if slot.key is not None}
     unknown = requested_keys - active_by_key.keys()
     if unknown:

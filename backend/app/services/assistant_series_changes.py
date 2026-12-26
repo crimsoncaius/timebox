@@ -192,7 +192,7 @@ def _patch_preview(db, row, fields, today, wire, digest):
     validate_preplanning_schedule(row.mode, updated["frequency"], updated["weekdays"], schedule)
     if schedule:
         active_keys = {s.slot_key for s in row.preplanning_slots if s.removed_at is None}
-        for slot in schedule.slots:
+        for slot in templates.resolve_slot_keys(row, schedule):
             if slot.key is not None and slot.key not in active_keys:
                 raise ValueError("Pre-planning slot not found on this Recurring Task Series")
             if slot.key is None and sum(
