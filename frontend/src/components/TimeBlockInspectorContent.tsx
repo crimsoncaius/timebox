@@ -5,7 +5,7 @@ import { ActivityActualEditor } from '../features/activity/ActivityActualEditor'
 import { type ActivityCorrection } from '../features/activity/activityRepository'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { api, type ActualBlock, type BlockDraftPlacement, type DayRead, type TaskType, type TimeBlock } from '../lib/api'
-import { zonedLocalDateTimeToIso } from '../lib/time'
+import { calendarIsoDateInTimeZone, formatMinuteLabel24, minuteInTimeZone, zonedLocalDateTimeToIso } from '../lib/time'
 import { TaskTypePathCombobox } from './TaskTypePathCombobox'
 import { Link } from 'react-router-dom'
 import { errorMessage } from '../lib/errors'
@@ -25,6 +25,28 @@ export function TimeBlockInspectorContent(props: Parameters<typeof PlannedBlockI
     onCreateTaskTypePath={props.onCreateTaskTypePath} />
   return <PlannedBlockInspector {...props} />
 }
+
+function LinkedActual({ id, start, zone, disabled, open }: {
+  id: number; start?: string; zone: string; disabled: boolean; open?: (id: number, date: string) => void
+}) {
+  // Older planners without a journal only load recordings on the displayed Day.
+  const [lookup, setLookup] = useState<string | null>()
+  useEffect(() => {
+    if (start) return
+    let active = true
+    void api.getActualBlock(id).then(record => {
+      if (active) setLookup(record.start_at)
+    }).catch(() => { if (active) setLookup(null) })
+    return () => { active = false }
+  }, [id, start])
+  const instant = start ?? lookup
+  if (!instant) return <span role="status">{lookup === null ? 'Recording unavailable. Refresh Day to check again.' : 'Finding recording…'}</span>
+  const date = calendarIsoDateInTimeZone(instant, zone)
+  return <button className="min-h-8 text-xs underline" type="button" disabled={disabled} onClick={() => open?.(id, date)}>
+    Open Actual · {date} · {formatMinuteLabel24(minuteInTimeZone(instant, zone))}
+  </button>
+}
+
 function PlannedBlockInspector({
   block,
   day,
@@ -39,6 +61,7 @@ function PlannedBlockInspector({
   onStartTracking,
   tracking = false,
   onOpenActual,
+  recordings,
   onCreateTaskTypePath,
   onDirtyChange,
   onBusyChange,
@@ -56,7 +79,8 @@ function PlannedBlockInspector({
   onRecordActualAsPlanned?: () => Promise<void>
   onStartTracking?: () => Promise<void>
   tracking?: boolean
-  onOpenActual?: (id: number) => void
+  onOpenActual?: (id: number, date: string) => void
+  recordings?: ActualBlock[]
   onCreateTaskTypePath: (path: string) => Promise<TaskType>
   onDirtyChange?: (dirty: boolean) => void
   onBusyChange?: (busy: boolean) => void
@@ -427,7 +451,10 @@ function PlannedBlockInspector({
         <p className="flex justify-between gap-2"><span className="text-xs text-on-surface-variant dark:text-dark-on-surface-variant">Recorded</span>
           <span className="font-medium text-actual">{formatBlockDuration(block.actual_duration_minutes ?? 0)}</span></p>
         <div className="flex flex-wrap gap-x-3">
-          {block.actual_block_ids.map((id, index) => <button key={id} className="min-h-8 text-xs underline" type="button" disabled={saving} onClick={() => onOpenActual?.(id)}>Open Actual{block.actual_block_ids!.length > 1 ? ` ${index + 1}` : ''}</button>)}
+          {block.actual_block_ids.map(id => <LinkedActual key={id} id={id} disabled={saving} open={onOpenActual}
+            start={day.actual_blocks.find(p => p.actual_block.id === id)?.actual_block.start_at
+              ?? recordings?.find(record => record.id === id)?.start_at}
+            zone={day.meta.timezone} />)}
         </div>
       </div>}
 

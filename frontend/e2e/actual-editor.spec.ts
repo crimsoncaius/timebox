@@ -270,3 +270,43 @@ test('canceling navigation keeps a failed plan save available for Retry', async 
     await request.delete(url + '/blocks/' + id, { headers })
   }
 })
+
+base('an overnight plan opens the selected recording from either date', async ({ page, request }) => {
+  const first = '2025-06-11', second = '2025-06-12'
+  const url = '/api/days/' + first + '/blocks'
+  const created = await request.post(url, { headers, data: {
+    name: 'Overnight reading', start_minute: 1320, end_minute: 1380,
+  } })
+  expect(created.ok(), await created.text()).toBeTruthy()
+  const plan = (await created.json()).planned_blocks[0]
+  const extended = await request.patch(url + '/' + plan.id, { headers, data: {
+    start_at: first + 'T22:00:00Z', end_at: second + 'T01:00:00Z',
+  } })
+  expect(extended.ok(), await extended.text()).toBeTruthy()
+  const recordings = []
+  try {
+    for (const [day, hour] of [[first, '22'], [second, '00']]) {
+      const result = await command(request, {
+        kind: 'add', name: 'Reading', note: day, planned_block_id: plan.id, task_type_id: plan.task_type_id,
+        effective: { mode: 'range', at: day + 'T' + hour + ':10:00Z', end: day + 'T' + hour + ':40:00Z' },
+      })
+      recordings.push(result.records.find(r => r.note === day)!)
+    }
+    for (const from of [first, second]) {
+      for (const target of [first, second]) {
+        await page.goto('/day/' + from)
+        await page.getByRole('button', { name: 'Edit planned block' }).click()
+        const link = page.getByRole('button', { name: new RegExp('Open Actual.*' + target) })
+        await link.click()
+        const form = page.getByRole('form', { name: 'Edit Actual Block' })
+        await expect(form.getByRole('textbox', { name: 'Note', exact: true })).toHaveValue(target)
+        expect(new URL(page.url()).pathname).toBe('/day/' + target)
+      }
+    }
+  } finally {
+    for (const row of recordings) await command(request, {
+      kind: 'delete', target_id: row.id, effective: { mode: 'range', at: row.start_at, end: row.end_at },
+    })
+    await request.delete(url + '/' + plan.id, { headers })
+  }
+})

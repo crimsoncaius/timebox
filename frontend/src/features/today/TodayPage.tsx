@@ -867,7 +867,17 @@ export function TodayPage() {
         throw new Error(activityRepository.getSnapshot().error || 'Could not start tracking. Check the current activity.')
       }
     } : undefined,
-    onOpenActual: (id: number) => { if (!tryDiscardIfNeeded()) return; setSelectedBlockRef({ id, lane: 'actual' }); setInspectorDirty(false) },
+    recordings: activityState.snapshot?.records,
+    onOpenActual: (id: number, startDate: string) => {
+      if (!day.actual_blocks.some(p => p.actual_block.id === id) && startDate !== day.date) {
+        if (!navigationGuard && !tryDiscardIfNeeded()) return
+        navigate(`/day/${startDate}?block=${id}`)
+        return
+      }
+      if (!tryDiscardIfNeeded()) return
+      setSelectedBlockRef({ id, lane: 'actual' })
+      setInspectorDirty(false)
+    },
     day,
     taskTypes,
     onClose: tryClosePanel,
