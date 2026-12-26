@@ -78,7 +78,11 @@ def matches(row, expected, fields):
     for field in fields:
         actual = getattr(row, field)
         value = expected[field]
-        if isinstance(actual, dt.datetime):
+        # An empty field on either side has no date to parse. Compare it as is, so
+        # a value another device added or removed is a conflict, not bad input.
+        if value is None or actual is None:
+            pass
+        elif isinstance(actual, dt.datetime):
             value = TypeAdapter(AwareDatetime).validate_python(value)
         elif isinstance(actual, dt.date):
             value = dt.date.fromisoformat(str(value))

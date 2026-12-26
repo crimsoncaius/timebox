@@ -1465,3 +1465,69 @@ def test_created_identities_report_the_values_a_queued_edit_must_match(api):
     plan = send("plan", values={"placements": [
         dict(task_id=typed["task_id"], date=date, start_minute=120, end_minute=150)]})
     assert plan["result"]["created"] == [{"task_type_id": typed_id}]
+
+
+def test_a_first_deadline_that_changed_elsewhere_is_a_reviewable_conflict(api):
+    headers, _ = account(api, "alice")
+
+    def send(kind, target=None, values=None, expected=None, code=200):
+        body = dict(operation_id=str(uuid4()), kind=kind, target=target, values=values or {}, expected=expected or {})
+        response = api.post("/sync/battle-plan/commands", headers=headers, json=body)
+        assert response.status_code == code, response.text
+        return response.json()
+
+    empty = {"deadline_at": None, "deadline_date": None}
+    for remote in [{"deadline_at": "2027-01-06T06:00:00Z"}, {"deadline_date": "2027-01-06"}]:
+        task = send("create", values={"title": "Book venue"})["task_id"]
+        send("edit", task, remote, empty)
+        saved = read_task(snapshot(api, headers).json(), task)
+        conflict = send("edit", task, {"deadline_date": "2027-01-08"}, empty, 409)
+        assert conflict["detail"] == "The planner changed. Review the saved change."
+        assert read_task(snapshot(api, headers).json(), task) == saved
+        # The same edit applies once it expects the saved deadline.
+        send("edit", task, {"deadline_at": None, "deadline_date": "2027-01-08"}, {key: saved[key] for key in empty})
+        # A deadline removed elsewhere conflicts too, instead of matching empty.
+        send("edit", task, {"deadline_date": None}, empty | {"deadline_date": "2027-01-08"})
+        send("edit", task, {"deadline_date": "2027-01-09"}, empty | {"deadline_date": "2027-01-08"}, 409)
+
+
+def test_two_devices_completing_one_task_is_a_reviewable_conflict(api):
+    headers, _ = account(api, "alice")
+
+    def send(kind, target=None, values=None, expected=None, code=200):
+        body = dict(operation_id=str(uuid4()), kind=kind, target=target, values=values or {}, expected=expected or {})
+        response = api.post("/sync/battle-plan/commands", headers=headers, json=body)
+        assert response.status_code == code, response.text
+        return response.json()
+
+    task = send("create", values={"title": "Write report"})["task_id"]
+    row = read_task(snapshot(api, headers).json(), task)
+    expected = {key: row[key] for key in ("status", "completed_at", "completion_generation")}
+    values = {"captured_at": dt.datetime.now(dt.UTC).isoformat(), "running_id": None, "keep_id": None}
+    send("complete", task, values, expected)
+    assert send("complete", task, values, expected, 409)["detail"] == "The planner changed. Review the saved change."
+
+
+def test_undo_accepts_the_state_a_client_shows_while_waiting(api):
+    headers, _ = account(api, "alice")
+
+    def send(kind, target=None, values=None, expected=None, code=200):
+        body = dict(operation_id=str(uuid4()), kind=kind, target=target, values=values or {}, expected=expected or {})
+        response = api.post("/sync/battle-plan/commands", headers=headers, json=body)
+        assert response.status_code == code, response.text
+        return response.json()
+
+    task = send("create", values={"title": "Review invoice"})["task_id"]
+    send("edit", task, {"is_blocked": True, "blocking_reason": "Need receipt"},
+         {"is_blocked": False, "blocking_reason": None})
+    row = read_task(snapshot(api, headers).json(), task)
+    done = send("complete", task, {"captured_at": dt.datetime.now(dt.UTC).isoformat(), "running_id": None},
+                {key: row[key] for key in ("status", "completed_at", "completion_generation")})
+    # The server restores its own record, never the client's copy of it.
+    send("undo", task, {"operation": done["operation_id"], "previous": "open",
+                        "restored": {"is_blocked": True, "blocking_reason": "Client copy"}})
+    restored = {"is_blocked": True, "blocking_reason": "Need receipt"}
+    assert read_task(snapshot(api, headers).json(), task).items() >= restored.items()
+    send("edit", task, {"title": "Review final invoice", "blocking_reason": "Receipt missing"},
+         {"title": "Review invoice"} | restored)
+    assert read_task(snapshot(api, headers).json(), task)["blocking_reason"] == "Receipt missing"
