@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from difflib import SequenceMatcher
+
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
@@ -25,41 +27,6 @@ def _load_template(db: Session, template_id: int) -> RecurringTemplate:
 def _validate_refs(db: Session, task_type_id: int | None) -> None:
     if task_type_id is not None and db.get(TaskType, task_type_id) is None:
         raise ValueError("Task type not found")
-
-
-def _aligned(old: list, new: list, same) -> list[tuple[int, int]]:
-    """Pair unchanged lines through the smallest line edit, keeping the most lines, then the earliest."""
-
-    # Each cell holds (edits, -unchanged lines) for turning old[i:] into new[j:].
-    rows, columns = len(old), len(new)
-    cost = [[(0, 0)] * (columns + 1) for _ in range(rows + 1)]
-
-    def step(i: int, j: int) -> tuple[int, int]:
-        edits, kept = cost[i + 1][j + 1]
-        return (edits, kept - 1) if same(i, j) else (edits + 1, kept)
-
-    for i in range(rows, -1, -1):
-        for j in range(columns, -1, -1):
-            options = []
-            if i < rows and j < columns:
-                options.append(step(i, j))
-            if i < rows:
-                options.append((cost[i + 1][j][0] + 1, cost[i + 1][j][1]))
-            if j < columns:
-                options.append((cost[i][j + 1][0] + 1, cost[i][j + 1][1]))
-            if options:
-                cost[i][j] = min(options)
-    pairs, i, j = [], 0, 0
-    while i < rows and j < columns:
-        if cost[i][j] == step(i, j):
-            if same(i, j):
-                pairs.append((i, j))
-            i, j = i + 1, j + 1
-        elif cost[i][j] == (cost[i + 1][j][0] + 1, cost[i + 1][j][1]):
-            i += 1
-        else:
-            j += 1
-    return pairs
 
 
 def _checklist_assignment(row: RecurringTemplate, titles: list[str]):
@@ -95,16 +62,19 @@ def _checklist_assignment(row: RecurringTemplate, titles: list[str]):
             if len(before) == len(after):
                 matched.update(zip(after, before))
     if groups(str.casefold):
+        # Reserve unchanged positions on a rename. For insertions and removals,
+        # use adjacent matching lines to distinguish duplicates without building
+        # a matrix proportional to the product of the two checklist lengths.
         taken = set(matched.values())
-
-        def same(i: int, j: int) -> bool:
-            if i in taken or j in matched:
-                return matched.get(j) == i
-            return old[i].casefold() == cleaned[j].casefold()
-
-        # Collect every pair before updating, because same() reads matched.
-        pairs = _aligned(old, cleaned, same)
-        matched.update((j, i) for i, j in pairs)
+        if len(old) == len(cleaned):
+            pairs = ((i, i) for i in range(len(old)) if old[i].casefold() == cleaned[i].casefold())
+        else:
+            blocks = SequenceMatcher(None, list(map(str.casefold, old)),
+                                     list(map(str.casefold, cleaned)), autojunk=False).get_matching_blocks()
+            pairs = ((a + k, b + k) for a, b, length in blocks for k in range(length))
+        for i, j in pairs:
+            if i not in taken and j not in matched:
+                matched[j] = i
         for before, after in groups(str.casefold):
             matched.update(zip(after, before))
     assigned: list[RecurringChecklistItem | None] = [
