@@ -254,9 +254,9 @@ internal fun AccountSettings(
                     }) { Text("Disconnect") }
                 }
                 if (expanded) connections.forEach { grant ->
-                    SettingRow(grant.access, "Connected ${grant.connected}") {
+                    SettingRow(grant.access, "Connected ${grant.connectionLabel(connections)}") {
                         TextButton(enabled = !busy, onClick = {
-                            confirmation = Confirmation("Revoke access?", revokeExplanation(grant), label = "Revoke access") {
+                            confirmation = Confirmation("Revoke access?", revokeExplanation(grant, connections), label = "Revoke access") {
                                 changeAccess { api.revokeGrant(grant.id) }
                             }
                         }) { Text("Revoke") }

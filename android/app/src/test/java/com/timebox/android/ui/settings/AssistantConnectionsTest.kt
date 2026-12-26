@@ -24,7 +24,10 @@ class AssistantConnectionsTest {
         assertEquals("2026-12-26 01:03:36 UTC", first.connected)
         assertEquals("2026-12-26 01:03:50 UTC", second.connected)
         assertEquals("Remove only this connection for Example. Read and write, connected 2026-12-26 01:03:50 UTC.",
-            revokeExplanation(second))
+            revokeExplanation(second, listOf(first, second)))
+        val sameSecond = listOf(first, grant("two", 36))
+        assertFalse(first.connectionLabel(sameSecond) == sameSecond[1].connectionLabel(sameSecond))
+        assertTrue(revokeExplanation(first, sameSecond).contains(first.connectionLabel(sameSecond)))
     }
 
     @Test fun disconnectReportsANewerConnectionOfTheSameAssistant() {

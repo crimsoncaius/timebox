@@ -15,7 +15,8 @@ private final class ExternalFixtureCredentials: AccountCredentialStore {
 @MainActor @Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["TIMEBOX_ASSISTANT_FIXTURE"] == "1"))
 struct ExternalAssistantFixtureTests {
     private func login() async throws -> AccountSession {
-        let deployment = AccountDeployment(port: 18376)
+        let port = ProcessInfo.processInfo.environment["TIMEBOX_ASSISTANT_PORT"].flatMap(UInt16.init) ?? 18376
+        let deployment = AccountDeployment(port: port)
         let api = try TimeboxAPI(baseURL: deployment.origin)
         let marker = try await api.send(.init(.get, "ios-assistant-fixture"), as: JSON.self)
         try #require(marker == ["script": "create-task-v1"])
@@ -77,10 +78,16 @@ struct ExternalAssistantFixtureTests {
         #expect(remaining.grants.map(\.id) == [reader.id])
         #expect(!remaining.canAdjust && !remaining.writes)
         #expect(try await probe(returning, "access") == ["reader": 200, "writer": 401])
+        // Another client connects while the phone is showing the Disconnect prompt.
+        try #require(try await probe(returning, "reconnect") == ["connected": true])
         try await reopened.apply(.disconnect(remaining), to: returning, hasPendingChanges: false)
+        let replacement = try await group(returning)
+        #expect(replacement.grants.count == 1 && replacement.grants.first?.id != reader.id)
+        #expect(try await probe(returning, "access") == ["reader": 401, "writer": 401, "new": 200])
+        try await reopened.apply(.disconnect(replacement), to: returning, hasPendingChanges: false)
         let final = try await returning.assistants()
         #expect(final.isEmpty)
-        #expect(try await probe(returning, "access") == ["reader": 401, "writer": 401])
+        #expect(try await probe(returning, "access") == ["reader": 401, "writer": 401, "new": 401])
     }
 
     private func checkTaskHistory(_ account: ActiveAccount, id: Int) async throws {

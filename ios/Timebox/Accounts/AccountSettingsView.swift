@@ -508,13 +508,13 @@ struct AccountSettingsView: View {
             HStack {
                 VStack(alignment: .leading) {
                     Text(grant.access)
-                    Text("Connected \(grant.connected)")
+                    Text("Connected \(grant.connectionLabel(in: group.grants))")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 Spacer()
                 Button("Revoke", role: .destructive) {
                     confirmation = Confirmation(title: "Revoke access?",
-                        detail: grant.revokeExplanation,
+                        detail: grant.revokeExplanation(in: group.grants),
                         action: "Revoke access", change: .revoke(grant))
                 }
             }

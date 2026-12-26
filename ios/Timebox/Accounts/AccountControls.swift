@@ -26,8 +26,13 @@ struct AssistantGrant: Decodable, Identifiable {
     var connected: String {
         "\(created_at.prefix(19).replacingOccurrences(of: "T", with: " ")) UTC"
     }
-    var revokeExplanation: String {
-        "Remove only this connection for \(client). \(access), connected \(connected)."
+    func connectionLabel(in grants: [AssistantGrant]) -> String {
+        guard grants.contains(where: { $0.id != id && $0.connected == connected }) else { return connected }
+        return "\(connected) · \(id.uuidString.prefix(8).lowercased())"
+    }
+
+    func revokeExplanation(in grants: [AssistantGrant]) -> String {
+        "Remove only this connection for \(client). \(access), connected \(connectionLabel(in: grants))."
     }
 }
 

@@ -569,8 +569,12 @@ struct AccountSessionTests {
         let first = grant(aliceID, 36), second = grant(bobID, 50)
         #expect(first.connected == "2026-12-26 01:03:36 UTC")
         #expect(second.connected == "2026-12-26 01:03:50 UTC")
-        #expect(second.revokeExplanation
+        #expect(second.revokeExplanation(in: [first, second])
             == "Remove only this connection for Example. Read and write, connected 2026-12-26 01:03:50 UTC.")
+
+        let sameSecond = [first, grant(bobID, 36)]
+        #expect(first.connectionLabel(in: sameSecond) != sameSecond[1].connectionLabel(in: sameSecond))
+        #expect(first.revokeExplanation(in: sameSecond).contains(first.connectionLabel(in: sameSecond)))
 
         let listed = try #require(AssistantGroup.grouped([first]).first)
         let change = AccountChange.disconnect(listed)

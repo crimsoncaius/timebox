@@ -116,6 +116,54 @@ final class AccountUITests: XCTestCase {
         XCTAssertEqual(draft.value as? String, "An unsent draft")
     }
 
+    /// Run with a fresh Assistant fixture, separate from the account and connector suites.
+    @MainActor func testReopeningConnectedAssistantsReloadsGrants() async throws {
+        guard let port = ProcessInfo.processInfo.environment["TIMEBOX_ASSISTANT_UI_PORT"].flatMap(UInt16.init) else {
+            throw XCTSkip("Needs a separate synthetic Assistant fixture")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["TIMEBOX_DEV_PORT"] = String(port)
+        app.launchEnvironment["TIMEBOX_TEST_RUN"] = UUID().uuidString
+        app.launchArguments = ["-account-ui-tests"]
+        app.launch()
+        func tap(_ id: String) {
+            let button = app.buttons[id].firstMatch
+            XCTAssertTrue(button.waitForExistence(timeout: 8), id)
+            for _ in 0..<3 where !button.isHittable { app.swipeUp() }
+            button.tap()
+        }
+        tap("signin.bob")
+        tap("shortcut.more")
+        tap("more.settings")
+        tap("Connected assistants")
+        let empty = app.staticTexts["No assistants have access."].firstMatch
+        XCTAssertTrue(empty.waitForExistence(timeout: 6))
+        app.navigationBars.buttons.firstMatch.tap()
+
+        // Connect from a second session while the phone stays in Settings.
+        let origin = "http://127.0.0.1:\(port)"
+        var login = URLRequest(url: try XCTUnwrap(URL(string: origin + "/auth/v1/token?grant_type=dev")))
+        login.httpMethod = "POST"
+        login.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        login.httpBody = Data(#"{"profile":"bob"}"#.utf8)
+        let (data, _) = try await URLSession.shared.data(for: login)
+        let session = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        let token = try XCTUnwrap(session?["access_token"] as? String)
+        var connect = URLRequest(url: try XCTUnwrap(URL(string: origin + "/ios-assistant-fixture/connector/connect")))
+        connect.httpMethod = "POST"
+        connect.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+        let (_, response) = try await URLSession.shared.data(for: connect)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+
+        tap("Connected assistants")
+        let group = app.buttons.containing(NSPredicate(format: "label CONTAINS %@", "Example")).firstMatch
+        XCTAssertTrue(group.waitForExistence(timeout: 8))
+        XCTAssertFalse(empty.exists)
+        group.tap()
+        XCTAssertTrue(app.buttons["Disconnect"].waitForExistence(timeout: 5))
+    }
+
     @MainActor func testSettingsConfirmationOverridePreservesChoices() throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["TIMEBOX_ACCOUNT_FIXTURE"] == "1")
         continueAfterFailure = false

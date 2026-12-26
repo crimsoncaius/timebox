@@ -17,8 +17,11 @@ internal val AssistantGrant.access get() = when {
 /** Seconds separate connections approved within the same minute. */
 internal val AssistantGrant.connected get() = "${createdAt.take(19).replace('T', ' ')} UTC"
 
-internal fun revokeExplanation(grant: AssistantGrant) =
-    "Remove only this connection for ${grant.client}. ${grant.access}, connected ${grant.connected}."
+internal fun AssistantGrant.connectionLabel(grants: List<AssistantGrant>) =
+    if (grants.any { it.id != id && it.connected == connected }) "$connected · ${id.take(8).lowercase()}" else connected
+
+internal fun revokeExplanation(grant: AssistantGrant, grants: List<AssistantGrant>) =
+    "Remove only this connection for ${grant.client}. ${grant.access}, connected ${grant.connectionLabel(grants)}."
 
 /** Removes only the connections the user saw. One added since then keeps its access. */
 internal suspend fun TimeboxApi.disconnect(listed: List<AssistantGrant>) {
