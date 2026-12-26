@@ -1,5 +1,5 @@
 import { DragDropProvider } from '@dnd-kit/react'
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DayRead } from '../lib/api'
 import { DayTimeline } from './DayTimeline'
@@ -214,7 +214,7 @@ describe('DayTimeline draft resize', () => {
   })
 })
 
-describe('DayTimeline Actual Block movement', () => {
+describe('DayTimeline saved block gestures', () => {
   beforeEach(() => {
     HTMLElement.prototype.setPointerCapture = vi.fn()
     HTMLElement.prototype.releasePointerCapture = vi.fn()
@@ -223,6 +223,83 @@ describe('DayTimeline Actual Block movement', () => {
   afterEach(() => {
     HTMLElement.prototype.setPointerCapture = originalSetPointerCapture
     HTMLElement.prototype.releasePointerCapture = originalReleasePointerCapture
+  })
+
+  it.each([
+    { date: '2026-05-31', start_minute: 1320, end_minute: 1440, edge: 'end' },
+    { date: '2026-06-01', start_minute: 0, end_minute: 60, edge: 'start' },
+  ])('applies only vertical travel to the real overnight $edge in both lanes', ({
+    date, start_minute, end_minute, edge,
+  }) => {
+    const record = {
+      task_type_id: 1, task_type: { id: 1, name: 'focus', created_at: '', updated_at: '' },
+      task_id: null, task: null, note: null, planned_block_id: null, created_at: '', updated_at: '',
+      // 22:00–01:00 in the Reporting Time Zone, on a single UTC date.
+      start_at: '2026-05-31T14:00:12.125456Z', end_at: '2026-05-31T17:00:12.125456Z',
+    }
+    const onPatchBlock = vi.fn(async () => {})
+    const view = render(<DragDropProvider>
+      <DayTimeline now={() => Date.parse(day.meta.server_now_iso)} day={{
+        ...day, date, meta: { ...day.meta, timezone: 'Asia/Singapore' },
+        time_blocks: [{ ...record, id: 1, lane: 'planned', start_minute, end_minute, duration_minutes: 180 }],
+        actual_blocks: [{ actual_block: { ...record, id: 2 }, date, start_minute, end_minute,
+          duration_minutes: end_minute - start_minute }],
+      }} readOnly={false} draft={null} selectedBlockId={null}
+        onLaneSlotClick={vi.fn()} onPatchBlock={onPatchBlock} />
+    </DragDropProvider>)
+
+    for (const [lane, id] of [['planned', 1], ['actual', 2]] as const) {
+      const card = view.container.querySelector<HTMLElement>(`[data-block-lane="${lane}"]`)!
+      const handle = within(card).getByRole('button', { name: `Resize block ${edge}` })
+      // The grip is 12px tall, inset into the visible part of the block.
+      const clientY = edge === 'start' ? 6 : 48 * 46 - 6
+      fireEvent.pointerDown(handle, { button: 0, pointerId: 1, clientX: 100, clientY })
+      fireEvent.pointerMove(window, { pointerId: 1, clientX: 101, clientY })
+      expect(card).toHaveTextContent('3h')
+      fireEvent.pointerUp(window, { pointerId: 1, clientX: 101, clientY })
+      expect(onPatchBlock).not.toHaveBeenCalled()
+
+      const movedY = clientY + (edge === 'start' ? 23 : -23) // 15 minutes at default zoom
+      fireEvent.pointerDown(handle, { button: 0, pointerId: 2, clientY })
+      fireEvent.pointerMove(window, { pointerId: 2, clientY: movedY })
+      expect(card).toHaveTextContent('2h 45m')
+      fireEvent.pointerUp(window, { pointerId: 2, clientY: movedY })
+      expect(onPatchBlock).toHaveBeenCalledExactlyOnceWith(id, edge === 'start'
+        ? { start_at: '2026-05-31T14:15:12.125456Z', end_at: record.end_at }
+        : { start_at: record.start_at, end_at: '2026-05-31T16:45:12.125456Z' }, lane)
+      onPatchBlock.mockClear()
+
+      // Once the actual endpoint enters this Day, the visible range follows it.
+      fireEvent.pointerDown(handle, { button: 0, pointerId: 3, clientY })
+      fireEvent.pointerMove(window, { pointerId: 3, clientY: clientY + (edge === 'start' ? 230 : -230) })
+      expect(within(card).getByRole('button', { name: `Edit ${lane} block` }))
+        .toHaveAccessibleDescription(edge === 'start' ? /12:30 – 1am, 30m/ : /10 – 10:30pm, 30m/)
+      fireEvent.pointerCancel(window, { pointerId: 3 })
+      expect(onPatchBlock).not.toHaveBeenCalled()
+    }
+  })
+
+  it('rounds the vertical travel once, even when a zoomed grip straddles a minute boundary', () => {
+    const onPatchBlock = vi.fn(async () => {})
+    const plan = {
+      id: 1, lane: 'planned' as const, start_minute: 540, end_minute: 600,
+      task_type_id: 1, task_type: { id: 1, name: 'focus', created_at: '', updated_at: '' },
+      note: null, created_at: '', updated_at: '',
+    }
+    render(<DragDropProvider>
+      <DayTimeline now={Date.now} day={{ ...day, time_blocks: [plan] }} zoom={2}
+        readOnly={false} draft={null} selectedBlockId={null}
+        onLaneSlotClick={vi.fn()} onPatchBlock={onPatchBlock} />
+    </DragDropProvider>)
+    const handle = screen.getByRole('button', { name: 'Resize block start' })
+    const grab = 540 / 30 * 92 + 1
+    for (const travel of [1, 3]) {
+      fireEvent.pointerDown(handle, { button: 0, pointerId: 1, clientY: grab })
+      fireEvent.pointerMove(window, { pointerId: 1, clientY: grab + travel })
+      fireEvent.pointerUp(window, { pointerId: 1, clientY: grab + travel })
+      if (travel === 1) expect(onPatchBlock).not.toHaveBeenCalled()
+    }
+    expect(onPatchBlock).toHaveBeenCalledExactlyOnceWith(1, { start_minute: 541, end_minute: 600 }, 'planned')
   })
 
   it('moves an Actual Block preserving its off-grid start and duration through the lane-aware patch callback', () => {

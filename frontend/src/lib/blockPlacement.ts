@@ -1,5 +1,8 @@
-import type { DayRead } from './api'
-import { minuteOfDayWithSecondsInTimeZone, SLOT_MINUTES, DAY_MINUTE_RANGE } from './time'
+import type { DayRead, TimeBlock } from './api'
+import {
+  addDaysIso, DAY_MINUTE_RANGE, minuteInTimeZone, minuteOfDayWithSecondsInTimeZone,
+  SLOT_MINUTES, zonedLocalToIso,
+} from './time'
 
 /** Historical corrections cannot include time that has not occurred. */
 export function actualPlacementEnd(day: DayRead): number {
@@ -10,6 +13,35 @@ export function actualPlacementEnd(day: DayRead): number {
 }
 
 export const NO_NEARBY_BLOCK_SPACE = 'No available space in this day'
+
+/** A midnight projection can hide hours between the grip and the saved endpoint.
+ * Trim those first, keeping the card against midnight until the endpoint enters this Day. */
+export function clippedEdgeResize(day: Pick<DayRead, 'date' | 'meta'>, block: TimeBlock, edge: 'start' | 'end') {
+  const { start_at, end_at, start_minute, end_minute } = block
+  const fromStart = edge === 'start'
+  if (!start_at || !end_at || (fromStart ? start_minute !== 0 : end_minute !== DAY_MINUTE_RANGE.end)) return
+
+  const zone = day.meta.timezone
+  const midnight = Date.parse(zonedLocalToIso(fromStart ? day.date : addDaysIso(day.date, 1), zone))
+  const start = Date.parse(start_at)
+  const end = Date.parse(end_at)
+  if (!(fromStart ? start < midnight : end > midnight)) return
+  // A whole-minute shift leaves the API's fractional seconds intact, including sub-millisecond digits.
+  const fraction = (fromStart ? start_at : end_at).match(/\.\d+/)?.[0] ?? ''
+
+  // The other side of midnight is outside this lane: allow trimming, never extending into it.
+  return (delta: number) => {
+    const trim = Math.min(fromStart ? delta : -delta, Math.floor((end - start) / 60_000) - 1)
+    if (trim <= 0) return
+    const at = fromStart ? start + trim * 60_000 : end - trim * 60_000
+    const instant = new Date(at).toISOString().slice(0, 19) + fraction + 'Z'
+    return {
+      start: fromStart && at > midnight ? minuteInTimeZone(instant, zone) : start_minute,
+      end: !fromStart && at < midnight ? minuteInTimeZone(instant, zone) : end_minute,
+      interval: fromStart ? { start_at: instant, end_at } : { start_at, end_at: instant },
+    }
+  }
+}
 
 type OccupiedRange = { start_minute: number; end_minute: number }
 

@@ -2,7 +2,7 @@ import { DayViewOptions } from './DayViewOptions'
 import { useDayViewPreferences } from './dayViewPreferences'
 import { getFocusController } from '../activity/focusController'
 import { RecordingPreview } from './RecordingPreview'
-import type { PlannedRecordingResult } from '../../lib/api'
+import type { PlannedRecordingResult, TimeBlockPatch } from '../../lib/api'
 import { activityDay } from '../activity/activityDay'
 import { ReportingDayActuals } from '../activity/ReportingDayActuals'
 import { DragDropProvider, type DragMoveEvent, type DragOverEvent, type DragEndEvent } from '@dnd-kit/react'
@@ -535,14 +535,7 @@ export function TodayPage() {
   const patchBlock = useCallback(
     async (
       blockId: number,
-      patch: {
-        task_type_id?: number
-        task_id?: number | null
-        name?: string | null
-        note?: string | null
-        start_minute?: number
-        end_minute?: number
-      },
+      patch: TimeBlockPatch,
       lane: BlockLane = 'planned',
     ) => {
       if (!date) return
@@ -561,6 +554,8 @@ export function TodayPage() {
           if (patch.task_type_id !== undefined) actualPatch.task_type_id = patch.task_type_id
           if (patch.name !== undefined) actualPatch.name = patch.name
           if (patch.note !== undefined) actualPatch.note = patch.note
+          if (patch.start_at != null) actualPatch.start_at = patch.start_at
+          if (patch.end_at != null) actualPatch.end_at = patch.end_at
           const projection = day.actual_blocks.find(p => p.actual_block.id === blockId)
           if (!projection) throw new Error('That activity is no longer available')
           const neighbors = day.actual_blocks.filter(p => p.actual_block.id !== blockId)
