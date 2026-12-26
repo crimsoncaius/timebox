@@ -221,3 +221,14 @@ class TimeBlockPatch(BaseModel):
         if self.end_at - self.start_at > dt.timedelta(hours=24):
             raise ValueError("A Planned Block can last at most 24 hours")
         return self
+
+
+class ExpectedBlockTimes(BaseModel):
+    timezone: str
+    start_at: AwareDatetime
+    end_at: AwareDatetime
+
+
+class DayBlockPatch(TimeBlockPatch):
+    # Direct Day writes can guard the interval. This is not a field to persist.
+    expected_times: ExpectedBlockTimes | None = Field(default=None, exclude=True)

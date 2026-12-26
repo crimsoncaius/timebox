@@ -384,13 +384,22 @@ class PlannerSync {
     return operation_id
   }
   day(date: string) { return this.view.data?.days?.find(d => d.date === date) }
-  async block(date: string, target: number | undefined, values: Fields | null, fallback: () => Promise<DayRead>) {
+  async block(date: string, target: number | undefined, values: Fields | null,
+    fallback: () => Promise<DayRead>, observed?: DayRead) {
     const data = this.view.data
     const day = this.day(date)
     if (!data || !day || (target && data.online_blocks?.includes(target)) ||
         (values?.date && !this.day(String(values.date))) || values?.start_at || values?.end_at) return fallback()
     const old = day.time_blocks.find(b => b.id === target)
     if (target && !old) throw Error('This Planned Block changed. Reopen the Day to review it.')
+    // The shared snapshot can advance before React renders it. Keep the
+    // editor's time guard while allowing a preceding Note save to finish.
+    if (observed) {
+      const before = observed.time_blocks.find(b => b.id === target)
+      if (!before || !old || observed.meta.timezone !== day.meta.timezone ||
+          before.start_minute !== old.start_minute || before.end_minute !== old.end_minute)
+        throw Error('The saved times changed. Review the latest times before editing.')
+    }
     const linked = planningTasks(data,date).flatMap(t=>[t,...(t.session_tasks ?? [])]).find(t => t.id === values?.task_id)
     if (values?.task_id && !linked && !target) return fallback()
     const expected = old ? expectedFields(old,['start_minute','end_minute','name','note','task_id','task_type_id']) :

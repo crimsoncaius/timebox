@@ -285,7 +285,11 @@ function PlannedBlockInspector({
     if (!current || current.google_calendar || !sameBlockTime(expected, current)) {
       throw new Error('The saved times changed. Review the latest times before editing.')
     }
-    await onSave(patch)
+    // Exact intervals travel as a pair. A minute edit only owns the edges that changed.
+    await onSave('start_at' in patch ? patch : {
+      ...(patch.start_minute !== expected.start_minute && { start_minute: patch.start_minute }),
+      ...(patch.end_minute !== expected.end_minute && { end_minute: patch.end_minute }),
+    })
   })
 
   if (!block && !draft) return null

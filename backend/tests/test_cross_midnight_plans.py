@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from app.db.session import get_engine
 from app.models.activity import ActivityState
 from app.models.time_block import BlockLane, TimeBlock
+from app.services import day_service
 
 FRI, SAT = dt.date(2026, 11, 13), dt.date(2026, 11, 14)
 
@@ -91,6 +92,39 @@ def test_second_day_move_keeps_both_exact_endpoints_on_one_record(client):
         _, view = shown(client, date, block)
         assert view["duration_minutes"] == 135
         assert all(at(view[key]) == at(value) for key, value in moved.items())
+
+
+def test_second_day_time_guard_compares_whole_instants_including_microseconds(client):
+    block = plan(client, FRI, 1350, 1410)
+    original = {"start_at": "2026-11-13T22:30:12.123456Z", "end_at": "2026-11-14T00:45:12.123456Z"}
+    assert client.patch(f"/days/{FRI}/blocks/{block}", json=original).status_code == 200
+    latest = {**original, "start_at": "2026-11-13T22:30:12.123457Z"}
+    assert client.patch(f"/days/{FRI}/blocks/{block}", json=latest).status_code == 200
+
+    path = f"/days/{SAT}/blocks/{block}"
+    edit = {**original, "end_at": "2026-11-14T01:00:00Z", "expected_times": {**original, "timezone": "UTC"}}
+    assert client.patch(path, json=edit).status_code == 409
+    assert planned_rows() == [(block, at(latest["start_at"]), at(latest["end_at"]))]
+    reviewed = {**latest, "end_at": edit["end_at"], "expected_times": {**latest, "timezone": "UTC"}}
+    assert client.patch(path, json=reviewed).status_code == 200
+    assert planned_rows() == [(block, at(latest["start_at"]), at(edit["end_at"]))]
+
+
+def test_locked_overnight_lookup_rechecks_which_date_the_plan_covers(client):
+    block = plan(client, FRI, 1350, 1410)
+    original = {"start_at": "2026-11-13T22:30:00Z", "end_at": "2026-11-14T00:45:00Z"}
+    assert client.patch(f"/days/{FRI}/blocks/{block}", json=original).status_code == 200
+    with Session(get_engine()) as db:
+        friday = day_service.get_day_by_date(db, FRI)
+        saturday = day_service.get_day_by_date(db, SAT)
+        assert friday.time_blocks[0].id == block
+        # Simulate a Saturday writer moving the plan off Friday after Friday
+        # loaded its blocks but before it acquired the lock on this row.
+        db.execute(TimeBlock.__table__.update().where(TimeBlock.id == block).values(
+            day_id=saturday.id, start_minute=60, end_minute=120,
+            start_at=at("2026-11-14T01:00:00Z"), end_at=at("2026-11-14T02:00:00Z"),
+        ))
+        assert day_service.get_block(db, friday, block, for_update=True) is None
 
 
 def test_overlap_with_a_plan_on_the_next_date_changes_nothing(client):

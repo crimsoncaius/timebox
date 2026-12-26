@@ -1,6 +1,90 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type APIRequestContext } from '@playwright/test'
 
 const apiBase = 'http://127.0.0.1:18001'
+
+async function morningPlan(request: APIRequestContext, date: string) {
+  const day = `${apiBase}/days/${date}`
+  const headers = { 'X-Timebox-Protocol': 'activity-online-v1' }
+  const created = await request.post(`${day}/blocks`, {
+    headers, data: { name: 'Morning plan', start_minute: 540, end_minute: 600 },
+  })
+  expect(created.ok(), await created.text()).toBeTruthy()
+  const { id } = (await created.json()).time_blocks[0]
+  const url = `${day}/blocks/${id}`
+  return {
+    id, path: `/day/${date}?block=${id}`,
+    read: async () => (await (await request.get(day, { headers })).json()).time_blocks[0],
+    edit: async (data: Record<string, string>) => {
+      const result = await request.patch(url, { headers, data })
+      expect(result.ok(), await result.text()).toBeTruthy()
+    },
+    remove: () => request.delete(url, { headers }),
+  }
+}
+
+test('an older Planned Block draft requires review before saving over another tab’s times', async ({ page, context, request }) => {
+  const { id, path, read, remove } = await morningPlan(request, '2031-06-18')
+  try {
+    const other = await context.newPage()
+    await Promise.all([page.goto(path), other.goto(path)])
+    const times = page.getByRole('region', { name: 'Block times' })
+    const start = times.getByLabel('Start')
+    const end = times.getByLabel('End')
+    await start.fill('08:45')
+    const otherEnd = other.getByRole('region', { name: 'Block times' }).getByLabel('End')
+    await otherEnd.fill('10:30')
+    await otherEnd.press('Enter')
+    await expect.poll(read).toMatchObject({ id, start_minute: 540, end_minute: 630 })
+
+    await expect(end).toHaveValue('10:00')
+    await start.press('Enter')
+    await expect(times.getByRole('alert')).toContainText('The saved times changed')
+    await expect(start).toHaveValue('08:45')
+    expect(await read()).toMatchObject({ id, start_minute: 540, end_minute: 630 })
+    await times.getByRole('button', { name: 'Use saved times' }).click()
+    await expect(end).toHaveValue('10:30')
+    await expect(page.getByRole('alert')).toHaveCount(0)
+    await start.fill('08:45')
+    await start.press('Enter')
+    await expect.poll(read).toMatchObject({ id, start_minute: 525, end_minute: 630 })
+    await times.getByRole('button', { name: 'Undo' }).click()
+    await expect.poll(read).toMatchObject({ id, start_minute: 540, end_minute: 630 })
+    await page.reload()
+    await expect(start).toHaveValue('09:00')
+    await expect(end).toHaveValue('10:30')
+  } finally {
+    await remove()
+  }
+})
+
+test('a competing exact Start saved during submission survives even within the same minute', async ({ page, request }) => {
+  const date = '2031-06-19'
+  const { id, path, read, edit, remove } = await morningPlan(request, date)
+  const end_at = `${date}T10:00:27.123456Z`
+  const latest = { start_at: `${date}T09:00:11.123457Z`, end_at, note: 'Newer Note' }
+  try {
+    await edit({ start_at: `${date}T09:00:11.123456Z`, end_at })
+    await page.goto(path)
+    const times = page.getByRole('region', { name: 'Block times' })
+    const start = times.getByLabel('Start')
+    await start.fill('08:45')
+    // Let another client save after any preflight read and before the PATCH lands.
+    await page.route(`**/api/days/${date}/blocks/${id}`, async route => {
+      await edit(latest)
+      await route.continue()
+    }, { times: 1 })
+    await start.press('Enter')
+    await expect(times.getByRole('alert')).toContainText('The saved times changed')
+    await expect(start).toHaveValue('08:45')
+    expect(await read()).toMatchObject(latest)
+    await times.getByRole('button', { name: 'Use saved times' }).click()
+    await start.fill('08:45')
+    await start.press('Enter')
+    await expect.poll(read).toMatchObject({ ...latest, start_at: `${date}T08:45:00Z` })
+  } finally {
+    await remove()
+  }
+})
 
 test('saving Done in an older Task dialog preserves another tab’s edits through Undo', async ({ page, context, request }) => {
   const created = await request.post(`${apiBase}/tasks`, {

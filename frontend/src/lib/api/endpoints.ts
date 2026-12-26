@@ -119,7 +119,7 @@ export const api = {
   patchBlock: (
     date: string,
     blockId: number,
-    body: TimeBlockPatch,
+    body: TimeBlockPatch & { expected_times?: { timezone: string; start_at: string; end_at: string } },
   ) =>
     fetchJson<DayRead>(`/days/${date}/blocks/${blockId}`, {
       method: 'PATCH',
