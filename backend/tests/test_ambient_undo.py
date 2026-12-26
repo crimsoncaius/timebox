@@ -164,8 +164,8 @@ def test_missing_inverse_rolls_back_command_and_receipt(task_type_id, monkeypatc
     run_id = run_for(task_type_id)
     prepare = activity_reconciliation.prepare
 
-    def without_inverse(*args):
-        intent, at = prepare(*args)
+    def without_inverse(*args, **kwargs):
+        intent, at = prepare(*args, **kwargs)
         intent.pop("switch_undo", None)
         return intent, at
 

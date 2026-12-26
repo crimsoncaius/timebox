@@ -54,6 +54,7 @@ interface Command {
   stop_if_unchanged?: boolean
   undo_operation_id?: string
   quick_tracking_id?: string
+  quick_journaled_at?: string
   assistant_proposal_id?: string
   predecessor_id?: string; kind: 'start' | 'switch' | 'stop' | 'add' | 'edit' | 'delete' | 'check_in' | 'undo_switch'; check_in?: CheckInEvent; target_source?: string; target_start_at?: string; task_type_path?: string; task_type_id?: number; name?: string | null
 }
@@ -61,6 +62,16 @@ interface SwitchRestore { start: string; end?: string; records: ActualBlock[]; p
 export interface ActivitySwitchUndo { operationId: string; name: string; at: string; planChange?: boolean; quickLabel?: string; quickType?: TaskType }
 function affectedRecords(snapshot: ActivitySnapshot, start: string, end?: string) {
   return snapshot.records.filter(row => (!end || Date.parse(row.start_at) < Date.parse(end)) && (!row.end_at || Date.parse(row.end_at) > Date.parse(start)))
+}
+function quickScope(snapshot: ActivitySnapshot, result: QuickInterpretation) {
+  // An unrelated earlier edit is harmless. Include the owners of empty
+  // time as a Stop or Undo may leave the same visible records.
+  if (!result.effective_at || result.effective_end != null) return JSON.stringify(snapshot.records)
+  const start = instant(result.effective_at)
+  return JSON.stringify([
+    snapshot.records.filter(row => !row.end_at || instant(row.end_at) > start),
+    snapshot.coverage?.filter(piece => !piece.end || instant(piece.end) > start),
+  ])
 }
 function switchScope(snapshot: ActivitySnapshot, { start, end }: SwitchRestore) {
   return JSON.stringify(affectedRecords(snapshot, start, end).map(r => [
@@ -519,38 +530,57 @@ export class ActivityRepository {
   async quickTrack(message: string) {
     if (!this.state.snapshot) await this.refresh()
     const observed = this.state.snapshot
-    if (!observed?.offline_ready) throw new Error('Connect to initialize Activity Tracking.')
+    const calibration = this.journal.calibration
+    if (!observed?.offline_ready || !calibration) throw new Error('Connect to initialize Activity Tracking.')
     const current = observed.current
     const requestId = crypto.randomUUID()
+    const submitted = Math.max(Math.floor(this.now()), Math.floor(this.journal.lastAction) + 1)
+    const reference = new Date(submitted).toISOString()
     const result = await fetchJson<QuickInterpretation>('/assistant/quick-tracking', { method: 'POST', body: JSON.stringify({
-      request_id: requestId, source: 'app', ambient_v1: true, message, reference_at: new Date(this.now()).toISOString(),
+      request_id: requestId, source: 'app', ambient_v1: true, message, reference_at: reference,
       current: current && { task_type_id: current.task_type_id, name: current.name },
     }) })
     if (result.request_id !== requestId) throw new Error('Unexpected tracking response. Try again.')
     if (result.assistant) return 'Use Assistant for this request. No activity was recorded.'
     if (result.action === null) return result.message || 'Describe one activity to track.'
+    // A separate browser profile doesn't share this journal. Check for a
+    // changed timeline before projecting a live result, even for a no-op.
+    // A failed read still permits a durable offline save against the original base.
+    if (result.effective_end == null && !this.state.pending) await this.refresh()
     const change = await this.exclusive(async () => {
       if (this.storageError) throw new Error(this.storageError)
       this.journal = this.readJournal()
       const snapshot = this.project()
       if (this.journal.planNow || this.journal.planUndoPending || this.journal.outbox.some(item => item.effective.mode === 'server_now')) throw new Error('Sync pending changes before Quick Tracking.')
       if (!snapshot?.offline_ready || !this.journal.calibration) throw new Error('Connect to initialize Activity Tracking.')
-      if (observed.reporting_timezone !== snapshot.reporting_timezone || JSON.stringify(observed.records) !== JSON.stringify(snapshot.records)) throw new Error('Activity changed. Check Day and try again.')
-      const action = Math.max(Math.floor(this.now()), this.journal.lastAction + 1)
-      const kind = quickTrackingKind(result, snapshot, action)
+      if (observed.reporting_timezone !== snapshot.reporting_timezone || quickScope(observed, result) !== quickScope(snapshot, result)) {
+        this.publish(this.state.error)
+        throw new Error('Activity changed. Check Day and try again.')
+      }
+      // Expiry is checked at delivery. The action and its observed revision
+      // belong to submission, even if a refresh recalibrated the clock.
+      const now = Math.floor(this.now())
+      const kind = quickTrackingKind(result, snapshot, now)
       if (!kind) return null
       const edit = kind === 'edit' ? snapshot.current : null
-      const predecessor = kind === 'add' || edit ? undefined : this.journal.outbox.findLast(item => ['start', 'switch', 'stop', 'undo_switch'].includes(item.kind))
+      // A check-in can advance this installation's sequence while we wait.
+      const action = Math.max(submitted, Math.floor(this.journal.lastAction) + 1)
+      const saved = Math.max(action, now)
+      const live = kind !== 'add' && kind !== 'edit'
+      const predecessor = live ? this.journal.outbox.findLast(item => ['start', 'switch', 'stop', 'undo_switch'].includes(item.kind)) : undefined
       const command: Command = {
         operation_id: requestId, quick_tracking_id: requestId, device_id: this.journal.device, sequence: this.journal.sequence + 1,
-        calibration: this.journal.calibration, base_cursor: snapshot.cursor, kind, selection_snapshot: true,
-        action_at: new Date(Math.max(action, Date.parse(result.received_at))).toISOString(),
-        effective: { mode: edit || kind === 'add' ? 'range' : 'instant', at: result.effective_at!, end: result.effective_end ?? undefined },
+        calibration, base_cursor: observed.cursor, kind, selection_snapshot: true,
+        // Range corrections keep their existing save-time guards. For live
+        // actions, distinguish a delayed reply from an earlier offline save.
+        action_at: new Date(live ? action : saved).toISOString(),
+        quick_journaled_at: live ? new Date(saved).toISOString() : undefined,
+        effective: { mode: live ? 'instant' : 'range', at: result.effective_at!, end: result.effective_end ?? undefined },
         task_type_id: result.task_type_id ?? undefined, task_id: result.task_id, name: result.block_name,
         predecessor_id: predecessor?.operation_id, target_id: predecessor || kind === 'add' ? null : snapshot.current?.id ?? null,
         ...(edit && { target_source: snapshot.provenance?.[edit.id] ?? `baseline:${edit.id}`, target_start_at: edit.start_at, note: edit.note, planned_block_id: edit.planned_block_id }),
       }
-      this.save({ ...this.journal, sequence: command.sequence, lastAction: Date.parse(command.action_at), outbox: [...this.journal.outbox, command] })
+      this.save({ ...this.journal, sequence: command.sequence, lastAction: saved, outbox: [...this.journal.outbox, command] })
       this.switchUndo = null
       this.publish()
       const selected = snapshot.task_types?.find(type => type.id === result.task_type_id)

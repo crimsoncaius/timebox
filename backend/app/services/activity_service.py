@@ -87,6 +87,8 @@ def read(db: Session, timezone: str) -> ActivitySnapshot:
 
 
 def execute(db: Session, body: ActivityCommand, timezone: str, *, commit: bool = True, credit_workout: bool = True) -> ActivitySnapshot:
+    if body.quick_journaled_at is not None and (not body.quick_tracking_id or body.kind not in {"start", "switch", "stop"}):
+        raise ValueError("Only live Quick tracking commands have a separate journal time.")
     if body.stop_if_unchanged and (body.kind != "stop" or body.effective.mode != "instant" or
                                    not body.target_id or body.predecessor_id):
         raise ValueError("A recovered Stop must identify the observed Current Activity and its end time.")
@@ -133,6 +135,7 @@ def execute(db: Session, body: ActivityCommand, timezone: str, *, commit: bool =
             stopped_source = source(db.get(TimeBlock, current.id))
 
     quick_attempt = None
+    quick_guard = None
     if body.kind == "move_boundary" and (
         body.effective.mode != "instant" or body.clear_fields or body.selection_snapshot or
         any(value is not None for value in (body.quick_tracking_id, body.predecessor_id, body.target_source,
@@ -142,7 +145,7 @@ def execute(db: Session, body: ActivityCommand, timezone: str, *, commit: bool =
         raise ValueError("A boundary correction requires only a confirmed Assistant instant and target")
     if body.quick_tracking_id:
         from app.services import quick_tracking
-        quick_attempt = quick_tracking.validate(db, body, timezone)
+        quick_attempt, quick_guard = quick_tracking.validate(db, body, timezone)
         capture(db, "quick_tracking")
         before = _snapshot(db, state, timezone)
     elif history_tracking.is_assistant(db, body):
@@ -172,15 +175,18 @@ def execute(db: Session, body: ActivityCommand, timezone: str, *, commit: bool =
     if (body.kind in {"start", "switch"} and (body.name or body.task_type_path)) or mcp or body.assistant_proposal_id or body.kind == "undo_switch" or body.effective.mode != "server_now" or state.reconciliation is not None or body.selection_snapshot or body.task_id is not None or body.planned_block_id is not None:
         reconciliation.initialize(db, state)
         operations = list(db.scalars(select(ActivityOperation)))
-        intent, effective_at = reconciliation.prepare(db, state, body, operations, timezone)
+        intent, effective_at = reconciliation.prepare(
+            db, state, body, operations, timezone, quick_guard=quick_guard,
+        )
         state.cursor += 1
         operation = ActivityOperation(operation_id=str(body.operation_id), device_id=body.device_id,
                                       sequence=body.sequence, envelope=envelope, cursor=state.cursor,
-                                      outcome="applied", effective_at=effective_at, intent=intent)
+                                      outcome="applied" if intent else "conflict", effective_at=effective_at, intent=intent)
         db.add(operation)
         operations.append(operation)
-        reconciliation.materialize(db, state, operations)
-        if mcp or body.assistant_proposal_id or db.info.get("tracking_capture"):
+        if intent:
+            reconciliation.materialize(db, state, operations)
+        if intent and (mcp or body.assistant_proposal_id or db.info.get("tracking_capture")):
             from app.services.task_type_inference import enqueue_activity
             enqueue_activity(db, body, operation)
         elif body.kind in {"start", "switch", "add"} and body.name and operation.outcome == "applied":
@@ -198,7 +204,7 @@ def execute(db: Session, body: ActivityCommand, timezone: str, *, commit: bool =
         db.flush()
         result = _snapshot(db, state, timezone, ActivityAcknowledgement(
             operation_id=operation.operation_id, outcome=operation.outcome, effective_at=effective_at))
-        if quick_attempt:
+        if quick_attempt and intent:
             quick_tracking.receipt(db, body, before, result, quick_attempt)
         if commit:
             db.commit()

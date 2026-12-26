@@ -55,6 +55,8 @@ class ActivityCommand(BaseModel):
     kind: Literal["start", "switch", "stop", "add", "edit", "delete", "check_in", "undo_switch", "move_boundary"]
     undo_operation_id: UUID | None = None
     quick_tracking_id: UUID | None = None
+    # Live Quick clients can distinguish submission from the durable local save.
+    quick_journaled_at: AwareDatetime | None = Field(default=None, exclude_if=lambda v: v is None)
     assistant_proposal_id: str | None = Field(default=None, min_length=1, max_length=100)
     check_in: CheckInEvent | None = None
     selection_snapshot: bool = False
