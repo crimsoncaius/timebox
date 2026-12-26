@@ -1,6 +1,7 @@
 package com.timebox.android.data.workouts
 
 import com.timebox.android.data.parseActivityInstant
+import java.time.temporal.ChronoUnit
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -140,7 +141,9 @@ internal fun WorkoutSnapshot.conflictScope(command: JsonObject, canonicalComplet
         }
         "start" -> listOf(current, active?.id, workouts[command.text("resume")]?.status)
         "finish" -> listOf(workout?.status, active?.id)
-        "discard", "merge", "relink" -> listOf(workout?.status, workout?.name, workout?.notes, workout?.partial,
+        "discard" -> listOf(workout?.status, workout?.name, workout?.notes?.trim(), workout?.partial, workout?.timeScope(),
+            workout?.exercises?.map { listOf(it.id, it.notes.trim(), it.sets.map(WorkoutSet::comparable)) })
+        "merge", "relink" -> listOf(workout?.status, workout?.name, workout?.notes, workout?.partial,
             workout?.exercises?.map { row ->
                 val sets = if (canonicalCompletion) row.sets.map { set ->
                     set.copy(completed = set.completed?.let { timestamp ->
@@ -152,8 +155,8 @@ internal fun WorkoutSnapshot.conflictScope(command: JsonObject, canonicalComplet
         "update" -> if (command.containsKey("exercise")) listOf(exercise?.notes, exercise?.id)
             else listOf(workout?.id, workout?.name.takeIf { command.containsKey("name") },
                 workout?.notes.takeIf { command.containsKey("notes") }, workout?.partial.takeIf { command.containsKey("partial") })
-        "edit", "delete" -> listOf(exercise?.sets?.find { it.id == command.text("set_id") }?.copy(completed = null))
-        "remove" -> listOf(exercise?.id, exercise?.notes, exercise?.sets?.map { it.copy(completed = null) })
+        "edit", "delete" -> listOf(exercise?.sets?.find { it.id == command.text("set_id") }?.comparable()?.copy(completed = null))
+        "remove" -> listOf(exercise?.id, exercise?.notes?.trim(), exercise?.sets?.map { it.comparable().copy(completed = null) })
         "move" -> listOf(workout?.exercises?.map { it.id })
         "log" -> listOf(exercise?.id)
         "add" -> listOf(workout?.id)
@@ -161,6 +164,27 @@ internal fun WorkoutSnapshot.conflictScope(command: JsonObject, canonicalComplet
     }
     return workoutJson.encodeToString(refs.map { it?.toString() })
 }
+
+/** An open set editor holds the version it loaded. A sync since then is a conflict to review. */
+internal fun WorkoutSnapshot.observedScope(command: JsonObject): String {
+    val loaded = (command["expected_set"] as? JsonObject)?.let { workoutJson.decodeFromJsonElement(WorkoutSet.serializer(), it) }
+        ?: return conflictScope(command)
+    val workout = workouts[command.text("workout")] ?: return conflictScope(command)
+    return copy(workouts = workouts + (workout.id to workout.copy(exercises = workout.exercises.map { row ->
+        if (row.id != command.text("exercise")) row
+        else row.copy(sets = row.sets.filterNot { it.id == loaded.id } + loaded)
+    }))).conflictScope(command)
+}
+
+/** The same set as the server stores it, whichever client wrote it. */
+internal fun WorkoutSet.comparable() = copy(notes = notes.trim(), completed = canonicalInstant(completed),
+    weight = weight?.let { it.toBigDecimalOrNull()?.stripTrailingZeros()?.toPlainString() ?: it })
+
+internal fun Workout.timeScope() = intervals.map { canonicalInstant(it.start) to canonicalInstant(it.end) }
+
+// The server keeps microseconds.
+private fun canonicalInstant(value: String?) =
+    value?.let { runCatching { parseActivityInstant(it).truncatedTo(ChronoUnit.MICROS).toString() }.getOrDefault(it) }
 
 internal fun WorkoutSnapshot.previousSet(command: JsonObject): WorkoutSet? = workouts[command.text("workout")]
     ?.exercises?.firstOrNull { it.id == command.text("exercise") }?.sets?.firstOrNull { it.id == command.text("set_id") }

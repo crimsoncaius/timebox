@@ -14,19 +14,19 @@ import org.junit.Test
 import retrofit2.HttpException
 import retrofit2.Response
 
-private val firstDay = Instant.parse("2026-12-10T10:00:00Z")
+internal val firstDay = Instant.parse("2026-12-10T10:00:00Z")
 private val bench = ExerciseDefinition("Barbell bench press", "Barbell", "Chest", "total")
 private val press = ExerciseDefinition("Dumbbell shoulder press", "Dumbbell", "Shoulders", "per hand")
-private val initial = WorkoutSnapshot(2, enabled = true, settings = WorkoutSettings(listOf(12)),
+internal val initial = WorkoutSnapshot(2, enabled = true, settings = WorkoutSettings(listOf(12)),
     library = mapOf("bench" to bench, "press" to press))
 
-private class JournalStorage : ActivityStorage {
+internal class JournalStorage : ActivityStorage {
     var saved: String? = null
     override fun load() = saved
     override fun save(value: String) { saved = value }
 }
 
-private class WorkoutService {
+internal class WorkoutService {
     var snapshot = initial
     var online = true
     var loseNextReply = false
@@ -179,9 +179,9 @@ class WorkoutStoreTest {
         val review = store.state.value
         assertEquals(1, review.pending)
         assertNotNull(review.issue)
-        assertEquals(12, review.existingSet?.reps)
-        assertEquals(10, review.requestedSet?.reps)
-        store.resolve(true)
+        val held = review.review!!
+        assertEquals(12, held.seen.previousSet(held.command)?.reps)
+        store.resolve(held, retry = true)
         assertEquals(0, store.state.value.pending)
         assertEquals(10, service.snapshot.workouts.getValue(id).exercises.single().sets.single().reps)
     }
@@ -283,7 +283,7 @@ class WorkoutStoreTest {
         store.refresh()
         assertTrue(store.state.value.snapshot!!.enabled)
         assertEquals(1, store.state.value.pending)
-        assertEquals("update", store.state.value.pendingAction)
+        assertEquals("update", store.state.value.review?.action)
         assertNotNull(store.state.value.issue)
     }
 

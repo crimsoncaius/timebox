@@ -74,8 +74,10 @@ final class WorkoutStore {
 
     func request(_ id: String) { linkedRequest = id }
 
+    /// Pass the snapshot a person confirmed in `seen` when the screen could have gone stale since.
     @discardableResult
-    func submit(_ fields: JSON, id: String = UUID().uuidString.lowercased(), at: Date = .now) -> String? {
+    func submit(_ fields: JSON, id: String = UUID().uuidString.lowercased(), at: Date = .now,
+                seen: WorkoutSnapshot? = nil) -> String? {
         do {
             try recover()
             guard loaded, !closed else { return nil }
@@ -95,7 +97,9 @@ final class WorkoutStore {
             let first = next.pending.first
             let unblocksSync = enabling && !source.enabled &&
                 (first?.enablesWorkouts != true || first?.rejection != nil)
-            let baseline = (unblocksSync ? source : snapshot).guardFor(command)
+            // An open set editor holds the version it loaded. A sync since then is a conflict to review.
+            let expected = command["expected_set"]
+            let baseline = expected.isNull ? (unblocksSync ? source : seen ?? snapshot).guardFor(command) : expected
             let change = WorkoutChange(command: command, baseline: baseline)
             if unblocksSync { next.pending.insert(change, at: 0) }
             else { next.pending.append(change) }
@@ -124,11 +128,20 @@ final class WorkoutStore {
         }
     }
 
-    func retry(_ change: WorkoutChange) {
-        guard journal.pending.first?.id == change.id else { return }
+    func review(_ change: WorkoutChange) -> WorkoutReview? {
+        journal.confirmed.map { WorkoutReview(change: change, seen: WorkoutSnapshot(fields: $0)) }
+    }
+
+    func outdated(_ review: WorkoutReview) -> Bool {
+        review.outdated(by: WorkoutSnapshot(fields: journal.confirmed ?? .null))
+    }
+
+    /// Sends the change only while the saved work still matches the reviewed version. Otherwise it is held again.
+    func retry(_ review: WorkoutReview) {
+        guard let first = journal.pending.first, first.id == review.id, first.rejection != nil else { return }
         do {
             var next = journal
-            let source = WorkoutSnapshot(fields: next.confirmed ?? .null)
+            let source = review.seen
             var updated = next.pending[0]
             updated.rejection = nil
             updated.baseline = source.guardFor(updated.command)
@@ -171,13 +184,6 @@ final class WorkoutStore {
             if next.rest?.workout == workout { next.rest = nil }
             do { try save(next); scheduleRest() } catch { issue = message(error) }
         }
-    }
-
-    func latestSet(for change: WorkoutChange) -> WorkoutSet? {
-        guard change.action == "edit" || change.action == "delete" else { return nil }
-        let source = WorkoutSnapshot(fields: journal.confirmed ?? .null)
-        let fields = source.guardFor(change.command)
-        return fields.isNull ? nil : WorkoutSet(fields: fields)
     }
 
     func exportCSV() async throws -> Data {
@@ -240,6 +246,11 @@ final class WorkoutStore {
 
     private func send(_ first: WorkoutChange) async throws -> Bool {
         var change = first
+        if change.action == "discard", change.command["revision"].isNull {
+            // Editing recorded time in Day leaves the Workouts revision alone, so the server can't catch it.
+            try await fetch()
+            guard journal.pending.first?.id == first.id, journal.confirmed?["enabled"] == true else { return true }
+        }
         let source = WorkoutSnapshot(fields: journal.confirmed ?? .null)
         if change.command["revision"].isNull {
             let latest = source.guardFor(change.command)

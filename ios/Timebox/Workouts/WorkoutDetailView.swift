@@ -4,6 +4,7 @@ import TimeboxCore
 struct WorkoutDetailView: View {
     enum Sheet: Identifiable {
         case library, summary, exercise(String), set(String, WorkoutSet?, WorkoutSet?), repeatWorkout, resumeWorkout, compare, sync
+        case remove(WorkoutSnapshot, WorkoutSession, WorkoutExercise), discard(WorkoutSnapshot, WorkoutSession)
         var id: String {
             switch self {
             case .library: "library"
@@ -14,6 +15,8 @@ struct WorkoutDetailView: View {
             case .resumeWorkout: "resume"
             case .compare: "compare"
             case .sync: "sync"
+            case .remove(_, _, let exercise): "remove-\(exercise.id)"
+            case .discard: "discard"
             }
         }
     }
@@ -25,8 +28,6 @@ struct WorkoutDetailView: View {
     @Environment(\.openPlannerDay) private var openDay
     @State private var sheet: Sheet?
     @State private var collapsed: Set<String> = []
-    @State private var discard = false
-    @State private var remove: String?
     @State private var deleting: (String, WorkoutSet)?
     @State private var repeatedID: String?
     @State private var progress: String?
@@ -46,16 +47,6 @@ struct WorkoutDetailView: View {
                         } message: { _ in
                             Text("Time and sets from both workouts will appear in this workout.")
                         }
-                    .confirmationDialog("Discard this workout?", isPresented: $discard, titleVisibility: .visible) {
-                        Button("Discard workout and keep time", role: .destructive) { discardWorkout(session, deleteTime: false) }
-                        Button("Discard workout and delete time", role: .destructive) { discardWorkout(session, deleteTime: true) }
-                    }
-                    .confirmationDialog("Remove this exercise?", isPresented: Binding(
-                        get: { remove != nil }, set: { if !$0 { remove = nil } }), presenting: remove) { exercise in
-                            Button("Remove exercise and sets", role: .destructive) {
-                                submit("remove", session, exercise: exercise)
-                            }
-                        }
                     .confirmationDialog("Delete this set?", isPresented: Binding(
                         get: { deleting != nil }, set: { if !$0 { deleting = nil } }), presenting: deleting) { pair in
                             Button("Delete set", role: .destructive) {
@@ -63,6 +54,8 @@ struct WorkoutDetailView: View {
                                     "set_id": .string(pair.1.id), "expected_set": pair.1.fields
                                 ])
                             }
+                        } message: { pair in
+                            Text(pair.1.reviewDetails(for: snapshot.definition(pair.0).mode))
                         }
             } else {
                 ContentUnavailableView {
@@ -101,7 +94,7 @@ struct WorkoutDetailView: View {
             if !session.active {
                 Section {
                     Button("Add exercise", systemImage: "plus") { sheet = .library }
-                    Button("Discard workout", role: .destructive) { discard = true }
+                    Button("Discard workout", role: .destructive) { sheet = .discard(snapshot, session) }
                 }
             }
         }
@@ -124,7 +117,7 @@ struct WorkoutDetailView: View {
                 Menu("Workout options", systemImage: "ellipsis.circle") {
                     Button("Edit details", systemImage: "square.and.pencil") { sheet = .summary }
                     if session.active {
-                        Button("Discard workout", systemImage: "trash", role: .destructive) { discard = true }
+                        Button("Discard workout", systemImage: "trash", role: .destructive) { sheet = .discard(snapshot, session) }
                     }
                 }
             }
@@ -235,7 +228,9 @@ struct WorkoutDetailView: View {
                             store.beginRest(workout: session.id, exercise: exercise.id)
                         }
                     }
-                    Button("Remove exercise", systemImage: "trash", role: .destructive) { remove = exercise.id }
+                    Button("Remove exercise", systemImage: "trash", role: .destructive) {
+                        sheet = .remove(snapshot, session, exercise)
+                    }
                 }.labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
             }
             .textCase(nil)
@@ -400,23 +395,32 @@ struct WorkoutDetailView: View {
                 WorkoutComparisonView(store: store, session: session.id)
             case .sync:
                 WorkoutSyncView(store: store)
+            case .remove(let seen, let session, let exercise):
+                WorkoutDeletionView(snapshot: seen, session: session, exercise: exercise) { _ in
+                    if submit("remove", session, exercise: exercise.id, seen: seen) { sheet = nil }
+                }
+            case .discard(let seen, let session):
+                WorkoutDeletionView(snapshot: seen, session: session) { discardWorkout(session, deleteTime: $0, seen: seen) }
             }
         }
         .tint(Color.planned)
     }
 
-    private func discardWorkout(_ session: WorkoutSession, deleteTime: Bool) {
-        if store.submit(["action": "discard", "workout": .string(session.id), "delete_time": .bool(deleteTime)]) != nil {
+    private func discardWorkout(_ session: WorkoutSession, deleteTime: Bool, seen: WorkoutSnapshot) {
+        if store.submit(["action": "discard", "workout": .string(session.id), "delete_time": .bool(deleteTime)], seen: seen) != nil {
+            sheet = nil
             dismiss()
         }
     }
 
-    private func submit(_ action: String, _ session: WorkoutSession, exercise: String? = nil, extra: JSON = [:]) {
+    @discardableResult
+    private func submit(_ action: String, _ session: WorkoutSession, exercise: String? = nil, extra: JSON = [:],
+                        seen: WorkoutSnapshot? = nil) -> Bool {
         var command = extra
         command["action"] = .string(action)
         command["workout"] = .string(session.id)
         if let exercise { command["exercise"] = .string(exercise) }
-        store.submit(command)
+        return store.submit(command, seen: seen) != nil
     }
 }
 
@@ -452,12 +456,21 @@ private struct WorkoutSummaryStrip: View {
 
 private struct WorkoutNotesView: View {
     let store: WorkoutStore
-    let session: WorkoutSession
-    var exercise: String?
+    // Freeze the version being edited. A sync must not turn an untouched field into an overwrite.
+    @State private var session: WorkoutSession
+    @State private var seen: WorkoutSnapshot
+    let exercise: String?
     @State private var name = ""
     @State private var notes = ""
     @State private var partial = false
     @Environment(\.dismiss) private var dismiss
+
+    init(store: WorkoutStore, session: WorkoutSession, exercise: String? = nil) {
+        self.store = store
+        self.exercise = exercise
+        _session = State(initialValue: session)
+        _seen = State(initialValue: store.snapshot)
+    }
 
     var body: some View {
         Form {
@@ -500,7 +513,7 @@ private struct WorkoutNotesView: View {
             if partial != session.partial { command["partial"] = .bool(partial) }
         }
         let changed = !command["notes"].isNull || !command["name"].isNull || !command["partial"].isNull
-        if !changed || store.submit(command) != nil { dismiss() }
+        if !changed || store.submit(command, seen: seen) != nil { dismiss() }
     }
 }
 

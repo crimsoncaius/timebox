@@ -53,15 +53,16 @@ internal fun WorkoutDetail(
     var adding by rememberSaveable(workout.id) { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
     var details by rememberSaveable(workout.id) { mutableStateOf(false) }
-    var discard by rememberSaveable(workout.id) { mutableStateOf(false) }
+    // The version listed in the dialog. A sync underneath must not widen what gets deleted.
+    var discard by remember(workout.id) { mutableStateOf<WorkoutSnapshot?>(null) }
     var deleteTime by remember { mutableStateOf(false) }
     var recovery by rememberSaveable(workout.id) { mutableStateOf(false) }
     var merge by remember { mutableStateOf(false) }
     var startRest by remember { mutableStateOf(false) }
     var undo by remember(workout.id) { mutableStateOf<Pair<String, WorkoutSet>?>(null) }
     val otherActive = snapshot.active?.takeIf { it.id != workout.id && workout.resumable }
-    fun change(name: String, extra: Map<String, JsonElement> = emptyMap(), onSaved: (String) -> Unit = {}) =
-        action.send(name, extra + ("workout" to JsonPrimitive(workout.id)), onSaved)
+    fun change(name: String, extra: Map<String, JsonElement> = emptyMap(), seen: WorkoutSnapshot? = null, onSaved: (String) -> Unit = {}) =
+        action.send(name, extra + ("workout" to JsonPrimitive(workout.id)), seen, onSaved)
 
     Column(Modifier.fillMaxSize()) {
         Surface(color = TimeboxTheme.colors.raised) {
@@ -84,7 +85,7 @@ internal fun WorkoutDetail(
                             if (workout.status == "detached") DropdownMenuItem(text = { Text("Reconnect workout") }, onClick = { menu = false; recovery = true })
                             if (otherActive != null) DropdownMenuItem(text = { Text("Merge with active workout") }, onClick = { menu = false; merge = true })
                             DropdownMenuItem(text = { Text("Discard workout", color = TimeboxTheme.colors.error) },
-                                onClick = { menu = false; deleteTime = false; discard = true })
+                                onClick = { menu = false; deleteTime = false; discard = snapshot })
                         }
                     }
                 }
@@ -115,7 +116,7 @@ internal fun WorkoutDetail(
             itemsIndexed(workout.exercises, key = { _, exercise -> exercise.id }) { index, exercise ->
                 val definition = snapshot.library[exercise.id] ?: return@itemsIndexed
                 val previous = if (active) snapshot.previous(workout, exercise.id) else null
-                ExerciseCard(workout, exercise, definition, previous, snapshot.settings,
+                ExerciseCard(snapshot, workout, exercise, definition, previous,
                     index, action, onHistory = { openExercise(exercise.id) },
                     onRest = { scope.launch { store.rest(exercise.id) } },
                     onLogged = { set -> undo = exercise.id to set },
@@ -177,13 +178,18 @@ internal fun WorkoutDetail(
             }
         }
     }
-    if (details) WorkoutDetailsSheet(workout, "Workout details", snapshot.settings.unit, action, close = { details = false })
-    if (discard) TimeboxDialog("Discard workout?", "This removes the exercises and sets from your workout history.",
-        { discard = false }, SheetPrimary.Action("Discard workout") {
-            change("discard", mapOf("delete_time" to JsonPrimitive(deleteTime))) { discard = false; back() }
-        }, tone = DialogTone.Destructive, content = {
-            if (workout.activity != null) WorkoutToggle("Also delete recorded time", deleteTime) { deleteTime = it }
-        })
+    if (details) WorkoutDetailsSheet(snapshot, workout, "Workout details", action, close = { details = false })
+    discard?.let { seen ->
+        val reviewed = seen.workouts[workout.id] ?: return@let
+        val time = if (deleteTime) "Its recorded time will be permanently deleted." else "Its recorded time will stay in Day."
+        TimeboxDialog("Discard this workout?", "Its exercises, sets and notes will be deleted. $time",
+            { discard = null }, SheetPrimary.Action("Discard workout") {
+                change("discard", mapOf("delete_time" to JsonPrimitive(deleteTime)), seen) { discard = null; back() }
+            }, tone = DialogTone.Destructive, content = {
+                if (reviewed.activity != null) WorkoutToggle("Also delete recorded time", deleteTime) { deleteTime = it }
+                WorkoutContentsList(remember(seen) { seen.contents(reviewed) })
+            })
+    }
     if (recovery) {
         val options = snapshot.history.filter { it.id != workout.id && it.activity != null && it.exercises.isEmpty() && it.intervals.size == 1 }
         WorkoutSheet("Reconnect workout", { recovery = false }) {
@@ -206,13 +212,14 @@ private data class SetEditor(val value: WorkoutSet, val editing: Boolean)
 
 @Composable
 private fun ExerciseCard(
-    workout: Workout, exercise: WorkoutExercise, definition: ExerciseDefinition, previous: WorkoutExercise?,
-    settings: WorkoutSettings, index: Int, action: WorkoutAction, onHistory: () -> Unit, onRest: () -> Unit, onLogged: (WorkoutSet) -> Unit,
+    snapshot: WorkoutSnapshot, workout: Workout, exercise: WorkoutExercise, definition: ExerciseDefinition, previous: WorkoutExercise?,
+    index: Int, action: WorkoutAction, onHistory: () -> Unit, onRest: () -> Unit, onLogged: (WorkoutSet) -> Unit,
 ) {
+    val settings = snapshot.settings
     var collapsed by rememberSaveable(workout.id, exercise.id) { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
     var noteEditor by remember { mutableStateOf(false) }
-    var deleteExercise by remember { mutableStateOf(false) }
+    var deleteExercise by remember { mutableStateOf<WorkoutSnapshot?>(null) }
     var setEditor by remember { mutableStateOf<SetEditor?>(null) }
     val active = workout.status == "active"
     val draft = if (active) exercise.suggest(previous, settings.unit) else null
@@ -221,7 +228,7 @@ private fun ExerciseCard(
     fun log(value: WorkoutSet) {
         val set = value.copy(id = UUID.randomUUID().toString(), completed = null)
         action("log", fields + ("sets" to JsonArray(listOf(set.payload()))),
-            exercise.id.takeIf { workout.status == "active" && set.done }) {
+            exercise.id.takeIf { workout.status == "active" && set.done }, null) {
             setEditor = null
             onLogged(set)
         }
@@ -229,7 +236,7 @@ private fun ExerciseCard(
     fun edit(old: WorkoutSet, replacement: WorkoutSet) {
         action("edit", fields + mapOf("set_id" to JsonPrimitive(old.id), "sets" to JsonArray(listOf(replacement.payload())),
             "expected_set" to workoutJson.encodeToJsonElement(WorkoutSet.serializer(), old)),
-            exercise.id.takeIf { workout.status == "active" && replacement.done && !old.done }) { setEditor = null }
+            exercise.id.takeIf { workout.status == "active" && replacement.done && !old.done }, null) { setEditor = null }
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -255,7 +262,7 @@ private fun ExerciseCard(
                         menu = false; action.send("move", fields + ("position" to JsonPrimitive(index + 1)))
                     })
                     if (workout.status == "active") DropdownMenuItem(text = { Text("Start rest") }, onClick = { menu = false; onRest() })
-                    DropdownMenuItem(text = { Text("Remove exercise", color = TimeboxTheme.colors.error) }, onClick = { menu = false; deleteExercise = true })
+                    DropdownMenuItem(text = { Text("Remove exercise", color = TimeboxTheme.colors.error) }, onClick = { menu = false; deleteExercise = snapshot })
                 }
             }
         }
@@ -361,17 +368,23 @@ private fun ExerciseCard(
         )
     }
     if (noteEditor) {
-        var notes by remember { mutableStateOf(exercise.notes) }
+        val seen = remember { snapshot }
+        val loaded = remember { exercise.notes }
+        var notes by remember { mutableStateOf(loaded) }
         WorkoutSheet("Exercise notes", { noteEditor = false }, footer = {
             WorkoutButton("Save notes", notes.length <= 2000) {
-                action.send("update", fields + ("notes" to JsonPrimitive(notes))) { noteEditor = false }
+                if (notes == loaded) noteEditor = false
+                else action.send("update", fields + ("notes" to JsonPrimitive(notes)), seen) { noteEditor = false }
             }
         }) { WorkoutInput("Notes", notes, { notes = it }, multiline = true) }
     }
-    if (deleteExercise) TimeboxDialog("Remove ${definition.name}?", "This removes its sets from the workout.",
-        { deleteExercise = false }, SheetPrimary.Action("Remove exercise") {
-            action.send("remove", fields) { deleteExercise = false }
-        }, tone = DialogTone.Destructive)
+    deleteExercise?.let { seen ->
+        val reviewed = seen.workouts[workout.id]?.exercises?.find { it.id == exercise.id } ?: return@let
+        TimeboxDialog("Remove ${definition.name}?", "This removes its sets and notes from this workout.",
+            { deleteExercise = null }, SheetPrimary.Action("Remove exercise") {
+                action.send("remove", fields, seen) { deleteExercise = null }
+            }, tone = DialogTone.Destructive, content = { WorkoutContentsList(listOf(seen.contents(reviewed))) })
+    }
 }
 
 @Composable
@@ -494,7 +507,7 @@ private fun WorkoutSetSheet(
         WorkoutInput("Set notes", notes, { notes = it }, multiline = true)
         if (onDelete != null) TextButton(onClick = { delete = true }) { Text("Delete set", color = TimeboxTheme.colors.error) }
     }
-    if (delete && onDelete != null) TimeboxDialog("Delete set?", "Remove this set from the workout.", { delete = false },
+    if (delete && onDelete != null) TimeboxDialog("Delete set?", "Remove this set from the workout.\n\n${set.reviewDetails(mode)}", { delete = false },
         SheetPrimary.Action("Delete set", onDelete), tone = DialogTone.Destructive)
 }
 
@@ -530,7 +543,10 @@ private fun WorkoutSessionTotals(workout: Workout, unit: String, now: Instant, e
 }
 
 @Composable
-internal fun WorkoutDetailsSheet(workout: Workout, title: String, unit: String, action: WorkoutAction, close: () -> Unit) {
+internal fun WorkoutDetailsSheet(snapshot: WorkoutSnapshot, workout: Workout, title: String, action: WorkoutAction, close: () -> Unit) {
+    // Only fields changed since loading are sent, and a newer saved value is held for review.
+    val seen = remember(workout.id) { snapshot }
+    val loaded = remember(workout.id) { workout }
     var name by remember(workout.id) { mutableStateOf(workout.name) }
     var notes by remember(workout.id) { mutableStateOf(workout.notes) }
     var partial by remember(workout.id) { mutableStateOf(workout.partial) }
@@ -538,13 +554,13 @@ internal fun WorkoutDetailsSheet(workout: Workout, title: String, unit: String, 
         WorkoutButton("Save workout", name.isNotBlank() && name.length <= 100 && notes.length <= 2000) {
             action.send("update", buildJsonObject {
                 put("workout", workout.id)
-                if (name.trim() != workout.name) put("name", name.trim())
-                if (notes != workout.notes) put("notes", notes)
-                if (partial != workout.partial) put("partial", partial)
-            }) { close() }
+                if (name.trim() != loaded.name) put("name", name.trim())
+                if (notes != loaded.notes) put("notes", notes)
+                if (partial != loaded.partial) put("partial", partial)
+            }, seen) { close() }
         }
     }) {
-        if (workout.status != "active") WorkoutSessionTotals(workout, unit, Instant.now())
+        if (workout.status != "active") WorkoutSessionTotals(workout, snapshot.settings.unit, Instant.now())
         WorkoutInput("Workout name", name, { name = it })
         WorkoutToggle("Partial workout", partial) { partial = it }
         WorkoutInput("Workout notes", notes, { notes = it }, multiline = true)
@@ -572,7 +588,7 @@ internal fun HistoricalWorkoutSheet(
             action.send("historical", buildJsonObject {
                 put("name", name.trim().ifBlank { "Workout" }); put("start", from.toInstant().toString())
                 put("end", to.toInstant().toString()); put("task_type_id", type!!)
-            }, opened)
+            }, done = opened)
         }
     }) {
         WorkoutInput("Workout name", name, { name = it })

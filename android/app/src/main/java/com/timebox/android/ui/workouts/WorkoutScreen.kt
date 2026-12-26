@@ -199,7 +199,7 @@ internal fun WorkoutScreen(
     val comparison = snapshot.workouts[compare]
     if (comparison != null) WorkoutCompare(snapshot, comparison, { compare = null }, ::showWorkout)
     val finished = snapshot.workouts[summary]
-    if (finished != null) WorkoutDetailsSheet(finished, "Workout summary", snapshot.settings.unit, actions, { summary = null })
+    if (finished != null) WorkoutDetailsSheet(snapshot, finished, "Workout summary", actions, { summary = null })
 }
 
 private const val RecentLimit = 5

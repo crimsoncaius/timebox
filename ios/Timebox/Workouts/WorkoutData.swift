@@ -590,13 +590,17 @@ extension WorkoutChange {
 
     private static func sameSession(_ latest: JSON, _ baseline: JSON) -> Bool {
         if latest.isNull || baseline.isNull { return latest == baseline }
+        return ["status", "name", "partial"].allSatisfy { latest[$0] == baseline[$0] } &&
+            sameNotes(latest["notes"], baseline["notes"]) && sameIntervals(latest, baseline) &&
+            sameExercises(latest["exercises"], baseline["exercises"])
+    }
+
+    static func sameIntervals(_ latest: JSON, _ baseline: JSON) -> Bool {
         let current = latest["intervals"].array
         let previous = baseline["intervals"].array
-        return ["status", "name", "partial"].allSatisfy { latest[$0] == baseline[$0] } &&
-            sameNotes(latest["notes"], baseline["notes"]) &&
-            current.count == previous.count && zip(current, previous).allSatisfy { lhs, rhs in
-                sameTime(lhs["start"], rhs["start"]) && sameTime(lhs["end"], rhs["end"])
-            } && sameExercises(latest["exercises"], baseline["exercises"])
+        return current.count == previous.count && zip(current, previous).allSatisfy { lhs, rhs in
+            sameTime(lhs["start"], rhs["start"]) && sameTime(lhs["end"], rhs["end"])
+        }
     }
 
     private static func sameExercises(_ latest: JSON, _ baseline: JSON) -> Bool {
@@ -610,7 +614,7 @@ extension WorkoutChange {
         }
     }
 
-    private static func sameSet(_ latest: JSON, _ baseline: JSON) -> Bool {
+    static func sameSet(_ latest: JSON, _ baseline: JSON) -> Bool {
         if latest.isNull || baseline.isNull { return latest == baseline }
         if let lhs = latest["id"].string, let rhs = baseline["id"].string,
            lhs.caseInsensitiveCompare(rhs) != .orderedSame { return false }
@@ -631,7 +635,7 @@ extension WorkoutChange {
         return lhs == rhs
     }
 
-    private static func sameNotes(_ latest: JSON, _ baseline: JSON) -> Bool {
+    static func sameNotes(_ latest: JSON, _ baseline: JSON) -> Bool {
         (latest.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines) ==
             (baseline.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     }

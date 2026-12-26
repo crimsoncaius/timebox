@@ -65,6 +65,12 @@ private fun topWorkingSet(sets: List<WorkoutSet>, mode: String): WorkoutSet? = w
     })
 }
 
+internal fun workoutDuration(seconds: Long): String {
+    val safe = seconds.coerceAtLeast(0)
+    return if (safe >= 3600) "%d:%02d:%02d".format(Locale.ROOT, safe / 3600, safe / 60 % 60, safe % 60)
+        else "%d:%02d".format(Locale.ROOT, safe / 60, safe % 60)
+}
+
 internal fun WorkoutSet.compactMeasurement(mode: String): String {
     if (mode == "seconds") return seconds?.let { "$it s" } ?: "—"
     val repetitions = if (mode == "unilateral") {

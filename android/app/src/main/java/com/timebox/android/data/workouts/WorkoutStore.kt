@@ -29,7 +29,21 @@ private data class PendingWorkoutAction(
     val scope: String,
     val attempted: Int? = null,
     val issue: String? = null,
+    // The workout a person saw when confirming a deletion, so a later review can point out newer work.
+    val before: Workout? = null,
 )
+
+/**
+ * The exact saved version a person reviews before retrying a held change.
+ * A later sync never replaces [seen], so Retry approves only what was on screen.
+ */
+internal data class WorkoutReview(val command: JsonObject, val seen: WorkoutSnapshot, val before: Workout? = null) {
+    val action get() = command.text("action")
+    val canRetry get() = seen.enabled || action == "configure"
+
+    fun outdatedBy(latest: WorkoutSnapshot): Boolean =
+        seen.enabled != latest.enabled || seen.conflictScope(command) != latest.conflictScope(command)
+}
 
 @Serializable
 private data class WorkoutJournal(
@@ -45,11 +59,8 @@ internal data class WorkoutState(
     val offline: Boolean = false,
     val rest: WorkoutRest? = null,
     val storageError: String? = null,
-    val pendingAction: String? = null,
-    val pendingSummary: String? = null,
-    val existingSet: WorkoutSet? = null,
-    val requestedSet: WorkoutSet? = null,
-    val exerciseMode: String? = null,
+    /** The held change beside the latest saved version. */
+    val review: WorkoutReview? = null,
 )
 
 internal class WorkoutStore(
@@ -70,16 +81,9 @@ internal class WorkoutStore(
 
     private fun show(offline: Boolean = _state.value.offline) {
         val first = journal.pending.firstOrNull()
-        val target = journal.saved?.workouts?.get(first?.command?.text("workout"))
+        val saved = journal.saved
         _state.value = WorkoutState(journal.projected(), journal.pending.size, first?.issue, offline, journal.rest,
-            pendingAction = first?.command?.text("action"),
-            pendingSummary = listOfNotNull(target?.name, first?.command?.text("exercise")?.let { journal.saved?.library?.get(it)?.name })
-                .joinToString(" • ").ifEmpty { null },
-            existingSet = first?.command?.let { journal.saved?.previousSet(it) },
-            requestedSet = (first?.command?.get("sets") as? JsonArray)?.firstOrNull()?.let {
-                workoutJson.decodeFromJsonElement(WorkoutSet.serializer(), it)
-            },
-            exerciseMode = first?.command?.text("exercise")?.let { journal.saved?.library?.get(it)?.mode })
+            review = if (first?.issue != null && saved != null) WorkoutReview(first.command, saved, first.before) else null)
     }
 
     private suspend fun save(value: WorkoutJournal) = withContext(NonCancellable) {
@@ -133,7 +137,9 @@ internal class WorkoutStore(
         }
     }
 
-    suspend fun enqueue(action: String, fields: Map<String, kotlinx.serialization.json.JsonElement>, autoRest: String? = null): String? {
+    /** Pass the snapshot a person confirmed in [seen] when the screen could have gone stale since. */
+    suspend fun enqueue(action: String, fields: Map<String, kotlinx.serialization.json.JsonElement>, autoRest: String? = null,
+        seen: WorkoutSnapshot? = null): String? {
         val id = UUID.randomUUID().toString()
         val at = now()
         try {
@@ -154,7 +160,7 @@ internal class WorkoutStore(
                 val blocked = journal.pending.firstOrNull()?.issue != null
                 val pending = if (enable && disabled != null && blocked) {
                     listOf(PendingWorkoutAction(command, disabled.conflictScope(command))) + journal.pending
-                } else journal.pending + PendingWorkoutAction(command, snapshot.conflictScope(command))
+                } else journal.pending + pendingAction(command, seen ?: snapshot)
                 save(journal.copy(pending = pending,
                     rest = if (action == "configure" && (fields["settings"] as? JsonObject)?.flag("enabled") == false) null else timer))
             }
@@ -178,6 +184,13 @@ internal class WorkoutStore(
                 }
             }
             while (true) {
+                if (lock.withLock { journal.pending.firstOrNull()?.let {
+                        it.issue == null && it.attempted == null && it.command.text("action") == "discard"
+                    } == true }) {
+                    // Editing recorded time in Day leaves the Workouts revision alone, so the server can't catch it.
+                    val latest = workoutJson.decodeFromJsonElement(WorkoutSnapshot.serializer(), read())
+                    lock.withLock { if (journal.saved != latest) save(journal.copy(saved = latest)) }
+                }
                 val item = lock.withLock {
                     val first = journal.pending.firstOrNull()?.takeIf { it.issue == null } ?: return
                     val snapshot = journal.saved ?: return
@@ -239,20 +252,24 @@ internal class WorkoutStore(
     private suspend fun replaceHead(item: PendingWorkoutAction) =
         save(journal.copy(pending = listOf(item) + journal.pending.drop(1)))
 
-    suspend fun resolve(retry: Boolean) {
+    /** Sends the change only while the saved work still matches [reviewed]. Otherwise it is held for another review. */
+    suspend fun resolve(reviewed: WorkoutReview, retry: Boolean) {
         val resolved = localChange(false) {
             lock.withLock {
-                val first = journal.pending.firstOrNull()?.takeIf { it.issue != null } ?: return@withLock false
-                val snapshot = journal.saved ?: return@withLock false
+                val first = journal.pending.firstOrNull()?.takeIf {
+                    it.issue != null && it.command.text("operation_id") == reviewed.command.text("operation_id")
+                } ?: return@withLock false
+                val snapshot = reviewed.seen
                 if (retry) {
                     val expected = snapshot.previousSet(first.command)
                     val parts = first.command.toMutableMap()
                     if (expected != null) parts["expected_set"] = workoutJson.encodeToJsonElement(WorkoutSet.serializer(), expected)
+                    else parts.remove("expected_set")
                     if (first.command.text("action") == "start") {
                         parts["expected_current"] = snapshot.current?.let(::JsonPrimitive) ?: kotlinx.serialization.json.JsonNull
                     }
                     val command = JsonObject(parts)
-                    replaceHead(first.copy(command = command, attempted = null, issue = null, scope = snapshot.conflictScope(command)))
+                    replaceHead(pendingAction(command, snapshot))
                 } else save(journal.copy(pending = journal.pending.drop(1)))
                 true
             }
@@ -282,6 +299,9 @@ internal class WorkoutStore(
         }
     }
 }
+
+private fun pendingAction(command: JsonObject, seen: WorkoutSnapshot) = PendingWorkoutAction(command, seen.observedScope(command),
+    before = seen.workouts[command.text("workout")].takeIf { command.text("action") in setOf("discard", "remove") })
 
 private fun WorkoutSnapshot.matches(action: PendingWorkoutAction): Boolean =
     action.scope == conflictScope(action.command) ||

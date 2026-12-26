@@ -256,6 +256,207 @@ struct WorkoutStoreTests {
         }
     }
 
+    // MARK: Reviewing conflicts and deletions
+
+    private static let firstSet: JSON = [
+        "id": "first", "weight": "55", "unit": "kg", "reps": 8, "kind": "working", "notes": "", "done": true,
+        "completed": "2026-10-15T09:00:00Z"
+    ]
+    private static let newerSet: JSON = [
+        "id": "second", "weight": "55", "unit": "kg", "reps": 6, "kind": "working", "notes": "Newer set", "done": true,
+        "completed": "2026-10-15T09:30:00Z"
+    ]
+
+    private func benchPractice(_ sets: [JSON], notes: String = "", end: JSON = "2026-10-15T10:00:00Z") -> JSON {
+        ["id": "push", "name": "Bench practice", "notes": .string(notes), "partial": false, "status": "finished", "activity": 42,
+         "start": "2026-10-15T09:00:00Z", "end": end,
+         "intervals": [["id": 42, "start": "2026-10-15T09:00:00Z", "end": end]],
+         "exercises": [["id": "bench", "notes": "", "sets": .array(sets)]]]
+    }
+
+    private func saveElsewhere(_ workout: JSON, bumpsRevision: Bool = true) {
+        WorkoutFixture.server.withLock {
+            $0.snapshot["workouts"]["push"] = workout
+            if bumpsRevision { $0.snapshot["revision"] = .int(($0.snapshot["revision"].int ?? 0) + 1) }
+        }
+    }
+
+    private var savedWorkout: JSON { WorkoutFixture.server.withLock { $0.snapshot["workouts"]["push"] } }
+    private var submissions: [JSON] { WorkoutFixture.server.withLock { $0.submissions } }
+
+    private func heldReview(_ store: WorkoutStore) throws -> WorkoutReview {
+        let change = try #require(store.pending.first)
+        #expect(change.rejection != nil)
+        return try #require(store.review(change))
+    }
+
+    @Test(arguments: ["remove", "discard"])
+    func deletionKeepsWorkThatArrivedWhileItsConfirmationWasOpen(action: String) async throws {
+        try await withStore { store in
+            saveElsewhere(benchPractice([Self.firstSet]))
+            await store.refresh()
+            let confirmed = store.snapshot
+            var edited = Self.firstSet
+            edited["notes"] = "Use lighter weights next time"
+            saveElsewhere(benchPractice([edited, Self.newerSet]))
+            await store.refresh()
+
+            var command: JSON = ["action": .string(action), "workout": "push"]
+            if action == "remove" { command["exercise"] = "bench" } else { command["delete_time"] = false }
+            store.submit(command, seen: confirmed)
+            await store.refresh()
+            #expect(submissions.isEmpty)
+            #expect(savedWorkout["exercises"].array.first?["sets"].array.count == 2)
+            let review = try heldReview(store)
+            #expect(review.contents.last?.lines == [
+                "1. Changed · 55 kg × 8 reps · working · Completed · Notes: Use lighter weights next time",
+                "2. New · 55 kg × 6 reps · working · Completed · Notes: Newer set"
+            ])
+        }
+    }
+
+    @Test(arguments: ["remove", "discard"])
+    func deletionAppliesDirectlyAfterAnUnrelatedChange(action: String) async throws {
+        try await withStore { store in
+            saveElsewhere(benchPractice([Self.firstSet]))
+            await store.refresh()
+            let confirmed = store.snapshot
+            WorkoutFixture.server.withLock {
+                $0.snapshot["settings"]["increment"] = 5
+                $0.snapshot["revision"] = .int(($0.snapshot["revision"].int ?? 0) + 1)
+            }
+            await store.refresh()
+            store.submit(["action": .string(action), "workout": "push", "exercise": "bench"], seen: confirmed)
+            await store.refresh()
+            #expect(store.pending.isEmpty)
+            #expect(submissions.count == 1)
+            #expect(savedWorkout["exercises"].array.isEmpty)
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func offlineDiscardReviewNamesTheDateTimeChoiceAndNewerWork(deletesTime: Bool) async throws {
+        try await withStore { store in
+            saveElsewhere(benchPractice([Self.firstSet]))
+            await store.refresh()
+            WorkoutFixture.server.withLock { $0.online = false }
+            store.submit(["action": "discard", "workout": "push", "delete_time": .bool(deletesTime)])
+            await store.refresh()
+            saveElsewhere(benchPractice([Self.firstSet, Self.newerSet], notes: "Shoulder felt fine"))
+            WorkoutFixture.server.withLock { $0.online = true }
+            await store.refresh()
+
+            let review = try heldReview(store)
+            #expect(review.effect.contains(deletesTime ? "permanently delete its recorded time" : "recorded time will stay in Day"))
+            #expect(review.target?.hasPrefix("Bench practice · ") == true)
+            #expect(review.target?.contains("2026") == true)
+            let workout = try #require(review.contents.first)
+            #expect(workout.lines.contains("Recorded time: 1:00:00"))
+            #expect(workout.lines.contains("Changed · Notes: Shoulder felt fine"))
+            #expect(review.contents.last?.lines.last == "2. New · 55 kg × 6 reps · working · Completed · Notes: Newer set")
+
+            store.retry(review)
+            await store.refresh()
+            #expect(store.pending.isEmpty)
+            #expect(submissions.last?["delete_time"].bool == deletesTime)
+            #expect(savedWorkout.isNull)
+        }
+    }
+
+    @Test func discardIsHeldWhenOnlyItsRecordedTimeChanged() async throws {
+        try await withStore { store in
+            saveElsewhere(benchPractice([Self.firstSet]))
+            await store.refresh()
+            // Day edits do not advance the Workouts revision, so the server would accept this discard.
+            saveElsewhere(benchPractice([Self.firstSet], end: "2026-10-15T12:00:00Z"), bumpsRevision: false)
+            store.submit(["action": "discard", "workout": "push", "delete_time": true])
+            await store.refresh()
+            #expect(submissions.isEmpty)
+            let review = try heldReview(store)
+            #expect(review.contents.first?.lines.contains("Changed · Recorded time: 3:00:00") == true)
+        }
+    }
+
+    @Test func setConflictComparesEveryFieldAndKeepsTheVersionTheEditorLoaded() async throws {
+        try await withStore { store in
+            saveElsewhere(benchPractice([Self.firstSet]))
+            await store.refresh()
+            var unfinished = Self.firstSet
+            unfinished["done"] = false
+            unfinished["completed"] = .null
+            unfinished["kind"] = "drop"
+            unfinished["notes"] = "Use lighter weights next time"
+            saveElsewhere(benchPractice([unfinished]))
+            await store.refresh()
+            var entry = Self.firstSet
+            entry["notes"] = "Long pause between reps"
+            store.submit(["action": "edit", "workout": "push", "exercise": "bench", "set_id": "first",
+                          "expected_set": Self.firstSet, "sets": [entry]])
+            await store.refresh()
+
+            #expect(submissions.isEmpty)
+            let review = try heldReview(store)
+            #expect(review.rows == [
+                .init(label: "Set", latest: "55 kg × 8 reps", pending: "55 kg × 8 reps"),
+                .init(label: "Set type", latest: "drop", pending: "working"),
+                .init(label: "Completed", latest: "No", pending: "Yes"),
+                .init(label: "Set notes", latest: "Use lighter weights next time", pending: "Long pause between reps")
+            ])
+            #expect(review.overwritten == "Retry will overwrite: Set type, Completed, Set notes.")
+            store.discard(review.change)
+            await store.refresh()
+            #expect(savedWorkout["exercises"].array.first?["sets"].array.first?["notes"] == "Use lighter weights next time")
+        }
+    }
+
+    @Test func retryAppliesOnlyToTheReviewedVersion() async throws {
+        try await withStore { store in
+            saveElsewhere(benchPractice([Self.firstSet]))
+            await store.refresh()
+            let confirmed = store.snapshot
+            var edited = Self.firstSet
+            edited["notes"] = "First note"
+            saveElsewhere(benchPractice([edited]))
+            await store.refresh()
+            store.submit(["action": "remove", "workout": "push", "exercise": "bench"], seen: confirmed)
+            await store.refresh()
+            let first = try heldReview(store)
+            #expect(!store.outdated(first))
+
+            // The newer set syncs behind the open review.
+            saveElsewhere(benchPractice([edited, Self.newerSet]))
+            await store.refresh()
+            #expect(store.outdated(first))
+            store.retry(first)
+            await store.refresh()
+            #expect(submissions.isEmpty)
+            let second = try heldReview(store)
+            #expect(second.contents.first?.lines.last?.hasPrefix("2. New · ") == true)
+
+            // This set is saved but has not reached the phone when Retry is tapped.
+            var third = Self.newerSet
+            third["id"] = "third"
+            saveElsewhere(benchPractice([edited, Self.newerSet, third]))
+            store.retry(second)
+            await store.refresh()
+            #expect(savedWorkout["exercises"].array.first?["sets"].array.count == 3)
+            store.retry(try heldReview(store))
+            await store.refresh()
+            #expect(store.pending.isEmpty)
+            #expect(savedWorkout["exercises"].array.isEmpty)
+        }
+    }
+
+    @Test func aDisabledPluginDoesNotReportTheSetAsRemoved() {
+        let change = WorkoutChange(command: ["action": "edit", "workout": "push", "exercise": "bench", "set_id": "first",
+                                             "sets": [Self.firstSet]], baseline: Self.firstSet)
+        let review = WorkoutReview(change: change, seen: WorkoutSnapshot(fields: ["enabled": false]))
+        #expect(review.rows.isEmpty)
+        #expect(!review.canRetry)
+        #expect(review.notice == "Enable Workouts to see the latest saved version.")
+        #expect(review.outdated(by: WorkoutSnapshot(fields: ["enabled": true])))
+    }
+
     private func withStore(_ test: (WorkoutStore) async throws -> Void) async throws {
         WorkoutFixture.server.withLock { $0 = WorkoutFixture.Server() }
         let session = await syntheticAccountSession(protocolClass: WorkoutFixture.self)

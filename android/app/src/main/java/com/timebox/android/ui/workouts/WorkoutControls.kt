@@ -29,7 +29,6 @@ import com.timebox.android.ui.components.TimeboxDialog
 import com.timebox.android.ui.theme.TimeboxShapes
 import com.timebox.android.ui.theme.TimeboxTheme
 import java.time.Instant
-import java.util.Locale
 import java.util.UUID
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -54,14 +53,15 @@ internal fun rememberWorkoutStore(repository: TimeboxRepository): WorkoutStore? 
     }
 }
 
-internal typealias WorkoutAction = (String, Map<String, JsonElement>, String?, (String) -> Unit) -> Unit
+/** The snapshot is what the person confirmed or edited, or null when the screen is live. */
+internal typealias WorkoutAction = (String, Map<String, JsonElement>, String?, WorkoutSnapshot?, (String) -> Unit) -> Unit
 
 @Composable
 internal fun workoutActions(store: WorkoutStore): WorkoutAction {
     val scope = rememberCoroutineScope()
-    return { action, fields, rest, saved ->
+    return { action, fields, rest, seen, saved ->
         scope.launch {
-            store.enqueue(action, fields, rest)?.let { id ->
+            store.enqueue(action, fields, rest, seen)?.let { id ->
                 saved(id)
                 store.refresh()
             }
@@ -69,8 +69,8 @@ internal fun workoutActions(store: WorkoutStore): WorkoutAction {
     }
 }
 
-internal fun WorkoutAction.send(action: String, fields: Map<String, JsonElement>, done: (String) -> Unit = {}) =
-    invoke(action, fields, null, done)
+internal fun WorkoutAction.send(action: String, fields: Map<String, JsonElement>, seen: WorkoutSnapshot? = null, done: (String) -> Unit = {}) =
+    invoke(action, fields, null, seen, done)
 
 @Composable
 internal fun WorkoutAlerts(store: WorkoutStore?, state: WorkoutState) {
@@ -102,7 +102,9 @@ internal fun WorkoutLink(blockId: Int?, onOpen: () -> Unit = {}) {
 @Composable
 internal fun WorkoutSyncNotice(state: WorkoutState, store: WorkoutStore) {
     val scope = rememberCoroutineScope()
-    var review by remember { mutableStateOf(false) }
+    // Frozen while open: a sync must not change what Retry approves.
+    var reviewed by remember { mutableStateOf<WorkoutReview?>(null) }
+    val held = state.review
     val issue = state.issue
     val message = state.storageError ?: issue ?: when {
         state.offline && state.pending > 0 -> "Offline · ${state.pending} workout changes saved on this device"
@@ -113,22 +115,50 @@ internal fun WorkoutSyncNotice(state: WorkoutState, store: WorkoutStore) {
     WorkoutCard {
         Text(message, style = TimeboxTheme.type.bodySmall)
         when {
-            issue != null -> TextButton(onClick = { review = true }) { Text("Review change") }
+            issue != null -> if (held != null) TextButton(onClick = { reviewed = held }) { Text("Review pending change") }
             state.offline -> TextButton(onClick = { scope.launch { store.refresh() } }) { Text("Retry sync") }
         }
     }
-    if (review && issue != null) {
-        val change = state.pendingAction?.replaceFirstChar { it.uppercase() }.orEmpty()
-        val mode = state.exerciseMode ?: "total"
-        val body = listOfNotNull(state.pendingSummary?.let { "$change · $it" }, issue,
-            state.existingSet?.let { "Current set · ${it.display(mode)}" },
-            state.requestedSet?.let { "Pending set · ${it.display(mode)}" },
-            if (state.pendingAction == "start") "Retry switches from the timer now running." else null).joinToString("\n\n")
-        TimeboxDialog("Review workout change", body, { review = false },
-            SheetPrimary.Action("Retry change", onClick = { review = false; scope.launch { store.resolve(true) } }),
-            content = {
-                TextButton(onClick = { review = false; scope.launch { store.resolve(false) } }) { Text("Discard pending change", color = TimeboxTheme.colors.error) }
-            })
+    val open = reviewed
+    // Close when the change was sent or discarded elsewhere, such as from another screen.
+    if (open != null && held != null && held.command.text("operation_id") == open.command.text("operation_id")) {
+        val outdated = open.outdatedBy(held.seen)
+        TimeboxDialog("Review pending change", open.effect, { reviewed = null }, when {
+            outdated -> SheetPrimary.Action("Show latest version") { reviewed = held }
+            open.canRetry -> SheetPrimary.Action("Retry change") { reviewed = null; scope.launch { store.resolve(open, true) } }
+            else -> SheetPrimary.Disabled("Retry change")
+        }, content = {
+            if (outdated) Text("This entry changed while you were reviewing it. Check the latest version before retrying.",
+                style = TimeboxTheme.type.label)
+            WorkoutReviewDetails(open)
+            TextButton(onClick = { reviewed = null; scope.launch { store.resolve(open, false) } }) {
+                Text("Discard pending change", color = TimeboxTheme.colors.error)
+            }
+        })
+    }
+}
+
+@Composable
+private fun WorkoutReviewDetails(review: WorkoutReview) {
+    review.target?.let { Text(it, style = TimeboxTheme.type.label) }
+    review.notice?.let { Text(it, style = TimeboxTheme.type.bodySmall) }
+    review.rows.forEach { row ->
+        WorkoutCard {
+            Text(row.label, style = TimeboxTheme.type.label)
+            Text("Latest saved: ${row.latest}", style = TimeboxTheme.type.bodySmall)
+            Text("Your change: ${row.pending}", style = TimeboxTheme.type.bodySmall)
+        }
+    }
+    review.overwritten?.let { Text(it, style = TimeboxTheme.type.bodySmall) }
+    WorkoutContentsList(review.contents)
+}
+
+/** Everything a deletion removes, as listed when its dialog opened. */
+@Composable
+internal fun WorkoutContentsList(contents: List<WorkoutContents>) = contents.forEach { group ->
+    WorkoutCard {
+        Text(group.title, style = TimeboxTheme.type.label)
+        group.lines.forEach { Text(it, style = TimeboxTheme.type.bodySmall) }
     }
 }
 
@@ -219,12 +249,6 @@ internal fun workoutNow(): Instant {
         }
     }
     return now
-}
-
-internal fun workoutDuration(seconds: Long): String {
-    val safe = seconds.coerceAtLeast(0)
-    return if (safe >= 3600) "%d:%02d:%02d".format(Locale.ROOT, safe / 3600, safe / 60 % 60, safe % 60)
-        else "%d:%02d".format(Locale.ROOT, safe / 60, safe % 60)
 }
 
 internal fun workoutNumber(value: Double): String =

@@ -247,8 +247,7 @@ private struct WorkoutCSV: FileDocument {
 
 struct WorkoutSyncView: View {
     let store: WorkoutStore
-    @State private var discard: WorkoutChange?
-    @State private var retry: WorkoutChange?
+    @State private var review: WorkoutReview?
 
     var body: some View {
         List {
@@ -262,18 +261,7 @@ struct WorkoutSyncView: View {
                 Section(change.label) {
                     if let rejection = change.rejection {
                         Text(rejection)
-                        if let current = store.latestSet(for: change) {
-                            LabeledContent("Current set", value: current.description)
-                        }
-                        if let proposed = change.command["sets"].array.first {
-                            LabeledContent("Your set", value: WorkoutSet(fields: proposed).description)
-                        }
-                        DisclosureGroup("Your saved change") {
-                            let fields = change.command.object.filter { !["operation_id", "revision", "at", "expected_set"].contains($0.key) }
-                            ReviewFields(value: .object(fields))
-                        }
-                        Button("Review and retry") { retry = change }
-                        Button("Discard saved change", role: .destructive) { discard = change }
+                        Button("Review pending change") { review = store.review(change) }
                     } else {
                         Text("Saved on iPhone").foregroundStyle(.secondary)
                     }
@@ -281,17 +269,8 @@ struct WorkoutSyncView: View {
             }
         }
         .navigationTitle("Workout Sync")
-        .confirmationDialog("Apply this change to the latest workout?", isPresented: Binding(
-            get: { retry != nil }, set: { if !$0 { retry = nil } }), presenting: retry) { change in
-                Button("Apply saved change") { store.retry(change) }
-            } message: { change in
-                if change.action == "start" && store.snapshot.current != nil {
-                    Text("The current activity will stop if you start the workout.")
-                }
-            }
-        .confirmationDialog("Discard this saved change?", isPresented: Binding(
-            get: { discard != nil }, set: { if !$0 { discard = nil } }), presenting: discard) { change in
-                Button("Discard saved change", role: .destructive) { store.discard(change) }
-            }
+        .sheet(item: $review) { review in
+            NavigationStack { WorkoutReviewView(store: store, review: review) }
+        }
     }
 }
