@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useLocation } from 'react-router-dom'
 import { UndoNotice } from '../../components/UndoNotice'
 import { TransientFeedback } from '../../components/TransientFeedback'
@@ -15,7 +15,9 @@ export function ActivitySwitchUndoHost() {
   const [error, setError] = useState('')
   const [quick, setQuick] = useState<ActivitySwitchUndo>()
   const [editing, setEditing] = useState(false)
+  const planChange = useRef(false)
   useEffect(() => repository.subscribeSwitch(change => {
+    planChange.current = !!change.planChange
     setEditing(false)
     setQuick(change.quickType ? change : undefined)
     offer({
@@ -29,7 +31,9 @@ export function ActivitySwitchUndoHost() {
   useEffect(() => repository.subscribeUndoRejected(setError), [repository])
   useEffect(() => { dismiss() }, [location.key, dismiss])
   useEffect(() => {
-    const close = () => dismiss()
+    // Starting Focus with a duration saves the plan first, then opens Focus.
+    // That Undo covers the whole change, so it keeps its interval there and on exit.
+    const close = () => { if (!planChange.current) dismiss() }
     window.addEventListener('timebox:focus-open', close)
     window.addEventListener('timebox:focus-close', close)
     return () => {

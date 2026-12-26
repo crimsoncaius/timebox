@@ -37,3 +37,25 @@ it('retains the picker after a failed type change and shows a later Undo refusal
   act(() => refuse('Undo was not saved because the activity changed. reading is running.'))
   expect(screen.getByText(/reading is running/)).toBeVisible()
 })
+
+it('keeps a plan change Undo while Focus opens and closes, but not another activity Undo', async () => {
+  let offer: (undo: ActivitySwitchUndo) => void
+  const undoSwitch = vi.fn(async () => {})
+  fake.repo = {
+    state: { snapshot: { task_types: [] } }, undoSwitch, subscribeUndoRejected: () => () => {},
+    subscribeSwitch: (listener: typeof offer) => { offer = listener; return () => {} },
+  }
+  render(<MemoryRouter><ActivitySwitchUndoHost /></MemoryRouter>)
+  const focus = (change: 'open' | 'close') => act(() => { window.dispatchEvent(new Event(`timebox:focus-${change}`)) })
+  act(() => offer({ operationId: 'plan:1', name: 'Writing', at: '', planChange: true }))
+  focus('open')
+  expect(screen.getByRole('status', { name: 'Plan changed' })).toBeVisible()
+  focus('close')
+  await userEvent.click(screen.getByRole('button', { name: 'Undo' }))
+  expect(undoSwitch).toHaveBeenCalledWith('plan:1')
+  await waitFor(() => expect(screen.queryByText('Planned Writing')).toBeNull())
+  act(() => offer({ operationId: 'switch', name: 'Reading', at: '' }))
+  expect(screen.getByText('Switched to Reading')).toBeVisible()
+  focus('open')
+  expect(screen.queryByText('Switched to Reading')).toBeNull()
+})
