@@ -64,6 +64,7 @@ internal fun AccountSettings(
     var busy by remember { mutableStateOf(false) }
     var pickingFile by rememberSaveable { mutableStateOf(false) }
     var destination by remember { mutableStateOf<Uri?>(null) }
+    var openingAssistants by remember { mutableStateOf(false) }
 
     fun runAction(action: suspend () -> Unit) {
         if (busy || !planner.lease.active) return
@@ -102,11 +103,40 @@ internal fun AccountSettings(
         }
     }
 
+    suspend fun refreshGrants(): List<AssistantGrant> = try {
+        api.grants().also { grants = it }
+    } catch (error: Exception) {
+        // Never leave an outdated list on screen after a failed refresh.
+        grants = null
+        throw error
+    }
+
+    suspend fun changeAccess(disconnecting: List<AssistantGrant>? = null, change: suspend () -> Unit) {
+        val removed = removedNow(change)
+        val current = refreshGrants()
+        message = if (!removed) AccessAlreadyRemoved else disconnecting?.let { stillConnected(it, current) }
+    }
+
     fun reload() = runAction {
         account = api.account()
-        grants = api.grants()
+        refreshGrants()
     }
     LaunchedEffect(planner) { reload() }
+    LaunchedEffect(page) {
+        if (page == SettingsPage.Assistants) {
+            grants = null
+            openingAssistants = true
+        }
+    }
+    // Wait for any earlier request so its older list cannot replace this one.
+    LaunchedEffect(openingAssistants, busy) {
+        if (!openingAssistants || busy) return@LaunchedEffect
+        openingAssistants = false
+        runAction {
+            if (account == null) account = api.account()
+            refreshGrants()
+        }
+    }
 
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         if (!pickingFile) return@rememberLauncherForActivityResult
@@ -138,7 +168,7 @@ internal fun AccountSettings(
         }
     }
 
-    if (page == null) directory(account?.email, grants?.distinctBy { it.assistantId ?: it.id }?.size)
+    if (page == null) directory(account?.email, grants?.distinctBy { it.groupId }?.size)
     if (page == SettingsPage.Account) SettingsGroup(title = "Account", scope = "Google") {
         val identity = account
         SettingRow(identity?.email ?: "Timebox account", identity?.let {
@@ -196,7 +226,7 @@ internal fun AccountSettings(
     if (page == SettingsPage.Assistants) grants?.let { connected ->
         SettingsGroup(title = "Connected assistants", scope = "All devices",
             description = if (connected.isEmpty()) "No assistants have access." else null) {
-            connected.groupBy { it.assistantId ?: it.id }.forEach { (id, connections) ->
+            connected.groupBy { it.groupId }.forEach { (id, connections) ->
                 val first = connections.first()
                 val name = first.client
                 val allowed = connections.any { "write" in it.permissions }
@@ -209,10 +239,7 @@ internal fun AccountSettings(
                 }) {
                     if (adjustable) TimeboxSwitch(checked = allowed, label = "Allow changes by $name",
                         onCheckedChange = { enabled ->
-                            runAction {
-                                api.setAssistantAccess(id, mapOf("allow_changes" to enabled))
-                                grants = api.grants()
-                            }
+                            runAction { changeAccess { api.setAssistantAccess(id, mapOf("allow_changes" to enabled)) } }
                         })
                 }
                 Row {
@@ -222,22 +249,15 @@ internal fun AccountSettings(
                     }
                     TextButton(enabled = !busy, onClick = {
                         confirmation = Confirmation("Disconnect $name?", "This removes all listed connections for $name.", label = "Disconnect") {
-                            if (first.assistantId == null) api.revokeGrant(first.id) else api.disconnectAssistant(id)
-                            grants = api.grants()
+                            changeAccess(disconnecting = connections) { api.disconnect(connections) }
                         }
                     }) { Text("Disconnect") }
                 }
                 if (expanded) connections.forEach { grant ->
-                    val access = when {
-                        grant.writePaused -> "Changes paused"
-                        "write" in grant.permissions -> "Read and write"
-                        else -> "Read only"
-                    }
-                    SettingRow(access, "Connected ${grant.createdAt.take(16).replace('T', ' ')} UTC") {
+                    SettingRow(grant.access, "Connected ${grant.connected}") {
                         TextButton(enabled = !busy, onClick = {
-                            confirmation = Confirmation("Revoke access?", "Remove only this connection for $name.", label = "Revoke access") {
-                                api.revokeGrant(grant.id)
-                                grants = api.grants()
+                            confirmation = Confirmation("Revoke access?", revokeExplanation(grant), label = "Revoke access") {
+                                changeAccess { api.revokeGrant(grant.id) }
                             }
                         }) { Text("Revoke") }
                     }
@@ -247,7 +267,11 @@ internal fun AccountSettings(
     }
     if (page == SettingsPage.Account || page == SettingsPage.Assistants) {
         message?.let { Text(it, Modifier.padding(12.dp), style = TimeboxTheme.type.bodySmall, color = TimeboxTheme.colors.on) }
-        if (grants == null && !busy) TextButton(onClick = ::reload) { Text("Retry") }
+        if (grants == null) {
+            if (!busy && !openingAssistants) TextButton(onClick = ::reload) { Text("Retry") }
+            else if (page == SettingsPage.Assistants) Text("Loading assistants…", Modifier.padding(12.dp),
+                style = TimeboxTheme.type.bodySmall, color = TimeboxTheme.colors.on)
+        }
     }
     if (confirmWorkoutSignOut) {
         TimeboxDialog(

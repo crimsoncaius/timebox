@@ -1,7 +1,7 @@
 import { plannerSync } from '../battle-plan/plannerSync'
 import { useState } from 'react'
 import { SettingsRow, SettingsSection, SettingsToggle, settingsButtonClassName as button, settingsInputClassName } from '../../components/SettingsControls'
-import { fetchExport, fetchVoid } from '../../lib/api/client'
+import { ApiHttpError, fetchExport, fetchVoid } from '../../lib/api/client'
 import { plannerSession } from '../../lib/plannerSession'
 import { AccountError } from '../auth/AccountError'
 import { useAccountData, type Account } from '../auth/useAccountData'
@@ -70,6 +70,20 @@ export function AccountSettings() {
 
 function AssistantSettings() {
   const { data, busy, run, error, reload } = useAccountData<Grant[]>('/account/grants')
+  const [outcome, setOutcome] = useState<{ gone: true } | { gone: false; disconnected: string }>()
+  function change(path: string, options: RequestInit, disconnected?: string) {
+    setOutcome(undefined)
+    void run(async () => {
+      try {
+        await fetchVoid(path, options)
+        if (disconnected) setOutcome({ gone: false, disconnected })
+      } catch (reason) {
+        // Another client already removed it. Reload the list instead of offering a retry.
+        if (!(reason instanceof ApiHttpError && reason.status === 404)) throw reason
+        setOutcome({ gone: true })
+      }
+    })
+  }
   const groups = new Map<string, Grant[]>()
   for (const grant of data ?? []) {
     const id = grant.assistant_id ?? grant.id
@@ -77,6 +91,10 @@ function AssistantSettings() {
     if (connections) connections.push(grant)
     else groups.set(id, [grant])
   }
+  const reconnected = outcome?.gone === false && groups.get(outcome.disconnected)?.[0].client
+  const notice = outcome?.gone ? 'That access was already removed. The list is now up to date.'
+    : reconnected ? `Removed the listed connections. ${reconnected} has a newer connection that still has access.`
+    : undefined
   return <SettingsSection id="settings-grants" title="Connected assistants" scope="shared">
     {!data && busy && <p role="status" className="px-4 text-sm">Loading assistants…</p>}
     {data?.length === 0 && <p className="px-4 text-sm">No assistants connected.</p>}
@@ -91,9 +109,9 @@ function AssistantSettings() {
       return <div key={id} className="wrap-anywhere">
         <SettingsRow label={first.client} description={description}>
           {adjustable && <SettingsToggle label={`Allow changes by ${first.client}`} checked={allowed} disabled={busy}
-            onChange={enabled => void run(() => fetchVoid(path, {
+            onChange={enabled => change(path, {
               method: 'PATCH', body: JSON.stringify({ allow_changes: enabled }),
-            }))} />}
+            })} />}
         </SettingsRow>
         <div className="flex items-start justify-between gap-3 px-3.5 pb-2">
           <details className="min-w-0 grow">
@@ -105,17 +123,19 @@ function AssistantSettings() {
               description={`Connected ${date(grant.created_at)}`}>
               <button className={button} disabled={busy} onClick={() => {
                 if (confirm(`Remove only this connection for ${first.client}?`))
-                  void run(() => fetchVoid(`/account/grants/${grant.id}`, { method: 'DELETE' }))
+                  change(`/account/grants/${grant.id}`, { method: 'DELETE' })
               }}>Revoke access</button>
             </SettingsRow>)}
           </details>
           <button className={destructive} disabled={busy} onClick={() => {
-            if (confirm(`Disconnect ${first.client}? This removes all its listed connections.`))
-              void run(() => fetchVoid(path, { method: 'DELETE' }))
+            if (!confirm(`Disconnect ${first.client}? This removes all its listed connections.`)) return
+            const listed = new URLSearchParams(connections.map(grant => ['grant', grant.id]))
+            change(first.assistant_id ? `${path}?${listed}` : path, { method: 'DELETE' }, id)
           }}>Disconnect</button>
         </div>
       </div>
     })}
+    {notice && data && !busy && !error && <p role="status" className="px-4 py-2 text-sm">{notice}</p>}
     <AccountError error={error} reload={reload} />
   </SettingsSection>
 }

@@ -22,6 +22,13 @@ struct AssistantGrant: Decodable, Identifiable {
         if write_paused == true { return "Changes paused" }
         return writes ? "Read and write" : "Read only"
     }
+    /// Seconds separate connections approved within the same minute.
+    var connected: String {
+        "\(created_at.prefix(19).replacingOccurrences(of: "T", with: " ")) UTC"
+    }
+    var revokeExplanation: String {
+        "Remove only this connection for \(client). \(access), connected \(connected)."
+    }
 }
 
 struct AssistantGroup: Identifiable {
@@ -60,7 +67,10 @@ enum AccountChange {
         case .delete: return TimeboxRequest(.post, "account/delete")
         case .disconnect(let group):
             if let first = group.grants.first, first.assistant_id == nil { return Self.revocation(first) }
-            return TimeboxRequest(.delete, try Self.assistantPath(group.id))
+            // Remove only the connections the user saw. One added since then keeps its access.
+            return TimeboxRequest(.delete, try Self.assistantPath(group.id), query: group.grants.map {
+                URLQueryItem(name: "grant", value: $0.id.uuidString.lowercased())
+            })
         case .revoke(let grant): return Self.revocation(grant)
         case .access(let group, let allow):
             guard group.canAdjust else { throw URLError(.badURL) }
@@ -70,6 +80,15 @@ enum AccountChange {
     }
 
     struct PendingChanges: Error {}
+
+    static let alreadyRemoved = "That access was already removed. The list is now up to date."
+
+    /// Explains a disconnected assistant that is still listed after refreshing.
+    func stillConnected(in current: [AssistantGroup]) -> String? {
+        guard case .disconnect(let group) = self,
+              let newer = current.first(where: { $0.id == group.id }) else { return nil }
+        return "Removed the listed connections. \(newer.client) has a newer connection that still has access."
+    }
 
     private static func assistantPath(_ id: String) throws -> String {
         guard id.wholeMatch(of: /[a-zA-Z0-9_-]+/) != nil else { throw URLError(.badURL) }

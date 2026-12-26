@@ -147,6 +147,30 @@ it('confirms disconnecting every connection for one assistant', async () => {
   expect(api).toHaveBeenCalledTimes(2)
   fireEvent.click(disconnect)
   await screen.findByText('No assistants connected.')
-  expect(api.mock.calls[2][0]).toBe('/api/account/assistants/a')
+  expect(api.mock.calls[2][0]).toBe('/api/account/assistants/a?grant=one&grant=two')
   expect(api.mock.calls[2][1].method).toBe('DELETE')
+})
+
+it('keeps a connection added after the list was shown and says it still has access', async () => {
+  const listed = { id: 'one', assistant_id: 'a', client: 'Example', permissions: ['read'], created_at }
+  api.mockResolvedValueOnce(Response.json([listed])).mockResolvedValueOnce(Response.json(account))
+    .mockResolvedValueOnce(new Response(null, { status: 204 }))
+    .mockResolvedValueOnce(Response.json([{ ...listed, id: 'new' }]))
+  render(<AccountSettings />)
+  fireEvent.click(await screen.findByText('Disconnect'))
+  await screen.findByText('Removed the listed connections. Example has a newer connection that still has access.')
+  expect(api.mock.calls[2][0]).toBe('/api/account/assistants/a?grant=one')
+  expect(screen.getByText('1 connection')).toBeVisible()
+})
+
+it.each(['Disconnect', 'Revoke access'])('refreshes and explains when %s finds the connection already removed', async label => {
+  const listed = { id: 'one', assistant_id: 'a', client: 'Example', permissions: ['read'], created_at }
+  api.mockResolvedValueOnce(Response.json([listed])).mockResolvedValueOnce(Response.json(account))
+    .mockResolvedValueOnce(Response.json({ detail: 'Unavailable' }, { status: 404 }))
+  render(<AccountSettings />)
+  fireEvent.click(await screen.findByText('1 connection'))
+  fireEvent.click(screen.getByText(label))
+  await screen.findByText('That access was already removed. The list is now up to date.')
+  expect(screen.getByText('No assistants connected.')).toBeVisible()
+  expect(screen.queryByRole('alert')).toBeNull()
 })

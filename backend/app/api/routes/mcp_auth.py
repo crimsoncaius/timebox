@@ -10,7 +10,7 @@ from datetime import timedelta
 from urllib.parse import parse_qsl, urlencode, urlsplit
 from uuid import UUID
 
-from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
@@ -276,12 +276,20 @@ def include_mcp_auth(app: FastAPI, owner_dependency, recent_owner_dependency, id
     @app.delete("/account/assistants/{assistant_id}", status_code=204)
     def disconnect(
         assistant_id: str,
+        grant: list[UUID] | None = Query(None),
         owner: UUID = Depends(recent_owner_dependency),
         identity: GoogleIdentity = Depends(identity_dependency),
     ):
+        # Clients name the connections they showed, so one added since then keeps its access.
+        # Older apps send no list and still remove the whole group.
         with controls(owner, identity) as (db, _):
-            for grant in _assistant_grants(db, owner, assistant_id):
-                db.delete(grant)
+            removed = [
+                row for row in _assistant_grants(db, owner, assistant_id) if grant is None or row.id in grant
+            ]
+            if not removed:
+                raise HTTPException(404, "Assistant unavailable")
+            for row in removed:
+                db.delete(row)
             audit(db, "mcp_disconnected", owner, owner)
 
     @app.delete("/account/grants/{grant_id}", status_code=204)

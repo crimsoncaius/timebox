@@ -535,3 +535,39 @@ def test_equal_names_do_not_merge_local_registrations_or_hosted_clients(api):
     assert api.get("/projects", headers=other).status_code == 401
     for headers in (hosted, local):
         assert api.get("/projects", headers=headers).status_code == 200
+
+
+def test_disconnect_removes_only_the_listed_connections(api):
+    first, _, _ = issue(api)
+    second, _, _ = issue(api, write=True)
+    listed = api.get("/account/grants", headers=ALICE).json()
+    path = "/account/assistants/" + listed[0]["assistant_id"]
+    shown = {"grant": [grant["id"] for grant in listed]}
+    # Another client connects, and one more is still exchanging its code, after the list was shown.
+    added, _, _ = issue(api, write=True)
+    verifier, params = registration(api)
+    code = approve(api, review(api, params), verifier, params)
+    # Bob has the same assistant. Neither owner can name the other's connections.
+    bob, _, _ = issue(api, BOB)
+    bobs = {"grant": [grant["id"] for grant in api.get("/account/grants", headers=BOB).json()]}
+    assert api.delete(path, headers=BOB, params=shown).status_code == 404
+    assert api.delete(path, headers=ALICE, params=bobs).status_code == 404
+    assert api.delete(path, headers=bearer("old"), params=shown).status_code == 428
+    assert api.delete(path, headers=ALICE, params={"grant": "invalid"}).status_code == 422
+    for headers in (first, second, added, bob):
+        assert api.get("/projects", headers=headers).status_code == 200
+
+    # A listed connection that is already gone does not block removing the others.
+    assert api.delete("/account/grants/" + listed[0]["id"], headers=ALICE).status_code == 204
+    assert api.delete(path, headers=ALICE, params=shown).status_code == 204
+    for headers in (first, second):
+        assert api.get("/projects", headers=headers).status_code == 401
+    assert api.post("/projects", headers=added, json={"name": "Still connected"}).status_code == 201
+    assert api.get("/projects", headers=bob).status_code == 200
+    assert api.post("/oauth/token", data=code).status_code == 200
+
+    # Every listed connection is gone. The stale confirmation must leave the replacements alone.
+    assert api.delete(path, headers=ALICE, params=shown).status_code == 404
+    remaining = api.get("/account/grants", headers=ALICE).json()
+    assert len(remaining) == 2 and not {grant["id"] for grant in remaining} & set(shown["grant"])
+    assert api.get("/projects", headers=added).status_code == 200

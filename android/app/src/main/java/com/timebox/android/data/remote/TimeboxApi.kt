@@ -67,7 +67,7 @@ interface TimeboxApi {
     suspend fun setAssistantAccess(@Path("id") id: String, @Body access: Map<String, Boolean>)
 
     @DELETE("account/assistants/{id}")
-    suspend fun disconnectAssistant(@Path("id") id: String)
+    suspend fun disconnectAssistant(@Path("id") id: String, @Query("grant") listed: List<String>)
 
     @DELETE("account/grants/{id}")
     suspend fun revokeGrant(@Path("id") id: String)
