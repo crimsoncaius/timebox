@@ -155,8 +155,7 @@ def start_session(data, c, key, timeline, journal, prefs):
         started_type = timeline.current.task_type_id
         data["discarded"] = [s for s in data.get("discarded", []) if s != ref]
     else:
-        type_id = c.task_type_id or next(iter(prefs.task_type_ids), None)
-        ref = journal.begin(type_id, name)
+        ref = journal.begin(prefs, name)
         started_type = journal.started_type
     if c.resume:
         previous["sources"].append(ref)
@@ -213,7 +212,7 @@ def update_session(data, c, timeline, journal, prefs):
     elif c.action == "relink":
         require(not blocks, "The workout is already linked.")
         if c.restore_type:
-            journal.restore(session, c.task_type_id or next(iter(prefs.task_type_ids), None))
+            journal.restore(session, prefs)
         else:
             block = timeline.blocks.get(c.attach)
             require(block and block.task_type_id in timeline.allowed, "Choose a linked activity.")

@@ -186,7 +186,14 @@ class Journal:
         require(result.acknowledgement.outcome == "applied", "Activity changed. Refresh first.")
         return str(op.operation_id)
 
-    def begin(self, type_id, name):
+    def _linked_type(self, prefs):
+        # Resolve the queued selection like the saved links, keeping the command intact for retries.
+        type_id = self.command.task_type_id
+        ids = prefs.task_type_ids if type_id is None else resolve_links(self.db, [type_id])
+        require(ids and ids[0] in self.timeline.allowed, "Choose a linked workout Task Type.")
+        return ids[0]
+
+    def begin(self, prefs, name):
         c = self.command
         current = self.timeline.current
         if c.planned_block_id:
@@ -196,7 +203,8 @@ class Journal:
                 "Select a matching workout plan.",
             )
             type_id = plan.task_type_id
-        require(type_id in self.timeline.allowed, "Choose a linked workout Task Type.")
+        else:
+            type_id = self._linked_type(prefs)
         self.started_type = type_id
         if c.action == "historical":
             require(c.end <= datetime.now(UTC), "Provide a completed time range.")
@@ -241,8 +249,8 @@ class Journal:
                 effective=dict(mode="range", at=instant(row.start_at), end=instant(row.end_at)),
             )
 
-    def restore(self, session, type_id):
-        require(type_id in self.timeline.allowed, "Choose a linked workout Task Type.")
+    def restore(self, session, prefs):
+        type_id = self._linked_type(prefs)
         blocks = [b for b in self.timeline.blocks.values() if source(b) in session["sources"]]
         require(blocks, "The original activity was deleted. Link another workout interval.")
         for row in blocks:
