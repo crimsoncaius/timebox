@@ -2,6 +2,7 @@ import datetime as dt
 import importlib.util
 from pathlib import Path
 
+import pytest
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from sqlalchemy import create_engine, select, text
@@ -252,3 +253,52 @@ def test_item_tick_rejects_unknown_items_and_future_days(client):
     assert client.post(f"/habits/{other}/items/{stretch}/days/{day(0).isoformat()}").status_code == 404
     future = dt.date.today() + dt.timedelta(days=3)
     assert client.post(f"/habits/{key}/items/{stretch}/days/{future.isoformat()}").status_code == 422
+
+
+# Duplicate titles (#547): plain lines carry no IDs, so equal lines pair by order and place.
+
+
+def ids(client, key: int) -> list[int]:
+    saved = client.get(f"/recurring-templates/{key}").json()["checklist_items"]
+    return [item["id"] for item in sorted(saved, key=lambda item: item["position"])]
+
+
+@pytest.mark.parametrize(("before", "after", "kept"), [
+    (["Read", "Read"], ["Read novel", "Read"], [0, 1]),
+    (["Read", "Read"], ["Read", "Read novel"], [0, 1]),
+    (["Read", "Read", "Journal"], ["Read novel", "Read", "Journal"], [0, 1, 2]),
+    (["Read", "Read", "Read"], ["Read", "Read novel", "Read"], [0, 1, 2]),
+    (["Tea", "tea"], ["Green tea", "tea"], [0, 1]),
+    (["Tea", "tea"], ["tea", "Tea"], [1, 0]),
+    (["Read", "Read"], ["read", "Read"], [0, 1]),
+    # Inserting, moving or deleting a neighbor never swaps the equal lines.
+    (["Read", "Read"], ["Stretch", "Read", "Read"], [None, 0, 1]),
+    (["Read", "Read", "Journal"], ["Journal", "Read", "Read"], [2, 0, 1]),
+    (["Read", "Journal", "Read"], ["Journal", "Read"], [1, 2]),
+    (["Read", "Journal", "Read"], ["Read", "Journal"], [0, 1]),
+    (["Read", "Journal"], ["Read", "Journal", "Read"], [0, 1, None]),
+    (["Read", "Read"], ["Read"], [0]),
+])
+def test_duplicate_titles_keep_their_own_identity(client, before, after, kept):
+    key = create_routine(client, checklist_titles=before, start_date=dt.date.today().isoformat())
+    old = ids(client, key)
+    patch(client, key, checklist_titles=after)
+    new = ids(client, key)
+    assert [old.index(item) if item in old else None for item in new] == kept
+
+
+@pytest.mark.parametrize("titles", [["Read novel", "Read"], ["Read", "Read novel"], ["Read", "Read"]])
+def test_editing_one_duplicate_keeps_each_items_history(client, titles):
+    key = create_routine(client, checklist_titles=["Read", "Read"])
+    first, second = ids(client, key)
+    for item, on in ((first, day(1)), (second, day(2))):
+        response = client.post(f"/habits/{key}/items/{item}/days/{on.isoformat()}")
+        assert response.status_code == 200, response.text
+
+    patch(client, key, checklist_titles=titles)
+
+    assert ids(client, key) == [first, second]
+    history = {item["item_id"]: item for item in row(week(client, LAST_WEEK), key)["items"]}
+    assert [history[item]["title"] for item in (first, second)] == titles
+    met = {item: [i for i, state in enumerate(states(history[item])) if state == "met"] for item in history}
+    assert met == {first: [1], second: [2]}

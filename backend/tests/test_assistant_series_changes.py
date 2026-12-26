@@ -144,6 +144,20 @@ def test_cadence_and_habit_edit_preserves_completed_occurrence_and_updates_check
         assert db.get(Task, completed_id).status == "completed"
 
 
+def test_renaming_the_first_duplicate_checklist_item_keeps_both_links(client):
+    assert confirm(client, stage(create(options={"checklist_titles": ["Read", "Read"]})))["status"] == "applied"
+    with Session(get_engine()) as db:
+        row = db.scalars(select(RecurringTemplate)).one()
+        series_id, before = row.id, [item.id for item in row.checklist_items]
+    proposal = stage({"action": "patch_series", "series_id": series_id,
+                      "set": {"checklist_titles": ["Read novel", "Read"]}})
+    assert not any("Remove the Checklist Item link" in line for line in proposal["details"])
+    assert confirm(client, proposal)["status"] == "applied"
+    with Session(get_engine()) as db:
+        saved = db.get(RecurringTemplate, series_id).checklist_items
+        assert [(item.id, item.title) for item in saved] == list(zip(before, ["Read novel", "Read"]))
+
+
 def test_resume_paused_series_only_after_confirmation(client):
     assert confirm(client, stage(create()))["status"] == "applied"
     with Session(get_engine()) as db:
