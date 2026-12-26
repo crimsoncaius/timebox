@@ -6,6 +6,7 @@ import datetime as dt
 from sqlalchemy import CheckConstraint, Date, DateTime, ForeignKey, Integer, String, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
+from app.core.time import utc_now
 from app.db.base import Base
 
 
@@ -23,9 +24,10 @@ class TimeGoal(Base):
     interval: Mapped[int] = mapped_column(Integer)
     start_date: Mapped[dt.date] = mapped_column(Date)
     end_date: Mapped[dt.date | None] = mapped_column(Date)
-    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    # Keep subsecond precision for reviews even if SQLite reuses a deleted goal ID.
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=utc_now, server_default=func.now())
     updated_at: Mapped[dt.datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(),
+        DateTime(timezone=True), default=utc_now, server_default=func.now(), onupdate=utc_now,
     )
     task_type: Mapped[TaskType] = relationship("TaskType")
     targets: Mapped[list[TimeGoalTarget]] = relationship(
