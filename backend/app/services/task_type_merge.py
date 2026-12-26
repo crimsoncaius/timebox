@@ -13,12 +13,13 @@ from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app.core.time import utc_now
-from app.models.activity import ActivityOperation, ActivityState, PlannedRecordingUndo
+from app.models.activity import ActivityOperation, ActivityState
 from app.models.battle_plan import RecurringTemplate, Task, TaskCompletionOperation, TaskStatus
 from app.models.task_type import TaskType
 from app.models.time_block import BlockLane, TimeBlock
 from app.models.time_goal import TimeGoal
 from app.schemas.task_type import TaskTypeMergeChange, TaskTypeMergePreview
+from app.services import activity_reconciliation as journal
 from app.services.task_type_service import _touch_days, list_task_types
 
 
@@ -95,6 +96,9 @@ def merge(db: Session, source_id: int, target_id: int, token: str | None) -> Tas
         raise StaleMergePreview(
             "Task Type branches changed. Review the refreshed merge before confirming again."
         )
+    state = db.get(ActivityState, 1)
+    if state and state.reconciliation:
+        journal.initialize(db, state)
     rows = {r.name: r for r in list_task_types(db)}
     now = utc_now()
     mapping = {}
@@ -128,15 +132,18 @@ def merge(db: Session, source_id: int, target_id: int, token: str | None) -> Tas
             )
         db.execute(update(TaskType).where(TaskType.merged_into_id == old).values(merged_into_id=new))
     _touch_days(db, day_ids)
-    state = db.get(ActivityState, 1)
+
+    def remap_block(data):
+        updated = _remap(data, mapping)
+        if data["task_type_id"] in mapping:
+            # Match the bulk update so replay won't replace an unchanged row.
+            updated["updated_at"] = journal.stamp(now)
+        return updated
+
+    operations = list(db.scalars(select(ActivityOperation).where(ActivityOperation.intent.is_not(None))))
+    journal.rewrite_references(db, state, operations, remap_block)
     if state:
         state.cursor += 1
-        if state.reconciliation:
-            state.reconciliation = _remap(state.reconciliation, mapping)
-    for op in db.scalars(select(ActivityOperation).where(ActivityOperation.intent.is_not(None))):
-        op.intent = _remap(op.intent, mapping)
-    for undo in db.scalars(select(PlannedRecordingUndo)):
-        undo.payload = _remap(undo.payload, mapping)
     for op in db.scalars(select(TaskCompletionOperation)):
         op.snapshot_json = json.dumps(_remap(json.loads(op.snapshot_json), mapping))
     db.flush()

@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BattlePlanPage } from './BattlePlanPage'
+import { TaskDetailPanel } from './TaskDetailPanel'
 import type { BattleTask, Project, Subtask, TaskType } from '../../lib/api'
 
 const project: Project = {
@@ -626,7 +627,7 @@ describe('BattlePlanPage', () => {
     await user.click(screen.getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(globalThis.fetch).toHaveBeenCalledWith(
       expect.stringMatching(/\/tasks\/11$/),
-      expect.objectContaining({ method: 'PATCH', body: expect.stringContaining('"deadline_date":null,"deadline_at":null,"reminder_at":"2099-09-19T09:00:00.000Z"') }),
+      expect.objectContaining({ method: 'PATCH', body: JSON.stringify({ reminder_at: '2099-09-19T09:00:00.000Z' }) }),
     ))
   })
 
@@ -639,8 +640,9 @@ describe('BattlePlanPage', () => {
     await user.click(screen.getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(globalThis.fetch).toHaveBeenCalledWith(
       expect.stringMatching(/\/tasks\/11$/),
-      expect.objectContaining({ method: 'PATCH', body: expect.stringContaining('"reminder_at":"2000-01-01T12:00:42Z"') }),
+      expect.objectContaining({ method: 'PATCH', body: JSON.stringify({ title: 'Draft launch brief edited' }) }),
     ))
+    expect(activeTasks[0].reminder_at).toBe('2000-01-01T12:00:42Z')
     await user.click(await screen.findByText('Draft launch brief edited'))
     await user.click(screen.getByLabelText('Edit reminder'))
     expect(screen.getByLabelText('Reminder date')).toHaveValue('')
@@ -668,7 +670,75 @@ describe('BattlePlanPage', () => {
     }))
   })
 
-  it('keeps task edits local until Save and commits the full task draft', async () => {
+  it('clears a saved deadline and reminder without resending the title', async () => {
+    activeTasks = [task({ reminder_at: '2099-08-15T12:00:00Z' })]
+    const user = userEvent.setup()
+    render(<MemoryRouter initialEntries={['/battle-plan?task=11']}><BattlePlanPage /></MemoryRouter>)
+    await user.type(await screen.findByLabelText('Title'), '  ')
+    await user.click(screen.getByLabelText('Edit deadline'))
+    await user.click(screen.getByRole('button', { name: 'Clear deadline' }))
+    await user.click(screen.getByLabelText('Edit reminder'))
+    await user.click(screen.getByRole('button', { name: 'Clear reminder' }))
+    activeTasks[0] = { ...activeTasks[0], title: 'Other title' }
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(activeTasks[0]).toMatchObject({ title: 'Other title', deadline_date: null, deadline_at: null, reminder_at: null })
+  })
+
+  it('completes a Task without patching the unchanged draft', async () => {
+    const user = userEvent.setup()
+    render(<MemoryRouter initialEntries={['/battle-plan?task=11']}><BattlePlanPage /></MemoryRouter>)
+    await user.selectOptions(await screen.findByLabelText('Status'), 'completed')
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    expect(await screen.findByRole('status', { name: 'Task completion undo' })).toBeVisible()
+    expect(globalThis.fetch).not.toHaveBeenCalledWith(
+      expect.stringMatching(/\/tasks\/11$/),
+      expect.objectContaining({ method: 'PATCH' }),
+    )
+  })
+
+  it.each([
+    { field: 'Title', value: '  Revised brief  ', patch: { title: 'Revised brief' } },
+    { field: 'Description', value: 'New notes', patch: { description: 'New notes' } },
+    { field: 'Description', value: '', patch: { description: '' } },
+  ])('saves $field as $value with Done and keeps the other tab’s changes', async ({ field, value, patch }) => {
+    const user = userEvent.setup()
+    render(<MemoryRouter initialEntries={['/battle-plan?task=11']}><BattlePlanPage /></MemoryRouter>)
+    await user.selectOptions(await screen.findByLabelText('Status'), 'completed')
+    fireEvent.change(screen.getByLabelText(field), { target: { value } })
+    const otherEdit = field === 'Title' ? { description: 'Other notes' } : { title: 'Other title' }
+    activeTasks = [task(otherEdit)]
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    expect(await screen.findByRole('status', { name: 'Task completion undo' })).toBeVisible()
+    expect(activeTasks[0]).toMatchObject({ ...otherEdit, ...patch, status: 'completed' })
+    expect(globalThis.fetch).toHaveBeenCalledWith(
+      expect.stringMatching(/\/tasks\/11$/),
+      expect.objectContaining({ method: 'PATCH', body: JSON.stringify(patch) }),
+    )
+  })
+
+  it.each([false, true])('uses the opening draft after a Task refresh (planner sync %s)', async (sync) => {
+    const user = userEvent.setup()
+    const patch = vi.fn()
+    const panel = (row: BattleTask) => (
+      <MemoryRouter>
+        <TaskDetailPanel
+          task={row} readinessPending={false} projects={[project]} taskTypes={[taskType]}
+          timezone="UTC" serverNowIso="2026-08-15T12:00:00Z"
+          onPatch={patch} onRename={sync ? vi.fn() : undefined} onClose={vi.fn()}
+          onSetCompletion={vi.fn()} onAddSubtask={vi.fn()}
+          onSetSubtaskChecked={vi.fn()} onTrash={vi.fn()} onCreateTaskTypePath={vi.fn()}
+        />
+      </MemoryRouter>
+    )
+    const view = render(panel(task()))
+    await user.clear(screen.getByLabelText('Description'))
+    view.rerender(panel(task({ title: 'Other title', status: 'in_progress', deadline_date: null, urgency: 'low' })))
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    expect(patch).toHaveBeenCalledWith(11, { description: '' })
+  })
+
+  it('keeps task edits local until Save and commits only the changes', async () => {
     const user = userEvent.setup()
     render(<MemoryRouter initialEntries={['/battle-plan']}><BattlePlanPage /></MemoryRouter>)
     await user.click(await screen.findByText('Draft launch brief'))
@@ -684,7 +754,7 @@ describe('BattlePlanPage', () => {
       expect.stringMatching(/\/tasks\/11$/),
       expect.objectContaining({
         method: 'PATCH',
-        body: expect.stringMatching(/"is_blocked":true.*"urgency":"low"/),
+        body: JSON.stringify({ is_blocked: true, urgency: 'low' }),
       }),
     ))
     await waitFor(() => {

@@ -195,9 +195,35 @@ extension PlannerJournalTests {
         #expect(current.tasks[0]["ready_to_plan"] == false)
     }
 
+    @Test func completionKeepsItsOriginalGenerationAcrossRestartAndConflict() throws {
+        var state = base
+        let original: JSON = ["id": 1, "status": "open", "completion_generation": 3]
+        let captured: JSON = "2026-04-05T02:00:50Z"
+        let legacy: JSON = ["status": "open", "completed_at": .null]
+        #expect(legacy.completionExpectation == legacy)
+        for expected in [legacy, original.completionExpectation] {
+            var journal = PlannerJournal()
+            let op = try journal.append(["kind": "complete", "target": 1, "expected": expected,
+                                         "values": ["captured_at": captured]])
+            let remote = original.merging(["completion_generation": 4, "reminder_at": "2026-04-06T00:00:00Z"])
+            state["tasks"]["items"] = .array([remote])
+            state["days"] = [["date": "2026-04-06", "meta": ["timezone": "UTC"], "time_blocks": [
+                ["id": 10, "lane": "planned", "task_id": 1, "start_minute": 540, "note": "Keep"]]]]
+            journal = try JSONDecoder().decode(PlannerJournal.self, from: JSONEncoder().encode(journal))
+            let queued = try #require(journal.upload)
+            #expect(journal.command(queued)["expected"] == expected)
+            journal.reject(op.id, reason: "Review")
+            #expect(journal.operations.first?.rejection == "Review")
+            #expect(journal.operations.first?.action == op.action)
+            let view = PlannerProjection(snapshot: state, journal: journal)
+            #expect(view.tasks == [remote])
+            #expect(view.days.first?["time_blocks"].array.first?["note"] == "Keep")
+        }
+    }
+
     @Test func completionUsesCapturedInstantAndUndoRestoresUnconfirmedPlan() throws {
         var state = base
-        state["tasks"]["items"] = [["id": 1, "status": "in_progress", "planned_dates": ["2026-04-05"],
+        state["tasks"]["items"] = [["id": 1, "status": "in_progress", "completion_generation": 3, "planned_dates": ["2026-04-05"],
                                     "subtasks": [["id": 7, "checked": false]]]]
         state["days"] = [["date": "2026-04-05", "meta": ["timezone": "Asia/Singapore"],
                           "time_blocks": [
@@ -213,11 +239,16 @@ extension PlannerJournalTests {
         let done = PlannerProjection(snapshot: state, journal: journal)
         #expect(done.days[0]["time_blocks"].array.map(\.id) == [10, 11])
         #expect(done.tasks[0]["completed_at"] == captured)
+        #expect(done.tasks[0].completionExpectation["completion_generation"] == 3)
         #expect(done.tasks[0]["subtasks"].array.first?["effectively_resolved"] == true)
+        var reopened = journal
+        _ = try reopened.append(["kind": "reopen", "target": 1, "expected": done.tasks[0].completionExpectation])
+        #expect(PlannerProjection(snapshot: state, journal: reopened).tasks[0]["completion_generation"] == 4)
         _ = try journal.append(["kind": "undo", "target": 1, "values": [
             "operation": .string(completion.id), "previous": "in_progress"]])
         let undo = PlannerProjection(snapshot: state, journal: journal)
         #expect(undo.tasks[0]["status"] == "in_progress")
+        #expect(undo.tasks[0].completionExpectation["completion_generation"] == 4)
         #expect(undo.days[0]["time_blocks"].array.map(\.id) == [10, 11, 12])
     }
 }

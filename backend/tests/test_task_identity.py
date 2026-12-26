@@ -106,7 +106,7 @@ def test_startup_preserves_linked_rows_and_reserves_deleted_history_ids(
     monkeypatch,
 ):
     monkeypatch.setenv("AUTO_CREATE_TABLES", "0")
-    prepare_legacy_schema(sqlite_file, "056_workouts")
+    prepare_legacy_schema(sqlite_file, "057_completion_generation")
     parent = _task(client, "Keep")
     child = _task(client, "Child", parent_id=parent["id"])
     block = _planned_block(client, "2099-05-01", parent, _task_type(client))

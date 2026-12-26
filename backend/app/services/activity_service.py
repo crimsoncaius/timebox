@@ -38,6 +38,9 @@ def _lock(db: Session) -> ActivityState:
             raise ValueError("Activity development requires an isolated database without legacy Actuals")
         state.enabled = True
         db.flush()
+    if state.reconciliation is not None:
+        # Coverage in the very first snapshot must agree with the saved records.
+        reconciliation.initialize(db, state)
     return state
 
 

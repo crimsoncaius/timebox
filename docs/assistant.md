@@ -679,7 +679,7 @@ history. `read_settings` returns the Reporting Time Zone and the device-local se
 sending device reports in the message's optional `device_settings` object (Focus keep-awake,
 Inactivity Prompts, Daily Reminders, Planned Block Reminders). Web omits this object.
 
-Conversations that negotiate `domain_proposals_v1` (Android and Web) also get
+Conversations that negotiate `domain_proposals_v1` (Android, iOS and web) also get
 `propose_habit_ticks` (up to 14 ticks, unticks or quota sessions in total, with
 multiple quota sessions on a single date),
 `propose_time_goal` (create, change target from next period, replace, delete) and
@@ -688,9 +688,17 @@ Habit ticks, Time Goal changes and the Reporting Time Zone are confirmed on the 
 with `POST /assistant/domain-proposals/{id}/confirm`. Confirmation requires the
 originating response to have completed and the proposal to be pending and less than 15
 minutes old. The whole set applies in one transaction under writer admission, or the
-proposal becomes `stale` when its reviewed state changed. Repeats return the saved receipt;
-`GET` returns its status and `POST .../dismiss` dismisses it. Device-local settings are
-proposals with `applier: "device"`: Android applies `device_change` to its own preferences
+proposal becomes `stale` when its reviewed state changed. Repeats return the saved receipt.
+`GET` returns its status and `POST .../dismiss` dismisses it.
+
+Time Goal confirmation checks the identity and full path of each reviewed Task Type,
+including both the current and proposed types for a replacement. If a type was renamed,
+moved, merged away or deleted, ask the Assistant for a fresh review. Reusing a path
+for another type cannot redirect an approval. Confirmation still works after a merge
+into a reviewed type if its identity and path stay the same. Older pending Time Goal
+proposals without these checks require a fresh review. Applied receipts remain available.
+
+Device-local settings use `applier: "device"`. Android applies `device_change` to its own preferences
 and the server never executes them. Web shows device proposals with an
 Android-only label and no action controls. See [ADR 0028](adr/0028-assistant-habit-goal-and-settings-proposals.md).
 Deploy migration `046_stream_G_domain_proposals` before the backend.

@@ -126,6 +126,33 @@ struct VoicePolicyTests {
                           types: types, now: now, zone: zone)
     }
 
+    @Test func earlierQuickStartUsesTheGuardedEditOnlyInAGap() throws {
+        let current: JSON = ["id": 4, "task_type_id": 7, "start_at": TrackingTime.stamp(now.addingTimeInterval(-900)),
+                             "note": "Keep this", "planned_block_id": 15]
+        var value = result
+        value["timing"] = "extract"
+        value["effective_at"] = TrackingTime.stamp(now.addingTimeInterval(-1200))
+        var previous: JSON = ["id": 3, "task_type_id": 7, "start_at": TrackingTime.stamp(now.addingTimeInterval(-1800)),
+                              "end_at": value["effective_at"]]
+        let edit = try decision(value, records: [previous, current])
+        #expect(edit.kind == .edit)
+        let fields = edit.fields(result: value, target: current)
+        var journal = TrackingJournal(account: UUID(), origin: URL(string: "https://example.test")!)
+        try journal.accept(["protocol": "activity-online-v1", "server_at": TrackingTime.stamp(now),
+                            "full_snapshot": true, "offline_ready": true, "records": [previous, current],
+                            "cursor": 1, "task_types": .array(types)], wall: now)
+        let id = try #require(value["request_id"].string.flatMap(UUID.init(uuidString:)))
+        try journal.append(#require(edit.kind), now: now, target: current, start: edit.at, fields: fields, operation: id)
+        #expect(journal.first?["target_source"] == "baseline:4")
+        #expect(journal.first?["target_start_at"] == current["start_at"])
+        #expect(journal.timeline.current?["id"] == 4)
+        #expect(journal.timeline.current?["note"] == "Keep this")
+        #expect(journal.timeline.current?["planned_block_id"] == 15)
+        #expect(journal.timeline.current?["start_at"] == value["effective_at"])
+        previous["end_at"] = current["start_at"]
+        #expect(try decision(value, records: [previous, current]).kind == .switch)
+    }
+
     @Test func explicitRetryRequiresOriginalDeviceServerAndReconciledJournal() throws {
         var entry = QuickAttempt(endpoint: "https://timebox.test", device: "one", date: now, command: "Start reading")
         let first = entry.prepare(current: nil)

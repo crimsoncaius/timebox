@@ -56,7 +56,7 @@ internal class PlannerProjection(state: BattlePlanDiskState) {
                         rows[parent.id] = parent.copy(subtasks = parent.subtasks + child)
                     }
                 } else if (row == null) {
-                    rows[id] = BattleTaskDto(id=id,title=op.title,description="",readyToPlan=false,
+                    rows[id] = BattleTaskDto(id=id,title=op.title,description="",readyToPlan=false,completionGeneration=0,
                         status="open",position=(rows.values.filter { it.status == (values.text("status") ?: "open") }.maxOfOrNull { it.position } ?: 0)+1,createdAt=at,updatedAt=at).patch(values)
                 }
                 "edit","check" -> if (row != null) rows[id] = row.patch(values) else {
@@ -102,8 +102,13 @@ internal class PlannerProjection(state: BattlePlanDiskState) {
                     rows[item.jsonObject.number("task_id")]?.let { rows[it.id] = it.patch(item.jsonObject) }
                 }
                 "complete","reopen","undo" -> if (row != null) {
-                    if (kind == "undo" && pending.any { it.operationId == values.text("operation") }) continue
                     val done = kind == "complete"
+                    val generation = row.completionGeneration?.let { if (done) it else it + 1 }
+                    if (kind == "undo" && pending.any { it.operationId == values.text("operation") }) {
+                        // Both commands still run, even though their visible effects cancel.
+                        rows[id] = row.copy(completionGeneration = generation)
+                        continue
+                    }
                     if (done) {
                         val captured = java.time.Instant.parse(values.text("captured_at"))
                         days.replaceAll { _, day ->
@@ -118,7 +123,7 @@ internal class PlannerProjection(state: BattlePlanDiskState) {
                             day.copy(timeBlocks=blocks,plannedMinutes=blocks.sumOf { it.endMinute-it.startMinute })
                         }
                     }
-                    rows[id] = row.copy(status=if (done) "completed" else values.text("previous") ?: "open",
+                    rows[id] = row.copy(completionGeneration=generation, status=if (done) "completed" else values.text("previous") ?: "open",
                         readyToPlan=false,isBlocked=false,blockingReason=null,reminderAt=null,
                         completedAt=values.text("captured_at"),subtasks=row.subtasks.map { it.copy(effectivelyResolved=done || it.checked) })
                 }

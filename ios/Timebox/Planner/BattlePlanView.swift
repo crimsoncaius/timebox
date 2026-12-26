@@ -803,7 +803,7 @@ struct BattlePlanView: View {
         } else if target == .completed {
             attempt { notify("Task completed", undo: .queued(try planner.complete(row))) }
         } else if completed {
-            attempt { try planner.submit(["kind": "reopen", "target": row["id"], "expected": row.fields(["status", "completed_at"])]) }
+            attempt { try planner.reopen(row) }
         } else {
             attempt { try planner.moveToColumn(row, to: target, visible: scope) }
         }

@@ -2,6 +2,7 @@ import { plannerKey, plannerSession } from '../../lib/plannerSession'
 import { ApiHttpError, fetchJson } from '../../lib/api/client'
 import type { ActualBlock, TaskType } from '../../lib/api'
 import { errorMessage } from '../../lib/errors'
+import { instantMicroseconds as instant } from '../../lib/time'
 import { quickTrackingKind, type QuickInterpretation } from './quickTracking'
 import { isSameRunningActual } from './saveRunningActual'
 
@@ -145,10 +146,7 @@ export class ActivityRepository {
     return snapshot
   }
   private projectRanges(snapshot: ActivitySnapshot): ActivitySnapshot {
-    // Keep the API's microsecond precision when comparing canonical coverage.
-    // Date alone truncates it and could turn different actions into a false tie.
     const infinity = 8640000000000000000n
-    const instant = (value: string) => BigInt(Date.parse(value)) * 1000n + BigInt((value.match(/\.(\d+)/)?.[1] ?? '').padEnd(6, '0').slice(3, 6))
     const format = (value: bigint) => {
       const millis = value >= 0n ? value / 1000n : (value - 999n) / 1000n
       const remainder = value - millis * 1000n
@@ -625,7 +623,13 @@ export class ActivityRepository {
         const start = kind === 'delete' ? target!.start_at : data.start_at
         const end = kind === 'delete' ? target!.end_at : data.end_at
         if (!start || (runningEdit ? !(Date.parse(start) <= this.now()) : !end || !(Date.parse(start) < Date.parse(end)) || Date.parse(end) > this.now())) throw new Error('Choose a positive time range ending no later than now.')
-        if (kind !== 'delete' && snapshot.records.some(r => r.id !== targetId && Date.parse(start) < Date.parse(r.end_at ?? '9999-01-01') && Date.parse(r.start_at) < (end ? Date.parse(end) : Infinity))) throw new Error('Activity overlaps recorded time. Adjust the other record first.')
+        if (kind !== 'delete') {
+          const from = instant(start), until = end ? instant(end) : null
+          if (snapshot.records.some(r => r.id !== targetId && (!r.end_at || from < instant(r.end_at))
+            && (until === null || instant(r.start_at) < until))) {
+            throw new Error('Activity overlaps recorded time. Adjust the other record first.')
+          }
+        }
         const action = Math.max(this.now(), this.journal.lastAction + 1)
         const localOrigin = this.journal.outbox.find(c => -c.sequence === targetId)
         const priorEdit = this.journal.outbox.findLast(c => c.kind === 'edit' && c.target_id === targetId)

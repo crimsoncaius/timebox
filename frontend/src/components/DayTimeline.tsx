@@ -1,6 +1,7 @@
 import { useDroppable } from '@dnd-kit/react'
 import { forwardRef, useCallback, useEffect, useRef, useState } from 'react'
 import type { BlockDraftPlacement, BlockLane, DayRead, TimeBlock, TimeBlockPatch } from '../lib/api'
+import { elapsedMinutes } from '../lib/blockInterval'
 import { nowLineScrollDelta } from '../lib/dayView'
 import { formatBlockDuration } from '../lib/duration'
 import {
@@ -220,7 +221,7 @@ export const DayTimeline = forwardRef<
       end_minute: actual.end_at == null && isTodayInTz ? Math.max(start_minute, Math.min(visibleEndMin, nowMinuteOfDay)) : end_minute,
       start_at: actual.start_at,
       end_at: actual.end_at,
-      record_duration_minutes: Math.floor((Date.parse(actual.end_at ?? currentInstant.toISOString()) - Date.parse(actual.start_at)) / 60_000),
+      duration_minutes: elapsedMinutes({ start_at: actual.start_at, end_at: actual.end_at ?? currentInstant.toISOString() }),
       created_at: actual.created_at,
       updated_at: actual.updated_at,
     })).sort((a, b) => a.start_minute - b.start_minute)
@@ -648,7 +649,7 @@ function Lane({
   slotCount: number
   visibleStartMin: number
   visibleEndMin: number
-  blocks: (TimeBlock & { end_at?: string | null; record_duration_minutes?: number })[]
+  blocks: TimeBlock[]
   draft: BlockDraftPlacement | null
   readOnly: boolean
   onLaneClick: (e: React.MouseEvent<HTMLDivElement>) => void
@@ -724,7 +725,6 @@ function Lane({
             readOnly={readOnly || savedBlocksReadOnly}
             timeEditingDisabled={lane === 'actual' && b.end_at === null}
             running={showsRunningActual && b.end_at === null}
-            recordDurationMinutes={b.record_duration_minutes}
             sameLaneBlocks={collisionBlocks}
             onPlacementError={onPlacementError}
             resizeMinStartMinute={minStartMinute}
