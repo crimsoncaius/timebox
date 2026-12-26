@@ -87,6 +87,9 @@ def read(db: Session, timezone: str) -> ActivitySnapshot:
 
 
 def execute(db: Session, body: ActivityCommand, timezone: str, *, commit: bool = True, credit_workout: bool = True) -> ActivitySnapshot:
+    if body.stop_if_unchanged and (body.kind != "stop" or body.effective.mode != "instant" or
+                                   not body.target_id or body.predecessor_id):
+        raise ValueError("A recovered Stop must identify the observed Current Activity and its end time.")
     if body.current_note_only and (body.kind != "edit" or body.effective.mode != "range" or
             body.effective.end is not None or body.target_id is None or body.target_start_at is None or
             body.effective.at != body.target_start_at or not body.target_source or body.selection_snapshot or

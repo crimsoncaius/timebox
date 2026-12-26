@@ -60,8 +60,58 @@ private final class FocusNotesFixture: AuthenticatedAccountFixture, @unchecked S
     }
 }
 
+private final class RejectedCorrectionFixture: AuthenticatedAccountFixture, @unchecked Sendable {
+    static let commands = Mutex<[JSON]>([])
+
+    override func receive(_ url: URL, body: JSON) {
+        if url.path == "/activity/commands" {
+            Self.commands.withLock { $0.append(body) }
+            if body["kind"] == "edit" { return respond(["detail": "Only active tasks can record Actual time"], 422) }
+            guard body["kind"] == "stop", body["target_id"] == 42, body["stop_if_unchanged"] == true else {
+                return respond([:], 400)
+            }
+        }
+        let end = Self.commands.withLock { $0.first { $0["kind"] == "stop" }?["effective"]["at"] ?? .null }
+        let past: JSON = ["id": 41, "task_id": 12, "start_at": "2026-12-20T00:00:00Z", "end_at": "2026-12-20T00:05:00Z"]
+        let row: JSON = ["id": 42, "start_at": "2026-12-20T00:10:00Z", "end_at": end]
+        var packet: JSON = ["protocol": "activity-online-v1", "cursor": end.isNull ? 1 : 2,
+                            "server_at": "2026-12-20T00:20:00Z", "full_snapshot": true, "offline_ready": true,
+                            "reporting_timezone": "UTC", "records": [past, row], "current": end.isNull ? row : .null]
+        if url.path == "/activity/commands" {
+            packet["acknowledgement"] = ["operation_id": body["operation_id"], "outcome": "applied"]
+        }
+        respond(packet)
+    }
+}
+
 @MainActor
 struct TrackingStoreTests {
+    @Test func rejectedCorrectionSendsTheIndependentStopInTheSameSync() async throws {
+        RejectedCorrectionFixture.commands.withLock { $0 = [] }
+        let session = await syntheticAccountSession(protocolClass: RejectedCorrectionFixture.self)
+        let account = try #require(session.active)
+        let storage = try AccountStorage(origin: account.origin, id: account.id)
+        let store = TrackingStore(account: account, storage: storage)
+        defer {
+            store.close()
+            storage.close()
+            try? AccountStorage.erase(origin: account.origin, id: account.id)
+            withExtendedLifetime(session) {}
+        }
+        await store.refresh()
+        let past = try #require(store.records.first)
+        let end = try #require(TrackingTime.parse("2026-12-20T00:19:01.123456Z"))
+        let edit = try store.submit(.edit, target: past, start: TrackingTime.parse(past["start_at"]),
+                                    end: TrackingTime.parse(past["end_at"]), fields: ["task_id": 12, "note": "Keep me"])
+        let stop = try store.submit(.stop, target: store.current, start: end)
+        await store.refresh()
+        let sent = RejectedCorrectionFixture.commands.withLock { $0 }
+        #expect(sent.map { $0["operation_id"].string } == [edit, stop])
+        #expect(store.issue == nil && store.needsReview && !store.hasPendingChanges)
+        #expect(store.rejected.map { $0["operation_id"].string } == [edit] && store.current == nil)
+        #expect(store.records.last?["end_at"] == TrackingTime.stamp(end))
+    }
+
     @Test func focusKeepsOneEditorThroughARejectedSaveAndRemoteStopUntilDiscard() async throws {
         FocusNotesFixture.stopped.withLock { $0 = false }
         let session = await syntheticAccountSession(protocolClass: FocusNotesFixture.self)

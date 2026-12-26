@@ -51,6 +51,7 @@ interface Command {
   effective: { mode: 'server_now' | 'instant' | 'range'; at?: string; end?: string }; target_id: number | null
   selection_snapshot?: boolean; task_id?: number | null; planned_block_id?: number | null; note?: string | null
   current_note_only?: boolean; clear_fields?: ['note']
+  stop_if_unchanged?: boolean
   undo_operation_id?: string
   quick_tracking_id?: string
   assistant_proposal_id?: string
@@ -77,6 +78,33 @@ interface Journal {
   device: string; sequence: number; lastAction: number; pending: Command | null
   outbox: Command[]; rejected?: Command[] | Command | null; snapshot: ActivitySnapshot | null
   calibration?: Command['calibration']
+}
+
+// Only closed ranges can be skipped. A bounded Quick Tracking Undo names the
+// running block before Undo, even when the Stop only names its predecessor.
+function independentStop(journal: Journal, snapshot: ActivitySnapshot | null): Command | undefined {
+  const index = journal.outbox.findIndex(c => c.kind === 'stop')
+  if (index <= 0) return
+  const stop = journal.outbox[index]
+  if (stop.device_id !== journal.device || stop.effective.mode !== 'instant' || !stop.effective.at) return
+  const before = journal.outbox.slice(0, index)
+  const undo = before.findLast(c => c.kind === 'undo_switch')
+  if (stop.predecessor_id !== undo?.operation_id || (undo && stop.target_id != null)) return
+  const target = undo ? undo.target_id : stop.target_id
+  if (!target || target < 0 || (snapshot && snapshot.current?.id !== target)) return
+  if (journal.snapshot?.current && !isSameRunningActual(snapshot?.current, journal.snapshot.current)) return
+  const at = instant(stop.effective.at)
+  for (const command of before) {
+    if (command.device_id !== stop.device_id || command.sequence >= stop.sequence) return
+    // Automatic check-ins can land between two offline user actions.
+    if (command.kind === 'check_in' && command !== before[0]) continue
+    if (command.kind === 'undo_switch') {
+      const end = journal.undoRestorations?.[command.operation_id]?.end
+      if (!end || instant(end) > at || command.target_id !== target || command.base_cursor !== stop.base_cursor) return
+    } else if (!['add', 'edit', 'delete'].includes(command.kind) || command.target_id === target ||
+      command.effective.mode !== 'range' || !command.effective.end || instant(command.effective.end) > at) return
+  }
+  return { ...stop, target_id: target, predecessor_id: undefined, stop_if_unchanged: true }
 }
 const storageKey = plannerKey(`timebox.activity.online.v1:${import.meta.env.VITE_API_BASE_URL ?? '/api'}`)
 const session = plannerSession()
@@ -122,9 +150,13 @@ export class ActivityRepository {
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener) } }
   getSnapshot = () => this.state
   recoveryData = () => this.journal.rejected ? JSON.stringify(this.journal.rejected, null, 2) : ''
-  private retainRejected(commands: Command[]) {
+  private rejectPending(snapshot = this.journal.snapshot) {
+    const stop = independentStop(this.journal, snapshot)
     const previous = this.journal.rejected
-    return [...(Array.isArray(previous) ? previous : previous ? [previous] : []), ...commands]
+    const rejected = [...(Array.isArray(previous) ? previous : previous ? [previous] : []),
+      ...this.journal.outbox.filter(command => command.operation_id !== stop?.operation_id)]
+    this.save({ ...this.journal, snapshot, rejected, undoRestorations: {}, outbox: stop ? [stop] : [] })
+    return !!stop
   }
   now = () => this.anchor ? this.anchor.server + performance.now() - this.anchor.monotonic : Date.now() + (this.journal.calibration?.offset_ms ?? 0)
   private project(): ActivitySnapshot | null {
@@ -267,7 +299,8 @@ export class ActivityRepository {
       try { response = await fetchJson<ActivitySnapshot>('/activity/commands', { method: 'POST', body: JSON.stringify(command) }) }
       catch (error) {
         if (error instanceof ApiHttpError && (error.status === 422 || (command.current_note_only && error.status === 409))) {
-          this.save({ ...this.journal, rejected: this.retainRejected(this.journal.outbox), outbox: [] })
+          this.offline = false
+          if (this.rejectPending() || command.stop_if_unchanged) continue
         } else {
           this.offline = true
           // A transport failure can leave a web note queued. Never treat a
@@ -277,14 +310,18 @@ export class ActivityRepository {
         throw error
       }
       if (response.acknowledgement?.operation_id !== command.operation_id) throw new Error('Activity acknowledgement is missing')
-      const applied = ['applied', 'superseded'].includes(response.acknowledgement.outcome)
+      const outcome = response.acknowledgement.outcome
+      if (!['applied', 'superseded', 'conflict'].includes(outcome)) throw new Error('Unknown activity acknowledgement')
       this.noteReconciliation(response)
-      // Receipt removal and canonical state advance are one durable write.
-      this.save({ ...this.journal, snapshot: this.newer(response) ? response : this.journal.snapshot,
-        undoRestorations: Object.fromEntries(Object.entries(this.journal.undoRestorations ?? {}).filter(([id]) => applied && id !== command.operation_id)),
-        outbox: applied ? this.journal.outbox.slice(1) : [], rejected: applied ? this.journal.rejected : this.retainRejected(this.journal.outbox) })
+      const snapshot = this.newer(response) ? response : this.journal.snapshot
       this.offline = false
-      if (!applied) throw new Error('Activity changed on another device. Pending changes were retained for review.')
+      if (outcome === 'conflict') {
+        if (this.rejectPending(snapshot)) continue
+        throw new Error('Activity changed on another device. Pending changes were retained for review.')
+      }
+      // Receipt removal and canonical state advance are one durable write.
+      this.save({ ...this.journal, snapshot, outbox: this.journal.outbox.slice(1),
+        undoRestorations: Object.fromEntries(Object.entries(this.journal.undoRestorations ?? {}).filter(([id]) => id !== command.operation_id)) })
       if (command.current_note_only && (response.acknowledgement.outcome !== 'applied' || !response.current ||
         response.current.id !== command.target_id || response.current.start_at !== command.target_start_at ||
         response.current.task_id != null || response.current.end_at != null || response.current.note !== (command.note ?? null))) {

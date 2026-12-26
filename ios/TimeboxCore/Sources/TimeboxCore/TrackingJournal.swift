@@ -105,10 +105,45 @@ public struct TrackingJournal: Codable, Sendable {
         device = UUID().uuidString.lowercased()
     }
 
-    public mutating func rejectPending() {
-        rejected.append(contentsOf: pending.map(\.body))
+    // Only a closed range can be independent of a later Stop. A bounded
+    // Quick Tracking Undo carries the original open block's server ID.
+    private func independentStop(against latest: JSON) -> Entry? {
+        guard let index = pending.firstIndex(where: { $0.body["kind"] == "stop" }), index > 0 else { return nil }
+        let stop = pending[index].body
+        let before = pending[..<index]
+        let undo = before.last { $0.body["kind"] == "undo_switch" }
+        let target = (undo?.body ?? stop)["target_id"]
+        guard stop["device_id"].string == device, let sequence = stop["sequence"].int,
+              stop["effective"]["mode"] == "instant", let at = TrackingTime.parse(stop["effective"]["at"]),
+              stop["predecessor_id"] == (undo?.body["operation_id"] ?? .null), undo == nil || stop["target_id"].isNull,
+              let id = target.int, id > 0, latest.isNull || latest["current"].id == id,
+              snapshot.isNull || TrackingNotesDraft.sameRecording(latest["current"], snapshot["current"])
+        else { return nil }
+        for entry in before {
+            let command = entry.body
+            guard command["device_id"].string == device, let prior = command["sequence"].int, prior < sequence
+            else { return nil }
+            if command["kind"] == "undo_switch" {
+                guard let restore = entry.restore, restore.end <= at, command["target_id"] == target,
+                      command["base_cursor"] == stop["base_cursor"] else { return nil }
+            } else {
+                guard let kind = Action(rawValue: command["kind"].string ?? ""), kind.range,
+                      command["target_id"] != target, command["effective"]["mode"] == "range",
+                      let end = TrackingTime.parse(command["effective"]["end"]), end <= at else { return nil }
+            }
+        }
+        var fields = stop.object
+        fields["predecessor_id"] = nil
+        fields["target_id"] = target
+        fields["stop_if_unchanged"] = true
+        return Entry(body: .object(fields), task: pending[index].task, restore: nil)
+    }
+
+    public mutating func rejectPending(against latest: JSON? = nil) {
+        let stop = independentStop(against: latest ?? snapshot)
+        rejected.append(contentsOf: pending.map(\.body).filter { $0["operation_id"] != stop?.body["operation_id"] })
         reviewed = false
-        pending.removeAll()
+        pending = stop.map { [$0] } ?? []
         undo = nil
         timeline = TrackingTimeline(snapshot: snapshot, pending: pending)
     }
@@ -120,6 +155,8 @@ public struct TrackingJournal: Codable, Sendable {
         guard value["protocol"] == "activity-online-v1", value["full_snapshot"] == true,
               let cursor = value["cursor"].int, let server = TrackingTime.parse(value["server_at"]),
               case .array = value["records"] else { throw TrackingError("Incompatible Activity Tracking server.") }
+        let newer = cursor > (snapshot["cursor"].int ?? -1) ||
+            (cursor == snapshot["cursor"].int && server >= (TrackingTime.parse(snapshot["server_at"]) ?? .distantPast))
         if let id {
             let ack = value["acknowledgement"]
             guard ack["operation_id"].string == id, first?["operation_id"].string == id,
@@ -128,12 +165,11 @@ public struct TrackingJournal: Codable, Sendable {
             case "applied", "superseded":
                 pending.removeFirst()
                 if result == "superseded", undo?.id == id { undo = nil }
-            case "conflict": rejectPending()
+            case "conflict": rejectPending(against: newer ? value : snapshot)
             default: throw TrackingError("Unknown activity acknowledgement. Saved changes will retry.")
             }
         }
-        if cursor > (snapshot["cursor"].int ?? -1) ||
-            (cursor == snapshot["cursor"].int && server >= (TrackingTime.parse(snapshot["server_at"]) ?? .distantPast)) {
+        if newer {
             snapshot = value
             calibration = ["server_at": value["server_at"], "offset_ms": .int(Int((1000 * server.timeIntervalSince(wall)).rounded()))]
         }

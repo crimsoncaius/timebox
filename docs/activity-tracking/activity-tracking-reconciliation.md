@@ -71,6 +71,24 @@ production compatibility/cutover, and the remaining #144 features are not enable
 by this development slice. Uncalibrated offline clocks cannot establish exact
 real-world ordering.
 
+## Stop after a rejected correction
+
+On HTTP 422 or a matching conflict receipt, web, Android and iPhone keep the
+failed command for review. A queued Stop can still sync if only closed history
+changes precede it. Intervening check-ins do not affect recorded time. A Quick
+Tracking Undo with a bounded restore interval preserves the running block.
+When the Stop names that Undo as its predecessor, the journal uses the positive
+block ID saved on the Undo. An open-ended Undo, running edit, Start or Switch
+prevents this recovery.
+
+The journal saves the rejected changes and the remaining Stop together before
+sending it. The Stop keeps its operation ID, sequence, clock calibration, base
+cursor, action time and exact end time. With `stop_if_unchanged`, the API checks
+the open block at that cursor against the current one under the journal lock.
+Replay checks the owning operation and block ID again so a delayed Switch or
+start correction cannot redirect the Stop. A lost reply retries the same
+guarded request. See the [recovery tests](../../backend/tests/test_activity_stop_recovery.py).
+
 ## Task Type merges
 
 A [Task Type Merge](../adr/0013-task-type-branch-merge.md) updates the saved

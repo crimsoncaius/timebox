@@ -20,6 +20,70 @@ private func journal(_ rows: [JSON] = []) throws -> TrackingJournal {
     return value
 }
 
+@Test(arguments: [false, true], [false, true])
+func trackingRecoversOnlyTheOriginalStopAcrossRestart(undo: Bool, conflict: Bool) throws {
+    let past = row(1, 1, 4)
+    let running = row(2, 5)
+    var state = try journal(undo ? [running] : [past, running])
+    var canonical = snapshot([past, running], cursor: 1)
+    if undo {
+        let operation = UUID()
+        let id = try state.append(.add, now: at(6), start: at(1), end: at(4),
+                                  fields: ["name": "Original", "task_type_id": 7,
+                                           "quick_tracking_id": .string(operation.uuidString.lowercased())], operation: operation)
+        canonical["provenance"] = ["1": .string(id)]
+        canonical["acknowledgement"] = ["operation_id": .string(id), "outcome": "applied"]
+        try state.accept(canonical, acknowledging: id)
+        try state.append(.undoSwitch, now: at(7), target: state.timeline.current)
+        canonical["records"] = [past.merging(["name": "Renamed"]), running]
+    } else {
+        try state.append(.edit, now: at(7), target: past, start: at(1), end: at(4), fields: ["note": "Keep me"])
+    }
+    let failed = try #require(state.first)
+    let end = at(8).addingTimeInterval(0.123456)
+    let id = try state.append(.stop, now: at(10), target: state.timeline.current, start: end)
+    let encoded = try JSONEncoder().encode(state)
+    let original = try #require(try JSONDecoder().decode(JSON.self, from: encoded)["pending"].array.last?["body"])
+    if undo {
+        #expect(original["predecessor_id"] == failed["operation_id"] && original["target_id"].isNull)
+    }
+    var reopened = try JSONDecoder().decode(TrackingJournal.self, from: encoded)
+    #expect(reopened.snapshot.isNull)
+    if conflict {
+        canonical["acknowledgement"] = ["operation_id": failed["operation_id"], "outcome": "conflict"]
+        try reopened.accept(canonical, acknowledging: failed["operation_id"].string)
+    } else {
+        reopened.rejectPending()
+    }
+    let stop = try #require(reopened.first)
+    var expected = original.object
+    expected["predecessor_id"] = nil
+    expected["target_id"] = 2
+    expected["stop_if_unchanged"] = true
+    #expect(stop == .object(expected))
+    #expect(stop["effective"]["at"] == TrackingTime.stamp(end))
+    #expect(reopened.rejected == [failed] && !reopened.reviewed)
+    var retry = try JSONDecoder().decode(TrackingJournal.self, from: JSONEncoder().encode(reopened))
+    #expect(retry.first == stop)
+    let ended = running.merging(["end_at": TrackingTime.stamp(end)])
+    var saved = snapshot([past, ended], cursor: 3)
+    saved["acknowledgement"] = ["operation_id": .string(id), "outcome": "applied"]
+    try retry.accept(saved, acknowledging: id)
+    #expect(!retry.hasPending && retry.timeline.current == nil && retry.timeline.records.last == ended)
+    #expect(retry.rejected == [failed])
+}
+
+@Test func trackingKeepsStopsDependentOnRejectedRunningChangesForReview() throws {
+    let running = row(2, 5)
+    for action in [TrackingJournal.Action.switch, .edit] {
+        var state = try journal([running])
+        try state.append(action, now: at(7), target: running, start: at(6), fields: ["name": "Changed"])
+        try state.append(.stop, now: at(8), target: state.timeline.current)
+        state.rejectPending()
+        #expect(!state.hasPending && state.rejected.count == 2 && state.timeline.current == running)
+    }
+}
+
 @MainActor
 @Test(arguments: [false, true])
 func focusNotesKeepTheOriginalTextAndTargetAcrossStopSwitchAndRelink(linked: Bool) throws {

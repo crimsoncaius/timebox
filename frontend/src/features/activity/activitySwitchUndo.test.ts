@@ -7,6 +7,127 @@ const a = { id: 1, task_type_id: 1, task_type: type, task_id: null, task: null, 
 const b = { ...a, id: 2, name: 'B', start_at: '2026-09-10T11:00:00Z', end_at: null }
 const initial: ActivitySnapshot = { protocol: 'activity-online-v1', offline_ready: true, switch_history_ready: true, cursor: 1, server_at: '2026-09-10T14:00:00Z', reporting_timezone: 'UTC', current: b, records: [a, b], task_types: [type] }
 
+it.each([
+  ['edit', '422'], ['edit', 'conflict'], ['undo_switch', '422'], ['undo_switch', 'conflict'],
+])('keeps a rejected %s for review and retries only the independent Stop after %s', async (kind, rejection) => {
+  const yesterday = { ...a, id: 3, note: null, start_at: '2026-09-09T08:00:00Z', end_at: '2026-09-09T09:00:00Z' }
+  const end = '2026-09-10T13:04:05.123456Z'
+  let server: ActivitySnapshot = { ...initial, check_in: { enabled: true, threshold_minutes: 60, generation: 'active',
+    rearm: 0, armed_at: b.start_at, question: null } }
+  let online = true
+  const sent: Record<string, unknown>[] = []
+  vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
+    if (!online) throw new Error('Offline')
+    if (!init?.method) return Response.json(server)
+    const command = JSON.parse(String(init.body))
+    const { operation_id } = command
+    if (path.endsWith('/quick-tracking')) return Response.json({
+      request_id: command.request_id, received_at: command.reference_at, action: 'track', task_type_id: 1,
+      task_id: null, block_name: yesterday.name, timezone: 'UTC', effective_at: yesterday.start_at, effective_end: yesterday.end_at,
+    })
+    if (command.kind === 'add') {
+      server = { ...initial, cursor: 2, records: [yesterday, a, b], provenance: { 3: operation_id } }
+    } else {
+      sent.push(command)
+      if (command.kind === kind) {
+        if (rejection === '422') return Response.json({ detail: 'Change rejected' }, { status: 422 })
+        return Response.json({ ...server, acknowledgement: { operation_id, outcome: 'conflict' } })
+      }
+      if (server.current) {
+        server = { ...server, cursor: server.cursor + 1, current: null,
+          records: [...server.records.slice(0, -1), { ...b, end_at: command.effective.at }] }
+        throw new Error('Lost Stop acknowledgement')
+      }
+    }
+    return Response.json({ ...server, acknowledgement: { operation_id, outcome: 'applied' } })
+  }))
+  const open = () => new ActivityRepository(localStorage, work => work())
+  const repo = open()
+  await repo.refresh()
+  if (kind === 'undo_switch') {
+    const offers: ActivitySwitchUndo[] = []
+    repo.subscribeSwitch(offer => offers.push(offer))
+    await repo.quickTrack('Yesterday from 8 to 9')
+    online = false
+    await repo.undoSwitch(offers[0].operationId)
+    server = { ...server, cursor: 3, records: [{ ...yesterday, name: 'Renamed' }, a, b] }
+  } else {
+    online = false
+    expect(await repo.correct('edit', a.id, { note: 'Review my note' })).toBe(true)
+    if (rejection === 'conflict') expect(await repo.checkIn({ action: 'observe' })).toBeTruthy()
+  }
+  await repo.refresh()
+  expect(await repo.command('stop', undefined, undefined, false, undefined, { at: end, targetId: b.id })).toBe(true)
+  await repo.refresh()
+  const queued = JSON.parse(localStorage.getItem(localStorage.key(0)!)!).outbox
+  const failed = queued[0], stop = queued.at(-1)
+  if (kind === 'undo_switch') expect(stop).toMatchObject({ predecessor_id: failed.operation_id, target_id: null })
+  online = true
+  const retry = open()
+  await retry.retry()
+  expect(sent).toEqual([failed, { ...stop, target_id: b.id, predecessor_id: undefined, stop_if_unchanged: true }])
+  expect(retry.state.pending).toBe(true)
+  expect(retry.state.snapshot?.current).toBeNull()
+  expect(JSON.parse(retry.recoveryData())).toEqual(queued.slice(0, -1))
+  const restored = open()
+  await restored.retry()
+  await restored.refresh()
+  expect(sent).toEqual([failed, sent[1], sent[1]])
+  expect(restored.state.pending).toBe(false)
+  expect(restored.state.snapshot?.records.at(-1)).toEqual({ ...b, end_at: end })
+  expect(JSON.parse(open().recoveryData())).toEqual(queued.slice(0, -1))
+})
+
+it.each(['switch', 'running edit', 'live Undo', 'remote Stop', 'remote Switch', 'remote start correction'])(
+  'does not detach or retarget a Stop after a %s', async scenario => {
+    const { repository, offers } = await quickFixture({})
+    await repository.correct('edit', a.id, { note: 'Rejected' })
+    if (scenario === 'switch') await repository.command('switch', 1, 'Lunch')
+    if (scenario === 'running edit') {
+      await repository.correct('edit', b.id, { start_at: '2026-09-10T10:30:00Z' }, { allowRunningEdit: true, guard: () => true })
+    }
+    if (scenario === 'live Undo') {
+      await repository.command('switch', 1, 'Lunch')
+      await repository.undoSwitch(offers[0].operationId)
+    }
+    await repository.command('stop')
+    await repository.refresh()
+    const queued = JSON.parse(localStorage.getItem(localStorage.key(0)!)!).outbox
+    expect(queued.at(-1).kind).toBe('stop')
+    const current = scenario === 'remote Stop' ? null : scenario === 'remote Switch' ? { ...b, id: 4 }
+      : scenario === 'remote start correction' ? { ...b, start_at: '2026-09-10T10:55:00Z' } : b
+    const post = vi.fn(async () => Response.json({ ...initial, cursor: 2, current, records: current ? [a, current] : [a],
+      acknowledgement: { operation_id: queued[0].operation_id, outcome: 'conflict' } }))
+    vi.stubGlobal('fetch', post)
+    await repository.retry()
+    expect(post).toHaveBeenCalledTimes(1)
+    expect(repository.state.snapshot?.current).toEqual(current)
+    expect(JSON.parse(repository.recoveryData())).toEqual(queued)
+  },
+)
+
+it('refreshes a changed timer and keeps both commands for review when the guarded Stop also gets a 422', async () => {
+  const { repository } = await quickFixture({})
+  await repository.correct('edit', a.id, { note: 'Rejected' })
+  await repository.command('stop')
+  await repository.refresh()
+  const [edit, stop] = JSON.parse(localStorage.getItem(localStorage.key(0)!)!).outbox
+  const current = { ...b, start_at: '2026-09-10T10:55:00Z' }
+  const sent: unknown[] = []
+  vi.stubGlobal('fetch', vi.fn(async (_path: string, init?: RequestInit) => {
+    if (!init?.method) return Response.json({ ...initial, cursor: 2, current, records: [a, current] })
+    sent.push(JSON.parse(String(init.body)))
+    return Response.json({ detail: 'Changed' }, { status: 422 })
+  }))
+  await repository.retry()
+  expect(repository.state.snapshot?.current).toEqual(current)
+  const reopened = new ActivityRepository(localStorage, work => work())
+  await reopened.retry()
+  expect(sent).toEqual([edit, { ...stop, stop_if_unchanged: true }])
+  expect(JSON.parse(reopened.recoveryData())).toEqual(sent)
+  expect(reopened.state.pending).toBe(false)
+})
+
 async function quickFixture(result: Record<string, unknown>, beforeReply?: () => Promise<void>) {
   const repository = new ActivityRepository(localStorage, work => work())
   const commands: Record<string, unknown>[] = []
