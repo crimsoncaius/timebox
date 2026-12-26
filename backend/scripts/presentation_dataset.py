@@ -288,7 +288,7 @@ def write_dataset(directory):
     cases = families()
     directory.mkdir(parents=True, exist_ok=False)
     fixture_source = Path(__file__).with_name("presentation_fixtures.py")
-    manifest = {"version": 1, "clock": NOW, "families": {}, "files": {},
+    manifest = {"version": 2, "clock": NOW, "families": {}, "files": {},
                 "fixture_source_sha256": digest(fixture_source.read_bytes()),
                 "held_out_policy": "Structural validation only until scorer and candidates are frozen."}
     for split in ("train", "validation", "test"):

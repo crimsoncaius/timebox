@@ -20,7 +20,7 @@ from app.ai import decisions
 from app.api.routes import assistant
 from app.core.config import get_settings
 from app.db.base import Base
-from app.models.battle_plan import Task
+from app.models.battle_plan import Task, TaskStatus
 from app.services import assistant_agent as agent
 from app.services import assistant_ambient as ambient
 from scripts.assistant_baseline import CAPABILITIES
@@ -320,7 +320,12 @@ def run(spec):
             with Session(engine) as db:
                 screen["tasks"] = [
                     dict(id=str(t.id), label=t.title)
-                    for t in db.scalars(select(Task).where(Task.ready_to_plan).order_by(Task.id).limit(200))
+                    for t in db.scalars(select(Task).where(
+                        Task.archived_at.is_(None), Task.deleted_at.is_(None), ~Task.is_blocked,
+                        Task.status != TaskStatus.completed,
+                        (Task.status == TaskStatus.in_progress)
+                        | (Task.recurrence_kind.is_not(None) & Task.ready_to_plan),
+                    ).order_by(Task.id).limit(200))
                 ]
         if spec.demo:
             stack.enter_context(patch.object(settings, "subq_api_key", "scripted-only"))
