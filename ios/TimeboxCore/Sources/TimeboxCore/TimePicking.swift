@@ -23,6 +23,9 @@ public enum TimePicking {
         return hour * 60 + minute
     }
 
+    /// Shown instead of Set for a time that clocks skip on the chosen date.
+    public static let skippedTime = "That time doesn’t exist on this date"
+
     /// `HH:mm`; the end-of-day 1440 reads `00:00`.
     public static func label(_ minuteOfDay: Int) -> String {
         DayAxis.time(((minuteOfDay % 1440) + 1440) % 1440)

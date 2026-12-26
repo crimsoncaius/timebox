@@ -158,18 +158,20 @@ struct BlockTimeField: View {
         .accessibilityValue(Text("\(date, format: .dateTime.day().month(.abbreviated)), \(axis.label(date))"))
         .accessibilityIdentifier(id)
         .sheet(isPresented: $picking) {
-            TimePickerDraft(date) { $selection in
+            TimePickerDraft(TimeSelection(date, clock: axis.clock)) { $selection in
                 TimeboxTimePicker(
                     kicker: (lane == .planned ? "Planned · " : "Actual · ") + title,
-                    minute: Binding(get: { axis.minute(selection) }, set: { selection = axis.gridTime($0, on: axis.day(selection)) }),
-                    lane: lane, subtitle: subtitle, meta: { _ in length(selection) }, chips: chips($selection),
+                    minute: $selection.minute,
+                    lane: lane, subtitle: subtitle, meta: { _ in selection.isSkipped ? nil : length(selection.instant) },
+                    chips: chips($selection.instant),
                     preferredStep: lane == .actual ? 1 : 5,
-                    onCancel: { picking = false }, onConfirm: { date = selection; picking = false }
+                    problem: { _ in selection.isSkipped ? TimePicking.skippedTime : nil },
+                    onCancel: { picking = false }, onConfirm: { date = selection.instant; picking = false }
                 ) {
                     VStack(alignment: .leading, spacing: 8) {
-                        DatePicker("Date", selection: $selection, displayedComponents: .date)
+                        DatePicker("Date", selection: $selection.day, displayedComponents: .date)
                             .font(.timeboxBody(13.5))
-                        TimeOccurrencePicker(title: title, value: $selection, clock: axis.clock)
+                        TimeOccurrencePicker(title: title, value: $selection.instant, clock: axis.clock)
                         Text(axis.zone.identifier).font(.footnote).foregroundStyle(Color.muted)
                     }
                 }

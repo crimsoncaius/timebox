@@ -28,3 +28,16 @@ import TimeboxCore
     try #require(repeated.count == 2)
     #expect(repeated[1].timeIntervalSince(repeated[0]) == 3600)
 }
+
+@Test func halfHourClockChangesRepeatAndSkipOnlyThatHalfHour() throws {
+    let zone = try #require(TimeZone(identifier: "Australia/Lord_Howe"))
+    let clock = ReportingClock(timeZone: zone)
+    let fall = try Date("2026-04-05T02:00:00Z", strategy: .iso8601)
+    let repeated = clock.candidates(on: fall, hour: 1, minute: 45)
+    try #require(repeated.count == 2)
+    #expect(repeated[1].timeIntervalSince(repeated[0]) == 1800)
+    #expect(clock.candidates(on: fall, hour: 1, minute: 15).count == 1)
+    let spring = try Date("2026-10-04T02:00:00Z", strategy: .iso8601)
+    #expect(clock.candidates(on: spring, hour: 2, minute: 15).isEmpty)
+    #expect(clock.candidates(on: spring, hour: 2, minute: 30).count == 1)
+}

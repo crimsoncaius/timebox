@@ -128,31 +128,35 @@ struct TrackingTransitionTimeline: View {
         .onChange(of: store.snapshot["server_at"], initial: true) { _, _ in loadBlocks() }
         .onChange(of: store.hasPendingChanges) { _, _ in loadBlocks() }
         .sheet(isPresented: $showingTime) {
-            TimePickerDraft(selected) { $draft in
+            TimePickerDraft(TimeSelection(selected, clock: axis.clock)) { $draft in
                 TimeboxTimePicker(
                     kicker: question,
-                    minute: Binding(get: { axis.minute(draft) }, set: { draft = axis.gridTime($0, on: axis.day(draft)) }),
+                    minute: $draft.minute,
                     lane: .actual, subtitle: store.timeZone.identifier,
                     meta: { _ in
-                        let minutes = Int(now.timeIntervalSince(draft) / 60)
+                        if draft.isSkipped { return nil }
+                        let minutes = Int(now.timeIntervalSince(draft.instant) / 60)
                         return minutes > 0 ? "\(TrackingLabel.elapsed(minutes * 60)) ago" : nil
                     },
-                    chips: axis.day(draft) == axis.day(now) ? TimeChip.recent(calendar: axis.calendar) { draft = min($0, now) } : [],
+                    chips: axis.day(draft.instant) == axis.day(now)
+                        ? TimeChip.recent(calendar: axis.calendar) { draft.instant = min($0, store.now) } : [],
                     preferredStep: 1,
                     problem: { _ in
-                        draft > now ? "Choose a time up to now" : draft < earliest ? "Choose a time at or after the activity started" : nil
+                        draft.isSkipped ? TimePicking.skippedTime
+                            : draft.instant > store.now ? "Choose a time up to now"
+                            : draft.instant < earliest ? "Choose a time at or after the activity started" : nil
                     },
                     onCancel: { showingTime = false },
                     onConfirm: {
-                        setTime(draft)
-                        window = TrackingTransitionWindow(around: draft)
+                        setTime(draft.instant, now: store.now)
+                        window = TrackingTransitionWindow(around: draft.instant)
                         showingTime = false
                     }
                 ) {
                     VStack(alignment: .leading, spacing: 8) {
-                        DatePicker("Date", selection: $draft, in: ...now, displayedComponents: .date)
+                        DatePicker("Date", selection: $draft.day, in: ...now, displayedComponents: .date)
                             .font(.timeboxBody(13.5)).environment(\.timeZone, store.timeZone)
-                        TimeOccurrencePicker(title: question, value: $draft, clock: axis.clock)
+                        TimeOccurrencePicker(title: question, value: $draft.instant, clock: axis.clock)
                     }
                 }
             }
@@ -186,7 +190,9 @@ struct TrackingTransitionTimeline: View {
         .font(.timeboxBody(12)).foregroundStyle(Color.muted)
     }
 
-    private func setTime(_ date: Date) {
+    /// `now` advances every few seconds, so an exact choice passes the clock at the tap.
+    private func setTime(_ date: Date, now latest: Date? = nil) {
+        let now = latest ?? now
         let bounded = min(now, max(earliest, date))
         time = bounded == now ? nil : bounded
     }

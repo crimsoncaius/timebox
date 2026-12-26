@@ -28,11 +28,18 @@ public struct ReportingClock: Sendable {
     /// An editor gets zero choices in a skipped hour and two in a repeated hour.
     public func candidates(on day: Date, hour: Int, minute: Int) -> [Date] {
         guard (0..<24).contains(hour), (0..<60).contains(minute) else { return [] }
-        let occurrences: [Calendar.RepeatedTimePolicy] = [.first, .last]
-        let instants = occurrences.compactMap { occurrence in
-            calendar.date(bySettingHour: hour, minute: minute, second: 0, of: day,
-                          matchingPolicy: .strict, repeatedTimePolicy: occurrence)
-        }
-        return Set(instants.filter { calendar.isDate($0, inSameDayAs: day) }).sorted()
+        // Check the offsets either side of the date. Calendar's repeated-time search only finds whole-hour repeats.
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = .gmt
+        var parts = calendar.dateComponents([.era, .year, .month, .day], from: day)
+        parts.hour = hour
+        parts.minute = minute
+        guard let wall = utc.date(from: parts) else { return [] }
+        let zone = calendar.timeZone
+        let offsets = Set([-86_400, 86_400].map { zone.secondsFromGMT(for: wall.addingTimeInterval($0)) })
+        return offsets.compactMap { offset in
+            let instant = wall.addingTimeInterval(-TimeInterval(offset))
+            return zone.secondsFromGMT(for: instant) == offset ? instant : nil
+        }.sorted()
     }
 }

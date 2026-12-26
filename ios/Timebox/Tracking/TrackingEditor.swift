@@ -618,6 +618,8 @@ struct TrackingEditor: View {
                                        set: { selection in
                                            earlier = selection != nil
                                            start = selection ?? previewTime
+                                           // The picker can offer a minute the preview has not reached yet.
+                                           if start > previewTime { previewTime = store.now }
                                        }))
         }
         if action == .stop, let target, let began, began <= instant {
