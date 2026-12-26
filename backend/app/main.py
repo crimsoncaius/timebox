@@ -36,6 +36,7 @@ from app.core.time import today_in_tz
 from app.db.base import Base
 from app.db.session import (
     ensure_sqlite_task_autoincrement,
+    ensure_sqlite_task_completion_generation,
     get_db,
     get_engine,
     repair_sqlite_actual_record_operation_references,
@@ -59,6 +60,7 @@ async def lifespan(app: FastAPI):
         raise RuntimeError("The legacy server cannot run on an account database")
     if os.getenv("AUTO_CREATE_TABLES") == "1":
         Base.metadata.create_all(bind=engine)
+        ensure_sqlite_task_completion_generation(engine)
     repair_sqlite_actual_record_operation_references(engine)
     ensure_sqlite_task_autoincrement(engine)
     recover_interrupted()
