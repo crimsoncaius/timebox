@@ -14,7 +14,7 @@ from app.models.assistant_change import AssistantChange
 from app.models.day import Day
 from app.models.task_type import TaskType
 from app.models.time_block import BlockLane, TimeBlock
-from app.services import assistant_agent, assistant_changes, assistant_day_options
+from app.services import assistant_agent, assistant_changes, assistant_day_options, assistant_storage
 from app.services.assistant_sessions import conversations
 from scripts import day_option_benchmark as suite
 from scripts.assistant_baseline import NOW, TODAY
@@ -391,6 +391,51 @@ def test_completed_internal_handoff_consumes_the_ambient_day_question(options_da
     _, events = reply(fresh, "Remove Reading")
     assert dict(events)["tracking_result"]["undo_available"]
     assert not client.get(f"/days/{TODAY}").raise_for_status().json()["planned_blocks"]
+
+
+def test_older_handoff_finishing_late_keeps_a_newer_day_question_answerable(options_day):
+    client, engine, send, reply = options_day
+    suite.setup_fixture("today_conflict", client, engine)
+    path, _ = reload_ambient(client, suite.DAY_CAPS)
+    key, handoff = path.rsplit("/", 1)[-1], str(uuid4())
+    screen = dict(page="day", date=TODAY.isoformat())
+    # Another worker is still writing this Internal answer when Day asks its question.
+    assistant_storage.begin(key, handoff, "Compare my goals", "test", owner="other", screen=screen)
+    internal = assistant_storage.select_owner(key, handoff, "other", "internal", {})
+    run = ask_about_block(send, "planned", "Remove Reading", dict(action="delete_planned_block", block_id=1))
+    assert assistant_storage.capture(handoff, "Compared.", {}, None, "completed") == "completed"
+    assistant_storage.acknowledge(internal, handoff)
+
+    answer, events = reply(run, "Remove Reading")
+    assert dict(events)["tracking_result"]["undo_available"], events
+    assert client.get(f"/days/{TODAY}").raise_for_status().json()["planned_blocks"] == []
+    _, saved = reload_ambient(client, suite.DAY_CAPS)
+    assert saved["attempts"][-1]["run_id"] == answer
+    assert client.post(f"/assistant/runs/{answer}/undo").raise_for_status().json()["status"] == "undone"
+    assert [b["id"] for b in client.get(f"/days/{TODAY}").json()["planned_blocks"]] == [1]
+
+
+@pytest.mark.parametrize("capabilities", [suite.DAY_CAPS, LEGACY_DAY_CAPS], ids=["current", "legacy"])
+def test_closing_the_internal_chat_does_not_reopen_its_day_question(options_day, capabilities):
+    client, engine, send, reply = options_day
+    suite.setup_fixture("today_conflict", client, engine)
+    run = ask_about_block(send, "planned", "Remove Reading", dict(action="delete_planned_block", block_id=1))
+    _, events = reply(run, "Compare Reading with my goals instead. Keep everything.", steps=[
+        dict(tool="handoff_to_internal", args={}), dict(answer="Your plan is unchanged."),
+    ])
+    # The Internal response is neither acknowledged nor kept open.
+    internal = dict(events)["handoff"]["conversation_id"]
+    client.delete(f"/assistant/conversations/{internal}").raise_for_status()
+    before = snapshot(engine)
+    path, saved = reload_ambient(client, capabilities)
+
+    stale = client.post(path + "/messages", json=dict(
+        run_id=str(uuid4()), reply_to=run, message="Remove Reading", capabilities=capabilities,
+        screen=dict(page="day", date=TODAY.isoformat()), tracking_mode="confirm", continue_day_scheduling=True,
+    ))
+    assert stale.status_code == 409
+    assert snapshot(engine) == before
+    assert reload_ambient(client, capabilities)[1]["attempts"] == saved["attempts"]
 
 
 def restore_legacy_options(engine, run):
