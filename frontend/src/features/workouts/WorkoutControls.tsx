@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { button, muted, primary, sectionHeading } from './workoutStyles'
-import { setLabel } from './workoutModel'
+import { button, primary, sectionHeading } from './workoutStyles'
+import { observed, sameObservation } from './workoutModel'
+import { ChangeReview } from './WorkoutReview'
+import type { Reviewed } from './workoutStore'
 import { useWorkouts } from './useWorkouts'
 
 export function WorkoutIcon({ name }: { name: string }) {
@@ -26,32 +28,35 @@ export function Field({ label, children }: { label: string; children: ReactNode 
 
 export function WorkoutSyncStatus() {
   const { state, context } = useWorkouts()
-  const [reviewing, setReviewing] = useState(false)
+  // Freeze the version on screen. A background refresh must not change what Retry approves.
+  const [reviewed, setReviewed] = useState<Reviewed | null>(null)
   if (!state || !context) return null
   const { pending, conflict, error } = state
   if (conflict) {
-    const change = pending.find(row => row.write.operation_id === conflict.id)?.write
+    const row = pending.find(item => item.write.operation_id === conflict.id)
     const { store } = context
+    const showLatest = () => {
+      const latest = store.getServerSnapshot()
+      if (latest) setReviewed({ id: conflict.id, snapshot: latest })
+    }
     const latest = store.getServerSnapshot()
-    const exerciseId = change && 'exercise' in change ? change.exercise : undefined
-    const exercise = exerciseId ? latest?.library[exerciseId] : undefined
-    const workout = change && 'workout' in change ? latest?.workouts[change.workout] : undefined
-    const setChange = change?.action === 'edit' || change?.action === 'delete' ? change : undefined
-    const serverSet = setChange && workout?.exercises.find(lift => lift.id === exerciseId)?.sets.find(set => set.id === setChange.set_id)
+    const seen = reviewed?.id === conflict.id ? reviewed : null
+    const outdated = row && seen && latest && !sameObservation(observed(seen.snapshot, row.write), observed(latest, row.write))
+    const resolve = async (retry: boolean) => {
+      if (seen) await store.review(retry, seen)
+      setReviewed(null)
+    }
     return <div className="rounded-lg bg-warn-surface p-3 text-sm text-warn dark:bg-warn-dark-surface dark:text-warn-dark">
       <p role="alert">{conflict.message} Your change is saved on this device.</p>
-      <button className={button} onClick={() => setReviewing(true)}>Review pending change</button>
-      {reviewing && <Sheet title="Review pending change" onClose={() => setReviewing(false)}>
-        <p className={muted}>{change?.action === 'start' && state.snapshot?.current != null
-          ? 'Retrying will switch the Current Activity to this workout.' : 'Retry will apply your pending change using the latest saved version.'}</p>
-        {setChange && exercise ? <dl className="my-3 grid gap-2 rounded-lg bg-surface-container-low p-3 text-sm dark:bg-dark-surface-container">
-          <div><dt className="font-medium">Latest saved set · {exercise.name}</dt><dd>{serverSet ? setLabel(serverSet, exercise) : 'Set removed'}</dd></div>
-          <div><dt className="font-medium">Your change</dt><dd>{setChange.action === 'edit' ? setLabel(setChange.sets[0], exercise) : 'Delete set'}</dd></div>
-        </dl> : change && <p className="my-3 text-sm">Pending action · {change.action}{workout && ' · ' + workout.name}</p>}
+      <button className={button} onClick={showLatest}>Review pending change</button>
+      {row && seen && <Sheet title="Review pending change" onClose={() => setReviewed(null)}>
+        <ChangeReview write={row.write} before={row.before} snapshot={seen.snapshot} />
+        {outdated && <p role="alert" className="my-3 text-sm">This entry changed while you were reviewing it. Check the latest version before retrying.</p>}
         <div className="mt-3 flex flex-wrap gap-2">
-          <button className={primary} disabled={!state.snapshot?.enabled && change?.action !== 'configure'}
-            onClick={async () => { await store.review(true); setReviewing(false) }}>Retry change</button>
-          <button className={button} onClick={async () => { await store.review(false); setReviewing(false) }}>Discard pending change</button>
+          {outdated ? <button className={primary} onClick={showLatest}>Show latest version</button>
+            : <button className={primary} disabled={!state.snapshot?.enabled && row.write.action !== 'configure'}
+              onClick={() => void resolve(true)}>Retry change</button>}
+          <button className={button} onClick={() => void resolve(false)}>Discard pending change</button>
         </div>
       </Sheet>}
     </div>

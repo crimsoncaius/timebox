@@ -5,6 +5,7 @@ import { plannerKey } from '../../lib/plannerSession'
 import { ExercisePicker } from './ExercisePicker'
 import { canRepeat, completedSets, recordDate, workoutVolume } from './workoutPresentation'
 import { Field, Sheet, WorkoutIcon } from './WorkoutControls'
+import { DeletedWork, ExerciseContents, WorkoutContents } from './WorkoutReview'
 import { actionLink, button, card, input, muted, primary, recorded, rowMeta, sectionHeading } from './workoutStyles'
 import { clockLabel, dayLabel, elapsed, kinds, previousWork, recordedWork, numberLabel, setInput, setLabel, workoutsByDate,
   type Exercise, type SetInput, type Snapshot, type Unit, type Workout, type WorkoutExercise, type WorkoutSet,
@@ -160,7 +161,7 @@ function LiftCard({ workout, lift, snapshot, index, startRest, openExercise }: {
 }) {
   const { context } = useWorkouts()
   const [collapsed, setCollapsed] = useState(false)
-  const [panel, setPanel] = useState<'actions' | 'remove' | { notesFrom: Snapshot } | WorkoutSet | null>(null)
+  const [panel, setPanel] = useState<'actions' | { removeFrom: Snapshot; lift: WorkoutExercise } | { notesFrom: Snapshot } | WorkoutSet | null>(null)
   const [undo, setUndo] = useState<string | null>(null)
   const [adding, setAdding] = useState(false)
   const { draft, changeDraft, clearSubmittedDraft } = useSetDraft(plannerKey('workouts:draft:' + workout.id + ':' + lift.id))
@@ -274,7 +275,7 @@ function LiftCard({ workout, lift, snapshot, index, startRest, openExercise }: {
           onClick={async () => { if (await store.submit({ action: 'move', ...liftTarget, position: index + delta })) setPanel(null) }}>
           <WorkoutIcon name={delta < 0 ? 'arrow_upward' : 'arrow_downward'} />Move {delta < 0 ? 'up' : 'down'}
         </button>)}
-        <button className={button + ' text-error'} onClick={() => setPanel('remove')}>Remove exercise</button>
+        <button className={button + ' text-error'} onClick={() => setPanel({ removeFrom: snapshot, lift })}>Remove exercise</button>
       </div>
     </Sheet>}
     {panel && typeof panel === 'object' && 'notesFrom' in panel && <Sheet title={'Notes · ' + exercise.name} onClose={() => setPanel(null)}>
@@ -282,9 +283,10 @@ function LiftCard({ workout, lift, snapshot, index, startRest, openExercise }: {
         if (await store.submit({ action: 'update', ...liftTarget, notes }, undefined, panel.notesFrom)) setPanel(null)
       }} />
     </Sheet>}
-    {panel === 'remove' && <Sheet title={'Remove ' + exercise.name + '?'} onClose={() => setPanel(null)}>
-      <p className={muted + ' mb-3'}>This removes its sets and notes from this workout.</p>
-      <button className={button + ' text-error'} onClick={async () => { if (await store.submit({ action: 'remove', ...liftTarget })) setPanel(null) }}>Remove exercise</button>
+    {panel && typeof panel === 'object' && 'removeFrom' in panel && <Sheet title={'Remove ' + exercise.name + '?'} onClose={() => setPanel(null)}>
+      <p className={muted}>This removes its sets and notes from this workout.</p>
+      <DeletedWork><ExerciseContents lift={panel.lift} snapshot={panel.removeFrom} /></DeletedWork>
+      <button className={button + ' text-error'} onClick={async () => { if (await store.submit({ action: 'remove', ...liftTarget }, undefined, panel.removeFrom)) setPanel(null) }}>Remove exercise</button>
     </Sheet>}
     {panel && typeof panel === 'object' && 'id' in panel && <Sheet title={'Edit set · ' + exercise.name} onClose={() => setPanel(null)}>
       <SetCorrection set={panel} exercise={exercise} increment={snapshot.settings.increment} save={async entry => {
@@ -319,7 +321,7 @@ export function WorkoutSession({ snapshot, workout, close, pin, start, compare, 
 }) {
   const { context } = useWorkouts()
   const now = useWorkoutClock()
-  const [panel, setPanel] = useState<'add' | 'actions' | 'details' | 'discard' | 'recover' | null>(null)
+  const [panel, setPanel] = useState<'add' | 'actions' | 'details' | { discardFrom: Snapshot; workout: Workout } | 'recover' | null>(null)
   const [summary, setSummary] = useState(false)
   const [detailsFrom, setDetailsFrom] = useState(snapshot)
   const [busy, setBusy] = useState(false)
@@ -375,7 +377,7 @@ export function WorkoutSession({ snapshot, workout, close, pin, start, compare, 
       <div className="grid gap-2">
         <button className={button} onClick={() => { setDetailsFrom(snapshot); setPanel('details') }}>Edit workout details</button>
         {workout.activity != null && <Link className={button} to={linkedDay(workout.activity, latestInterval?.start ?? workout.start)}>Open linked Day</Link>}
-        <button className={button + ' text-error'} onClick={() => setPanel('discard')}>Discard workout</button>
+        <button className={button + ' text-error'} onClick={() => setPanel({ discardFrom: snapshot, workout })}>Discard workout</button>
       </div>
     </Sheet>}
     {workout.intervals.length > 1 && <details className={card}><summary>Recorded intervals</summary>
@@ -414,11 +416,12 @@ export function WorkoutSession({ snapshot, workout, close, pin, start, compare, 
         if (!Object.keys(details).length || await store.submit({ action: 'update', workout: workout.id, ...details }, undefined, detailsFrom)) { setPanel(null); setSummary(false) }
       }} />
     </Sheet>}
-    {panel === 'discard' && <Sheet title="Discard workout?" onClose={() => setPanel(null)}>
-      <p className={muted + ' mb-3'}>Its exercises, sets, and notes will be deleted. Choose what happens to its recorded time.</p>
+    {panel && typeof panel === 'object' && <Sheet title="Discard workout?" onClose={() => setPanel(null)}>
+      <p className={muted}>Its exercises, sets, and notes will be deleted. Choose what happens to its recorded time.</p>
+      <DeletedWork><WorkoutContents workout={panel.workout} snapshot={panel.discardFrom} /></DeletedWork>
       <div className="flex flex-wrap gap-2">
         {[false, true].map(deleteTime => <button className={button + ' text-error'} key={String(deleteTime)} onClick={async () => {
-          if (await store.submit({ action: 'discard', workout: workout.id, delete_time: deleteTime })) {
+          if (await store.submit({ action: 'discard', workout: workout.id, delete_time: deleteTime }, undefined, panel.discardFrom)) {
             if (rest?.workout === workout.id) setRest(null)
             close()
           }

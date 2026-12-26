@@ -1,13 +1,22 @@
 import { ApiHttpError, fetchJson } from '../../lib/api/client'
 import { errorMessage } from '../../lib/errors'
-import { observed, preview, sameObservation, sameSet, type Command, type Snapshot, type Write } from './workoutModel'
+import { observed, preview, sameObservation, sameSet, type Command, type Snapshot, type Workout, type Write } from './workoutModel'
 
 const path = '/activity/workouts'
 type Issue = { message: string; disabled?: true }
-type Pending = { write: Write; observed: ReturnType<typeof observed> | string; attempted?: number; issue?: Issue }
+type Pending = {
+  write: Write; observed: ReturnType<typeof observed> | string; attempted?: number; issue?: Issue
+  // What the user saw when confirming a deletion, so a later review can point out newer work.
+  before?: Workout
+}
+export type Reviewed = { id: string; snapshot: Snapshot }
 type Saved = { snapshot: Snapshot | null; queue: Pending[] }
 type Conflict = { id: string; message: string }
 type State = { snapshot: Snapshot | null; pending: Pending[]; conflict: Conflict | null; error: string | null }
+const pendingRow = (write: Write, seen: Snapshot): Pending => ({
+  write, observed: observed(seen, write),
+  ...((write.action === 'discard' || write.action === 'remove') && { before: seen.workouts[write.workout] }),
+})
 const disabledIssue: Issue = { message: 'Workouts is disabled. Enable it to review this change.', disabled: true }
 
 export class WorkoutStore {
@@ -85,7 +94,7 @@ export class WorkoutStore {
           return { ...saved, queue: [enable, held, ...rest] }
         }
         const view = preview(saved.snapshot, saved.queue.map(row => row.write))
-        return { ...saved, queue: [...saved.queue, { write, observed: observed(baseline ?? view, write) }] }
+        return { ...saved, queue: [...saved.queue, pendingRow(write, baseline ?? view)] }
       })
     } catch (error) {
       this.publish(errorMessage(error, 'Could not keep this change on this device.'))
@@ -95,23 +104,22 @@ export class WorkoutStore {
     return write.operation_id
   }
 
-  review = async (retry: boolean) => {
-    const id = this.state.conflict?.id
-    if (!id) return
+  /** Resolve the reviewed change. Retry holds it again if the saved work no longer matches the reviewed snapshot. */
+  review = async (retry: boolean, { id, snapshot: seen }: Reviewed) => {
     try {
       await this.change(saved => ({
         ...saved,
         queue: saved.queue.flatMap(row => {
-          if (row.write.operation_id !== id) return [row]
-          if (!retry || !saved.snapshot) return []
+          if (row.write.operation_id !== id || !row.issue) return [row]
+          if (!retry) return []
           if (row.issue?.disabled && row.attempted !== undefined) return [{ ...row, issue: undefined }]
           const write = { ...row.write }
           if (write.action === 'edit' || write.action === 'delete') {
-            const lift = saved.snapshot.workouts[write.workout]?.exercises.find(item => item.id === write.exercise)
+            const lift = seen.workouts[write.workout]?.exercises.find(item => item.id === write.exercise)
             write.expected_set = lift?.sets.find(set => set.id === write.set_id)
           }
-          if (write.action === 'start') write.expected_current = saved.snapshot.current
-          return [{ write, observed: observed(saved.snapshot, write) }]
+          if (write.action === 'start') write.expected_current = seen.current
+          return [pendingRow(write, seen)]
         }),
       }))
       void this.refresh()

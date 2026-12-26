@@ -104,7 +104,7 @@ test('a stale check rebases an unrelated update and retains a concurrent set edi
   await vi.waitFor(() => expect(store.getState().conflict).toBeTruthy())
   expect(store.getState().snapshot?.workouts[workout.id].exercises[0].sets[0].reps).toBe(12)
   expect(sent).toHaveLength(2)
-  await store.review(false)
+  await store.review(false, { id: store.getState().conflict!.id, snapshot: store.getServerSnapshot()! })
   await vi.waitFor(() => expect(store.getState().snapshot?.workouts[workout.id].exercises[0].sets[0].reps).toBe(11))
 })
 
@@ -156,7 +156,7 @@ test.each([false, true])('enabling a remotely disabled plugin keeps the held set
   await reopened.refresh()
   expect(reopened.getState().conflict?.id).toBe(logId)
   expect(reopened.getState().pending).toHaveLength(1)
-  await reopened.review(true)
+  await reopened.review(true, { id: logId!, snapshot: reopened.getServerSnapshot()! })
   await vi.waitFor(() => expect(reopened.getState().pending).toHaveLength(0))
   expect(sent.map(write => write.operation_id)).toEqual([...(lostAck ? [logId] : []), enableId, logId])
   expect(server.workouts[id].exercises[0].sets.map(set => set.reps)).toEqual([10])
