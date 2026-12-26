@@ -120,6 +120,26 @@ describe('HistoryPage', () => {
     expect(screen.getByTestId('chronicle-month-heading')).toHaveTextContent('February 1980')
   })
 
+  it('adds seconds before formatting the Calendar day and month', async () => {
+    const date = '1980-02-12'
+    days = [{
+      date, planned_count: 0, actual_count: 4, has_completion: false,
+      actual_blocks: Array.from({ length: 4 }, (_, index) => ({
+        date, start_minute: 600 + Math.floor(index * 0.75), end_minute: 600 + Math.floor((index + 1) * 0.75),
+        duration_minutes: 0, duration_seconds: 45,
+        actual_block: {
+          id: index + 1, task_type_id: 3, task_type: { id: 3, name: 'Writing', created_at: '', updated_at: '' },
+          task_id: null, task: null, name: null, note: null, planned_block_id: null,
+          start_at: new Date(Date.UTC(1980, 1, 12, 10, 0, index * 45)).toISOString(),
+          end_at: new Date(Date.UTC(1980, 1, 12, 10, 0, (index + 1) * 45)).toISOString(),
+          created_at: '', updated_at: '',
+        },
+      })),
+    }]
+    render(<MemoryRouter initialEntries={['/history']}><HistoryPage /></MemoryRouter>)
+    expect(await screen.findAllByText('0h 3m')).toHaveLength(2)
+  })
+
   it('shows a standalone Actual Block Name in Chronicle without unspecified noise', async () => {
     days = [{
       date: '1980-02-12',

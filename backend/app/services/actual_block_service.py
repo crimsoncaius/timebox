@@ -697,14 +697,15 @@ def project_actual_blocks_for_day(
             if intersection_end == day_end
             else end_local.hour * 60 + end_local.minute
         )
-        duration = int((intersection_end - intersection_start).total_seconds() // 60)
+        seconds = (intersection_end - intersection_start).total_seconds()
         projections.append(
             ActualBlockDayProjectionRead(
                 actual_block=_read(row),
                 date=date,
                 start_minute=start_minute,
                 end_minute=end_minute,
-                duration_minutes=duration,
+                duration_minutes=int(seconds // 60),
+                duration_seconds=seconds,
                 day_length_minutes=int((day_end - day_start).total_seconds() // 60),
             )
         )

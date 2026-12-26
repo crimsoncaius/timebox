@@ -232,6 +232,7 @@ export interface ActualBlockDayProjection {
   start_minute: number
   end_minute: number
   duration_minutes: number
+  duration_seconds?: number
   day_length_minutes?: number
 }
 

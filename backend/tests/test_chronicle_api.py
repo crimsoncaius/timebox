@@ -80,3 +80,16 @@ def test_future_plan_does_not_appear_in_chronicle_yet(client):
     )
     assert created.status_code == 200, created.text
     assert all(row["date"] != str(future) for row in _month(client, future))
+
+
+def test_short_blocks_keep_their_exact_contribution_in_the_month(client):
+    from tests.test_time_goals import record
+
+    date = dt.date(2026, 4, 15)
+    start = dt.datetime.combine(date, dt.time(10, tzinfo=dt.UTC))
+    for i in range(4):
+        record("Writing", (start + dt.timedelta(seconds=i * 45)).isoformat(),
+               (start + dt.timedelta(seconds=(i + 1) * 45)).isoformat())
+    day, = _month(client, date)
+    assert day["actual_count"] == 4
+    assert sum(b["duration_seconds"] for b in day["actual_blocks"]) == 180

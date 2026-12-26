@@ -231,3 +231,14 @@ def test_archive_routes_removed_and_legacy_history_retained(api):
     assert (past['id'], past['end_date']) == (old['id'], '2026-09-20')
     assert api.patch(f'/time-goals/{old["id"]}/target', json={'target_minutes': 5}).status_code == 422
     assert api.delete(f'/time-goals/{old["id"]}').status_code == 204
+
+
+@pytest.mark.parametrize("last, outcome", [("09:30:00", "met"), ("09:29:59.999999", "missed")])
+def test_compare_exact_goal_duration_before_rounding(api, last, outcome):
+    saved = goal(api, "writing", unit="day", target_minutes=30)
+    times = ["09:00:00", "09:08:34.800", "09:17:09.600", "09:25:44.400", last]
+    for start, end in zip(times, times[1:]):
+        record("writing", f"2026-09-24T{start}Z", f"2026-09-24T{end}Z")
+    result = period(api, saved["id"], "2026-09-24")
+    assert result["outcome"] == outcome
+    assert result["duration_seconds"] == (1800 if outcome == "met" else 1799.999999)

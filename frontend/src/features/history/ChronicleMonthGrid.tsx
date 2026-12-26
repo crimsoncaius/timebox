@@ -32,7 +32,9 @@ export function ChronicleMonthGrid({
     return {
       ...cell, item, blocks,
       planned: (item?.planned_minutes ?? 0) * 60,
-      actual: blocks.reduce((sum, block) => sum + block.duration_minutes * 60, 0),
+      // Sum the clipped intervals before formatting, including sub-minute recordings.
+      actual: blocks.reduce((sum, block) =>
+        sum + Math.round((block.duration_seconds ?? block.duration_minutes * 60) * 1e6), 0) / 1e6,
     }
   })
   const totalActual = cells.reduce((sum, cell) => sum + cell.actual, 0)
