@@ -40,6 +40,7 @@ export function CommandBar({ pages }: { pages: Page[] }) {
       if (unchanged) setFeedback(unchanged)
       else { setOpen(false); setMessage('') }
     } catch (error) {
+      if (error instanceof Error && error.message.startsWith('Saved on this device')) setMessage('')
       setFeedback(errorMessage(error, 'Could not interpret this activity. Try again.'))
     } finally { setBusy(false) }
   }

@@ -2,4 +2,5 @@ PRODUCT_BUNDLE_IDENTIFIER = com.timebox.ios.review
 TIMEBOX_DISPLAY_NAME = Timebox Review
 SWIFT_ACTIVE_COMPILATION_CONDITIONS = $(inherited) TIMEBOX_REVIEW
 SKIP_INSTALL = YES
-CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*] = Config/Timebox.entitlements
+CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*] = Config/Timebox$(TIMEBOX_PUSH_SUFFIX).entitlements
+TIMEBOX_APNS_ENVIRONMENT = development

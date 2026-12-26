@@ -5,6 +5,9 @@ import androidx.compose.material.icons.outlined.DoneAll
 import com.timebox.android.ui.components.LocalNavigationDockInset
 import com.timebox.android.ui.components.ContextualHelp
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import com.timebox.android.ui.assistant.LocalInbox
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -248,8 +251,10 @@ fun HabitsScreen(viewModel: HabitsViewModel, state: HabitsUiState, onCreateRouti
                         modifier = Modifier.padding(vertical = 16.dp),
                     )
                 }
+                val focus = LocalInbox.current?.habitCell
                 week.habits.forEach { habit ->
-                    val open = habit.items.isNotEmpty() && habit.templateId !in collapsed
+                    val open = habit.items.isNotEmpty() && (habit.templateId !in collapsed ||
+                        focus?.startsWith("habit-${habit.templateId}-item-") == true)
                     val onToggle = {
                         preferenceScope.launch { preferences.setHabitGroupCollapsed(habit.templateId, open) }
                         Unit
@@ -634,8 +639,13 @@ private fun RowScope.HabitCell(
         HabitDayState.Count -> if (day.count == 1) "1 session" else "${day.count} sessions"
         HabitDayState.Empty -> "no sessions"
     }
+    val focused = LocalInbox.current?.habitCell == tag
+    val request = remember { BringIntoViewRequester() }
+    LaunchedEffect(focused) { if (focused) request.bringIntoView() }
     Box(
         Modifier.weight(1f).height(height).clip(TimeboxShapes.cell).background(background)
+            .bringIntoViewRequester(request)
+            .then(if (focused) Modifier.border(2.dp, colors.planned, TimeboxShapes.cell) else Modifier)
             .then(if (border != null) Modifier.border(border.first, border.second, TimeboxShapes.cell) else Modifier)
             .alpha(if (slow) 0.6f else 1f)
             .semantics { contentDescription = description }

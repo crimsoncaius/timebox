@@ -1,6 +1,9 @@
 package com.timebox.android.data
 
 import androidx.lifecycle.SavedStateHandle
+import com.timebox.android.ui.assistant.LocalCommands
+import com.timebox.android.ui.assistant.queuedBody
+import kotlinx.serialization.json.jsonObject
 import androidx.lifecycle.ViewModelStore
 import com.timebox.android.data.remote.ActivityAcknowledgementDto
 import com.timebox.android.data.remote.ActivityCommandDto
@@ -58,6 +61,63 @@ class AccountStorageTest {
         },
         { key },
     )
+
+    @Test fun localCommandsRetainIdentityAndRemoveAudio() = runTest {
+        fun queue() = LocalCommands(storage().localCommands) { "Transcribed" }
+        val id = UUID.randomUUID().toString()
+        val first = queue()
+        first.stage(queuedBody(null, id, "Private reminder", null, false, false))
+        assertTrue(first.rows.isEmpty())
+        assertTrue(first.wait(id))
+        val second = queue()
+        val capture = second.rows.getValue(id)["capture"]
+        second.edit(id, "New reminder")
+        assertEquals(capture, queue().rows.getValue(id)["capture"])
+        assertNull(storage(other).localCommands.load())
+        assertNull(storage(deployment = "other").localCommands.load())
+        assertFalse(files.values.single().decodeToString().contains("reminder"))
+        second.remove(id)
+        assertFalse(queue().pending)
+        assertTrue(second.audio(byteArrayOf(1, 2, 3), null))
+        val audio = queue().rows.keys.single()
+        second.transcribe(audio)
+        val transcript = queue().rows.getValue(audio)
+        assertFalse(transcript.containsKey("audio"))
+        assertEquals("Transcribed", transcript.getValue("body").jsonObject["message"].toString().trim('"'))
+        assertTrue(second.discard())
+        assertFalse(queue().pending)
+    }
+
+    @Test fun retainedVoiceSurvivesOutageAndRequiresReviewBeforeSending() = runTest {
+        val audio = byteArrayOf(1, 2, 3, 4)
+        var calls = 0
+        fun queue() = LocalCommands(storage().localCommands) { pcm ->
+            assertTrue(audio.contentEquals(pcm))
+            if (++calls == 1) throw IOException("Network unavailable")
+            "Start reading"
+        }
+        val first = queue()
+        assertTrue(first.audio(audio, null))
+        val id = first.rows.keys.single()
+        val original = first.rows.getValue(id)
+        first.transcribe(id)
+        val reopened = queue()
+        assertEquals(original, reopened.rows.getValue(id))
+        assertNull(storage(other).localCommands.load())
+        reopened.transcribe(id)
+        val restored = queue()
+        val row = restored.rows.getValue(id)
+        assertEquals(original["capture"], row["capture"])
+        assertFalse(row.containsKey("audio"))
+        assertTrue(row.containsKey("reason"))
+        assertEquals(id, row.getValue("body").jsonObject.getValue("run_id").toString().trim('"'))
+        assertEquals("Start reading", row.getValue("body").jsonObject.getValue("message").toString().trim('"'))
+        restored.remove(id)
+        assertTrue(restored.audio(audio, null))
+        restored.remove(restored.rows.keys.single())
+        assertFalse(queue().pending)
+        assertEquals(2, calls)
+    }
 
     @Test fun ciphertextCannotBeReadUnderAnotherAccountOrRecordType() {
         val privateDraft = "Private draft with a new due date"

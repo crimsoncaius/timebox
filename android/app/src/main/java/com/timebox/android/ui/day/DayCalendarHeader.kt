@@ -129,6 +129,7 @@ internal fun DayCalendarHeader(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
+                com.timebox.android.ui.assistant.NotificationBell()
                 hiddenTrackingAction()
                 PlanningModeAction(
                     isPlanningMode = isPlanningMode,

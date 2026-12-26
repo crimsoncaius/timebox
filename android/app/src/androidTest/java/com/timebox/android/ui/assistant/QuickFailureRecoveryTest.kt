@@ -38,7 +38,9 @@ class QuickFailureRecoveryTest {
         var fail = true
         var calls = 0
         var gate: CompletableDeferred<Unit>? = null
-        override suspend fun interpretQuick(body: JsonObject): QuickInterpretation {
+        var retriedRevision: Int? = null
+        override suspend fun interpretQuick(body: JsonObject, retryRevision: Int?): QuickInterpretation {
+            retriedRevision = retryRevision
             calls++; gate?.await()
             if (fail) throw IOException("Cannot reach Assistant", IOException("private transport detail"))
             val reference = body.getValue("reference_at").jsonPrimitive.content
@@ -54,11 +56,13 @@ class QuickFailureRecoveryTest {
     }
 
     @Test fun failedCommandSurvivesRestartAndRetryRequiresConfirmationWithoutDuplicatingLocalOperation() = runBlocking {
-        val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as TimeboxApplication
+        val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext
         val prefix = "failure-test-${UUID.randomUUID()}"
         val context = object : ContextWrapper(app) {
             override fun getSharedPreferences(name: String, mode: Int) = app.getSharedPreferences("$prefix-$name", mode)
         }
+        // Account builds don't initialize the single-user application repository.
+        val repository = TimeboxRepository(AppPreferences(context))
         val now = Instant.ofEpochMilli(System.currentTimeMillis())
         var sends = 0
         var snapshot = ActivitySnapshotDto(cursor = 0, serverAt = now.toString(), reportingTimezone = "UTC", current = null,
@@ -76,7 +80,7 @@ class QuickFailureRecoveryTest {
         suspend fun idle() { withTimeout(10_000) { while (controller!!.state.value.busy) delay(20) } }
         try {
             withContext(Dispatchers.Main) {
-                controller = QuickTrackingController(context, app.repository, activity) { api }
+                controller = QuickTrackingController(context, repository, activity) { api }
                 controller!!.submit("Track work", "app")
             }
             idle()
@@ -88,7 +92,7 @@ class QuickFailureRecoveryTest {
             assertFalse(failed.diagnostics.toString().contains("private transport detail"))
             withContext(Dispatchers.Main) {
                 controller!!.close()
-                controller = QuickTrackingController(context, app.repository, activity) { api }
+                controller = QuickTrackingController(context, repository, activity) { api }
             }
             assertEquals(failed.requestIds, controller!!.failures.value.single().requestIds)
             api.fail = false
@@ -96,6 +100,7 @@ class QuickFailureRecoveryTest {
             idle()
             assertNotNull(controller!!.preview.value)
             assertEquals(2, api.calls)
+            assertEquals(failed.revision, api.retriedRevision)
             assertEquals(0, sends)
             assertEquals(failed.occurredAt, controller!!.preview.value!!.result.effectiveAt)
             val retriedRequest = controller!!.preview.value!!.result.requestId

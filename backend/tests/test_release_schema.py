@@ -3,12 +3,33 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
-from sqlalchemy import create_engine, text
+from alembic.config import Config
+from sqlalchemy import create_engine, inspect, text
 
+from alembic import command
 from app import release_schema
+from app.core.config import get_settings
 
 VERSION = text("SELECT version_num FROM public.alembic_version")
 SET_VERSION = text("UPDATE public.alembic_version SET version_num = :revision")
+
+
+@pytest.mark.parametrize("previous", ["058_series_creation", "060_notification_options"])
+def test_upgrade_joins_assistant_and_series_histories(tmp_path, prepare_legacy_schema, previous):
+    engine = create_engine(f"sqlite:///{tmp_path / 'previous.db'}")
+    try:
+        prepare_legacy_schema(engine, previous)
+        with patch.object(get_settings(), "database_url", str(engine.url)):
+            command.upgrade(Config("alembic.ini"), "head")
+        with engine.connect() as connection:
+            head = connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
+            assert head == release_schema.expected_alembic_head()
+            schema = inspect(connection)
+            assert "creation_id" in {c["name"] for c in schema.get_columns("recurring_templates")}
+            assert "delivery" in {c["name"] for c in schema.get_columns("assistant_commands")}
+            assert "notifications" in {c["name"] for c in schema.get_columns("assistant_preferences")}
+    finally:
+        engine.dispose()
 
 
 @pytest.fixture

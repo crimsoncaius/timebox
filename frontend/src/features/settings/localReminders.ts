@@ -49,6 +49,14 @@ function parseSettings(raw: string | null): LocalReminderSettings {
   } catch { return DEFAULT_SETTINGS }
 }
 
+export function legacySchedules() {
+  const raw=readRawSettings()
+  if(!raw) return {}
+  const {planning,review,plannedBlocks}=parseSettings(raw)
+  return {legacy:{planning:planning.enabled, planning_time:planning.time, daily_review:review.enabled,
+    daily_review_time:review.time, block:plannedBlocks.enabled, lead:plannedBlocks.leadMinutes}}
+}
+
 function subscribeSettings(listener: () => void) {
   const onStorage = (event: StorageEvent) => { if (event.key === settingsKey || event.key === null) listener() }
   window.addEventListener('storage', onStorage)

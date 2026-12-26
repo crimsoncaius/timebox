@@ -96,8 +96,8 @@ it('opens paginated history and restores the server’s current conversation on 
   let current: string | null = null
   vi.mocked(fetchJson).mockImplementation(async path => {
     if (path === '/assistant/current') return { id: current }
-    if (path === '/assistant/conversations') return { items: [entry('latest', 'Latest question')], next_before: 'latest' }
-    if (path === '/assistant/conversations?before=latest') return { items: [entry('earlier', 'Earlier question')], next_before: null }
+    if (path === '/assistant/conversations?include_ambient=true&archived=false') return { items: [entry('latest', 'Latest question')], next_before: 'latest' }
+    if (path === '/assistant/conversations?include_ambient=true&archived=false&before=latest') return { items: [entry('earlier', 'Earlier question')], next_before: null }
     if (path === '/assistant/conversations/earlier/resume' || path === '/assistant/conversations/earlier') return saved
     throw new Error(`Unexpected request: ${path}`)
   })
@@ -165,7 +165,7 @@ it('lets the user retry a failed current-conversation lookup', async () => {
   expect(screen.queryByRole('alert')).not.toBeInTheDocument()
 })
 
-it('blocks a follow-up while a restored run is active and resumes a closed conversation', async () => {
+it('allows a queued follow-up while a restored run is active and resumes a closed conversation', async () => {
   const uri = '/assistant/conversations/' + ids.conversation
   const saved = {
     conversation_id: ids.conversation, closed_at: null,
@@ -180,7 +180,7 @@ it('blocks a follow-up while a restored run is active and resumes a closed conve
   render(<MemoryRouter><AssistantPage /></MemoryRouter>)
   const refresh = await screen.findByRole('button', { name: 'Refresh conversation' })
   await user.type(screen.getByLabelText('Message Assistant'), 'Follow up')
-  expect(screen.getByRole('button', { name: /Send/ })).toBeDisabled()
+  expect(screen.getByRole('button', { name: /Send/ })).toBeEnabled()
   await user.click(refresh)
   expect(fetchJson).toHaveBeenCalledWith(uri)
   await user.click(await screen.findByRole('button', { name: 'Resume conversation' }))
@@ -196,7 +196,7 @@ function serve(events: (run: string) => [string, object][], routes: Record<strin
   const calls: { path: string; body: Record<string, unknown> }[] = []
   const request = vi.fn(async (url: string, options: RequestInit) => {
     const body = options.body ? JSON.parse(String(options.body)) : {}
-    if (url.endsWith('/messages')) { expect(body.tracking_mode).toBe('confirm'); return sse(body.run_id, events(body.run_id)) }
+    if (url.endsWith('/messages')) { expect(body.tracking_mode).toBe('account'); return sse(body.run_id, events(body.run_id)) }
     const path = url.replace(/^.*\/assistant\//, '')
     calls.push({ path, body })
     const handler = routes[path]?.shift()

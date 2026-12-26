@@ -116,7 +116,7 @@ def install_dev_auth(app: FastAPI, profiles: dict[str, GoogleIdentity]) -> None:
         return Response(status_code=204)
 
 
-def prepare_database(admin: sa.Engine, runtime: sa.Engine, profiles: dict[str, GoogleIdentity]):
+def prepare_invitations(admin: sa.Engine, emails: list[str]) -> None:
     owner, provider = uuid4(), uuid4()
     with admin.begin() as connection:
         connection.execute(
@@ -133,9 +133,12 @@ def prepare_database(admin: sa.Engine, runtime: sa.Engine, profiles: dict[str, G
     with admin.begin() as connection:
         connection.execute(
             sa.insert(Invitation),
-            [dict(email=profile.email, issued_at=utc_now()) for profile in profiles.values()],
+            [dict(email=email, issued_at=utc_now()) for email in emails],
         )
 
+
+def prepare_database(admin: sa.Engine, runtime: sa.Engine, profiles: dict[str, GoogleIdentity]):
+    prepare_invitations(admin, [profile.email for profile in profiles.values()])
     settings = get_settings()
     for name, tasks in TASKS.items():
         if not tasks:
@@ -147,7 +150,9 @@ def prepare_database(admin: sa.Engine, runtime: sa.Engine, profiles: dict[str, G
             if name == "alice":
                 administrator = account_id
                 create_time_block(
-                    db, today_in_tz(TIMEZONE), PlannedBlockCreate(task_id=task_ids[0], start_minute=540, end_minute=600)
+                    db,
+                    today_in_tz(TIMEZONE),
+                    PlannedBlockCreate(task_id=task_ids[0], start_minute=540, end_minute=600),
                 )
     return administrator
 

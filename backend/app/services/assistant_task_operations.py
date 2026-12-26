@@ -27,6 +27,7 @@ from app.db.session import get_engine
 from app.models.activity import ActivityState
 from app.models.assistant import (
     AssistantAttempt,
+    AssistantCommand,
     AssistantConversation,
     AssistantTaskProposal,
     AssistantTaskSubmission,
@@ -36,7 +37,7 @@ from app.models.day import Day
 from app.models.task_type import TaskType
 from app.models.time_block import BlockLane, TimeBlock
 from app.schemas.battle_plan import TaskCreate, TaskPatch
-from app.services import activity_journal, assistant_task_undo
+from app.services import activity_journal, assistant_task_undo, command_context
 from app.services import assistant_ordinary_task_changes as ordinary
 from app.services import assistant_series_changes as series
 from app.services import task_completion_service as completion
@@ -199,9 +200,11 @@ def finish_source(db, run_id, status):
             continue  # Completed source eligibility survives later Stop/ack.
         conversation = db.get(AssistantConversation, row.conversation_id, with_for_update=True)
         if status == "completed" and conversation is not None and conversation.closed_at is None:
+            job = db.get(AssistantCommand, run_id)
             for old in db.scalars(select(AssistantTaskProposal).where(
                 AssistantTaskProposal.conversation_id == row.conversation_id, AssistantTaskProposal.status.in_(["pending", "suspended"])).with_for_update()):
-                transition(old, "replaced")
+                if not job or job.request.get("parent") == old.run_id:
+                    transition(old, "replaced")
             row.source_completed_at = utc_now()
             transition(row, "pending")
         elif status in {"stopped", "interrupted"} or conversation is None or conversation.closed_at is not None:
@@ -598,7 +601,7 @@ def build_review(db, operations, anchor, now, zone):
             entry["before"]["quota_tracker_status"] = before
             entry["after"]["quota_tracker_status"] = after
     if len(parents) > MAX_TASK_PARENTS:
-        raise ValueError("Narrow to at most five parent Tasks")
+        raise ValueError("Narrow to at most twenty parent Tasks")
     has_dates = any(op["op"] in {"complete_at", "complete_now"} or any(k in (op.get("set") or op) for k in ("deadline", "reminder_at")) for op in operations)
     all_guards = {"tasks": guards, "references": reference_guards}
     if has_dates:
@@ -696,9 +699,8 @@ def _new_proposal(db, conversation_id, run_id, operations, anchor, zone, *, inte
         if supersedes.source_completed_at is None:
             raise ValueError("An unfinished draft cannot be refreshed into eligibility")
         row.source_completed_at = supersedes.source_completed_at
-        for old in db.scalars(select(AssistantTaskProposal).where(AssistantTaskProposal.conversation_id == conversation_id,
-                               AssistantTaskProposal.status == "pending").with_for_update()):
-            transition(old, "replaced", now)
+        # Refresh supersedes this proposal alone. Independent parallel proposals remain actionable.
+        transition(supersedes, "replaced", now)
         transition(row, "pending", now)
     return row
 
@@ -943,13 +945,13 @@ def apply_operations(db, row, now, settings):
     return receipt
 
 
-def apply_undo(db, row, now):
+def apply_undo(db, row, now, *, token=None):
     task_id = row.receipt["changes"][0]["target_id"]
     inverse_record = row.undo_token.startswith("{")
     if inverse_record:
         lock_domain(db, row, extra_task_ids=row.receipt["created"].values())
     capture(db, "manual", label="Undid an Assistant task change")
-    targets = assistant_task_undo.apply(db, row.undo_token, task_id, now, wire, digest)
+    targets = assistant_task_undo.apply(db, token or row.undo_token, task_id, now, wire, digest)
     record_event(row, "undone", now, row.undo_operation_id)
     row.undo_receipt = {"schema_version": 1, "operation_id": row.undo_operation_id, "proposal_id": row.id,
         "original_operation_id": row.operation_id, "conversation_id": row.conversation_id,
@@ -965,6 +967,8 @@ def execute(proposal_id, operation_id, submission_id, *, revision=1, protocol=No
     # request never sees this submission mid-flight (ADR 0023).
     with transaction(scope=proposal_scope(proposal_id)) as db:
         row = _get(db, proposal_id)
+        from app.services.assistant_groups import require_separate
+        require_separate(db, row.run_id)
         expected = row.undo_operation_id if undo else row.operation_id
         if revision != 1 or expected != operation_id:
             raise HTTPException(409, {"reason": "identity_mismatch"})
@@ -1098,12 +1102,12 @@ def outcome_context(conversation_id, explicit_ids=(), *, explicit_only=False, re
     """Compact current server evidence, independent of prose acknowledgement."""
     from app.services.assistant_tasks import read_session
     with read_session() as db:
-        base = select(AssistantTaskProposal).where(AssistantTaskProposal.conversation_id == conversation_id)
+        base = select(AssistantTaskProposal).where(AssistantTaskProposal.conversation_id == conversation_id, command_context.visible(AssistantTaskProposal.run_id))
         mentioned = re.findall(r"\b[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}\b", reference_text)
         referenced = list(db.scalars(select(AssistantTaskProposal.operation_id).where(
-            AssistantTaskProposal.conversation_id == conversation_id, AssistantTaskProposal.operation_id.in_(mentioned)))) if mentioned else []
+            AssistantTaskProposal.conversation_id == conversation_id, command_context.visible(AssistantTaskProposal.run_id), AssistantTaskProposal.operation_id.in_(mentioned)))) if mentioned else []
         explicit_ids = list(dict.fromkeys([*explicit_ids, *referenced]))
-        count = len(set(explicit_ids)) if explicit_only else db.scalar(select(func.count()).select_from(AssistantTaskProposal).where(AssistantTaskProposal.conversation_id == conversation_id))
+        count = len(set(explicit_ids)) if explicit_only else db.scalar(select(func.count()).select_from(AssistantTaskProposal).where(AssistantTaskProposal.conversation_id == conversation_id, command_context.visible(AssistantTaskProposal.run_id)))
         explicit = list(db.scalars(base.where(AssistantTaskProposal.operation_id.in_(explicit_ids)))) if explicit_ids else []
         recent = [] if explicit_only else list(db.scalars(base.order_by(case((AssistantTaskProposal.status == "pending", 0), else_=1), AssistantTaskProposal.created_at.desc()).limit(MAX_TASK_OUTCOMES)))
         rows = list({r.operation_id: r for r in [*recent, *explicit]}.values())
@@ -1135,14 +1139,14 @@ def outcome_context(conversation_id, explicit_ids=(), *, explicit_only=False, re
 
 def pending_targets(conversation_id):
     with assistant_session(get_engine()) as db:
-        rows = db.scalars(select(AssistantTaskProposal).where(AssistantTaskProposal.conversation_id == conversation_id,
+        rows = db.scalars(select(AssistantTaskProposal).where(AssistantTaskProposal.conversation_id == conversation_id, command_context.visible(AssistantTaskProposal.run_id),
                           AssistantTaskProposal.status == "pending"))
         return list(dict.fromkeys(i for row in rows for i in row.review["parent_ids"]))
 
 
 def pending_children(conversation_id):
     with assistant_session(get_engine()) as db:
-        rows = db.scalars(select(AssistantTaskProposal).where(AssistantTaskProposal.conversation_id == conversation_id,
+        rows = db.scalars(select(AssistantTaskProposal).where(AssistantTaskProposal.conversation_id == conversation_id, command_context.visible(AssistantTaskProposal.run_id),
                           AssistantTaskProposal.status == "pending"))
         return {int(key): guard["parent_id"] for row in rows for key, guard in row.guards["tasks"].items()
                 if guard["parent_id"] is not None}
@@ -1153,7 +1157,7 @@ def pending_creation_context(conversation_id):
     from zoneinfo import ZoneInfo
     with assistant_session(get_engine()) as db:
         rows = list(db.scalars(select(AssistantTaskProposal).where(
-            AssistantTaskProposal.conversation_id == conversation_id,
+            AssistantTaskProposal.conversation_id == conversation_id, command_context.visible(AssistantTaskProposal.run_id),
             AssistantTaskProposal.status.in_(["pending", "suspended"]))))
         drafts = []
         for row in rows:

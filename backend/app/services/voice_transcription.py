@@ -21,6 +21,7 @@ MAX_BODY = MAX_BYTES * 4 // 3 + 32_768
 
 class Recording(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    retained: bool = False
     pcm: str = Field(min_length=1, max_length=MAX_BYTES * 4 // 3)
     hints: list[str] = Field(default_factory=list, max_length=40)
 
@@ -72,5 +73,6 @@ async def transcribe(request: Request) -> dict[str, str]:
         raise HTTPException(502, "No usable transcript.")
     if owner is not None:
         await asyncio.to_thread(check_voice_owner, owner)
-        product_analytics.voice(owner, text.strip(), audio)
+        if not recording.retained:
+            product_analytics.voice(owner, text.strip(), audio)
     return {"text": text.strip()}

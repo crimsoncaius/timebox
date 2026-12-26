@@ -21,11 +21,13 @@ TURN = ContextVar("day_assistant_turn")
 
 
 def scripted_models():
+    from app.services.command_receipts import active_command
     from scripts.presentation_replay import FixtureModel
 
     # Work from this request, never from a shared sequence counter. Another
     # account or a cancelled question cannot advance the test user's script.
-    body = TURN.get()
+    job = active_command.get()
+    body = job.request["body"] if job else TURN.get()
     message = body["message"].strip().lower()
     selection = body.get("selected_range")
     steps = []

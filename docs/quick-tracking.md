@@ -1,5 +1,16 @@
 # Quick Tracking
 
+With [background Assistant](adr/0040-background-assistant.md), a server-hosted
+interpretation uses the Quick Tracking request ID for replay. A saved Habit tick
+retains its original Undo route. A timer that still needs confirmation or the
+device journal must finish through the existing client flow. A completed
+interpretation alone is insufficient evidence that a timer started.
+
+If the model returns an invalid interpretation, use **Retry** on the original
+phone. Each retry checks the saved failure revision and reuses the request ID
+and capture time. Reconnecting alone never resubmits the failed interpretation.
+
+
 On the single-user web app, open **Quick Tracking** in the header. Type one
 activity, a time range, or a stop command. **Apply tracking** saves the change
 immediately. Moving the same running activity's start earlier into a gap keeps
@@ -142,7 +153,7 @@ can start tracking interpretation in parallel. A redirect discards that result. 
 request ID and text before handing off to a page specialist or Internal. Explicit
 “Ask Timebox” skips tracking and goes directly to a new Internal conversation.
 
-Live starts, switches and stops can save with Undo. In **Settings → Assistant confirmations**, turn off **Day & Quick Tracking** or enable **Always ask first** to review those too.
+Live starts, switches and stops can save with Undo. In [Assistant confirmations](assistant.md#assistant-confirmations), select **Always ask** or disable **Start or stop tracking** in **Custom**. Recorded time and Habit updates have separate controls. The server checks the current policy again at execution.
 Android requires confirmation for historical changes and checks the activity
 snapshot before recording. Retries reuse the journal identity. The server checks
 the operation against the stored interpretation; the journal protocol does not
@@ -155,7 +166,7 @@ Saved cloud opt-outs and older phone-only personal vocabularies stay on Android 
 Android speech recognition handles older devices and unconfigured connections.
 Android's default service may process audio and vocabulary online. With
 no network, Timebox prefers an installed on-device recognizer where available.
-Transcription alone does not make command interpretation work offline.
+Submitted speech can fall back to the encrypted account store if cloud transcription was allowed and neither recognizer returned usable words. Open [Saved on this device](assistant.md#saved-on-this-device) to retry transcription or discard the recording. Ordinary dictation does not enter that queue. Quick Tracking keeps its original time when a connection fails. Check any uncertain recording against Day before retrying. Interpretation requires a connection.
 
 Cloud transcription supports English through your Timebox server.
 Configure `OPENROUTER_API_KEY` on the backend only. Account builds use the
@@ -168,14 +179,9 @@ providers that deny data collection, not a guarantee of zero retention.
 
 Timebox captures one in-memory recording (16 kHz mono PCM16), finishes after
 two seconds of quiet or an explicit stop, and rejects recordings that reach 30
-seconds rather than executing a truncated command. Neither app nor backend saves
-an audio file. Where supported, Android's on-device recognizer receives the same
+seconds to avoid executing a truncated command. Where supported, Android's on-device recognizer receives the same
 frames in parallel. Its final result is the backup if the cloud request fails.
-An inline notice explains when the phone supplied the transcript. If neither
-returns usable text, try a new recording or type instead. Each retry uses
-cloud transcription first when available.
-No recording is queued for later upload. Existing history rules still apply to
-submitted text.
+An inline notice explains when the phone supplied the transcript. A protected recording requires an explicit **Retry cloud transcription** on the originating device. This retry skips audio analytics. Cancel to discard it. Existing history rules still apply to submitted text.
 
 Timebox suggests built-in terms such as “Timebox” and “Battle Plan” on Android
 13+. **Personal voice hints** optionally adds recent activity names, Task Types,

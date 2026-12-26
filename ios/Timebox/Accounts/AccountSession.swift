@@ -159,8 +159,11 @@ final class AccountSession {
 
     init(deployment: AccountDeployment? = .configured, storage: (any AccountCredentialStore)? = nil,
          configuration: URLSessionConfiguration = .ephemeral) {
+        let transport = configuration.copy() as! URLSessionConfiguration
+        transport.httpAdditionalHeaders = (configuration.httpAdditionalHeaders ?? [:]).merging(
+            ["X-Timebox-Installation": AssistantDelivery.shared.installation]) { _, new in new }
         guard let deployment,
-              let api = try? TimeboxAPI(baseURL: deployment.origin, configuration: configuration) else {
+              let api = try? TimeboxAPI(baseURL: deployment.origin, configuration: transport) else {
             self.api = nil
             provider = nil
             store = nil
@@ -344,7 +347,14 @@ final class AccountSession {
         if let bearer, let provider { Task { await provider.logout(bearer) } }
     }
 
+    // A rejected cold restore can have a saved owner but no active planner yet.
+    private func clearDelivery() {
+        guard let provider, let owner else { return }
+        AssistantDelivery.shared.clear(origin: provider.deployment.origin, id: owner, api: api, bearer: token?.bearer)
+    }
+
     fileprivate func discard(message: String? = nil) {
+        clearDelivery()
         close()
         token = nil
         refresh = nil
@@ -477,6 +487,7 @@ final class AccountSession {
         default:
             switch response?.status {
             case 403 where response?.detail == "Account pending deletion":
+                clearDelivery()
                 close()
                 admissionPending = false
                 if let owner, let provider {

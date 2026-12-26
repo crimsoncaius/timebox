@@ -84,17 +84,20 @@ internal class VoiceInput(context: Context, private val planner: AccountPlanner?
         private set
 
     fun startCloud(screen: AssistantScreenContext?, onFinishing: () -> Unit, onPartial: (String) -> Unit,
-                   onResult: (VoiceResult) -> Unit, onLevel: ((Float) -> Unit)? = null): Boolean {
+                   onResult: (VoiceResult) -> Unit, onLevel: ((Float) -> Unit)? = null, submitted: (() -> Boolean)? = null): Boolean {
         val settings = if (BuildConfig.MULTI_USER) {
             check(planner != null && planner === app.accountPlanner.value && planner.lease.active)
             planner.voiceSettings
         } else app.voiceSettings
         hints = app.voiceHints(settings, screen, planner)
         offline = app.getSystemService(ConnectivityManager::class.java).activeNetwork == null
-        if (offline || Build.VERSION.SDK_INT < 33 || !settings.cloudTranscription || !settings.canUploadVoice()) return false
+        if ((offline && submitted == null) || Build.VERSION.SDK_INT < 33 || !settings.cloudTranscription || !settings.canUploadVoice()) return false
         val capture = CloudVoiceCapture(app, settings, hints, planner)
         cloud = capture
-        capture.start(onFinishing, onPartial, onLevel, onFallback, onResult)
+        capture.start(onFinishing, onPartial, onLevel, onFallback, onResult) { pcm ->
+            if (submitted?.invoke() != true) false
+            else (planner?.localCommands ?: app.assistant.local)?.audio(pcm, screen) == true
+        }
         return true
     }
 
@@ -130,7 +133,7 @@ private class CloudVoiceCapture(private val app: TimeboxApplication, private val
     }
 
     @RequiresApi(33)
-    fun start(onFinishing: () -> Unit, onPartial: (String) -> Unit, onLevel: ((Float) -> Unit)?, onFallback: () -> Unit, onResult: (VoiceResult) -> Unit) {
+    fun start(onFinishing: () -> Unit, onPartial: (String) -> Unit, onLevel: ((Float) -> Unit)?, onFallback: () -> Unit, onResult: (VoiceResult) -> Unit, save: (ByteArray) -> Boolean) {
         job = CoroutineScope(Dispatchers.Main).launch {
             val result = try {
                 val backup = LocalBackup(app, hints) { if (job?.isActive == true) onPartial(it) }
@@ -145,6 +148,10 @@ private class CloudVoiceCapture(private val app: TimeboxApplication, private val
                         !window.heardSpeech -> VoiceResult(error = "No speech heard. Try again.")
                         else -> transcribeRecording(::unchanged, backup::await, onFallback) {
                             HttpAssistantTransport(settings, accountClient = planner?.lease?.client).transcribe(pcm, hints)
+                        }.let { result ->
+                            if (result == transcriptionFailed && unchanged() && save(pcm))
+                                VoiceResult(error = com.timebox.android.ui.assistant.voicePending)
+                            else result
                         }
                     }
                 } finally { backup.close() }

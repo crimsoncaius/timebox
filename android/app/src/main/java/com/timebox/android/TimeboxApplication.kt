@@ -152,6 +152,7 @@ class TimeboxApplication : Application() {
                 }
             }
             accountAuth = AccountAuth(this, applicationScope) { accountId ->
+                com.timebox.android.ui.assistant.clearPush(this, accountId)
                 if (BuildConfig.BATTLE_PLAN_SYNC || BuildConfig.BUILD_TYPE == "dev") {
                     val sync = activePlanner.value?.takeIf { it.lease.accountId == accountId }?.battlePlanSync
                     val liveCleared = sync != null && runCatching { sync.eraseRevokedAccount() }.isSuccess

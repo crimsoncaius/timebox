@@ -98,10 +98,15 @@ def reap(db, conversation_id=None, *, legacy=False, now=None):
 
 
 def admit(db, conversation_id, owner, now):
-    """Lease values for a new attempt, refusing while another run is live."""
+    """Detached commands share a chat under account admission. Legacy streams remain exclusive."""
     db.get(AssistantConversation, conversation_id, with_for_update=True)
     reap(db, conversation_id, now=now)
-    if db.scalar(select(AssistantAttempt.id).where(AssistantAttempt.conversation_id == conversation_id, live(now)).limit(1)):
+    from app.models.assistant import AssistantCommand
+    from app.services.command_receipts import claim_token
+    others = select(AssistantAttempt.id).where(AssistantAttempt.conversation_id == conversation_id, live(now))
+    if claim_token.get():
+        others = others.where(~AssistantAttempt.run_id.in_(select(AssistantCommand.run_id)))
+    if db.scalar(others.limit(1)):
         raise HTTPException(409, "A response is already running. Stop it or wait.")
     return {"owner": owner, "lease_expires_at": now + dt.timedelta(seconds=LEASE_SECONDS)}
 

@@ -41,7 +41,11 @@ class AccountAuthTest {
         assertThrows(IllegalArgumentException::class.java) { AccountAuthHttp(reviewOrigin, null, null) }
     }
 
-    @Test fun `only the exact persisted callback exchanges the code once`() = runTest {
+    @Test fun `only the exact persisted callback exchanges the code once`() = checkPersistedCallback("")
+
+    @Test fun `a bare trailing hash also exchanges the code once`() = checkPersistedCallback("#")
+
+    private fun checkPersistedCallback(fragment: String) = runTest {
         val fixture = Fixture(this)
         val original = fixture.auth()
         original.restore()
@@ -62,9 +66,11 @@ class AccountAuthTest {
             "https://wrong.example/callback/${redirect.substringAfterLast('/')}?code=good-code",
             "http://$host/callback/${redirect.substringAfterLast('/')}?code=good-code",
             "$redirect/other?code=good-code",
-            "$redirect?code=good-code&code=duplicate",
+            "$redirect?code=good-code&code=duplicate$fragment",
             "$redirect?code=good-code#fragment",
-            "${redirect.substringBeforeLast('/')}/another-attempt?code=good-code",
+            "$redirect?code=good-code#%20",
+            "$redirect?code=good-code%23",
+            "${redirect.substringBeforeLast('/')}/another-attempt?code=good-code$fragment",
         ).forEach(restarted::receiveCallback)
         runCurrent()
         assertEquals(AccountAuthState.WaitingForBrowser, restarted.state.value)
@@ -76,8 +82,8 @@ class AccountAuthTest {
             assertEquals(authorize.queryParameter("code_challenge"), Base64.getUrlEncoder().withoutPadding().encodeToString(hash))
         }
         fixture.admit("first", analytics = true)
-        restarted.receiveCallback("$redirect?code=good-code")
-        restarted.receiveCallback("$redirect?code=good-code")
+        restarted.receiveCallback("$redirect?code=good-code$fragment")
+        restarted.receiveCallback("$redirect?code=good-code$fragment")
         runCurrent()
         assertEquals(account, restarted.lease().accountId)
         assertTrue(restarted.lease().analytics)
@@ -92,7 +98,7 @@ class AccountAuthTest {
         assertEquals(AccountAuthState.SignedOut(), restarted.state.value)
         assertNull(fixture.store.value)
         val afterLogout = fixture.auth()
-        afterLogout.receiveCallback("$redirect?code=good-code")
+        afterLogout.receiveCallback("$redirect?code=good-code$fragment")
         runCurrent()
         assertEquals(AccountAuthState.SignedOut(), afterLogout.state.value)
         fixture.assertFinished()

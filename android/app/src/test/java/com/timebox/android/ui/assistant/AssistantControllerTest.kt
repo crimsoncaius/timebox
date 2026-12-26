@@ -587,7 +587,49 @@ class AssistantControllerTest {
         assertEquals("Request cancelled.", controller.state.value.exchanges.last().answer)
     }
 
+    @Test fun `another Send queues with its own context while the first stream remains active`() = runTest {
+        val api = Fake()
+        val controller = AssistantController(backgroundScope, ambient = true) { api }
+        val day = AssistantScreenContext(AssistantPage.day, "2026-12-25")
+        val first = controller.submit("Plan Gym", true, "test", day, false)
+        runCurrent()
+        api.emit("started")
+        runCurrent()
+        val next = day.copy(date = "2026-12-26")
+        val second = controller.submit("And tomorrow?", true, "test", next, true)
+        runCurrent()
+        assertTrue(first != null && second != null && first != second)
+        assertTrue(controller.state.value.busy && controller.state.value.canCompose)
+        assertEquals(next, api.queuedScreen)
+        assertEquals(second, api.queuedId)
+        assertEquals(second, controller.slots.value.single().runId)
+        assertEquals("And tomorrow?", controller.slots.value.single().question)
+        assertEquals(1, api.streams)
+        controller.resetAmbientAccount()
+        runCurrent()
+        assertEquals(0, api.stops)
+        assertEquals(0, controller.queueSize.value)
+        assertTrue(controller.state.value.exchanges.isEmpty())
+    }
+
+    @Test fun `only an explicitly reversible recorded effect can offer Undo`() {
+        val receipt = buildJsonObject {
+            put("run_id", java.util.UUID.randomUUID().toString())
+            put("private", true)
+            put("tracking_result", buildJsonObject { put("status", "recorded"); put("undo_available", true) })
+        }
+        assertTrue(AssistantCommand(receipt).silent)
+        assertTrue(AssistantCommand(receipt).undo)
+        assertFalse(AssistantCommand(kotlinx.serialization.json.JsonObject(receipt - "tracking_result")).undo)
+    }
+
     private class Fake : AssistantTransport {
+        var queuedId: String? = null
+        var queuedScreen: AssistantScreenContext? = null
+        override suspend fun enqueue(id: String?, run: String, message: String, screen: AssistantScreenContext?, voice: Boolean, ambient: Boolean) {
+            queuedId = run
+            queuedScreen = screen
+        }
         var replyTo: String? = null
         override fun streamReply(conversation: String, run: String, message: String, screen: AssistantScreenContext,
                                  voice: Boolean, replyTo: String, continueDayScheduling: Boolean, selectedRange: AssistantRange?): Flow<AssistantEvent> {

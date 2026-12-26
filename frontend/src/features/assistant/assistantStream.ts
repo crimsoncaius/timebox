@@ -1,7 +1,8 @@
-import { apiResponse } from '../../lib/api/client'
+import { ApiHttpError, apiResponse } from '../../lib/api/client'
+import { refreshCommands } from './commands'
 import type { AssistantScreen } from './assistantScreen'
 
-export const assistantCapabilities = ['questions_v1', 'tracking_proposal_v1', 'tracking_proposal_v2', 'activity_cards_v1', 'plan_card_v1', 'answer_reset_v1', 'planning_proposal_v1', 'domain_proposals_v1']
+export const assistantCapabilities = ['account_policy_v1', 'questions_v1', 'tracking_proposal_v1', 'tracking_proposal_v2', 'activity_cards_v1', 'plan_card_v1', 'answer_reset_v1', 'planning_proposal_v1', 'domain_proposals_v1']
 
 export const post = (body: unknown): RequestInit => ({ method: 'POST', body: JSON.stringify(body) })
 
@@ -19,16 +20,19 @@ export async function streamAssistant(
   onEvent: (kind: string, data: Record<string, unknown>) => void,
   screen?: AssistantScreen,
   replyTo?: string,
+  accepted?: () => void,
 ): Promise<'complete' | 'stopped'> {
   const response = await apiResponse(path, {
-    ...post({ run_id: run, message: question, reply_to: replyTo, tracking_mode: 'confirm', capabilities: assistantCapabilities, screen }),
+    ...post({ background_v1: true, run_id: run, message: question, reply_to: replyTo, tracking_mode: replyTo ? 'confirm' : 'account', capabilities: assistantCapabilities, screen }),
     signal,
   }, 135_000)
   if (!response.ok) {
     const error = await response.json().catch(() => null)
-    throw new Error(typeof error?.detail === 'string' && error.detail.trim()
+    throw new ApiHttpError(response.status, typeof error?.detail === 'string' && error.detail.trim()
       ? error.detail : `Could not start Assistant (HTTP ${response.status}). Please retry.`)
   }
+  accepted?.()
+  refreshCommands()
   if (!response.body) throw new Error('Timebox returned no response. Please retry.')
 
   const reader = response.body.getReader()

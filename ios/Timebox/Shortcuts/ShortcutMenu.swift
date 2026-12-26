@@ -113,10 +113,11 @@ struct AssistantDockButton: View {
 
     var body: some View {
         Button(action: open) {
-            Image(systemName: sending ? "ellipsis" : "mic.fill")
+            Image(systemName: "mic.fill")
                 .font(.system(size: 20, weight: .semibold))
                 .foregroundStyle(Color.ink).frame(width: 60, height: 60)
                 .dockMaterial(in: Circle()).contentShape(Circle())
+                .overlay { if sending { Circle().trim(from: 0.08, to: 0.92).stroke(Color.planned, lineWidth: 2) } }
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Open Assistant").accessibilityIdentifier("assistant.open")

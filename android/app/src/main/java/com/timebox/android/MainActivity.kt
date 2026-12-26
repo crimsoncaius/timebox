@@ -156,8 +156,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        if (BuildConfig.MULTI_USER) return
         notificationsAllowed = canDisplayNotifications()
+        if (BuildConfig.MULTI_USER) return
         exactAlarmsAllowed = canScheduleExactAlarms(this)
         (application as TimeboxApplication).plannedBlockReminders.launch { reconcile() }
     }
@@ -193,9 +193,9 @@ class MainActivity : ComponentActivity() {
                         TimeboxApp(
                             isDark = dark,
                             onToggleDark = { scope.launch { devicePreferences.setDarkTheme(!dark) } },
-                            notificationsAllowed = false,
+                            notificationsAllowed = notificationsAllowed,
                             onRequestNotificationPermission = {},
-                            onOpenNotificationSettings = {},
+                            onOpenNotificationSettings = { openSystemSetting(SystemSetting.Notifications) },
                             repository = graph.repository,
                             taskCompletion = graph.taskCompletion,
                             readinessCoordinator = graph.readinessCoordinator,

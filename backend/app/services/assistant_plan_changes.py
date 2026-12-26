@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 from pydantic import Field, model_validator
 from sqlalchemy import select
 
+from app.models.battle_plan import Task
 from app.models.task_type import TaskType
 from app.models.time_block import BlockLane, TimeBlock
 from app.schemas.day import PlanningPlacementCreate
@@ -50,6 +51,16 @@ class ReadyPlacement(Strict):
 class CommitPlan(Strict):
     action: Literal["commit_plan"]
     placements: list[ReadyPlacement] = Field(min_length=1, max_length=MAX_TASK_OPERATIONS)
+    remaining_task_ids: list[SavedId] = Field(default_factory=list, max_length=MAX_TASK_OPERATIONS - 1,
+        description="Only for a partial plan with review. List the other requested tasks that still need a time.")
+
+    @model_validator(mode="after")
+    def validate_remaining(self):
+        if self.remaining_task_ids:
+            items = [item.task_id for item in self.placements] + self.remaining_task_ids
+            if len(set(items)) != len(items) or len(items) > MAX_TASK_OPERATIONS:
+                raise ValueError("Use distinct scheduled and remaining tasks within the plan limit.")
+        return self
 
 
 class EditPlannedBlock(Strict):
@@ -182,7 +193,17 @@ def prepare_commit_plan(db, command, *, apply=False):
     count = len(placements)
     if all(leaves_queue):
         details.append(f"{'This Task leaves' if count == 1 else 'These Tasks leave'} Ready to Plan.")
-    return ChangeReview(f"Schedule {count} {'Task' if count == 1 else 'Tasks'}", details, "Save plan",
+    remaining = command.get("remaining_task_ids", [])
+    if remaining:
+        for key in remaining:
+            task = db.get(Task, key)
+            if not task or task.deleted_at or task.archived_at or task.status.value == "completed":
+                raise ValueError("The remaining tasks changed. Review the plan again.")
+            guard.append([task.id, task.version, task.title])
+            details.append(f"Still needs a time · {task.title}")
+        return ChangeReview(f"Schedule {count} of {count + len(remaining)} tasks", details,
+                            "Apply scheduled items", [zone, guard, details])
+    return ChangeReview(f"Schedule {count} {'Task' if count == 1 else 'Tasks'}", details, "Apply all" if count > 5 else "Save plan",
                         [zone, guard, details])
 
 

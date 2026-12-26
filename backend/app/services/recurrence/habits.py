@@ -452,11 +452,12 @@ def read_for_review(db, template_id, day, settings, *, today) -> tuple[_Habit, H
 
 
 def read_week(
-    db: Session, week: dt.date | None, settings: Settings, *, today: dt.date | None = None
+    db: Session, week: dt.date | None, settings: Settings, *, today: dt.date | None = None, refresh: bool = True
 ) -> HabitsWeekRead:
     tz = settings.app_timezone
     today = today or today_in_tz(tz)
-    synchronize(db, settings, today=today)
+    if refresh:
+        synchronize(db, settings, today=today)
     tracked_item = exists().where(
         RecurringChecklistItem.template_id == RecurringTemplate.id,
         RecurringChecklistItem.track_as_habit.is_(True),

@@ -138,6 +138,7 @@ internal class AssistantSpeech(context: Context, planner: AccountPlanner?) {
             listening = true
             status = "Listening…"
             if (input.startCloud(screen, ::awaitResult, { if (pending != null) partialTranscript = it }, ::complete,
+                    submitted = if (pending == null) null else { { pending.confirmed && command === pending } },
                     onLevel = if (pending == null) null else { value -> if (listening && command === pending) level = value })) return
             val active = input.nativeRecognizer() ?: return fail("Voice input is unavailable.")
             recognizer = active

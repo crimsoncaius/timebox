@@ -3,6 +3,7 @@ import SwiftUI
 
 @main
 struct TimeboxApp: App {
+    @UIApplicationDelegateAdaptor(AssistantAppDelegate.self) private var delegate
     @ObservedObject private var authorization = AuthorizationCenter.shared
     @Environment(\.scenePhase) private var phase
     @State private var session = AccountSession()

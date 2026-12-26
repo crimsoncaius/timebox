@@ -666,10 +666,22 @@ export class ActivityRepository {
     const requestId = crypto.randomUUID()
     const submitted = Math.max(Math.floor(this.now()), Math.floor(this.journal.lastAction) + 1)
     const reference = new Date(submitted).toISOString()
+    const { stage } = await import('../assistant/localCommands')
+    const submission = stage({
+      run_id: requestId, message, screen: { page: 'assistant' },
+      capabilities: ['account_policy_v1', 'internal_v1', 'tracking_proposal_v2', 'questions_v1'],
+      tracking_mode: 'confirm',
+    }, true, reference)
     const result = await fetchJson<QuickInterpretation>('/assistant/quick-tracking', { method: 'POST', body: JSON.stringify({
-      request_id: requestId, source: 'app', ambient_v1: true, message, reference_at: reference,
+      request_id: requestId, source: 'app', ambient_v1: true, background_v1: true, message, reference_at: reference,
       current: current && { task_type_id: current.task_type_id, name: current.name },
-    }) })
+    }) }).catch(error => {
+      if (submission?.wait(error)) {
+        throw new Error('Saved on this device · Waiting for connection. Open Notifications to edit or cancel.')
+      }
+      throw error
+    })
+    submission?.remove()
     if (result.request_id !== requestId) throw new Error('Unexpected tracking response. Try again.')
     if (result.assistant) return 'Use Assistant for this request. No activity was recorded.'
     if (result.action === null) return result.message || 'Describe one activity to track.'

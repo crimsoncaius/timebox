@@ -67,25 +67,72 @@ private struct PreferenceRow<Control: View>: View {
 }
 
 private struct AssistantPreferences: View {
-    @Bindable var preferences: AssistantReviewPreferences
-
-    var body: some View {
-        preferenceToggle("Always ask first", "Confirm every change, including Quick Tracking.",
-                         $preferences.alwaysConfirmChanges)
-        Group {
-            preferenceToggle("Day & Quick Tracking",
-                "Allow plan, task and activity edits in Day and live tracking changes with Undo.",
-                $preferences.ambientReviewLater)
-            preferenceToggle("Assistant chat", "Allow live tracking changes with Undo.",
-                             $preferences.internalReviewLater)
+    let assistant: AssistantSession
+    private var value: JSON { assistant.permissions }
+    private let categories = [("create", "Create tasks"), ("edit", "Edit tasks"), ("complete", "Complete tasks"),
+        ("trash", "Move tasks to Trash"), ("schedule", "Schedule blocks"), ("recording", "Change recorded time"),
+        ("tracking", "Start or stop tracking"), ("habits", "Update habits")]
+    private var detail: String {
+        if value["mode"] == "ask" { return "Review every change before it is saved." }
+        if value["expanded"] == true { return "Automatically save clear, reversible requests affecting up to five items." }
+        return "Automatic changes are limited to the actions available on this server."
+    }
+    private func confirmationToggle(_ title: String, _ detail: String, _ value: Binding<Bool>) -> some View {
+        Toggle(isOn: value) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.timeboxBody(13.5, weight: .medium)).foregroundStyle(Color.ink)
+                if !detail.isEmpty {
+                    Text(detail).font(.timeboxBody(11.5)).tracking(-0.15).foregroundStyle(Color.muted)
+                }
+            }
         }
-        .disabled(preferences.alwaysConfirmChanges)
-        .opacity(preferences.alwaysConfirmChanges ? 0.5 : 1)
+        .tint(Color.planned)
+        .padding(.horizontal, 12).padding(.vertical, 14)
+        .background(Color.raised, in: RoundedRectangle(cornerRadius: 14))
+        .accessibilityLabel(title).accessibilityHint(detail)
+    }
+
+    private func save(_ payload: JSON) { Task { await assistant.syncPermissions(payload) } }
+    var body: some View {
+        Group {
+            if let error = assistant.preferenceIssue { Text(error).foregroundStyle(Color.nowLine) }
+            if value.isNull { ProgressView() }
+            else {
+                PreferenceRow(title: "Confirm changes", detail: detail) {
+                    Picker("Confirm changes", selection: Binding(get: { value["mode"].string ?? "ask" },
+                        set: { save(["mode": .string($0)]) })) {
+                        Text("Always ask").tag("ask")
+                        Text("Automatic").tag("automatic")
+                        Text("Custom").tag("custom")
+                    }.labelsHidden().pickerStyle(.menu)
+                }
+                if value["mode"] == "custom" {
+                    ForEach(categories, id: \.0) { key, label in
+                        let enabled = value["categories"].array
+                        confirmationToggle(label, "", Binding(get: { enabled.contains(.string(key)) }, set: { on in
+                            save(["categories": .array(on ? enabled + [.string(key)] : enabled.filter { $0 != .string(key) })])
+                        }))
+                    }
+                }
+                if value["mode"] != "ask" || !value["paused_until"].isNull {
+                    let until = TrackingTime.parse(value["paused_until"])
+                    confirmationToggle("Pause automatic changes",
+                        until.map { "Paused until " + $0.formatted(date: .omitted, time: .shortened) } ?? "For one hour, prepare changes for review.",
+                        Binding(get: { until != nil }, set: { save(["pause": .bool($0)]) }))
+                }
+            }
+        }
+        .disabled(assistant.savingPreferences)
+        .task {
+            while !Task.isCancelled {
+                await assistant.syncPermissions()
+                try? await Task.sleep(for: .seconds(15))
+            }
+        }
     }
 }
 
-@MainActor
-private func preferenceToggle(_ title: String, _ detail: String, _ value: Binding<Bool>) -> some View {
+@MainActor private func preferenceToggle(_ title: String, _ detail: String, _ value: Binding<Bool>) -> some View {
     PreferenceRow(title: title, detail: detail) {
         Toggle(title, isOn: value).labelsHidden().tint(Color.planned)
     }
@@ -213,7 +260,11 @@ struct AccountSettingsView: View {
                             ReportingZoneView(planner: planner)
                         }
                         Divider()
-                        entry("Reminders", "bell", "Unavailable") { ReminderSettingsView(planner: planner) }
+                        entry("Notifications", "bell", "") {
+                            detailPage("Notifications") { DeliveryPreferences(assistant: work.assistant) }
+                        }
+                        Divider()
+                        entry("Reminders", "bell", "") { ReminderSettingsView(planner: planner) }
                     }
                     settingsGroup("Assistant & voice") {
                         entry("Assistant confirmations", "sparkles", confirmationSummary) {
@@ -253,9 +304,12 @@ struct AccountSettingsView: View {
     }
 
     private var confirmationSummary: String {
-        let choices = planner.account.reviewPreferences
-        if choices.alwaysConfirmChanges { return "Always ask" }
-        return choices.ambientReviewLater || choices.internalReviewLater ? "Custom" : "Ask first"
+        switch work.assistant.permissions["mode"].string {
+        case "ask": "Always ask"
+        case "custom": "Custom"
+        case "automatic": "Automatic"
+        default: ""
+        }
     }
 
     private var planSummary: String {
@@ -348,7 +402,7 @@ struct AccountSettingsView: View {
             Button(pending.action, role: pending.destructive ? .destructive : nil) {
                 guard session.active === work.account else { return }
                 if let change = pending.change { apply(change) }
-                else { session.signOut() }
+                else if planner.localCommands.discard() { session.signOut() }
             }
             Button("Cancel", role: .cancel) {}
         } message: { pending in Text(pending.detail) }
@@ -367,9 +421,9 @@ struct AccountSettingsView: View {
                           detail: info.map { "\($0.admin ? "Administrator" : "Member") · \($0.status) · This device" }) {
                 Button("Sign out") {
                     guard session.active === work.account else { return }
-                    if work.pending {
+                    if work.pending || planner.localCommands.pending {
                         confirmation = Confirmation(title: "Discard unsynced changes?",
-                            detail: "Stay signed in to sync or review your changes. Signing out removes unsynced edits and recordings from this iPhone.",
+                            detail: "Stay signed in until sent, or discard local commands, recordings and unsynced Task changes.",
                             action: "Discard and sign out", change: nil, destructive: true)
                     } else {
                         session.signOut()
@@ -381,7 +435,7 @@ struct AccountSettingsView: View {
                 PreferenceRow(title: "All phones and browsers", detail: "Connected assistants keep their access.") {
                     Button("Sign out all") {
                         confirmation = Confirmation(title: "Sign out everywhere?",
-                            detail: "End all Timebox app and browser sessions for \(info.email). Connected assistants keep their access.",
+                            detail: "End all Timebox app and browser sessions for \(info.email). Unsent commands and recordings on this device will be discarded. Connected assistants keep their access.",
                             action: "Sign out everywhere", change: .signOutEverywhere)
                     }
                     .accessibilityLabel("Sign out everywhere")
@@ -463,9 +517,8 @@ struct AccountSettingsView: View {
     }
 
     private var assistantSettings: some View {
-        PreferenceGroup(title: "Assistant confirmations", scope: "This session",
-                        description: "These choices reset when you sign out or restart the app.") {
-            AssistantPreferences(preferences: planner.account.reviewPreferences)
+        PreferenceGroup(title: "Assistant confirmations", scope: "All devices") {
+            AssistantPreferences(assistant: work.assistant)
         }
     }
 
@@ -581,5 +634,201 @@ private struct PlannerExport: FileDocument {
     }
     func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
         FileWrapper(regularFileWithContents: data)
+    }
+}
+
+private struct DeliveryPreferences: View {
+    let assistant: AssistantSession
+    private var model: AssistantDelivery { .shared }
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        PreferenceGroup(title: "Notifications", scope: "This device") {
+            PreferenceRow(title: "Assistant alerts", detail: model.available
+                ? "Get a notification when Assistant finishes while you’re away."
+                : "System delivery is unavailable. Updates stay in Timebox.") {
+                Button(model.subscribed ? "Turn off" : "Enable") {
+                    Task {
+                        if model.subscribed { await model.disable() }
+                        else { await model.enable() }
+                    }
+                }.disabled(!model.available)
+            }
+            if model.available && model.blocked {
+                Button("Open notification settings") {
+                    if let url = URL(string: UIApplication.openNotificationSettingsURLString) { openURL(url) }
+                }
+            }
+            if let issue = model.issue { Text(issue).foregroundStyle(Color.nowLine) }
+        }
+
+        PreferenceGroup(title: "Privacy", scope: "All devices") {
+            PreferenceRow(title: "Show previews", detail: "Private commands stay in Timebox.") {
+                Picker("Show previews", selection: Binding(get: { model.mode }, set: { value in
+                    Task { await model.change("preview", ["preview": .string(value)]) }
+                })) {
+                    Text("Full details").tag("full")
+                    Text("Summary only").tag("summary")
+                    Text("Hidden").tag("hidden")
+                }.labelsHidden().pickerStyle(.menu).fixedSize()
+            }
+        }
+        NotificationOptions()
+    }
+}
+
+struct NotificationOptions: View {
+    var reminders = false
+    private var model: AssistantDelivery { .shared }
+    private var options: JSON { model.options }
+    private var zone: String { options["timezone"].string ?? "" }
+    private let weekdays = ["Mon","Tue","Wed","Thu","Fri","Sat","Sun"]
+    private let categories = ["saved","question","review","failed","answer","task","planning","daily_review","block","habit"]
+    @State private var local = false
+    @State private var selected = ""
+    @State private var days = false
+    @State private var exceptions = false
+
+    private func set(_ name: String, _ value: JSON, _ key: String = "", channel: String? = nil) {
+        var option: JSON = ["name": .string(name), "value": value, "category": .string(key)]
+        if let channel {
+            option["channel"] = .string(channel)
+            option["device"] = .bool(local)
+        }
+        Task { await model.change("option", ["option": option]) }
+    }
+
+    private func clock(_ name: String, _ key: String = "") -> some View {
+        let time = (key.isEmpty ? options[name] : options["habits"][key]).string ?? "09:00"
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let reference = calendar.date(from: DateComponents(year: 2001,month: 1,day: 1,
+            hour: Int(time.prefix(2)),minute: Int(time.suffix(2)))) ?? Date()
+        return DatePicker(name, selection: Binding(get: { reference }, set: { value in
+            set(name,.string(String(format: "%02d:%02d",calendar.component(.hour,from:value),
+                                     calendar.component(.minute,from:value))),key)
+        }),displayedComponents: .hourAndMinute).environment(\.timeZone,calendar.timeZone).labelsHidden()
+    }
+
+    private func toggle(_ name: String,_ key: String = "") -> some View {
+        let checked: Bool = switch name {
+        case "day": options["days"].array.contains(.int(Int(key) ?? -1))
+        case "exception": options["exceptions"].array.contains(.string(key))
+        case "habit": !options["habits"][key].isNull
+        default: options[name] == true
+        }
+        let label = switch name {
+        case "day": weekdays[Int(key) ?? 0]
+        case "exception": options["labels"][key].string ?? key
+        case "habit": options["habit_names"][key].string ?? "Habit"
+        case "quiet": "Quiet hours"
+        default: options["labels"][name].string ?? name
+        }
+        return Toggle(label,isOn: Binding(get: { checked }, set: {
+            set(name, name == "habit" ? ($0 ? .string("09:00") : .null) : .bool($0), key)
+        })).labelsHidden()
+    }
+
+    private var schedules: some View {
+        Group {
+            PreferenceGroup(title:"Reminder schedules",scope:"All devices",description:zone + " · Set a Task reminder in the Task editor. Delivery is best effort while online.") {
+                ForEach(["planning","daily_review","block"],id:\.self) { key in
+                    PreferenceRow(title:options["labels"][key].string ?? key) {
+                        HStack {
+                            if options[key] == true {
+                                if key == "block" {
+                                    Picker("Lead time",selection:Binding(get:{options["lead"].int ?? 5},set:{set("lead",.int($0))})) {
+                                        ForEach([0,1,5,10,15,30],id:\.self) { n in Text(n == 0 ? "At start" : "\(n) min before").tag(n) }
+                                    }.labelsHidden()
+                                } else { clock(key + "_time") }
+                            }
+                            toggle(key)
+                        }
+                    }
+                }
+            }
+            PreferenceGroup(title:"Habits",scope:"All devices",description:"Only on days with an outstanding occurrence.") {
+                if options["habit_names"].object.isEmpty { Text("No active Habits.") }
+                ForEach(options["habit_names"].object.keys.sorted(),id:\.self) { key in
+                    PreferenceRow(title:options["habit_names"][key].string ?? key) {
+                        HStack {
+                            if !options["habits"][key].isNull { clock("habit",key) }
+                            toggle("habit",key)
+                        }
+                    }
+                }
+            }
+            if let issue = model.issue { Text(issue).foregroundStyle(Color.nowLine) }
+        }
+    }
+
+    private var general: some View {
+        PreferenceGroup(title:"Delivery",scope:"All devices") {
+            PreferenceRow(title:"Banner duration",detail:"Pauses while you interact.") {
+                Picker("Banner duration",selection:Binding(get:{options["duration"].int ?? 5},set:{set("duration",.int($0))})) {
+                    ForEach([3,5,10,0],id:\.self) { n in Text(n == 0 ? "Until dismissed" : "\(n) seconds").tag(n) }
+                }.labelsHidden()
+            }
+            PreferenceRow(title:"Quiet hours",detail:zone + " · Review one summary when quiet hours end.") { toggle("quiet") }
+            if options["quiet"] == true {
+                PreferenceRow(title:"From") { clock("start") }
+                PreferenceRow(title:"Until") { clock("end") }
+                PreferenceRow(title:"Repeat",detail:options["days"].array.isEmpty ? "Never" :
+                    options["days"].array.compactMap { $0.int.map { weekdays[$0] } }.joined(separator:", ")) {
+                    Button(days ? "Done" : "Edit") { days.toggle() }
+                }
+                if days {
+                    ForEach(weekdays.indices,id:\.self) { i in PreferenceRow(title:weekdays[i]) { toggle("day",String(i)) } }
+                }
+                PreferenceRow(title:"Allow during quiet hours") { Button(exceptions ? "Done" : "Edit") { exceptions.toggle() } }
+                if exceptions {
+                    ForEach(categories,id:\.self) { key in PreferenceRow(title:options["labels"][key].string ?? key) { toggle("exception",key) } }
+                }
+            }
+        }
+    }
+
+    private func channel(_ key: String, _ name: String, _ label: String) -> some View {
+        let base = options["channels"][key][name].bool ?? true
+        let override = options["overrides"][key][name].bool
+        return PreferenceRow(title:label) {
+            if local {
+                Picker(label,selection:Binding(get:{override == nil ? 0 : override == true ? 1 : 2},
+                    set:{set("channel",$0 == 0 ? .null : .bool($0 == 1),key,channel:name)})) {
+                    Text(base ? "Default (on)" : "Default (off)").tag(0)
+                    Text("On").tag(1)
+                    Text("Off").tag(2)
+                }.labelsHidden()
+            } else {
+                Toggle(label,isOn:Binding(get:{base},set:{set("channel",.bool($0),key,channel:name)})).labelsHidden()
+            }
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 16) {
+            if !options.isNull {
+                if reminders { schedules }
+                else {
+                    general
+                    PreferenceGroup(title:"Delivery by category",scope:local ? "This device" : "All devices",
+                        description:"Running commands and decisions stay in the centre. System alerts require permission.") {
+                        PreferenceRow(title:"Override on this device") { Toggle("Override on this device",isOn:$local).labelsHidden() }
+                        ForEach(categories,id:\.self) { key in
+                            PreferenceRow(title:options["labels"][key].string ?? key) {
+                                Button(selected == key ? "Done" : "Edit") { selected = selected == key ? "" : key }
+                            }
+                            if selected == key {
+                                channel(key,"centre","Centre")
+                                channel(key,"banner","In-app")
+                                channel(key,"system","System")
+                            }
+                        }
+                    }
+                }
+            } else if model.issue == nil { ProgressView() }
+            else { Button("Retry") { Task { await model.change("settings") } } }
+        }
+        .task { await model.change("join"); await model.change("settings") }
     }
 }

@@ -1,3 +1,4 @@
+import { NotificationBell } from '../features/assistant/NotificationCentre'
 import { Fragment, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { Link, NavLink, useLocation } from 'react-router-dom'
 import { getActivityRepository } from '../features/activity/activityRepository'
@@ -187,6 +188,7 @@ export function Layout({ children, mainClassName }: { children: ReactNode; mainC
         </Link>}
         <div className="flex shrink-0 items-center">
           <button className={`${iconButton} max-[359px]:hidden`} aria-label="Ask Assistant" title="Ask Assistant (Ctrl/⌘ Shift K)" onClick={() => window.dispatchEvent(new Event('timebox:assistant-open'))}><Icon name="auto_awesome" /></button>
+          <NotificationBell />
           <NavLink to="/settings" aria-label="Settings" title="Settings" className={iconButton}><Icon name="settings" /></NavLink>
           <ThemeToggle />
         </div>

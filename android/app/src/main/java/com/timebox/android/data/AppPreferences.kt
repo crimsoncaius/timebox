@@ -31,6 +31,7 @@ data class AppSettings(
     val ambientReviewLater: Boolean = true,
     val alwaysConfirmChanges: Boolean = false,
     val internalReviewLater: Boolean = false,
+    val internalConfirmExplicit: Boolean = false,
 ) {
     val isConfigured: Boolean get() = baseUrl.isNotBlank()
     val allowAmbientTracking: Boolean get() = ambientReviewLater && !alwaysConfirmChanges
@@ -192,6 +193,7 @@ class AppPreferences internal constructor(
             personalSpeechHints = prefs[Keys.personalSpeechHints] ?: false,
             ambientReviewLater = prefs[Keys.ambientReviewLater] ?: true,
             internalReviewLater = prefs[Keys.internalReviewLater] ?: false,
+            internalConfirmExplicit = prefs[Keys.internalReviewLater] == false,
             alwaysConfirmChanges = prefs[Keys.alwaysConfirmChanges] ?: false,
         )
     }

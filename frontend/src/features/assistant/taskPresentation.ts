@@ -66,6 +66,7 @@ export function taskReviewAction(target: TaskReviewTarget) {
 }
 export function taskConfirmationLabel(p: TaskProposal) {
   const targets = p.review_targets
+  if (targets.length > 5) return `Apply all ${targets.length} changes`
   if (creationOnly(p)) { const count = targets.filter(t => t.kind === 'ordinary').length; return count === 1 ? 'Create task' : `Create ${count} tasks` }
   if (targets.length > 1) return targets.every(t => t.kind === 'ordinary') ? targets.length === 2 ? 'Confirm both tasks' : `Confirm all ${targets.length} tasks` : 'Confirm all changes'
   const target = targets[0]

@@ -137,6 +137,8 @@ def execute_run(run_id: str, *, expected_cursor: int | None = None, day=False, p
     boundary = admission(engine, exclusive=True, timeout=TASK_ADMISSION_SECONDS) if guarded else nullcontext(engine)
     with boundary as bind, assistant_session(bind) as db:
         try:
+            from app.services.command_receipts import require_claim
+            require_claim(db, run_id)
             state = activity_service._lock(db)
             attempt = db.scalar(select(AssistantAttempt).where(AssistantAttempt.run_id == run_id))
             if not attempt or attempt.tracking_mode != "review_later" or attempt.status != "completed":
@@ -146,6 +148,12 @@ def execute_run(run_id: str, *, expected_cursor: int | None = None, day=False, p
             proposal = attempt.tracking_proposal
             if not proposal:
                 raise ValueError("No tracking action was proposed.")
+            from app.services import assistant_permissions
+            if not assistant_permissions.allows(db, run_id, "tracking"):
+                # Keep the proposal actionable if another device tightened policy.
+                attempt.tracking_mode = "confirm"
+                db.commit()
+                return {"status": "review"}
             if proposal["action"] not in ("track", "stop"):
                 # Schema 2 past changes always need confirmation; Review later records live tracking only.
                 raise ValueError("Changes to recorded time need confirmation. Send it again without Review later.")
@@ -227,6 +235,14 @@ def execute_run(run_id: str, *, expected_cursor: int | None = None, day=False, p
 
 
 def undo_run(run_id: str, protocol=None) -> dict[str, str]:
+    with assistant_session(get_engine()) as check:
+        result = check.scalar(select(AssistantAttempt.tracking_result).where(AssistantAttempt.run_id == run_id))
+    if (result or {}).get("action") == "habit":
+        from app.services.assistant_task_operations import gate
+        from app.services.quick_tracking import undo_habit
+        with assistant_session(get_engine()) as check:
+            gate(check, protocol, write=True)
+        return undo_habit(run_id, conversation=True)
     try:
         with admission(get_engine(), exclusive=True, timeout=TASK_ADMISSION_SECONDS) as bind, assistant_session(bind) as db:
             attempt = db.scalar(select(AssistantAttempt).where(AssistantAttempt.run_id == run_id).with_for_update())
@@ -272,8 +288,10 @@ def finish_undo(db, attempt):
     result = {"status": "undone"}
     if attempt.tracking_result.get("action") == "day":
         from app.models.assistant import AssistantAmbientTurn
-        db.get(AssistantAmbientTurn, attempt.run_id).day_undo = None
-        result.update(action="day", message="Day change undone.")
+        turn = db.get(AssistantAmbientTurn, attempt.run_id)
+        if turn:
+            turn.day_undo = None
+        result.update(action="day", message="Day change undone." if turn else "Change undone.")
         attempt.answer = result["message"]
     attempt.tracking_result = result
     db.commit()

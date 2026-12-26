@@ -48,6 +48,9 @@ struct AccountPlanner: View {
     @State private var unlocked = UIApplication.shared.isProtectedDataAvailable
     @State private var extras: JSON = [:]
     @State private var assistant: AssistantSession
+    @State private var noticePage: Destination?
+    @State private var noticeTarget: JSON = [:]
+    @State private var noticeDate = Date()
     @State private var voice: VoiceCapture
 
     init(session: AccountSession, planner: PlannerStore, tracking: TrackingStore) {
@@ -136,7 +139,7 @@ struct AccountPlanner: View {
                     ConversationMic(session: assistant, voice: voice)
                         .padding(.bottom, 8)
                 } else if planner.ready {
-                    AssistantDockButton(sending: assistant.sending) { assistant.expanded = true }
+                    AssistantDockButton(sending: assistant.sending && !assistant.commands.contains(where: \.pending)) { assistant.expanded = true }
                         .padding(.bottom, 8)
                         .accessibilityHint("Touch and hold for Quick Tracking.")
                         .contextMenu { Button("Quick Tracking", systemImage: "mic") { quick = true } }
@@ -147,7 +150,16 @@ struct AccountPlanner: View {
     }
 
     private var dockWithNotice: some View {
-        bottom.overlay(alignment: .top) {
+        bottom.overlay(alignment: .bottomTrailing) {
+            if activeAccount && !more && !quick && !customizing && !reviewing && !tracking.focused {
+                CommandActivity(session: assistant, deferred: keyboardVisible || assistant.expanded ||
+                    voice.busy || voice.recorder.active || !assistant.draft.isEmpty || (pages.selection == .day && assistant.day.result != nil)) { item in
+                    Task { await assistant.viewCommand(item) }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .offset(y: pages.selection == .battlePlan ? -142 : -86)
+            }
+        }.overlay(alignment: .top) {
             if !more && !assistant.expanded && !tracking.focused && pages.selection == .day {
                 ActivitySyncNotice(store: tracking).alignmentGuide(.top) { $0[.bottom] + 6 }
             }
@@ -167,7 +179,41 @@ struct AccountPlanner: View {
         }
     }
 
+    private func visitNotice(_ page: Destination, _ target: JSON) {
+        noticeTarget = target
+        if let date = target["date"].string.flatMap(assistant.day.axis.calendarDate) { noticeDate = date }
+        if page == .day, let arrival = DayArrival(target, axis: assistant.day.axis) {
+            assistant.day.visit(arrival.instant, target: arrival.id)
+        }
+        if page == .conversation, let id = target["conversation_id"].string {
+            Task {
+                assistant.detach()
+                await assistant.open(id)
+                if assistant.inbox.presented { noticePage = page }
+            }
+        } else { noticePage = page }
+    }
+
+    @ViewBuilder private func noticeDestination(_ page: Destination) -> some View {
+        VStack(spacing: 0) {
+            Button("Notifications", systemImage: "chevron.left") { noticePage = nil }
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).padding(.horizontal)
+            switch page {
+            case .day: PlannerDayView(model: dayModel, date: $noticeDate)
+            case .habits: HabitsView(planner: planner, focus: noticeTarget).environment(\.assistantAnchor, noticeDate)
+            case .battlePlan: BattlePlanView(planner: planner, tracking: tracking, focusTask: noticeTarget["id"].int)
+            case .conversation:
+                ConversationView(session: assistant, voice: voice, keyboardVisible: keyboardVisible,
+                                 focusRun: noticeTarget["run_id"].string)
+            default:
+                AccountSettingsView(session: session, assistant: assistant, voice: voice, workouts: workouts, appearance: $appearance,
+                                    openQuick: { quick = true }, customize: { customizing = true })
+            }
+        }.background(Color.paper).toolbar(.hidden, for: .navigationBar)
+    }
+
     var body: some View {
+        @Bindable var inbox = assistant.inbox
         NavigationStack {
             destination
                 .overlay(alignment: .bottom) { if floatingDayDock { dockWithNotice } }
@@ -193,6 +239,14 @@ struct AccountPlanner: View {
                         if !floatingDayDock && (pages.selection != .day || !dayModel.planning || assistant.expanded) &&
                             (!keyboardVisible || (pages.selection != .conversation && assistant.expanded)) { dockWithNotice }
                     }
+                }
+                .navigationDestination(isPresented: $inbox.presented) {
+                    NotificationCentre(session: assistant, voice: voice, open: visitNotice)
+                        .safeAreaInset(edge: .bottom) { if !keyboardVisible { bottom } }
+                        .navigationDestination(item: $noticePage) { page in
+                            noticeDestination(page).environment(\.notificationInbox, nil)
+                        }
+                        .environment(\.notificationInbox, nil)
                 }
                 .navigationDestination(isPresented: $linkedDay) {
                     PlannerDayView(model: dayModel, date: $pages.linkedDay)
@@ -266,6 +320,9 @@ struct AccountPlanner: View {
             if !enabled && pages.selection == .workouts { pages.selection = .day }
         }
         .environment(\.openPlannerDay, DayNavigation { openDay($0) })
+        .environment(\.notificationInbox, assistant.inbox)
+        .onChange(of: pages.selection) { inbox.presented = false }
+        .onChange(of: assistant.expanded) { if assistant.expanded { inbox.presented = false } }
         .environment(assistant)
         .environment(assistant.day)
         .environment(voice)
@@ -316,13 +373,29 @@ struct AccountPlanner: View {
             assistant.navigate = navigate
         }
         .onDisappear {
-            assistant.stop()
+            assistant.detach()
             voice.cancel()
             assistant.navigate = nil
+        }
+        .task(id: "\(activeAccount)-\(assistant.sending)-\(assistant.queueRevision)") {
+            if activeAccount { await assistant.observeCommands() }
         }
         .task(id: phase) { if phase == .active { await assistant.decisions.recover() } }
         .environment(\.calendar, planner.clock.calendar)
         .environment(\.timeZone, planner.clock.calendar.timeZone)
+        .task(id: activeAccount) {
+            if activeAccount { await AssistantDelivery.shared.resume(assistant) }
+            else { await AssistantDelivery.shared.change("away") }
+        }
+        .task(id: activeAccount ? AssistantDelivery.shared.pending : nil) {
+            if activeAccount, let tap = AssistantDelivery.shared.pending { await assistant.handle(tap) }
+        }
+        .task(id: activeAccount) {
+            while activeAccount && !Task.isCancelled {
+                await assistant.refreshInbox()
+                do { try await Task.sleep(for: .milliseconds(2300)) } catch { return }
+            }
+        }
         .task(id: phase) {
             guard phase == .active else { return }
             await planner.observeChanges()

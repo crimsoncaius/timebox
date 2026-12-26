@@ -1,7 +1,7 @@
 """Bounds shared by generation, presentation and rolling context."""
 
 MAX_READ_ROUNDS = 5
-MAX_PROPOSALS = 2  # One Tracking Proposal and one task change proposal (ADR 0026).
+MAX_PROPOSALS = 2  # One per kind. Only negotiated pairs may share a response.
 MAX_PROPOSALS_PER_KIND = 1
 MAX_MODEL_CALLS = MAX_READ_ROUNDS + MAX_PROPOSALS + 1  # Optional proposals, then a tool-free answer.
 MAX_CARDS = 3
@@ -12,7 +12,7 @@ MAX_TASK_MANIFEST = 1000
 MAX_REFRESH_IDENTITIES = 40
 TASK_READ_TIMEOUT = 5
 TASK_CURSOR_SECONDS = 15 * 60
-MAX_TASK_PARENTS = 5
+MAX_TASK_PARENTS = 20
 MAX_TASK_OPERATIONS = 20
 MAX_TASK_REVIEW_BYTES = 64 * 1024
 MAX_TASK_RECEIPT_BYTES = 64 * 1024

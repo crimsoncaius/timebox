@@ -63,6 +63,13 @@ private final class AssistantFixture: AuthenticatedAccountFixture, @unchecked Se
         case "/activity":
             respond(["protocol": "activity-online-v1", "full_snapshot": true, "cursor": 1,
                      "server_at": "2026-12-20T00:00:00Z", "records": []])
+        case "/assistant/preferences":
+            if request.httpMethod == "POST" {
+                guard body["version"] == 0, body["mode"] == "ask" else { return respond([:], 409) }
+                respond(["mode": "ask", "expanded": true, "version": 1, "categories": []])
+            } else {
+                respond(["mode": "automatic", "expanded": true, "version": 0, "categories": ["edit"]])
+            }
         case "/assistant/current":
             respond(["conversation_id": .string(internalID), "capabilities": body["capabilities"]])
         case "/assistant/conversations" where request.httpMethod == "POST":
@@ -70,7 +77,7 @@ private final class AssistantFixture: AuthenticatedAccountFixture, @unchecked Se
             else { return respond(["detail": "Invalid Ambient options"], 422) }
             respond(["conversation_id": .string(ambientID), "capabilities": body["capabilities"]])
         case "/assistant/conversations":
-            if url.query == "before=\(archiveID)" {
+            if url.query == "before=\(archiveID)&include_ambient=true&archived=false" {
                 respond(["items": [["conversation_id": .string(internalID)]], "next_before": .null])
             } else {
                 respond(["items": [["conversation_id": .string(archiveID)]], "next_before": .string(archiveID)])
@@ -275,6 +282,30 @@ struct AssistantSessionTests {
         try await body(AssistantSession(planner: planner, tracking: tracking, day: DayAssistant(planner: planner)))
     }
 
+    @Test func commandPrivacyAndGuardedUndo() throws {
+        var row: JSON = ["run_id": .string(questionID), "status": "completed", "private": true,
+                         "tracking_result": ["status": "recorded", "undo_available": true]]
+        let saved = try #require(AssistantCommand(row))
+        #expect(saved.canUndo && saved.silent && !saved.pending)
+        row["tracking_result"] = ["status": "undone"]
+        row["private"] = false
+        let undone = try #require(AssistantCommand(row))
+        #expect(!undone.canUndo && !undone.silent)
+        row["status"] = "queued"
+        #expect(AssistantCommand(row)?.pending == true)
+    }
+
+    @Test func inputIsAvailableBeforeNetworkAndLeavingDoesNotStopWork() async throws {
+        try await run { session in
+            session.draft = "Check capabilities"
+            session.send(session.draft)
+            #expect(session.draft.isEmpty && session.sending && !session.expanded)
+            session.appendDictation("My next message")
+            session.detach()
+            #expect(session.draft == "My next message" && !session.sending)
+        }
+    }
+
     @Test func conversationDictationAppendsWithoutSending() async throws {
         try await run { session in
             session.draft = "Plan"
@@ -298,6 +329,16 @@ struct AssistantSessionTests {
         try #require(!session.sending)
     }
 
+    @Test func syncedConfirmationModeUsesTheServerVersion() async throws {
+        try await run { session in
+            await session.syncPermissions()
+            #expect(session.permitsAutomatic)
+            await session.syncPermissions(["mode": "ask"])
+            #expect(!session.permitsAutomatic)
+            #expect(session.permissions["version"] == 1)
+        }
+    }
+
     @Test func recoveredQuestionAndHistoryCursorKeepTheirIdentities() async throws {
         try await run { session in
             await session.loadHistory()
@@ -308,6 +349,8 @@ struct AssistantSessionTests {
             await session.open(archiveID, resume: true)
             #expect(session.exchanges.last?.ask["kind"] == "single")
             session.send("Tea")
+            session.send("Tea")
+            #expect(session.slots.isEmpty)
             try await waitForSend(session)
             #expect(session.issue == nil)
             #expect(session.exchanges.last?.answer == "Choice saved")
@@ -680,4 +723,69 @@ struct AssistantSessionTests {
             #expect(reloaded.results[proposalID]?["status"] == "applied")
         }
     }
+}
+
+@Test @MainActor func notificationStateRejectsLateResultsAndKeepsReadQuestions() {
+    let store = NotificationInbox()
+    let question: JSON = ["id": .string(internalID), "run_id": .string(questionID), "version": 3,
+                          "section": "attention", "unread": false]
+    store.receive(["enabled": true, "revision": 5, "items": [question]])
+    store.receive(["enabled": true, "revision": 4, "items": []])
+    #expect(store.items.first?.ref == ["id": .string(internalID), "version": 3])
+    #expect(store.attention && store.unread.isEmpty)
+    store.receive(["enabled": false, "revision": 0, "items": []])
+    #expect(store.items.isEmpty && !store.enabled)
+}
+
+@Test @MainActor func notificationResponseFinishesOnMainAfterRoutingEvenWhenReceivedOffMain() async {
+    let delivery = AssistantDelivery.shared
+    let previous = delivery.pending
+    defer { delivery.pending = previous }
+    let id = UUID().uuidString.lowercased()
+    for valid in [false, true] {
+        delivery.pending = nil
+        let completedOnMain = await Task.detached {
+            await withCheckedContinuation { continuation in
+                let info: [AnyHashable: Any] = valid ? ["binding": "alice", "id": id, "version": 4] : [:]
+                AssistantAppDelegate.receiveTap(info, action: "view") {
+                    continuation.resume(returning: Thread.isMainThread)
+                }
+            }
+        }.value
+        #expect(completedOnMain)
+        #expect(delivery.pending == (valid ? AssistantTap(binding: "alice", id: id, version: 4, action: "view") : nil))
+    }
+}
+
+@Test func systemActionsRequireOriginalBindingAndCurrentResult() throws {
+    let id = UUID().uuidString.lowercased()
+    let row = try #require(PlannerNotice(["id": .string(id), "run_id": .string(id), "version": 4,
+                                          "unread": true, "actions": ["undo"]]))
+    let tap = AssistantTap(binding: "alice", id: id, version: 4, action: "undo")
+    #expect(tap.matches(row, binding: "alice"))
+    #expect(!tap.matches(row, binding: "bob"))
+    #expect(!AssistantTap(binding: "alice", id: id, version: 3, action: "undo").matches(row, binding: "alice"))
+    #expect(!AssistantTap(binding: "alice", id: id, version: 4, action: "apply_group").matches(row, binding: "alice"))
+}
+
+@Test func backgroundAlertsRequirePermissionMatchingLoginAndFreshRevision() {
+    let packet: JSON = ["binding": "alice", "revision": 4]
+    #expect(acceptAlert(packet, binding: "alice", enabled: true, revision: 4, visible: false))
+    #expect(!acceptAlert(packet, binding: "bob", enabled: true, revision: 4, visible: false))
+    #expect(!acceptAlert(packet, binding: "alice", enabled: false, revision: 4, visible: false))
+    #expect(!acceptAlert(packet, binding: "alice", enabled: true, revision: 5, visible: false))
+    #expect(!acceptAlert(packet, binding: "alice", enabled: true, revision: 4, visible: true))
+    let removal = packet.merging(["withdraw": true])
+    #expect(acceptAlert(removal, binding: "alice", enabled: true, revision: 4, visible: true))
+    #expect(!acceptAlert(removal, binding: "", enabled: true, revision: 4, visible: true))
+}
+
+@Test @MainActor func resolvingLastUnreadUpdateClearsStickySummary() {
+    let store = NotificationInbox()
+    let summary: JSON = ["id": .string(internalID), "run_id": .string(internalID), "version": 3,
+                         "source": "digest", "unread": true]
+    store.receive(["enabled": true, "revision": 3, "items": [summary], "alert": summary, "duration": 0])
+    #expect(store.alert?.id == internalID)
+    store.receive(["enabled": true, "revision": 4, "items": [], "duration": 0])
+    #expect(store.alert == nil)
 }

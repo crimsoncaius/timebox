@@ -67,6 +67,8 @@ class QuickOwnerHint(BaseModel):
 
 class QuickRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    background_v1: bool = Field(default=False, exclude=True)
+    retry_revision: int | None = Field(default=None, ge=1, exclude=True)
     request_id: UUID
     message: str = Field(min_length=1, max_length=4000)
     source: Literal["tile", "assistant", "app"]
@@ -193,6 +195,8 @@ async def _interpret(body: QuickRequest):
                 raise HTTPException(409, "Request ID already used.")
             return {**existing.context_inputs["result"], "retry_window_seconds": retry_window_seconds()}
         activity = db.get(ActivityState, 1)
+        from app.services.assistant_permissions import grant
+        allowed = grant(db)
         # Capture the revision before waiting for any interpreter. A later
         # client refresh must not silently retarget this request.
         activity_cursor = activity.cursor if activity else 0
@@ -235,7 +239,7 @@ async def _interpret(body: QuickRequest):
               "usage": usage}
     if choice == "habit_quick" and habit_decision is not None:
         return await asyncio.to_thread(
-            _save_quick_habit, body, request, result, validation, habit_decision, reference, received,
+            _save_quick_habit, body, request, result, validation, habit_decision, reference, received, allowed,
         )
     if assistant:
         result.update(action=None, task_type_id=None, effective_at=None, effective_end=None,
@@ -244,13 +248,29 @@ async def _interpret(body: QuickRequest):
             result["destination"] = choice
     elif choice == "clarify":
         result.update(clarification=True, message=validation.get("question") or "What would you like Timebox to do?")
-    with assistant_session(get_engine()) as db:
+    # The queue scanner can be claiming other work while this result is
+    # saved. Share writer admission, including on single-connection SQLite.
+    with (
+        admission(get_engine(), timeout=TASK_ADMISSION_SECONDS) as connection,
+        assistant_session(connection) as db,
+    ):
         activity_service._lock(db)
         existing = db.scalar(select(AssistantAttempt).where(AssistantAttempt.run_id == str(body.request_id)))
         if existing:
             if existing.tracking_mode != "quick" or existing.context_inputs["request"] != request:
                 raise HTTPException(409, "Request ID already used.")
             return {**existing.context_inputs["result"], "retry_window_seconds": retry_window_seconds()}
+        from app.services.command_receipts import require_claim
+        require_claim(db, str(body.request_id))
+        from app.services.assistant_permissions import allows
+        category = "recording" if end else "tracking"
+        if result["action"] in ("track", "stop") and (
+                category not in allowed or not allows(db, str(body.request_id), category)):
+            result.update(action=None, task_type_id=None, effective_at=None, effective_end=None,
+                          block_name=None, message="Review this tracking change in Assistant.")
+            if body.ambient_v1 or body.allow_assistant:
+                result.update(assistant=True, destination="internal")
+                validation["choice"] = "internal"
         task = linked_task(db, body.message, task_type_id, instant(end) if end else None) if result["action"] == "track" else None
         if result["action"] == "track" and task is None and task_title(body.message, explicit=True):
             result.update(action=None, task_type_id=None, effective_at=None, effective_end=None, block_name=None,
@@ -276,6 +296,7 @@ def _save_quick_habit(
     habit_decision: assistant_habit_decisions.HabitTickDecision,
     reference: dt.datetime,
     received: dt.datetime,
+    allowed: set[str],
 ) -> dict:
     """Persist and apply a single-habit today-only Quick Access tick atomically with Undo metadata (ADR 0039)."""
     with (
@@ -288,6 +309,10 @@ def _save_quick_habit(
                 raise HTTPException(409, "Request ID already used.")
             return {**existing.context_inputs["result"], "retry_window_seconds": retry_window_seconds()}
 
+        from app.services.assistant_permissions import allows
+        from app.services.command_receipts import require_claim
+        require_claim(outer, str(body.request_id))
+        permitted = "habits" in allowed and allows(outer, str(body.request_id), "habits")
         conversation = str(uuid4())
         outer.add(AssistantConversation(id=conversation, capabilities=["quick_tracking_v1"], closed_at=received))
         outer.flush()
@@ -312,6 +337,15 @@ def _save_quick_habit(
                 "undo_available": False,
             }
             result.update(action=None, message=_habit_noop_message(habit_decision), habit_result=habit_result, task_id=None, task=None)
+            attempt.context_inputs = {"request": request, "result": result, "validation": validation}
+            outer.commit()
+            return result
+
+        if not permitted:
+            result.update(action=None, task_id=None, task=None, message="Review this habit update in Assistant.")
+            if body.ambient_v1 or body.allow_assistant:
+                validation["choice"] = "habits"
+                result.update(assistant=True, destination="habits")
             attempt.context_inputs = {"request": request, "result": result, "validation": validation}
             outer.commit()
             return result
@@ -384,7 +418,7 @@ def _save_quick_habit(
         return result
 
 
-def undo_habit(request_id: str) -> dict:
+def undo_habit(request_id: str, *, conversation=False) -> dict:
     """Reverse a today-only Quick Access habit tick if it still matches current state (ADR 0039)."""
     with (
         admission(get_engine(), exclusive=True, timeout=TASK_ADMISSION_SECONDS) as connection,
@@ -393,7 +427,7 @@ def undo_habit(request_id: str) -> dict:
         now = utc_now()
         attempt = outer.scalar(select(AssistantAttempt).where(
             AssistantAttempt.run_id == request_id,
-            AssistantAttempt.tracking_mode == "quick",
+            (AssistantAttempt.tracking_mode != "quick" if conversation else AssistantAttempt.tracking_mode == "quick"),
         ))
         if attempt is None or not attempt.tracking_result:
             raise HTTPException(404, "Quick Habit tick not found.")
@@ -403,7 +437,7 @@ def undo_habit(request_id: str) -> dict:
             AssistantDomainProposal.run_id == request_id,
             AssistantDomainProposal.kind == "habit_ticks",
         ))
-        if proposal is None:
+        if proposal is None or (conversation and receipt.get("action") != "habit"):
             raise HTTPException(404, "Quick Habit tick not found.")
         if proposal.status == "undone" and receipt.get("status") == "undone":
             return {"status": "undone", "message": receipt.get("message", "Habit tick undone.")}
@@ -453,6 +487,9 @@ def validate(db, body, timezone):
     if timezone != result["timezone"]:
         raise ValueError("Reporting Time Zone changed. Retry the command.")
     end = instant(result["effective_end"]) if result.get("effective_end") else None
+    from app.services.assistant_permissions import allows
+    if not allows(db, attempt.run_id, "recording" if end else "tracking"):
+        raise ValueError("Assistant settings changed. Review this tracking change in Assistant.")
     if body.effective.end != end:
         raise ValueError("Quick tracking must use its interpreted end time.")
     received = instant(result["received_at"])

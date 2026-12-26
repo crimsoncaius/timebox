@@ -18,7 +18,7 @@ struct ConversationMic: View {
             onDictated()
         }
         .frame(minWidth: 60, minHeight: 60).dockMaterial(in: Capsule())
-        .disabled(session.working || session.sending || session.decisions.pending || session.decisions.busy)
+        .disabled(session.working || session.decisions.pending || session.decisions.busy)
     }
 }
 
@@ -26,8 +26,12 @@ struct ConversationView: View {
     let session: AssistantSession
     let voice: VoiceCapture
     let keyboardVisible: Bool
+    var focusRun: String? = nil
     @State private var history = false
     @State private var replacing = false
+    @State private var visible = Set<String>()
+    @State private var earlier: String?
+    @State private var following = true
 
     var body: some View {
         VStack(spacing: 0) {
@@ -48,7 +52,7 @@ struct ConversationView: View {
                         .frame(width: 44, height: 44).contentShape(Circle())
                 }
                 .accessibilityLabel("New conversation")
-                .disabled(session.working || session.sending)
+                .disabled(session.working)
             }
             .labelStyle(.iconOnly).buttonStyle(.plain)
             if session.working { ProgressView().padding() }
@@ -57,16 +61,62 @@ struct ConversationView: View {
                     LazyVStack(alignment: .leading, spacing: 20) {
                         ForEach(session.exchanges) { exchange in
                             ExchangeView(session: session, exchange: exchange)
+                                .modifier(VisibleOutcome(session: session, run: exchange.id))
+                                .onScrollVisibilityChange(threshold: 0.01) { shown in
+                                    if shown { visible.insert(exchange.id) } else { visible.remove(exchange.id) }
+                                }
+                            if session.ambientHistory && exchange.status == "completed", let thread = session.conversation {
+                                Button("Continue in conversation") { Task { await session.control(thread, "continue", run: exchange.id) } }
+                            }
+                        }
+                        ForEach(session.slots) { slot in
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text(slot.label).padding(12).background(Color.card, in: RoundedRectangle(cornerRadius: 14))
+                                    .frame(maxWidth: .infinity, alignment: .trailing)
+                                Text(slot.pending ? slot.step : slot.summary).foregroundStyle(slot.pending ? Color.muted : Color.ink)
+                            }.font(.timeboxBody(15)).id(slot.id)
                         }
                         Color.clear.frame(height: 1).id("end")
                     }.padding()
                 }
                 .defaultScrollAnchor(.bottom, for: .initialOffset)
-                .onChange(of: session.exchanges.last?.sequence) { reader.scrollTo("end") }
+                .onScrollGeometryChange(for: Bool.self) { geometry in
+                    geometry.contentSize.height - geometry.visibleRect.maxY < 60
+                } action: { _, close in following = close }
+                .onChange(of: session.exchanges.last?.sequence, initial: true) { previous, _ in
+                    if previous == nil || (following && session.slots.isEmpty) {
+                        reader.scrollTo(focusRun ?? "end", anchor: focusRun == nil ? .bottom : .center)
+                    }
+                }
+                .onChange(of: session.slots.count) { old, new in
+                    if new > old { reader.scrollTo("end", anchor: .bottom) }
+                }
+                .onChange(of: session.exchanges.map { $0.status }) { previous, _ in
+                    for (index, row) in session.exchanges.enumerated() where index < previous.count && previous[index] == "running" && row.status == "completed" {
+                        if !visible.contains(row.id) && (!session.slots.isEmpty || session.exchanges.dropFirst(index + 1).contains(where: { visible.contains($0.id) })) {
+                            earlier = row.id
+                        }
+                    }
+                }
+                .overlay(alignment: .bottom) {
+                    if let earlier {
+                        Button("↑ Earlier response ready") {
+                            reader.scrollTo(earlier, anchor: .center)
+                            self.earlier = nil
+                        }.buttonStyle(.borderedProminent).tint(Color.planned)
+                    }
+                }
                 .scrollDismissesKeyboard(.interactively)
                 .refreshable { await session.open(session.conversation) }
             }
-            AssistantComposer(session: session, voice: voice, conversation: true, showMic: keyboardVisible)
+            if !session.ambientHistory {
+                if let id = session.conversation, !session.exchanges.isEmpty {
+                    Toggle("Ask before making changes", isOn: Binding(get: { session.askBefore }, set: { ask in
+                        Task { await session.control(id, ask ? "ask" : "inherit") }
+                    })).font(.timeboxBody(14)).tint(Color.planned).padding(.horizontal)
+                }
+                AssistantComposer(session: session, voice: voice, conversation: true, showMic: keyboardVisible)
+            }
         }
         .background(Color.paper)
         .navigationTitle("Conversation").toolbar(.hidden, for: .navigationBar)
@@ -86,23 +136,34 @@ private struct ConversationHistory: View {
         NavigationStack {
             List {
                 if let error = session.issue { Text(error).foregroundStyle(Color.nowLine) }
+                Button(session.archived ? "All conversations" : "Archived") {
+                    session.archived.toggle()
+                    Task { await session.loadHistory() }
+                }
                 ForEach(session.history, id: \.conversationKey) { row in
                     Button {
                         Task {
-                            await session.open(row.conversationKey, resume: true)
+                            await session.open(row.conversationKey, resume: row["surface"] != "ambient")
                             if session.conversation == row.conversationKey { dismiss() }
                         }
                     } label: {
                         VStack(alignment: .leading, spacing: 6) {
                             Text(row["title"].string ?? "Conversation").font(.timeboxBody(16, weight: .semibold))
+                            HStack {
+                                if row["active"] == true { Text("Running") }
+                                if row["attention"] == true { Text("Needs attention") }
+                            }.font(.caption).foregroundStyle(Color.planned)
                             Text(row["preview"].string ?? "").lineLimit(2).foregroundStyle(.secondary)
                             if let date = TrackingTime.parse(row["updated_at"]) { Text(date, style: .relative).font(.caption) }
                         }
                     }
                     .swipeActions {
-                        if row["closed_at"].isNull {
-                            Button("Close") { removing = row.conversationKey }
-                                .disabled(session.decisions.pending || session.decisions.busy)
+                        Button("Delete", role: .destructive) { removing = row.conversationKey }
+                            .disabled(session.decisions.pending || session.decisions.busy)
+                        if row["surface"] != "ambient" {
+                            Button(session.archived ? "Restore" : "Archive") {
+                                Task { await session.control(row.conversationKey, session.archived ? "restore" : "archive") }
+                            }.tint(.gray)
                         }
                     }
                 }
@@ -111,9 +172,9 @@ private struct ConversationHistory: View {
             .disabled(session.working || session.sending)
             .navigationTitle("Conversations")
             .toolbar { Button("Done") { dismiss() } }
-            .confirmationDialog("Close this conversation? You can resume it from history.", isPresented: Binding(get: { removing != nil },
+            .confirmationDialog("Delete this conversation? Unfinished work will stop and pending proposals will be discarded. Saved changes will stay.", isPresented: Binding(get: { removing != nil },
                 set: { if !$0 { removing = nil } }), titleVisibility: .visible, presenting: removing) { id in
-                Button("Close conversation") { Task { await session.close(id) } }
+                Button("Delete", role: .destructive) { Task { await session.control(id, "delete") } }
             }
             .task { await session.loadHistory() }.refreshable { await session.loadHistory() }
         }
@@ -181,15 +242,10 @@ private struct AssistantComposer: View {
                     Button("Repeat same submission") { Task { await session.decisions.repeatSubmission() } }
                 }.font(.footnote).disabled(session.decisions.busy)
             }
-            if session.historyRunning {
-                Text("A response is still running.").font(.footnote)
-                Button("Reload conversation") { Task { await session.open(session.conversation) } }
-                    .disabled(session.working)
-            } else if session.ended {
+            if session.ended {
                 Button("Start a new conversation") { Task { await session.open(nil, new: true) } }
-            } else if session.sending {
-                HStack { ProgressView(); Text("Working…"); Spacer(); Button("Stop", systemImage: "stop.fill") { session.stop() } }
             } else {
+                if session.sending { Button("Stop", systemImage: "stop.fill") { session.stop() } }
                 let empty = session.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 HStack(alignment: .bottom, spacing: 4) {
                     TextField("What’s on your mind?", text: Binding(get: { session.draft }, set: {
@@ -277,7 +333,8 @@ private struct ExchangeView: View {
             }
             if let error = exchange.problem { Text(error).foregroundStyle(Color.nowLine) }
             if exchange.status != "completed" && (exchange.status != "running" || exchange.historical) {
-                Text(exchange.status.capitalized).font(.caption).foregroundStyle(.secondary)
+                Text(exchange.status == "running" ? "Response in progress" : exchange.status.capitalized)
+                    .font(.caption).foregroundStyle(.secondary)
             }
             if exchange.status == "interrupted" { stepDisclosure }
             if let target = exchange.handoff {
@@ -299,13 +356,19 @@ private struct ExchangeView: View {
                     .disabled(session.sending || session.working || session.decisions.busy || session.decisions.pending ||
                               !session.draft.isEmpty)
             } else if !exchange.result.isNull && !exchange.canRetryResponse {
-                Text(exchange.result["message"].string ?? (exchange.result["status"].string ?? "").capitalized)
+                let message = exchange.result["message"].string ?? (exchange.result["status"].string ?? "").capitalized
+                if message != exchange.answer { Text(message) }
                 if exchange.result["undo_available"] == true && session.day.runID != exchange.id {
                     Button("Undo") { Task { await session.undo(exchange.id) } }.disabled(!enabled)
                 }
             } else if exchange.result.isNull && exchange.reviewLater && exchange.status != "running" && exchange.status != "completed" {
                 Button("Check result") { Task { await session.checkResult(exchange.id) } }
                     .disabled(session.sending || session.working)
+            }
+            if !exchange.savedSteps.isEmpty {
+                DisclosureGroup("Steps") {
+                    ForEach(exchange.savedSteps, id: \.self) { step in Text(step) }
+                }.font(.timeboxBody(14)).foregroundStyle(Color.muted)
             }
             if latest && !exchange.ask.isNull && enabled {
                 if exchange.ask["kind"] == "time_range" {
@@ -385,5 +448,25 @@ private struct AnswerControls: View {
             Button("Cancel") { reply("Cancel request") }
                 .foregroundStyle(Color.muted)
         }
+    }
+}
+
+private struct VisibleOutcome: ViewModifier {
+    let session: AssistantSession
+    let run: String
+    @State private var visible = false
+    @Environment(\.scenePhase) private var phase
+
+    func body(content: Content) -> some View {
+        let notice = session.inbox.unread.first { $0.completed && $0.value["run_id"].string == run }
+        let active = visible && phase == .active && !session.inbox.presented
+        content.onScrollVisibilityChange(threshold: 0.5) { visible = $0 }
+            .task(id: active ? notice?.value["version"].int : nil) {
+                guard active, let notice else { return }
+                do {
+                    try await Task.sleep(for: .seconds(1))
+                    await session.applyNotice("read", [notice])
+                } catch {}
+            }
     }
 }

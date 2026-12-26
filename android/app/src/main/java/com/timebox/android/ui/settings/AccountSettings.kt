@@ -86,6 +86,18 @@ internal fun AccountSettings(
     }
 
     fun signOutDevice() {
+        if (planner.localCommands.pending) {
+            confirmation = Confirmation(
+                "Discard unsent commands and sign out?",
+                "Stay signed in until sent, or discard local commands, recordings and unsynced Task changes.",
+                label = "Discard and sign out",
+                tone = DialogTone.Destructive,
+            ) {
+                check(planner.localCommands.discard())
+                onSignOut()
+            }
+            return
+        }
         val sync = planner.battlePlanSync
         if (sync == null) {
             onSignOut()
@@ -191,10 +203,11 @@ internal fun AccountSettings(
                         return@TextButton
                     }
                     runAction {
-                        val explanation = "This ends all Timebox app and browser sessions for ${identity.email}. Connected assistants keep their access."
+                        val explanation = "This ends all Timebox app and browser sessions for ${identity.email}. Connected assistants keep their access. Unsent commands and recordings on this device will be discarded."
                         val detail = if (planner.workouts.hasPendingChanges()) "$explanation\n\n$PendingWorkoutSignOut" else explanation
                         confirmation = Confirmation("Sign out everywhere?", detail, label = "Sign out everywhere") {
                             api.signOutAll()
+                            planner.localCommands.discard()
                             if (planner.lease.active) onSignOut()
                         }
                     }

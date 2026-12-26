@@ -50,6 +50,8 @@ def deactivate(db: Session, account: Account, status: str) -> None:
     if is_admin(account.id) or account.status != "active":
         raise AccessDenied
     bind_planner(db.connection(), account.id)
+    from app.services.assistant_delivery import revoke_all
+    revoke_all(db, account.id)
     db.execute(delete(GoogleCalendarConnection))
     account.revoked_at = utc_now()
     db.execute(

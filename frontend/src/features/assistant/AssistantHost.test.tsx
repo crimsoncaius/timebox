@@ -136,3 +136,25 @@ it.each([
   expect(screen.getByRole('status', { name: 'Current route' })).toHaveTextContent('/day/2026-12-10')
   expect(screen.queryByRole('dialog', { name: 'Assistant' })).toBeNull()
 })
+
+it('queues a second Send with a fresh identity before the first response completes', async () => {
+  const user = userEvent.setup()
+  const stream = startStream()
+  renderRoutes('/assistant')
+  await send(user, 'First')
+  await waitFor(() => expect(stream.request).toHaveBeenCalledOnce())
+  const first = JSON.parse(String(stream.request.mock.calls[0][1].body))
+  expect(first.background_v1).toBe(true)
+  await send(user, 'Second')
+  const payload = vi.mocked(fetchJson).mock.calls.find(([path, init]) =>
+    path === '/assistant/commands' && init?.method === 'POST')?.[1]?.body
+  const second = JSON.parse(String(payload))
+  expect(second).toMatchObject({ conversation_id: 'conversation', message: 'Second', tracking_mode: 'account', screen: { page: 'assistant' } })
+  expect(second.run_id).not.toBe(first.run_id)
+  expect(screen.getByRole('textbox', { name: 'Message Assistant' })).toHaveValue('')
+  expect(stream.request.mock.calls[0][1].signal?.aborted).toBe(false)
+  await act(async () => {
+    stream.emit('text_delta', { text: 'First answer' })
+    stream.emit('completed')
+  })
+})

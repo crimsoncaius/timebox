@@ -13,7 +13,7 @@ from app.core.time import as_utc
 from app.db.session import get_engine
 from app.models.assistant import AssistantAmbientTurn, AssistantAttempt, AssistantConversation
 from app.models.assistant_domain import AssistantDomainProposal
-from app.services import assistant_runs
+from app.services import assistant_runs, command_context
 from app.services.assistant_db import assistant_session
 from app.services.assistant_limits import MAX_CONTEXT_EXCHANGES
 from app.services.assistant_presentation import text_schedule
@@ -49,7 +49,7 @@ def latest_conversation(db, *, lock=False, surface="internal"):
     # Quick captures have their own closed audit rows. Closing the latest chat
     # explicitly must never cause an older thread to resurface.
     query = (select(AssistantConversation)
-             .where(conversation_surface(surface))
+             .where(conversation_surface(surface), AssistantConversation.archived_at.is_(None), AssistantConversation.deleted_at.is_(None))
              .order_by(func.coalesce(AssistantConversation.resumed_at, AssistantConversation.created_at).desc(), AssistantConversation.id.desc()).limit(1))
     row = db.scalar(query.with_for_update() if lock else query)
     return row if row and row.closed_at is None else None
@@ -104,6 +104,7 @@ def _close(db, conversation):
 
 
 def create(key, capabilities, previous_conversation_id=None):
+    from app.services.command_receipts import protected
     try:
         with write_session("current", key, previous_conversation_id) as db:
             stopping = []
@@ -113,7 +114,8 @@ def create(key, capabilities, previous_conversation_id=None):
                     raise HTTPException(404, "Previous conversation not found")
                 if previous.surface != "internal":
                     raise HTTPException(409, "A new chat cannot close Ambient history.")
-                stopping = _close(db, previous)
+                if not protected(db, previous.id):
+                    stopping = _close(db, previous)
             db.add(AssistantConversation(id=key, capabilities=capabilities, created_at=dt.datetime.now(dt.UTC)))
             db.commit()
             return stopping
@@ -127,10 +129,15 @@ def load(key):
             row = db.get(AssistantConversation, key)
             if row is None or row.closed_at is not None:
                 raise HTTPException(410, "Conversation closed. Start a new conversation.")
+            from app.services.command_receipts import active_command
+            job = active_command.get()
+            visible = AssistantAttempt.acknowledged.is_(True)
+            if job and "context" in job.request:
+                visible = AssistantAttempt.run_id.in_(job.request["context"])
             attempts = list(db.scalars(select(AssistantAttempt).where(
                 AssistantAttempt.conversation_id == key,
                 AssistantAttempt.status == "completed",
-                AssistantAttempt.acknowledged.is_(True),
+                visible,
             ).order_by(AssistantAttempt.id.desc()).limit(MAX_CONTEXT_EXCHANGES)))
             messages, snapshots = [], {}
             for attempt in reversed(attempts):
@@ -152,7 +159,7 @@ def recent_habit_reviews(key, now):
             AssistantDomainProposal.conversation_id == key,
             AssistantDomainProposal.kind == "habit_ticks",
             AssistantAttempt.status == "completed",
-            AssistantAttempt.acknowledged.is_(True),
+            command_context.visible(AssistantAttempt.run_id), AssistantAttempt.acknowledged.is_(True),
         ).order_by(AssistantAttempt.id.desc()).limit(5))
         return [{
             "status": "expired" if row.status == "pending" and as_utc(row.expires_at) <= now else row.status,
@@ -231,10 +238,12 @@ def _has_later_handoff(db, key, attempt_id, now):
 
 
 def begin(key, run_id, question, model, owner=None, capabilities=None, *, screen=None, quick_request_id=None, reply_to=None):
-    """Save the question; with an ``owner`` the attempt is a leased run that
-    excludes any other live run of the conversation on every worker."""
+    """Admit a leased attempt. Detached commands already own an account execution slot."""
     try:
         with write_session(key) as db:
+            from app.services.command_receipts import claim_token, require_claim
+            require_claim(db, run_id)
+            detached = bool(claim_token.get())
             now = dt.datetime.now(dt.UTC)
             lease = assistant_runs.admit(db, key, owner, now) if owner else {}
             row = db.get(AssistantConversation, key, with_for_update=True)
@@ -242,9 +251,16 @@ def begin(key, run_id, question, model, owner=None, capabilities=None, *, screen
                 raise HTTPException(409, "The conversation does not match this entry point.")
             reply = None
             if reply_to:
-                previous = db.scalar(select(AssistantAttempt).where(
-                    AssistantAttempt.conversation_id == key, AssistantAttempt.status == "completed"
-                ).order_by(AssistantAttempt.id.desc()).limit(1))
+                from app.models.assistant import AssistantNotification
+                from app.services.command_receipts import claim_token
+                query = select(AssistantAttempt).where(
+                    AssistantAttempt.conversation_id == key, AssistantAttempt.status == "completed")
+                # A centre reply to an earlier question has an explicit, single-use
+                # binding installed under the inbox lock at command acceptance.
+                if claim_token.get() and db.scalar(select(AssistantNotification.id).where(
+                        AssistantNotification.run_id == run_id, AssistantNotification.previous_run_id == reply_to)):
+                    query = query.where(AssistantAttempt.run_id == reply_to)
+                previous = db.scalar(query.order_by(AssistantAttempt.id.desc()).limit(1))
                 if (not previous or previous.run_id != reply_to or not previous.acknowledged
                         or not (previous.context_inputs or {}).get("ask_user")
                         or (row.surface == "ambient" and _has_later_handoff(db, key, previous.id, now))):
@@ -261,7 +277,7 @@ def begin(key, run_id, question, model, owner=None, capabilities=None, *, screen
             if screen is not None:
                 db.flush()
                 db.add(AssistantAmbientTurn(run_id=run_id, origin_id=key, screen=screen, quick_request_id=quick_request_id))
-            else:
+            elif not detached:
                 from app.services.assistant_task_operations import suspend_creations
                 suspend_creations(db, key)
             db.commit()
@@ -291,7 +307,8 @@ TASK_DRAFT_OWNERS = {"day", "battle_plan"}
 
 def select_owner(key, run_id, worker, destination, inputs):
     from app.services.assistant_task_operations import suspend_creations
-
+    from app.services.command_receipts import claim_token
+    detached = bool(claim_token.get())
     target = str(uuid4()) if destination == "internal" else key
     with write_session("current" if target != key else None, key, target) as db:
         origin = db.get(AssistantConversation, key, with_for_update=True)
@@ -308,7 +325,7 @@ def select_owner(key, run_id, worker, destination, inputs):
             db.flush()
             attempt.conversation_id = target
             attempt.tracking_mode = "confirm"
-        elif destination in TASK_DRAFT_OWNERS:
+        elif destination in TASK_DRAFT_OWNERS and not detached:
             suspend_creations(db, key)
         db.commit()
     return target
@@ -318,7 +335,7 @@ def previous_screen(key):
     with assistant_session(get_engine()) as db:
         row = db.execute(select(AssistantAmbientTurn, AssistantAttempt.tracking_result, AssistantAttempt.question).join(
             AssistantAttempt, AssistantAmbientTurn.run_id == AssistantAttempt.run_id).where(
-            AssistantAmbientTurn.origin_id == key, AssistantAttempt.acknowledged.is_(True),
+            AssistantAmbientTurn.origin_id == key, command_context.visible(AssistantAttempt.run_id), AssistantAttempt.acknowledged.is_(True),
             AssistantAttempt.status == "completed").order_by(AssistantAttempt.id.desc()).limit(1)).first()
         if row and row[0].destination not in ("internal", "navigation"):
             turn, receipt, question = row
@@ -423,10 +440,11 @@ def stop(key, run_id, owner=None):
 
 
 def close(key):
+    from app.services.command_receipts import protected
     try:
         with write_session(key) as db:
             conversation = db.get(AssistantConversation, key, with_for_update=True)
-            stopping = _close(db, conversation) if conversation is not None else []
+            stopping = _close(db, conversation) if conversation is not None and not protected(db, key) else []
             db.commit()
             return stopping
     except SQLAlchemyError:

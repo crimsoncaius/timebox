@@ -118,6 +118,8 @@ internal fun TaskFieldsSheet(
     onCreateTaskType: (String) -> Unit = {},
     onComplete: () -> Unit = {},
     savedReminder: java.time.Instant? = null,
+    reminderDelivered: Boolean = false,
+    reminderMissed: Boolean = false,
     fieldsLocked: Boolean = false,
     projectLocked: Boolean = false,
     contextLabel: String? = null,
@@ -238,14 +240,22 @@ internal fun TaskFieldsSheet(
                 }
                 var details by rememberSaveable { mutableStateOf(!creating) }
                 if (!details && !fieldsLocked) {
-                    SheetRowLink("More details", { details = true }, detail = if (BuildConfig.MULTI_USER)
-                        "Description · Priorities · Subtasks" else "Description · Priorities · Reminder · Subtasks")
+                    SheetRowLink("More details", { details = true }, detail = "Description · Priorities · Reminder · Subtasks")
                 } else {
                     if (draft.description.isEmpty()) SheetRowLink("Description", { open(TaskSheetField.Description) }, enabled = editable)
                     SheetRowLink("Importance", { open(TaskSheetField.Importance) }, value = draft.importance?.name ?: "Not set", enabled = editable)
                     SheetRowLink("Urgency", { open(TaskSheetField.Urgency) }, value = draft.urgency?.name ?: "Not set", enabled = editable)
-                    if (!BuildConfig.MULTI_USER) SheetRowLink("Reminder", { open(TaskSheetField.Reminder) },
-                        value = if (draft.reminderEnabled) "${editorDate(draft.reminderDate)} · ${draft.reminderTime}" else "None", enabled = editable)
+                    if (completable && !completed) {
+                        val status = when {
+                            reminderDelivered && draft.reminderEnabled -> "Delivered"
+                            reminderMissed -> "Missed"
+                            draft.reminderEnabled -> "Pending"
+                            else -> "Off"
+                        }
+                        SheetRowLink("Reminder", { open(TaskSheetField.Reminder) },
+                            value = if (draft.reminderEnabled) "${editorDate(draft.reminderDate)} · ${draft.reminderTime}" else status,
+                            detail = if (draft.reminderEnabled) status else null, enabled = editable)
+                    }
                     content()
                 }
                 Spacer(Modifier.height(4.dp))
@@ -642,7 +652,7 @@ private fun TaskScheduleEditor(draft: TaskDetailDraft, reminder: Boolean, timezo
     val date = scheduleDate(draft, reminder)
     val time = scheduleTime(draft, reminder)
     fun setDate(value: LocalDate) {
-        if (reminder && date == null && !notificationsAllowed) requestPermission()
+        if (reminder && date == null && !notificationsAllowed && !BuildConfig.MULTI_USER) requestPermission()
         onChange(withScheduleDate(draft, reminder, value, suggestedReminderStart(java.time.Instant.now(), ZoneId.of(timezone))))
     }
     var pickingTime by remember { mutableStateOf(false) }
@@ -682,5 +692,5 @@ private fun TaskScheduleEditor(draft: TaskDetailDraft, reminder: Boolean, timezo
         Icon(Icons.Outlined.Delete, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text(if (reminder) "Clear reminder" else "Clear deadline")
     }
     Text(timezone, color = TimeboxTheme.colors.onVariant, fontSize = 12.sp)
-    if (reminder && !notificationsAllowed) Text("Reminders are saved, but notifications are disabled on this device.", color = TimeboxTheme.colors.error)
+    if (reminder && !notificationsAllowed) Text(if (BuildConfig.MULTI_USER) "System alerts are off. In-app reminders are available in Notifications." else "Reminders are saved, but notifications are disabled on this device.", color = TimeboxTheme.colors.error)
 }

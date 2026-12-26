@@ -192,6 +192,7 @@ struct PlannerDayView: View {
                 Text("Day").font(.heading(27, weight: .ultraLight)).tracking(-1.2)
                     .accessibilityAddTraits(.isHeader).accessibilityIdentifier("timebox.title")
                 Spacer(minLength: 4)
+                if !model.planning { NotificationBell() }
                 if !showTracking && !model.planning { revealTracking }
                 if planningGrid && !model.drafts.isEmpty {
                     Button("Cancel") { confirmCancel = true }

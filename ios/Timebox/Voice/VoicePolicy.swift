@@ -10,11 +10,12 @@ enum VoicePolicy {
         automatic || (screen["page"].string.map { $0 != "assistant" } ?? false)
     }
 
-    static func transcription(pcm: Data, hints: [String]) throws -> TimeboxRequest {
+    static func transcription(pcm: Data, hints: [String], retained: Bool = false) throws -> TimeboxRequest {
         guard !pcm.isEmpty, pcm.count < maximumBytes, pcm.count.isMultiple(of: 2), hints.count <= 40 else {
             throw TrackingError("Record a shorter request or type it.")
         }
-        let body: JSON = ["pcm": .string(pcm.base64EncodedString()), "hints": .array(hints.map(JSON.string))]
+        var body: JSON = ["pcm": .string(pcm.base64EncodedString()), "hints": .array(hints.map(JSON.string))]
+        if retained { body["retained"] = true }
         let encoder = JSONEncoder()
         // The server budgets for Base64 plus hints. Escaping each slash in
         // near-silent signed PCM can almost double the JSON request size.

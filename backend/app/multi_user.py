@@ -44,7 +44,7 @@ from app.db.ownership import PLANNER_ISOLATED, sync_installed
 from app.db.session import get_db, get_engine, request_admission
 from app.models.account import Account
 from app.readiness import expected_alembic_head
-from app.services import product_analytics
+from app.services import command_worker, product_analytics
 from app.services.account_context import current_owner
 from app.services.account_controls import require_recent
 from app.services.accounts import AccessDenied, GoogleIdentity, active_owner, planner_session, sign_in
@@ -147,7 +147,8 @@ async def maintenance_loop():
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    jobs = [asyncio.create_task(maintenance_loop())]
+    from app.services.assistant_delivery import dispatch
+    jobs = [asyncio.create_task(dispatch()), asyncio.create_task(maintenance_loop()), asyncio.create_task(command_worker.recover(accounts=True))]
     with product_analytics.calendar_sync(app.state.analytics):
         jobs.append(asyncio.create_task(google_calendar.poll_accounts()))
     try:

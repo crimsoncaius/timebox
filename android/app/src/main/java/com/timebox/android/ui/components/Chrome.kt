@@ -42,6 +42,7 @@ fun TimeboxTopBar(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+        com.timebox.android.ui.assistant.NotificationBell()
         if (primaryActionLabel != null && onPrimaryAction != null) {
             TextButton(onClick = onPrimaryAction) {
                 Text(primaryActionLabel, style = TimeboxTheme.type.label, color = colors.planned)

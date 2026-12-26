@@ -45,6 +45,7 @@ from app.readiness import readiness_details
 from app.services.activity_service import reporting_settings
 from app.services.assistant_storage import recover_interrupted
 from app.services.assistant_tracing import setup_tracing
+from app.services.command_worker import recover as recover_commands
 from app.services.day_service import validate_timezone
 from app.services.quick_tracking_failures import retention_loop
 
@@ -67,9 +68,12 @@ async def lifespan(app: FastAPI):
     tracing = setup_tracing()
     calendar_poller = asyncio.create_task(google_calendar.poll())
     diagnostic_retention = asyncio.create_task(retention_loop())
+    command_recovery = asyncio.create_task(recover_commands())
     try:
         yield
     finally:
+        command_recovery.cancel()
+        await asyncio.gather(command_recovery, return_exceptions=True)
         diagnostic_retention.cancel()
         with suppress(asyncio.CancelledError):
             await diagnostic_retention

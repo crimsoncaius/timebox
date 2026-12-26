@@ -117,6 +117,7 @@ final class SpeechRecorder {
     @ObservationIgnored private var lastSound: Date?
     @ObservationIgnored private var lastLevel = Date.distantPast
     @ObservationIgnored private var readings: [VoicePolicy.Reading] = []
+    @ObservationIgnored private var retainAudio: ((Data) -> Bool)?
     @ObservationIgnored private var result: ((Result<String, TrackingError>) -> Void)?
     @ObservationIgnored private var hints = [String]()
     @ObservationIgnored private var cloud = false
@@ -159,7 +160,7 @@ final class SpeechRecorder {
     }
 
     func start(account: ActiveAccount, cloud: Bool, hints: [String], checkCommand: Bool,
-               result: @escaping (Result<String, TrackingError>) -> Void) {
+               retainAudio: ((Data) -> Bool)? = nil, result: @escaping (Result<String, TrackingError>) -> Void) {
         cancel()
         guard account.canCapture else { return }
         self.account = account
@@ -167,6 +168,7 @@ final class SpeechRecorder {
         self.hints = hints
         self.checkCommand = checkCommand
         self.result = result
+        self.retainAudio = retainAudio
         let run = generation
         state = .permission
         work = Task { [self] in
@@ -264,6 +266,7 @@ final class SpeechRecorder {
         work?.cancel()
         work = Task { [self] in
             guard checkForeground(run) else { return }
+            let recording = pcm
             var remote: String?
             if cloud, !pcm.isEmpty, let account {
                 let request = try? VoicePolicy.transcription(pcm: pcm, hints: hints)
@@ -280,7 +283,9 @@ final class SpeechRecorder {
             let best = remote ?? VoicePolicy.preferred(readings, hints: hints)
             guard let text = best?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !text.isEmpty, text.unicodeScalars.count <= 4000 else {
-                fail("No usable speech. Repeat the request or type it.", run: run)
+                if cloud, best == nil, !recording.isEmpty, retainAudio?(recording) == true {
+                    fail(LocalCommands.recording, run: run)
+                } else { fail("No usable speech. Repeat the request or type it.", run: run) }
                 return
             }
             if checkCommand, let conflict = VoicePolicy.conflict(text, alternatives: readings, cloud: remote != nil) {
@@ -329,6 +334,7 @@ final class SpeechRecorder {
         recognizer = nil
         input = nil
         result = nil
+        retainAudio = nil
         lastSound = nil
         levels = []
         pcm = Data()

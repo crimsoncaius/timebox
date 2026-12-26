@@ -59,9 +59,17 @@ android {
         manifestPlaceholders["verifyCallback"] = "false"
     }
 
+    // Public Firebase client identifiers are optional and scoped to account builds.
     if (accounts) {
         for (variant in listOf("debug", "release")) {
             buildTypes.getByName(variant) {
+                val firebase = mapOf("google_app_id" to "firebaseAppId", "google_api_key" to "firebaseApiKey",
+                    "gcm_defaultSenderId" to "firebaseSenderId", "project_id" to "firebaseProjectId")
+                val configured = firebase.values.count { providers.gradleProperty(it).isPresent }
+                require(configured == 0 || configured == firebase.size) { "Set all four public Firebase properties." }
+                if (configured > 0) firebase.forEach { (name, property) ->
+                    resValue("string", name, providers.gradleProperty(property).get())
+                }
                 buildConfigField("boolean", "MULTI_USER", "true")
                 val sync = providers.gradleProperty("accountBattlePlanSync").getOrElse("true") == "true"
                 buildConfigField("boolean", "BATTLE_PLAN_SYNC", sync.toString())
@@ -176,6 +184,7 @@ android {
 }
 
 dependencies {
+    implementation("com.google.firebase:firebase-messaging:24.1.2")
     implementation("com.nimbusds:nimbus-jose-jwt:10.11.1")
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)

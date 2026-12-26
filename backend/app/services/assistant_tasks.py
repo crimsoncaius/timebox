@@ -17,6 +17,7 @@ from zoneinfo import ZoneInfo
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import LargeBinary, and_, case, cast, event, func, or_, select
 from sqlalchemy.orm import aliased, load_only, selectinload
+from sqlalchemy.pool import StaticPool
 
 from app.core.config import get_settings
 from app.core.time import as_utc, utc_now
@@ -305,7 +306,11 @@ def read_session(*, materialize=False):
     """Bound database work too: cancelling a thread alone cannot cancel its SQL."""
     deadline = time.monotonic() + TASK_READ_TIMEOUT
     engine = get_engine()
-    writer = admission(engine, exclusive=True, timeout=TASK_READ_TIMEOUT) if materialize else nullcontext()
+    # In-memory SQLite shares one connection. A concurrent capture can deadlock
+    # with the read's Python progress handler while both need the same connection.
+    shared_sqlite = engine.dialect.name == "sqlite" and isinstance(engine.pool, StaticPool)
+    writer = (admission(engine, exclusive=True, timeout=TASK_READ_TIMEOUT)
+              if materialize or shared_sqlite else nullcontext())
     with writer as admitted, assistant_session(admitted if admitted is not None else engine, autoflush=False) as db:
         options = None
         if engine.dialect.name == "postgresql":

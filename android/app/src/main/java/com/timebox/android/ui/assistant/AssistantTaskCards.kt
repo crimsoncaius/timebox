@@ -412,6 +412,7 @@ internal fun taskReviewAction(target: TaskReviewTarget): String = when {
 }
 
 internal fun taskConfirmationLabel(proposal: TaskChangeProposal): String {
+    if (proposal.targets.size > 5) return "Apply all ${proposal.targets.size} changes"
     if (proposal.creationOnly) {
         val count = proposal.targets.count { it.kind == "ordinary" }
         return if (count == 1) "Create task" else "Create $count tasks"
