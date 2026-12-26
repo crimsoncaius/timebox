@@ -308,8 +308,7 @@ struct PlannerDayView: View {
 
     private var revealTracking: some View {
         let store = model.tracking
-        let attention = store.needsReview || store.issue != nil || store.hasPendingChanges
-            || !store.snapshot["check_in"]["question"].isNull
+        let attention = store.needsAttention
         let active = store.current != nil
         return Button { showTracking = true } label: {
             Image(systemName: attention ? "exclamationmark.circle" : active ? "record.circle.fill" : "timer")

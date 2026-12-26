@@ -60,6 +60,19 @@ private final class FocusNotesFixture: AuthenticatedAccountFixture, @unchecked S
     }
 }
 
+private final class CheckInFixture: AuthenticatedAccountFixture, @unchecked Sendable {
+    static let offline = Mutex(false)
+
+    override func receive(_ url: URL, body: JSON) {
+        if Self.offline.withLock({ $0 }) || url.path != "/activity" { return respond([:], 503) }
+        let row: JSON = ["id": 42, "start_at": "2026-12-20T00:00:00Z", "end_at": .null]
+        respond(["protocol": "activity-online-v1", "cursor": 1, "server_at": "2026-12-20T00:20:00Z",
+                 "full_snapshot": true, "offline_ready": true, "reporting_timezone": "UTC",
+                 "check_in": ["question": ["id": "remote", "activity_id": 42]],
+                 "current": row, "records": [row]])
+    }
+}
+
 private final class RejectedCorrectionFixture: AuthenticatedAccountFixture, @unchecked Sendable {
     static let commands = Mutex<[JSON]>([])
 
@@ -110,6 +123,32 @@ struct TrackingStoreTests {
         #expect(store.issue == nil && store.needsReview && !store.hasPendingChanges)
         #expect(store.rejected.map { $0["operation_id"].string } == [edit] && store.current == nil)
         #expect(store.records.last?["end_at"] == TrackingTime.stamp(end))
+    }
+
+    @Test func omittedCheckInDoesNotNeedAttentionButSyncIssuesAndPendingChangesDo() async throws {
+        CheckInFixture.offline.withLock { $0 = false }
+        let session = await syntheticAccountSession(protocolClass: CheckInFixture.self)
+        let account = try #require(session.active)
+        let storage = try AccountStorage(origin: account.origin, id: account.id)
+        let store = TrackingStore(account: account, storage: storage)
+        defer {
+            store.close()
+            storage.close()
+            try? AccountStorage.erase(origin: account.origin, id: account.id)
+            withExtendedLifetime(session) {}
+        }
+        await store.refresh()
+        #expect(store.snapshot["check_in"]["question"]["id"] == "remote")
+        #expect(store.current?.id == 42 && !store.needsAttention)
+        CheckInFixture.offline.withLock { $0 = true }
+        await store.refresh()
+        #expect(store.issue != nil && store.needsAttention)
+        CheckInFixture.offline.withLock { $0 = false }
+        await store.refresh()
+        #expect(!store.needsAttention)
+        CheckInFixture.offline.withLock { $0 = true }
+        try store.submit(.stop, target: store.current, start: store.now)
+        #expect(store.hasPendingChanges && store.needsAttention)
     }
 
     @Test func focusKeepsOneEditorThroughARejectedSaveAndRemoteStopUntilDiscard() async throws {

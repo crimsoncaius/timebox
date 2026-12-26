@@ -90,6 +90,9 @@ final class TrackingStore {
     var syncing: Bool { worker != nil }
     var rejected: [JSON] { journal.rejected }
     var needsReview: Bool { !journal.reviewed && !rejected.isEmpty }
+    // Account builds omit inactivity check-ins, so a question from another
+    // client is nothing the person can act on here.
+    var needsAttention: Bool { needsReview || issue != nil || hasPendingChanges }
     var focused: Bool { journal.focusing && current != nil && !closed }
     // Keep the same sheet presenter alive after a remote Stop. Day must not
     // present a second copy of the editor while Focus is winding down.
