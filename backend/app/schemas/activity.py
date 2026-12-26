@@ -40,12 +40,14 @@ class CheckInEvent(BaseModel):
 
 
 class RecordingRevision(BaseModel):
-    """The other edge and revision of the ended Block named by target_source and target_start_at."""
+    """The other edge, links and revision of the Block named by target_source and target_start_at."""
 
     model_config = ConfigDict(extra="forbid")
     end_at: AwareDatetime
     updated_at: datetime  # ActualBlockRead can return a naive UTC timestamp on SQLite.
     reporting_timezone: str = Field(min_length=1, max_length=100)
+    task_id: int | None
+    planned_block_id: int | None
 
 
 class ActivityCommand(BaseModel):

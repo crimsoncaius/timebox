@@ -6,7 +6,9 @@ from threading import Barrier
 import pytest
 
 from app.db.session import get_engine
+from tests.test_activity_planning import setup_plan
 from tests.test_activity_reconciliation import at, correction, make, send, tracking  # noqa: F401
+from tests.test_activity_task_deletion import delete_task, linked_task
 from tests.test_activity_type_merge import consolidate
 from tests.test_completion_tracking import assert_replay_agrees
 from tests.test_historical_activity_notes import assert_only_note_changed, inactive_recording
@@ -23,6 +25,7 @@ def reviewed(snapshot, *, kind="edit", start=None, end=None, **changes):
     return make(snapshot, kind, 14, target_id=row["id"], target_start_at=row["start_at"],
                 target_source=snapshot["provenance"][str(row["id"])],
                 expected_recording={"updated_at": row["updated_at"], "end_at": row["end_at"],
+                                    "task_id": row["task_id"], "planned_block_id": row["planned_block_id"],
                                     "reporting_timezone": snapshot["reporting_timezone"]},
                 effective={"mode": "range", "at": start or row["start_at"], "end": end or row["end_at"]},
                 **changes)
@@ -110,6 +113,114 @@ def test_reviewed_note_retains_the_inactive_task_plan_and_precise_range(tracking
     assert_replay_agrees(tracking)
 
 
+def linked_recording(client, *, with_plan):
+    if with_plan:
+        _, task, plan = setup_plan(client)
+    else:
+        task = linked_task(client)
+    past = send(client, correction(client.get("/activity").json(), "add", 10, 11, 12, device="seed",
+                                   task_type_id=task["task_type_id"], task_id=task["id"],
+                                   planned_block_id=plan["id"] if with_plan else None,
+                                   name="Client review", note="Initial draft"))
+    return send(client, make(past, "start", 13, device="timer", name="Reading"))
+
+
+@pytest.mark.parametrize("kind", ["edit", "delete"])
+@pytest.mark.parametrize("change", ["delete_task", "delete_plan", "reclassify_plan"])
+def test_queued_correction_after_unlink_preserves_history_and_an_independent_stop(tracking, change, kind):
+    base = linked_recording(tracking, with_plan=change != "delete_task")
+    original = base["records"][0]
+    draft = reviewed(base, kind=kind, **({"note": "Revised offline"} if kind == "edit" else {}))
+    end = "2026-09-10T14:05:01.123456Z"
+    stop = make(base, "stop", 15, sequence=2, stop_if_unchanged=True, effective={"mode": "instant", "at": end})
+    if change == "delete_task":
+        delete_task(tracking, original["task"])
+    else:
+        url = f"/days/2026-09-10/blocks/{original['planned_block_id']}"
+        if change == "delete_plan":
+            assert tracking.delete(url).status_code == 200
+        else:
+            assert tracking.patch(url, json={"task_type_id": category(tracking, "Reading")}).status_code == 200
+    detached = tracking.get("/activity").json()
+    row = detached["records"][0]
+    removed = {"task_id": None, "task": None} if change == "delete_task" else {"planned_block_id": None}
+    assert row == {**original, **removed}
+    history = tracking.get("/change-history").json()
+    rejected = send(tracking, draft)
+    assert rejected["acknowledgement"]["outcome"] == "conflict"
+    assert rejected["records"] == detached["records"]
+    assert send(tracking, draft)["cursor"] == rejected["cursor"]
+    assert tracking.get("/change-history").json() == history
+    saved = send(tracking, stop)
+    assert saved["current"] is None
+    assert saved["records"] == [row, {**base["current"], "end_at": end}]
+    assert send(tracking, stop)["cursor"] == saved["cursor"]
+    assert_replay_agrees(tracking)
+
+
+@pytest.mark.parametrize("state", ["archived", "trashed", "renamed_plan"])
+def test_queued_note_still_applies_when_the_links_survive(tracking, state):
+    base = linked_recording(tracking, with_plan=True)
+    draft = reviewed(base, note="Revised offline")
+    original = base["records"][0]
+    task_id = original["task_id"]
+    if state == "archived":
+        assert tracking.post(f"/tasks/{task_id}/complete").status_code == 200
+        assert tracking.post("/tasks/archive-completed", json={"task_ids": [task_id]}).status_code == 204
+    elif state == "trashed":
+        assert tracking.delete(f"/tasks/{task_id}").status_code == 200
+    else:
+        url = f"/days/2026-09-10/blocks/{original['planned_block_id']}"
+        assert tracking.patch(url, json={"name": "Renamed"}).status_code == 200
+    latest = tracking.get("/activity").json()
+    for link in ("task_id", "planned_block_id"):
+        assert latest["records"][0][link] == original[link]
+    assert_only_note_changed(latest, send(tracking, draft), "Revised offline")
+    assert_replay_agrees(tracking)
+
+
+def test_plan_unlink_preserves_an_applied_edit_and_allows_a_fresh_note(tracking):
+    base = linked_recording(tracking, with_plan=True)
+    saved = send(tracking, reviewed(base, name="Revised name"))
+    plan_id = saved["records"][0]["planned_block_id"]
+    assert tracking.delete(f"/days/2026-09-10/blocks/{plan_id}").status_code == 200
+    detached = tracking.get("/activity").json()
+    assert detached["records"][0]["name"] == "Revised name"
+    fresh = reviewed(detached, device="other", action_at=at(15), note="Deliberate edit")
+    assert_only_note_changed(detached, send(tracking, fresh), "Deliberate edit")
+    assert_replay_agrees(tracking)
+
+
+def test_removing_a_plan_cannot_resurrect_a_recording_already_deleted(tracking):
+    base = linked_recording(tracking, with_plan=True)
+    plan_id = base["records"][0]["planned_block_id"]
+    removed = send(tracking, reviewed(base, kind="delete"))
+    assert removed["records"] == [base["current"]]
+    assert tracking.delete(f"/days/2026-09-10/blocks/{plan_id}").status_code == 200
+    assert assert_replay_agrees(tracking)["records"] == removed["records"]
+
+
+@pytest.mark.parametrize("field", ["target_id", "task_id", "planned_block_id"])
+def test_guard_compares_the_recording_and_link_ids_even_when_all_are_present(tracking, field):
+    base = linked_recording(tracking, with_plan=True)
+    draft = reviewed(base, kind="delete")
+    if field == "target_id":
+        draft[field] = base["current"]["id"]
+    else:
+        draft["expected_recording"][field] += 1
+    rejected = send(tracking, draft)
+    assert rejected["acknowledgement"]["outcome"] == "conflict"
+    assert rejected["records"] == base["records"]
+
+
+def test_guard_resolves_a_queued_add_by_its_source_and_start(tracking):
+    initial = tracking.get("/activity").json()
+    saved = send(tracking, correction(initial, "add", 10, 11, 12, name="Draft"))
+    queued = reviewed(saved, sequence=2, base_cursor=initial["cursor"], note="Revised offline")
+    queued["target_id"] = -1
+    assert_only_note_changed(saved, send(tracking, queued), "Revised offline")
+
+
 def test_merge_preserves_the_guarded_edit_and_rejects_a_draft_from_before_the_merge(tracking):
     source, target = category(tracking, "writing"), category(tracking, "projects")
     base = send(tracking, correction(tracking.get("/activity").json(), "add", 10, 11, 12,
@@ -130,6 +241,10 @@ def test_recording_revision_requires_a_complete_ended_target(tracking):
     draft = reviewed(base, name="Draft")
     for field in ("target_id", "target_start_at", "target_source"):
         invalid = {**draft, field: None}
+        assert tracking.post("/activity/commands", json=invalid).status_code == 422
+    for field in ("task_id", "planned_block_id"):
+        invalid = {**draft, "expected_recording": draft["expected_recording"].copy()}
+        del invalid["expected_recording"][field]
         assert tracking.post("/activity/commands", json=invalid).status_code == 422
     assert tracking.get("/activity").json()["cursor"] == base["cursor"]
 

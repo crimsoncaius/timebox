@@ -80,7 +80,10 @@ interface Command {
   selection_snapshot?: boolean; task_id?: number | null; planned_block_id?: number | null; note?: string | null
   current_note_only?: boolean; clear_fields?: ['note']
   stop_if_unchanged?: boolean
-  expected_recording?: { end_at: string; updated_at: string; reporting_timezone: string }
+  expected_recording?: {
+    end_at: string; updated_at: string; reporting_timezone: string
+    task_id: number | null; planned_block_id: number | null
+  }
   undo_operation_id?: string
   quick_tracking_id?: string
   quick_journaled_at?: string
@@ -757,6 +760,7 @@ export class ActivityRepository {
           assistant_proposal_id: options?.assistantProposalId,
           expected_recording: expected && target?.end_at ? {
             end_at: target.end_at, updated_at: target.updated_at, reporting_timezone: snapshot.reporting_timezone,
+            task_id: target.task_id ?? null, planned_block_id: target.planned_block_id ?? null,
           } : undefined,
           ...(target ? { target_source: priorEdit?.target_source ?? localOrigin?.operation_id ?? snapshot.provenance?.[target.id] ?? `baseline:${target.id}`, target_start_at: target.start_at } : {}),
           task_type_path: data.task_type_path, task_type_id: data.task_type_id, task_id: data.task_id, name: data.name, note: data.note,

@@ -753,14 +753,6 @@ def patch_time_block(
         block.task_id,
     ):
         activity_selection.detach_plan(db, block.id)
-        linked_actuals = db.execute(
-            select(TimeBlock)
-            .where(TimeBlock.planned_block_id == block.id)
-            .with_for_update()
-        ).scalars().all()
-        for linked_actual in linked_actuals:
-            actual_block_service.invalidate_record_actual_undo(db, linked_actual.id)
-            linked_actual.planned_block_id = None
     _touch_day(day)
     if target_day.id != day.id:
         _touch_day(target_day)
@@ -800,14 +792,6 @@ def delete_time_block(
             protect_task_occurrence(db, block.task_id)
         _mark_generated_planned_block(db, block, RecurringPlannedBlockState.deleted)
         activity_selection.detach_plan(db, block.id)
-        linked_actuals = db.execute(
-            select(TimeBlock)
-            .where(TimeBlock.planned_block_id == block.id)
-            .with_for_update()
-        ).scalars().all()
-        for linked_actual in linked_actuals:
-            actual_block_service.invalidate_record_actual_undo(db, linked_actual.id)
-            linked_actual.planned_block_id = None
     db.delete(block)
     _touch_day(day)
     db.commit() if commit else db.flush()

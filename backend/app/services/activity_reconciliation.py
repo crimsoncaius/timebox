@@ -600,9 +600,14 @@ def prepare(db, state, body, operations, timezone="UTC", *, quick_guard=None):
             raise ValueError("Historical time cannot end in the future")
         if expected := body.expected_recording:
             # Compare the exact observed piece and the proposed destination
-            # under the journal lock. Changes elsewhere need not block a save.
+            # under the journal lock. Removing a Task or plan can rewrite
+            # even an older cursor's links without changing its timestamps.
+            # Negative offline IDs resolve by source and start alone.
             if (not target or not target["end"] or expected.reporting_timezone != timezone or
+                    (body.target_id >= 0 and identity(target) != body.target_id) or
                     instant(target["end"]) != expected.end_at or
+                    target["data"].get("task_id") != expected.task_id or
+                    target["data"].get("planned_block_id") != expected.planned_block_id or
                     instant(target["data"]["updated_at"]) != instant(expected.updated_at)):
                 return None, None
             ended_guard = dict(owner=target["owner"], start=stamp(start), end=stamp(end),

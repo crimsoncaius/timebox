@@ -14,7 +14,7 @@ from sqlalchemy import select
 from app.models.battle_plan import Task
 from app.models.google_calendar import GoogleCalendarConnection, GoogleCalendarOccurrence
 from app.models.time_block import BlockLane, TimeBlock
-from app.services import activity_selection, actual_block_service, task_type_service
+from app.services import activity_selection, task_type_service
 from app.services import google_calendar_source as source
 from app.services import planned_intervals as plans
 
@@ -60,9 +60,6 @@ def remove_block(db, block):
         protect_task_occurrence(db, block.task_id)
     _mark_generated_planned_block(db, block, RecurringPlannedBlockState.deleted)
     activity_selection.detach_plan(db, block.id)
-    for actual in db.scalars(select(TimeBlock).where(TimeBlock.planned_block_id == block.id)):
-        actual_block_service.invalidate_record_actual_undo(db, actual.id)
-        actual.planned_block_id = None
     _touch_day(block.day)
     row = linked(db, block.id)
     if row:
@@ -401,9 +398,6 @@ def apply_command(db, command, now):
                 block = db.get(TimeBlock, row.block_id)
                 if (block.task_type_id, block.task_id) != (row.task_type_id, row.task_id):
                     activity_selection.detach_plan(db, block.id)
-                    for actual in db.scalars(select(TimeBlock).where(TimeBlock.planned_block_id == block.id)):
-                        actual_block_service.invalidate_record_actual_undo(db, actual.id)
-                        actual.planned_block_id = None
                 block.inference_token = None
                 block.task_type_id, block.task_id, block.note = row.task_type_id, row.task_id, row.note
         else:

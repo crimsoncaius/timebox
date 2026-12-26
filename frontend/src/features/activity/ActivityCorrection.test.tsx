@@ -31,7 +31,8 @@ it('merges only changed fields against the latest shared journal and retains exa
   const command = JSON.parse(fetch.mock.calls[2][1].body)
   expect(command).toMatchObject({
     base_cursor: 2, name: 'New title', target_start_at: latest.start_at,
-    expected_recording: { updated_at: latest.updated_at, end_at: latest.end_at, reporting_timezone: 'UTC' },
+    expected_recording: { updated_at: latest.updated_at, end_at: latest.end_at, reporting_timezone: 'UTC',
+      task_id: null, planned_block_id: null },
   })
   expect(command).not.toHaveProperty('note')
   expect(command).not.toHaveProperty('task_type_id')

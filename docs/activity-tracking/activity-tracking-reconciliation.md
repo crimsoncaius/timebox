@@ -36,12 +36,17 @@ its new range. Delete clears exactly the observed target range. Historical editi
 running block is rejected.
 
 The web editor for an ended Actual Block sends `expected_recording` on edit
-and delete. It supplies the observed end, update time and Reporting Time Zone
-alongside the existing source, start and cursor. Under the journal lock, a
-changed recording or a change in the proposed destination returns a conflict
-with the latest snapshot. Unrelated activity can proceed. Replay checks the
-original owner, both edges and the destination again so a delayed action can
-invalidate the entire correction, including its deletion of the original range.
+and delete. It supplies the observed end, update time, Reporting Time Zone,
+Task ID and Planned Block ID alongside the existing source, start and cursor.
+Both link IDs are required in the revision, with null for an absent link.
+The server checks them separately from the edited fields because permanently
+deleting a Task or reclassifying a plan can remove a link without changing
+the recording's timestamp. Other clients can still omit the revision.
+Under the journal lock, a changed recording or a change in the proposed
+destination returns a conflict with the latest snapshot. Unrelated activity
+can proceed. Replay checks the original owner, both edges and the destination
+again so a delayed action can invalidate the entire correction, including its
+deletion of the original range.
 This lets a reviewed move keep the Block ID. See the
 [ended edit and Undo tests](../../backend/tests/test_ended_activity_edits.py).
 
