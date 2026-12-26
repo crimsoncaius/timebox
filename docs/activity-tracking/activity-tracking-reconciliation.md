@@ -31,9 +31,17 @@ remain nondecreasing. Duplicate IDs with changed content are rejected.
 Each admitted command stores resolved range intent separately from its original
 envelope. Start/switch paint from their explicit instant onward; stop paints an
 empty range. Historical `add`, `edit`, and `delete` require `effective.mode=range`
-with explicit `at` and `end`. Edit clears the observed target and paints its new
-range; delete clears exactly the observed target range. Historical editing of a
+with explicit `at` and `end`. A range edit clears the observed target and paints
+its new range. Delete clears exactly the observed target range. Historical editing of a
 running block is rejected. The full correction UI remains #152.
+
+An ended Actual Block keeps its Supporting Note editable after its Task is
+archived or moved to Trash. Day sends the original selection with the note.
+The journal checks both instants, Block Name, resolved Task Type, Task and
+Planned Block links. If only the note changes, replay updates the text on
+the exact interval and owner the editor saw. A delayed correction cannot
+restore a deleted recording or overwrite a newer link. See the
+[historical note tests](../../backend/tests/test_historical_activity_notes.py).
 
 Validation reconstructs the observed revision to reject overlaps the author
 already knew about. Independently valid stale commands are then replayed by

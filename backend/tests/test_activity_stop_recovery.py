@@ -6,7 +6,7 @@ import pytest
 
 from tests.test_activity_api import command
 from tests.test_activity_reconciliation import at, correction, make, send, tracking  # noqa: F401
-from tests.test_activity_task_deletion import linked_task
+from tests.test_activity_task_deletion import delete_task, linked_task
 from tests.test_activity_type_merge import quick_command  # noqa: F401
 from tests.test_quick_tracking import interpreted
 
@@ -21,12 +21,12 @@ def test_rejected_edit_does_not_prevent_an_exactly_once_stop(tracking):
     end = "2026-09-10T11:10:09.123456Z"
     stop = make(base, "stop", 12, sequence=4, effective={"mode": "instant", "at": end},
                 stop_if_unchanged=True)
-    assert tracking.delete(f"/tasks/{task['id']}").status_code == 200
+    delete_task(tracking, task)
     rejected = tracking.post("/activity/commands", json=edit)
-    assert rejected.status_code == 422 and "Only active tasks" in rejected.text
+    assert rejected.status_code == 422 and "Task not found" in rejected.text
     saved = send(tracking, stop)
     assert saved["current"] is None
-    assert saved["records"][0]["note"] == "Original"
+    assert saved["records"][0] == {**past["records"][0], "task_id": None, "task": None}
     assert saved["records"][1] == {**base["current"], "end_at": end}
     assert send(tracking, stop)["cursor"] == saved["cursor"]
     assert tracking.get("/activity").json()["records"] == saved["records"]
