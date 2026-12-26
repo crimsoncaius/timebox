@@ -79,6 +79,15 @@ extension DayAxis {
         date.formatted(Date.FormatStyle(locale: .current, calendar: calendar, timeZone: zone).month(.abbreviated))
     }
 
+    func routineTiming(_ row: JSON) -> String {
+        if row["mode"] == "quota" {
+            guard let end = calendarDate(row["upcoming"].array.first?["end"].string) else { return "No current period" }
+            return "Period ends " + routineDate(end)
+        }
+        guard let next = calendarDate(row["next_occurrence"].string) else { return "No next occurrence" }
+        return "Next " + routineDate(next)
+    }
+
     func routineDate(_ date: Date) -> String {
         let month = routineMonth(date)
         return "\(calendar.component(.day, from: date)) \(month)"
@@ -292,14 +301,9 @@ struct RecurringTasksView: View {
 
     @ViewBuilder private func facts(_ row: JSON) -> some View {
         let axis = DayAxis(clock: planner.clock)
-        let quota = row["mode"] == "quota"
         if let type = row["task_type"]["name"].string { Label(type, systemImage: "tag") }
         if let cadence = row["cadence"].string { Label(cadence, systemImage: "repeat") }
-        if let next = axis.calendarDate(row["next_occurrence"].string) {
-            Label((quota ? "Period ends " : "Next ") + axis.routineDate(next), systemImage: "calendar")
-        } else {
-            Label(quota ? "No current period" : "No next occurrence", systemImage: "calendar")
-        }
+        Label(axis.routineTiming(row), systemImage: "calendar")
     }
 
     private func load() async {

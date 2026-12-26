@@ -14,6 +14,16 @@ struct RecurringDraftTests {
         ]
     ]
 
+    @Test func quotaCardsUseTheInclusiveWindowEnd() throws {
+        for end in ["2026-12-21", "2026-12-27", "2026-12-31"] {
+            let row: JSON = ["mode": "quota", "next_occurrence": "2026-12-21",
+                             "upcoming": [["start": "2026-12-21", "end": .string(end)]]]
+            let date = try #require(axis.calendarDate(end))
+            #expect(axis.routineTiming(row) == "Period ends " + axis.routineDate(date))
+        }
+        #expect(axis.routineTiming(["mode": "quota", "upcoming": []]) == "No current period")
+    }
+
     @Test func routineDatesUseReadableMonthsInTheAccountTimeZone() throws {
         let instant = try Date("2026-11-30T16:30:00Z", strategy: .iso8601)
         let december = DateFormatter()

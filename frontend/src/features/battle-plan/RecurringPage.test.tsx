@@ -54,12 +54,14 @@ describe('RecurringPage', () => {
   let active: RecurringTemplate[]
   let paused: RecurringTemplate[]
   let applicationToday: string
+  let pastCycles: number
 
   beforeEach(() => {
     localStorage.clear()
     active = [template]
     paused = []
     applicationToday = '2099-08-16'
+    pastCycles = 0
     window.confirm = vi.fn(() => true)
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
@@ -73,8 +75,8 @@ describe('RecurringPage', () => {
       if (url.endsWith('/recurring-templates/preview')) {
         return response({
           upcoming: [{ key: 'scheduled:2099-08-17', start: '2099-08-17', end: '2099-08-17' }],
-          past_cycles: 0,
-          past_tasks: 0,
+          past_cycles: pastCycles,
+          past_tasks: pastCycles,
         })
       }
       if (url.endsWith('/recurring-templates') && method === 'POST') {
@@ -171,6 +173,19 @@ describe('RecurringPage', () => {
     const body = JSON.parse(String(request?.[1]?.body))
     expect(body.importance).toBe('high')
     expect(body).not.toHaveProperty('checklist_titles')
+  })
+
+  it('only promises backfill for new series', async () => {
+    pastCycles = 7
+    const user = userEvent.setup()
+    render(<MemoryRouter><RecurringPage /></MemoryRouter>)
+    await user.click(await screen.findByRole('button', { name: 'Gym' }))
+    await user.click(screen.getByRole('button', { name: 'Edit series' }))
+    expect(await screen.findByText(/Earlier tasks won’t be created/)).toBeVisible()
+    expect(screen.queryByText(/will be backfilled/)).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Close recurring form' }))
+    await user.click(screen.getByRole('button', { name: 'New recurring task' }))
+    expect(await screen.findByText(/7 past cycles .*will be backfilled/)).toBeVisible()
   })
 
   it('leaves unsupported legacy items alone when editing a quota', async () => {

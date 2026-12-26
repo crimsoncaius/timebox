@@ -321,11 +321,10 @@ internal fun recurringListDateLabel(date: LocalDate?): String? =
     date?.format(DateTimeFormatter.ofPattern("d MMM", Locale.ENGLISH))
 
 internal fun recurringListTimingFact(template: RecurringTemplate): String {
-    val date = recurringListDateLabel(template.nextOccurrence)
     return if (template.mode == RecurrenceMode.Quota) {
-        date?.let { "Period ends $it" } ?: "No current period"
+        recurringListDateLabel(template.upcoming.firstOrNull()?.end)?.let { "Period ends $it" } ?: "No current period"
     } else {
-        date?.let { "Next $it" } ?: "No next occurrence"
+        recurringListDateLabel(template.nextOccurrence)?.let { "Next $it" } ?: "No next occurrence"
     }
 }
 

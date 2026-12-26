@@ -471,7 +471,7 @@ def to_read(
             and window.start >= row.generation_start_date
             and window.key not in suppressed_keys
         )
-    ][:5]
+    ][:5] if row.status == RecurrenceStatus.active else []
     tasks = list(
         db.execute(
             select(Task)

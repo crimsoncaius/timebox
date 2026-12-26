@@ -379,7 +379,7 @@ function TemplateDetail({ template, today, onChanged, onHabitTrackingChanged, on
             ) : null}
           </section>
         ) : null}
-        <section className="mt-8"><h3 className="font-headline text-lg font-light">Next five</h3><div className="mt-3 space-y-2">{template.upcoming.map((window) => <div key={window.key} className="rounded-xl bg-surface-container-low px-3 py-2 text-sm dark:bg-dark-surface-container-low">{displayWindow(window.start, window.end)}</div>)}</div></section>
+        {template.upcoming.length > 0 && <section className="mt-8"><h3 className="font-headline text-lg font-light">Next five</h3><div className="mt-3 space-y-2">{template.upcoming.map((window) => <div key={window.key} className="rounded-xl bg-surface-container-low px-3 py-2 text-sm dark:bg-dark-surface-container-low">{displayWindow(window.start, window.end)}</div>)}</div></section>}
         {template.current_tasks.length ? <section className="mt-8"><h3 className="font-headline text-lg font-light">Current and overdue tasks</h3><div className="mt-3 space-y-2">{template.current_tasks.map((task) => <Link key={task.id} to={`/battle-plan?task=${task.id}`} className="flex items-center justify-between rounded-xl bg-surface-container-low px-3 py-2 text-sm hover:bg-surface-container-high dark:bg-dark-surface-container-low"><span>{task.title}</span><span className={task.overdue ? 'text-error' : 'text-on-surface-variant'}>{task.overdue ? 'Overdue' : displayDate(task.deadline_date)}</span></Link>)}</div></section> : null}
         <button type="button" className={`${buttonClass} mt-8 bg-primary text-on-primary`} onClick={onEdit}>Edit series</button>
       </aside>
@@ -896,7 +896,10 @@ export function TemplateForm({ initialMode, template, applicationToday, onClose,
             <span className="material-symbols-outlined mt-0.5 text-[18px] text-[var(--task-detail-muted)]" aria-hidden>event_repeat</span>
             <div>
               <p>{summary}</p>
-              {preview && preview.past_cycles > 0 ? <p className="mt-1 text-xs text-[var(--task-detail-muted)]">{preview.past_cycles} past cycles ({preview.past_tasks} tasks) will be backfilled — you&apos;ll be asked to confirm.</p> : null}
+              {preview && preview.past_cycles > 0 && <p className="mt-1 text-xs text-[var(--task-detail-muted)]">
+                {template ? 'Earlier tasks won’t be created when you edit a series.'
+                  : `${preview.past_cycles} past cycles (${preview.past_tasks} tasks) will be backfilled — you'll be asked to confirm.`}
+              </p>}
             </div>
           </div>
         </section>

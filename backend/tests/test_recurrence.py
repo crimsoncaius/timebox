@@ -1807,6 +1807,23 @@ def test_pause_and_end_remove_only_untouched_future_occurrences(client):
     assert client.get(f"/days/{(today + dt.timedelta(days=3)).isoformat()}").json()["planned_blocks"][0]["id"] == planned["id"]
 
 
+def test_inactive_series_hide_future_dates_until_resumed(client):
+    tomorrow = (dt.date.fromisoformat(client.get("/health").json()["today"]) + dt.timedelta(days=1)).isoformat()
+    series = client.post("/recurring-templates", json=_daily_body(tomorrow)).json()
+    path = f"/recurring-templates/{series['id']}"
+    assert series["next_occurrence"] == tomorrow
+    for action, status in [("pause", "paused"), ("end", "ended")]:
+        changed = client.post(f"{path}/{action}").raise_for_status().json()
+        listed = client.get(f"/recurring-templates?status={status}").json()
+        for item in [changed, client.get(path).json(), *listed]:
+            assert item["next_occurrence"] is None
+            assert item["upcoming"] == []
+        if action == "pause":
+            resumed = client.post(f"{path}/resume").raise_for_status().json()
+            assert resumed["next_occurrence"] == tomorrow
+            assert resumed["upcoming"][0]["start"] == tomorrow
+
+
 def test_same_day_pause_resume_rematerializes_today(client):
     today = client.get("/health").json()["today"]
     template = client.post(
