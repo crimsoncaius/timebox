@@ -9,11 +9,14 @@ const initial: ActivitySnapshot = { protocol: 'activity-online-v1', offline_read
 
 it.each([
   ['edit', '422'], ['edit', 'conflict'], ['undo_switch', '422'], ['undo_switch', 'conflict'],
-])('keeps a rejected %s for review and retries only the independent Stop after %s', async (kind, rejection) => {
+  ['edit', 'unlink'], ['delete', 'unlink'],
+] as const)('keeps a rejected %s for review and retries only the independent Stop after %s', async (kind, rejection) => {
   const yesterday = { ...a, id: 3, note: null, start_at: '2026-09-09T08:00:00Z', end_at: '2026-09-09T09:00:00Z' }
   const end = '2026-09-10T13:04:05.123456Z'
   let server: ActivitySnapshot = { ...initial, check_in: { enabled: true, threshold_minutes: 60, generation: 'active',
     rearm: 0, armed_at: b.start_at, question: null } }
+  const linked = { ...a, task_id: 17, planned_block_id: 31 }
+  if (rejection === 'unlink') server.records = [linked, b]
   let online = true
   const sent: Record<string, unknown>[] = []
   vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
@@ -51,6 +54,12 @@ it.each([
     online = false
     await repo.undoSwitch(offers[0].operationId)
     server = { ...server, cursor: 3, records: [{ ...yesterday, name: 'Renamed' }, a, b] }
+  } else if (rejection === 'unlink') {
+    online = false
+    const options = { guard: () => true, expectedRecording: linked }
+    const patch = kind === 'delete' ? {} : { note: 'Review my note' }
+    expect(await repo.correct(kind, a.id, patch, options)).toBe(true)
+    server = { ...server, cursor: 2, records: [a, b] }
   } else {
     online = false
     expect(await repo.correct('edit', a.id, { note: 'Review my note' })).toBe(true)
@@ -62,6 +71,10 @@ it.each([
   const queued = JSON.parse(localStorage.getItem(localStorage.key(0)!)!).outbox
   const failed = queued[0], stop = queued.at(-1)
   if (kind === 'undo_switch') expect(stop).toMatchObject({ predecessor_id: failed.operation_id, target_id: null })
+  if (rejection === 'unlink') {
+    expect(failed.expected_recording).toMatchObject({ task_id: 17, planned_block_id: 31 })
+    for (const key of ['task_id', 'planned_block_id', 'task_type_id', 'name']) expect(failed).not.toHaveProperty(key)
+  }
   online = true
   const retry = open()
   await retry.retry()
@@ -75,6 +88,7 @@ it.each([
   expect(sent).toEqual([failed, sent[1], sent[1]])
   expect(restored.state.pending).toBe(false)
   expect(restored.state.snapshot?.records.at(-1)).toEqual({ ...b, end_at: end })
+  if (rejection === 'unlink') expect(restored.state.snapshot?.records[0]).toEqual(a)
   expect(JSON.parse(open().recoveryData())).toEqual(queued.slice(0, -1))
 })
 

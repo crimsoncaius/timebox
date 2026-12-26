@@ -103,6 +103,13 @@ def _quick_changed(pieces, owners, start, guard, authored):
 
 def replay(baseline, operations, invalid_undos=None, *, visible=None, on_valid_guard=None, repair_guard=None):
     def valid(op, key):
+        if key == "ended_guard":
+            # The first paint clears the observed record. A delayed action
+            # can change either edge outside the destination's digest.
+            original = op.intent["ranges"][0]
+            if not any(p["owner"] == op.intent[key]["owner"] and p["start"] == original["start"]
+                       and p["end"] == original["end"] and p["data"] for p in pieces):
+                return False
         # Check a note's inherited scope at the correction's original turn.
         # A subsequent Stop or Switch must still precede the note.
         if key == "correction_guard" and op.operation_id in note_guards:
@@ -128,7 +135,8 @@ def replay(baseline, operations, invalid_undos=None, *, visible=None, on_valid_g
     ordered.sort(key=order)
     owners = {op.operation_id: op for op in ordered}
     for operation in ordered:
-        key = "undo_guard" if operation.intent.get("undo_guard") else "correction_guard"
+        key = next((key for key in ("undo_guard", "correction_guard", "ended_guard")
+                    if key in operation.intent), None)
         vacant = operation.intent.get("quick_add_guard")
         quick = operation.intent.get("quick_guard")
         # A late Switch or start correction can sort before a recovered Stop.
@@ -138,7 +146,7 @@ def replay(baseline, operations, invalid_undos=None, *, visible=None, on_valid_g
                                    and identity(p) == operation.envelope["target_id"] for p in pieces) or
                 quick and _quick_changed(pieces, owners, instant(operation.effective_at), quick, order(operation)) or
                 vacant and occupied(pieces, instant(vacant["start"]), instant(vacant["end"])) or
-                operation.intent.get(key) and not valid(operation, key)):
+                key and not valid(operation, key)):
             if invalid_undos is not None:
                 invalid_undos.add(operation.operation_id)
             continue
@@ -578,6 +586,7 @@ def prepare(db, state, body, operations, timezone="UTC", *, quick_guard=None):
             instant(target["start"]) != start or target["data"].get("task_id") is not None):
         raise ValueError("The Current Activity changed. Reopen its notes to edit.")
     historical = body.kind in {"add", "edit", "delete"}
+    ended_guard = None
     if historical:
         running_edit = body.kind == "edit" and target is not None and target["end"] is None and body.effective.end is None
         if body.quick_tracking_id and body.kind == "edit" and (not running_edit or start == instant(target["start"]) or
@@ -589,6 +598,24 @@ def prepare(db, state, body, operations, timezone="UTC", *, quick_guard=None):
         end = INF if running_edit else instant(body.effective.end)
         if not running_edit and end > dt.datetime.now(dt.UTC):
             raise ValueError("Historical time cannot end in the future")
+        if expected := body.expected_recording:
+            # Compare the exact observed piece and the proposed destination
+            # under the journal lock. Removing a Task or plan can rewrite
+            # even an older cursor's links without changing its timestamps.
+            # Negative offline IDs resolve by source and start alone.
+            if (not target or not target["end"] or expected.reporting_timezone != timezone or
+                    (body.target_id >= 0 and identity(target) != body.target_id) or
+                    instant(target["end"]) != expected.end_at or
+                    target["data"].get("task_id") != expected.task_id or
+                    target["data"].get("planned_block_id") != expected.planned_block_id or
+                    instant(target["data"]["updated_at"]) != instant(expected.updated_at)):
+                return None, None
+            ended_guard = dict(owner=target["owner"], start=stamp(start), end=stamp(end),
+                               digest=scope_digest(known, start, end))
+            if body.base_cursor < state.cursor:
+                latest = replay(state.reconciliation["baseline"], operations)
+                if target not in latest or not _guard_matches(latest, ended_guard):
+                    return None, None
         if body.quick_tracking_id and body.kind == "add" and occupied(replay(state.reconciliation["baseline"], operations), start, end):
             raise ValueError("Activity overlaps recorded time; correct it in Day")
         if body.kind in {"edit", "delete"} and not running_edit and (target is None or target["end"] is None):
@@ -690,8 +717,8 @@ def prepare(db, state, body, operations, timezone="UTC", *, quick_guard=None):
         intent["quick_guard"] = quick_guard
     if body.stop_if_unchanged:
         intent["stop_owner"] = current["owner"]
-    # Day sends the full selection even for a Supporting Note. Compare the
-    # resolved type and cleared fields before deciding whether time is changing.
+    # Some clients send the full selection even for a Supporting Note. Compare
+    # the resolved type and cleared fields before deciding whether time changed.
     note_only = (body.kind == "edit" and start == instant(target["start"])
                  and (running_edit or end == instant(target["end"]))
                  and ("note" in body.model_fields_set or "note" in body.clear_fields)
@@ -713,7 +740,7 @@ def prepare(db, state, body, operations, timezone="UTC", *, quick_guard=None):
             latest = [op for op in operations if not (
                 (op.intent or {}).get("undo_guard") and order(op) > authored and op.cursor > body.base_cursor
             )]
-        if target not in replay(state.reconciliation["baseline"], latest):
+        if not ended_guard and target not in replay(state.reconciliation["baseline"], latest):
             if not running_edit:
                 raise ValueError("The Actual Block changed. Reopen it to edit the note.")
             raise ValueError("The Current Activity changed. Reopen its notes to edit.")
@@ -722,6 +749,12 @@ def prepare(db, state, body, operations, timezone="UTC", *, quick_guard=None):
         raise ValueError("Save only the Supporting Note of the observed Current Activity.")
     elif body.kind == "edit":
         ranges.insert(0, {"start": target["start"], "end": target["end"], "data": None})
+    if ended_guard and not note_only:
+        intent["ended_guard"] = ended_guard
+        if data:
+            # Unlike an unguarded range move, this can only replace its exact
+            # original. Keep the same Block selected when Start changes.
+            data.update(id=identity(target), origin_start=stamp(start))
     if data:
         choice = _explicit_type_choice(db, body, target, data)
         if choice:

@@ -87,6 +87,10 @@ def read(db: Session, timezone: str) -> ActivitySnapshot:
 
 
 def execute(db: Session, body: ActivityCommand, timezone: str, *, commit: bool = True, credit_workout: bool = True) -> ActivitySnapshot:
+    if body.expected_recording and (body.kind not in {"edit", "delete"} or body.effective.mode != "range" or
+            not body.effective.end or not body.target_source or not body.target_start_at or body.target_id is None or
+            body.quick_tracking_id or body.assistant_proposal_id or body.current_note_only):
+        raise ValueError("A recording revision requires an edit or deletion of an ended Actual Block.")
     if body.quick_journaled_at is not None and (not body.quick_tracking_id or body.kind not in {"start", "switch", "stop"}):
         raise ValueError("Only live Quick tracking commands have a separate journal time.")
     if body.stop_if_unchanged and (body.kind != "stop" or body.effective.mode != "instant" or

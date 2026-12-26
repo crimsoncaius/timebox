@@ -2,7 +2,7 @@ import { DayViewOptions } from './DayViewOptions'
 import { useDayViewPreferences } from './dayViewPreferences'
 import { getFocusController } from '../activity/focusController'
 import { RecordingPreview } from './RecordingPreview'
-import type { PlannedRecordingResult, TimeBlockPatch } from '../../lib/api'
+import type { ActualBlock, PlannedRecordingResult, TimeBlockPatch } from '../../lib/api'
 import { activityDay } from '../activity/activityDay'
 import { ReportingDayActuals } from '../activity/ReportingDayActuals'
 import { DragDropProvider, type DragMoveEvent, type DragOverEvent, type DragEndEvent } from '@dnd-kit/react'
@@ -251,34 +251,42 @@ export function TodayPage() {
     setInspectorDirty(false)
   }, [date])
 
+  const selectedActual = selectedBlockRef?.lane === 'actual'
+    ? day?.actual_blocks.find(p => p.actual_block.id === selectedBlockRef.id) : undefined
   const selectedBlock = useMemo(() => {
     if (!selectedBlockRef || !day) return null
     if (selectedBlockRef.lane === 'planned') {
       return day.time_blocks.find((block) => block.id === selectedBlockRef.id && block.lane === 'planned') ?? null
     }
-    const projection = day.actual_blocks.find(({ actual_block }) => actual_block.id === selectedBlockRef.id)
-    if (!projection) return null
+    if (!selectedActual) return null
     return {
-      ...projection.actual_block,
+      ...selectedActual.actual_block,
       lane: 'actual' as const,
-      start_minute: projection.start_minute,
-      end_minute: projection.end_minute,
+      start_minute: selectedActual.start_minute,
+      end_minute: selectedActual.end_minute,
     }
-  }, [day, selectedBlockRef])
+  }, [day, selectedBlockRef, selectedActual])
+
+  // Keep the editor mounted if a refresh removes a recording with an unsaved draft.
+  const [editedActual, setEditedActual] = useState<ActualBlock>()
+  const onInspectorDirtyChange = useCallback((dirty: boolean) => {
+    setInspectorDirty(dirty)
+    if (!dirty) setEditedActual(undefined)
+    else if (selectedActual?.actual_block.end_at) setEditedActual(selectedActual.actual_block)
+  }, [selectedActual])
+  const unavailableActual = inspectorDirty && !selectedBlock && selectedBlockRef?.lane === 'actual'
+    && editedActual?.id === selectedBlockRef.id ? editedActual : undefined
+  const inspectorTarget = selectedBlock ?? (unavailableActual ? selectedBlockRef : null)
 
   const selectedWorkout = selectedBlock?.lane === 'actual' ? linkedWorkout(workouts, selectedBlock.id) : undefined
-  const inspectorOpen = selectedBlock != null || draft != null
+  const inspectorOpen = inspectorTarget != null || draft != null
   useEffect(() => {
     if (inspectorOpen && !inspectorIsRail) inspectorRef.current?.focus({ preventScroll: true })
   }, [inspectorIsRail, inspectorOpen])
 
   useEffect(() => {
-    if (!selectedBlockRef || !day) return
-    const exists = selectedBlockRef.lane === 'actual'
-      ? day.actual_blocks.some(({ actual_block }) => actual_block.id === selectedBlockRef.id)
-      : day.time_blocks.some((block) => block.id === selectedBlockRef.id && block.lane === 'planned')
-    if (!exists) setSelectedBlockRef(null)
-  }, [day, selectedBlockRef])
+    if (selectedBlockRef && day && !inspectorTarget) setSelectedBlockRef(null)
+  }, [day, selectedBlockRef, inspectorTarget])
 
 
   useEffect(() => {
@@ -621,37 +629,18 @@ export function TodayPage() {
     [setDay, date],
   )
 
-  const patchActual = useCallback(
-    async (blockId: number, patch: ActivityCorrection) => {
-      if (!date) return
-      setError(null)
-      try {
-        const repo = getActivityRepository()
-        if (!await repo.correct('edit', blockId, patch)) throw new Error(repo.state.error ?? 'Could not save correction')
-        setInspectorDirty(false)
-      } catch (cause) {
-        setError(errorMessage(cause, 'Failed to update Actual block'))
-        throw cause
-      }
-    },
-    [date],
-  )
-
-  const deleteActual = useCallback(
-    async (blockId: number) => {
-      if (!date) return
-      setError(null)
-      try {
-        const repo = getActivityRepository()
-        if (!await repo.correct('delete', blockId)) throw new Error(repo.state.error ?? 'Could not save correction')
-        setSelectedBlockRef(null); setInspectorDirty(false)
-      } catch (cause) {
-        setError(errorMessage(cause, 'Failed to delete Actual block'))
-        throw cause
-      }
-    },
-    [date],
-  )
+  async function changeActual(blockId: number, patch: ActivityCorrection | null) {
+    const record = selectedActual?.actual_block
+    if (!day || !record?.end_at || record.id !== blockId) throw new Error('Select an ended Actual Block.')
+    setError(null)
+    const saved = await activityRepository.correct(patch ? 'edit' : 'delete', blockId, patch ?? {}, {
+      expectedRecording: record,
+      guard: snapshot => snapshot.reporting_timezone === day.meta.timezone,
+    })
+    if (!saved) throw new Error(activityRepository.state.error ?? 'Could not save correction')
+    if (!patch) setSelectedBlockRef(null)
+    setInspectorDirty(false)
+  }
 
   const recordActualAsPlanned = useCallback(
     async (blockId: number, confirmation?: PlannedRecordingResult) => {
@@ -864,14 +853,14 @@ export function TodayPage() {
     onSave: (patch: ActivityCorrection) => {
       if (!selectedBlock) return Promise.resolve()
       return selectedBlock.lane === 'actual'
-        ? patchActual(selectedBlock.id, patch)
+        ? changeActual(selectedBlock.id, patch)
         : patchBlock(selectedBlock.id, patch, 'planned', 'inspector')
     },
     onCreateFromDraft: commitDraft,
     onDelete: () => {
       if (!selectedBlock) return Promise.resolve()
       return selectedBlock.lane === 'actual'
-        ? deleteActual(selectedBlock.id)
+        ? changeActual(selectedBlock.id, null)
         : deleteBlock(selectedBlock.id)
     },
     onRecordActualAsPlanned:
@@ -879,7 +868,7 @@ export function TodayPage() {
         ? () => selectedBlock ? recordActualAsPlanned(selectedBlock.id) : Promise.resolve()
         : undefined,
     onCreateTaskTypePath: createTaskTypePath,
-    onDirtyChange: setInspectorDirty,
+    onDirtyChange: onInspectorDirtyChange,
     onBusyChange: setInspectorBusy,
     onCalendarChanged: (message?: string) => {
       if (message) setDayNotice(message)
@@ -1088,9 +1077,9 @@ export function TodayPage() {
             ref={inspectorRef}
             tabIndex={-1}
             role={inspectorIsRail ? 'complementary' : 'dialog'}
-            aria-label={inspectorIsRail ? 'Block details' : draft?.lane === 'actual' ? 'New Actual Block' : selectedBlock?.lane === 'actual' ? 'Actual Block' : undefined}
+            aria-label={inspectorIsRail ? 'Block details' : draft?.lane === 'actual' ? 'New Actual Block' : inspectorTarget?.lane === 'actual' ? 'Actual Block' : undefined}
             aria-modal={!inspectorIsRail || undefined}
-            aria-labelledby={inspectorIsRail || (draft?.lane ?? selectedBlock?.lane) === 'actual' ? undefined : 'block-panel-title'}
+            aria-labelledby={inspectorIsRail || (draft?.lane ?? inspectorTarget?.lane) === 'actual' ? undefined : 'block-panel-title'}
             data-inspector={inspectorIsRail ? 'rail' : 'sheet'}
             hidden={!inspectorIsRail && blockDragActive}
             data-testid="day-inspector-rail"
@@ -1102,9 +1091,10 @@ export function TodayPage() {
               {selectedWorkout && <Link className="mx-3 mt-3 inline-block rounded-lg bg-done-tint px-3 py-2 text-sm font-medium text-done dark:bg-done-dark-tint dark:text-done-dark"
                 to={workoutHref(selectedWorkout.id)}>Open workout · {selectedWorkout.name}</Link>}
               <TimeBlockInspectorContent
-                key={selectedBlock ? `block-${selectedBlock.lane}-${selectedBlock.id}` : `draft-${draft?.lane}-${draft?.start_minute}-${draft?.end_minute}`}
+                key={inspectorTarget ? `block-${inspectorTarget.lane}-${inspectorTarget.id}` : `draft-${draft?.lane}-${draft?.start_minute}-${draft?.end_minute}`}
                 variant={inspectorIsRail ? 'rail' : 'sheet'}
                 block={selectedBlock}
+                unavailableActual={unavailableActual}
                 draft={draft}
                 {...inspectorSharedProps}
               />

@@ -110,8 +110,6 @@ def execute(db, body, timezone):
             intervals.set_interval(db, p, end, b, timezone)
         else:
             activity_selection.detach_plan(db, p.id)
-            for actual in db.scalars(select(TimeBlock).where(TimeBlock.planned_block_id == p.id)):
-                actual.planned_block_id = None
             deleted.append(p)
     if matching:
         plan = matching

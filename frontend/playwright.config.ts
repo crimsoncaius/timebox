@@ -28,6 +28,7 @@ export default defineConfig({
         ...process.env,
         DATABASE_URL: 'sqlite:///./e2e.sqlite',
         APP_TIMEZONE: 'UTC',
+        ACTIVITY_TRACKING_DEV: 'true',
         CORS_ORIGINS: '*',
         AUTO_CREATE_TABLES: '1',
       },

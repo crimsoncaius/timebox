@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
@@ -38,6 +39,17 @@ class CheckInEvent(BaseModel):
     coverage_end: AwareDatetime | None = None
 
 
+class RecordingRevision(BaseModel):
+    """The other edge, links and revision of the Block named by target_source and target_start_at."""
+
+    model_config = ConfigDict(extra="forbid")
+    end_at: AwareDatetime
+    updated_at: datetime  # ActualBlockRead can return a naive UTC timestamp on SQLite.
+    reporting_timezone: str = Field(min_length=1, max_length=100)
+    task_id: int | None
+    planned_block_id: int | None
+
+
 class ActivityCommand(BaseModel):
     model_config = ConfigDict(extra="forbid")
     operation_id: UUID
@@ -52,6 +64,7 @@ class ActivityCommand(BaseModel):
     clear_fields: list[Literal["name", "note"]] = []
     target_source: str | None = None
     target_start_at: AwareDatetime | None = None
+    expected_recording: RecordingRevision | None = Field(default=None, exclude_if=lambda v: v is None)
     kind: Literal["start", "switch", "stop", "add", "edit", "delete", "check_in", "undo_switch", "move_boundary"]
     undo_operation_id: UUID | None = None
     quick_tracking_id: UUID | None = None

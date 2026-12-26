@@ -26,6 +26,13 @@ Preconditions: an open task in Tasks and an empty Planned slot on the server's `
 - Open a 09:00 to 10:00 Planned Block in both tabs. Type 08:45 in Start in the first tab. Save 10:30 in End in the second tab, then press Enter in the first. Check that the first tab keeps the draft and asks for review. Read the Day and confirm 09:00 to 10:30 is still saved.
 - Choose **Use saved times**, enter 08:45 again and save. Check that End stays at 10:30. Undo and reload to confirm 09:00 to 10:30. The [two-tab test](../../../../frontend/e2e/timebox.spec.ts) covers this sequence.
 
+## Correcting an ended Actual Block on web
+
+- With Activity Tracking enabled, open the same 10:15 to 11:15 recording in two tabs. Save 10:45 in End and a new Note in the second tab. Return to the first and verify both values refresh, the duration is 30 minutes and **Save changes** is disabled.
+- Start a Block Name draft, change the Note again in the second tab, then save the draft. Reload and read `GET /api/days/<date>`. Check the same `actual_block.id`, both edits and the exact shortened interval.
+- Edit the same field in both tabs. Save the second tab first. The first must keep the draft and show the saved value for review. **Use saved values** discards only conflicting edits. **Keep my edits** still requires a separate save. The [browser tests](../../../../frontend/e2e/actual-editor.spec.ts) also exercise a correction arriving during Save.
+- Delete the recording in the other tab while a draft is open. Check that the draft stays available to copy and cannot recreate the recording. On a fresh plan, use **Record Actual as planned**, open the recording without changing anything and verify **Undo** still removes it.
+
 ## Overnight blocks on web
 
 - With an isolated UTC fixture, open the second date of a Planned Block spanning 22:30 to 00:45. Check both dates in Block details. Enter 02:00 and 02:45. Both fields should show the open date. Save, read both dates, then Undo and verify the original instants.
