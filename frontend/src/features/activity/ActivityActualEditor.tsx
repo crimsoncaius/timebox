@@ -1,9 +1,10 @@
 import { ContextualHelp } from '../../components/ContextualHelp'
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type { ActualBlock, BlockDraftPlacement, DayRead, TaskType } from '../../lib/api'
+import { elapsedMinutes } from '../../lib/blockInterval'
 import { addDaysIso } from '../../lib/time'
 import { ActivityTimeField } from './ActivityTimeField'
-import { activityTimeValue, resolveActivityTime } from './activityTime'
+import { activityTimeValue, resolveActivityTime, type ActivityTimeValue } from './activityTime'
 import { getActivityRepository, type ActivityCorrection, type ActivityRepository } from './activityRepository'
 import { saveRunningActual } from './saveRunningActual'
 import { TaskTypePathCombobox } from '../../components/TaskTypePathCombobox'
@@ -26,10 +27,16 @@ export function ActivityActualEditor({ actual, draft, day, taskTypes, onSave, on
   // A selection can outlive its block: the Actual may already be gone from the day
   // while no draft has replaced it. Fall back to the day's start rather than throwing.
   const [observed, setObserved] = useState(actual?.end_at === null ? actual : undefined)
-  const initialTime = (instant: string | null | undefined, minute: number | undefined) =>
-    instant ? activityTimeValue(instant, zone) : { local: draftLocal(minute ?? 0) }
-  const [start, setStart] = useState(() => initialTime(actual?.start_at ?? draft?.start_at, draft?.start_minute))
-  const [end, setEnd] = useState(() => initialTime(actual?.end_at ?? draft?.end_at, draft?.end_minute))
+  // Selecting a card opens this editor before the drag commits. Follow the journal
+  // until a field is edited so saving a note cannot restore the pre-drag interval.
+  const startAt = actual?.start_at ?? draft?.start_at
+  const endAt = actual?.end_at ?? draft?.end_at
+  const savedStart = useMemo(() => startAt ? activityTimeValue(startAt, zone) : undefined, [startAt, zone])
+  const savedEnd = useMemo(() => endAt ? activityTimeValue(endAt, zone) : undefined, [endAt, zone])
+  const [startEdit, setStart] = useState<ActivityTimeValue>()
+  const [endEdit, setEnd] = useState<ActivityTimeValue>()
+  const start = startEdit ?? savedStart ?? { local: draftLocal(draft?.start_minute ?? 0) }
+  const end = endEdit ?? savedEnd ?? { local: draftLocal(draft?.end_minute ?? 0) }
   const [name, setName] = useState(actual?.name ?? draft?.name ?? '')
   const [note, setNote] = useState(actual?.note ?? draft?.note ?? '')
   const [pendingPath, setPendingPath] = useState<string>()
@@ -59,8 +66,11 @@ export function ActivityActualEditor({ actual, draft, day, taskTypes, onSave, on
         if (!repository && next?.id === observed.id) setObserved(next)
       } else {
         const interval = { ...patch, end_at: resolveActivityTime(end, zone) }
-        if (actual) await onSave?.(interval)
-        else await onCreate?.(interval)
+        if (actual) {
+          await onSave?.(interval)
+          setStart(undefined)
+          setEnd(undefined)
+        } else await onCreate?.(interval)
       }
       setDirty(false)
       onDirtyChange?.(false)
@@ -68,7 +78,7 @@ export function ActivityActualEditor({ actual, draft, day, taskTypes, onSave, on
     } catch (cause) { setError(errorMessage(cause, 'Could not save correction')) } finally { setSaving(false) }
   }}>
     {!repository && <div className="flex items-center gap-2"><h2>{running ? 'Current Activity' : actual ? 'Actual Block' : 'New Actual Block'}</h2><ContextualHelp title="Recording time">Recording time does not change Task Completion.</ContextualHelp></div>}
-    {!running && actual?.end_at ? <p className="font-mono text-xs">{formatBlockDuration((Date.parse(actual.end_at) - Date.parse(actual.start_at)) / 60_000)}</p> : null}
+    {!running && actual?.end_at ? <p className="font-mono text-xs">{formatBlockDuration(elapsedMinutes({ start_at: actual.start_at, end_at: actual.end_at }))}</p> : null}
     <p className="text-xs">Reporting Time Zone: {zone}</p>
     <p role="status" className="text-xs text-on-surface-variant dark:text-dark-on-surface-variant">{saving ? 'Saving recorded time…' : dirty ? 'Unsaved changes' : running ? 'Recording continues while you edit.' : actual ? 'Recorded time saved' : 'Choose a time range, then Create block.'}</p>
     <fieldset disabled={saving || readOnly} className="space-y-4">

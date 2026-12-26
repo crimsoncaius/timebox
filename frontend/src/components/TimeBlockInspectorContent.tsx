@@ -1,5 +1,5 @@
 import { BlockTimeFields } from './BlockTimeFields'
-import { formatBlockMinute, sameBlockTime, type BlockMinutes, type BlockTimeRange } from './BlockTimeFieldsRange'
+import { formatBlockMinute, sameBlockTime, type BlockTimePatch, type BlockTimeRange } from './BlockTimeFieldsRange'
 import { formatBlockDuration } from '../lib/duration'
 import { ActivityActualEditor } from '../features/activity/ActivityActualEditor'
 import { type ActivityCorrection } from '../features/activity/activityRepository'
@@ -275,7 +275,7 @@ function PlannedBlockInspector({
   }, [flushTextNow, mutate, onDelete, onClose, saveError, timesDirty])
 
   const saveTimes = (
-    minutes: BlockMinutes,
+    patch: BlockTimePatch,
     expected: BlockTimeRange,
     undo: boolean,
   ) => mutate(async () => {
@@ -285,7 +285,7 @@ function PlannedBlockInspector({
     if (!current || current.google_calendar || !sameBlockTime(expected, current)) {
       throw new Error('The saved times changed. Review the latest times before editing.')
     }
-    await onSave(minutes)
+    await onSave(patch)
   })
 
   if (!block && !draft) return null

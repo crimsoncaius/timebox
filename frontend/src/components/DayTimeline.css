@@ -111,6 +111,20 @@
   display: none;
 }
 
+@container (max-width: 215px) {
+  .day-block[data-dated] [data-block-range] {
+    display: none;
+  }
+
+  .day-block[data-dated] .day-block-narrow-duration {
+    display: inline;
+  }
+
+  .day-block[data-dated] [data-block-duration]::before {
+    content: none;
+  }
+}
+
 @container (max-width: 150px) {
   .day-block[data-content-density='standard'] [data-block-range] {
     display: none;
