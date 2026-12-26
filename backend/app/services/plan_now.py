@@ -20,7 +20,7 @@ def revision(db, state, timezone, *, undo=False):
     facts = [activity_selection.plans(db, timezone), current.model_dump(mode="json") if current else None, timezone]
     if undo:
         facts.append([recording.facts(r) for r in db.scalars(select(TimeBlock).where(TimeBlock.lane == BlockLane.actual).order_by(TimeBlock.id))])
-        facts.append(state.cursor)
+        facts.append(activity_service.timeline_cursor(db, state.cursor))
     return recording.digest(facts)
 
 
@@ -73,8 +73,13 @@ def execute(db, body, timezone):
     end = now + dt.timedelta(minutes=body.minutes)
     plans = intervals.rows(db)
     times = {p.id: intervals.interval(p, timezone) for p in plans}
+    overrun = next((p for p in plans if same and p.id == current.planned_block_id and times[p.id][1] <= now), None)
+    # Extending an ended plan must not cover one that began since. Keep both and plan again from now.
+    extendable = None if overrun and any(
+        p is not overrun and times[p.id][0] < now and times[p.id][1] > times[overrun.id][1] for p in plans
+    ) else overrun
     matching = next((p for p in plans if (p.task_type_id, p.task_id, p.name) == selected and times[p.id][0] <= now
-                     and (times[p.id][1] > now or (same and current.planned_block_id == p.id))), None)
+                     and (times[p.id][1] > now or p is extendable)), None)
     affected = [p for p in plans if times[p.id][0] < end and times[p.id][1] > now and p is not matching]
     from app.services.google_calendar import linked
     if any(linked(db, p.id) for p in affected) or (matching and linked(db, matching.id) and times[matching.id][1] != end):
@@ -95,6 +100,7 @@ def execute(db, body, timezone):
     saved_realizations = [dict(id=r.id, state=r.state.value, planned_block_id=r.planned_block_id) for r in realizations]
     added = []
     deleted = []
+    links = []
     for p in affected:
         a, b = times[p.id]
         if p.task_id:
@@ -109,13 +115,15 @@ def execute(db, body, timezone):
         elif b > end:
             intervals.set_interval(db, p, end, b, timezone)
         else:
-            activity_selection.detach_plan(db, p.id)
+            links.append([p.id, activity_selection.detach_plan(db, p.id, undo_key=str(body.operation_id))])
             deleted.append(p)
     if matching:
         plan = matching
         day_service._mark_generated_planned_block(db, plan, RecurringPlannedBlockState.customized)
     else:
-        plan = TimeBlock(lane=BlockLane.planned, task_type_id=type_id, task_id=body.task_id, name=name)
+        continues = overrun is not None and (overrun.task_type_id, overrun.task_id, overrun.name) == selected
+        plan = TimeBlock(lane=BlockLane.planned, task_type_id=type_id, task_id=body.task_id, name=name,
+                         note=overrun.note if continues else None)
     intervals.set_interval(db, plan, times[matching.id][0] if matching else now, end, timezone)
     if task:
         day_service._validate_recurrence_schedule(task, plan.day)
@@ -145,7 +153,7 @@ def execute(db, body, timezone):
     operations = recording.context(db, state)[1]
     recording.apply(db, state, state, operations, [dict(start=rec.stamp(start), end=None, data=data)], utc_now(), {"plan_now": str(body.operation_id)})
     db.flush()
-    payload = dict(plans=originals, added=added, realizations=saved_realizations, restore=restore,
+    payload = dict(plans=originals, added=added, realizations=saved_realizations, restore=restore, links=links,
                    after=revision(db, state, timezone, undo=True), task=task_before, task_version=task.version if task else None)
     db.add(PlanNowOperation(operation_id=str(body.operation_id), request=request, payload=payload))
     return result(db, state, timezone, str(body.operation_id))
@@ -185,6 +193,8 @@ def undo(db, operation_id, timezone):
         row.planned_block_id = values["planned_block_id"]
     for plan_id in saved["added"]:
         activity_selection.detach_plan(db, plan_id)
+    for plan_id, actual_ids in saved.get("links", []):
+        activity_selection.reattach_plan(db, state, plan_id, actual_ids, undo_key=str(operation_id))
     working, operations = recording.context(db, state)
     recording.apply(db, state, working, operations, saved["restore"], utc_now(), {"undo_plan_now": str(operation_id)})
     for plan_id in saved["added"]:

@@ -44,6 +44,22 @@ def _lock(db: Session) -> ActivityState:
     return state
 
 
+def timeline_cursor(db: Session, cursor: int) -> int:
+    """The revision at `cursor`, ignoring check-ins since the last other change.
+
+    A check-in advances the cursor without touching a plan or record. Compare
+    timelines with this value. A change without a receipt still counts.
+    """
+    kind = ActivityOperation.envelope["kind"].as_string()
+    with db.execute(select(ActivityOperation.cursor, kind).where(ActivityOperation.cursor <= cursor)
+                    .order_by(ActivityOperation.cursor.desc()).execution_options(yield_per=100)) as rows:
+        for saved, saved_kind in rows:
+            if saved != cursor or saved_kind != "check_in":
+                break
+            cursor -= 1
+    return cursor
+
+
 def _snapshot(
     db: Session,
     state: ActivityState,

@@ -255,7 +255,8 @@ def apply_recording(db, proposal, cursor, now, seen_blocks, bound_option):
         and instant(proposal["expires_at"]) > now
     )
     state = activity_service._lock(db)
-    require(state.cursor == cursor and state.enabled)
+    require(state.enabled and cursor is not None and
+            activity_service.timeline_cursor(db, state.cursor) == activity_service.timeline_cursor(db, cursor))
     target = proposal["target"]
     fields = {}
     block = None

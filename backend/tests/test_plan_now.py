@@ -2,7 +2,10 @@ import datetime as dt
 import uuid
 
 import pytest
+from sqlalchemy.orm import Session
 
+from app.db.session import get_engine
+from app.models.time_block import TimeBlock
 from tests.test_activity_api import command
 from tests.test_activity_api import tracking as tracking
 
@@ -229,3 +232,162 @@ def test_cross_midnight_replacement_allocates_new_identity_and_restores_original
     undone = tracking.post(f'/activity/plan-now/{body["operation_id"]}/undo')
     assert undone.status_code == 200, undone.text
     assert undone.json()["plans"] == original
+
+
+def observe(client, *, stale=False, sequence=1, device="detector"):
+    """Submit the automatic active observation a browser sends every 15 seconds."""
+    state = client.get("/activity").json()
+    check = dict(action="observe", generation="old" if stale else state["check_in"]["generation"],
+                 rearm=state["check_in"]["rearm"], observed="active", capability="supported", permission="granted",
+                 coverage_start=state["server_at"], coverage_end=state["server_at"])
+    response = client.post("/activity/commands", json=command(state, "check_in", sequence, device, check_in=check))
+    assert response.status_code == 200, response.text
+    saved = response.json()
+    assert saved["acknowledgement"]["outcome"] == ("superseded" if stale else "applied")
+    assert saved["cursor"] == state["cursor"] + 1
+    return saved
+
+
+@pytest.mark.parametrize("stale", [False, True])
+def test_check_ins_that_change_no_record_keep_plan_undo(tracking, stale):
+    body = request(tracking)
+    before = tracking.get("/activity").json()
+    save(tracking, body)
+    observe(tracking, stale=stale)
+    observe(tracking, stale=stale, sequence=2)
+    undone = tracking.post(f'/activity/plan-now/{body["operation_id"]}/undo')
+    assert undone.status_code == 200, undone.text
+    after = tracking.get("/activity").json()
+    assert (after["current"], after["records"], after["plans"]) == (None, before["records"], before["plans"])
+
+
+def test_a_change_between_check_ins_still_prevents_plan_undo(tracking):
+    body = request(tracking)
+    save(tracking, body)
+    state = observe(tracking)
+    note = dict(target_source=state["provenance"][str(state["current"]["id"])],
+                target_start_at=state["current"]["start_at"], note="Changed elsewhere",
+                effective=dict(mode="range", at=state["current"]["start_at"]))
+    changed = tracking.post("/activity/commands", json=command(state, "edit", device="other", **note))
+    assert changed.status_code == 200, changed.text
+    observe(tracking, sequence=2)
+    assert tracking.post(f'/activity/plan-now/{body["operation_id"]}/undo').status_code == 409
+    assert tracking.get("/activity").json()["current"]["note"] == "Changed elsewhere"
+
+
+@pytest.mark.parametrize("recordings,running", [(1, False), (2, False), (2, True)])
+def test_undo_relinks_recordings_that_ended_before_a_replaced_plan(tracking, recordings, running):
+    now = dt.datetime.now(dt.UTC).replace(microsecond=0)
+    kind = tracking.post("/task-types", json={"name": "Writing"}).json()["id"]
+    slot = now + dt.timedelta(minutes=10)
+    plan = tracking.post(f"/days/{slot.date()}/blocks", json=dict(lane="planned", task_type_id=kind, name="Draft",
+        note="Keep", start_minute=0, end_minute=5)).json()
+    with Session(get_engine()) as db:
+        row = db.get(TimeBlock, plan["id"])
+        row.start_at, row.end_at = slot, slot + dt.timedelta(minutes=5)
+        db.commit()
+    for index in range(recordings):
+        start = now - dt.timedelta(minutes=60 - index * 20)
+        saved = tracking.post("/activity/commands", json=command(tracking.get("/activity").json(), "add", index + 1,
+            planned_block_id=plan["id"], effective=dict(mode="range", at=start.isoformat(),
+            end=(start + dt.timedelta(minutes=10)).isoformat())))
+        assert saved.status_code == 200, saved.text
+    # An unlinked recording must stay unlinked.
+    start = now - dt.timedelta(minutes=90)
+    tracking.post("/activity/commands", json=command(tracking.get("/activity").json(), "add", recordings + 1, task_type_id=kind,
+        name="Draft", effective=dict(mode="range", at=start.isoformat(), end=(start + dt.timedelta(minutes=10)).isoformat())))
+    before = tracking.get("/activity").json()
+    assert [r["planned_block_id"] for r in before["records"]] == [None] + [plan["id"]] * recordings
+    if running:
+        tracking.post("/activity/commands", json=command(before, "start", device="phone", planned_block_id=plan["id"]))
+        before = tracking.get("/activity").json()
+        assert before["current"]["planned_block_id"] == plan["id"]
+
+    body = request(tracking, name="Email", minutes=30)
+    replaced = save(tracking, body)
+    assert plan["id"] not in {p["id"] for p in replaced["plans"]}
+    assert all(r["planned_block_id"] is None for r in replaced["records"] if r["end_at"])
+    observe(tracking)
+    undone = tracking.post(f'/activity/plan-now/{body["operation_id"]}/undo')
+    assert undone.status_code == 200, undone.text
+    after = tracking.get("/activity").json()
+    assert (after["records"], after["plans"], after["current"]) == (before["records"], before["plans"], before["current"])
+    if running:
+        return
+
+    # The restored link is part of the journal, so a later replay keeps it.
+    tracking.post("/activity/commands", json=command(after, "start", device="phone", task_type_id=kind, name="Other"))
+    replayed = [r for r in tracking.get("/activity").json()["records"] if r["end_at"]]
+    assert replayed == before["records"]
+    second = request(tracking, name="Email", minutes=30, task_type_id=body["task_type_id"])
+    save(tracking, second)
+    assert tracking.post(f'/activity/plan-now/{second["operation_id"]}/undo').status_code == 200
+    assert [r for r in tracking.get("/activity").json()["records"] if r["end_at"]] == before["records"]
+
+
+@pytest.mark.parametrize("later,covers_now", [((640, 680), False), ((640, 760), True)])
+def test_adjusting_an_overrun_plan_never_covers_a_later_plan(tracking, monkeypatch, later, covers_now):
+    freeze(monkeypatch, "2026-10-04T10:05:00+00:00")
+    study = tracking.post("/task-types", json={"name": "Study"}).json()["id"]
+    jog = tracking.post("/task-types", json={"name": "Jog"}).json()["id"]
+    for kind, name, start, end in ((study, "Study", 600, 630), (jog, "Jog", *later)):
+        assert tracking.post("/days/2026-10-04/blocks", json=dict(lane="planned", task_type_id=kind, name=name,
+            note=name + " note", start_minute=start, end_minute=end)).status_code == 200
+    state = tracking.get("/activity").json()
+    plan, other = state["plans"]
+    current = tracking.post("/activity/commands", json=command(state, "start", planned_block_id=plan["id"],
+        action_at="2026-10-04T10:05:00Z", effective=dict(mode="instant", at="2026-10-04T10:05:00Z"))).json()["current"]
+    assert current["planned_block_id"] == plan["id"]
+    at = freeze(monkeypatch, "2026-10-04T12:00:00+00:00")
+    body = request(tracking, task_type_id=study, name="Study")
+    assert body["replace_plan_ids"] == ([other["id"]] if covers_now else [])
+    saved = save(tracking, body)
+
+    assert (saved["current"]["id"], saved["current"]["start_at"]) == (current["id"], current["start_at"])
+    spans = sorted((dt.datetime.fromisoformat(p["start_at"]), dt.datetime.fromisoformat(p["end_at"])) for p in saved["plans"])
+    assert all(a[1] <= b[0] for a, b in zip(spans, spans[1:], strict=False)), spans
+    assert next(p for p in saved["plans"] if p["id"] == plan["id"]) == plan
+    added = next(p for p in saved["plans"] if p["id"] == saved["current"]["planned_block_id"])
+    assert added["id"] not in {plan["id"], other["id"]}
+    assert (added["note"], dt.datetime.fromisoformat(added["start_at"]), dt.datetime.fromisoformat(added["end_at"])) == (
+        "Study note", at, at + dt.timedelta(minutes=15))
+    if not covers_now:
+        assert next(p for p in saved["plans"] if p["id"] == other["id"]) == other
+    # Adjusting again changes that new plan instead of adding a third one.
+    again = request(tracking, minutes=30, task_type_id=study, name="Study")
+    adjusted = save(tracking, again)
+    assert adjusted["current"]["planned_block_id"] == added["id"]
+    assert len(adjusted["plans"]) == len(saved["plans"])
+    undone = tracking.post(f'/activity/plan-now/{again["operation_id"]}/undo')
+    assert undone.status_code == 200, undone.text
+    assert undone.json()["plans"] == saved["plans"]
+
+
+def test_overrun_adjustment_undo_restores_the_original_link(tracking, monkeypatch):
+    freeze(monkeypatch, "2026-10-04T23:35:00+00:00")
+    study = tracking.post("/task-types", json={"name": "Study"}).json()["id"]
+    jog = tracking.post("/task-types", json={"name": "Jog"}).json()["id"]
+    for date, kind, start, end in (("2026-10-04", study, 1410, 1430), ("2026-10-05", jog, 10, 40)):
+        assert tracking.post(f"/days/{date}/blocks", json=dict(lane="planned", task_type_id=kind,
+            start_minute=start, end_minute=end)).status_code == 200
+    state = tracking.get("/activity").json()
+    tracking.post("/activity/commands", json=command(state, "start", planned_block_id=state["plans"][0]["id"],
+        action_at="2026-10-04T23:35:00Z", effective=dict(mode="instant", at="2026-10-04T23:35:00Z")))
+    freeze(monkeypatch, "2026-10-05T01:00:00+00:00")
+    before = tracking.get("/activity").json()
+    body = request(tracking, task_type_id=study, name=None)
+    saved = save(tracking, body)
+    assert [p for p in saved["plans"] if p["id"] != saved["current"]["planned_block_id"]] == before["plans"]
+    undone = tracking.post(f'/activity/plan-now/{body["operation_id"]}/undo')
+    assert undone.status_code == 200, undone.text
+    after = tracking.get("/activity").json()
+    assert (after["plans"], after["records"]) == (before["plans"], before["records"])
+
+
+def test_overrun_without_a_later_plan_still_extends_the_original(tracking, monkeypatch):
+    freeze(monkeypatch, "2026-10-04T10:00:00+00:00")
+    first = save(tracking, request(tracking))
+    freeze(monkeypatch, "2026-10-04T11:00:00+00:00")
+    saved = save(tracking, request(tracking, task_type_id=first["current"]["task_type_id"]))
+    assert [p["id"] for p in saved["plans"]] == [first["plans"][0]["id"]]
+    assert saved["plans"][0]["start_at"] == first["plans"][0]["start_at"]

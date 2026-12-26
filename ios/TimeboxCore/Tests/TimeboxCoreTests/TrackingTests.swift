@@ -288,6 +288,27 @@ func focusNotesKeepTheOriginalTextAndTargetAcrossStopSwitchAndRelink(linked: Boo
     #expect(TrackingPlan.effect(row(7, 0, 16), start: at(5), end: at(12)) == "Split")
 }
 
+@Test func trackingPlanNowNeverExtendsAnEndedPlanOverOneThatBeganSince() {
+    var running = row(9, 2)
+    running["planned_block_id"] = 1
+    var value = snapshot([running])
+    value["plan_now_revision"] = "revision"
+    let selected: JSON = ["name": "Original", "task_type_id": 7]
+    func plan(_ id: Int, _ start: Int, _ end: Int, _ name: String = "Jog") -> JSON {
+        row(id, start, end).merging(["name": .string(name)])
+    }
+    func preview(_ plans: [JSON]) -> TrackingPlan {
+        value["plans"] = .array(plans)
+        return TrackingPlan(snapshot: value, selected: selected, start: at(60), minutes: 15)
+    }
+    let ended = row(1, 1, 7)
+    #expect(preview([ended, plan(2, 10, 20)]).matching == nil)
+    let covering = preview([ended, plan(2, 10, 90)])
+    #expect(covering.matching == nil && covering.affected.map(\.id) == [2])
+    #expect(preview([plan(3, 0, 1), ended, plan(4, 60, 70)]).matching?.id == 1)
+    #expect(preview([ended, plan(5, 50, 70, "Original")]).matching?.id == 5)
+}
+
 private func assistantProposal(_ action: String, target: JSON? = nil) -> JSON {
     var data: JSON = ["schema_version": 2, "action": .string(action), "task_types": [],
                       "proposal_id": "proposal", "proposed_at": TrackingTime.stamp(at(10)),

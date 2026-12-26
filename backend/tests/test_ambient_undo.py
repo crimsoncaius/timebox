@@ -178,3 +178,66 @@ def test_missing_inverse_rolls_back_command_and_receipt(task_type_id, monkeypatc
         assert db.scalar(select(ActivityOperation)) is None
     assert not snapshot().records
     assert not reviews.listing()["items"]
+
+
+def check_in(action="observe", **fields):
+    """What another open client sends while a response is being generated."""
+    with Session(get_engine()) as db:
+        state = activity_service.read(db, "UTC")
+        now = dt.datetime.now(dt.UTC)
+        event = {"action": action, "generation": state.check_in["generation"], "rearm": state.check_in["rearm"],
+                 "observed": "active", "capability": "supported", "permission": "granted",
+                 "coverage_start": now, "coverage_end": now, **fields}
+        return activity_service.execute(db, ActivityCommand(
+            operation_id=uuid4(), device_id="web", sequence=state.cursor + 1, action_at=now,
+            calibration={"server_at": now, "offset_ms": 0}, base_cursor=state.cursor, kind="check_in",
+            target_id=state.current.id, effective={"mode": "server_now"}, check_in=event), "UTC")
+
+
+@pytest.mark.parametrize("action", ["switch", "stop"])
+@pytest.mark.parametrize("day", [False, True])
+@pytest.mark.parametrize("event,outcome", [
+    ({}, "applied"), ({"generation": "old"}, "superseded"), ({"action": "confirm", "question_id": "old"}, "superseded"),
+])
+def test_check_ins_keep_a_live_request_against_the_same_recording(task_type_id, monkeypatch, action, day, event, outcome):
+    from app.services import assistant_task_operations
+    monkeypatch.setattr(assistant_task_operations, "gate", lambda *args, **kwargs: None)
+    reviews.execute_run(run_for(task_type_id, block_name="Original"))
+    check_in()
+    cursor = reviews.activity_cursor()
+    run_id = run_for(task_type_id, "track" if action == "switch" else "stop", block_name="Next")
+    for _ in range(2):
+        assert check_in(**event).acknowledgement.outcome == outcome
+    result = reviews.execute_run(run_id, expected_cursor=cursor, day=day)
+    assert (result["status"], result.get("action")) == ("recorded", action), result
+    after = snapshot()
+    assert [r.name for r in after.records] == (["Original", "Next"] if action == "switch" else ["Original"])
+    assert after.records[0].end_at is not None
+    assert (after.current.name if after.current else None) == ("Next" if action == "switch" else None)
+    assert reviews.listing()["unchecked_count"] == 2
+
+
+@pytest.mark.parametrize("order", ["before", "after", "both"])
+def test_a_remote_switch_among_check_ins_is_never_stopped(task_type_id, order):
+    reviews.execute_run(run_for(task_type_id, block_name="Original"))
+    cursor = reviews.activity_cursor()
+    run_id = run_for(task_type_id, "stop")
+    if order != "after":
+        check_in()
+    assert reviews.execute_run(run_for(task_type_id, block_name="Remote"))["status"] == "recorded"
+    if order != "before":
+        check_in()
+    assert reviews.execute_run(run_id, expected_cursor=cursor)["status"] == "not_recorded"
+    assert snapshot().current.name == "Remote"
+
+
+def test_a_change_without_a_receipt_is_not_mistaken_for_a_check_in(task_type_id):
+    reviews.execute_run(run_for(task_type_id, block_name="Original"))
+    cursor = reviews.activity_cursor()
+    check_in()
+    with Session(get_engine()) as db:
+        db.get(ActivityState, 1).cursor += 1  # As when a linked plan or Task is deleted.
+        db.commit()
+    check_in()
+    assert reviews.execute_run(run_for(task_type_id, "stop"), expected_cursor=cursor)["status"] == "not_recorded"
+    assert snapshot().current.name == "Original"

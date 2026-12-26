@@ -90,10 +90,17 @@ def lock_if_enabled(db: Session) -> None:
                .values(cursor=ActivityState.cursor))
 
 
-def detach_plan(db: Session, plan_id: int) -> None:
-    """Carry explicit unlink through future replay without changing recorded facts."""
+def detach_plan(db: Session, plan_id: int, *, undo_key: str | None = None) -> list[int]:
+    """Carry explicit unlink through future replay without changing recorded facts.
+
+    With `undo_key`, mark each unlinked journal entry so `reattach_plan` can
+    restore exactly those. Returns the Actual Blocks that were linked.
+    """
     def detached(data):
-        return {**data, "planned_block_id": None} if data.get("planned_block_id") == plan_id else data
+        if data.get("planned_block_id") != plan_id:
+            return data
+        marker = {"detached_plan": [undo_key, plan_id]} if undo_key else {}
+        return {**data, "planned_block_id": None, **marker}
 
     state = db.get(ActivityState, 1)
     if state and state.enabled:
@@ -102,9 +109,26 @@ def detach_plan(db: Session, plan_id: int) -> None:
             # Preserve the guards of already accepted edits, including deletes.
             journal.initialize(db, state)
             journal.rewrite_references(db, state, list(db.scalars(select(ActivityOperation))), detached)
-    for actual in db.scalars(select(TimeBlock).where(TimeBlock.planned_block_id == plan_id).with_for_update()):
+    linked = list(db.scalars(select(TimeBlock).where(TimeBlock.planned_block_id == plan_id).with_for_update()))
+    for actual in linked:
         actuals.invalidate_record_actual_undo(db, actual.id)
         actual.planned_block_id = None
         if state and state.enabled and state.reconciliation:
             # As with permanent Task deletion, keep the journal's timestamp.
             flag_modified(actual, "updated_at")
+    return [actual.id for actual in linked]
+
+
+def reattach_plan(db: Session, state: ActivityState, plan_id: int, actual_ids: list[int], *, undo_key: str) -> None:
+    """Reverse one `detach_plan`. The caller has checked that nothing changed since."""
+    marker = [undo_key, plan_id]
+
+    def attached(data):
+        if data.get("detached_plan") != marker:
+            return data
+        return {**{key: value for key, value in data.items() if key != "detached_plan"}, "planned_block_id": plan_id}
+
+    journal.rewrite_references(db, state, list(db.scalars(select(ActivityOperation))), attached)
+    for actual in db.scalars(select(TimeBlock).where(TimeBlock.id.in_(actual_ids)).with_for_update()):
+        actual.planned_block_id = plan_id
+        flag_modified(actual, "updated_at")

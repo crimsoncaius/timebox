@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from app.core.config import get_settings
 from app.models.battle_plan import Task
 from app.models.time_block import TimeBlock
-from app.services import assistant_agent, assistant_ambient, assistant_plan_changes, planned_intervals
+from app.services import assistant_agent, assistant_ambient, assistant_plan_changes, assistant_reviews, planned_intervals
 from scripts.assistant_baseline import NOW, TODAY
 from scripts.day_ambient import CAPS, snapshot
 from scripts.day_scenarios import setup
@@ -284,6 +284,32 @@ def test_backfill_receipt_points_at_the_stored_actual(day):
     assert target["lane"] == "actual"
     assert target["date"] == TODAY.isoformat()
     assert (target["start_minute"], target["end_minute"]) == (600, 660)
+
+
+@pytest.mark.parametrize("action", [
+    dict(action="track"), dict(action="backfill", hour=10, end_hour=11, date="today"),
+])
+def test_check_in_during_a_reply_keeps_the_day_action(day, monkeypatch, action):
+    client, _, _, send = day
+    read_cursor = assistant_reviews.activity_cursor
+
+    def then_check_in():
+        observed = read_cursor()
+        state = client.get("/activity").json()
+        saved = client.post("/activity/commands", json=dict(
+            operation_id=str(uuid4()), device_id="web", sequence=1, kind="check_in", action_at=state["server_at"],
+            calibration=dict(server_at=state["server_at"], offset_ms=0), base_cursor=state["cursor"],
+            effective=dict(mode="server_now"), target_id=None,
+            check_in=dict(action="observe", generation="old", rearm=0),
+        )).raise_for_status().json()
+        assert saved["cursor"] == observed + 1
+        return observed
+
+    monkeypatch.setattr(assistant_reviews, "activity_cursor", then_check_in)
+    events = send(READ, dict(tool="record_activity", args=dict(task_type_paths=["Reading"], **action)))
+    assert events["tracking_result"]["status"] == "recorded"
+    record, = client.get("/activity").json()["records"]
+    assert record["task_type"]["name"] == "Reading"
 
 
 def test_day_live_history_has_one_result_without_a_review(day):

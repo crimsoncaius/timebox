@@ -81,3 +81,22 @@ it('keeps the controlled dialog open when Escape arrives during a pending save',
   await act(async () => { resolve(false) })
   expect(screen.getByRole('alert')).toHaveTextContent('Could not save')
 })
+
+it.each([
+  ['a plan that ended before now', '10:15', false],
+  ['a plan still covering now', '10:40', false],
+  ['no other plan', null, true],
+])('previews an overrun adjustment with %s', async (_label, laterEnd, extends_) => {
+  const plan = { id: 7, task_type_id: 1, task_id: null, name: 'Writing', note: null, start_at: '2026-10-04T09:00:00Z', end_at: '2026-10-04T09:30:00Z' }
+  const later = { ...plan, id: 8, name: 'Jog', start_at: '2026-10-04T10:00:00Z', end_at: `2026-10-04T${laterEnd}:00Z` }
+  const current = { id: 5, task_type_id: 1, task_id: null, name: 'Writing', planned_block_id: 7, start_at: plan.start_at, end_at: null, task_type: type }
+  const snapshot = { ...initial, current, plans: laterEnd ? [plan, later] : [plan] } as unknown as ActivitySnapshot
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(snapshot))))
+  const repository = new ActivityRepository(localStorage, work => work())
+  await repository.refresh()
+  render(<PlanNowEditor repository={repository} snapshot={snapshot} now={Date.parse(at)} title="Adjust current plan" typeId={1} name="Writing" taskId={null} keepCurrent selectionFields={<span />} onClose={() => {}} onSaved={() => {}} />)
+  fireEvent.click(screen.getByRole('button', { name: '15 min' }))
+  expect(screen.queryByText(/Your plan now ends here/) !== null).toBe(extends_)
+  expect(screen.queryByText(/15 minutes added to your plan/) !== null).toBe(!extends_)
+  expect(screen.queryByText(/Jog.* resumes/) !== null).toBe(laterEnd === '10:40')
+})

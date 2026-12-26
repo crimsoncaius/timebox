@@ -118,7 +118,7 @@ def _check_live_tracking(db, attempt, proposal, state, expected_cursor, *, day=F
         raise ValueError("Review all proposed changes before applying any of them.")
     if (proposal.get("at") is not None and not day) or proposal.get("task") or proposal.get("planned_block"):
         raise ValueError("Tracking at a stated time or linking work needs confirmation.")
-    if state.cursor != expected_cursor:
+    if activity_service.timeline_cursor(db, state.cursor) != activity_service.timeline_cursor(db, expected_cursor):
         raise ValueError("Activity changed while the request was running. Review the current activity and try again.")
     if proposal["action"] == "track":
         choices = proposal["task_types"]
