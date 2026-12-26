@@ -110,13 +110,29 @@ private fun ActivityJournal.independentStop(latest: ActivitySnapshotDto?): Activ
 }
 
 data class ActivitySwitchUndo(val operationId: String, val name: String, val at: String, val kind: ActivityKind = ActivityKind.Switch, val planChange: Boolean = false)
-private data class SwitchOpportunity(val offer: ActivitySwitchUndo, val restore: SwitchRestore, val fingerprint: String)
-private fun switchScope(snapshot: ActivitySnapshotDto, start: String, end: String? = null): String = snapshot.records
+private data class SwitchOpportunity(val offer: ActivitySwitchUndo, val restore: SwitchRestore, val fingerprint: List<List<String?>>)
+private const val UnresolvedTaskType = 0
+private const val ScopeTypeIndex = 3
+private fun switchScope(snapshot: ActivitySnapshotDto, start: String, end: String? = null): List<List<String?>> = snapshot.records
     .filter { (it.endAt == null || parseActivityInstant(it.endAt) > parseActivityInstant(start)) &&
         (end == null || parseActivityInstant(it.startAt) < parseActivityInstant(end)) }
-    .joinToString("\n") { row -> ApiFactory.json.encodeToString(listOf(snapshot.provenance[row.id.toString()] ?: "baseline:${row.id}",
+    .map { row -> listOf(snapshot.provenance[row.id.toString()] ?: "baseline:${row.id}",
         parseActivityInstant(row.startAt).toString(), row.endAt?.let { parseActivityInstant(it).toString() }, row.taskTypeId.toString(),
-        row.taskId?.toString(), row.plannedBlockId?.toString(), row.name, row.note)) }
+        row.taskId?.toString(), row.plannedBlockId?.toString(), row.name, row.note) }
+// A Block Name or new path has no Task Type ID until the server saves it. Take
+// the resolved ID only while that same operation still owns the time, so a
+// later correction keeps failing the exact comparison.
+private fun SwitchOpportunity.withResolvedTypes(confirmed: ActivitySnapshotDto?): SwitchOpportunity {
+    if (confirmed == null || fingerprint.none { it[ScopeTypeIndex] == UnresolvedTaskType.toString() }) return this
+    return copy(fingerprint = fingerprint.map { row ->
+        val source = row.first()
+        val saved = if (row[ScopeTypeIndex] != UnresolvedTaskType.toString()) null
+            else confirmed.records.find { confirmed.provenance[it.id.toString()] == source }
+        val owner = saved?.let { confirmed.coverage.find { piece -> piece.recordId == it.id }?.order?.getOrNull(3)?.content }
+        if (saved == null || owner != source) row
+        else row.toMutableList().also { it[ScopeTypeIndex] = saved.taskTypeId.toString() }
+    })
+}
 data class ActivityUiState(
     val snapshot: ActivitySnapshotDto? = null, val pending: Boolean = false,
     val busy: Boolean = false, val error: String? = null, val offline: Boolean = false,
@@ -274,7 +290,7 @@ class ActivityRepository(private val transport: ActivityTransport, private val s
                 provenance.putAll(restore.provenance)
                 return@forEach
             }
-            val type = snapshot.taskTypes.find { it.id == command.taskTypeId } ?: TaskTypeDto(command.taskTypeId ?: 0, "unspecified")
+            val type = snapshot.taskTypes.find { it.id == command.taskTypeId } ?: TaskTypeDto(command.taskTypeId ?: UnresolvedTaskType, "unspecified")
             val quick = journal.quickReviews[command.operationId]
             val linkedTask = if (quick == null) target?.task else target?.task?.takeIf { it.id == command.taskId } ?: quick.task
             val row = if (command.kind == ActivityKind.Stop || command.kind == ActivityKind.Delete) null else ActualBlockDto(
@@ -305,6 +321,7 @@ class ActivityRepository(private val transport: ActivityTransport, private val s
         return snapshot.copy(records = records, current = records.find { it.endAt == null }, provenance = provenance)
     }
     private fun publish(error: String? = null, busy: Boolean = false) {
+        switchOpportunity = switchOpportunity?.withResolvedTypes(journal.snapshot)
         mutableState.value = ActivityUiState(project(), journal.outbox.isNotEmpty() || journal.planNow != null || journal.planUndoPending != null, busy, error, offline, feedback, journal.checkInPreferences, legacyRecovery,
             if (journal.rejectedRecoveryReviewed) null
             else if (journal.retiredJournal != null) ApiFactory.json.encodeToString(journal)
@@ -579,7 +596,7 @@ class ActivityRepository(private val transport: ActivityTransport, private val s
     }
 
     fun canUndoQuick(id: String): Boolean {
-        val opportunity = switchOpportunity ?: return false
+        val opportunity = switchOpportunity?.withResolvedTypes(journal.snapshot) ?: return false
         val snapshot = project() ?: return false
         return opportunity.offer.operationId == id &&
             journal.rejectedOutbox.none { it.operationId == id } &&
@@ -657,7 +674,7 @@ class ActivityRepository(private val transport: ActivityTransport, private val s
             mutex.withLock {
                 checkEndpoint()
             checkTaskRecovery()
-                val opportunity = switchOpportunity
+                val opportunity = switchOpportunity?.withResolvedTypes(journal.snapshot)
                 val snapshot = project()
                 if (opportunity == null || opportunity.offer.operationId != operationId || snapshot == null ||
                     switchScope(snapshot, opportunity.restore.start, opportunity.restore.end) != opportunity.fingerprint ||
