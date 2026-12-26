@@ -45,7 +45,7 @@ import { PlanningDraftEditor, PlanningDraftList, PlanningTimeEntry } from './Pla
 import { ReadyToPlanDrawer } from './ReadyToPlanDrawer'
 import { plannerSync } from '../battle-plan/plannerSync'
 import { planningTasks } from '../battle-plan/plannerActions'
-import { commitPlanningSession, plannedOccupancy, type PlanningPlacement, type PlanningSession } from './planningSession'
+import { commitPlanningSession, plannedOccupancy, UnconfirmedPlan, type PlanningPlacement, type PlanningSession } from './planningSession'
 
 const toolbarButton = 'inline-flex min-h-8 items-center justify-center gap-1 rounded-md px-2 text-sm whitespace-nowrap hover:bg-surface-container-low focus-visible:outline-2 focus-visible:outline-planned disabled:opacity-50 dark:hover:bg-dark-surface-container pointer-coarse:min-h-10 pointer-coarse:min-w-10'
 
@@ -110,7 +110,7 @@ export function TodayPage() {
   const [editingPlanTaskId, setEditingPlanTaskId] = useState<number | null>(null)
   const [readyTasksError, setReadyTasksError] = useState<string | null>(null)
   const planMode = planSession != null
-  const planSaving = planSession?.saving ?? false
+  const planSaving = !!(planSession?.saving || planSession?.unconfirmed)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const { notice, offer, dismiss } = useUndoNotice()
@@ -790,7 +790,7 @@ export function TodayPage() {
   const savePlanning = async () => {
     if (!planSession?.placements.length || planningTaskInFlightRef.current) return
     const unavailable = planSession.placements.find(({ task }) => !readiness.isSchedulable(task.id))
-    if (unavailable) {
+    if (unavailable && !planSession.unconfirmed) {
       setPlanSession({ ...planSession, error: `${unavailable.task.title} is unavailable to plan. Remove its draft or review it in Tasks.` })
       return
     }
@@ -799,8 +799,13 @@ export function TodayPage() {
     setPlanSession({ ...planSession, saving: true, error: null })
     setError(null)
     try {
-      const { days } = await commitPlanningSession(planSession.placements)
+      const { days, remaining } = await commitPlanningSession(planSession.placements, planSession.unconfirmed)
       for (const updated of days) setDay(updated)
+      if (remaining?.length) {
+        setPlanSession({ placements: remaining, saving: false,
+          error: 'These drafts were not found on the saved days. Review them before saving again.' })
+        return
+      }
       readiness.observeTasks(planSession.placements.map(({ task }) => ({ ...readiness.projectTask(task), ready_to_plan: false })))
       setPlanSession(null)
       setPlanningTaskId(null)
@@ -816,7 +821,9 @@ export function TodayPage() {
         }).catch(() => {})
       }
     } catch (cause) {
-      setPlanSession({ ...planSession, saving: false, error: errorMessage(cause, 'Could not save planning drafts') })
+      const unconfirmed = cause instanceof UnconfirmedPlan
+      setPlanSession({ ...planSession, saving: false, unconfirmed, error: errorMessage(cause, 'Could not save planning drafts') })
+      if (unconfirmed) return
       if (currentDate.current) void api.getDay(currentDate.current).then(updated => {
         if (planningAttempt.current === attempt) setDay(updated)
       }).catch(() => {})
@@ -983,10 +990,10 @@ export function TodayPage() {
             <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
               <p role="status" className="text-sm text-on-surface-variant">{planSession.placements.length === 0 ? 'Choose a task' : `${planSession.placements.length} ${planSession.placements.length === 1 ? 'draft' : 'drafts'}`}</p>
               <div className="ml-auto flex items-center gap-2">
-                <button type="button" disabled={planSaving} className="min-h-10 rounded-lg px-3 text-sm disabled:opacity-50" onClick={cancelPlanning}>Cancel planning</button>
-                <button type="button" disabled={planSaving || !planSession.placements.length}
+                <button type="button" disabled={planSession.saving} className="min-h-10 rounded-lg px-3 text-sm disabled:opacity-50" onClick={cancelPlanning}>Cancel planning</button>
+                <button type="button" disabled={planSession.saving || !planSession.placements.length}
                   className="min-h-10 rounded-lg bg-accent px-3 text-sm font-medium text-on-accent disabled:opacity-50 dark:bg-accent-dark dark:text-on-accent-dark"
-                  onClick={() => void savePlanning()}>{planSaving ? 'Saving plans…' : 'Save plan'}</button>
+                  onClick={() => void savePlanning()}>{planSession.saving ? 'Saving plans…' : planSession.unconfirmed ? 'Check save' : 'Save plan'}</button>
               </div>
             </div>
             {planSession.error && <p role="alert" className="mt-1 text-sm text-error dark:text-error-container">{planSession.error}</p>}
