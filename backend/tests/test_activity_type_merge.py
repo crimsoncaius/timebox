@@ -12,7 +12,7 @@ from app.db.session import get_engine
 from app.models.activity import ActivityOperation, ActivityState
 from app.services import activity_reconciliation, quick_tracking, task_type_merge
 from tests.test_activity_reconciliation import at, make, send, tracking  # noqa: F401
-from tests.test_activity_task_deletion import delete_task
+from tests.test_activity_task_deletion import delete_task, old_deletion, replace_task
 from tests.test_completion_tracking import assert_replay_agrees
 from tests.test_quick_tracking import interpreted
 from tests.test_task_type_merge import category, merge, preview
@@ -231,13 +231,13 @@ def quick_command(monkeypatch):
     monkeypatch.setattr(quick_tracking, "utc_now", lambda: dt.datetime.fromisoformat(at(10)))
     monkeypatch.setattr(quick_tracking.providers, "decisions_ready", lambda: False)
 
-    def command(snapshot, kind, minutes, sequence):
-        result = interpreted(monkeypatch, minutes=minutes, task_type="work", message='Track work named "Draft"')
+    def command(snapshot, kind, minutes, sequence, message='Track work named "Draft"'):
+        result = interpreted(monkeypatch, minutes=minutes, task_type="work", message=message)
         request = result["request_id"]
         body = make(snapshot, kind, 10, sequence, sequence=sequence, quick_tracking_id=request,
                     operation_id=request, task_type_id=result["task_type_id"], selection_snapshot=True,
-                    name=result["block_name"], effective={"mode": "range" if kind == "edit" else "instant",
-                                                          "at": result["effective_at"]})
+                    name=result["block_name"], task_id=result["task_id"],
+                    effective={"mode": "range" if kind == "edit" else "instant", "at": result["effective_at"]})
         if kind == "edit":
             current = snapshot["current"]
             body.update(target_source=snapshot["provenance"][str(current["id"])], target_start_at=current["start_at"])
@@ -293,6 +293,108 @@ def test_legacy_correction_and_its_undo_survive_replay(tracking, quick_command, 
     assert_replay_agrees(tracking)
 
 
+@pytest.mark.parametrize("minutes", [15, 40])
+@pytest.mark.parametrize("correct_again", [False, True])
+def test_legacy_remote_stop_keeps_the_materialized_quick_correction(tracking, quick_command, minutes, correct_again):
+    work, focus = category(tracking, "work"), category(tracking, "focus")
+    first = send(tracking, quick_command(tracking.get("/activity").json(), "start", 30, 1))
+    if correct_again:
+        first = send(tracking, quick_command(first, "edit", 25, 2))
+    edit = quick_command(first, "edit", minutes, 3 if correct_again else 2)
+    corrected = send(tracking, edit)
+    stopped = send(tracking, make(corrected, "stop", 9, 58, device="phone", action_at=at(10, 4)))
+    # A remote Stop replaces the open tail, leaving the corrected start in place.
+    assert stopped["operation_outcomes"][edit["operation_id"]]["outcome"] == "superseded"
+    assert trends(tracking) == {"work": (minutes - 2) * 60}
+    legacy_merge(tracking, work, focus)
+    fresh = tracking.get("/activity").json()
+    row, = fresh["records"]
+    assert row["start_at"] == corrected["current"]["start_at"]
+    assert row["id"] == first["current"]["id"]
+    assert row["task_type_id"] == focus
+    part, = [part for part in fresh["coverage"] if part["record_id"] == row["id"]]
+    assert part["order"][-1] == edit["operation_id"]
+    after = unrelated_write(tracking, fresh)
+    assert trends(tracking) == {"focus": (minutes - 2) * 60}
+    assert after["operation_outcomes"][edit["operation_id"]]["outcome"] == "superseded"
+    assert send(tracking, edit)["acknowledgement"]["outcome"] == "superseded"
+    undo = make(after, "undo_switch", 10, 5, sequence=4, undo_operation_id=edit["operation_id"])
+    assert tracking.post("/activity/commands", json=undo).status_code == 422
+    assert_replay_agrees(tracking)
+
+
+def test_legacy_repair_requires_the_saved_block_to_confirm_the_corrected_start(tracking, quick_command):
+    work, focus, final = (category(tracking, name) for name in ("work", "focus", "writing"))
+    first = send(tracking, quick_command(tracking.get("/activity").json(), "start", 30, 1))
+    edit = quick_command(first, "edit", 15, 2)
+    corrected = send(tracking, edit)
+    send(tracking, make(corrected, "stop", 9, 58, device="phone", action_at=at(10, 3)))
+    legacy_merge(tracking, work, focus)
+    # The old server already lost the correction during replay. A second
+    # merge gives the uncorrected record a matching merge timestamp.
+    with Session(get_engine()) as db:
+        activity_reconciliation.materialize(db, db.get(ActivityState, 1), list(db.scalars(select(ActivityOperation))))
+        db.commit()
+    legacy_merge(tracking, focus, final)
+    after = unrelated_write(tracking, tracking.get("/activity").json())
+    assert after["records"][-1]["start_at"] == first["current"]["start_at"]
+    assert after["operation_outcomes"][edit["operation_id"]]["outcome"] == "superseded"
+    assert_replay_agrees(tracking)
+
+
+@pytest.mark.parametrize("minutes", [15, 40])
+@pytest.mark.parametrize("stopped", [False, True])
+def test_legacy_merge_replaces_the_correction_but_keeps_any_remaining_gap(tracking, quick_command, minutes, stopped):
+    work, focus = category(tracking, "work"), category(tracking, "focus")
+    first = send(tracking, quick_command(tracking.get("/activity").json(), "start", 30, 1))
+    edit = quick_command(first, "edit", minutes, 2)
+    corrected = send(tracking, edit)
+    # The new owner keeps the ID and corrected start. For a later start the
+    # correction still owns a gap. An earlier start is now fully displaced.
+    replacement = make(corrected, "edit", 10, 3, device="phone", note="New",
+                       effective={"mode": "range", "at": corrected["current"]["start_at"]})
+    changed = send(tracking, replacement)
+    assert changed["operation_outcomes"][edit["operation_id"]]["outcome"] == "superseded"
+    if stopped:
+        send(tracking, make(changed, "stop", 9, 58, device="phone", sequence=2, action_at=at(10, 4)))
+    legacy_merge(tracking, work, focus)
+    with Session(get_engine()) as db:
+        original = db.get(ActivityOperation, edit["operation_id"]).intent["correction_guard"]
+    after = unrelated_write(tracking, tracking.get("/activity").json())
+    assert after["records"][-1]["note"] == "New"
+    assert after["operation_outcomes"][edit["operation_id"]]["outcome"] == "superseded"
+    if not stopped:
+        send(tracking, make(after, "stop", 9, 58, device="phone", sequence=2, action_at=at(10, 4)))
+    assert trends(tracking) == {"focus": (minutes - 2) * 60}
+    with Session(get_engine()) as db:
+        guard = db.get(ActivityOperation, edit["operation_id"]).intent["correction_guard"]
+        assert (guard == original) == (minutes == 40)
+    assert_replay_agrees(tracking)
+
+
+@pytest.mark.parametrize("legacy_deletion", [False, True])
+def test_legacy_remote_stop_and_task_detachment(tracking, quick_command, legacy_deletion):
+    work, focus = category(tracking, "work"), category(tracking, "focus")
+    task = tracking.post("/tasks", json={"title": "Write release notes", "task_type_id": work}).json()
+    phrase = 'Working on "Write release notes" in a block named "Draft"'
+    first = send(tracking, quick_command(tracking.get("/activity").json(), "start", 30, 1, phrase))
+    corrected = send(tracking, quick_command(first, "edit", 15, 2, phrase))
+    assert corrected["current"]["task_id"] == task["id"]
+    send(tracking, make(corrected, "stop", 9, 58, device="phone", action_at=at(10, 3)))
+    legacy_merge(tracking, work, focus)
+    if legacy_deletion:
+        old_deletion(task)
+        replace_task({**task, "task_type_id": focus})
+    else:
+        delete_task(tracking, task)
+    after = unrelated_write(tracking, tracking.get("/activity").json())
+    row = after["records"][-1]
+    assert row["task_id"] is row["task"] is None
+    assert row["start_at"] == corrected["current"]["start_at"]
+    assert trends(tracking) == {"focus": 780}
+    assert_replay_agrees(tracking)
+
+
 def test_queued_quick_start_and_edit_follow_two_merges(tracking, quick_command):
     work, focus, final = (category(tracking, name) for name in ("work", "focus", "writing"))
     initial = tracking.get("/activity").json()
@@ -312,14 +414,20 @@ def test_queued_quick_start_and_edit_follow_two_merges(tracking, quick_command):
     unrelated_write(tracking, corrected)
 
 
-def test_merge_keeps_a_superseded_quick_correction_out_of_replay(tracking, quick_command):
+@pytest.mark.parametrize("scenario", ["new", "legacy", "legacy_remote_stop"])
+def test_merge_keeps_a_superseded_quick_correction_out_of_replay(tracking, quick_command, scenario):
     work, focus = category(tracking, "work"), category(tracking, "focus")
     first = send(tracking, quick_command(tracking.get("/activity").json(), "start", 30, 1))
     earlier = send(tracking, quick_command(first, "edit", 40, 2))
     competing = quick_command(first, "edit", 15, 3)
     competing["device_id"] = "phone"
     assert send(tracking, competing)["acknowledgement"]["outcome"] == "superseded"
-    consolidate(tracking, work, focus)
+    if scenario == "legacy_remote_stop":
+        send(tracking, make(earlier, "stop", 9, 58, device="tablet", action_at=at(10, 4)))
+    if scenario == "new":
+        consolidate(tracking, work, focus)
+    else:
+        legacy_merge(tracking, work, focus)
     after = unrelated_write(tracking, tracking.get("/activity").json())
-    assert after["current"]["start_at"] == earlier["current"]["start_at"]
+    assert after["records"][-1]["start_at"] == earlier["current"]["start_at"]
     assert after["operation_outcomes"][competing["operation_id"]]["outcome"] == "superseded"

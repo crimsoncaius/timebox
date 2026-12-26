@@ -80,12 +80,20 @@ Undo awaiting delivery must match the current interval. The original commands
 and receipts keep the IDs the device submitted.
 
 On first use, the server checks older journals for guards left behind by a
-merge. It can repair an applied action only if substituting the captured Task
-Type IDs for their surviving IDs reproduces the exact saved digest. Every
-interval, owner, gap and other field must match. Actions already marked
-`superseded` and mismatches without that evidence stay untouched. If an older
-replay already changed recorded time, compare Day and Change History before
-correcting the affected intervals. See the [merge regressions](../../backend/tests/test_activity_type_merge.py).
+merge. Substituting the captured Task Type IDs for their surviving IDs must
+reproduce the exact saved digest, including every interval, owner and gap.
+
+Stopping from another device can mark a Quick start correction `superseded`
+even when the saved Block keeps its corrected start. The server previews
+replay before repairing such a guard. The correction must still own time or
+a gap, the remote replacement must remain in effect and the projected Block
+must match the saved record. If a start was corrected more than once, each
+guard must confirm the preceding version. The outcome stays `superseded` and
+Undo stays unavailable. Fully displaced corrections and ambiguous history
+stay untouched.
+If an older replay already changed recorded time, compare Day and Change
+History before correcting the affected intervals. See the
+[merge regressions](../../backend/tests/test_activity_type_merge.py).
 
 ## Validation — 2026-09-11
 

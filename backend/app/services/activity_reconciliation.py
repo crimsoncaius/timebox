@@ -148,10 +148,72 @@ def initialize(db, state):
                             "task_links_checked": True, "merge_guards_checked": True}
 
 
+def _retained_corrections(db, state, operations, saved_record, matches):
+    """A remote Stop supersedes the open tail even when a corrected start survives."""
+    candidates = {op.operation_id for op in operations if op.outcome == "superseded"
+                  and op.intent and "correction_guard" in op.intent}
+    if not candidates:
+        return set()
+    by_id = {op.operation_id: op for op in operations}
+    previous = {}
+
+    # Preview with the original guards, without changing any saved intent.
+    def preview(op, pieces, key):
+        if (op.outcome != "applied" and op.operation_id not in candidates) or not matches(op, pieces, key):
+            return False
+        # A second correction's exact digest proves which first correction it
+        # observed. It can only replay if that same version precedes it.
+        if key == "correction_guard" and pieces and pieces[-1]["owner"] in candidates:
+            previous[op.operation_id] = pieces[-1]["owner"]
+        return True
+
+    projected = replay(state.reconciliation["baseline"], operations, repair_guard=preview)
+    owners = {part["owner"] for part in projected}
+    # A later edit can replace the record yet leave the correction's gap.
+    gaps = [part for part in projected if not part["data"] and part["owner"] in candidates]
+    if gaps:
+        recorded = db.execute(select(TimeBlock.start_at, TimeBlock.end_at).where(
+            TimeBlock.lane == BlockLane.actual, TimeBlock.start_at.is_not(None))).all()
+        for gap in gaps:
+            start, end = instant(gap["start"]), instant(gap["end"]) if gap["end"] else INF
+            if any(instant(a) < end and (b is None or instant(b) > start) for a, b in recorded):
+                candidates.discard(gap["owner"])
+
+    confirmed = set()
+    for part in projected:
+        if not part["data"]:
+            continue
+        key = identity(part)
+        row = saved_record(part["data"])
+        if row is None or key != row.id:
+            continue
+        values = _record_values(part, key)
+        values["updated_at"] = instant(row.updated_at)
+        if not state.reconciliation.get("task_links_checked") and row.task_id is None:
+            # The following Task-link repair handles old ON DELETE SET NULLs.
+            values["task_id"] = None
+        if _record_matches(row, values):
+            confirmed.add((key, part["data"]["source"], part["start"]))
+
+    retained = set()
+    for owner in owners & candidates:
+        corrected = by_id[owner].intent["ranges"][-1]
+        if (identity(corrected), corrected["data"]["source"], corrected["start"]) not in confirmed:
+            continue
+        while owner in candidates and owner not in retained:
+            op = by_id[owner]
+            if not any(replacements(op, op.intent["ranges"], projected, by_id)):
+                break
+            retained.add(owner)
+            owner = previous.get(owner)
+    return retained
+
+
 def _repair_merge_guards(db, state):
     """Older merges remapped ranges but left the pre-merge digests in place."""
-    aliases = dict(db.execute(select(TaskType.id, TaskType.merged_into_id).where(
-        TaskType.is_merged.is_(True), TaskType.merged_into_id.is_not(None))).all())
+    retired = db.execute(select(TaskType.id, TaskType.merged_into_id, TaskType.updated_at).where(
+        TaskType.is_merged.is_(True), TaskType.merged_into_id.is_not(None))).all()
+    aliases = {row.id: row.merged_into_id for row in retired}
     if aliases:
         operations = list(db.scalars(select(ActivityOperation)))
         captured = {op.operation_id: op.envelope.get("task_type_id") for op in operations}
@@ -165,36 +227,52 @@ def _repair_merge_guards(db, state):
                     return {**part, "data": {**data, "task_type_id": old}}
             return part
 
+        def matches(op, pieces, key):
+            # Only the captured classification may differ. Require the exact old
+            # digest, including all owners, times, gaps, links and metadata.
+            return _guard_matches(map(original, pieces), op.intent[key])
+
+        stamps = {(row.merged_into_id, row.updated_at) for row in retired}
+        rows = {row.id: row for row in db.scalars(select(TimeBlock).where(
+            TimeBlock.lane == BlockLane.actual, TimeBlock.start_at.is_not(None),
+            TimeBlock.task_type_id.in_(set(aliases.values()))))}
+
+        def saved_record(data):
+            # Older merges stamped the retired type and affected rows together.
+            row = rows.get(data["id"])
+            if row is None or row.task_type_id != data["task_type_id"]:
+                return None
+            if (row.task_type_id, row.updated_at) in stamps:
+                return row
+            # A later legacy Task deletion can also have stamped the same row.
+            if (not state.reconciliation.get("task_links_checked") and data.get("task_id") and row.task_id is None
+                    and row.activity_source == _activity_source(data, row.id)
+                    and instant(row.start_at) == instant(data["origin_start"])):
+                return row
+            return None
+
+        retained = _retained_corrections(db, state, operations, saved_record, matches)
         repaired = False
 
         def repair(op, pieces, key):
             nonlocal repaired
-            guard = op.intent[key]
-            # Only the captured classification may differ. Require the exact old
-            # digest, including all owners, times, gaps, links and metadata.
-            if op.outcome != "applied" or not _guard_matches(map(original, pieces), guard):
+            if op.outcome != "applied" and not (key == "correction_guard" and op.operation_id in retained):
                 return False
+            if not matches(op, pieces, key):
+                return False
+            guard = op.intent[key]
             digest = scope_digest(pieces, guard["start"], guard.get("end"))
             op.intent = {**op.intent, key: {**guard, "digest": digest}}
             repaired = True
             return True
 
         replay(state.reconciliation["baseline"], operations, repair_guard=repair)
-        if repaired:
-            # Older merges stamped the retired type and the affected rows
-            # together. Keep that exact timestamp through the next replay.
-            rows = db.execute(select(TimeBlock.id, TimeBlock.task_type_id, TimeBlock.updated_at)
-                              .join(TaskType, (TaskType.merged_into_id == TimeBlock.task_type_id)
-                                    & (TaskType.updated_at == TimeBlock.updated_at))
-                              .where(TimeBlock.lane == BlockLane.actual, TaskType.is_merged.is_(True)))
-            stamps = {(row.id, row.task_type_id): stamp(row.updated_at) for row in rows}
 
-            def merged(data):
-                updated = stamps.get((data["id"], data["task_type_id"]))
-                return {**data, "updated_at": updated} if updated else data
+        def keep_timestamp(data):
+            row = saved_record(data)
+            return {**data, "updated_at": stamp(row.updated_at)} if row else data
 
-            if stamps:
-                rewrite_references(db, state, operations, merged)
+        if (rows and rewrite_references(db, state, operations, keep_timestamp)) or repaired:
             state.cursor += 1
     state.reconciliation = {**state.reconciliation, "merge_guards_checked": True}
 
@@ -540,6 +618,23 @@ def prepare(db, state, body, operations, timezone="UTC"):
     return intent, start
 
 
+def _record_values(part, key):
+    data = part["data"]
+    return dict(lane=BlockLane.actual, start_at=instant(part["start"]),
+                activity_source=_activity_source(data, key),
+                end_at=instant(part["end"]) if part["end"] else None,
+                **{k: data.get(k) for k in ("task_type_id", "task_id", "planned_block_id", "name", "note")},
+                created_at=instant(data["created_at"]), updated_at=instant(data["updated_at"]))
+
+
+def _record_matches(row, values):
+    for field, value in values.items():
+        stored = getattr(row, field)
+        if (instant(stored) if isinstance(stored, dt.datetime) else stored) != value:
+            return False
+    return True
+
+
 def materialize(db, state, operations):
     invalid_undos = set()
     pieces = replay(state.reconciliation["baseline"], operations, invalid_undos)
@@ -553,17 +648,13 @@ def materialize(db, state, operations):
         key = identity(p)
         if key in desired:
             raise ValueError("Activity fragment identity collision")
-        desired[key] = dict(lane=BlockLane.actual, start_at=instant(p["start"]),
-                            activity_source=_activity_source(data, key),
-                            end_at=instant(p["end"]) if p["end"] else None,
-                            **{k: data.get(k) for k in ("task_type_id", "task_id", "planned_block_id", "name", "note")},
-                            created_at=instant(data["created_at"]), updated_at=instant(data["updated_at"]))
+        desired[key] = _record_values(p, key)
         provenance[str(key)] = data["source"]
     existing = {row.id: row for row in db.scalars(select(TimeBlock).where(TimeBlock.lane == BlockLane.actual))}
     changed = set()
     for key, row in existing.items():
         values = desired.get(key)
-        if values is None or any((instant(getattr(row, field)) if isinstance(getattr(row, field), dt.datetime) else getattr(row, field)) != value for field, value in values.items()):
+        if values is None or not _record_matches(row, values):
             actuals.invalidate_record_actual_undo(db, key)
             db.delete(row)
             changed.add(key)
