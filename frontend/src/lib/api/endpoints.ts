@@ -23,6 +23,7 @@ import type {
   TaskStatus,
   TaskType,
   TaskTypeMergePreview,
+  TimeBlockPatch,
   TimeGoal,
   TimeGoalSettings,
   TimeGoalsWeek,
@@ -115,7 +116,7 @@ export const api = {
   patchBlock: (
     date: string,
     blockId: number,
-    body: Partial<{ task_type_id: number; task_id: number | null; name: string | null; note: string | null; start_minute: number; end_minute: number }>,
+    body: TimeBlockPatch,
   ) =>
     fetchJson<DayRead>(`/days/${date}/blocks/${blockId}`, {
       method: 'PATCH',

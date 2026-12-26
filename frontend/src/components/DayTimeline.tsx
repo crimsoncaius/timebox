@@ -1,6 +1,6 @@
 import { useDroppable } from '@dnd-kit/react'
 import { forwardRef, useCallback, useEffect, useRef, useState } from 'react'
-import type { BlockDraftPlacement, BlockLane, DayRead, TimeBlock } from '../lib/api'
+import type { BlockDraftPlacement, BlockLane, DayRead, TimeBlock, TimeBlockPatch } from '../lib/api'
 import { nowLineScrollDelta } from '../lib/dayView'
 import { formatBlockDuration } from '../lib/duration'
 import {
@@ -45,15 +45,7 @@ export const DayTimeline = forwardRef<
     selectedBlockLane?: BlockLane
     onLaneSlotClick: (lane: BlockLane, startMin: number, endMin: number) => void
     onDraftTimeChange?: (startMin: number, endMin: number) => void
-    onPatchBlock: (
-      blockId: number,
-      patch: {
-        task_type_id?: number
-        note?: string | null
-        start_minute?: number
-        end_minute?: number
-      }, lane: BlockLane,
-    ) => Promise<void>
+    onPatchBlock: (blockId: number, patch: TimeBlockPatch, lane: BlockLane) => Promise<void>
     onBlockClick?: (blockId: number, lane: BlockLane) => boolean | void
     /** While a block move/resize drag is active, parent may disable inspector hit-testing. */
     onBlockDragSessionChange?: (active: boolean) => void
@@ -319,6 +311,7 @@ export const DayTimeline = forwardRef<
         </div>
 
         <Lane
+          day={day}
           laneRef={plannedRef}
           lane="planned"
           placementSelected={placementSelected}
@@ -343,6 +336,7 @@ export const DayTimeline = forwardRef<
           onBlockDragSessionChange={onBlockDragSessionChange}
         />
         <Lane
+          day={day}
           laneRef={actualRef}
           lane="actual"
           showsRunningActual={isTodayInTz}
@@ -617,6 +611,7 @@ function DraftBlockOverlay({
 }
 
 function Lane({
+  day,
   laneRef,
   lane,
   showsRunningActual = false,
@@ -644,6 +639,7 @@ function Lane({
   placementEndMin = visibleEndMin,
   onPlacementError,
 }: {
+  day: DayRead
   laneRef: React.RefObject<HTMLDivElement | null>
   lane: BlockLane
   showsRunningActual?: boolean
@@ -656,15 +652,7 @@ function Lane({
   draft: BlockDraftPlacement | null
   readOnly: boolean
   onLaneClick: (e: React.MouseEvent<HTMLDivElement>) => void
-  onPatchBlock: (
-    blockId: number,
-    patch: {
-      task_type_id?: number
-      note?: string | null
-      start_minute?: number
-      end_minute?: number
-    }, lane: BlockLane,
-  ) => Promise<void>
+  onPatchBlock: (blockId: number, patch: TimeBlockPatch, lane: BlockLane) => Promise<void>
   onBlockClick?: (blockId: number, lane: BlockLane) => boolean | void
   onDraftTimeChange?: (startMin: number, endMin: number) => void
   onPlacementError?: (message: string) => void
@@ -727,6 +715,7 @@ function Lane({
         return (
           <TimeBlockCard
             key={b.id}
+            day={day}
             block={b}
             lane={lane}
             visibleStartMin={visibleStartMin}
@@ -745,7 +734,7 @@ function Lane({
               if (!el) return visibleStartMin
               const top = el.getBoundingClientRect().top
               const y = cy - top
-              return Math.min(visibleEndMin, Math.max(visibleStartMin, visibleStartMin + Math.round(y / slotHeightPx * SLOT_MINUTES)))
+              return Math.min(visibleEndMin, Math.max(visibleStartMin, visibleStartMin + y / slotHeightPx * SLOT_MINUTES))
             }}
             onPatch={(patch) => onPatchBlock(b.id, patch, lane)}
             onBlockClick={

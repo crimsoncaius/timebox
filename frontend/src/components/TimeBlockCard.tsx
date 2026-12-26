@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { BlockLane, TimeBlock } from '../lib/api'
+import type { BlockLane, DayRead, TimeBlock, TimeBlockPatch } from '../lib/api'
 import {
   formatMinuteLabel24,
   formatTimeRangeGcal12,
   SLOT_MINUTES,
 } from '../lib/time'
-import { nearestBlockStart, NO_NEARBY_BLOCK_SPACE, blockRangeAvailable } from '../lib/blockPlacement'
+import { nearestBlockStart, NO_NEARBY_BLOCK_SPACE, blockRangeAvailable, clippedEdgeResize } from '../lib/blockPlacement'
 import type { TimeBlockLike } from '../lib/time'
 import { blockPrimaryIdentity, blockSecondaryIdentity } from '../lib/blockIdentity'
 import { formatBlockDuration } from '../lib/duration'
@@ -16,10 +16,11 @@ import './DayTimeline.css'
 const SWIPE_AXIS_DEAD_ZONE_PX = 8
 
 type DragState =
-  | { kind: 'resize'; edge: 'start' | 'end'; start: number; end: number }
+  | { kind: 'resize'; start: number; end: number; interval?: { start_at: string; end_at: string } }
   | { kind: 'move'; start: number; end: number; invalid?: boolean }
 
 export function TimeBlockCard({
+  day,
   block,
   lane,
   visibleStartMin,
@@ -39,6 +40,7 @@ export function TimeBlockCard({
   recordDurationMinutes,
   running = false,
 }: {
+  day?: Pick<DayRead, 'date' | 'meta'>
   block: TimeBlock
   lane: BlockLane
   visibleStartMin: number
@@ -50,14 +52,9 @@ export function TimeBlockCard({
   sameLaneBlocks: TimeBlockLike[]
   resizeMinStartMinute: number
   resizeMaxEndMinute: number
+  /** Fractional lane minute, so a resize can round only the distance travelled. */
   getMinuteFromClientY: (clientY: number) => number
-  onPatch: (patch: {
-    task_type_id?: number
-    name?: string | null
-    note?: string | null
-    start_minute?: number
-    end_minute?: number
-  }) => Promise<void>
+  onPatch: (patch: TimeBlockPatch) => Promise<void>
   /** Return false to abort (e.g. user cancelled discard). */
   onBlockClick?: () => boolean | void
   /** Fires when a move or resize drag session begins/ends (for global UI such as disabling inspector hit-testing). */
@@ -86,10 +83,6 @@ export function TimeBlockCard({
   const suppressNextClickSelectRef = useRef(false)
 
   useEffect(() => {
-    dragRef.current = drag
-  }, [drag])
-
-  useEffect(() => {
     setPendingLayout((pending) => {
       if (!pending) return pending
       if (block.start_minute !== pending.sourceStart || block.end_minute !== pending.sourceEnd) {
@@ -99,10 +92,12 @@ export function TimeBlockCard({
     })
   }, [block.end_minute, block.start_minute])
 
-  const displayStart = drag ? drag.start : pendingLayout ? pendingLayout.start : block.start_minute
-  const displayEnd = drag ? drag.end : pendingLayout ? pendingLayout.end : block.end_minute
-  const layoutStart = !drag && !pendingLayout ? block.start_position ?? displayStart : displayStart
-  const layoutEnd = !drag && !pendingLayout ? block.end_position ?? displayEnd : displayEnd
+  const displayStart = drag?.start ?? pendingLayout?.start ?? block.start_minute
+  const displayEnd = drag?.end ?? pendingLayout?.end ?? block.end_minute
+  const originalStart = displayStart === block.start_minute
+  const originalEnd = displayEnd === block.end_minute
+  const layoutStart = originalStart ? block.start_position ?? displayStart : displayStart
+  const layoutEnd = originalEnd ? block.end_position ?? displayEnd : displayEnd
   const displayTop = ((layoutStart - visibleStartMin) / SLOT_MINUTES) * slotHeightPx
   const displayHeight = ((layoutEnd - layoutStart) / SLOT_MINUTES) * slotHeightPx
   const heightPx = Math.max(displayHeight, 1)
@@ -118,7 +113,9 @@ export function TimeBlockCard({
         latest.current.onPlacementError?.(NO_NEARBY_BLOCK_SPACE)
         return
       }
-      if (end <= start) return
+      const interval = d.kind === 'resize' ? d.interval : undefined
+      const layoutChanged = start !== block.start_minute || end !== block.end_minute
+      if (end <= start || (!interval && !layoutChanged)) return
       if (
         !blockRangeAvailable(latest.current.sameLaneBlocks.filter(b => b.id !== block.id), start, end,
           latest.current.visibleStartMin, latest.current.visibleEndMin, 1)
@@ -126,14 +123,13 @@ export function TimeBlockCard({
         latest.current.onPlacementError?.('That time is no longer available')
         return
       }
-      if (start === block.start_minute && end === block.end_minute) return
-      setPendingLayout({
+      if (layoutChanged) setPendingLayout({
         start,
         end,
         sourceStart: block.start_minute,
         sourceEnd: block.end_minute,
       })
-      void latest.current.onPatch({ start_minute: start, end_minute: end }).catch(() => {
+      void latest.current.onPatch(interval ?? { start_minute: start, end_minute: end }).catch(() => {
         setPendingLayout(null)
       })
     } finally {
@@ -150,13 +146,16 @@ export function TimeBlockCard({
 
   const startResize = useCallback(
     (edge: 'start' | 'end', e: React.PointerEvent) => {
+      if (e.button !== 0) return
       e.stopPropagation()
       e.preventDefault()
       const el = e.currentTarget as HTMLElement
       const pointerId = e.pointerId
+      const grabY = e.clientY
+      const grabMinute = getMinuteFromClientY(grabY)
+      const resizeClipped = day && clippedEdgeResize(day, block, edge)
       const initial: DragState = {
         kind: 'resize',
-        edge,
         start: block.start_minute,
         end: block.end_minute,
       }
@@ -164,25 +163,23 @@ export function TimeBlockCard({
       setDrag(initial)
       onDragSessionChange?.(true)
 
+      const resizeAt = (clientY: number): DragState => {
+        // The grip sits inside the card. Only vertical displacement changes the saved edge.
+        const delta = clientY === grabY ? 0 : Math.round(getMinuteFromClientY(clientY) - grabMinute)
+        if (!delta) return initial
+        if (resizeClipped) return { ...initial, ...resizeClipped(delta) }
+        if (edge === 'start') {
+          const start = Math.max(resizeMinStartMinute, visibleStartMin, Math.min(initial.start + delta, initial.end - 1))
+          return { ...initial, start }
+        }
+        const end = Math.min(resizeMaxEndMinute, visibleEndMin, Math.max(initial.end + delta, initial.start + 1))
+        return { ...initial, end }
+      }
       const onMove = (ev: PointerEvent) => {
         if (ev.pointerId !== pointerId) return
-        setDrag((d) => {
-          if (!d || d.kind !== 'resize') return d
-          const m = getMinuteFromClientY(ev.clientY)
-          let next: DragState
-          if (d.edge === 'start') {
-            const ns = Math.min(m, d.end - 1)
-            next = {
-              ...d,
-              start: Math.max(resizeMinStartMinute, Math.max(visibleStartMin, ns)),
-            }
-          } else {
-            const ne = Math.max(m, d.start + 1)
-            next = { ...d, end: Math.min(resizeMaxEndMinute, Math.min(visibleEndMin, ne)) }
-          }
-          dragRef.current = next
-          return next
-        })
+        const next = resizeAt(ev.clientY)
+        dragRef.current = next
+        setDrag(next)
       }
       const cleanup = () => {
         window.removeEventListener('pointermove', onMove)
@@ -198,6 +195,7 @@ export function TimeBlockCard({
         } catch {
           /* ignore */
         }
+        if (ev.clientY === grabY) dragRef.current = initial
         endDrag()
       }
       const onCancel = (ev: PointerEvent) => {
@@ -217,9 +215,9 @@ export function TimeBlockCard({
       el.setPointerCapture(pointerId)
     },
     [
-      block.end_minute,
-      block.start_minute,
+      block,
       cancelDrag,
+      day,
       endDrag,
       getMinuteFromClientY,
       onDragSessionChange,
@@ -264,7 +262,7 @@ export function TimeBlockCard({
         if (bodyGesture === 'none') {
           if (Math.abs(dx) < SWIPE_AXIS_DEAD_ZONE_PX && Math.abs(dy) < SWIPE_AXIS_DEAD_ZONE_PX) return
           bodyGesture = 'move'
-          anchorMinute = getMinuteFromClientY(pointerDownY)
+          anchorMinute = Math.round(getMinuteFromClientY(pointerDownY))
           const initialMove: DragState = {
             kind: 'move',
             start: originStart,
@@ -280,7 +278,7 @@ export function TimeBlockCard({
           }
         }
 
-        const deltaMin = getMinuteFromClientY(ev.clientY) - anchorMinute
+        const deltaMin = Math.round(getMinuteFromClientY(ev.clientY)) - anchorMinute
         const candidateRaw = originStart + deltaMin
         const current = latest.current
         const obstacles = current.sameLaneBlocks.filter(b => b.id !== block.id)
@@ -350,9 +348,16 @@ export function TimeBlockCard({
   const invalidMove = drag?.kind === 'move' && drag.invalid
   const timeRangeLabel = formatTimeRangeGcal12(displayStart, displayEnd)
   const visibleTimeRange = running ? `${formatMinuteLabel24(Math.floor(displayStart))} – Now` : timeRangeLabel
-  const durationLabel = formatBlockDuration(
-    (!drag && !pendingLayout ? recordDurationMinutes ?? block.duration_minutes : null) ?? Math.floor(displayEnd) - Math.floor(displayStart),
-  )
+  const interval = drag?.kind === 'resize' ? drag.interval : undefined
+  const savedDuration = recordDurationMinutes ?? block.duration_minutes
+  let duration = Math.floor(displayEnd) - Math.floor(displayStart)
+  if (interval) {
+    duration = (Date.parse(interval.end_at) - Date.parse(interval.start_at)) / 60_000
+  } else if (savedDuration != null && (originalStart || originalEnd)) {
+    // An unchanged edge may lie outside this Day. Keep its hidden time in the resize preview.
+    duration = savedDuration + (displayEnd - block.end_minute) - (displayStart - block.start_minute)
+  }
+  const durationLabel = formatBlockDuration(duration)
   const contentDensity = heightPx < 18 ? 'marker' : heightPx < 36 ? 'compact' : heightPx < 60 ? 'standard' : 'expanded'
   const canResize = !readOnly && !timeEditingDisabled && drag?.kind !== 'move' && (heightPx >= 64 || drag?.kind === 'resize')
   const content = contentDensity === 'marker' ? null : (

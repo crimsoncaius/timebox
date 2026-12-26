@@ -206,6 +206,10 @@ export interface TimeBlock {
   updated_at: string
 }
 
+/** An interval edit uses either Day minutes or both exact instants. */
+export type TimeBlockPatch = Partial<Pick<TimeBlock,
+  'task_type_id' | 'task_id' | 'name' | 'note' | 'start_minute' | 'end_minute' | 'start_at' | 'end_at'>>
+
 export interface ActualBlock {
   id: number
   task_type_id: number

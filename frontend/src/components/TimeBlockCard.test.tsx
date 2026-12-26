@@ -115,6 +115,29 @@ describe('TimeBlockCard', () => {
     expect(onPlacementError).not.toHaveBeenCalled()
   })
 
+  it.each([
+    { edge: 'start', grab: 484, delta: 1, expected: { start_minute: 481, end_minute: 510 } },
+    { edge: 'end', grab: 506, delta: -1, expected: { start_minute: 480, end_minute: 509 } },
+  ])('keeps the grab offset and minute precision when resizing the $edge', ({ edge, grab, delta, expected }) => {
+    const { onPatch } = renderCard({ slotHeightPx: 80 })
+    const handle = screen.getByRole('button', { name: `Resize block ${edge}` })
+    const down = { button: 0, pointerId: 1, clientX: 100, clientY: grab }
+    const sideways = { ...down, clientX: 101 }
+    const vertical = { ...sideways, clientY: grab + delta }
+    // A return to the grab height can arrive in a final pointermove or only with pointerup.
+    for (const moves of [[], [sideways], [vertical, sideways], [vertical]]) {
+      fireEvent.pointerDown(handle, down)
+      for (const move of moves) fireEvent.pointerMove(window, move)
+      fireEvent.pointerUp(window, moves.length ? sideways : down)
+      expect(onPatch).not.toHaveBeenCalled()
+    }
+
+    fireEvent.pointerDown(handle, down)
+    fireEvent.pointerMove(window, vertical)
+    fireEvent.pointerUp(window, vertical)
+    expect(onPatch).toHaveBeenCalledExactlyOnceWith(expected)
+  })
+
   it('clamps Actual resize at exact neighbor boundaries', () => {
     const neighbor = { ...block, id: 11, start_minute: 547, end_minute: 600 }
     const { onPatch } = renderCard({ slotHeightPx: 80, lane: 'actual', sameLaneBlocks: [block, neighbor], resizeMaxEndMinute: 547 })
