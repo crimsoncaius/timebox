@@ -127,10 +127,6 @@ struct TrackingFocus: View {
                                 nextPanel = .plan(store.snapshot)
                                 showingOptions = false
                             }.disabled(store.hasPendingChanges)
-                            Button("Stop tracking", systemImage: "stop") {
-                                nextPanel = .transition(activity, plan: nil, task: nil, stopping: true)
-                                showingOptions = false
-                            }
                         }
                     } label: {
                         Image(systemName: "ellipsis").frame(width: 44, height: 44).contentShape(Circle())

@@ -225,6 +225,15 @@ final class AccountUITests: XCTestCase {
         tap("tracking.focusOptions")
         XCTAssertTrue(app.switches["Keep display awake in Focus"].waitForExistence(timeout: 5))
         tap("Done")
+        // Stopping requires leaving Focus first, so its menu must not offer it.
+        tap("tracking.focusOptions")
+        tap("Activity actions")
+        XCTAssertTrue(app.buttons["Edit activity"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Plan Now"].exists)
+        XCTAssertFalse(app.buttons["Stop tracking"].exists)
+        tap("Edit activity")
+        XCTAssertTrue(app.buttons["tracking.startTime"].waitForExistence(timeout: 5))
+        tap("Cancel")
         tap("tracking.focusNotes")
         let note = app.descendants(matching: .any).matching(identifier: "tracking.note").firstMatch
         XCTAssertTrue(note.waitForExistence(timeout: 5))
