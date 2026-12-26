@@ -380,10 +380,14 @@ final class PlannerStore {
                             "running_id": linked?["id"] ?? .null,
                             "keep_id": keep.map(JSON.int) ?? linked?["planned_block_id"] ?? .null]
         let op = try enqueue(["kind": "complete", "target": task["id"], "values": values,
-                              "expected": task.fields(["status", "completed_at"])])
+                              "expected": task.completionExpectation])
         reversals[op.id] = ["kind": "undo", "target": task["id"],
                             "values": ["operation": .string(op.id), "previous": task["status"]]]
         return op.id
+    }
+
+    func reopen(_ task: JSON) throws {
+        try submit(["kind": "reopen", "target": task["id"], "expected": task.completionExpectation])
     }
 
     func trash(_ task: JSON) throws -> String {

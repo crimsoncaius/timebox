@@ -18,7 +18,7 @@ export async function localCompletion(task: BattleTask, completed: boolean) {
       running_id: running?.id ?? null,
       keep_id: running?.planned_block_id ?? null,
     } : {},
-    expected: expectedFields(task, ['status', 'completed_at']),
+    expected: { ...expectedFields(task, ['status', 'completed_at']), completion_generation: task.completion_generation },
   }, task.title)
   return async () => {
     await sync.action({ kind: 'undo', target: task.id, values: { operation, previous: task.status } }, task.title)

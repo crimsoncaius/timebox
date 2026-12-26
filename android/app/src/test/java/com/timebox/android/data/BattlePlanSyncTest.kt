@@ -33,12 +33,16 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -225,6 +229,45 @@ class BattlePlanSyncTest {
         assertEquals(3L, server.checkpoints.last())
         assertEquals("Third", restarted.row().title)
         assertTrue(meta.today in restarted.view.value.days)
+    }
+
+    @Test fun `reopen and undo advance the next completion even before upload`() = runTest {
+        val server = Server()
+        val meta = DayMetaDto("UTC", "2026-12-07", at.toString())
+        server.days = listOf(DayDto(date = meta.today, timeBlocks = emptyList(), meta = meta))
+        server.remoteTask(1, "Draft")
+        server.tasks[1] = server.tasks.getValue(1).copy(completionGeneration = 3)
+        val sync = sync(server)
+        val foreground = backgroundScope.launch { sync.foreground() }
+        runCurrent()
+        foreground.cancel()
+        val data = buildJsonObject { put("captured_at", at.toString()) }
+        val operation = UUID.randomUUID().toString()
+        sync.action("complete", data, 1).getOrThrow()
+        sync.action("reopen", JsonObject(emptyMap()), 1).getOrThrow()
+        sync.action("complete", data, 1, operation = operation).getOrThrow()
+        sync.action("undo", buildJsonObject { put("operation", operation); put("previous", "open") }, 1).getOrThrow()
+        sync.action("complete", data, 1).getOrThrow()
+        val disk = Json.decodeFromString<BattlePlanDiskState>(checkNotNull(storage(alice).battlePlan.load()))
+        assertEquals(listOf(3, 3, 4, null, 5), disk.operations.map {
+            it.action?.get("expected")?.jsonObject?.number("completion_generation")
+        })
+        assertEquals(3, disk.tasks!!.items.single().completionGeneration)
+
+        // Restart over a new server window. A conflict must retain the original
+        // command for review and uncover the newly scheduled reminder.
+        val reminder = at.plusSeconds(3600)
+        server.tasks[1] = server.tasks.getValue(1).copy(completionGeneration = 4, reminderAt = reminder.toString())
+        server.revision++
+        server.beforeCommand = { throw httpFailure(409) }
+        val restarted = sync(server)
+        backgroundScope.launch { restarted.foreground() }
+        runCurrent()
+        assertEquals(3, server.commands.single().getValue("expected").jsonObject.number("completion_generation"))
+        assertEquals(TaskStatus.Open, restarted.row().status)
+        assertEquals(reminder, restarted.row().reminderAt)
+        assertTrue(restarted.view.value.conflicts.single().title.contains("complete"))
+        assertEquals(0, restarted.view.value.pending)
     }
 
     @Test fun `unchanged snapshot can pause new writes and resume without dropping the queue`() = runTest {
@@ -752,6 +795,7 @@ class BattlePlanSyncTest {
         var serverNow = at
         var expiredCheckpoint = false
         var beforeSnapshot: suspend () -> Unit = {}
+        var beforeCommand: (JsonObject) -> Unit = {}
         var afterCommit: suspend (JsonObject) -> Unit = {}
 
         override suspend fun battlePlanChanges(revision: Long): Boolean {
@@ -784,6 +828,7 @@ class BattlePlanSyncTest {
 
         override suspend fun battlePlanCommand(body: JsonObject): BattlePlanReceiptDto {
             commands += body
+            beforeCommand(body)
             val operation = checkNotNull(body.text("operation_id"))
             UUID.fromString(operation)
             receipts[operation]?.let { return it }

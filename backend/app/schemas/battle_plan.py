@@ -99,6 +99,7 @@ class TaskRead(BaseModel):
     completion_precision: Literal["date", "instant"] | None = None
     completion_local_date: date | None = None
     completion_timezone: str | None = None
+    completion_generation: int
     version: int
     urgency: PriorityLevel | None
     importance: PriorityLevel | None

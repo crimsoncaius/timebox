@@ -62,6 +62,7 @@ data class BattleTaskDto(
     val subtasks: List<SubtaskDto> = emptyList(),
     @SerialName("session_tasks") val sessionTasks: List<BattleTaskDto> = emptyList(),
     @SerialName("outstanding_occurrence_count") val outstandingOccurrenceCount: Int = 1,
+    @SerialName("completion_generation") val completionGeneration: Int? = null,
 )
 
 @Serializable

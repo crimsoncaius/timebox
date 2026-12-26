@@ -8,8 +8,10 @@ from zoneinfo import ZoneInfo
 
 import pytest
 import sqlalchemy as sa
+from alembic.config import Config
 from fastapi.testclient import TestClient
 
+from alembic import command
 from app import multi_user
 from app.api.routes import battle_plan_sync as dev_battle_plan_sync
 from app.core.config import get_settings
@@ -505,6 +507,167 @@ def test_planner_window_dependencies_conflict_and_undo(api):
     attempt = dict(operation_id=str(uuid4()),kind="edit",target=task,
                    values={"description":"foreign"},expected={"description":"New text"})
     assert api.post(COMMANDS,headers=other_headers,json=attempt).status_code == 409
+
+
+@pytest.mark.parametrize("synced", [False, True], ids=["ordinary", "sync"])
+@pytest.mark.parametrize("undo", [False, True], ids=["reopen", "undo"])
+def test_queued_completion_cannot_erase_reopened_work(api, synced, undo):
+    headers, _ = account(api, "new")
+    target = api.post("/tasks", headers=headers, json={"title": "Check draft"}).raise_for_status().json()["id"]
+    path = f"/tasks/{target}"
+    route = "/sync/battle-plan/commands"
+    original = read_task(snapshot(api, headers).json(), target)
+    observed = {key: original[key] for key in ("status", "completed_at", "completion_generation")}
+    assert observed == {"status": "open", "completed_at": None, "completion_generation": 0}
+    now = dt.datetime.now(dt.UTC)
+
+    def action(kind, values, expected=None):
+        return dict(operation_id=str(uuid4()), kind=kind, target=target, values=values, expected=expected or {})
+
+    def send(command):
+        return api.post(route, headers=headers, json=command)
+
+    # Both old and new queues can be ahead of server time, within the allowed skew.
+    captured = {"captured_at": (now + dt.timedelta(seconds=50)).isoformat()}
+    queued = action("complete", captured, observed)
+    legacy = action("complete", captured, {"status": "open", "completed_at": None})
+    if synced:
+        completed = action("complete", {"captured_at": now.isoformat()}, observed)
+        receipt = send(completed).raise_for_status().json()
+        if undo:
+            send(action("undo", {"operation": completed["operation_id"]})).raise_for_status()
+        else:
+            done = observed | {"status": "completed", "completed_at": now.isoformat()}
+            send(action("reopen", {}, done)).raise_for_status()
+    else:
+        done = api.post(path + "/complete", headers=headers).raise_for_status().json()
+        if undo:
+            api.post(path + "/undo-completion", headers=headers, json={"undo_token": done["undo_token"]}).raise_for_status()
+        else:
+            api.post(path + "/reopen", headers=headers).raise_for_status()
+
+    tomorrow = today_in_tz("Asia/Singapore") + dt.timedelta(days=1)
+    day = f"/days/{tomorrow}"
+    block = dict(task_id=target, start_minute=540, end_minute=585, note="Keep the revisions")
+    planned = api.post(day + "/blocks", headers=headers, json=block).raise_for_status().json()["time_blocks"]
+    reminder = (now + dt.timedelta(hours=3)).isoformat()
+    api.patch(path, headers=headers, json={"reminder_at": reminder, "description": "Needs more work"}).raise_for_status()
+    saved = api.get(path, headers=headers).raise_for_status().json()
+    assert saved["status"] == "open" and saved["completed_at"] is None and saved["completion_generation"] == 1
+    assert dt.datetime.fromisoformat(saved["reminder_at"]) == dt.datetime.fromisoformat(reminder)
+    assert len(planned) == 1 and planned[0].items() >= block.items()
+    revision = snapshot(api, headers).json()["revision"]
+    if synced:
+        # An acknowledgement lost before the reopen must remain replayable.
+        assert send(completed).raise_for_status().json() == receipt
+    for stale in (queued, legacy):
+        refused = send(stale)
+        assert refused.status_code == 409 and "Review" in refused.json()["detail"]
+    result = snapshot(api, headers, revision, [queued["operation_id"], legacy["operation_id"]]).json()
+    assert result["revision"] == revision and not result["receipts"]
+    assert api.get(path, headers=headers).raise_for_status().json() == saved
+    assert api.get(day, headers=headers).raise_for_status().json()["time_blocks"] == planned
+
+
+def test_completion_cycles_allow_disjoint_edits_and_distinguish_identical_instants(api):
+    headers, _ = account(api, "new")
+    task = api.post("/tasks", headers=headers, json={"title": "Draft"}).raise_for_status().json()
+    target = task["id"]
+    captured = dt.datetime.now(dt.UTC).isoformat()
+
+    def transition(row):
+        done = row["status"] == "completed"
+        return dict(operation_id=str(uuid4()), target=target, kind="reopen" if done else "complete",
+                    values={} if done else {"captured_at": captured},
+                    expected={key: row[key] for key in ("status", "completed_at", "completion_generation")})
+
+    def send(command, status=200):
+        response = api.post(COMMANDS, headers=headers, json=command)
+        assert response.status_code == status, response.text
+        return response.json()
+
+    first = transition(task)
+    # An old client can still complete a Task with no prior completion cycle.
+    del first["expected"]["completion_generation"]
+    receipt = send(first)
+    reopen = transition(read_task(snapshot(api, headers).json(), target))
+    send(reopen)
+    reopened = read_task(snapshot(api, headers).json(), target)
+    assert reopened["completion_generation"] == 1
+    assert send(first) == receipt
+    fresh = transition(reopened)
+    api.patch(f"/tasks/{target}", headers=headers, json={"title": "Final", "description": "Keep"}).raise_for_status()
+    send(fresh | {"expected": fresh["expected"] | {"completion_generation": True}}, 409)
+    second = send(fresh)
+    send(reopen | {"operation_id": str(uuid4())}, 409)
+    assert send(fresh) == second
+    done = read_task(snapshot(api, headers).json(), target)
+    assert done["title"] == "Final" and done["description"] == "Keep"
+    assert done["status"] == "completed" and done["completed_at"] == reopen["expected"]["completed_at"]
+    send(transition(done))
+    send(fresh | {"operation_id": str(uuid4())}, 409)
+    assert read_task(snapshot(api, headers).json(), target)["completion_generation"] == 2
+
+
+def test_upgrade_preserves_old_queues_without_rebasing_them_over_reopen_or_undo(api, sync_app, monkeypatch):
+    from app.services import assistant_storage, assistant_task_operations
+    from scripts.check_assistant_accounts import scoped
+    from tests.test_assistant_task_operations import confirm, draft
+
+    headers, owner = account(api, "new")
+    _, admin, runtime = sync_app
+    captured = dt.datetime.now(dt.UTC).isoformat()
+    expected = {"status": "open", "completed_at": None}
+
+    def pending(title):
+        task = api.post("/tasks", headers=headers, json={"title": title}).raise_for_status().json()
+        return dict(operation_id=str(uuid4()), kind="complete", target=task["id"],
+                    values={"captured_at": captured}, expected=expected)
+
+    reopened = pending("Reopened")
+    undone = pending("Undone")
+    dated = pending("Dated Undo")
+    edited = pending("Edited")
+    for queued in (reopened, undone):
+        path = f"/tasks/{queued['target']}"
+        token = api.post(path + "/complete", headers=headers).raise_for_status().json()["undo_token"]
+        if queued is reopened:
+            api.post(path + "/reopen", headers=headers).raise_for_status()
+        else:
+            api.post(path + "/undo-completion", headers=headers, json={"undo_token": token}).raise_for_status()
+
+    # Dated completions have an Assistant inverse instead of a Task Completion token.
+    monkeypatch.setattr(assistant_storage, "get_engine", lambda: runtime)
+    monkeypatch.setattr(assistant_task_operations, "get_engine", lambda: runtime)
+    with scoped(owner):
+        proposal = draft([{"op": "complete_at", "target": {"id": dated["target"]},
+                           "when": {"kind": "day_offset", "days": -1}}], zone="Asia/Singapore")
+        code, result = confirm(proposal, protocol="activity-online-v1")
+        assert code == 200, result
+        undo = result["receipt"]["undo"]["undo_operation_id"]
+        assert assistant_task_operations.undo(
+            proposal["operation_id"], undo, str(uuid4()), protocol="activity-online-v1"
+        )[0] == 200
+
+    for patch in ({"title": "Renamed"}, {"description": "Keep"}):
+        api.patch(f"/tasks/{edited['target']}", headers=headers, json=patch).raise_for_status()
+
+    # Exercise the actual migration with the original Task and Undo history,
+    # without the generation that newer writers would have stored.
+    with admin.begin() as connection:
+        config = Config("alembic.ini")
+        config.attributes["connection"] = connection
+        command.downgrade(config, "056_workouts")
+        command.upgrade(config, "head")
+    for stale in (reopened, undone, dated):
+        assert api.post(COMMANDS, headers=headers, json=stale).status_code == 409
+        task = read_task(snapshot(api, headers).json(), stale["target"])
+        assert task["status"] == "open" and task["completion_generation"] == 0
+        fresh = stale | {"operation_id": str(uuid4()), "expected": expected | {"completion_generation": 0}}
+        api.post(COMMANDS, headers=headers, json=fresh).raise_for_status()
+    api.post(COMMANDS, headers=headers, json=edited).raise_for_status()
+    saved = read_task(snapshot(api, headers).json(), edited["target"])
+    assert saved["title"] == "Renamed" and saved["description"] == "Keep" and saved["status"] == "completed"
 
 
 def test_block_edit_saves_a_grid_plan_across_midnight_as_one_exact_plan(api):

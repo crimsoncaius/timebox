@@ -46,18 +46,23 @@ func plannerAgainstDisposableAccount() async throws {
     let first = try await request(.post, "sync/battle-plan/commands", journal.command(created))
     journal = try JSONDecoder().decode(PlannerJournal.self, from: JSONEncoder().encode(journal))
     let target = JSON.int(created.localID)
-    let expected: JSON = ["status": "open", "completed_at": .null]
+    let local = try #require(PlannerProjection(snapshot: snapshot, journal: journal).tasks.first { $0.id == created.localID })
+    #expect(local["completion_generation"] == 0)
+    var offline = PlannerJournal()
+    _ = try offline.append(["kind": "complete", "target": first["task_id"], "expected": local.completionExpectation,
+                            "values": ["captured_at": TrackingTime.stamp(.now.addingTimeInterval(50))]])
     let captured = TrackingTime.stamp(.now)
-    _ = try journal.append(["kind": "complete", "target": target, "expected": expected,
+    _ = try journal.append(["kind": "complete", "target": target, "expected": local.completionExpectation,
                             "values": ["captured_at": captured, "running_id": .null, "keep_id": .null]])
     let done = try #require(PlannerProjection(snapshot: snapshot, journal: journal).tasks.first { $0.id == created.localID })
-    _ = try journal.append(["kind": "reopen", "target": target, "expected": done.fields(["status", "completed_at"])])
+    _ = try journal.append(["kind": "reopen", "target": target, "expected": done.completionExpectation])
     try await deliver()
     let id = journal.resolve(created.localID)
     #expect(first["task_id"].int == id)
     let row = try #require(snapshot["tasks"]["items"].array.first { $0.id == id })
     #expect(row["status"] == "open")
     #expect(row["completed_at"].isNull)
+    #expect(row["completion_generation"] == 1)
     #expect(snapshot["tasks"]["items"].array.filter { $0["title"] == "Sync a local Task" }.count == 1)
 
     // An existing reminder may have been set on another client. The account
@@ -65,6 +70,20 @@ func plannerAgainstDisposableAccount() async throws {
     let reminder: JSON = "2099-01-12T00:15:00Z"
     _ = try await request(.patch, "tasks/\(id)", ["reminder_at": reminder])
     try await fetch()
+    offline = try JSONDecoder().decode(PlannerJournal.self, from: JSONEncoder().encode(offline))
+    let stale = try #require(offline.upload)
+    do {
+        _ = try await request(.post, "sync/battle-plan/commands", offline.command(stale))
+        Issue.record("An earlier completion closed the reopened Task")
+    } catch let error as HTTPFailure {
+        try #require(error.status == 409)
+        offline.reject(stale.id, reason: try #require(error.detail))
+    }
+    #expect(offline.operations.first?.rejection?.contains("Review") == true)
+    let saved = try await request(.get, "tasks/\(id)")
+    #expect(saved["status"] == "open")
+    #expect(TrackingTime.parse(saved["reminder_at"]) == TrackingTime.parse(reminder))
+
     let edit = try journal.append(["kind": "edit", "target": target,
                                    "values": ["title": "Pack sample labels"], "expected": ["title": row["title"]]])
     #expect(journal.command(edit)["values"].object["reminder_at"] == nil)
@@ -82,7 +101,7 @@ func plannerAgainstDisposableAccount() async throws {
     try tracking.accept(await request(.post, "activity/commands", tracking.first), acknowledging: start)
     let current = try #require(tracking.timeline.current)
     try #require(current["task_id"].int == id)
-    let completion = try journal.append(["kind": "complete", "target": target, "expected": expected,
+    let completion = try journal.append(["kind": "complete", "target": target, "expected": edited.completionExpectation,
         "values": ["captured_at": TrackingTime.stamp(.now), "running_id": current["id"], "keep_id": .null]])
     try await deliver()
     let stopped = try await request(.get, "activity")
@@ -95,5 +114,6 @@ func plannerAgainstDisposableAccount() async throws {
     let restored = try await request(.get, "tasks/\(id)")
     #expect(restored["status"] == "open")
     #expect(restored["completed_at"].isNull)
+    #expect(restored["completion_generation"] == 2)
     #expect(TrackingTime.parse(restored["reminder_at"]) == TrackingTime.parse(reminder))
 }

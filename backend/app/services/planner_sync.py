@@ -7,10 +7,12 @@ from uuid import UUID
 import sqlalchemy as sa
 from fastapi import HTTPException
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, TypeAdapter
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings
-from app.models.battle_plan import Project, Task
+from app.models.assistant import AssistantTaskProposal
+from app.models.battle_plan import Project, Task, TaskCompletionOperation
 from app.models.day import Day
 from app.models.task_type import TaskType
 from app.models.time_block import TimeBlock
@@ -72,6 +74,32 @@ def matches(row, expected, fields):
         elif isinstance(actual, dt.date):
             value = dt.date.fromisoformat(str(value))
         require(actual == value)
+
+
+def matches_completion(db: Session, row: Task, expected: dict) -> None:
+    fields = {"status", "completed_at"}
+    if "completion_generation" in expected:
+        require(type(expected["completion_generation"]) is int)
+        matches(row, expected, fields | {"completion_generation"})
+        return
+
+    # Older queues didn't record a generation. Never infer one from the
+    # snapshot at reconnect. Reopen left the previous status behind, while
+    # Undo restored it but retained the original completion record.
+    matches(row, expected, fields)
+    require(row.completion_generation == 0)
+    if row.completed_at is None:
+        require(row.last_non_completed_status is None)
+        prior = sa.exists().where(TaskCompletionOperation.root_task_id == row.id)
+        # Dated Assistant completions used only a proposal receipt. Two
+        # transitions since creation are needed to return to an open Task.
+        if row.version >= 3:
+            instants = AssistantTaskProposal.receipt["effects"]["completion_instants"]
+            prior |= sa.exists().where(
+                AssistantTaskProposal.undo_receipt["outcome"].as_string() == "applied",
+                sa.cast(instants, JSONB).contains([{"target_id": row.id}]),
+            )
+        require(not db.scalar(sa.select(prior)))
 
 
 def change_type(db: Session, body: Action):
@@ -253,7 +281,7 @@ def apply(db: Session, body: Action, settings: Settings, now: dt.datetime, owner
         completion.undo_task_completion(db, target, token, commit=False)
     else:
         require(not row.parent_id and not row.recurring_template_id and not row.recurrence_kind)
-        matches(row, expected, {"status", "completed_at"})
+        matches_completion(db, row, expected)
         if kind == "reopen":
             completion.reopen_task(db, target, commit=False)
         else:

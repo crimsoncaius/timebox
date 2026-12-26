@@ -104,6 +104,7 @@ export interface BattleTask {
   blocking_reason?: string | null
   status: TaskStatus
   completed_at?: string | null
+  completion_generation?: number
   version?: number
   urgency: PriorityLevel | null
   importance: PriorityLevel | null
