@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Layout } from './Layout'
@@ -96,5 +96,27 @@ describe('Layout navigation', () => {
     expect(quickTrack).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', { name: 'Apply tracking' }))
     expect(quickTrack).toHaveBeenCalledExactlyOnceWith('Reading 10 minutes ago')
+  })
+
+  it('ignores a health reply that arrives after activity reports a newer Reporting Time Zone', async () => {
+    const repository = getActivityRepository()
+    let reply!: (response: Response) => void
+    globalThis.fetch = vi.fn(async input => String(input).includes('/health')
+      ? new Promise<Response>(resolve => { reply = resolve }) : response(null)) as typeof fetch
+    let publish = () => {}
+    vi.spyOn(repository, 'subscribe').mockImplementation(listener => { publish = listener; return () => {} })
+    vi.spyOn(repository, 'now').mockReturnValue(Date.parse('2026-12-25T18:00:00Z'))
+    renderAt('/settings')
+    const day = () => screen.getByRole('link', { name: 'Day' })
+    vi.spyOn(repository, 'getSnapshot').mockReturnValue({ ...repository.state, snapshot: { reporting_timezone: 'Asia/Singapore' } as never })
+    act(() => publish())
+    expect(day()).toHaveAttribute('href', '/day/2026-12-26')
+    await act(async () => reply(response({ status: 'ok', today: '2026-12-25', timezone: 'UTC' })))
+    expect(day()).toHaveAttribute('href', '/day/2026-12-26')
+  })
+
+  it('uses health until activity is available', async () => {
+    renderAt('/settings')
+    await vi.waitFor(() => expect(screen.getByRole('link', { name: 'Day' })).toHaveAttribute('href', '/day/2026-09-19'))
   })
 })

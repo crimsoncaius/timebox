@@ -159,3 +159,64 @@ it('server clock recalibration cannot turn time before page startup into observe
   expect(test.repository.state.snapshot?.check_in?.question?.id).toBe('reading:0')
   test.adapter.stop()
 })
+
+it('a stale tab changes only the check-in setting it edited', async () => {
+  const older = new ActivityRepository(localStorage, work => work())
+  const newer = new ActivityRepository(localStorage, work => work())
+  await newer.setCheckInPreferences({ enabled: false })
+  await older.setCheckInPreferences({ thresholdMinutes: 45 })
+  expect(new ActivityRepository(localStorage).checkInPreferences()).toEqual({ enabled: false, thresholdMinutes: 45 })
+  await newer.setCheckInPreferences({ thresholdMinutes: 120 })
+  await older.setCheckInPreferences({ enabled: true })
+  expect(new ActivityRepository(localStorage).checkInPreferences()).toEqual({ enabled: true, thresholdMinutes: 120 })
+  expect(await older.setCheckInPreferences({ thresholdMinutes: 5 })).toBe(false)
+  expect(older.checkInPreferences().thresholdMinutes).toBe(120)
+})
+
+it('another tab turning check-ins off stops sampling before its storage event, and on resumes it', async () => {
+  const test = await supported()
+  const start = vi.spyOn(test.Detector.prototype, 'start')
+  const other = new ActivityRepository(localStorage, work => work())
+  await test.advance(15000)
+  expect(start).toHaveBeenCalled()
+  await other.setCheckInPreferences({ enabled: false })
+  start.mockClear(); const sent = test.commands.length
+  await test.advance(60000)
+  expect(start).not.toHaveBeenCalled()
+  expect(test.commands).toHaveLength(sent)
+  await other.setCheckInPreferences({ enabled: true })
+  await test.advance(15000)
+  expect(start).toHaveBeenCalled()
+  expect(test.repository.state.snapshot?.current?.id).toBe(1)
+  test.adapter.stop()
+})
+
+it('an opt-out during a native reading discards that reading but still accepts an answer', async () => {
+  const test = await supported()
+  const other = new ActivityRepository(localStorage, work => work())
+  let finish = () => {}
+  vi.spyOn(test.Detector.prototype, 'start').mockImplementationOnce(async function (this: EventTarget) {
+    await new Promise<void>(resolve => { finish = resolve })
+    Object.assign(this, { userState: 'active', screenState: 'unlocked' })
+  })
+  await test.advance(15000)
+  const sent = test.commands.length
+  await other.setCheckInPreferences({ enabled: false })
+  finish(); await vi.advanceTimersByTimeAsync(0)
+  expect(test.commands).toHaveLength(sent)
+  expect(await test.repository.checkIn({ action: 'confirm', question_id: 'reading:0' })).toBeTruthy()
+  expect(test.commands.at(-1)?.check_in.action).toBe('confirm')
+  test.adapter.stop()
+})
+
+it.each([true, false])('claims delivery only when a worker can show it (active: %s)', async active => {
+  const test = await supported(); test.idle()
+  const showNotification = vi.fn(async () => {})
+  Object.assign(navigator, { serviceWorker: { getRegistration: async () => ({ active: active ? {} : null, showNotification, getNotifications: async () => [] }) } })
+  vi.stubGlobal('Notification', { permission: 'granted' })
+  await test.advance(16 * 60000)
+  expect(test.repository.state.snapshot?.check_in?.question?.id).toBe('reading:0')
+  expect(showNotification).toHaveBeenCalledTimes(active ? 1 : 0)
+  expect(test.commands.filter(command => command.check_in.action === 'delivery')).toHaveLength(active ? 1 : 0)
+  test.adapter.stop()
+})

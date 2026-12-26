@@ -207,6 +207,7 @@ export class ActivityRepository {
     this.exclusive = exclusive
     try { this.journal = this.readJournal() } catch { this.storageError = 'Activity storage is unavailable. Recording has not started.' }
     this.state = { snapshot: this.project(), pending: this.journal.outbox.length > 0 || !!this.journal.planNow || !!this.journal.planUndoPending, busy: false, error: this.storageError, offline: false, feedback: this.feedback }
+    window.addEventListener('storage', event => { if (event.key === storageKey || event.key === null) this.followCheckInPreferences() })
   }
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener) } }
   getSnapshot = () => this.state
@@ -521,10 +522,25 @@ export class ActivityRepository {
     } finally { if (this.undoRejected) void this.refresh() }
   }
   checkInPreferences = (): CheckInPreferences => this.journal.checkInPreferences ?? { enabled: true, thresholdMinutes: 60 }
-  async setCheckInPreferences(preferences: CheckInPreferences) {
+  /** Adopt a choice saved by another tab without waiting for the next locked journal read. */
+  followCheckInPreferences() {
+    const previous = this.checkInPreferences()
+    try {
+      const raw = this.storage.getItem(storageKey)
+      if (!raw) return
+      this.journal = { ...this.journal, checkInPreferences: (JSON.parse(raw) as Journal).checkInPreferences }
+    } catch { return }
+    const next = this.checkInPreferences()
+    if (next.enabled === previous.enabled && next.thresholdMinutes === previous.thresholdMinutes) return
+    this.state = { ...this.state }
+    this.listeners.forEach(listener => listener())
+  }
+  async setCheckInPreferences(change: Partial<CheckInPreferences>) {
     try {
       await this.exclusive(async () => {
         this.journal = this.readJournal()
+        // Merge under the lock so a stale tab keeps the choice it did not change.
+        const preferences = { ...this.checkInPreferences(), ...change }
         if (!Number.isInteger(preferences.thresholdMinutes) || preferences.thresholdMinutes < 15 || preferences.thresholdMinutes > 480) throw new Error('Choose 15 to 480 minutes.')
         this.save({ ...this.journal, checkInPreferences: preferences }); this.publish()
       }); return true
@@ -533,11 +549,14 @@ export class ActivityRepository {
   async checkIn(event: CheckInEvent): Promise<string | false> {
     let saved: string | false = false
     const observed = this.state.snapshot?.check_in
-    if (event.action === 'candidate') event = { ...event, enabled: this.checkInPreferences().enabled, threshold_minutes: this.checkInPreferences().thresholdMinutes }
     try {
       await this.exclusive(async () => {
         if (this.storageError) throw new Error(this.storageError)
         this.journal = this.readJournal()
+        const { enabled, thresholdMinutes } = this.checkInPreferences()
+        // Another tab can turn check-ins off while a native reading is in progress.
+        if (!enabled && ['observe', 'candidate'].includes(event.action)) return
+        if (event.action === 'candidate') event = { ...event, enabled, threshold_minutes: thresholdMinutes }
         if (!this.journal.calibration || !observed) throw new Error('Connect to initialize check-ins.')
         const sequence = this.journal.sequence + 1
         const at = Math.max(this.now(), this.journal.lastAction + 1)

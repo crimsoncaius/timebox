@@ -132,3 +132,31 @@ it('requests no wake for ordinary tracking or off setting, and quietly tolerates
   expect(explain).toHaveBeenCalledWith('The display may sleep. Focus and recording continue.')
   enabled()
 })
+
+it.each([true, false])('Plan mode and Focus in an older tab keep the display setting saved elsewhere (%s)', async wake => {
+  const { repository } = await fixture()
+  new FocusController(localStorage).setWake(!wake)
+  const older = new FocusController(localStorage), newer = new FocusController(localStorage)
+  const saved = () => new FocusController(localStorage).state
+  newer.setWake(wake)
+  older.setPlanning(true); older.setPlanning(false)
+  expect(saved()).toMatchObject({ active: false, wake })
+  await older.enter(repository)
+  expect(saved()).toMatchObject({ active: true, wake })
+  newer.setWake(!wake)
+  expect(saved()).toMatchObject({ active: true, wake: !wake })
+  older.exit()
+  expect(saved()).toMatchObject({ active: false, wake: !wake })
+})
+
+it('follows a display setting saved in another tab without leaving Focus', async () => {
+  const { repository } = await fixture()
+  const older = new FocusController(localStorage), listener = vi.fn()
+  await older.enter(repository)
+  older.subscribe(listener)
+  const key = 'timebox.focus.v1:/api'
+  localStorage.setItem(key, JSON.stringify({ active: false, wake: false }))
+  window.dispatchEvent(new StorageEvent('storage', { key }))
+  expect(older.state).toMatchObject({ active: true, wake: false })
+  expect(listener).toHaveBeenCalledTimes(1)
+})

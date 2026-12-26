@@ -115,11 +115,17 @@ export function Layout({ children, mainClassName }: { children: ReactNode; mainC
   }, [])
   useEffect(() => {
     const repository = getActivityRepository()
-    if (!zone) void api.health().then(health => setToday(health.today)).catch(() => setToday(null))
-    return repository.subscribe(() => {
+    // Health only fills in until activity reports a zone. Its reply can predate a saved zone change.
+    let settled = false
+    const fallback = (value: string | null) => { if (!settled) setToday(value) }
+    if (!zone) void api.health().then(health => fallback(health.today)).catch(() => fallback(null))
+    const unsubscribe = repository.subscribe(() => {
       const snapshot = repository.getSnapshot().snapshot
-      if (snapshot) setToday(calendarIsoDateInTimeZone(new Date(repository.now()), snapshot.reporting_timezone))
+      if (!snapshot) return
+      settled = true
+      setToday(calendarIsoDateInTimeZone(new Date(repository.now()), snapshot.reporting_timezone))
     })
+    return () => { settled = true; unsubscribe() }
   }, [zone])
   // A remounted rail must link directly to the cached Day before health replies.
   const dayDate = zone ? calendarIsoDateInTimeZone(new Date(getActivityRepository().now()), zone) : today
