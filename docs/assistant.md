@@ -888,7 +888,10 @@ Undo of complete-now restores eligible Task state and plans while tracking
 stays stopped. A set with permanent deletion, a Recurring Task Series
 change, overlapping complete-now steps or a changed in-flight reminder
 claim has no Undo. Later changes to affected work or an elapsed prior
-reminder can cause Undo to conflict. Confirmation and Undo require a live
+reminder can cause Undo to conflict. If you start tracking a reopened Task
+or schedule it for after its original completion, Undo reports a conflict.
+The Task stays open and the recording and plan stay intact. A stopped
+recording alone does not block Undo. Confirmation and Undo require a live
 connection. Android reconciles local writes before fetching the review and
 persists the submission identity before sending. After connection loss,
 Android checks status and offers an explicit retry when allowed.

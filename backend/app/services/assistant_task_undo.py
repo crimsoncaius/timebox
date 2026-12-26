@@ -5,13 +5,15 @@ import datetime as dt
 import json
 
 from sqlalchemy import select
+from sqlalchemy.orm import joinedload
 
 from app.core.time import as_utc
-from app.models.battle_plan import Project, Task
+from app.models.battle_plan import Project, Task, TaskStatus
 from app.models.task_type import TaskType
 from app.models.time_block import TimeBlock
 from app.services import assistant_ordinary_task_changes as ordinary
 from app.services import assistant_series_changes as series
+from app.services import planned_intervals
 from app.services import task_completion_service as completion
 from app.services.battle_plan._shared import TRASH_DAYS
 from app.services.battle_plan.tasks import trash_task
@@ -83,6 +85,25 @@ def capture(db, operations, *, field_names, flags, completed_fields, wire):
     return before, parents
 
 
+def _reopen_links(db, task_id, fields, wire, digest):
+    """Work that would conflict with restoring Done can change without a Task edit."""
+    if fields.get("status") != TaskStatus.completed:
+        return set()
+    links = set()
+    active_id, _ = completion._peek_active_actual(db, task_id)
+    if active_id is not None:
+        active = db.get(TimeBlock, active_id)
+        links.add(digest(["running", active.id, wire(active.created_at), wire(active.start_at)]))
+    completed_at = _typed("completed_at", fields.get("completed_at"))
+    zone = planned_intervals.zone_name(db)
+    plans = completion._planned_for_task_select(task_id).options(joinedload(TimeBlock.day))
+    for plan in db.scalars(plans):
+        start, end = planned_intervals.interval(plan, zone)
+        if completed_at is None or start > completed_at:
+            links.add(digest(["plan", plan.id, wire(plan.created_at), wire(start), wire(end)]))
+    return links
+
+
 def record(db, captured, created_ids, completion_tokens, wire, digest):
     if captured is None:
         return None
@@ -93,8 +114,12 @@ def record(db, captured, created_ids, completion_tokens, wire, digest):
         changed = {name: value for name, value in values.items() if wire(getattr(row, name)) != value}
         if any(changed.get(name) is not None for name in CLAIM_FIELDS):
             return None
-        inverse.append({"id": task_id, "version": row.version, "created_at": wire(row.created_at), "set": changed,
-                        "after_hash": digest({name: wire(getattr(row, name)) for name in changed})})
+        item = {"id": task_id, "version": row.version, "created_at": wire(row.created_at), "set": changed,
+                "after_hash": digest({name: wire(getattr(row, name)) for name in changed})}
+        # A dated completion may already have plans or a running Actual (ADR 0015).
+        if links := _reopen_links(db, task_id, changed, wire, digest):
+            item["reopen_links"] = sorted(links)
+        inverse.append(item)
     created = []
     for task_id in sorted(created_ids):
         row = db.get(Task, task_id)
@@ -111,7 +136,7 @@ def _typed(name, value):
     if value is None:
         return None
     kind = Task.__table__.columns[name].type.python_type
-    return kind.fromisoformat(value) if kind in {dt.date, dt.datetime} else kind(value)
+    return kind.fromisoformat(value) if issubclass(kind, dt.date) else kind(value)
 
 
 def apply(db, token, legacy_task_id, now, wire, digest):
@@ -144,6 +169,9 @@ def apply(db, token, legacy_task_id, now, wire, digest):
         row = rows[item["id"]]
         if digest({name: wire(getattr(row, name)) for name in fields}) != item["after_hash"]:
             raise ValueError("A reviewed Task field changed")
+        # Stopping a recording is safe. Only new or rescheduled work blocks Undo.
+        if _reopen_links(db, row.id, fields, wire, digest).difference(item.get("reopen_links", ())):
+            raise ValueError("The reopened Task has new plans or tracking")
         if "deleted_at" in fields:
             prior_trash_time = _typed("deleted_at", fields["deleted_at"])
             if any(value and as_utc(value) < now - dt.timedelta(days=TRASH_DAYS)
