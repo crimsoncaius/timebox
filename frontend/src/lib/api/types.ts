@@ -88,6 +88,8 @@ export interface BattleTask {
   project: Project | null
   task_type_id: number | null
   task_type: TaskType | null
+  /** A path queued with a new Task, before the server assigns its ID. */
+  task_type_path?: string
   recurring_template_id?: number | null
   recurring_template_title?: string | null
   occurrence_key?: string | null

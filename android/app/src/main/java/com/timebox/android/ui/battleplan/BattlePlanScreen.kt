@@ -207,7 +207,7 @@ internal fun BattlePlanScreen(
                 onDraftChange = composerActions.changeDraft,
                 onReminderEnabledChange = composerActions.changeReminderEnabled,
                 onDismiss = { composerActions.show(false) },
-                onCreate = { composerActions.create("", "", null) },
+                onCreate = composerActions.create,
                 onCreateTaskType = composerActions.createTaskType,
             )
         }

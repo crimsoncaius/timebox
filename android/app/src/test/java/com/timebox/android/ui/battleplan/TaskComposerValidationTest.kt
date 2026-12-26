@@ -4,6 +4,7 @@ import androidx.lifecycle.SavedStateHandle
 import com.timebox.android.data.PriorityLevel
 import com.timebox.android.data.Project
 import com.timebox.android.data.TaskStatus
+import com.timebox.android.ui.day.ShownTaskType
 import java.time.Instant
 import java.time.LocalDate
 import org.junit.Assert.assertEquals
@@ -20,6 +21,35 @@ class TaskComposerValidationTest {
             validateTaskComposer(draft, zone))
         val valid = validateTaskComposer(draft.copy(deadlineTime = "03:15"), zone) as TaskComposerValidation.Valid
         assertEquals(Instant.parse("2027-03-14T07:15:00Z"), valid.request.deadlineAt)
+    }
+
+    @Test fun savingKeepsTheInferredTypeTheDraftShowed() {
+        val draft = TaskComposerDraft(title = "Write  abstract")
+        val shown = ShownTaskType("Write abstract", 4, null)
+        assertEquals(4, draft.withShownType(shown).taskTypeId)
+        assertEquals("writing", draft.withShownType(ShownTaskType("Write abstract", null, "writing")).pendingTypePath)
+        assertEquals(draft.copy(title = "Run"), draft.copy(title = "Run").withShownType(shown))
+        for (chosen in listOf(draft.copy(typeCleared = true), draft.copy(taskTypeId = 9), draft.copy(pendingTypePath = "work")))
+            assertEquals(chosen, chosen.withShownType(shown))
+    }
+
+    @Test fun aDraftKeepsAnUnavailableChoiceForReview() {
+        val projects = listOf(Project(42, "Timebox", Instant.EPOCH, Instant.EPOCH))
+        val draft = TaskComposerDraft(title = "Task", projectId = -3, taskTypeId = 9)
+        assertEquals("This Project is no longer available. Choose another before adding the Task.",
+            unavailableChoice(draft, projects, emptyList()))
+        assertEquals("This Task Type is no longer available. Choose another before adding the Task.",
+            unavailableChoice(draft.resolved(mapOf(-3 to 42)), projects, emptyList()))
+        assertEquals(null, unavailableChoice(TaskComposerDraft(title = "Task"), projects, emptyList()))
+    }
+
+    @Test fun queuedCreateSendsNullOnlyForAnExplicitUnset() {
+        fun values(draft: TaskComposerDraft) =
+            (validateTaskComposer(draft, "UTC") as TaskComposerValidation.Valid).request.queuedValues()
+        val draft = TaskComposerDraft(title = "Task", description = "Notes")
+        assertEquals(setOf("title", "description"), values(draft).keys)
+        assertEquals(kotlinx.serialization.json.JsonNull, values(draft.copy(typeCleared = true))["task_type_id"])
+        assertEquals(setOf("title", "description", "task_type_path"), values(draft.copy(pendingTypePath = "work")).keys)
     }
 
     @Test fun reminderWithoutDeadlineIsAccepted() {

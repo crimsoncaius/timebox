@@ -149,8 +149,12 @@ final class PlannerStore {
 
     @discardableResult func submit(_ action: JSON) throws -> Int { try enqueue(action).localID }
 
-    func edit(_ row: JSON, changes: JSON) throws {
-        let fields = changes.object.filter { row[$0.key] != $0.value }
+    /// Clearing an empty Task Type still matters. It ends automatic classification
+    /// that may be waiting on the server.
+    func edit(_ row: JSON, changes: JSON, clearingType: Bool = false) throws {
+        let fields = changes.object.filter {
+            row[$0.key] != $0.value || (clearingType && $0.key == "task_type_id" && $0.value.isNull)
+        }
         guard !fields.isEmpty else { return }
         var keys = Set(fields.keys)
         for pair in [["is_blocked", "blocking_reason"], ["deadline_date", "deadline_at"]] {

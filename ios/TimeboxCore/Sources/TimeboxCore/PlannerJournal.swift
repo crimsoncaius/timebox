@@ -70,6 +70,11 @@ public struct PlannerJournal: Codable, Sendable {
     public private(set) var operations: [PlannerOperation] = []
     private var aliases: [Int: Int] = [:]
     private var next = -1
+    /// Task Types the server assigned to records whose creator only had a guess.
+    /// An editor opened before the receipt still holds that guess. It cannot
+    /// outlive the process, so neither does this.
+    private var assignedTypes: [Int: JSON] = [:]
+    private enum CodingKeys: String, CodingKey { case operations, aliases, next }
     public init() {}
     public func resolve(_ id: Int) -> Int { aliases[id] ?? id }
     public func command(_ op: PlannerOperation) -> JSON {
@@ -172,6 +177,10 @@ public struct PlannerJournal: Codable, Sendable {
         guard missing.isSubset(of: Set(operations.filter { $0.rejection == nil }.flatMap(\.created))),
               !operations.contains(where: { $0.rejection != nil && $0.id == action["values"]["operation"].string })
         else { throw PlannerFailure.invalid }
+        if input["kind"] == "edit", let target = input["target"].int, let type = assignedTypes[target] {
+            if action["expected"].object["task_type_id"] != nil { action["expected"]["task_type_id"] = type }
+            if action["values"].object["task_type_id"] != nil { assignedTypes[target] = nil }
+        }
         let id = UUID().uuidString.lowercased()
         action["operation_id"] = .string(id)
         let op = PlannerOperation(id: id, accepted: now, action: action, created: (0..<count).map { next - $0 },
@@ -254,8 +263,9 @@ public struct PlannerJournal: Codable, Sendable {
             if operations[index].action["expected"].object["task_type_id"] != nil {
                 operations[index].action["expected"]["task_type_id"] = type
             }
-            if operations[index].action["values"].object["task_type_id"] != nil { break }
+            if operations[index].action["values"].object["task_type_id"] != nil { return }
         }
+        assignedTypes[id] = type
     }
 }
 

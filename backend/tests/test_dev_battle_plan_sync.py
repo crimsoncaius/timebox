@@ -1548,3 +1548,32 @@ def test_series_creation_retry_is_scoped_to_its_planner(api):
     assert second["title"] == "Bob reading"
     assert submit(alice, "Alice reading")["current_tasks"] == first["current_tasks"]
     assert submit(bob, "Bob reading")["current_tasks"] == second["current_tasks"]
+
+
+def test_an_explicit_type_choice_beats_classification_it_never_saw(sync_app, api):
+    _, admin, _ = sync_app
+    headers, _ = account(api, "alice")
+
+    def send(kind, target=None, values=None, expected=None, code=200):
+        body = dict(operation_id=str(uuid4()), kind=kind, target=target, values=values or {}, expected=expected or {})
+        response = api.post(COMMANDS, headers=headers, json=body)
+        assert response.status_code == code, response.text
+        return response.json()
+
+    def new_type(name):
+        return send("type_create", values={"name": name, "paths": [name]})["result"]["ids"][0]
+
+    writing, research = new_type("draft writing"), new_type("draft research")
+    empty = {"task_type_id": None, "description": ""}
+    for choice in (None, research):
+        for automatic in (True, False):
+            task = send("create", values={"title": "Prepare outline", "task_type_id": None})["task_id"]
+            with admin.begin() as db:
+                db.execute(sa.text("UPDATE tasks SET task_type_id=:type, inference_token=:token WHERE id=:id"),
+                           {"type": writing, "token": "applied:x" if automatic else None, "id": task})
+            # Only a type no person chose may be replaced without review.
+            send("edit", task, {"task_type_id": choice, "description": "Add captions"}, empty,
+                 200 if automatic else 409)
+            row = read_task(snapshot(api, headers).json(), task)
+            assert (row["task_type_id"], row["description"]) == (
+                (choice, "Add captions") if automatic else (writing, ""))

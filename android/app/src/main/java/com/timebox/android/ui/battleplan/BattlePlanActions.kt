@@ -6,6 +6,7 @@ import com.timebox.android.data.BattleTask
 import com.timebox.android.data.Project
 import com.timebox.android.data.TaskCollection
 import com.timebox.android.data.TaskStatus
+import com.timebox.android.ui.day.ShownTaskType
 
 /**
  * What Battle Plan can be asked to do, grouped the way the screen already splits its body.
@@ -59,7 +60,7 @@ internal data class BattlePlanProjectActions(
 @Immutable
 internal data class BattlePlanComposerActions(
     val show: (Boolean) -> Unit = {},
-    val create: (String, String, Int?) -> Unit = { _, _, _ -> },
+    val create: (ShownTaskType?) -> Unit = {},
     val changeDraft: (TaskComposerDraft) -> Unit = {},
     val changeReminderEnabled: (Boolean) -> Unit = {},
     val createTaskType: (String) -> Unit = {},

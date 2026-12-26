@@ -10,6 +10,27 @@ enum TaskTypeRules {
         allowUnset ? types.filter { $0["name"].string != neutral } : types
     }
 
+    /// The path Android and web store for this input, or nil when it names nothing.
+    static func canonical(_ input: String) -> String? {
+        let parts = input.components(separatedBy: "/").map(collapsed).filter { !$0.isEmpty }
+        return parts.isEmpty ? nil : parts.joined(separator: "/").lowercased()
+    }
+
+    static func collapsed(_ input: String) -> String {
+        input.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+
+    static func search(_ types: [JSON], _ query: String) -> [JSON] {
+        guard let path = canonical(query) else { return types }
+        return types.filter { ($0["name"].string.flatMap(canonical) ?? "").localizedCaseInsensitiveContains(path) }
+    }
+
+    /// Older versions could save a path with repeated spaces. Reuse it instead
+    /// of adding one that looks the same.
+    static func named(_ path: String, in types: [JSON]) -> JSON? {
+        types.first { $0["name"].string == path } ?? types.first { $0["name"].string.flatMap(canonical) == path }
+    }
+
     static func nestedPaths(_ types: [JSON], source: String, destination: String) -> [String] {
         types.compactMap { row in
             guard let name = row["name"].string, name.hasPrefix(source + "/") else { return nil }
@@ -30,11 +51,36 @@ enum TaskTypeRules {
     }
 }
 
+/// The automatic Task Type a draft is showing. Another draft of the same name can
+/// be offered something else, so Save sends this one instead of leaving it out.
+struct InferredTaskType: Equatable {
+    let name: String
+    let path: String
+    let id: Int?
+
+    init?(_ preview: JSON, name: String, choices: [JSON], allowUnset: Bool) {
+        self.name = name
+        if let path = preview["new_path"].string, !allowUnset || path != TaskTypeRules.neutral {
+            self.path = path
+            id = nil
+        } else if let type = choices.first(where: { $0.id == preview["task_type_id"].int }), let path = type["name"].string {
+            self.path = path
+            id = type.id
+        } else { return nil }
+    }
+
+    /// Nothing once the title or catalog has moved on from what was shown.
+    func fields(title: String, types: [JSON]) -> JSON {
+        guard TaskTypeRules.collapsed(title) == name else { return [:] }
+        guard let id else { return ["task_type_path": .string(path)] }
+        return types.contains { $0.id == id } ? ["task_type_id": .int(id)] : [:]
+    }
+}
+
 extension PlannerStore {
     static func normalizedTypePath(_ input: String) throws -> String {
-        let parts = input.components(separatedBy: "/").map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
-        guard !parts.contains("") else { throw PlannerFailure.invalid }
-        return parts.joined(separator: "/")
+        guard let path = TaskTypeRules.canonical(input) else { throw PlannerFailure.invalid }
+        return path
     }
 
     @discardableResult
@@ -45,7 +91,7 @@ extension PlannerStore {
         }
         let parts = name.components(separatedBy: "/")
         let existing = Set(types.compactMap { $0["name"].string })
-        if let match = types.first(where: { $0["name"].string == name }) {
+        if let match = type == nil ? TaskTypeRules.named(name, in: types) : types.first(where: { $0["name"].string == name }) {
             guard type == nil || type?.id == match.id else { throw PlannerFailure.invalid }
             return match.id
         }
@@ -76,6 +122,7 @@ struct TaskTypeField: View {
     var draftPath: Binding<String?>? = nil
     /// A new path already saved with the record, before sync adds it to the catalog.
     var savedPath: String? = nil
+    var inferred: Binding<InferredTaskType?>? = nil
     var allowUnset = false
     var unsetLabel = "None"
     var recommendationEnabled = true
@@ -98,7 +145,7 @@ struct TaskTypeField: View {
     private var choices: [JSON] { TaskTypeRules.choices(planner.types, allowUnset: allowUnset) }
 
     private var context: Context {
-        let name = suggestionFor.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+        let name = TaskTypeRules.collapsed(suggestionFor)
         return Context(name: String(name.prefix(2000)), query: picking ? String(query.prefix(2000)) : "",
                        catalog: planner.types, automatic: automatic && selection == nil && draftPath?.wrappedValue == nil)
     }
@@ -115,11 +162,9 @@ struct TaskTypeField: View {
 
     private var hint: String? {
         guard context.automatic else { return nil }
-        if let path = preview["new_path"].string, !allowUnset || path != TaskTypeRules.neutral {
-            return "Inferred · " + path + " (new)"
+        if let shown = InferredTaskType(preview, name: context.name, choices: choices, allowUnset: allowUnset) {
+            return "Inferred · " + shown.path + (shown.id == nil ? " (new)" : "")
         }
-        if let type = choices.first(where: { $0.id == preview["task_type_id"].int }),
-           let name = type["name"].string { return "Inferred · " + name }
         return identifying ? "Identifying…" : nil
     }
 
@@ -132,17 +177,23 @@ struct TaskTypeField: View {
             LabeledContent(title) {
                 let id = selection.map(planner.resolved)
                 let selected = choices.first(where: { $0.id == id })?["name"].string
-                Text(draftPath?.wrappedValue ?? selected ?? savedPath ?? hint ?? (allowUnset ? unsetLabel : "Choose…"))
+                // A type deleted on another device stays visible as a choice to replace.
+                let missing = id != nil && planner.ready && !planner.types.contains { $0.id == id }
+                Text(draftPath?.wrappedValue ?? selected ?? savedPath ?? hint ??
+                     (missing ? TaskDetail.unavailable : allowUnset ? unsetLabel : "Choose…"))
             }
         }
         .task(id: Context(name: context.name, query: "", catalog: context.catalog, automatic: context.automatic)) {
             preview = .null
+            inferred?.wrappedValue = nil
             identifying = false
             guard context.automatic, !context.name.isEmpty else { return }
             do {
                 try await Task.sleep(for: .milliseconds(450))
                 identifying = true
-                preview = try await lookup(context, infer: true)
+                let shown = context
+                preview = try await lookup(shown, infer: true)
+                inferred?.wrappedValue = InferredTaskType(preview, name: shown.name, choices: choices, allowUnset: allowUnset)
             } catch {}
             if !Task.isCancelled { identifying = false }
         }
@@ -239,7 +290,7 @@ struct TaskTypeField: View {
                     }
                 }
             }
-            let rows = choices.filter { query.isEmpty || $0["name"].string?.localizedCaseInsensitiveContains(query) == true }
+            let rows = TaskTypeRules.search(choices, query)
             ForEach(rows, id: \.id) { row in
                 Button { choose(row.id) } label: {
                     HStack {
@@ -252,8 +303,8 @@ struct TaskTypeField: View {
             }
             if let candidate = try? PlannerStore.normalizedTypePath(query),
                !allowUnset || candidate != TaskTypeRules.neutral,
-               !choices.contains(where: { $0["name"].string == candidate }) {
-                Button("Create “\(query)”", systemImage: "plus") { create(query) }
+               TaskTypeRules.named(candidate, in: choices) == nil {
+                Button("Create “\(candidate)”", systemImage: "plus") { create(candidate) }
             }
         }
         .listStyle(.plain)
@@ -286,7 +337,7 @@ struct TaskTypeField: View {
         do {
             let name = try PlannerStore.normalizedTypePath(input)
             guard !allowUnset || name != TaskTypeRules.neutral else { throw PlannerFailure.invalid }
-            if let existing = planner.types.first(where: { $0["name"].string == name }) {
+            if let existing = TaskTypeRules.named(name, in: planner.types) {
                 choose(existing.id)
             } else if let draftPath {
                 selection = nil
@@ -309,13 +360,13 @@ struct TypeOutlineRow: Identifiable {
     var id: Int { type.id }
 
     static func visible(_ types: [JSON], search: String, collapsed: Set<Int>) -> [Self] {
-        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        let query = TaskTypeRules.canonical(search)
         let records = types.compactMap { type in
             type["name"].string.map { (type, $0, $0.split(separator: "/")) }
         }
-        if !query.isEmpty {
+        if let query {
             return records.compactMap { type, path, _ in
-                guard path.localizedCaseInsensitiveContains(query) else { return nil }
+                guard TaskTypeRules.canonical(path)?.localizedCaseInsensitiveContains(query) == true else { return nil }
                 return Self(type: type, path: path, label: path, depth: 0, branch: false)
             }
         }

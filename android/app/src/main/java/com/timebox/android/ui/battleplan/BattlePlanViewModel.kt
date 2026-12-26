@@ -7,7 +7,6 @@ import com.timebox.android.data.BattlePlanPreferences
 import com.timebox.android.data.BattlePlanSort
 import com.timebox.android.data.BattleTask
 import com.timebox.android.data.toDto
-import com.timebox.android.data.fields
 import com.timebox.android.data.BattlePlanSyncView
 import com.timebox.android.data.BattleTaskCreate
 import com.timebox.android.data.BattleTaskPatch
@@ -23,8 +22,11 @@ import com.timebox.android.data.Subtask
 import com.timebox.android.data.TaskType
 import com.timebox.android.data.TimeboxRepository
 import com.timebox.android.data.apiError
+import com.timebox.android.data.remote.ApiFactory
 import com.timebox.android.data.remote.PatchField
 import com.timebox.android.ui.taskcompletion.TaskCompletion
+import com.timebox.android.ui.day.ShownTaskType
+import com.timebox.android.ui.day.inferenceName
 import com.timebox.android.ui.readiness.ReadyToPlanCoordinator
 import com.timebox.android.ui.undo.UndoLifecycle
 import com.timebox.android.ui.undo.UndoNotice
@@ -47,6 +49,8 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.encodeToJsonElement
+import kotlinx.serialization.json.jsonObject
 
 enum class BattlePlanScopeKind { All, Admin, Project }
 
@@ -373,6 +377,8 @@ class BattlePlanViewModel internal constructor(
             current.copy(
                 loading = false, refreshing = false, error = null,
                 projects = snapshot.projects, taskTypes = snapshot.taskTypes, tasks = projectReadiness(list.items),
+                composerDraft = current.composerDraft.resolved(snapshot.ids),
+                composerInitialDraft = current.composerInitialDraft.resolved(snapshot.ids),
                 syncPendingTaskIds = snapshot.pendingTaskIds,
                 selectedScope = selectedScope, selectedStatus = saved?.status ?: current.selectedStatus,
                 sort = saved?.sort ?: current.sort,
@@ -555,7 +561,7 @@ class BattlePlanViewModel internal constructor(
                 onSuccess = { created ->
                     val types = repository.listTaskTypes().getOrElse { _state.value.taskTypes + created }
                     _state.update { current ->
-                        val draft = current.composerDraft.copy(taskTypeId = created.id)
+                        val draft = current.composerDraft.copy(taskTypeId = created.id, typeCleared = false, pendingTypePath = null)
                         current.copy(
                             taskTypes = types,
                             composerDraft = draft.copy(dirty = draft.hasMeaningfulChangesFrom(current.composerInitialDraft)),
@@ -641,9 +647,13 @@ class BattlePlanViewModel internal constructor(
 
     fun consumeRestoredTrashTask() = _state.update { it.copy(restoredTrashTaskId = null) }
 
-    fun createTask() {
+    fun createTask(shown: ShownTaskType? = null) {
         val current = _state.value
-        val validation = validateTaskComposer(current.composerDraft, current.timezone)
+        val draft = current.composerDraft.resolved(repository.battlePlanSync?.view?.value?.ids.orEmpty())
+        val unavailable = if (current.loading || current.error != null || current.composerCreatedTaskId != null) null
+            else unavailableChoice(draft, current.projects, current.taskTypes)
+        val validation = unavailable?.let(TaskComposerValidation::Invalid)
+            ?: validateTaskComposer(draft.withShownType(shown), current.timezone)
         if (validation is TaskComposerValidation.Invalid) {
             _state.update { it.copy(composerSubmitted = true, composerError = validation.message) }
             return
@@ -662,7 +672,7 @@ class BattlePlanViewModel internal constructor(
             viewModelScope.launch {
                 val saved = if (validation.request == BattleTaskCreate(validation.request.title) && current.composerDraft.subtasks.isEmpty())
                     sync.enqueueCreate(validation.request.title, operationId)
-                else sync.action("create",validation.request.toDto().fields(),operation=operationId,composer=current.composerDraft.subtasks)
+                else sync.action("create",validation.request.queuedValues(),operation=operationId,composer=current.composerDraft.subtasks)
                 saved.fold(
                     onSuccess = { finishLocalCreate() },
                     onFailure = { failure ->
@@ -999,6 +1009,29 @@ class BattlePlanViewModel internal constructor(
         )
     }
 }
+
+internal const val UnavailableChoice = "Unavailable"
+
+/** A draft can outlive the Project or Task Type it chose. Keep it editable until the person picks a replacement. */
+internal fun unavailableChoice(draft: TaskComposerDraft, projects: List<Project>, types: List<TaskType>): String? {
+    val label = when {
+        draft.projectId != null && projects.none { it.id == draft.projectId } -> "Project"
+        draft.taskTypeId != null && types.none { it.id == draft.taskTypeId } -> "Task Type"
+        else -> return null
+    }
+    return "This $label is no longer available. Choose another before adding the Task."
+}
+
+internal fun TaskComposerDraft.resolved(ids: Map<Int, Int>) =
+    copy(projectId = projectId?.let { ids[it] ?: it }, taskTypeId = taskTypeId?.let { ids[it] ?: it })
+
+/** Save the default this draft displays. A default for an earlier title does not apply. */
+internal fun TaskComposerDraft.withShownType(shown: ShownTaskType?) =
+    if (shown == null || taskTypeId != null || pendingTypePath != null || typeCleared || shown.name != inferenceName(title)) this
+    else copy(taskTypeId = shown.typeId, pendingTypePath = shown.path)
+
+/** Omits unanswered fields. An explicit null type would mean Unset and cancel classification. */
+internal fun BattleTaskCreate.queuedValues() = ApiFactory.json.encodeToJsonElement(toDto()).jsonObject
 
 sealed interface TaskComposerValidation {
     data class Valid(val request: BattleTaskCreate) : TaskComposerValidation

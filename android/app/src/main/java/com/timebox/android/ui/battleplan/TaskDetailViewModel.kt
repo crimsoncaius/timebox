@@ -87,6 +87,9 @@ data class TaskDetailUiState(
     val status: TaskStatus = TaskStatus.Open,
     val projectId: Int? = null,
     val taskTypeId: Int? = null,
+    /** The person chose Unset, even if the type was already empty. */
+    val typeCleared: Boolean = false,
+    val pendingTypePath: String? = null,
     val urgency: PriorityLevel? = null,
     val importance: PriorityLevel? = null,
     val deadlineMode: TaskDeadlineMode = TaskDeadlineMode.None,
@@ -290,7 +293,7 @@ class TaskDetailViewModel internal constructor(
                 val stored = recovery.getOrNull()?.takeUnless { saved ->
                     saved.operationId != null && saved.operationId == snapshot.acceptedRename
                 }
-                val restored = stored?.takeIf { it.baselineVersion == task.version }?.draft
+                val restored = stored?.takeIf { it.baselineVersion == task.version }?.draft?.withAssignedType(baseline)
                 base.withDraft(restored ?: baseline).copy(
                     baselineDraft = baseline, editing = restored != null,
                     draftOperationId = stored?.operationId,
@@ -324,7 +327,7 @@ class TaskDetailViewModel internal constructor(
         edit { copy(status = value) }
     }
     fun setProject(value: Int?) = edit { copy(projectId = value) }
-    fun setTaskType(value: Int?) = edit { copy(taskTypeId = value) }
+    fun setTaskType(value: Int?) = edit { copy(taskTypeId = value, typeCleared = value == null, pendingTypePath = null) }
     fun createTaskTypeAndChoose(path: String) {
         val current = _state.value
         if (current.saving || current.task?.status == TaskStatus.Completed) return
@@ -333,7 +336,7 @@ class TaskDetailViewModel internal constructor(
                 onSuccess = { created ->
                     val types = repository.listTaskTypes().getOrElse { _state.value.taskTypes + created }
                     _state.update { it.copy(taskTypes = types) }
-                    saveField(_state.value.toTaskDetailDraft().copy(taskTypeId = created.id))
+                    saveField(_state.value.toTaskDetailDraft().copy(taskTypeId = created.id, typeCleared = false, pendingTypePath = null))
                 },
                 onFailure = { cause ->
                     _state.update { it.copy(saveError = cause.apiError.message) }
@@ -594,8 +597,11 @@ class TaskDetailViewModel internal constructor(
         saveField(_state.value.toTaskDetailDraft().copy(title = title), observedTitle)
     }
 
-    private fun saveField(draft: TaskDetailDraft, observedTitle: String?) {
+    private fun saveField(requested: TaskDetailDraft, observedTitle: String?) {
         val current = _state.value
+        // Only a Task's own pending classification can fill an empty type later.
+        val draft = if (current.task?.recurrenceKind != null || current.task?.recurringTemplateId != null)
+            requested.copy(typeCleared = false) else requested
         if (current.saving || current.task?.status == TaskStatus.Completed || current.recoveryConflict != null) return
         _state.value = current.withDraft(draft).copy(
             editing = true,
@@ -727,7 +733,8 @@ class TaskDetailViewModel internal constructor(
                     description = draft.description.changedFrom(normalizedBaseline.description),
                     status = draft.status.changedFrom(normalizedBaseline.status),
                     projectId = if (current.isSubtask) PatchField.Absent else draft.projectId.changedNullableFrom(normalizedBaseline.projectId),
-                    taskTypeId = draft.taskTypeId.changedNullableFrom(normalizedBaseline.taskTypeId),
+                    taskTypeId = if (draft.typeCleared && draft.taskTypeId == null) PatchField.Null
+                        else draft.taskTypeId.changedNullableFrom(normalizedBaseline.taskTypeId),
                     urgency = draft.urgency.changedNullableFrom(normalizedBaseline.urgency),
                     importance = draft.importance.changedNullableFrom(normalizedBaseline.importance),
                     deadlineDate = parsed.deadlineDate.changedNullableFrom(original.deadlineDate),
@@ -857,6 +864,7 @@ internal fun BattleTask.toTaskDetailDraft(zone: ZoneId): TaskDetailDraft {
         status = status,
         projectId = projectId,
         taskTypeId = taskTypeId,
+        pendingTypePath = taskType?.name.takeIf { taskTypeId == null },
         urgency = urgency,
         importance = importance,
         deadlineMode = deadlineMode,
@@ -875,6 +883,8 @@ internal fun TaskDetailUiState.toTaskDetailDraft() = TaskDetailDraft(
     status = status,
     projectId = projectId,
     taskTypeId = taskTypeId,
+    typeCleared = typeCleared,
+    pendingTypePath = pendingTypePath,
     urgency = urgency,
     importance = importance,
     deadlineMode = deadlineMode,
@@ -892,6 +902,8 @@ internal fun TaskDetailUiState.withDraft(draft: TaskDetailDraft) = copy(
     status = draft.status,
     projectId = draft.projectId,
     taskTypeId = draft.taskTypeId,
+    typeCleared = draft.typeCleared,
+    pendingTypePath = draft.pendingTypePath,
     urgency = draft.urgency,
     importance = draft.importance,
     deadlineMode = draft.deadlineMode,
@@ -902,6 +914,10 @@ internal fun TaskDetailUiState.withDraft(draft: TaskDetailDraft) = copy(
     reminderTime = draft.reminderTime,
     readyToPlan = draft.readyToPlan,
 )
+
+/** A draft kept through sync shows the type its queued path became, not an accidental Unset. */
+internal fun TaskDetailDraft.withAssignedType(saved: TaskDetailDraft) =
+    if (pendingTypePath != null && saved.taskTypeId != null) copy(taskTypeId = saved.taskTypeId, pendingTypePath = null) else this
 
 internal fun TaskDetailDraft.normalized() = copy(title = title.trim(), description = description.trim())
 
@@ -916,6 +932,8 @@ private object TaskDetailDraftKeys {
     const val HasProject = "taskDetail.draft.hasProject"
     const val TaskTypeId = "taskDetail.draft.taskTypeId"
     const val HasTaskType = "taskDetail.draft.hasTaskType"
+    const val TypeCleared = "taskDetail.draft.typeCleared"
+    const val TypePath = "taskDetail.draft.typePath"
     const val Urgency = "taskDetail.draft.urgency"
     const val Importance = "taskDetail.draft.importance"
     const val DeadlineMode = "taskDetail.draft.deadlineMode"
@@ -928,7 +946,7 @@ private object TaskDetailDraftKeys {
 
     val all = listOf(
         TaskId, BaselineVersion, Editing, Title, Description, Status, ProjectId, HasProject,
-        TaskTypeId, HasTaskType, Urgency, Importance, DeadlineMode, DeadlineDate, DeadlineTime,
+        TaskTypeId, HasTaskType, TypeCleared, TypePath, Urgency, Importance, DeadlineMode, DeadlineDate, DeadlineTime,
         ReminderEnabled, ReminderDate, ReminderTime, ReadyToPlan,
     )
 }
@@ -949,6 +967,8 @@ internal fun persistTaskDetailDraft(
     handle[TaskDetailDraftKeys.ProjectId] = draft.projectId
     handle[TaskDetailDraftKeys.HasTaskType] = draft.taskTypeId != null
     handle[TaskDetailDraftKeys.TaskTypeId] = draft.taskTypeId
+    handle[TaskDetailDraftKeys.TypeCleared] = draft.typeCleared
+    handle[TaskDetailDraftKeys.TypePath] = draft.pendingTypePath
     handle[TaskDetailDraftKeys.Urgency] = draft.urgency?.name
     handle[TaskDetailDraftKeys.Importance] = draft.importance?.name
     handle[TaskDetailDraftKeys.DeadlineMode] = draft.deadlineMode.name
@@ -976,6 +996,8 @@ internal fun restoreTaskDetailDraft(handle: SavedStateHandle, taskId: Int): Pers
             .takeIf { handle.get<Boolean>(TaskDetailDraftKeys.HasProject) == true },
         taskTypeId = handle.get<Int>(TaskDetailDraftKeys.TaskTypeId)
             .takeIf { handle.get<Boolean>(TaskDetailDraftKeys.HasTaskType) == true },
+        typeCleared = handle[TaskDetailDraftKeys.TypeCleared] ?: false,
+        pendingTypePath = handle[TaskDetailDraftKeys.TypePath],
         urgency = handle.get<String>(TaskDetailDraftKeys.Urgency)?.let { runCatching { PriorityLevel.valueOf(it) }.getOrNull() },
         importance = handle.get<String>(TaskDetailDraftKeys.Importance)?.let { runCatching { PriorityLevel.valueOf(it) }.getOrNull() },
         deadlineMode = handle.get<String>(TaskDetailDraftKeys.DeadlineMode)

@@ -131,6 +131,25 @@ class PlannerReplayTest {
         }
     }
 
+    @Test fun `a queued type path shows until an explicit choice replaces it`() {
+        val base = BattlePlanDiskState(revision = 1, tasks = BattleTaskListDto(emptyList(), "UTC", at), capturedAt = at)
+        val create = op("create", -1, """{"kind":"create","values":{"title":"Call supplier","task_type_path":"studio/prep"}}""", -1)
+        val offline = relaunch(base.copy(operations = listOf(create)))
+        fun shown(state: BattlePlanDiskState) = PlannerProjection(state).let { it.task(it.rows.values.single(), null) }
+        assertEquals("studio/prep", shown(offline).taskType?.name)
+        assertEquals(null, shown(offline).taskTypeId)
+        val receipt = BattlePlanReceiptDto("create", 7, 2, data("""{"created":[{"position":1,"task_type_id":30}]}"""))
+        for (choice in listOf("null", "2")) {
+            val edited = relaunch(offline.copy(taskTypes = listOf(TaskTypeDto(2, "writing")), operations = listOf(create,
+                op("edit", -1, """{"kind":"edit","target":-1,"values":{"task_type_id":$choice},"expected":{"task_type_id":null}}"""))))
+            assertEquals(if (choice == "2") "writing" else null, shown(edited).taskType?.name)
+            val sent = edited.mergeReceipts(listOf(receipt)).sent("edit")
+            assertEquals(30, sent.getValue("expected").jsonObject.number("task_type_id"))
+            assertEquals(data("""{"task_type_id":$choice}"""), sent["values"])
+        }
+        assertEquals("studio/prep", shown(offline.mergeReceipts(listOf(receipt))).taskType?.name)
+    }
+
     @Test fun `follow-ups to a block expect its assigned type`() {
         val day = DayDto(date = date, timeBlocks = emptyList(), meta = DayMetaDto("UTC", date, at))
         val base = BattlePlanDiskState(revision = 1, days = listOf(day), taskTypes = listOf(TaskTypeDto(2, "unspecified")))

@@ -107,6 +107,10 @@ export function TaskDetailPanel({
   const plannedDates = orderedPlannedDates(task.planned_dates, today)
   const visiblePlannedDates = showAllPlannedDates ? plannedDates : plannedDates.slice(0, 5)
 
+  const [typeCleared, setTypeCleared] = useState(false)
+  // Only a Task's own pending classification can fill an empty type later.
+  const ownsType = !task.recurring_template_id && !task.recurrence_kind
+
   const setDraftField = <Key extends keyof TaskDraft>(key: Key, value: TaskDraft[Key]) => {
     setReminderSaveError(null)
     setDraft((current) => ({ ...current, [key]: value }))
@@ -116,6 +120,7 @@ export function TaskDetailPanel({
   const changedFields = new Set((Object.keys(initialDraft) as (keyof TaskDraft)[]).filter((key) =>
     key === 'title' ? title !== initialDraft.title.trim() : draft[key] !== initialDraft[key],
   ))
+  if (typeCleared) changedFields.add('taskTypeId')
   const isDirty = changedFields.size > 0
   const reminderChanged = changedFields.has('reminder')
   const reminderInstant = reminderChanged && draft.reminder.includes('T') ? zonedLocalToIso(draft.reminder, timezone) : ''
@@ -426,7 +431,11 @@ export function TaskDetailPanel({
                   allowUnset
                   taskTypes={taskTypes}
                   valueTaskTypeId={draft.taskTypeId ? Number(draft.taskTypeId) : null}
-                  onSelectTaskTypeId={(id) => setDraftField('taskTypeId', id == null ? '' : String(id))}
+                  pendingPath={!typeCleared && !draft.taskTypeId && task.task_type_id == null ? task.task_type_path : undefined}
+                  onSelectTaskTypeId={(id) => {
+                    setTypeCleared(id == null && ownsType)
+                    setDraftField('taskTypeId', id == null ? '' : String(id))
+                  }}
                   onCreateTaskTypePath={onCreateTaskTypePath}
                 />
               </div>

@@ -4,6 +4,7 @@ import { MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BattlePlanPage } from './BattlePlanPage'
 import { TaskDetailPanel } from './TaskDetailPanel'
+import { api } from '../../lib/api'
 import type { BattleTask, Project, Subtask, TaskType } from '../../lib/api'
 
 const project: Project = {
@@ -1151,6 +1152,34 @@ describe('BattlePlanPage', () => {
         body: expect.stringMatching(/"project_id":7.*"task_type_id":3.*"urgency":"high".*"importance":"medium".*"deadline_date":"2026-08-15"/),
       }),
     )
+  })
+
+  it('saves the inferred type the draft shows', async () => {
+    const user = userEvent.setup()
+    const request = vi.spyOn(api, 'recommendTaskType').mockResolvedValue({
+      reason: 'recommended', task_type_id: 3, confidence: null, new_path: null, alternatives: [],
+    })
+    try {
+      render(<MemoryRouter initialEntries={['/battle-plan']}><BattlePlanPage /></MemoryRouter>)
+      await user.click(await screen.findByLabelText('Add To Do task'))
+      await user.type(screen.getByLabelText('Task title'), 'Write abstract')
+      await screen.findByRole('img', { name: 'Inferred' }, { timeout: 3000 })
+      await user.click(screen.getByRole('button', { name: 'Add task' }))
+      await waitFor(() => expect(globalThis.fetch).toHaveBeenCalledWith(expect.stringMatching(/\/tasks$/),
+        expect.objectContaining({ method: 'POST', body: expect.stringContaining('"task_type_id":3') })))
+    } finally { request.mockRestore() }
+  })
+
+  it('sends Unset for a Task that already has no type', async () => {
+    const user = userEvent.setup()
+    activeTasks = [task({ task_type_id: null, task_type: null })]
+    render(<MemoryRouter initialEntries={['/battle-plan?task=11']}><BattlePlanPage /></MemoryRouter>)
+    const panel = await screen.findByRole('dialog', { name: 'Task details' })
+    await user.click(within(panel).getByRole('combobox', { name: 'Task type' }))
+    await user.click(within(panel).getByRole('option', { name: 'Unset' }))
+    await user.click(within(panel).getByRole('button', { name: /save/i }))
+    await waitFor(() => expect(globalThis.fetch).toHaveBeenCalledWith(expect.stringMatching(/\/tasks\/11$/),
+      expect.objectContaining({ method: 'PATCH', body: JSON.stringify({ task_type_id: null }) })))
   })
 
   it('keeps a failed task draft open and supports Escape cancellation', async () => {

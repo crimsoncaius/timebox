@@ -11,6 +11,8 @@ import {
 
 const UNSPECIFIED = 'unspecified'
 
+export type ShownTaskType = { task_type_id: number } | { task_type_path: string }
+
 export function TaskTypePathCombobox({
   label,
   taskTypes,
@@ -22,7 +24,7 @@ export function TaskTypePathCombobox({
   recommendationLinkedTaskName,
   recommendationEnabled = true,
   automatic = false,
-  pendingPath, onPendingPath,
+  pendingPath, onPendingPath, onPreview,
 }: {
   label: string
   taskTypes: TaskType[]
@@ -36,9 +38,14 @@ export function TaskTypePathCombobox({
   automatic?: boolean
   pendingPath?: string
   onPendingPath?: (path?: string) => void
+  /** Reports the default on display, so Save can send exactly that choice. */
+  onPreview?: (shown?: ShownTaskType) => void
 }) {
   const infer = automatic && !pendingPath && recommendationEnabled && !valueTaskTypeId && !recommendationLinkedTaskName
   const preview = useAutomaticType(recommendationName, taskTypes, infer)
+  useEffect(() => {
+    onPreview?.(preview.id != null ? { task_type_id: preview.id } : preview.name ? { task_type_path: preview.name } : undefined)
+  }, [preview.id, preview.name, onPreview])
   const listId = useId()
   const inputId = useId()
   const rootRef = useRef<HTMLDivElement>(null)

@@ -315,7 +315,7 @@ export function BattlePlanPage() {
     setError(null)
     try {
       if (plannerSync && body.status === 'open' && !body.is_blocked && !body.description &&
-          !body.project_id && !body.task_type_id && !body.urgency && !body.importance &&
+          !body.project_id && body.task_type_id === undefined && !body.task_type_path && !body.urgency && !body.importance &&
           !body.deadline_at && !body.deadline_date && !body.reminder_at && !body.ready_to_plan && !body.parent_id)
         return await plannerSync.enqueue(body.title)
       if (plannerSync) { await plannerSync.action({kind:'create',values:body},body.title); return }
@@ -345,7 +345,9 @@ export function BattlePlanPage() {
       const current = tasks.find((task) => task.id === id)
       const row = current ?? tasks.flatMap(t => t.subtasks).find(s => s.id === id)
       if (plannerSync && row && !current?.recurrence_kind) {
-        const values = Object.fromEntries(Object.entries(patch).filter(([k,v]) => v !== (row as unknown as Record<string,unknown>)[k]))
+        const values = Object.fromEntries(Object.entries(patch).filter(([k,v]) =>
+          // Unset on an empty type still ends pending classification.
+          (k === 'task_type_id' && v === null) || v !== (row as unknown as Record<string,unknown>)[k]))
         if (Object.keys(values).length) await plannerSync.action({kind:'edit',target:id,values,
           expected:expectedFields(row,Object.keys(values))},patch.title ?? row.title)
         return

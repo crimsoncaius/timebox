@@ -195,6 +195,8 @@ export function applyAction(view: Snapshot, action: Action, ids: number[], at: s
     }
   } else if (kind === 'edit' || kind === 'check') {
     guard(task ?? child)
+    // The latest explicit choice replaces a path queued with the new Task.
+    if (task && 'task_type_id' in values) delete task.task_type_path
     if (task) Object.assign(task, values)
     if (child) Object.assign(child, values, kind === 'check' ? { effectively_resolved: values.checked } : {})
   } else if (kind === 'complete' || kind === 'reopen' || kind === 'undo') {

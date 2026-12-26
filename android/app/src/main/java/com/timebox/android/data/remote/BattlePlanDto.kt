@@ -19,6 +19,8 @@ data class ProjectCreateDto(
 @Serializable
 data class BattleTaskDto(
     val id: Int,
+    /** A path queued with a new Task, before the server assigns its ID. */
+    @SerialName("task_type_path") val taskTypePath: String? = null,
     @SerialName("parent_id") val parentId: Int? = null,
     @SerialName("parent_title") val parentTitle: String? = null,
     @SerialName("project_id") val projectId: Int? = null,

@@ -2,6 +2,19 @@ import SwiftUI
 import TimeboxCore
 
 enum TaskDetail {
+    static let unavailable = "Unavailable"
+
+    /// A draft can outlive the Project or Task Type it chose. Keep it editable
+    /// until the person picks a replacement.
+    static func unavailableChoice(_ draft: JSON, projects: [JSON], types: [JSON], resolve: (Int) -> Int) -> String? {
+        for (field, rows, label) in [("project_id", projects, "Project"), ("task_type_id", types, "Task Type")] {
+            if let id = draft[field].int.map(resolve), !rows.contains(where: { $0.id == id }) {
+                return "This \(label) is no longer available. Choose another before adding the Task."
+            }
+        }
+        return nil
+    }
+
     static func orderedDates(_ task: JSON, clock: ReportingClock) -> [Date] {
         let dates = InsightDates(clock)
         let today = dates.today
@@ -119,6 +132,8 @@ struct TaskEditor: View {
     @State private var showingDraftSubtask = false
     @State private var draftSubtaskIndex: Int?
     @State private var pendingPath: String?
+    @State private var inferredType: InferredTaskType?
+    @State private var typeCleared = false
     @State private var converted = false
     @State private var finished = false
     @State private var draftError: String?
@@ -152,7 +167,7 @@ struct TaskEditor: View {
     }
     private let skippedTime = "That time doesn’t exist on this date. Choose another time."
     private var dirty: Bool {
-        loaded && !completed && (draft != initialDraft || deadlineChanges != [:] ||
+        loaded && !completed && (draft != initialDraft || typeCleared || deadlineChanges != [:] ||
             pendingPath != nil || !pendingSubtasks.isEmpty || !subtask.isEmpty)
     }
     private var childTitles: [String] {
@@ -363,7 +378,7 @@ struct TaskEditor: View {
 
     @ViewBuilder private var fields: some View {
         if draft["recurring_template_id"].isNull {
-            fieldMenu("Project", value: planner.projects.first { $0.id == identifier("project_id").wrappedValue }?["name"].string ?? "Admin") {
+            fieldMenu("Project", value: projectLabel) {
                 Picker("Project", selection: identifier("project_id")) {
                     Text("Admin").tag(nil as Int?)
                     ForEach(planner.projects, id: \.id) { Text($0["name"].string ?? "").tag(Optional($0.id)) }
@@ -418,9 +433,11 @@ struct TaskEditor: View {
                 Toggle("Ready to Plan", isOn: flag("ready_to_plan")).disabled(blocked)
             }
         }
-        TaskTypeField(planner: planner, selection: identifier("task_type_id"), suggestionFor: draft["title"].string ?? "",
+        TaskTypeField(planner: planner, selection: typeSelection, suggestionFor: draft["title"].string ?? "",
                       automatic: original == nil && draft.object["task_type_id"] == nil,
-                      draftPath: original == nil ? $pendingPath : nil, allowUnset: true, unsetLabel: "Unset")
+                      draftPath: original == nil ? $pendingPath : nil,
+                      savedPath: typeCleared ? nil : draft["task_type_path"].string,
+                      inferred: original == nil ? $inferredType : nil, allowUnset: true, unsetLabel: "Unset")
             .labeledContentStyle(TaskFieldLabelStyle())
         if original == nil && !expanded {
             Button { expanded = true } label: {
@@ -445,6 +462,20 @@ struct TaskEditor: View {
                 LabeledContent("Reminder") { Text(reminder, format: .dateTime) }
             }
         }
+    }
+
+    private var projectLabel: String {
+        guard let id = identifier("project_id").wrappedValue else { return "Admin" }
+        return planner.projects.first { $0.id == id }?["name"].string ?? TaskDetail.unavailable
+    }
+
+    private var typeSelection: Binding<Int?> {
+        let selection = identifier("task_type_id")
+        return Binding(get: { selection.wrappedValue }, set: { id in
+            selection.wrappedValue = id
+            // Only a Task's own pending classification can fill an empty type later.
+            typeCleared = id == nil && original != nil && !editingOccurrence && draft["recurring_template_id"].isNull
+        })
     }
 
     private var deadlineLabel: String {
@@ -566,8 +597,16 @@ struct TaskEditor: View {
                     message = "Add the Subtask or clear its title before saving."
                     return
                 }
-                try planner.edit(original, changes: values)
+                try planner.edit(original, changes: values, clearingType: typeCleared)
             } else {
+                if let problem = TaskDetail.unavailableChoice(values, projects: planner.projects, types: planner.types,
+                                                              resolve: planner.resolved) {
+                    message = problem
+                    return
+                }
+                if pendingPath == nil && values.object["task_type_id"] == nil, let inferredType {
+                    values = values.merging(inferredType.fields(title: title, types: planner.types))
+                }
                 guard childTitles.allSatisfy({ $0.unicodeScalars.count <= 500 }) else {
                     message = "Use at most 500 characters per Subtask."
                     return

@@ -278,3 +278,20 @@ it('describes a rejected Task change with its saved and current state', () => {
     .toMatchObject({ title: 'Write report', current: 'No longer in Tasks' })
   expect(reviewChange({ ...edit, action: { kind: 'edit', target: 5, values: { title: 'New' } } }, view, {})).toBeUndefined()
 })
+
+it('shows a queued type path until an explicit choice replaces it and keeps that choice', () => {
+  for (const choice of [null, 2]) {
+    const state = queued()
+    const at = state.edits[0].created
+    state.snapshot!.task_types = [{ id: 2, name: 'writing', created_at: at, updated_at: at }]
+    state.edits = [{ operation_id: 'create', local: -1, createdIds: [-1], title: 'Call supplier', expected_title: null,
+      created: at, action: { kind: 'create', values: { title: 'Call supplier', task_type_path: 'studio/prep' } } }]
+    expect(project(state)?.tasks.items).toMatchObject([{ task_type_id: null, task_type: { name: 'studio/prep' } }])
+    state.edits.push({ operation_id: 'edit', local: -1, title: 'Call supplier', expected_title: null, created: at,
+      action: { kind: 'edit', target: -1, values: { task_type_id: choice }, expected: { task_type_id: null } } })
+    expect(project(state)?.tasks.items[0].task_type?.name).toBe(choice ? 'writing' : undefined)
+    reconcile(state, [{ operation_id: 'create', task_id: 12, revision: 6, result: { created: [{ task_type_id: 30 }] } }])
+    expect(resolve(state.edits[1].action!, state.ids)).toMatchObject({
+      target: 12, values: { task_type_id: choice }, expected: { task_type_id: 30 } })
+  }
+})

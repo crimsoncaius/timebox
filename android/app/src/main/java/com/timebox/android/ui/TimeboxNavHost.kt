@@ -401,7 +401,7 @@ private fun NavGraphBuilder.battlePlanRoute(dependencies: TimeboxNavigationDepen
                     ),
                     composerActions = BattlePlanComposerActions(
                         show = battlePlanViewModel::setComposerVisible,
-                        create = { _, _, _ -> battlePlanViewModel.createTask() },
+                        create = battlePlanViewModel::createTask,
                         changeDraft = battlePlanViewModel::updateComposerDraft,
                         changeReminderEnabled = battlePlanViewModel::setComposerReminderEnabled,
                         createTaskType = battlePlanViewModel::createComposerTaskType,

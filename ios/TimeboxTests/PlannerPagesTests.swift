@@ -82,7 +82,46 @@ struct PlannerPagesTests {
         #expect(!filter.includes(["task_type": ["name": "work"]]))
         filter.togglePath("office")
         #expect(filter.empty)
-        #expect(throws: PlannerFailure.invalid) { try PlannerStore.normalizedTypePath("work / / drawing") }
+        #expect(try PlannerStore.normalizedTypePath("work / / drawing") == "work/drawing")
+        #expect(throws: PlannerFailure.invalid) { try PlannerStore.normalizedTypePath(" / ") }
+    }
+
+    @Test func pastedPathsFindTheTypeThatAlreadyExists() throws {
+        let types: [JSON] = [["id": 17, "name": "planning/next steps"], ["id": 8, "name": "editing/long  form"]]
+        for query in ["planning / next steps", "Planning/next  steps", " planning//next steps / "] {
+            #expect(TaskTypeRules.search(types, query).map(\.id) == [17])
+            #expect(TypeOutlineRow.visible(types, search: query, collapsed: []).map(\.id) == [17])
+            #expect(TaskTypeRules.named(try PlannerStore.normalizedTypePath(query), in: types)?.id == 17)
+        }
+        #expect(TaskTypeRules.search(types, "steps").map(\.id) == [17])
+        #expect(TaskTypeRules.search(types, " ") == types)
+        // An older version saved the repeated space. Offer that type, not a lookalike.
+        #expect(TaskTypeRules.named("editing/long form", in: types)?.id == 8)
+        #expect(TaskTypeRules.named("editing", in: types) == nil)
+    }
+
+    @Test func savingKeepsTheInferredTypeTheDraftShowed() throws {
+        let types: [JSON] = [["id": 1, "name": "unspecified"], ["id": 4, "name": "writing"]]
+        func shown(_ preview: JSON) -> InferredTaskType? {
+            InferredTaskType(preview, name: "Write abstract", choices: TaskTypeRules.choices(types, allowUnset: true), allowUnset: true)
+        }
+        let existing = try #require(shown(["task_type_id": 4]))
+        #expect(existing.fields(title: " Write  abstract ", types: types) == ["task_type_id": 4])
+        #expect(existing.fields(title: "Write abstracts", types: types) == [:])
+        #expect(existing.fields(title: "Write abstract", types: []) == [:])
+        #expect(shown(["new_path": "work"])?.fields(title: "Write abstract", types: types) == ["task_type_path": "work"])
+        #expect(shown(["task_type_id": 1]) == nil && shown(["new_path": "unspecified"]) == nil && shown([:]) == nil)
+    }
+
+    @Test func aDraftKeepsAnUnavailableChoiceForReview() {
+        func problem(_ draft: JSON) -> String? {
+            TaskDetail.unavailableChoice(draft, projects: [["id": 7]], types: [["id": 4]], resolve: { $0 == -1 ? 7 : $0 })
+        }
+        #expect(problem([:]) == nil)
+        #expect(problem(["project_id": -1, "task_type_id": 4]) == nil)
+        #expect(problem(["project_id": .null, "task_type_id": .null]) == nil)
+        #expect(problem(["project_id": 9]) == "This Project is no longer available. Choose another before adding the Task.")
+        #expect(problem(["project_id": 7, "task_type_id": 5]) == "This Task Type is no longer available. Choose another before adding the Task.")
     }
 
     @Test func battleFilterFollowsRenamedBranchAcrossDestinations() {

@@ -6,7 +6,7 @@ import type { AccountSession } from '../auth/stagingAuth'
 
 import { applyAction, typeAction, expectedFields, planningTasks, resolve, type Action, type Snapshot, type Fields } from './plannerActions'
 
-type Receipt = { result?: {ids?: number[]}; operation_id: string; revision: number; task_id: number }
+type Receipt = { result?: { ids?: number[]; created?: Array<{ task_type_id?: number | null }> }; operation_id: string; revision: number; task_id: number }
 type WindowReply = Snapshot & {
   delta?: { base: string; revision: number; task_ids: number[]; day_clocks: Record<string, string> } | null
 }
@@ -161,7 +161,9 @@ export function project(state: State) {
   }
   for (const task of view.tasks.items) {
     task.project = view.projects.find(p => p.id === task.project_id) ?? null
-    task.task_type = view.task_types.find(t => t.id === task.task_type_id) ?? null
+    const path = task.task_type_id == null ? task.task_type_path : undefined
+    task.task_type = view.task_types.find(t => path ? t.name === path : t.id === task.task_type_id) ??
+      (path ? { id: 0, name: path, created_at: task.created_at, updated_at: task.updated_at } : null)
   }
   for (const day of view.days ?? []) for (const block of day.time_blocks) {
     if (block.task_id) block.task = view.tasks.items.find(t => t.id === block.task_id) ?? block.task
@@ -187,6 +189,14 @@ export function reconcile(state: State, receipts: Receipt[]) {
       if (!(ids[i] > 0) || (state.ids[local] && state.ids[local] !== ids[i])) throw Error('Unexpected planner identity')
       state.ids[local] = ids[i]
     })
+    const type = edit.action?.kind === 'create' && !edit.receipt ? receipt.result?.created?.[0]?.task_type_id : undefined
+    if (type != null) for (const next of state.edits.slice(state.edits.indexOf(edit) + 1)) {
+      // Queued edits were made against the path. They expect the ID it received.
+      if (next.receipt || next.rejected || next.action?.kind !== 'edit' ||
+          serverId(state, next.action.target!) !== receipt.task_id || !('task_type_id' in next.action.values)) continue
+      next.action.expected = { ...next.action.expected, task_type_id: type }
+      break
+    }
     edit.receipt = receipt
     return receipt.revision > (state.snapshot?.revision ?? -1)
   })

@@ -250,6 +250,20 @@ struct PlannerSyncTests {
         }
     }
 
+    @Test func choosingUnsetOnAnEmptyTypeStillReachesTheServer() async throws {
+        try await run { _, planner in
+            let row = planner.tasks[0]
+            let changes: JSON = ["title": row["title"], "description": "Add captions", "task_type_id": .null]
+            try planner.edit(row, changes: changes, clearingType: true)
+            try planner.edit(planner.tasks[1], changes: ["description": "Untouched type", "task_type_id": .null])
+            try await planner.flush()
+            let sent = PlannerSyncFixture.server.withLock { $0.commands }
+            #expect(sent.map { $0["values"] } == [["description": "Add captions", "task_type_id": .null],
+                                                  ["description": "Untouched type"]])
+            #expect(sent.first?["expected"] == ["description": "First", "task_type_id": .null])
+        }
+    }
+
     @Test(arguments: [409, 410])
     func expiredCheckpointRechecksReceiptWithoutReplayingChange(_ status: Int) async throws {
         try await run { _, planner in

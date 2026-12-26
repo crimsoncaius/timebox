@@ -282,6 +282,14 @@ def apply(db: Session, body: Action, settings: Settings, now: dt.datetime, owner
         for group in ({"deadline_at", "deadline_date"}, {"is_blocked", "blocking_reason"}):
             if fields & group:
                 fields |= group
+        if (
+            "task_type_id" in data
+            and expected.get("task_type_id", target) is None
+            and (row.inference_token or "").startswith("applied:")
+        ):
+            # Only automatic classification has set this type since the person saw
+            # it empty. Their explicit choice, including Unset, takes precedence.
+            expected = expected | {"task_type_id": row.task_type_id}
         matches(row, expected, fields)
         tasks.patch_task(db, target, TaskPatch(**data), settings, commit=False)
     elif kind == "check":

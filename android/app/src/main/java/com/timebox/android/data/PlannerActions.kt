@@ -69,7 +69,11 @@ internal class PlannerProjection(state: BattlePlanDiskState) {
                         status="open",position=(rows.values.filter { it.status == (values.text("status") ?: "open") }.maxOfOrNull { it.position } ?: 0)+1,createdAt=at,updatedAt=at)
                         .patch(JsonObject(values + op.receipt?.created(0).orEmpty()))
                 }
-                "edit","check" -> if (row != null) rows[id] = row.patch(values) else {
+                "edit","check" -> if (row != null) {
+                    // The latest explicit choice replaces a path queued with the new Task.
+                    val current = if ("task_type_id" in values) row.copy(taskTypePath = null) else row
+                    rows[id] = current.patch(values)
+                } else {
                     rows.values.firstOrNull { parent -> parent.subtasks.any { it.id == id } }?.let { parent ->
                         rows[parent.id] = parent.copy(subtasks=parent.subtasks.map {
                             if (it.id != id) it else it.patch(values).let { s -> s.copy(effectivelyResolved=s.checked) }
@@ -184,6 +188,7 @@ internal class PlannerProjection(state: BattlePlanDiskState) {
     fun task(row: BattleTaskDto, original: BattleTask?): BattleTask {
         val project = row.projectId?.let { id -> projects.find { it.id == id } }
         val type = row.taskTypeId?.let { id -> types.find { it.id == id } }
+            ?: row.taskTypePath?.let { path -> types.find { it.name == path } ?: TaskTypeDto(row.taskTypeId ?: 0, path) }
         val model = if (original != null && row.project == project && row.taskType == type) original
             else row.copy(project = project, taskType = type).toModel()
         return aliases[row.id]?.let { model.copy(localId = it) } ?: model

@@ -431,6 +431,33 @@ struct PlannerReplayTests {
         }
     }
 
+    @Test func explicitTypeSurvivesTheReceiptForANewPath() throws {
+        for choice in [JSON.null, 4] {
+            for late in [false, true] {
+                var journal = PlannerJournal()
+                let created = try journal.append(["kind": "create", "values": [
+                    "title": "Proofread article", "task_type_path": "editing/long form"]])
+                let edit: JSON = ["kind": "edit", "target": .int(created.localID),
+                                  "values": ["task_type_id": choice, "description": "Add captions"],
+                                  "expected": ["task_type_id": .null, "description": ""]]
+                let result: JSON = ["revision": 2, "receipts": [receipt(created, 7, ["task_type_id": 15])]]
+                if late { try journal.reconcile(result) }
+                _ = try journal.append(edit)
+                if !late { try journal.reconcile(result) }
+                let sent = journal.command(try #require(journal.upload))
+                #expect(sent["target"] == 7)
+                #expect(sent["values"] == edit["values"])
+                #expect(sent["expected"] == ["task_type_id": 15, "description": ""])
+                // The choice has replaced the server's value, so a later edit expects it.
+                _ = try journal.append(["kind": "edit", "target": .int(created.localID),
+                                        "values": ["task_type_id": 9], "expected": ["task_type_id": choice]])
+                #expect(journal.command(journal.operations[1])["expected"]["task_type_id"] == choice)
+                journal = try relaunch(journal)
+                #expect(journal.resolve(created.localID) == 7 && journal.operations.count == 2)
+            }
+        }
+    }
+
     @Test func assignedValuesReachOnlyTheirOwnRecordAndOldReceiptsChangeNothing() throws {
         var journal = PlannerJournal()
         let plan = try journal.append(["kind": "plan", "values": ["placements": [["task_id": 1], ["task_id": 3]]]])

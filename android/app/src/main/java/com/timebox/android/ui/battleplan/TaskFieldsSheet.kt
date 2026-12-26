@@ -1,6 +1,7 @@
 package com.timebox.android.ui.battleplan
 
 import com.timebox.android.ui.components.TimeboxDialog
+import com.timebox.android.ui.day.ShownTaskType
 import com.timebox.android.ui.components.DialogTone
 import com.timebox.android.ui.components.SheetPrimary
 import com.timebox.android.ui.components.EditorFooter
@@ -113,13 +114,14 @@ internal fun TaskFieldsSheet(
     onDismiss: () -> Unit,
     onDiscard: () -> Unit,
     onRetrySave: () -> Unit,
-    onCreate: () -> Unit = {},
+    onCreate: (ShownTaskType?) -> Unit = {},
     onCreateTaskType: (String) -> Unit = {},
     onComplete: () -> Unit = {},
     savedReminder: java.time.Instant? = null,
     fieldsLocked: Boolean = false,
     projectLocked: Boolean = false,
     contextLabel: String? = null,
+    choicesLoaded: Boolean = false,
     completable: Boolean = true,
     onRename: ((String, String) -> Unit)? = null,
     feedback: @Composable () -> Unit = {},
@@ -150,6 +152,12 @@ internal fun TaskFieldsSheet(
     }
     fun publish(next: TaskDetailDraft) {
         onChange(if (creating) next.copy(title = createTitle) else next)
+    }
+    var shownType by remember { mutableStateOf<ShownTaskType?>(null) }
+    fun create() {
+        focus.clearFocus()
+        publish(draft.copy(title = createTitle))
+        onCreate(shownType)
     }
     fun open(next: TaskSheetField) {
         val opened = if (creating) draft.copy(title = createTitle) else draft
@@ -211,14 +219,18 @@ internal fun TaskFieldsSheet(
                     if (draft.description.length >= 220) TextButton(onClick = { descriptionExpanded = !descriptionExpanded }) { Text(if (descriptionExpanded) "Show less" else "Read full description") }
                 }
                 SheetRowLink(if (contextLabel == null) "Project" else "Recurring task", { open(TaskSheetField.Project) },
-                    value = contextLabel ?: projects.firstOrNull { it.id == draft.projectId }?.name ?: "Admin", enabled = editable && !projectLocked)
+                    value = contextLabel ?: projects.firstOrNull { it.id == draft.projectId }?.name
+                        ?: if (choicesLoaded && draft.projectId != null) UnavailableChoice else "Admin", enabled = editable && !projectLocked)
                 SheetRowLink("Deadline", { open(TaskSheetField.Deadline) }, value = deadlineText(draft), enabled = editable)
                 SheetRowLink("Status", { open(TaskSheetField.Status) }, value = draft.status.label, enabled = editable && completable)
                 if (!creating || !editable) SheetRowLink("Task Type", { open(TaskSheetField.TaskType) }, enabled = editable,
-                    value = draft.pendingTypePath ?: taskTypes.firstOrNull { it.id == draft.taskTypeId }?.name?.takeUnless { it == "unspecified" } ?: "Unset")
+                    value = draft.pendingTypePath ?: taskTypes.firstOrNull { it.id == draft.taskTypeId }?.name?.takeUnless { it == "unspecified" }
+                        ?: if (choicesLoaded && draft.taskTypeId != null && taskTypes.none { it.id == draft.taskTypeId }) UnavailableChoice else "Unset")
                 if (creating && editable) {
                     com.timebox.android.ui.day.DraftTaskType(
                         createTitle, taskTypes, draft.taskTypeId, draft.pendingTypePath, draft.typeCleared,
+                        missing = if (choicesLoaded) UnavailableChoice else "Unset",
+                        onShown = { shownType = it },
                         choose = { onChange(draft.copy(title = createTitle, taskTypeId = it.id)) },
                         clear = { onChange(draft.copy(title = createTitle, taskTypeId = null, pendingTypePath = null, typeCleared = true)) },
                         change = { open(TaskSheetField.TaskType) },
@@ -250,9 +262,7 @@ internal fun TaskFieldsSheet(
                 fieldsLocked -> "Retry remaining subtasks"
                 else -> "Add task"
             }, enabled = createTitle.isNotBlank()) {
-                focus.clearFocus()
-                publish(draft.copy(title = createTitle))
-                onCreate()
+                create()
             }
         }
     }
@@ -305,16 +315,16 @@ internal fun TaskFieldsSheet(
                 extra = {
                     if (error != null) {
                         Text(error, color = colors.error)
-                        TextButton(onClick = onRetrySave, enabled = !saving) { Text("Retry save") }
+                        TextButton(onClick = if (creating) ::create else onRetrySave, enabled = !saving) { Text("Retry save") }
                     }
                 },
                 query = search,
                 onQueryChange = { search = it },
                 selectedTypeId = draft.taskTypeId.takeUnless { id -> taskTypes.find { it.id == id }?.name == "unspecified" },
-                onChoose = { commit(edited.copy(taskTypeId = it.id, pendingTypePath = null)) },
+                onChoose = { commit(edited.copy(taskTypeId = it.id, typeCleared = false, pendingTypePath = null)) },
                 onCreate = { if (creating) commit(edited.copy(taskTypeId = null, typeCleared = false, pendingTypePath = it)) else onCreateTaskType(it) },
                 allowUnset = true,
-                onUnset = { commit(edited.copy(taskTypeId = null, typeCleared = creating, pendingTypePath = null)) },
+                onUnset = { commit(edited.copy(taskTypeId = null, typeCleared = true, pendingTypePath = null)) },
             )
         } else ModalBottomSheet(onDismissRequest = ::dismissField,
             properties = ModalBottomSheetProperties(shouldDismissOnBackPress = false),

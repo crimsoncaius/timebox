@@ -10,7 +10,7 @@ import type {
   TaskStatus,
   TaskType,
 } from '../../lib/api'
-import { TaskTypePathCombobox } from '../../components/TaskTypePathCombobox'
+import { TaskTypePathCombobox, type ShownTaskType } from '../../components/TaskTypePathCombobox'
 import { DayCalendarPopover } from '../../components/DayCalendarPopover'
 import { addDaysIso, calendarIsoDateInTimeZone, zonedLocalToIso } from '../../lib/time'
 
@@ -55,6 +55,7 @@ export function TaskComposer({
   const [projectId, setProjectId] = useState(() => fixedProjectId == null ? '' : String(fixedProjectId))
   const [pendingPath, setPendingPath] = useState<string>()
   const [taskTypeId, setTaskTypeId] = useState<string>()
+  const [shownType, setShownType] = useState<ShownTaskType>()
   const [urgency, setUrgency] = useState<PriorityLevel | ''>('')
   const [importance, setImportance] = useState<PriorityLevel | ''>('')
   const [deadlineDate, setDeadlineDate] = useState('')
@@ -170,7 +171,7 @@ export function TaskComposer({
             project_id: fixedProjectId === undefined
               ? (projectId ? Number(projectId) : null)
               : fixedProjectId,
-            ...(pendingPath ? { task_type_path: pendingPath } : taskTypeId === undefined ? {} : { task_type_id: taskTypeId ? Number(taskTypeId) : null }),
+            ...(pendingPath ? { task_type_path: pendingPath } : taskTypeId === undefined ? shownType : { task_type_id: taskTypeId ? Number(taskTypeId) : null }),
             urgency: urgency || null,
             importance: importance || null,
             deadline_date: deadlineDate || null,
@@ -254,7 +255,7 @@ export function TaskComposer({
       </div>
       <div className="mt-3">
         <TaskTypePathCombobox
-          pendingPath={pendingPath} onPendingPath={setPendingPath} automatic={taskTypeId === undefined} recommendationName={title} recommendationEnabled={!busy}
+          pendingPath={pendingPath} onPendingPath={setPendingPath} onPreview={setShownType} automatic={taskTypeId === undefined} recommendationName={title} recommendationEnabled={!busy}
           label="Task type"
           allowUnset
           taskTypes={taskTypes}
