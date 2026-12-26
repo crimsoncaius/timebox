@@ -311,6 +311,29 @@ def test_task_set_has_one_receipt_and_one_undo(day):
     assert not snapshot(engine)["tasks"]
 
 
+@pytest.mark.parametrize("schedule", [False, True])
+def test_day_reopen_undo_checks_for_a_new_linked_plan(day, schedule):
+    client, _, _, send = day
+    task_id = client.post("/tasks", json={"title": "Draft"}).raise_for_status().json()["id"]
+    path = f"/tasks/{task_id}"
+    done = client.post(path + "/complete").raise_for_status().json()["task"]
+    run_id = str(uuid4())
+    read = dict(tool="read_tasks", args=dict(mode="get", task_ids=[task_id]))
+    reopen = dict(op="reopen_task", target=dict(id=task_id))
+    events = send(read, dict(tool="change_tasks", args=dict(operations=[reopen])), run_id=run_id)
+    assert events["tracking_result"]["undo_available"]
+    if not schedule:
+        client.post(f"/assistant/runs/{run_id}/undo").raise_for_status()
+        assert client.get(path).json()["completed_at"] == done["completed_at"]
+        return
+    tomorrow = f"/days/{TODAY + timedelta(days=1)}"
+    block = dict(task_id=task_id, start_minute=540, end_minute=585)
+    saved = client.post(tomorrow + "/blocks", json=block).raise_for_status().json()["planned_blocks"]
+    assert client.post(f"/assistant/runs/{run_id}/undo").status_code == 409
+    assert client.get(path).json()["status"] == "open"
+    assert client.get(tomorrow).json()["planned_blocks"] == saved
+
+
 @pytest.mark.parametrize("destination", ["battle_plan", "internal"])
 def test_routing_decisions_do_not_transfer_day_write_permission(day, monkeypatch, destination):
     _, engine, _, send = day
