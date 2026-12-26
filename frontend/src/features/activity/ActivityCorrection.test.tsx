@@ -12,6 +12,53 @@ const type = { id: 1, name: 'Writing', created_at: '', updated_at: '' }
 const row = { id: 42, task_type_id: 1, task_type: type, task_id: null, task: null, name: 'Across midnight', note: null, planned_block_id: null, start_at: '2025-11-01T23:30:12Z', end_at: '2025-11-02T01:30:34Z', created_at: '', updated_at: '' }
 const initial: ActivitySnapshot = { protocol: 'activity-online-v1', offline_ready: true, cursor: 1, server_at: '2026-09-11T12:15:00Z', reporting_timezone: 'UTC', current: null, records: [row], task_types: [type] }
 
+it('merges only changed fields against the latest shared journal and retains exact instants while offline', async () => {
+  const latest = { ...row, start_at: '2025-11-02T01:30:34.123455Z', end_at: '2025-11-02T01:30:34.123456Z',
+    note: '  Other tab  ', updated_at: '2026-09-11T12:14:01Z' }
+  const fetch = vi.fn()
+    .mockResolvedValueOnce(Response.json(initial))
+    .mockResolvedValueOnce(Response.json({ ...initial, records: [latest], cursor: 2 }))
+    .mockRejectedValue(new TypeError('Offline'))
+  vi.stubGlobal('fetch', fetch)
+  const tab = new ActivityRepository(localStorage, work => work())
+  await tab.refresh()
+  await new ActivityRepository(localStorage, work => work()).refresh()
+  const options = { guard: () => true, expectedRecording: row }
+  expect(await tab.correct('edit', row.id, { name: 'New title' }, options)).toBe(true)
+  const reopened = new ActivityRepository(localStorage, work => work())
+  expect(reopened.state.pending).toBe(true)
+  expect(reopened.state.snapshot?.records).toEqual([{ ...latest, name: 'New title', updated_at: expect.any(String) }])
+  const command = JSON.parse(fetch.mock.calls[2][1].body)
+  expect(command).toMatchObject({
+    base_cursor: 2, name: 'New title', target_start_at: latest.start_at,
+    expected_recording: { updated_at: latest.updated_at, end_at: latest.end_at, reporting_timezone: 'UTC' },
+  })
+  expect(command).not.toHaveProperty('note')
+  expect(command).not.toHaveProperty('task_type_id')
+  expect(command).not.toHaveProperty('task_id')
+})
+
+it('refuses a changed field or deletion under the storage lock, and skips a matching draft without writing', async () => {
+  const latest = { ...row, note: 'Other tab' }
+  const fetch = vi.fn().mockResolvedValueOnce(Response.json(initial))
+    .mockResolvedValueOnce(Response.json({ ...initial, records: [latest], cursor: 2 }))
+  vi.stubGlobal('fetch', fetch)
+  const tab = new ActivityRepository(localStorage, work => work())
+  await tab.refresh()
+  await new ActivityRepository(localStorage, work => work()).refresh()
+  const options = { guard: () => true, expectedRecording: row }
+  const before = JSON.stringify(localStorage)
+  expect(await tab.correct('edit', row.id, { note: 'Mine' }, options)).toBe(false)
+  expect(tab.state.error).toContain('Review')
+  expect(tab.state.snapshot?.records).toEqual([latest])
+  expect(await tab.correct('delete', row.id, {}, options)).toBe(false)
+  expect(await tab.correct('edit', row.id, { note: latest.note }, options)).toBe(true)
+  expect(await tab.correct('edit', row.id, {}, options)).toBe(true)
+  expect(tab.state.pending).toBe(false)
+  expect(JSON.stringify(localStorage)).toBe(before)
+  expect(fetch).toHaveBeenCalledTimes(2)
+})
+
 it.each(['rail', 'sheet'] as const)('edits the whole prior-day record offline through the %s inspector and restores the changed Day', async variant => {
   let online = true
   vi.stubGlobal('fetch', vi.fn(async () => { if (!online) throw new Error('Offline'); return new Response(JSON.stringify(initial)) }))
@@ -55,7 +102,8 @@ it('rejects spring gaps and asks which occurrence of an autumn time before editi
   await screen.findByText(/occurs twice; choose/)
   fireEvent.change(screen.getByLabelText('Start occurrence'), { target: { value: 'earlier' } })
   fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
-  await waitFor(() => expect(save).toHaveBeenCalledWith(expect.objectContaining({ start_at: '2025-11-02T05:40:00.000Z', end_at: '2025-11-02T06:10:00Z' })))
+  await waitFor(() => expect(save).toHaveBeenCalledWith({ start_at: '2025-11-02T05:40:00.000Z' }))
+  expect(screen.getByLabelText('End occurrence')).toHaveValue('later')
 })
 
 it('previews a late stop, Cancel is inert, and a remote switch cannot retarget the open correction', async () => {

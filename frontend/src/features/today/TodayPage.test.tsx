@@ -648,7 +648,7 @@ describe('TodayPage inspector rail', () => {
     fireEvent.change(editor.getByLabelText('Note'), { target: { value: 'Keep the whole recording' } })
     fireEvent.click(editor.getByRole('button', { name: 'Save changes' }))
     await waitFor(() => expect(activityFake.correct).toHaveBeenLastCalledWith('edit', record.id,
-      expect.objectContaining({ ...moved, note: 'Keep the whole recording' })))
+      { note: 'Keep the whole recording' }, { expectedRecording: next.records[0], guard: expect.any(Function) }))
   })
 
   it.each(['2026-06-01', '2026-06-02'])('retains no-space feedback for occupied Actual time when today is %s', async (today) => {

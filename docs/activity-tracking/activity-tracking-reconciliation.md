@@ -33,10 +33,21 @@ envelope. Start/switch paint from their explicit instant onward; stop paints an
 empty range. Historical `add`, `edit`, and `delete` require `effective.mode=range`
 with explicit `at` and `end`. A range edit clears the observed target and paints
 its new range. Delete clears exactly the observed target range. Historical editing of a
-running block is rejected. The full correction UI remains #152.
+running block is rejected.
+
+The web editor for an ended Actual Block sends `expected_recording` on edit
+and delete. It supplies the observed end, update time and Reporting Time Zone
+alongside the existing source, start and cursor. Under the journal lock, a
+changed recording or a change in the proposed destination returns a conflict
+with the latest snapshot. Unrelated activity can proceed. Replay checks the
+original owner, both edges and the destination again so a delayed action can
+invalidate the entire correction, including its deletion of the original range.
+This lets a reviewed move keep the Block ID. See the
+[ended edit and Undo tests](../../backend/tests/test_ended_activity_edits.py).
 
 An ended Actual Block keeps its Supporting Note editable after its Task is
-archived or moved to Trash. Day sends the original selection with the note.
+archived or moved to Trash. The web editor sends just the changed metadata.
+Other clients can send the original selection with the note.
 The journal checks both instants, Block Name, resolved Task Type, Task and
 Planned Block links. If only the note changes, replay updates the text on
 the exact interval and owner the editor saw. A delayed correction cannot

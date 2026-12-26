@@ -45,6 +45,34 @@ export interface PlanNowRequest {
 }
 export type ActivityCorrection = Partial<Pick<ActualBlock, 'start_at' | 'task_type_id' | 'task_id' | 'name' | 'note'>> & { task_type_path?: string; end_at?: string; planned_block_id?: number | null }
 type ActivityGuard = (snapshot: ActivitySnapshot) => boolean
+type CorrectionOptions = {
+  guard: ActivityGuard; onOperation?: (id: string) => void; allowRunningEdit?: boolean; assistantProposalId?: string
+  expectedRecording?: ActualBlock
+}
+
+// The other tab may have committed between React's last render and our
+// storage lock. Rebase a sparse edit only if the fields it changes still match.
+const recordingChanged = 'This recording changed. Review the saved values before trying again.'
+function recordingNeedsSave(current: ActualBlock | undefined, observed: ActualBlock, patch: ActivityCorrection | null) {
+  if (!current?.end_at || !observed.end_at || current.id !== observed.id ||
+    current.task_id !== observed.task_id || current.planned_block_id !== observed.planned_block_id) {
+    throw new Error(recordingChanged)
+  }
+  // Deletion checks every field. A draft already saved in another tab is a no-op.
+  let changed = !patch
+  for (const field of ['start_at', 'end_at', 'name', 'note', 'task_type_id'] as const) {
+    if (patch && patch[field] === undefined) continue
+    const matches = (other: ActivityCorrection | ActualBlock) =>
+      (field === 'start_at' || field === 'end_at') && other[field]
+        ? instant(current[field]!) === instant(other[field])
+        : (current[field] ?? null) === (other[field] ?? null)
+    if (patch && matches(patch)) continue
+    if (!matches(observed)) throw new Error(recordingChanged)
+    changed = true
+  }
+  return changed
+}
+
 interface Command {
   operation_id: string; device_id: string; sequence: number; action_at: string
   calibration: { server_at: string; offset_ms: number }; base_cursor: number
@@ -52,6 +80,7 @@ interface Command {
   selection_snapshot?: boolean; task_id?: number | null; planned_block_id?: number | null; note?: string | null
   current_note_only?: boolean; clear_fields?: ['note']
   stop_if_unchanged?: boolean
+  expected_recording?: { end_at: string; updated_at: string; reporting_timezone: string }
   undo_operation_id?: string
   quick_tracking_id?: string
   quick_journaled_at?: string
@@ -235,8 +264,24 @@ export class ActivityRepository {
         snapshot.provenance = { ...snapshot.provenance, ...restore.provenance }
         continue
       }
-      const type = snapshot.task_types?.find(t => t.id === command.task_type_id) ?? { id: command.task_type_id ?? 0, name: 'unspecified', created_at: at, updated_at: at }
-      const row: ActualBlock | null = ['stop', 'delete'].includes(command.kind) ? null : { ...target, id: (command.kind === 'edit') ? target?.id ?? command.target_id! : -command.sequence, task_type_id: type.id, task_type: type, task_id: command.task_id ?? null, task: historical && (target?.task_id ?? null) === (command.task_id ?? null) ? target?.task ?? null : null, name: command.name ?? null, note: command.note ?? null, planned_block_id: (command.kind === 'edit') && command.planned_block_id == null && target?.task_type_id === command.task_type_id && target?.task_id === command.task_id ? target?.planned_block_id ?? null : command.planned_block_id ?? null, start_at: at, end_at: historical ? command.effective.end! : null, created_at: target?.created_at ?? at, updated_at: command.action_at }
+      // The finished editor sends only changed fields. As on the server, an
+      // omitted field inherits its value and an explicit null clears it.
+      const inherit = command.expected_recording ? target : undefined
+      const { task_type_id: typeId = inherit?.task_type_id, task_id: taskId = inherit?.task_id,
+        name = inherit?.name, note = inherit?.note } = command
+      const type = snapshot.task_types?.find(t => t.id === typeId)
+        ?? (inherit?.task_type_id === typeId ? inherit?.task_type : undefined)
+        ?? { id: typeId ?? 0, name: 'unspecified', created_at: at, updated_at: at }
+      const row: ActualBlock | null = ['stop', 'delete'].includes(command.kind) ? null : {
+        ...target, id: command.kind === 'edit' ? target?.id ?? command.target_id! : -command.sequence,
+        task_type_id: type.id, task_type: type, task_id: taskId ?? null,
+        task: historical && (target?.task_id ?? null) === (taskId ?? null) ? target?.task ?? null : null,
+        name: name ?? null, note: note ?? null,
+        planned_block_id: command.kind === 'edit' && command.planned_block_id == null && target?.task_type_id === typeId && target?.task_id === taskId
+          ? target?.planned_block_id ?? null : command.planned_block_id ?? null,
+        start_at: at, end_at: historical ? command.effective.end! : null,
+        created_at: target?.created_at ?? at, updated_at: command.action_at,
+      }
       if (row) snapshot.provenance = { ...snapshot.provenance, [row.id]: (command.kind === 'edit') ? command.target_source! : command.operation_id }
       const oldStart = target ? instant(target.start_at) : start
       const oldEnd = target?.end_at ? instant(target.end_at) : end
@@ -302,7 +347,7 @@ export class ActivityRepository {
       this.feedback = 'A newer change on another device updated this time.'
     }
   }
-  private async drain(offlineNoteId?: string) {
+  private async drain(localSaveId?: string) {
     await this.drainPlan()
     while (this.journal.outbox.length) {
       const command = this.journal.outbox[0]
@@ -314,9 +359,9 @@ export class ActivityRepository {
           if (this.rejectPending() || command.stop_if_unchanged) continue
         } else {
           this.offline = true
-          // A transport failure can leave a web note queued. Never treat a
+          // A transport failure can leave an edit queued. Never treat a
           // rejection or an invalid acknowledgement as a confirmed save.
-          if (offlineNoteId === command.operation_id && !(error instanceof ApiHttpError)) return
+          if (localSaveId === command.operation_id && !(error instanceof ApiHttpError)) return
         }
         throw error
       }
@@ -326,8 +371,9 @@ export class ActivityRepository {
       this.noteReconciliation(response)
       const snapshot = this.newer(response) ? response : this.journal.snapshot
       this.offline = false
-      if (outcome === 'conflict') {
+      if (outcome === 'conflict' || (command.expected_recording && outcome === 'superseded')) {
         if (this.rejectPending(snapshot)) continue
+        if (command.expected_recording) throw new Error(recordingChanged)
         throw new Error('Activity changed on another device. Pending changes were retained for review.')
       }
       // Receipt removal and canonical state advance are one durable write.
@@ -672,7 +718,7 @@ export class ActivityRepository {
     })
   }
 
-  async correct(kind: 'add' | 'edit' | 'delete', targetId: number | null, patch: ActivityCorrection = {}, options?: { guard: ActivityGuard; onOperation?: (id: string) => void; allowRunningEdit?: boolean; assistantProposalId?: string }) {
+  async correct(kind: 'add' | 'edit' | 'delete', targetId: number | null, patch: ActivityCorrection = {}, options?: CorrectionOptions) {
     try {
       await this.exclusive(async () => {
         this.journal = this.readJournal()
@@ -682,14 +728,19 @@ export class ActivityRepository {
         if (!snapshot?.offline_ready || !this.journal.calibration) throw new Error('Connect once to initialize Activity Tracking.')
         const target = snapshot.records.find(r => r.id === targetId)
         if (options && !options.guard(snapshot)) throw new Error('The reviewed activity or Planned Block changed.')
+        const expected = options?.expectedRecording
+        if (expected && !recordingNeedsSave(target, expected, kind === 'delete' ? null : patch)) {
+          this.publish()
+          return
+        }
         const runningEdit = options?.allowRunningEdit && kind === 'edit' && target && !target.end_at
           && snapshot.current?.id === targetId && patch.end_at == null
         if (options?.allowRunningEdit && !runningEdit) throw new Error('The Current Activity changed. Open it again before editing.')
         if (kind !== 'add' && (!target || (!target.end_at && !runningEdit))) throw new Error('Select an ended Actual Block. Use Switch or Stop for the Current Activity.')
-        const data = { ...target, ...patch }
-        const start = kind === 'delete' ? target!.start_at : data.start_at
-        const end = kind === 'delete' ? target!.end_at : data.end_at
-        if (!start || (runningEdit ? !(Date.parse(start) <= this.now()) : !end || !(Date.parse(start) < Date.parse(end)) || Date.parse(end) > this.now())) throw new Error('Choose a positive time range ending no later than now.')
+        const data = expected ? patch : { ...target, ...patch }
+        const start = kind === 'delete' ? target!.start_at : patch.start_at ?? target?.start_at
+        const end = kind === 'delete' ? target!.end_at : patch.end_at ?? target?.end_at
+        if (!start || (runningEdit ? !(Date.parse(start) <= this.now()) : !end || instant(start) >= instant(end) || Date.parse(end) > this.now())) throw new Error('Choose a positive time range ending no later than now.')
         if (kind !== 'delete') {
           const from = instant(start), until = end ? instant(end) : null
           if (snapshot.records.some(r => r.id !== targetId && (!r.end_at || from < instant(r.end_at))
@@ -704,14 +755,20 @@ export class ActivityRepository {
           action_at: new Date(action).toISOString(), calibration: this.journal.calibration, base_cursor: this.journal.snapshot!.cursor,
           kind, effective: { mode: 'range', at: start, end: end ?? undefined }, target_id: targetId,
           assistant_proposal_id: options?.assistantProposalId,
+          expected_recording: expected && target?.end_at ? {
+            end_at: target.end_at, updated_at: target.updated_at, reporting_timezone: snapshot.reporting_timezone,
+          } : undefined,
           ...(target ? { target_source: priorEdit?.target_source ?? localOrigin?.operation_id ?? snapshot.provenance?.[target.id] ?? `baseline:${target.id}`, target_start_at: target.start_at } : {}),
           task_type_path: data.task_type_path, task_type_id: data.task_type_id, task_id: data.task_id, name: data.name, note: data.note,
           ...(kind === 'add' && patch.planned_block_id != null ? { planned_block_id: patch.planned_block_id } : {}) }
         this.save({ ...this.journal, sequence: command.sequence, lastAction: action, outbox: [...this.journal.outbox, command] })
         options?.onOperation?.(command.operation_id)
+        // Keep the editor's draft until an online rejection can be shown
+        // beside it. Offline edits still project from the durable outbox.
+        if (expected && !this.offline && this.journal.outbox.length === 1) await this.drain(command.operation_id)
         this.publish()
       })
-      void this.refresh()
+      if (!options?.expectedRecording || this.journal.outbox.length) void this.refresh()
       return true
     } catch (error) { this.publish(errorMessage(error, 'Could not save correction')); return false }
   }

@@ -47,6 +47,72 @@ const props = {
 }
 
 describe('ActivityActualEditor', () => {
+  it('never saves an untouched or reverted draft, including exact times and whitespace', () => {
+    const actual = makeActual({ name: 'Walk', note: '  Keep this spacing  ', end_at: '2026-06-01T08:30:39.123456Z' })
+    const onSave = vi.fn()
+    const onDirtyChange = vi.fn()
+    const view = (row: ActualBlock) => <ActivityActualEditor actual={row} draft={null} onSave={onSave} onDirtyChange={onDirtyChange} {...props} />
+    const { rerender } = render(view(actual))
+    const save = screen.getByRole('button', { name: 'Save changes' })
+    expect(save).toBeDisabled()
+    fireEvent.submit(screen.getByRole('form'))
+    fireEvent.change(screen.getByLabelText('End time'), { target: { value: '09:15' } })
+    expect(save).toBeEnabled()
+    fireEvent.change(screen.getByLabelText('End time'), { target: { value: '08:30' } })
+    fireEvent.change(screen.getByLabelText('Block Name (optional)'), { target: { value: 'Walk  ' } })
+    expect(save).toBeDisabled()
+    expect(onDirtyChange).toHaveBeenLastCalledWith(false)
+    fireEvent.submit(screen.getByRole('form'))
+    rerender(view({ ...actual, name: 'Run', end_at: '2026-06-01T08:45:00.000001Z' }))
+    expect(screen.getByLabelText('End time')).toHaveValue('08:45')
+    expect(screen.getByLabelText('Block Name (optional)')).toHaveValue('Run')
+    expect(screen.getByLabelText('Note')).toHaveValue('  Keep this spacing  ')
+    expect(onSave).not.toHaveBeenCalled()
+  })
+
+  it('follows every untouched field while editing a note, including a type created in another tab', async () => {
+    const onSave = vi.fn()
+    const actual = makeActual({ name: 'Walk', note: 'Route' })
+    const view = (row: ActualBlock) => <ActivityActualEditor actual={row} draft={null} onSave={onSave} {...props} />
+    const { rerender } = render(view(actual))
+    fireEvent.change(screen.getByLabelText('Note'), { target: { value: '' } })
+    rerender(view({ ...actual, name: 'Hike', task_type_id: 4, task_type: { ...taskTypes[0], id: 4, name: 'Trail' },
+      start_at: '2026-05-31T23:45:12.345678Z', end_at: '2026-06-01T09:15:16.765432Z' }))
+    expect(screen.getByLabelText('Start date')).toHaveValue('2026-05-31')
+    expect(screen.getByLabelText('Start time')).toHaveValue('23:45')
+    expect(screen.getByLabelText('End time')).toHaveValue('09:15')
+    expect(screen.getByLabelText('Block Name (optional)')).toHaveValue('Hike')
+    expect(screen.getByRole('combobox', { name: 'Task Type' })).toHaveValue('Trail')
+    expect(screen.getByLabelText('Note')).toHaveValue('')
+    await userEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+    expect(onSave).toHaveBeenCalledExactlyOnceWith({ note: null })
+  })
+
+  it('requires fresh review after a second change to the same field and releases a converged draft', async () => {
+    const onSave = vi.fn()
+    const view = (note: string) => <ActivityActualEditor actual={makeActual({ note })} draft={null} onSave={onSave} {...props} />
+    const { rerender } = render(view('First'))
+    const note = screen.getByLabelText('Note')
+    const save = screen.getByRole('button', { name: 'Save changes' })
+    fireEvent.change(note, { target: { value: 'My draft' } })
+    rerender(view('Second'))
+    expect(note).toHaveValue('My draft')
+    expect(screen.getByRole('alert')).toHaveTextContent('Second')
+    fireEvent.submit(screen.getByRole('form'))
+    expect(onSave).not.toHaveBeenCalled()
+    await userEvent.click(screen.getByRole('button', { name: 'Keep my edits' }))
+    expect(save).toBeEnabled()
+    rerender(view('Third'))
+    expect(screen.getByRole('alert')).toHaveTextContent('Third')
+    expect(save).toBeDisabled()
+    rerender(view('My draft'))
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(save).toBeDisabled()
+    rerender(view('Fourth'))
+    expect(note).toHaveValue('Fourth')
+    expect(onSave).not.toHaveBeenCalled()
+  })
+
   it('preserves an unsaved note when recording help opens and closes without saving', async () => {
     const user = userEvent.setup()
     const onSave = vi.fn(async () => {})
@@ -110,9 +176,8 @@ describe('ActivityActualEditor', () => {
     await user.type(screen.getByLabelText('Block Name (optional)'), '  Evening walk  ')
     await user.click(screen.getByRole('button', { name: 'Save changes' }))
 
-    await waitFor(() => expect(onSave).toHaveBeenCalledWith(
-      expect.objectContaining({ name: 'Evening walk', note: 'Keep me' }),
-    ))
+    await waitFor(() => expect(onSave).toHaveBeenCalledWith({ name: 'Evening walk' }))
+    expect(screen.getByLabelText('Note')).toHaveValue('Keep me')
   })
 
   it('clears a Block Name back to null', async () => {
@@ -157,9 +222,8 @@ describe('ActivityActualEditor', () => {
     await user.type(screen.getByLabelText('Block Name (optional)'), 'Review session')
     await user.click(screen.getByRole('button', { name: 'Save changes' }))
 
-    await waitFor(() => expect(onSave).toHaveBeenCalledWith(
-      expect.objectContaining({ name: 'Review session', note: 'Keep me' }),
-    ))
+    await waitFor(() => expect(onSave).toHaveBeenCalledWith({ name: 'Review session' }))
+    expect(screen.getByLabelText('Note')).toHaveValue('Keep me')
     expect(screen.getByText(/Prepare launch/)).toBeVisible()
   })
 

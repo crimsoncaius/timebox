@@ -4,7 +4,7 @@ import { formatBlockDuration } from '../lib/duration'
 import { ActivityActualEditor } from '../features/activity/ActivityActualEditor'
 import { type ActivityCorrection } from '../features/activity/activityRepository'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { api, type BlockDraftPlacement, type DayRead, type TaskType, type TimeBlock } from '../lib/api'
+import { api, type ActualBlock, type BlockDraftPlacement, type DayRead, type TaskType, type TimeBlock } from '../lib/api'
 import { zonedLocalDateTimeToIso } from '../lib/time'
 import { TaskTypePathCombobox } from './TaskTypePathCombobox'
 import { Link } from 'react-router-dom'
@@ -15,9 +15,10 @@ export type TimeBlockInspectorVariant = 'rail' | 'sheet'
 
 const TEXT_DEBOUNCE_MS = 450
 
-export function TimeBlockInspectorContent(props: Parameters<typeof PlannedBlockInspector>[0]) {
-  if ((props.block?.lane ?? props.draft?.lane) === 'actual') return <ActivityActualEditor
-    actual={props.day.actual_blocks.find(p => p.actual_block.id === props.block?.id)?.actual_block}
+export function TimeBlockInspectorContent(props: Parameters<typeof PlannedBlockInspector>[0] & { unavailableActual?: ActualBlock }) {
+  if (props.unavailableActual || (props.block?.lane ?? props.draft?.lane) === 'actual') return <ActivityActualEditor
+    actual={props.unavailableActual ?? props.day.actual_blocks.find(p => p.actual_block.id === props.block?.id)?.actual_block}
+    unavailable={!!props.unavailableActual}
     draft={props.draft} day={props.day} taskTypes={props.taskTypes} onSave={props.onSave} onCreate={props.onCreateFromDraft}
     onDelete={props.onDelete} onClose={props.onClose} onDirtyChange={props.onDirtyChange}
     onBusyChange={props.onBusyChange}
