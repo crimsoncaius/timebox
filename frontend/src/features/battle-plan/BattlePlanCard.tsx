@@ -119,12 +119,13 @@ function SortableCard({
     disabled: isCompleted,
   })
   const attach = useCallback((node: HTMLElement | null) => {
-    ref(node)
+    // The sortable activator marks its entire subtree disabled, including Reopen.
+    ref(isCompleted ? null : node)
     if (node && transferFocus.current) {
       transferFocus.current = false
       node.focus({ preventScroll: true })
     }
-  }, [ref, transferFocus])
+  }, [ref, isCompleted, transferFocus])
   const [subtasksOpen, setSubtasksOpen] = useState(false)
   const [subtaskTitle, setSubtaskTitle] = useState('')
   const [addingSubtask, setAddingSubtask] = useState(false)

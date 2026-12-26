@@ -272,7 +272,9 @@ export function TaskComposer({
           onClick={close}
           className="flex size-8 items-center justify-center rounded-full text-on-surface-variant transition hover:bg-surface-container-low disabled:opacity-40"
         >
-          <span className="material-symbols-outlined text-[18px]" aria-hidden>close</span>
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+            <path d="M6 6l12 12M6 18 18 6" />
+          </svg>
         </button>
         <button
           type="submit"
@@ -280,7 +282,9 @@ export function TaskComposer({
           disabled={busy || !title.trim()}
           className="flex size-[34px] items-center justify-center rounded-full bg-on-surface text-on-primary transition disabled:cursor-not-allowed disabled:bg-surface-container-high disabled:text-inverse-on-surface"
         >
-          <span className="material-symbols-outlined text-[18px]" aria-hidden>arrow_upward</span>
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+            <path d="M12 20V4m-7 7 7-7 7 7" />
+          </svg>
         </button>
       </div>
     </form>
