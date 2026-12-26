@@ -578,7 +578,8 @@ struct DayEditor: View {
             get: { typeID }, set: { typeID = $0; explicitType = true }
         ), suggestionFor: name.isEmpty ? task?["title"].string ?? "" : name,
                       automatic: item == nil && task == nil && !explicitType,
-                      draftPath: item == nil ? $pendingPath : nil)
+                      draftPath: item == nil ? $pendingPath : nil,
+                      savedPath: typeID == nil && !explicitType ? item?.record["task_type"]["name"].string : nil)
             .blockChoice()
         if !inlineTaskPicker {
             Button { choosingTask = true } label: {

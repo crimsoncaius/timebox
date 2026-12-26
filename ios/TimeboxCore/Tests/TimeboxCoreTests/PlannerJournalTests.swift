@@ -252,3 +252,137 @@ extension PlannerJournalTests {
         #expect(undo.days[0]["time_blocks"].array.map(\.id) == [10, 11, 12])
     }
 }
+
+/// Follow-ups to a record created offline, and edits queued beside a conflict.
+struct PlannerReplayTests {
+    private let date: JSON = "2026-04-05"
+
+    private func receipt(_ op: PlannerOperation, _ id: Int, _ created: JSON) -> JSON {
+        ["operation_id": .string(op.id), "revision": 2, "task_id": .int(id), "result": ["created": [created]]]
+    }
+
+    private func relaunch(_ journal: PlannerJournal) throws -> PlannerJournal {
+        try JSONDecoder().decode(PlannerJournal.self, from: JSONEncoder().encode(journal))
+    }
+
+    private func placement(_ id: Int, _ position: Int, _ status: String = "open") -> JSON {
+        ["task_id": .int(id), "status": .string(status), "position": .int(position), "is_blocked": false]
+    }
+
+    private func order(_ next: [JSON], from previous: [JSON]) -> JSON {
+        ["kind": "order", "values": ["placements": .array(next)], "expected": ["placements": .array(previous)]]
+    }
+
+    @Test func staleProjectMoveKeepsOtherWorkInThatProject() throws {
+        for destination in [8, nil] as [Int?] {
+            var journal = PlannerJournal()
+            // A Project created offline is still pending while the move conflicts.
+            let project = try destination ?? journal.append(["kind": "project_create", "values": ["name": "Prep"]]).localID
+            let move = try journal.append(["kind": "edit", "target": 1, "expected": ["project_id": .null],
+                                           "values": ["project_id": .int(project)]])
+            let again = try journal.append(["kind": "edit", "target": 1, "expected": ["project_id": .int(project)],
+                                            "values": ["project_id": .null]])
+            let badges = try journal.append(["kind": "create", "values": ["title": "Order guest badges",
+                                                                         "project_id": .int(project)]])
+            let other = try journal.append(["kind": "edit", "target": 2, "expected": ["project_id": .null],
+                                            "values": ["project_id": .int(project)]])
+            let child = try journal.append(["kind": "create", "values": ["title": "Print", "parent_id": .int(badges.localID)]])
+            journal.reject(move.id, reason: "The planner changed.")
+            journal = try relaunch(journal)
+            #expect(journal.operations.filter { $0.rejection != nil }.map(\.id) == [move.id, again.id])
+            let kept = journal.operations.filter { $0.rejection == nil }.map(\.id)
+            #expect(kept.suffix(3) == [badges.id, other.id, child.id])
+        }
+    }
+
+    @Test func rejectedProjectOrTypeStillRejectsWorkThatNeedsIt() throws {
+        var journal = PlannerJournal()
+        let project = try journal.append(["kind": "project_create", "values": ["name": "Prep"]])
+        let task = try journal.append(["kind": "create", "values": ["title": "Badges", "project_id": .int(project.localID)]])
+        let arranged = try journal.append(order([placement(task.localID, 0)], from: [placement(task.localID, 1)]))
+        let block = try journal.append(["kind": "block_create", "date": date, "values": ["task_id": .int(task.localID)]])
+        let free = try journal.append(["kind": "edit", "target": 4, "values": ["title": "Free"]])
+        journal.reject(project.id, reason: "Duplicate")
+        #expect(journal.operations.filter { $0.rejection != nil }.map(\.id) == [project.id, task.id, arranged.id, block.id])
+        #expect(journal.upload?.id == free.id)
+    }
+
+    @Test func staleOrderLeavesARenameAndTheRenameLeavesTheOrder() throws {
+        var journal = PlannerJournal()
+        let first = try journal.append(order([placement(2, 0), placement(1, 1)], from: [placement(2, 1), placement(1, 0)]))
+        let rename = try journal.append(["kind": "edit", "target": 1, "expected": ["title": "A"], "values": ["title": "AA"]])
+        let second = try journal.append(order([placement(1, 0), placement(2, 1)], from: [placement(1, 1), placement(2, 0)]))
+        let elsewhere = try journal.append(order([placement(9, 0)], from: [placement(9, 3)]))
+        var reversed = journal
+        journal.reject(first.id, reason: "The planner changed.")
+        #expect(journal.operations.filter { $0.rejection != nil }.map(\.id) == [first.id, second.id])
+        reversed.reject(rename.id, reason: "The planner changed.")
+        #expect(reversed.operations.filter { $0.rejection == nil }.map(\.id) == [first.id, second.id, elsewhere.id])
+    }
+
+    @Test func orderOfANewTaskExpectsItsAssignedPosition() throws {
+        let state: JSON = ["tasks": ["items": [["id": 1, "title": "A", "status": "open", "position": 3]]]]
+        var journal = PlannerJournal()
+        let created = try journal.append(["kind": "create", "values": ["title": "Call supplier"]])
+        let local = created.localID
+        let guess = try #require(PlannerProjection(snapshot: state, journal: journal).tasks.last?["position"].int)
+        #expect(guess == 4)
+        let active = try journal.append(order([placement(1, 0), placement(local, 0, "in_progress")],
+                                              from: [placement(1, 3), placement(local, guess)]))
+        let back = try journal.append(order([placement(local, 0)], from: [placement(local, 0, "in_progress")]))
+        let rename = try journal.append(["kind": "edit", "target": 1, "expected": ["title": "A"], "values": ["title": "AA"]])
+        journal = try relaunch(journal)
+        try journal.reconcile(["revision": 2, "receipts": [receipt(created, 7, ["position": 5, "task_type_id": .null])]])
+        journal = try relaunch(journal)
+        #expect(journal.operations.map(\.id) == [active.id, back.id, rename.id])
+        #expect(journal.command(journal.operations[0])["expected"]["placements"] == [placement(1, 3), placement(7, 5)])
+        #expect(journal.command(journal.operations[0])["values"] == ["placements": [placement(1, 0), placement(7, 0, "in_progress")]])
+        #expect(journal.command(journal.operations[1])["expected"]["placements"] == [placement(7, 0, "in_progress")])
+    }
+
+    @Test func followUpsToABlockExpectItsAssignedType() throws {
+        let state: JSON = ["days": [["date": date]], "task_types": [["id": 2, "name": "unspecified"]]]
+        for kind in ["block_edit", "block_delete"] {
+            var journal = PlannerJournal()
+            let created = try journal.append(["kind": "block_create", "date": date, "values": [
+                "name": "Review footage", "task_type_path": "studio prep", "start_minute": 60, "end_minute": 90]])
+            func expected() throws -> JSON {
+                let block = try #require(PlannerProjection(snapshot: state, journal: journal).days[0]["time_blocks"].array.first)
+                return block.fields(DayItem.expectedKeys)
+            }
+            let target = JSON.int(created.localID)
+            _ = try journal.append(["kind": "block_edit", "date": date, "target": target, "expected": expected(),
+                                    "values": ["note": "Bring cards"]])
+            _ = try journal.append(["kind": "block_edit", "date": date, "target": target, "expected": expected(),
+                                    "values": ["task_type_id": 2]])
+            _ = try journal.append(["kind": .string(kind), "date": date, "target": target, "expected": expected(),
+                                    "values": kind == "block_edit" ? ["name": "Edit"] : [:]])
+            journal = try relaunch(journal)
+            try journal.reconcile(["revision": 2, "receipts": [receipt(created, 11, ["task_type_id": 30])]])
+            let sent = journal.operations.map(journal.command)
+            #expect(sent.map { $0["target"] } == [11, 11, 11])
+            #expect(sent.map { $0["expected"]["task_type_id"] } == [30, 30, 2])
+            #expect(sent.map { $0["expected"]["note"] } == [.null, "Bring cards", "Bring cards"])
+            #expect(sent[0]["values"] == ["note": "Bring cards"])
+        }
+    }
+
+    @Test func assignedValuesReachOnlyTheirOwnRecordAndOldReceiptsChangeNothing() throws {
+        var journal = PlannerJournal()
+        let plan = try journal.append(["kind": "plan", "values": ["placements": [["task_id": 1], ["task_id": 3]]]])
+        for id in plan.created {
+            _ = try journal.append(["kind": "block_delete", "date": date, "target": .int(id), "expected": ["task_type_id": .null]])
+        }
+        _ = try journal.append(["kind": "block_delete", "date": date, "target": 21, "expected": ["task_type_id": .null]])
+        let old = journal
+        let ids: JSON = ["ids": [21, 22]]
+        func reconciled(_ result: JSON) throws -> [JSON] {
+            var next = old
+            try next.reconcile(["revision": 2, "receipts": [["operation_id": .string(plan.id), "revision": 2,
+                                                            "task_id": 21, "result": result]]])
+            return next.operations.map { next.command($0)["expected"]["task_type_id"] }
+        }
+        #expect(try reconciled(ids.merging(["created": [["task_type_id": 5], ["task_type_id": 6]]])) == [5, 6, .null])
+        #expect(try reconciled(ids) == [.null, .null, .null])
+    }
+}

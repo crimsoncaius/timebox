@@ -42,9 +42,23 @@ Apply [migration 057](../../backend/alembic/versions/057_completion_generation.p
 
 To check [#479](https://github.com/crimsoncaius/timebox/issues/479), pause planner sync on one client and complete a Task. On a connected client, complete it, reopen it and save a new Planned Block with a note and a reminder. Restart the first client and reconnect. Check the attempted change in review, then reload both clients and read the Task and Day through the API. The Task should stay open with the saved block, note and reminder. Repeat with Undo in place of Reopen. The [Postgres tests](../../backend/tests/test_dev_battle_plan_sync.py) cover both paths with a device clock 50 seconds ahead.
 
+### Follow-ups to new records and edits beside a conflict
+
+A client guesses the position of a new Task and the Task Type a new Task or Planned Block will inherit. The receipt for a create or plan returns the saved values in `result.created`, in the same order as the new IDs. Android and iOS put them into the expected fields of the next queued edit, up to the first edit that sets the field itself. They never copy these values from a snapshot, which could hide another device's change. An older API omits `result.created` and leaves the original expectation, so deploy the API before the apps. Web does not use these values yet.
+
+When the server rejects an edit, Android and iOS also send to review any later edit of the same record, a Subtask added to it, and work that needs a record the rejected edit would have created. A shared Project, Task Type, linked Task or date is not enough. Task order is separate from Task details, so a stale move leaves a rename in the queue. The server still checks the expected fields of everything that stays queued.
+
+Check these with planner sync paused on one phone, then reconnect and read the result from a second client.
+
+- [#477](https://github.com/crimsoncaius/timebox/issues/477): move a Task to a Project and create another Task there. Move only the first Task elsewhere from the second client. Only that move should need review.
+- [#481](https://github.com/crimsoncaius/timebox/issues/481): sync the last To Do Task into Trash first. Create a Task, move it to Active or to the top and rename a different Task. All three changes should save.
+- [#482](https://github.com/crimsoncaius/timebox/issues/482): create a Planned Block with a new Task Type, reopen it and check that the type is shown, then add a note. Repeat and delete the block instead. The note should save and the deleted block should stay gone.
+
+The [Android](../../android/app/src/test/java/com/timebox/android/data/PlannerReplayTest.kt) and [iOS](../../ios/TimeboxCore/Tests/TimeboxCoreTests/PlannerJournalTests.swift) journal tests use the same cases. The [live iOS test](../../ios/TimeboxCore/Tests/TimeboxCoreTests/PlannerFixtureTests.swift) replays all three against a disposable server.
+
 ### Protocol and writers
 
-- [Account routes](../../backend/app/api/routes/battle_plan_sync.py) require an interactive account. The legacy single-user host has no sync routes. Dev retains the original snapshot and command aliases. Each accepted operation commits the domain mutation, history, receipt and owner revision together. The receipt stores an intent digest, ID mappings and applicable completion results for the lifetime of the account. Account purge cascades to these tables. Never prune receipts while a client could replay them.
+- [Account routes](../../backend/app/api/routes/battle_plan_sync.py) require an interactive account. The legacy single-user host has no sync routes. Dev retains the original snapshot and command aliases. Each accepted operation commits the domain mutation, history, receipt and owner revision together. The receipt stores an intent digest, ID mappings, server-chosen values of new records and applicable completion results for the lifetime of the account. Account purge cascades to these tables. Never prune receipts while a client could replay them.
 - [Postgres triggers](../../backend/scripts/install_battle_plan_sync.py) cover web, Android, Assistant, MCP, imports, jobs, bulk SQL and cascades through Tasks (including Subtasks), Projects, Task Types, recurrence definitions and realizations, reporting zone, Days and Planned Blocks, including linked calendar occurrence metadata. Activity-only clock changes do not invalidate the list. A repeatable-read snapshot also runs recurrence, Trash and reporting clock maintenance. Updates to the same account revision serialize at commit.
 - Each API worker uses one dedicated PostgreSQL LISTEN connection. Use a session-capable connection, not transaction pooling. Foreground clients wait up to 12 seconds on GET /sync/battle-plan/changes. A hint, timeout or resume prompts checkpoint repair. Registering a waiter before checking the current revision closes the subscription race. The wait holds no planner transaction. Notifications contain only an account ID and never authorize reads. Mutation acknowledgements never advance the snapshot checkpoint.
 - Clients persist before publishing, overlay pending edits and retain rejected text for review. Both cap new admissions at 4,096 outstanding records. Android migrates the Keystore-encrypted v1 file in a transaction and removes the file after commit. The SQLite snapshot and queue have separate authenticated ciphertext. IndexedDB v2 separates the snapshot and queue in one transaction. Browser tabs share a per-account upload lock and re-read committed state on broadcast.
@@ -705,6 +719,8 @@ Use a fresh one-word prefix per chain. Check `client list` after each case. Move
 For a manual check, use `client rename --task 1 --title 'Remote change'` while looking at Battle Plan, then restore `Draft weekly plan`. No pull-to-refresh is needed. Always finish with `client healthy`.
 
 ## Automated checks
+
+With an [isolated iPhone fixture](../../ios/Testing/README.md), run `TIMEBOX_TRACKING_FIXTURE=1 TIMEBOX_TRACKING_FIXTURE_PORT=18266 swift test --package-path ios/TimeboxCore --filter offlineFollowUps`. Match the port to the fixture. This checks queued moves and edits after a create, then verifies that an unrelated conflict leaves them intact.
 
 ```sh
 (cd android && ./gradlew -PbattlePlanSync=true :app:testDevUnitTest :app:testDebugUnitTest)

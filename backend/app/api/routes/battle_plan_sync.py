@@ -464,6 +464,7 @@ def command(
                 title = _clean_title(body.title)
                 if body.task_id is None:
                     task = create_task(db, TaskCreate(title=body.title), settings, commit=False)
+                    intent["result"] = planner_sync.assigned([task], "position", "task_type_id")
                 else:
                     task = db.scalar(task_select(body.task_id, for_update=True))
                     if (

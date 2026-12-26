@@ -64,6 +64,15 @@ def require(condition):
         raise HTTPException(409, "The planner changed. Review the saved change.")
 
 
+def assigned(rows, *fields):
+    """Report server-chosen values of new records, in the order of their IDs.
+
+    A client can queue an edit before it learns them. It replaces its guess in
+    that edit's expected fields, so a later change by another device still conflicts.
+    """
+    return {"created": [{field: getattr(row, field) for field in fields} for row in rows]}
+
+
 def matches(row, expected, fields):
     require(row is not None and fields == expected.keys())
     for field in fields:
@@ -145,7 +154,8 @@ def apply(db: Session, body: Action, settings: Settings, now: dt.datetime, owner
         require(target is not None)
     if kind == "create":
         require(data.keys() <= TaskCreate.model_fields.keys())
-        return tasks.create_task(db, TaskCreate(**data), settings, commit=False).id, {}
+        row = tasks.create_task(db, TaskCreate(**data), settings, commit=False)
+        return row.id, assigned([row], "position", "task_type_id")
     if kind in ("type_create", "type_edit"):
         return change_type(db, body)
     if kind == "project_create":
@@ -203,9 +213,9 @@ def apply(db: Session, body: Action, settings: Settings, now: dt.datetime, owner
         if kind == "plan":
             placements = PlanningCommitCreate(**data).placements
             committed = days.commit_planning_session(db, placements, commit=False)
-            ids = [
+            blocks = [
                 next(
-                    b.id
+                    b
                     for d in committed
                     if d.date == p.date
                     for b in d.time_blocks
@@ -213,13 +223,15 @@ def apply(db: Session, body: Action, settings: Settings, now: dt.datetime, owner
                 )
                 for p in placements
             ]
-            return ids[0], {"ids": ids}
+            ids = [b.id for b in blocks]
+            return ids[0], {"ids": ids} | assigned(blocks, "task_type_id")
         require(body.date is not None)
         if kind == "block_create":
             create = PlannedBlockCreate(**data)
             if create.task_id:
                 matches(db.get(Task, create.task_id, with_for_update=True), expected, {"ready_to_plan"})
-            return days.create_time_block(db, body.date, create, commit=False).id, {}
+            block = days.create_time_block(db, body.date, create, commit=False)
+            return block.id, assigned([block], "task_type_id")
         activity_journal.lock(db)
         day = db.scalar(sa.select(Day).where(Day.date == body.date))
         require(day is not None and target)

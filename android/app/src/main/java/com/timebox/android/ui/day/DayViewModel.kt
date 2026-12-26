@@ -690,7 +690,10 @@ class DayViewModel(
         }
         val selected = current.selectedBlock ?: return
         if (selected.lane == Lane.Planned) {
-            _state.update { it.copy(typeInput = taskType.id.takeIf { id -> id != selected.taskTypeId }) }
+            _state.update { it.copy(typeInput = taskType.id.takeIf { id ->
+                // A block still waiting to sync can show a new path under the unspecified ID.
+                id != selected.taskTypeId || taskType.name != selected.taskTypeName
+            }) }
             return
         }
         if (selected.taskTypeId == taskType.id) return

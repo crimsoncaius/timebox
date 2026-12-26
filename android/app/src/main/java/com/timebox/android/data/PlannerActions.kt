@@ -57,7 +57,8 @@ internal class PlannerProjection(state: BattlePlanDiskState) {
                     }
                 } else if (row == null) {
                     rows[id] = BattleTaskDto(id=id,title=op.title,description="",readyToPlan=false,completionGeneration=0,
-                        status="open",position=(rows.values.filter { it.status == (values.text("status") ?: "open") }.maxOfOrNull { it.position } ?: 0)+1,createdAt=at,updatedAt=at).patch(values)
+                        status="open",position=(rows.values.filter { it.status == (values.text("status") ?: "open") }.maxOfOrNull { it.position } ?: 0)+1,createdAt=at,updatedAt=at)
+                        .patch(JsonObject(values + op.receipt?.created(0).orEmpty()))
                 }
                 "edit","check" -> if (row != null) rows[id] = row.patch(values) else {
                     rows.values.firstOrNull { parent -> parent.subtasks.any { it.id == id } }?.let { parent ->
@@ -130,7 +131,7 @@ internal class PlannerProjection(state: BattlePlanDiskState) {
                 else -> {
                     val placements = values["placements"]?.jsonArray ?: listOf(values)
                     placements.forEachIndexed { i, item ->
-                        val p = item.jsonObject
+                        val p = JsonObject(item.jsonObject + op.receipt?.created(i).orEmpty())
                         val local = op.createdIds.getOrNull(i) ?: id
                         val date = action?.text("date") ?: p.text("date") ?: return@forEachIndexed
                         block(date,state.serverId(local) ?: local,kind,p)
@@ -147,8 +148,14 @@ internal class PlannerProjection(state: BattlePlanDiskState) {
         if (kind != "block_delete") {
             val taskId = if ("task_id" in data) data.number("task_id") else old?.taskId
             val task = rows[taskId] ?: recurring[date]?.find { it.id == taskId }
-            val typeId = data.number("task_type_id") ?: old?.taskTypeId ?: task?.taskTypeId
-            val type = types.find { it.id == typeId } ?: types.find { it.name == "unspecified" } ?: TaskTypeDto(0,"unspecified")
+            val path = data.text("task_type_path")
+            val typeId = data.number("task_type_id") ?: old?.taskTypeId ?: task?.taskTypeId.takeIf { path == null }
+            val unspecified = types.find { it.name == "unspecified" } ?: TaskTypeDto(0,"unspecified")
+            // The server adds a new path with the block. Show its name without adding it to the catalog.
+            val type = if (data.number("task_type_id") == null && old != null) old.taskType
+                else types.find { it.id == typeId } ?: path?.let { name ->
+                    types.find { it.name == name } ?: TaskTypeDto(typeId ?: unspecified.id,name)
+                } ?: unspecified
             val block = (old ?: TimeBlockDto(id,lane="planned",taskTypeId=type.id,taskType=type,
                 startMinute=0,endMinute=0)).patch(JsonObject(data.filterNot { it.key == "task_type_id" }))
             blocks.add(block.copy(taskType=type,taskTypeId=type.id,

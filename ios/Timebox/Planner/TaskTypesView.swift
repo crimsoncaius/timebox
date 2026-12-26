@@ -74,6 +74,8 @@ struct TaskTypeField: View {
     // Creation forms send the path with the owning record. Cancelling a draft
     // must never add entries to the shared Task Type catalog.
     var draftPath: Binding<String?>? = nil
+    /// A new path already saved with the record, before sync adds it to the catalog.
+    var savedPath: String? = nil
     var allowUnset = false
     var unsetLabel = "None"
     var recommendationEnabled = true
@@ -130,7 +132,7 @@ struct TaskTypeField: View {
             LabeledContent(title) {
                 let id = selection.map(planner.resolved)
                 let selected = choices.first(where: { $0.id == id })?["name"].string
-                Text(draftPath?.wrappedValue ?? selected ?? hint ?? (allowUnset ? unsetLabel : "Choose…"))
+                Text(draftPath?.wrappedValue ?? selected ?? savedPath ?? hint ?? (allowUnset ? unsetLabel : "Choose…"))
             }
         }
         .task(id: Context(name: context.name, query: "", catalog: context.catalog, automatic: context.automatic)) {

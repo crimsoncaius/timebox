@@ -169,7 +169,11 @@ fun BlockSheet(
         )
         TaskTypePicker(
             rowLabel = "Task Type",
-            pendingPath = state.draft?.pendingTypePath, automatic = block == null && state.draft?.taskId == null, recommendationName = state.nameInput, recommendationLinkedTaskName = block?.task?.title ?: state.readyTasks.find { it.id == state.draft?.taskId }?.title, recommendationEnabled = !state.saving,
+            pendingPath = state.draft?.pendingTypePath ?: block?.takeIf { block ->
+                // The path was saved with the block but has no catalog entry until it syncs.
+                block.id < 0 && state.typeInput == null && state.taskTypes.none { it.name == block.taskTypeName }
+            }?.taskTypeName,
+            automatic = block == null && state.draft?.taskId == null, recommendationName = state.nameInput, recommendationLinkedTaskName = block?.task?.title ?: state.readyTasks.find { it.id == state.draft?.taskId }?.title, recommendationEnabled = !state.saving,
             taskTypes = state.taskTypes,
             query = state.typeQuery,
             onQueryChange = onTypeQueryChange,

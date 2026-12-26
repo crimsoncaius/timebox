@@ -1410,3 +1410,58 @@ def test_check_with_the_title_seen_requires_review_after_a_rename(api):
     # A check queued by an older client keeps its original contract.
     send("check", child, {"checked": True}, {"checked": False})
     assert saved() == ("Send signed quote", True)
+
+
+def test_created_identities_report_the_values_a_queued_edit_must_match(api):
+    """An offline follow-up can only guess the position or inherited Task Type
+    of a record it just created. Trash and new paths make those guesses wrong."""
+    headers, _ = account(api, "alice")
+    window = api.post(SNAPSHOT, headers=headers, json=dict(revision=None, operations=[], window=True)).json()
+    date, zone = window["days"][3]["date"], window["tasks"]["timezone"]
+
+    def send(kind, target=None, values=None, expected=None, code=200, **options):
+        body = dict(operation_id=str(uuid4()), kind=kind, target=target, values=values or {},
+                    expected=expected or {}, timezone=zone, **options)
+        response = api.post(COMMANDS, headers=headers, json=body)
+        assert response.status_code == code, response.text
+        if code == 200:
+            assert api.post(COMMANDS, headers=headers, json=body).json() == response.json()
+        return response.json()
+
+    first = send("create", values={"title": "First"})
+    last = send("create", values={"title": "Last"})
+    send("trash", last["task_id"], expected={"title": "Last", "status": "open"})
+    guess = first["result"]["created"][0]["position"] + 1
+    supplier = send("create", values={"title": "Call supplier"})
+    saved = supplier["result"]["created"][0]
+    assert saved["position"] == guess + 1
+    row = read_task(snapshot(api, headers).json(), supplier["task_id"])
+    assert saved == {"position": row["position"], "task_type_id": row["task_type_id"]}
+
+    def move(position, code=200):
+        return send("order", code=code, values={"placements": [
+            dict(task_id=supplier["task_id"], status="in_progress", position=0)]}, expected={"placements": [
+                dict(task_id=supplier["task_id"], status="open", position=position, is_blocked=False)]})
+    move(guess, 409)
+    move(saved["position"])
+    assert read_task(snapshot(api, headers).json(), supplier["task_id"])["status"] == "in_progress"
+
+    # The title-only command creates the same kind of row.
+    legacy = api.post(COMMANDS, headers=headers, json=intent("Legacy")).raise_for_status().json()
+    row = read_task(snapshot(api, headers).json(), legacy["task_id"])
+    assert legacy["result"]["created"] == [{"position": row["position"], "task_type_id": None}]
+
+    fields = dict(name="Review footage", note=None, task_id=None, start_minute=60, end_minute=90)
+    block = send("block_create", values=fields | {"task_type_path": "studio prep"}, date=date)
+    type_id = block["result"]["created"][0]["task_type_id"]
+    types = {t["name"]: t["id"] for t in snapshot(api, headers).json()["task_types"]}
+    assert type_id == types["studio prep"]
+    send("block_edit", block["task_id"], {"note": "Bring cards"}, fields | {"task_type_id": None}, 409, date=date)
+    send("block_edit", block["task_id"], {"note": "Bring cards"}, fields | {"task_type_id": type_id}, date=date)
+    send("block_delete", block["task_id"], {}, fields | {"note": "Bring cards", "task_type_id": type_id}, date=date)
+
+    typed = send("create", values={"title": "Mix", "task_type_path": "sound check"})
+    typed_id = typed["result"]["created"][0]["task_type_id"]
+    plan = send("plan", values={"placements": [
+        dict(task_id=typed["task_id"], date=date, start_minute=120, end_minute=150)]})
+    assert plan["result"]["created"] == [{"task_type_id": typed_id}]
